@@ -1811,6 +1811,21 @@ class RunStageMixin:
                 out[q] = str(why).strip()[:400]
         return out
 
+    def _reply_changes_code(self, state: QuestState, parsed: Any, script_code: str) -> bool:
+        """Whether a repair reply changes the code that ran: a script that is not the same as ``script_code``, any
+        functions to replace, or a package file that differs from the one on disk."""
+        if not isinstance(parsed, dict):
+            return False
+        code = str(parsed.get("code") or "")
+        if code.strip() and not _split_run.same_script(script_code, code):
+            return True
+        if str(parsed.get("functions") or "").strip():
+            return True
+        try:
+            return bool(self._package_repair_files(state, parsed))
+        except Exception:  # noqa: BLE001 -- what cannot be read is taken as a change (the value is checked again)
+            return True
+
     def _removed_by_fi(self, violation: Any) -> bool:
         """Whether ``violation`` is a bounded quantity FI's own record took out of the results (``needs/RESULT_CHECK.json``,
         the typed-number record): it is gone on purpose, so a repair asking for it again would undo FI's check."""
@@ -2234,6 +2249,14 @@ class RunStageMixin:
             return spent
         parsed = _repair_reply_json(text, node="execute_reflect")
         stand = self._values_that_stand(state, parsed, implausible) if rc == 0 and has_result_json else {}
+        if stand and self._reply_changes_code(state, parsed, script_code):
+            # A value is said to be right only of the code that gave it: a reply that also changes the code is taken
+            # as a repair, and the changed code's values are checked again (a value it still gives beyond the range
+            # can stand on the next turn, with the code as it is then).
+            self._log.warning(
+                "[execute_reflect] the repair says these values are right as they are but also changes the code; the "
+                "changed code's values are checked again: %s", ", ".join(sorted(stand)))
+            stand = {}
         if stand:
             self._log.warning(
                 "[execute_reflect] the repair says these values are right as they are; FI keeps them and marks them "
@@ -2242,12 +2265,9 @@ class RunStageMixin:
             standing = [v for v in implausible if _stand_quantity(v) in stand]
             history.append({"iter": attempt_no, "returncode": rc,
                             "patch_summary": "(values stand: " + ", ".join(sorted(stand)) + ")"})
-            if not ((parsed.get("code") or "").strip() or str(parsed.get("functions") or "").strip()):
-                # Only values that stand: nothing to change in the code, and no repair is spent on a run to come.
-                return {"bounds_stand": bounds_stand, "exec_reflect_history": history,
-                        **self._bounds_after_repairs(state, standing)}  # type: ignore[arg-type]
-            spent = {**spent, "bounds_stand": bounds_stand}
-            self._bounds_after_repairs(state, standing)
+            # Only values that stand (the code is as it ran): nothing to change, and no repair is spent on a run to come.
+            return {"bounds_stand": bounds_stand, "exec_reflect_history": history,
+                    **self._bounds_after_repairs(state, standing)}  # type: ignore[arg-type]
 
         # A run whose figures merely overlap has a result that stands, so a
         # refusal, an empty answer or a redraw that is not Python leaves the
