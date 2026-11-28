@@ -10,7 +10,7 @@ from .engine_base import (  # noqa: F401
     Any, ExecutionResult, Path, QuestState, RepairForAgent, _AgentLines, _FIGURE_SUFFIXES, _FI_MPL_PREAMBLE,
     _SEARCH_REFLECT_ANALYSIS, _SEARCH_REFLECT_SIMULATE, _SPLIT_REFLECT_ANALYSIS, _SPLIT_REFLECT_SIMULATE,
     _STOPPED_BEFORE_THE_STUDY, _analysis_frame, _assertion_violations, _assertion_warnings, _attempts, _stand_quantity,
-    _bounded_seen_after, _changelog, _code_names_replicate_seed, _code_project, _deps_to_warmup_modules,
+    _stand_key, _bounded_seen_after, _changelog, _code_names_replicate_seed, _code_project, _deps_to_warmup_modules,
     _experiment_deps, _extract_result_json, _figdata, _figure_label_found, _figure_overlap_directive,
     _figure_overlap_findings, _format_clarify, _format_reflect_history, _gate_receipt, _in_run, _is_degenerate_result,
     _manifest_repair_budget, _numeric, _one_line, _optim, _optimise, _optimise_search, _outside_run,
@@ -1812,16 +1812,21 @@ class RunStageMixin:
         return out
 
     def _reply_changes_code(self, state: QuestState, parsed: Any, script_code: str) -> bool:
-        """Whether a repair reply changes the code that ran: a script that is not the same as ``script_code``, any
-        functions to replace, or a package file that differs from the one on disk."""
+        """Whether a repair reply changes the code that ran: the script it makes (its ``code``, or its ``functions`` put
+        into ``script_code``) is another program than ``script_code`` once comments and layout are set aside, or a
+        package file differs from the one on disk. A reply that gives the code back with a comment added, as replies
+        that say a value is right often do, changes nothing."""
+        import ast
+
+        from . import script_reply as _script_reply
+
         if not isinstance(parsed, dict):
             return False
-        code = str(parsed.get("code") or "")
-        if code.strip() and not _split_run.same_script(script_code, code):
-            return True
-        if str(parsed.get("functions") or "").strip():
-            return True
         try:
+            if (str(parsed.get("code") or "").strip() or str(parsed.get("functions") or "").strip()):
+                made = _script_reply.resolve(script_code, parsed.get("code") or "", parsed.get("functions") or "").code
+                if not made.strip() or ast.dump(ast.parse(made)) != ast.dump(ast.parse(script_code)):
+                    return True
             return bool(self._package_repair_files(state, parsed))
         except Exception:  # noqa: BLE001 -- what cannot be read is taken as a change (the value is checked again)
             return True
@@ -2261,8 +2266,14 @@ class RunStageMixin:
             self._log.warning(
                 "[execute_reflect] the repair says these values are right as they are; FI keeps them and marks them "
                 "outside the range the plan expected: %s", "; ".join(f"{q} ({why[:120]})" for q, why in stand.items()))
-            bounds_stand = {**(state.get("bounds_stand") or {}), **stand}
             standing = [v for v in implausible if _stand_quantity(v) in stand]
+            # Each stand is held to the places and values it was said of, so code that later gives another value there
+            # (another repair, an improve round, a redesign) is checked again.
+            bounds_stand = dict(state.get("bounds_stand") or {})
+            for q, why in stand.items():
+                was = bounds_stand.get(q) if isinstance(bounds_stand.get(q), dict) else {}
+                at = set(was.get("at") or ()) | {_stand_key(v) for v in standing if _stand_quantity(v) == q}
+                bounds_stand[q] = {"why": why, "at": sorted(at)}
             history.append({"iter": attempt_no, "returncode": rc,
                             "patch_summary": "(values stand: " + ", ".join(sorted(stand)) + ")"})
             # Only values that stand (the code is as it ran): nothing to change, and no repair is spent on a run to come.

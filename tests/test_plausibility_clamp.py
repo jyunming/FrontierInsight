@@ -280,7 +280,7 @@ async def test_a_value_the_repair_says_is_right_is_kept_marked_and_not_sent_back
     state = {**_capped_state(), "result_json": {"rmse": 1e6}, "code": "rmse = 1e6"}
     _, patch = await _reflect_with(eng, state, {"values_stand": {"rmse": "the scheme's true error at this step size"},
                                                 "patch_summary": "the value is right"})
-    assert patch["bounds_stand"] == {"rmse": "the scheme's true error at this step size"}
+    assert patch["bounds_stand"] == {"rmse": {"why": "the scheme's true error at this step size", "at": ["rmse=1000000.0"]}}
     assert not patch.get("exec_patch_pending") and not patch.get("exec_give_up_reason")
     after = {**state, **patch}
     assert _assertion_violations(after) == [], "a value that stands is not a violation any more"
@@ -319,12 +319,39 @@ async def test_a_value_said_to_be_right_with_the_code_given_back_unchanged_stand
     state = {**_capped_state(), "result_json": {"rmse": 1e6}, "code": "rmse = 1e6"}
     _, patch = await _reflect_with(eng, state, {"code": "rmse = 1e6\n", "values_stand": {"rmse": "right as it is"},
                                                 "patch_summary": "nothing to change"})
-    assert patch["bounds_stand"] == {"rmse": "right as it is"}
+    assert patch["bounds_stand"]["rmse"]["why"] == "right as it is"
     assert not patch.get("exec_patch_pending")
 
 
+@pytest.mark.asyncio
+async def test_a_value_said_to_be_right_with_only_a_comment_added_to_the_code_stands(tmp_path: Path) -> None:
+    """Stored replies that said a value is right gave the code back with a comment on why (3 of 5): the program is the
+    same, so the value stands."""
+    eng = _engine(tmp_path)
+    state = {**_capped_state(), "result_json": {"rmse": 1e6}, "code": "rmse = 1e6"}
+    _, patch = await _reflect_with(eng, state, {
+        "code": "# the scheme's true error at this step size, not a fault\nrmse = 1e6  # as it is\n",
+        "values_stand": {"rmse": "right as it is"}, "patch_summary": "a comment only"})
+    assert patch["bounds_stand"]["rmse"]["why"] == "right as it is"
+    assert not patch.get("exec_patch_pending")
+
+
+@pytest.mark.asyncio
+async def test_a_value_that_stood_is_checked_again_when_later_code_gives_another_value(tmp_path: Path) -> None:
+    """A stand is said of the value the code gave: a later change (another repair, an improve round, a redesign) that
+    gives a worse value at the same place is a finding again, not hidden by the old claim."""
+    eng = _engine(tmp_path)
+    state = {**_capped_state(), "result_json": {"rmse": 1e6}, "code": "rmse = 1e6"}
+    _, patch = await _reflect_with(eng, state, {"values_stand": {"rmse": "right as it is"}, "patch_summary": "right"})
+    after = {**state, **patch}
+    assert _assertion_violations(after) == []
+    later = {**after, "result_json": {"rmse": 5e7}, "code": "rmse = 5e7"}
+    assert [v.kind for v in _assertion_violations(later)] == ["out_of_range"]
+
+
 def test_a_value_that_stands_is_still_a_violation_when_only_its_name_is_missing() -> None:
-    state = {"design": RMSE_MAX, "result_json": {}, "bounds_stand": {"rmse": "right"}, "bounded_seen": ["rmse"]}
+    state = {"design": RMSE_MAX, "result_json": {}, "bounds_stand": {"rmse": {"why": "right", "at": ["rmse=1000000.0"]}},
+             "bounded_seen": ["rmse"]}
     assert [v.kind for v in _assertion_violations(state)] == ["missing"]
 
 
