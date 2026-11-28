@@ -10,7 +10,8 @@ from .engine_base import (  # noqa: F401
     Any, ExecutionResult, Path, QuestState, RepairForAgent, _AgentLines, _FIGURE_SUFFIXES, _FI_MPL_PREAMBLE,
     _SEARCH_REFLECT_ANALYSIS, _SEARCH_REFLECT_SIMULATE, _SPLIT_REFLECT_ANALYSIS, _SPLIT_REFLECT_SIMULATE,
     _STOPPED_BEFORE_THE_STUDY, _analysis_frame, _assertion_violations, _assertion_warnings, _attempts, _stand_quantity,
-    _stand_key, _bounded_seen_after, _changelog, _code_names_replicate_seed, _code_project, _deps_to_warmup_modules,
+    _stand_key, _stood, _bounded_seen_after, _changelog, _code_names_replicate_seed, _code_project,
+    _deps_to_warmup_modules,
     _experiment_deps, _extract_result_json, _figdata, _figure_label_found, _figure_overlap_directive,
     _figure_overlap_findings, _format_clarify, _format_reflect_history, _gate_receipt, _in_run, _is_degenerate_result,
     _manifest_repair_budget, _numeric, _one_line, _optim, _optimise, _optimise_search, _outside_run,
@@ -2270,10 +2271,11 @@ class RunStageMixin:
             # Each stand is held to the places and values it was said of, so code that later gives another value there
             # (another repair, an improve round, a redesign) is checked again.
             in_force = self._in_force(state)
-            bounds_stand = dict(state.get("bounds_stand") or {}) if isinstance(state.get("bounds_stand"), dict) else {}
+            old = state.get("bounds_stand")
+            bounds_stand = {q: {"why": str(e.get("why") or ""), "at": sorted(_stood({"bounds_stand": {q: e}}))}
+                            for q, e in (old.items() if isinstance(old, dict) else ()) if isinstance(e, dict)}
             for q, why in stand.items():
-                was = bounds_stand.get(q) if isinstance(bounds_stand.get(q), dict) else {}
-                at = {k for k in (was.get("at") or ()) if isinstance(k, str)} | {
+                at = set((bounds_stand.get(q) or {}).get("at") or ()) | {
                     _stand_key(v, in_force) for v in standing if _stand_quantity(v) == q}
                 bounds_stand[q] = {"why": why, "at": sorted(at)}
             history.append({"iter": attempt_no, "returncode": rc,
@@ -2282,14 +2284,15 @@ class RunStageMixin:
                    **self._bounds_after_repairs(state, standing)}  # type: ignore[arg-type]
             stood = {k for e in bounds_stand.values() for k in e.get("at") or ()}
             if any(_stand_key(v, in_force) not in stood for v in implausible):
-                # Other findings are left as they are with no change to the code: this turn is spent, so a run that
-                # keeps them goes to the end of the repairs and no further.
-                out["exec_reflect_iter"] = iters + bump
+                # Other findings are left as they are with no change to the code: this turn is a repair spent (whatever
+                # the turn was for), so a run that keeps them goes to the end of the repairs and no further.
+                out["exec_reflect_iter"] = iters + 1
             elif (self.config.engine.execute_replicates > 1 and not state.get("result_json_trials")
                   and len(state.get("result_json_replicates") or []) <= 1):
                 # The run's other seeds were not run while a repair was coming: the same code runs again, and its seeds
-                # with it, each checked on its own value. No repair is spent.
+                # with it. The rerun is a repair spent, so a value that changes on every run cannot rerun for ever.
                 out["exec_patch_pending"] = True
+                out["exec_reflect_iter"] = iters + 1
             return out
 
         # A run whose figures merely overlap has a result that stands, so a

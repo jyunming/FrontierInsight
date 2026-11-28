@@ -8231,6 +8231,7 @@ def _assertion_violations(state: "QuestState", memo: Any = None) -> list:
         # (_assertion_warnings), not violations. A value a repair said is right as it is (``bounds_stand``, beyond a
         # range the plan only expected) is kept and marked, and not sent back again while the run gives that same value:
         # code that gives another value there is checked again.
+        # A bound a redesign marks physical is another assertion (``may_equal_bound``), so its key differs.
         stood = _stood(state)
         return [v for v in found if getattr(v, "kind", "") not in _WARNING_KINDS
                 and not (getattr(v, "kind", "") == "out_of_range" and stood and _stand_key(v, state) in stood)]
