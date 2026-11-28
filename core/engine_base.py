@@ -8231,20 +8231,37 @@ def _assertion_violations(state: "QuestState", memo: Any = None) -> list:
         # (_assertion_warnings), not violations. A value a repair said is right as it is (``bounds_stand``, beyond a
         # range the plan only expected) is kept and marked, and not sent back again while the run gives that same value:
         # code that gives another value there is checked again.
-        stood = {k for s in (state.get("bounds_stand") or {}).values() if isinstance(s, dict) for k in s.get("at") or ()}
+        stood = _stood(state)
         return [v for v in found if getattr(v, "kind", "") not in _WARNING_KINDS
-                and not (getattr(v, "kind", "") == "out_of_range" and _stand_key(v) in stood)]
+                and not (getattr(v, "kind", "") == "out_of_range" and stood and _stand_key(v, state) in stood)]
     except Exception:  # noqa: BLE001 - a checker bug must not block a quest
         return []
 
 
-def _stand_key(violation: Any) -> str:
-    """The place and value of a range finding (``<path>=<value>``), as ``bounds_stand`` records what was said to be right."""
+def _stand_key(violation: Any, state: Any) -> str:
+    """What a repair said is right, as ``bounds_stand`` records it: the place and value of a range finding, the bound it
+    broke and the code that gave it (``_code_sha``, set by ``Engine._in_force``), so another value there, a changed bound
+    (one a redesign makes physical) or changed code is checked again."""
     try:
         value = repr(float(getattr(violation, "value", float("nan"))))
     except (TypeError, ValueError):
         value = repr(getattr(violation, "value", None))
-    return f"{getattr(violation, 'path', '')}={value}"
+    code = str((state or {}).get("_code_sha") or "") if isinstance(state, dict) else ""
+    return f"{getattr(violation, 'path', '')}={value} | {getattr(violation, 'assertion', None)!r} | {code}"
+
+
+def _stood(state: Any) -> set[str]:
+    """The keys (:func:`_stand_key`) of every value a repair said is right; a record of another shape (a quest stored by
+    an older FI) is left out, never a reason to drop the other findings."""
+    out: set[str] = set()
+    record = state.get("bounds_stand") if isinstance(state, dict) else None
+    if not isinstance(record, dict):
+        return out
+    for entry in record.values():
+        at = entry.get("at") if isinstance(entry, dict) else None
+        if isinstance(at, (list, tuple)):
+            out.update(k for k in at if isinstance(k, str))
+    return out
 
 
 def _stand_quantity(violation: Any) -> str:

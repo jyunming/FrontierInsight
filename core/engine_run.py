@@ -2269,16 +2269,28 @@ class RunStageMixin:
             standing = [v for v in implausible if _stand_quantity(v) in stand]
             # Each stand is held to the places and values it was said of, so code that later gives another value there
             # (another repair, an improve round, a redesign) is checked again.
-            bounds_stand = dict(state.get("bounds_stand") or {})
+            in_force = self._in_force(state)
+            bounds_stand = dict(state.get("bounds_stand") or {}) if isinstance(state.get("bounds_stand"), dict) else {}
             for q, why in stand.items():
                 was = bounds_stand.get(q) if isinstance(bounds_stand.get(q), dict) else {}
-                at = set(was.get("at") or ()) | {_stand_key(v) for v in standing if _stand_quantity(v) == q}
+                at = {k for k in (was.get("at") or ()) if isinstance(k, str)} | {
+                    _stand_key(v, in_force) for v in standing if _stand_quantity(v) == q}
                 bounds_stand[q] = {"why": why, "at": sorted(at)}
             history.append({"iter": attempt_no, "returncode": rc,
                             "patch_summary": "(values stand: " + ", ".join(sorted(stand)) + ")"})
-            # Only values that stand (the code is as it ran): nothing to change, and no repair is spent on a run to come.
-            return {"bounds_stand": bounds_stand, "exec_reflect_history": history,
-                    **self._bounds_after_repairs(state, standing)}  # type: ignore[arg-type]
+            out = {"bounds_stand": bounds_stand, "exec_reflect_history": history,
+                   **self._bounds_after_repairs(state, standing)}  # type: ignore[arg-type]
+            stood = {k for e in bounds_stand.values() for k in e.get("at") or ()}
+            if any(_stand_key(v, in_force) not in stood for v in implausible):
+                # Other findings are left as they are with no change to the code: this turn is spent, so a run that
+                # keeps them goes to the end of the repairs and no further.
+                out["exec_reflect_iter"] = iters + bump
+            elif (self.config.engine.execute_replicates > 1 and not state.get("result_json_trials")
+                  and len(state.get("result_json_replicates") or []) <= 1):
+                # The run's other seeds were not run while a repair was coming: the same code runs again, and its seeds
+                # with it, each checked on its own value. No repair is spent.
+                out["exec_patch_pending"] = True
+            return out
 
         # A run whose figures merely overlap has a result that stands, so a
         # refusal, an empty answer or a redraw that is not Python leaves the
