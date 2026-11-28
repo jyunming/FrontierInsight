@@ -252,6 +252,68 @@ async def _reflect_prompt(eng: Engine, state: dict) -> tuple[str, dict]:
     return seen.get("prompt", ""), patch
 
 
+async def _reflect_with(eng: Engine, state: dict, reply: dict) -> tuple[str, dict]:
+    seen: dict = {}
+
+    async def fake_chat(prompt, *, node=None):  # noqa: ANN001
+        seen["prompt"] = prompt
+        return json.dumps(reply)
+
+    eng._chat = fake_chat  # type: ignore[assignment]
+    patch = await eng._node_execute_reflect(state)  # type: ignore[arg-type]
+    return seen.get("prompt", ""), patch
+
+
+@pytest.mark.asyncio
+async def test_the_repair_request_says_a_true_value_outside_the_plans_range_stays(tmp_path: Path) -> None:
+    """Stored studies: 5 of 12 whose value 'came back in range' had a correct value set to null, as the request told the
+    model to do for a value the method genuinely gives (old wording: "emit null for that value")."""
+    state = {**_capped_state(), "result_json": {"rmse": 1e6}, "code": "rmse = 1e6"}
+    prompt, _ = await _reflect_prompt(_engine(tmp_path), state)
+    assert "values_stand" in prompt and "the plan's estimate" in prompt
+    assert "emit null for that value" not in prompt
+
+
+@pytest.mark.asyncio
+async def test_a_value_the_repair_says_is_right_is_kept_marked_and_not_sent_back(tmp_path: Path) -> None:
+    eng = _engine(tmp_path)
+    state = {**_capped_state(), "result_json": {"rmse": 1e6}, "code": "rmse = 1e6"}
+    _, patch = await _reflect_with(eng, state, {"values_stand": {"rmse": "the scheme's true error at this step size"},
+                                                "patch_summary": "the value is right"})
+    assert patch["bounds_stand"] == {"rmse": "the scheme's true error at this step size"}
+    assert not patch.get("exec_patch_pending") and not patch.get("exec_give_up_reason")
+    after = {**state, **patch}
+    assert _assertion_violations(after) == [], "a value that stands is not a violation any more"
+    assert eng._route_after_execute_reflect(after) == "proceed"
+    record = json.loads((eng.quest_root / "needs" / "RESULT_CHECK.json").read_text(encoding="utf-8"))
+    assert "rmse" in json.dumps(record.get("kept_bound_breaks")), "kept and marked as outside the plan's range"
+    assert after["result_json"] == {"rmse": 1e6}, "the value is not taken out"
+
+
+@pytest.mark.asyncio
+async def test_a_value_beyond_its_physical_bound_cannot_stand(tmp_path: Path) -> None:
+    eng = _engine(tmp_path)
+    design = {**RMSE_MAX, "protocol": {"metrics": [{"id": "rmse", "range": {"min": 0, "max": 10, "physical": True}}]}}
+    state = {**_capped_state(), "design": design, "result_json": {"rmse": 1e6}, "code": "rmse = 1e6"}
+    _, patch = await _reflect_with(eng, state, {"values_stand": {"rmse": "it is right"}, "patch_summary": "x"})
+    assert "bounds_stand" not in patch
+
+
+@pytest.mark.asyncio
+async def test_a_value_that_stands_beside_a_fix_keeps_the_fix(tmp_path: Path) -> None:
+    eng = _engine(tmp_path)
+    state = {**_capped_state(), "result_json": {"rmse": 1e6}, "code": "rmse = 1e6"}
+    _, patch = await _reflect_with(eng, state, {
+        "code": 'print("RESULT_JSON: {\\"rmse\\": 1000000.0}")', "values_stand": {"rmse": "right as it is"},
+        "patch_summary": "an unrelated fix"})
+    assert patch["exec_patch_pending"] is True and patch["bounds_stand"] == {"rmse": "right as it is"}
+
+
+def test_a_value_that_stands_is_still_a_violation_when_only_its_name_is_missing() -> None:
+    state = {"design": RMSE_MAX, "result_json": {}, "bounds_stand": {"rmse": "right"}, "bounded_seen": ["rmse"]}
+    assert [v.kind for v in _assertion_violations(state)] == ["missing"]
+
+
 @pytest.mark.asyncio
 async def test_repair_prompt_names_the_bound_and_forbids_the_cap(tmp_path: Path) -> None:
     """The model used to see rc=0 and nothing else, so it invented a bug."""

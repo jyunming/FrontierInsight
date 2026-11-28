@@ -457,6 +457,9 @@ class QuestState(TypedDict, total=False):
     gate_repairs: int
     exec_reflect_history: list[dict[str, Any]]
     exec_give_up_reason: str
+    # Quantities beyond a range the plan only expected that a repair said are right as they are, with its reason: kept,
+    # marked, and not sent back again (core/engine_run.py ``_values_that_stand``).
+    bounds_stand: dict[str, str]
     # The quest stopped with no paper (``needs/STUCK.json``): what it could not do and what it tried.
     stuck: dict[str, Any]
     # True from the moment the reflect node writes a patch until ``execute``
@@ -8225,10 +8228,18 @@ def _assertion_violations(state: "QuestState", memo: Any = None) -> list:
         # reported cannot quietly disappear. See core/plausibility.py for both.
         found = _checked(state, memo)
         # A value on a constant the script caps at, and a result on its edge or bound, are warnings
-        # (_assertion_warnings), not violations.
-        return [v for v in found if getattr(v, "kind", "") not in _WARNING_KINDS]
+        # (_assertion_warnings), not violations. A value a repair said is right as it is (``bounds_stand``, beyond a
+        # range the plan only expected) is kept and marked, and never sent back again.
+        stand = state.get("bounds_stand") or {}
+        return [v for v in found if getattr(v, "kind", "") not in _WARNING_KINDS
+                and not (getattr(v, "kind", "") == "out_of_range" and _stand_quantity(v) in stand)]
     except Exception:  # noqa: BLE001 - a checker bug must not block a quest
         return []
+
+
+def _stand_quantity(violation: Any) -> str:
+    """The quantity a range finding is about (the last part of its assertion's path), as ``bounds_stand`` names it."""
+    return str(getattr(getattr(violation, "assertion", None), "path", "") or "").rsplit(".", 1)[-1].strip()
 
 
 def _assertion_warnings(state: "QuestState", memo: Any = None) -> list:

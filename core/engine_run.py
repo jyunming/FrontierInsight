@@ -9,7 +9,7 @@ from __future__ import annotations
 from .engine_base import (  # noqa: F401
     Any, ExecutionResult, Path, QuestState, RepairForAgent, _AgentLines, _FIGURE_SUFFIXES, _FI_MPL_PREAMBLE,
     _SEARCH_REFLECT_ANALYSIS, _SEARCH_REFLECT_SIMULATE, _SPLIT_REFLECT_ANALYSIS, _SPLIT_REFLECT_SIMULATE,
-    _STOPPED_BEFORE_THE_STUDY, _analysis_frame, _assertion_violations, _assertion_warnings, _attempts,
+    _STOPPED_BEFORE_THE_STUDY, _analysis_frame, _assertion_violations, _assertion_warnings, _attempts, _stand_quantity,
     _bounded_seen_after, _changelog, _code_names_replicate_seed, _code_project, _deps_to_warmup_modules,
     _experiment_deps, _extract_result_json, _figdata, _figure_label_found, _figure_overlap_directive,
     _figure_overlap_findings, _format_clarify, _format_reflect_history, _gate_receipt, _in_run, _is_degenerate_result,
@@ -1789,6 +1789,28 @@ class RunStageMixin:
         patch.update(self._figures_after_taken_out({**state, **patch}))  # type: ignore[arg-type]
         return patch
 
+    def _values_that_stand(self, state: QuestState, parsed: Any, implausible: list[Any]) -> dict[str, str]:
+        """The quantities the repair reply names under ``values_stand`` (the value is what the method gives; the plan's
+        range was its estimate) among those flagged beyond a declared range, with the reason it gives. A quantity beyond
+        the bound the plan flags as physical cannot stand (:func:`core.result_checks.bound_breaks` leaves it out), nor
+        can one only missing or only on a bound. ``{}`` when the reply names none of them."""
+        said = parsed.get("values_stand") if isinstance(parsed, dict) else None
+        if not isinstance(said, dict) or not said:
+            return {}
+        from . import result_checks as _result_checks
+
+        try:
+            breaks = _result_checks.bound_breaks(implausible, self._in_force(state).get("design") or {})
+        except Exception:  # noqa: BLE001 -- what cannot be decided does not stand
+            return {}
+        may = {b.quantity for b in breaks if not b.leave_out}
+        out: dict[str, str] = {}
+        for name, why in said.items():
+            q = str(name).rsplit(".", 1)[-1].strip()
+            if q in may and str(why or "").strip():
+                out[q] = str(why).strip()[:400]
+        return out
+
     def _removed_by_fi(self, violation: Any) -> bool:
         """Whether ``violation`` is a bounded quantity FI's own record took out of the results (``needs/RESULT_CHECK.json``,
         the typed-number record): it is gone on purpose, so a repair asking for it again would undo FI's check."""
@@ -2067,10 +2089,14 @@ class RunStageMixin:
                 + "\n".join(f"- {v.describe()}" for v in implausible[:10])
                 + "\n\nFind the cause before changing anything. If it is a bug "
                 "(wrong units, a factor of two, a sign error, a mis-set "
-                "parameter), fix it. If the value is genuinely what the method "
-                "produces here (a scheme that diverges at this step size, an "
-                "unstable fit), that is a finding, not a bug: emit null for that "
-                "value and say why under \"why_missing\" (for example \"why_missing\": {\"<name>\": \"diverged\"}). "
+                "parameter), fix it. A declared range is the plan's estimate, not a "
+                "fact: if a value is a finite number the method genuinely gives here, "
+                "it is a result. Do not change the code for it, and do not set it to "
+                "null or leave it out; name it under \"values_stand\" with the reason "
+                "(\"values_stand\": {\"<name>\": \"<why this value is right>\"}), and FI "
+                "keeps it and marks it as outside the range the plan expected. Emit null "
+                "with the reason under \"why_missing\" only where the method gives no "
+                "finite value (it diverges, a fit fails). "
                 "NEVER clamp, cap or clip a result to the bound or replace it "
                 "with any constant: a capped value is reported as a capped number, and "
                 "it would state something false."
@@ -2207,6 +2233,21 @@ class RunStageMixin:
             )
             return spent
         parsed = _repair_reply_json(text, node="execute_reflect")
+        stand = self._values_that_stand(state, parsed, implausible) if rc == 0 and has_result_json else {}
+        if stand:
+            self._log.warning(
+                "[execute_reflect] the repair says these values are right as they are; FI keeps them and marks them "
+                "outside the range the plan expected: %s", "; ".join(f"{q} ({why[:120]})" for q, why in stand.items()))
+            bounds_stand = {**(state.get("bounds_stand") or {}), **stand}
+            standing = [v for v in implausible if _stand_quantity(v) in stand]
+            history.append({"iter": attempt_no, "returncode": rc,
+                            "patch_summary": "(values stand: " + ", ".join(sorted(stand)) + ")"})
+            if not ((parsed.get("code") or "").strip() or str(parsed.get("functions") or "").strip()):
+                # Only values that stand: nothing to change in the code, and no repair is spent on a run to come.
+                return {"bounds_stand": bounds_stand, "exec_reflect_history": history,
+                        **self._bounds_after_repairs(state, standing)}  # type: ignore[arg-type]
+            spent = {**spent, "bounds_stand": bounds_stand}
+            self._bounds_after_repairs(state, standing)
 
         # A run whose figures merely overlap has a result that stands, so a
         # refusal, an empty answer or a redraw that is not Python leaves the
