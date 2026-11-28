@@ -122,13 +122,16 @@ def check_words(check: str) -> str:
     check before the run ``before_run:<check>``), in plain words."""
     if check.startswith(BEFORE_RUN + ":"):
         return _CHECK_WORDS.get(check.split(":")[1]) or _CHECK_WORDS[BEFORE_RUN]
+    base, _, about = check.partition(":")
+    if about and base in _SITE:
+        return f"{_SITE[base]} ({about})"
     return _CHECK_WORDS.get(check) or _SITE.get(check) or check
 
 
 def _from_gate(check: str) -> bool:
     """A check the gate reports by stopping at it (a refused repair's node, ``run``, a check before the run that sent the
     code back): it is never seen to pass, so a later round that gets past it counts as having fixed it."""
-    return check in ("run", "two_scripts") or check.startswith(BEFORE_RUN) or writes_code(check)
+    return check in ("run", "two_scripts") or check.startswith(BEFORE_RUN) or writes_code(check.split(":", 1)[0])
 
 
 #: The checks before the run that send the code back (``exec_result["check"]`` of ``Engine._code_review_failed_run``):
@@ -236,9 +239,17 @@ class RepairForAgent(BaseException):
     """A check asked for the code to be repaired while the code is the coding agent's. A ``BaseException`` so that the
     ``except Exception`` a check keeps for a failed model call does not take it for one: it reaches the agent loop."""
 
-    def __init__(self, node: str) -> None:
+    def __init__(self, node: str, about: str = "") -> None:
         super().__init__(node)
         self.node = node
+        self.about = about
+
+    @property
+    def check(self) -> str:
+        """The name the agent loop judges this under (:func:`compare_rounds`): ``<node>:<what it is about>`` when the check
+        names what it found wrong (the function a second version shows is wrong), so a round that fixes that one and meets
+        the next has made progress, and the same one again has not; ``<node>`` alone otherwise."""
+        return f"{self.node}:{self.about}" if self.about else self.node
 
     @property
     def what(self) -> str:
@@ -646,7 +657,7 @@ class AgentBuildMixin:
         try:
             stop, oracle_code, repaired = await self._gate_pass(state, py, exec_env, seed_path)  # type: ignore[attr-defined]
         except RepairForAgent as asked:
-            checks[asked.node] = False
+            checks[asked.check] = False
             found.append(f"{asked.what} did not pass.")
             found.extend(without_numbers(line) for line in lines.lines[-6:])
             stop = None

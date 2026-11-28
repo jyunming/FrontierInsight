@@ -495,6 +495,7 @@ async def test_agent_written_code_gets_a_second_version_and_a_wrong_first_one_go
     with pytest.raises(RepairForAgent) as asked:
         await engine._second_version_gate(STATE, None, None)
     assert asked.value.node == SECOND_VERSION_REPAIR and "second, independently written version" in asked.value.what
+    assert asked.value.about == "count_cycles", "the function it shows wrong is named, so the next one is progress"
     assert model.read_text(encoding="utf-8") == wrong, "FI does not change the agent's code"
     entry = second_impl.load(engine.quest_root)["functions"]["count_cycles"]
     assert entry["status"] == second_impl.WORKING and "pending" not in entry and "repair_pending" not in entry
