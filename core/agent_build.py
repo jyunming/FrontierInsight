@@ -131,7 +131,20 @@ def check_words(check: str) -> str:
 def _from_gate(check: str) -> bool:
     """A check the gate reports by stopping at it (a refused repair's node, ``run``, a check before the run that sent the
     code back): it is never seen to pass, so a later round that gets past it counts as having fixed it."""
-    return check in ("run", "two_scripts") or check.startswith(BEFORE_RUN) or writes_code(check.split(":", 1)[0])
+    if check.split(":", 1)[0] == SECOND_VERSION_REPAIR:
+        return False  # seen to pass in FI's record of the comparison (:func:`second_versions_agreed`), never by absence
+    return check in ("run", "two_scripts") or check.startswith(BEFORE_RUN) or writes_code(check)
+
+
+def second_versions_agreed(quest_root: Path) -> dict[str, bool]:
+    """``{second_impl.repair:<function>: True}`` for every function FI's record of the second versions says agrees with
+    its second version now. A function shown wrong counts as fixed only so: not when a round stopped at an earlier check
+    before it was compared again, nor when the function was removed (it is then never compared, so never agrees)."""
+    from . import second_impl as _second_impl
+
+    funcs = (_second_impl.load(quest_root).get("functions") or {})
+    return {f"{SECOND_VERSION_REPAIR}:{name}": True for name, e in funcs.items()
+            if isinstance(e, dict) and e.get("status") == _second_impl.AGREE}
 
 
 #: The checks before the run that send the code back (``exec_result["check"]`` of ``Engine._code_review_failed_run``):
@@ -726,6 +739,8 @@ class AgentBuildMixin:
             if layout is not None and self._script_layout(state) != layout:  # type: ignore[attr-defined]
                 return LAYOUT_CHANGED, None, False
             passed, found, checks = await self._agent_judge(state, py, exec_env, seed_path)
+            if passed is None:
+                checks = {**second_versions_agreed(self.quest_root), **checks}  # type: ignore[attr-defined]
             n = coder.rounds_made()
             earlier = [r for r in judged_rounds(self.quest_root) if r[0] < n]  # type: ignore[attr-defined]
             compared = compare_rounds(earlier, checks) if passed is None else None

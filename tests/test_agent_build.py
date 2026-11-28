@@ -434,19 +434,45 @@ def test_a_break_followed_by_another_round_that_is_not_progress_stops(tmp_path: 
     assert len(agent.prompts) == 3
 
 
-def test_a_round_that_fixes_the_function_a_second_version_showed_wrong_and_meets_another_has_made_progress() -> None:
+def _second_versions(root: Path, statuses: dict[str, str]) -> dict[str, bool]:
+    from core import second_impl
+
+    second_impl.save(root, {"functions": {n: {"status": st} for n, st in statuses.items()}, "calls": 0})
+    return ab.second_versions_agreed(root)
+
+
+def test_a_round_that_fixes_the_function_a_second_version_showed_wrong_and_meets_another_has_made_progress(
+        tmp_path: Path) -> None:
     """A real study stopped at round 3 of 5 as 'no progress': round 2's second version showed one function wrong, round 3
-    fixed it and the second version then showed another one wrong, and both were judged as the one check."""
+    fixed it (FI's record: it agrees now) and the second version then showed another one wrong, and both were judged as
+    the one check."""
     first = ab.RepairForAgent(ab.SECOND_VERSION_REPAIR, about="count_dist")
     second = ab.RepairForAgent(ab.SECOND_VERSION_REPAIR, about="integrate_rate")
     assert first.check != second.check and first.node == second.node == ab.SECOND_VERSION_REPAIR
     earlier = [(2, {first.check: False, "implement_seed": True})]
-    moved_on = ab.compare_rounds(earlier, {second.check: False, "implement_seed": True})
-    assert moved_on["newly_passed"] == [first.check], "the function shown wrong before was got past"
-    again = ab.compare_rounds(earlier, {first.check: False, "implement_seed": True})
-    assert again["newly_passed"] == [], "the same function shown wrong again is no progress"
+    now = {**_second_versions(tmp_path, {"count_dist": "agree", "integrate_rate": "working"}),
+           second.check: False, "implement_seed": True}
+    assert ab.compare_rounds(earlier, now)["newly_passed"] == [first.check]
+    again = {**_second_versions(tmp_path, {"count_dist": "working"}), first.check: False, "implement_seed": True}
+    assert ab.compare_rounds(earlier, again)["newly_passed"] == [], "the same function shown wrong again is no progress"
     assert "integrate_rate" in ab.check_words(second.check) and "second, independently written" in ab.check_words(second.check)
     assert ab.RepairForAgent("implement").check == "implement"
+
+
+@pytest.mark.parametrize("statuses", [{"count_dist": "working"}, {}],
+                         ids=["stopped at an earlier check before it was compared again", "the function was removed"])
+def test_a_function_a_second_version_showed_wrong_is_fixed_only_when_it_agrees_again(
+        tmp_path: Path, statuses: dict[str, str]) -> None:
+    """Not compared again (a round stopped at another check first) or no longer there: its mismatch is not got past."""
+    first = ab.RepairForAgent(ab.SECOND_VERSION_REPAIR, about="count_dist")
+    now = {**_second_versions(tmp_path, statuses), "implement_protocol": False}
+    assert first.check not in ab.compare_rounds([(1, {first.check: False})], now)["newly_passed"]
+
+
+def test_a_second_version_mismatch_saved_by_an_older_fi_is_not_taken_as_fixed_by_its_absence() -> None:
+    """An older record names every mismatch alike: a later mismatch of any function is not progress over it."""
+    later = {ab.RepairForAgent(ab.SECOND_VERSION_REPAIR, about="count_dist").check: False}
+    assert ab.compare_rounds([(1, {ab.SECOND_VERSION_REPAIR: False})], later)["newly_passed"] == []
 
 
 def test_the_best_earlier_round_has_the_fewest_failing_checks_and_the_gate_is_passed_by_getting_past_it() -> None:
