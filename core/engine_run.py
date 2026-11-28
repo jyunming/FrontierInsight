@@ -9,8 +9,9 @@ from __future__ import annotations
 from .engine_base import (  # noqa: F401
     Any, ExecutionResult, Path, QuestState, RepairForAgent, _AgentLines, _FIGURE_SUFFIXES, _FI_MPL_PREAMBLE,
     _SEARCH_REFLECT_ANALYSIS, _SEARCH_REFLECT_SIMULATE, _SPLIT_REFLECT_ANALYSIS, _SPLIT_REFLECT_SIMULATE,
-    _STOPPED_BEFORE_THE_STUDY, _analysis_frame, _assertion_violations, _assertion_warnings, _attempts,
-    _bounded_seen_after, _changelog, _code_names_replicate_seed, _code_project, _deps_to_warmup_modules,
+    _STOPPED_BEFORE_THE_STUDY, _analysis_frame, _assertion_violations, _assertion_warnings, _attempts, _stand_quantity,
+    _stand_key, _stood, _bounded_seen_after, _changelog, _code_names_replicate_seed, _code_project,
+    _deps_to_warmup_modules,
     _experiment_deps, _extract_result_json, _figdata, _figure_label_found, _figure_overlap_directive,
     _figure_overlap_findings, _format_clarify, _format_reflect_history, _gate_receipt, _in_run, _is_degenerate_result,
     _manifest_repair_budget, _numeric, _one_line, _optim, _optimise, _optimise_search, _outside_run,
@@ -1789,6 +1790,48 @@ class RunStageMixin:
         patch.update(self._figures_after_taken_out({**state, **patch}))  # type: ignore[arg-type]
         return patch
 
+    def _values_that_stand(self, state: QuestState, parsed: Any, implausible: list[Any]) -> dict[str, str]:
+        """The quantities the repair reply names under ``values_stand`` (the value is what the method gives; the plan's
+        range was its estimate) among those flagged beyond a declared range, with the reason it gives. A quantity beyond
+        the bound the plan flags as physical cannot stand (:func:`core.result_checks.bound_breaks` leaves it out), nor
+        can one only missing or only on a bound. ``{}`` when the reply names none of them."""
+        said = parsed.get("values_stand") if isinstance(parsed, dict) else None
+        if not isinstance(said, dict) or not said:
+            return {}
+        from . import result_checks as _result_checks
+
+        try:
+            breaks = _result_checks.bound_breaks(implausible, self._in_force(state).get("design") or {})
+        except Exception:  # noqa: BLE001 -- what cannot be decided does not stand
+            return {}
+        may = {b.quantity for b in breaks if not b.leave_out}
+        out: dict[str, str] = {}
+        for name, why in said.items():
+            q = str(name).rsplit(".", 1)[-1].strip()
+            if q in may and str(why or "").strip():
+                out[q] = str(why).strip()[:400]
+        return out
+
+    def _reply_changes_code(self, state: QuestState, parsed: Any, script_code: str) -> bool:
+        """Whether a repair reply changes the code that ran: the script it makes (its ``code``, or its ``functions`` put
+        into ``script_code``) is another program than ``script_code`` once comments and layout are set aside, or a
+        package file differs from the one on disk. A reply that gives the code back with a comment added, as replies
+        that say a value is right often do, changes nothing."""
+        import ast
+
+        from . import script_reply as _script_reply
+
+        if not isinstance(parsed, dict):
+            return False
+        try:
+            if (str(parsed.get("code") or "").strip() or str(parsed.get("functions") or "").strip()):
+                made = _script_reply.resolve(script_code, parsed.get("code") or "", parsed.get("functions") or "").code
+                if not made.strip() or ast.dump(ast.parse(made)) != ast.dump(ast.parse(script_code)):
+                    return True
+            return bool(self._package_repair_files(state, parsed))
+        except Exception:  # noqa: BLE001 -- what cannot be read is taken as a change (the value is checked again)
+            return True
+
     def _removed_by_fi(self, violation: Any) -> bool:
         """Whether ``violation`` is a bounded quantity FI's own record took out of the results (``needs/RESULT_CHECK.json``,
         the typed-number record): it is gone on purpose, so a repair asking for it again would undo FI's check."""
@@ -2067,10 +2110,14 @@ class RunStageMixin:
                 + "\n".join(f"- {v.describe()}" for v in implausible[:10])
                 + "\n\nFind the cause before changing anything. If it is a bug "
                 "(wrong units, a factor of two, a sign error, a mis-set "
-                "parameter), fix it. If the value is genuinely what the method "
-                "produces here (a scheme that diverges at this step size, an "
-                "unstable fit), that is a finding, not a bug: emit null for that "
-                "value and say why under \"why_missing\" (for example \"why_missing\": {\"<name>\": \"diverged\"}). "
+                "parameter), fix it. A declared range is the plan's estimate, not a "
+                "fact: if a value is a finite number the method genuinely gives here, "
+                "it is a result. Do not change the code for it, and do not set it to "
+                "null or leave it out; name it under \"values_stand\" with the reason "
+                "(\"values_stand\": {\"<name>\": \"<why this value is right>\"}), and FI "
+                "keeps it and marks it as outside the range the plan expected. Emit null "
+                "with the reason under \"why_missing\" only where the method gives no "
+                "finite value (it diverges, a fit fails). "
                 "NEVER clamp, cap or clip a result to the bound or replace it "
                 "with any constant: a capped value is reported as a capped number, and "
                 "it would state something false."
@@ -2207,6 +2254,46 @@ class RunStageMixin:
             )
             return spent
         parsed = _repair_reply_json(text, node="execute_reflect")
+        stand = self._values_that_stand(state, parsed, implausible) if rc == 0 and has_result_json else {}
+        if stand and self._reply_changes_code(state, parsed, script_code):
+            # A value is said to be right only of the code that gave it: a reply that also changes the code is taken
+            # as a repair, and the changed code's values are checked again (a value it still gives beyond the range
+            # can stand on the next turn, with the code as it is then).
+            self._log.warning(
+                "[execute_reflect] the repair says these values are right as they are but also changes the code; the "
+                "changed code's values are checked again: %s", ", ".join(sorted(stand)))
+            stand = {}
+        if stand:
+            self._log.warning(
+                "[execute_reflect] the repair says these values are right as they are; FI keeps them and marks them "
+                "outside the range the plan expected: %s", "; ".join(f"{q} ({why[:120]})" for q, why in stand.items()))
+            standing = [v for v in implausible if _stand_quantity(v) in stand]
+            # Each stand is held to the places and values it was said of, so code that later gives another value there
+            # (another repair, an improve round, a redesign) is checked again.
+            in_force = self._in_force(state)
+            old = state.get("bounds_stand")
+            bounds_stand = {q: {"why": str(e.get("why") or ""), "at": sorted(_stood({"bounds_stand": {q: e}}))}
+                            for q, e in (old.items() if isinstance(old, dict) else ()) if isinstance(e, dict)}
+            for q, why in stand.items():
+                at = set((bounds_stand.get(q) or {}).get("at") or ()) | {
+                    _stand_key(v, in_force) for v in standing if _stand_quantity(v) == q}
+                bounds_stand[q] = {"why": why, "at": sorted(at)}
+            history.append({"iter": attempt_no, "returncode": rc,
+                            "patch_summary": "(values stand: " + ", ".join(sorted(stand)) + ")"})
+            out = {"bounds_stand": bounds_stand, "exec_reflect_history": history,
+                   **self._bounds_after_repairs(state, standing)}  # type: ignore[arg-type]
+            stood = {k for e in bounds_stand.values() for k in e.get("at") or ()}
+            if any(_stand_key(v, in_force) not in stood for v in implausible):
+                # Other findings are left as they are with no change to the code: this turn is a repair spent (whatever
+                # the turn was for), so a run that keeps them goes to the end of the repairs and no further.
+                out["exec_reflect_iter"] = iters + 1
+            elif (self.config.engine.execute_replicates > 1 and not state.get("result_json_trials")
+                  and len(state.get("result_json_replicates") or []) <= 1):
+                # The run's other seeds were not run while a repair was coming: the same code runs again, and its seeds
+                # with it. The rerun is a repair spent, so a value that changes on every run cannot rerun for ever.
+                out["exec_patch_pending"] = True
+                out["exec_reflect_iter"] = iters + 1
+            return out
 
         # A run whose figures merely overlap has a result that stands, so a
         # refusal, an empty answer or a redraw that is not Python leaves the

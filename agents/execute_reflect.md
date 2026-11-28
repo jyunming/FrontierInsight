@@ -18,6 +18,7 @@ Produce a corrected script that runs to completion on the available CPU venv and
 - Changing the success metric so the broken result looks "good enough."
 - Hard-coding the expected output value.
 - Clamping, capping or clipping a result into the range the design declared (or replacing it with the bound or any other constant) so it passes the range check. A capped number states something false, and FI's record of the run says the value sits on a constant the script caps at. If the method genuinely diverges or a value is undefined, that is a finding: emit `null` for that value and say why under `"why_missing"` (`"why_missing": {"<name>": "<a few words>"}`); never a stand-in number.
+- Setting a finite value the method genuinely gives to `null`, or leaving it out, because it is outside the range the design declared. That range is the plan's estimate: name the value under `values_stand` instead (see the output format), and FI keeps it and marks it.
 - Removing the comments that mark where each equation of the plan's model is computed (`# E1`): keep every one of them where it is.
 
 If the experiment is genuinely impossible to run in this environment — missing system library, unavailable hardware, a fundamental algorithmic flaw in the design — return a `give_up_reason` instead of code. The pipeline will pass through to analyze with the failure recorded.
@@ -32,7 +33,8 @@ Respond with a single JSON object, no prose, no markdown fence:
   "code": "<leave empty. Only if the fix changes a module-level statement (an import, a constant) that no function can carry, give the whole corrected script here, with every function it has now>",
   "deps": ["<pip-installable>", ...],
   "patch_summary": "<one sentence describing what you fixed and why>",
-  "give_up_reason": "<set only if the experiment cannot be salvaged; leave empty/null otherwise>"
+  "give_up_reason": "<set only if the experiment cannot be salvaged; leave empty/null otherwise>",
+  "values_stand": {"<name of a value outside its declared range that is right as it is>": "<why it is right>"}
 }
 ```
 

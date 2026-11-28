@@ -252,6 +252,196 @@ async def _reflect_prompt(eng: Engine, state: dict) -> tuple[str, dict]:
     return seen.get("prompt", ""), patch
 
 
+async def _reflect_with(eng: Engine, state: dict, reply: dict) -> tuple[str, dict]:
+    seen: dict = {}
+
+    async def fake_chat(prompt, *, node=None):  # noqa: ANN001
+        seen["prompt"] = prompt
+        return json.dumps(reply)
+
+    eng._chat = fake_chat  # type: ignore[assignment]
+    patch = await eng._node_execute_reflect(state)  # type: ignore[arg-type]
+    return seen.get("prompt", ""), patch
+
+
+@pytest.mark.asyncio
+async def test_the_repair_request_says_a_true_value_outside_the_plans_range_stays(tmp_path: Path) -> None:
+    """Stored studies: 5 of 12 whose value 'came back in range' had a correct value set to null, as the request told the
+    model to do for a value the method genuinely gives (old wording: "emit null for that value")."""
+    state = {**_capped_state(), "result_json": {"rmse": 1e6}, "code": "rmse = 1e6"}
+    prompt, _ = await _reflect_prompt(_engine(tmp_path), state)
+    assert "values_stand" in prompt and "the plan's estimate" in prompt
+    assert "emit null for that value" not in prompt
+
+
+@pytest.mark.asyncio
+async def test_a_value_the_repair_says_is_right_is_kept_marked_and_not_sent_back(tmp_path: Path) -> None:
+    eng = _engine(tmp_path)
+    eng.config.engine.execute_replicates = 1
+    state = {**_capped_state(), "result_json": {"rmse": 1e6}, "code": "rmse = 1e6"}
+    _, patch = await _reflect_with(eng, state, {"values_stand": {"rmse": "the scheme's true error at this step size"},
+                                                "patch_summary": "the value is right"})
+    assert patch["bounds_stand"]["rmse"]["why"] == "the scheme's true error at this step size"
+    assert not patch.get("exec_patch_pending") and not patch.get("exec_give_up_reason")
+    assert "exec_reflect_iter" not in patch, "no repair is spent"
+    after = {**state, **patch}
+    assert _assertion_violations(eng._in_force(after)) == [], "a value that stands is not a violation any more"
+    assert eng._route_after_execute_reflect(after) == "proceed"
+    record = json.loads((eng.quest_root / "needs" / "RESULT_CHECK.json").read_text(encoding="utf-8"))
+    assert "rmse" in json.dumps(record.get("kept_bound_breaks")), "kept and marked as outside the plan's range"
+    assert after["result_json"] == {"rmse": 1e6}, "the value is not taken out"
+
+
+@pytest.mark.asyncio
+async def test_a_value_that_stands_runs_again_for_the_seeds_skipped_while_a_repair_was_coming(tmp_path: Path) -> None:
+    """The run's other seeds are skipped while a repair is coming; a value that stands needs no repair, so the same
+    code runs again and its seeds with it."""
+    eng = _engine(tmp_path)
+    eng.config.engine.execute_replicates = 3
+    state = {**_capped_state(), "result_json": {"rmse": 1e6}, "code": "rmse = 1e6", "result_json_replicates": []}
+    _, patch = await _reflect_with(eng, state, {"values_stand": {"rmse": "right"}, "patch_summary": "right"})
+    assert patch["exec_patch_pending"] is True
+    assert patch["exec_reflect_iter"] == 1, "the rerun is a repair spent: a value that changes on every run cannot loop"
+    after = {**state, **patch}
+    assert _assertion_violations(eng._in_force(after)) == [], "the rerun of the same code is not sent back for it"
+
+
+@pytest.mark.asyncio
+async def test_a_turn_that_lets_only_some_findings_stand_is_spent(tmp_path: Path) -> None:
+    """Two values beyond their ranges, one said to be right and no change to the code: the other is left as it was, so
+    the turn counts against the repairs and the reruns of the same code stop at their end."""
+    eng = _engine(tmp_path)
+    design = {"result_assertions": [{"path": "rmse", "min": 0, "max": 10, "unit": "", "reason": "x"},
+                                    {"path": "bias", "min": 0, "max": 1, "unit": "", "reason": "y"}]}
+    state = {**_capped_state(), "design": design, "result_json": {"rmse": 1e6, "bias": 5.0}, "code": "rmse = 1e6"}
+    _, patch = await _reflect_with(eng, state, {"values_stand": {"rmse": "right"}, "patch_summary": "one is right"})
+    assert patch["bounds_stand"]["rmse"]["why"] == "right"
+    assert patch["exec_reflect_iter"] == int(state.get("exec_reflect_iter") or 0) + 1
+    assert [v.path for v in _assertion_violations(eng._in_force({**state, **patch}))] == ["bias"]
+
+
+@pytest.mark.asyncio
+async def test_a_value_beyond_its_physical_bound_cannot_stand(tmp_path: Path) -> None:
+    eng = _engine(tmp_path)
+    design = {**RMSE_MAX, "protocol": {"metrics": [{"id": "rmse", "range": {"min": 0, "max": 10, "physical": True}}]}}
+    state = {**_capped_state(), "design": design, "result_json": {"rmse": 1e6}, "code": "rmse = 1e6"}
+    _, patch = await _reflect_with(eng, state, {"values_stand": {"rmse": "it is right"}, "patch_summary": "x"})
+    assert "bounds_stand" not in patch
+
+
+@pytest.mark.asyncio
+async def test_a_value_said_to_be_right_beside_a_code_change_is_checked_again(tmp_path: Path) -> None:
+    """A value is right only of the code that gave it: the changed code may give another value, and a standing
+    claim on the old one would let a real fault in the new one through. The change is taken as a repair."""
+    eng = _engine(tmp_path)
+    state = {**_capped_state(), "result_json": {"rmse": 1e6}, "code": "rmse = 1e6"}
+    _, patch = await _reflect_with(eng, state, {
+        "code": 'print("RESULT_JSON: {\\"rmse\\": 1000000.0}")', "values_stand": {"rmse": "right as it is"},
+        "patch_summary": "an unrelated fix"})
+    assert patch["exec_patch_pending"] is True
+    assert "bounds_stand" not in patch
+    assert [v.kind for v in _assertion_violations({**state, **patch})] == ["out_of_range"]
+
+
+@pytest.mark.asyncio
+async def test_a_value_said_to_be_right_with_the_code_given_back_unchanged_stands(tmp_path: Path) -> None:
+    eng = _engine(tmp_path)
+    eng.config.engine.execute_replicates = 1
+    state = {**_capped_state(), "result_json": {"rmse": 1e6}, "code": "rmse = 1e6"}
+    _, patch = await _reflect_with(eng, state, {"code": "rmse = 1e6\n", "values_stand": {"rmse": "right as it is"},
+                                                "patch_summary": "nothing to change"})
+    assert patch["bounds_stand"]["rmse"]["why"] == "right as it is"
+    assert not patch.get("exec_patch_pending")
+
+
+@pytest.mark.asyncio
+async def test_a_value_said_to_be_right_with_only_a_comment_added_to_the_code_stands(tmp_path: Path) -> None:
+    """Stored replies that said a value is right gave the code back with a comment on why (3 of 5): the program is the
+    same, so the value stands."""
+    eng = _engine(tmp_path)
+    eng.config.engine.execute_replicates = 1
+    state = {**_capped_state(), "result_json": {"rmse": 1e6}, "code": "rmse = 1e6"}
+    _, patch = await _reflect_with(eng, state, {
+        "code": "# the scheme's true error at this step size, not a fault\nrmse = 1e6  # as it is\n",
+        "values_stand": {"rmse": "right as it is"}, "patch_summary": "a comment only"})
+    assert patch["bounds_stand"]["rmse"]["why"] == "right as it is"
+    assert not patch.get("exec_patch_pending")
+
+
+@pytest.mark.asyncio
+async def test_a_value_that_stood_is_checked_again_when_later_code_gives_another_value(tmp_path: Path) -> None:
+    """A stand is said of the value the code gave: a later change (another repair, an improve round, a redesign) that
+    gives a worse value at the same place is a finding again, not hidden by the old claim."""
+    eng = _engine(tmp_path)
+    eng.config.engine.execute_replicates = 1
+    state = {**_capped_state(), "result_json": {"rmse": 1e6}, "code": "rmse = 1e6"}
+    _, patch = await _reflect_with(eng, state, {"values_stand": {"rmse": "right as it is"}, "patch_summary": "right"})
+    after = {**state, **patch}
+    assert _assertion_violations(eng._in_force(after)) == []
+    later = {**after, "result_json": {"rmse": 5e7}, "code": "rmse = 5e7"}
+    assert [v.kind for v in _assertion_violations(eng._in_force(later))] == ["out_of_range"]
+
+
+@pytest.mark.asyncio
+async def test_a_value_that_stood_is_checked_again_when_changed_code_gives_the_same_value(tmp_path: Path) -> None:
+    """Changed code that still gives the same number (another fault, the same output) is checked again: a stand holds
+    for the code that gave the value. So is the same value against a bound a redesign made physical."""
+    eng = _engine(tmp_path)
+    eng.config.engine.execute_replicates = 1
+    code = eng.quest_root / "code"
+    code.mkdir(parents=True, exist_ok=True)
+    (code / "simulate.py").write_text("rmse = 1e6\n", encoding="utf-8")
+    state = {**_capped_state(), "result_json": {"rmse": 1e6}, "code": "rmse = 1e6"}
+    _, patch = await _reflect_with(eng, state, {"values_stand": {"rmse": "right as it is"}, "patch_summary": "right"})
+    after = {**state, **patch}
+    assert _assertion_violations(eng._in_force(after)) == []
+    (code / "simulate.py").write_text("rmse = 1e6  # another computation, the same number\nx = 1\n", encoding="utf-8")
+    assert [v.kind for v in _assertion_violations(eng._in_force(after))] == ["out_of_range"]
+    (code / "simulate.py").write_text("rmse = 1e6\n", encoding="utf-8")
+    narrower = {**after, "design": {"result_assertions": [{"path": "rmse", "min": 0, "max": 5, "unit": "", "reason": "z"}]}}
+    assert [v.kind for v in _assertion_violations(eng._in_force(narrower))] == ["out_of_range"]
+
+
+@pytest.mark.asyncio
+async def test_a_stand_does_not_pass_a_bound_a_redesign_made_physical(tmp_path: Path) -> None:
+    eng = _engine(tmp_path)
+    eng.config.engine.execute_replicates = 1
+    expected = {**RMSE_MAX, "protocol": {"metrics": [{"id": "rmse", "range": {"min": 0, "max": 10, "physical": False}}]}}
+    state = {**_capped_state(), "design": expected, "result_json": {"rmse": 1e6}, "code": "rmse = 1e6"}
+    _, patch = await _reflect_with(eng, state, {"values_stand": {"rmse": "right as it is"}, "patch_summary": "right"})
+    after = {**state, **patch}
+    assert after["bounds_stand"]["rmse"]["at"], "the value stood against the range the plan expected"
+    assert _assertion_violations(eng._in_force(after)) == []
+    # the same endpoints, now marked physical by a redesign
+    physical = {**RMSE_MAX, "protocol": {"metrics": [{"id": "rmse", "range": {"min": 0, "max": 10, "physical": True}}]}}
+    assert [v.kind for v in _assertion_violations(eng._in_force({**after, "design": physical}))] == ["out_of_range"]
+
+
+@pytest.mark.asyncio
+async def test_a_new_stand_beside_a_stand_record_of_another_shape_is_kept(tmp_path: Path) -> None:
+    eng = _engine(tmp_path)
+    eng.config.engine.execute_replicates = 1
+    state = {**_capped_state(), "result_json": {"rmse": 1e6}, "code": "rmse = 1e6",
+             "bounds_stand": {"old": [], "older": {"why": "w", "at": [{"a": 1}, "kept=1.0"]}}}
+    _, patch = await _reflect_with(eng, state, {"values_stand": {"rmse": "right as it is"}, "patch_summary": "right"})
+    assert patch["bounds_stand"]["rmse"]["why"] == "right as it is"
+    assert patch["bounds_stand"]["older"]["at"] == ["kept=1.0"] and "old" not in patch["bounds_stand"]
+
+
+@pytest.mark.parametrize("record", [[], {"rmse": "right"}, {"rmse": {"why": "r", "at": [{"a": 1}, None]}},
+                                    {"rmse": {"why": "r", "at": "rmse=1000000.0"}}])
+def test_a_stand_record_of_another_shape_drops_no_finding(record: object) -> None:
+    """A quest stored by an older FI, or a damaged record: the record is left out, every finding stays."""
+    state = {"design": RMSE_MAX, "result_json": {"rmse": 1e6}, "code": "rmse = 1e6", "bounds_stand": record}
+    assert [v.kind for v in _assertion_violations(state)] == ["out_of_range"]
+
+
+def test_a_value_that_stands_is_still_a_violation_when_only_its_name_is_missing() -> None:
+    state = {"design": RMSE_MAX, "result_json": {}, "bounds_stand": {"rmse": {"why": "right", "at": ["rmse=1000000.0"]}},
+             "bounded_seen": ["rmse"]}
+    assert [v.kind for v in _assertion_violations(state)] == ["missing"]
+
+
 @pytest.mark.asyncio
 async def test_repair_prompt_names_the_bound_and_forbids_the_cap(tmp_path: Path) -> None:
     """The model used to see rc=0 and nothing else, so it invented a bug."""

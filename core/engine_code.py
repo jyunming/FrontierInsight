@@ -636,6 +636,13 @@ class CodeStageMixin:
             if plan is not None:
                 state["_derived_ids"] = sorted({d["id"] for d in plan["derived"]})
                 state["_trial_code"] = _trial_code(self.quest_root / "code")
+        # The code that gave the results, as one fingerprint: a value a repair said is right holds for this code only
+        # (``bounds_stand``, :func:`core.engine_base._stand_key`).
+        try:
+            files = _grid_keys.code_files(self.quest_root / "code")
+            state = {**state, "_code_sha": hashlib.sha256(json.dumps(sorted(files.items())).encode("utf-8")).hexdigest()}
+        except Exception:  # noqa: BLE001 -- no fingerprint: a stand then holds for no later check
+            state = {**state, "_code_sha": "unread"}
         return state
 
     def _draft_protocol(self, state: QuestState) -> dict[str, Any] | None:

@@ -457,6 +457,9 @@ class QuestState(TypedDict, total=False):
     gate_repairs: int
     exec_reflect_history: list[dict[str, Any]]
     exec_give_up_reason: str
+    # Quantities beyond a range the plan only expected that a repair said are right as they are, with its reason: kept,
+    # marked, and not sent back again (core/engine_run.py ``_values_that_stand``).
+    bounds_stand: dict[str, dict[str, Any]]  # quantity -> {"why": the repair's reason, "at": [_stand_key, ...]}
     # The quest stopped with no paper (``needs/STUCK.json``): what it could not do and what it tried.
     stuck: dict[str, Any]
     # True from the moment the reflect node writes a patch until ``execute``
@@ -8225,10 +8228,46 @@ def _assertion_violations(state: "QuestState", memo: Any = None) -> list:
         # reported cannot quietly disappear. See core/plausibility.py for both.
         found = _checked(state, memo)
         # A value on a constant the script caps at, and a result on its edge or bound, are warnings
-        # (_assertion_warnings), not violations.
-        return [v for v in found if getattr(v, "kind", "") not in _WARNING_KINDS]
+        # (_assertion_warnings), not violations. A value a repair said is right as it is (``bounds_stand``, beyond a
+        # range the plan only expected) is kept and marked, and not sent back again while the run gives that same value:
+        # code that gives another value there is checked again.
+        # A bound a redesign marks physical is another assertion (``may_equal_bound``), so its key differs.
+        stood = _stood(state)
+        return [v for v in found if getattr(v, "kind", "") not in _WARNING_KINDS
+                and not (getattr(v, "kind", "") == "out_of_range" and stood and _stand_key(v, state) in stood)]
     except Exception:  # noqa: BLE001 - a checker bug must not block a quest
         return []
+
+
+def _stand_key(violation: Any, state: Any) -> str:
+    """What a repair said is right, as ``bounds_stand`` records it: the place and value of a range finding, the bound it
+    broke and the code that gave it (``_code_sha``, set by ``Engine._in_force``), so another value there, a changed bound
+    (one a redesign makes physical) or changed code is checked again."""
+    try:
+        value = repr(float(getattr(violation, "value", float("nan"))))
+    except (TypeError, ValueError):
+        value = repr(getattr(violation, "value", None))
+    code = str((state or {}).get("_code_sha") or "") if isinstance(state, dict) else ""
+    return f"{getattr(violation, 'path', '')}={value} | {getattr(violation, 'assertion', None)!r} | {code}"
+
+
+def _stood(state: Any) -> set[str]:
+    """The keys (:func:`_stand_key`) of every value a repair said is right; a record of another shape (a quest stored by
+    an older FI) is left out, never a reason to drop the other findings."""
+    out: set[str] = set()
+    record = state.get("bounds_stand") if isinstance(state, dict) else None
+    if not isinstance(record, dict):
+        return out
+    for entry in record.values():
+        at = entry.get("at") if isinstance(entry, dict) else None
+        if isinstance(at, (list, tuple)):
+            out.update(k for k in at if isinstance(k, str))
+    return out
+
+
+def _stand_quantity(violation: Any) -> str:
+    """The quantity a range finding is about (the last part of its assertion's path), as ``bounds_stand`` names it."""
+    return str(getattr(getattr(violation, "assertion", None), "path", "") or "").rsplit(".", 1)[-1].strip()
 
 
 def _assertion_warnings(state: "QuestState", memo: Any = None) -> list:
