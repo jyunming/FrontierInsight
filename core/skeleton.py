@@ -1677,6 +1677,8 @@ _REFLECT_SWAPS = (
      "`\"why_missing\"` (`\"why_missing\": {\"<name>\": \"<a few words>\"}`); never a stand-in number.",
      "If the method genuinely diverges or a value is undefined, that is a finding: return `table.missing(\"<a few words why>\")` "
      "for it; never a stand-in number."),
+    ("Setting a finite value the method genuinely gives to `null`, or leaving it out,",
+     "Returning `table.missing(...)` for a finite value the method genuinely gives, or leaving it out,"),
     ("REQUIRED (or `code`) unless", "REQUIRED unless"),
     ("<leave empty. Only if the fix changes a module-level statement (an import, a constant) that no function can carry, give the "
      "whole corrected script here, with every function it has now>", "<leave empty: give the functions only>"),
