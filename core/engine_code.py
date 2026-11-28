@@ -3250,7 +3250,7 @@ class CodeStageMixin:
                     self._log.warning("[implement] a second, independently written version of %s shows the first is "
                                       "wrong: %s. Read the function's description again and correct it from that.",
                                       name, _one_line(said or "the two versions return different results", 400).rstrip("."))
-                    raise RepairForAgent(SECOND_VERSION_REPAIR)
+                    raise RepairForAgent(SECOND_VERSION_REPAIR, about=name)
                 return await filler.repair_function(by_name[name], problem)
 
             async def still_passes(name: str) -> bool:

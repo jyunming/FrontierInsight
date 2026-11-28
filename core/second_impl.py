@@ -1490,6 +1490,24 @@ def _sha(path: Path) -> str:
         return ""
 
 
+def agree_now(quest_root: Path | str) -> list[str]:
+    """The functions of the package's model module that agree with their second version on the module as it is now: the
+    record says ``agree``, the agreement was reached on these bytes, and the function is still defined there. An
+    agreement on code changed since (a pass cut short before it compared the function again), a record of an older FI
+    that keeps no fingerprint, and a function since removed count for nothing."""
+    record = load(quest_root)
+    package = record.get("package")
+    if not isinstance(package, str) or not package or "/" in package or "\\" in package or package.startswith("."):
+        return []
+    model = Path(quest_root) / "code" / package / "model.py"
+    now = _sha(model)
+    if not now:
+        return []
+    return sorted(str(name) for name, e in (record.get("functions") or {}).items()
+                  if isinstance(e, dict) and e.get("status") == AGREE and e.get("code_sha") == now
+                  and _function_source(model, str(name)))
+
+
 def _function_source(model_path: Path, name: str) -> str:
     try:
         text = model_path.read_text(encoding="utf-8")
@@ -1570,6 +1588,10 @@ class SecondImpl:
         entry["status"] = status
         entry.pop("pending", None)
         entry.pop("recheck", None)
+        if status == AGREE:
+            entry["code_sha"] = _sha(self.model_path)  # the module the agreement is about (:func:`agree_now`)
+        else:
+            entry.pop("code_sha", None)
         if status == UNRESOLVED:
             entry["limitation"] = limitation_unresolved(spec, cases or entry.get("disagreements") or [])
             entry["why"] = why
@@ -1956,6 +1978,7 @@ class SecondImpl:
     async def run_all(self) -> dict[str, Any]:
         """Check the key functions and return (and save) the record."""
         self.record = load(self.root)
+        self.record["package"] = self.package  # where the model module compared is (:func:`agree_now`)
         self.more_time_s = max(0.0, self.more_time_s - float(self.record.get("more_time_spent_s") or 0.0))
         sha = _sha(self.model_path)
         old = self.record.get("code_sha")

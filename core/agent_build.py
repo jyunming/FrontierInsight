@@ -122,13 +122,34 @@ def check_words(check: str) -> str:
     check before the run ``before_run:<check>``), in plain words."""
     if check.startswith(BEFORE_RUN + ":"):
         return _CHECK_WORDS.get(check.split(":")[1]) or _CHECK_WORDS[BEFORE_RUN]
+    base, _, about = check.partition(":")
+    if about and base in _SITE:
+        return f"{_SITE[base]} ({about})"
     return _CHECK_WORDS.get(check) or _SITE.get(check) or check
 
 
 def _from_gate(check: str) -> bool:
     """A check the gate reports by stopping at it (a refused repair's node, ``run``, a check before the run that sent the
     code back): it is never seen to pass, so a later round that gets past it counts as having fixed it."""
+    if check.split(":", 1)[0] == SECOND_VERSION_REPAIR:
+        return False  # seen to pass in FI's record of the comparison (:func:`second_versions_agreed`), never by absence
     return check in ("run", "two_scripts") or check.startswith(BEFORE_RUN) or writes_code(check)
+
+
+def second_versions_agreed(quest_root: Path) -> dict[str, bool]:
+    """``{second_impl.repair:<function>: True}`` for every function FI's record of the second versions says agrees with
+    its second version on the code as it is now (:func:`core.second_impl.agree_now`). A function shown wrong counts as
+    fixed only so: not when a round stopped at an earlier check before it was compared again, not on an agreement about
+    code changed since, nor when the function was removed. The bare ``second_impl.repair`` (a round stored by an older
+    FI, which did not name the function) passes when a function agrees now and none is waiting for a repair."""
+    from . import second_impl as _second_impl
+
+    agreed = _second_impl.agree_now(quest_root)
+    out: dict[str, bool] = {f"{SECOND_VERSION_REPAIR}:{name}": True for name in agreed}
+    funcs = _second_impl.load(quest_root).get("functions") or {}
+    if agreed and not any(isinstance(e, dict) and e.get("status") == _second_impl.WORKING for e in funcs.values()):
+        out[SECOND_VERSION_REPAIR] = True
+    return out
 
 
 #: The checks before the run that send the code back (``exec_result["check"]`` of ``Engine._code_review_failed_run``):
@@ -236,9 +257,17 @@ class RepairForAgent(BaseException):
     """A check asked for the code to be repaired while the code is the coding agent's. A ``BaseException`` so that the
     ``except Exception`` a check keeps for a failed model call does not take it for one: it reaches the agent loop."""
 
-    def __init__(self, node: str) -> None:
+    def __init__(self, node: str, about: str = "") -> None:
         super().__init__(node)
         self.node = node
+        self.about = about
+
+    @property
+    def check(self) -> str:
+        """The name the agent loop judges this under (:func:`compare_rounds`): ``<node>:<what it is about>`` when the check
+        names what it found wrong (the function a second version shows is wrong), so a round that fixes that one and meets
+        the next has made progress, and the same one again has not; ``<node>`` alone otherwise."""
+        return f"{self.node}:{self.about}" if self.about else self.node
 
     @property
     def what(self) -> str:
@@ -646,7 +675,7 @@ class AgentBuildMixin:
         try:
             stop, oracle_code, repaired = await self._gate_pass(state, py, exec_env, seed_path)  # type: ignore[attr-defined]
         except RepairForAgent as asked:
-            checks[asked.node] = False
+            checks[asked.check] = False
             found.append(f"{asked.what} did not pass.")
             found.extend(without_numbers(line) for line in lines.lines[-6:])
             stop = None
@@ -715,6 +744,8 @@ class AgentBuildMixin:
             if layout is not None and self._script_layout(state) != layout:  # type: ignore[attr-defined]
                 return LAYOUT_CHANGED, None, False
             passed, found, checks = await self._agent_judge(state, py, exec_env, seed_path)
+            if passed is None:
+                checks = {**second_versions_agreed(self.quest_root), **checks}  # type: ignore[attr-defined]
             n = coder.rounds_made()
             earlier = [r for r in judged_rounds(self.quest_root) if r[0] < n]  # type: ignore[attr-defined]
             compared = compare_rounds(earlier, checks) if passed is None else None
