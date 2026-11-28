@@ -138,13 +138,18 @@ def _from_gate(check: str) -> bool:
 
 def second_versions_agreed(quest_root: Path) -> dict[str, bool]:
     """``{second_impl.repair:<function>: True}`` for every function FI's record of the second versions says agrees with
-    its second version now. A function shown wrong counts as fixed only so: not when a round stopped at an earlier check
-    before it was compared again, nor when the function was removed (it is then never compared, so never agrees)."""
+    its second version on the code as it is now (:func:`core.second_impl.agree_now`). A function shown wrong counts as
+    fixed only so: not when a round stopped at an earlier check before it was compared again, not on an agreement about
+    code changed since, nor when the function was removed. The bare ``second_impl.repair`` (a round stored by an older
+    FI, which did not name the function) passes when a function agrees now and none is waiting for a repair."""
     from . import second_impl as _second_impl
 
-    funcs = (_second_impl.load(quest_root).get("functions") or {})
-    return {f"{SECOND_VERSION_REPAIR}:{name}": True for name, e in funcs.items()
-            if isinstance(e, dict) and e.get("status") == _second_impl.AGREE}
+    agreed = _second_impl.agree_now(quest_root)
+    out: dict[str, bool] = {f"{SECOND_VERSION_REPAIR}:{name}": True for name in agreed}
+    funcs = _second_impl.load(quest_root).get("functions") or {}
+    if agreed and not any(isinstance(e, dict) and e.get("status") == _second_impl.WORKING for e in funcs.values()):
+        out[SECOND_VERSION_REPAIR] = True
+    return out
 
 
 #: The checks before the run that send the code back (``exec_result["check"]`` of ``Engine._code_review_failed_run``):

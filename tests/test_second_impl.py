@@ -203,6 +203,28 @@ def test_a_step_whose_versions_return_different_shapes_with_equal_values_is_reso
     assert "only the second version returns covariance" in e["shape_note"] and "limitation" not in e
 
 
+def test_an_agreement_counts_only_for_the_module_it_was_reached_on_and_a_function_still_there(tmp_path):
+    """The agent loop counts a function shown wrong as fixed by FI's record of the second versions: an agreement reached
+    on other bytes of the module (a pass cut short before it compared the function again) or about a function since
+    removed counts for nothing, nor does a record of an older FI that keeps no fingerprint."""
+    ref = "def activation_energy(slope):\n    return -8.314 * slope\n"
+    root, _s, rec = run_it(tmp_path, Fake(write=[fenced(ref)]))
+    assert rec["functions"]["activation_energy"]["status"] == "agree"
+    assert si.agree_now(root) == ["activation_energy"]
+    model = root / "code" / "pkg" / "model.py"
+    model.write_text(GOOD_MAIN + "\n\ndef helper(x):\n    return x\n", encoding="utf-8")
+    assert si.agree_now(root) == [], "the module changed since the agreement"
+    model.write_text("def other(slope):\n    return slope\n", encoding="utf-8")
+    record = si.load(root)
+    record["functions"]["activation_energy"]["code_sha"] = si._sha(model)
+    si.save(root, record)
+    assert si.agree_now(root) == [], "the function is no longer defined"
+    model.write_text(GOOD_MAIN, encoding="utf-8")
+    record["functions"]["activation_energy"].pop("code_sha")
+    si.save(root, record)
+    assert si.agree_now(root) == [], "an older FI's record keeps no fingerprint"
+
+
 def test_key_functions_order_and_random_skip():
     proto = protocol(example=True)
     proto["model"]["equations"] = [
