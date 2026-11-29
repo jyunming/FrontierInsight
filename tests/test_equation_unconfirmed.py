@@ -260,6 +260,29 @@ async def test_with_the_coding_agent_an_equation_that_passes_leaves_the_count(tm
     assert _record(engine)["repairs"] == {} and _record(engine)["repairs_of"] == {}
 
 
+@pytest.mark.asyncio
+async def test_with_the_coding_agent_a_count_stays_with_the_example_it_was_made_on(tmp_path: Path) -> None:
+    """A count made on the example as first written is not carried over to the example the plan reworks."""
+    from core.agent_build import RepairForAgent
+
+    engine, _model, state = _setup(tmp_path, SLIP_EXAMPLE, RIGHT_CODE, rounds=3)
+    _as_agent(engine)
+    with pytest.raises(RepairForAgent):
+        await engine._equation_gate(state, None, None)
+    first = _record(engine)["repairs_of"]["E1"]
+    reworked = {"inputs": {"m": 2.0, "w": 3.0, "c": 0.5}, "expected_formula": "m * w * c + 1"}  # still not the code's
+
+    async def rework(_state: Any, protocol: Any, failures: list[dict[str, Any]]) -> list[str]:
+        protocol["model"]["equations"][0]["example"] = reworked
+        return ["E1"]
+
+    engine._rederive_failed_examples = rework
+    engine._protocol_block = lambda _s: state["design"]["protocol"]
+    patch = await engine._equation_gate(state, None, None)
+    assert patch is not None
+    assert _record(engine)["repairs_of"].get("E1") in (None, first), "never bound to the reworked example"
+
+
 def _held_record(root: Path, results: list[str]) -> None:
     (root / ".fi").mkdir(parents=True, exist_ok=True)
     (root / ".fi" / "equation_tests.json").write_text(json.dumps({

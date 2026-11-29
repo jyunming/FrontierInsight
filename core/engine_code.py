@@ -3672,6 +3672,7 @@ class CodeStageMixin:
         marks = {r["id"]: _example_mark(protocol, r) for r in rows}
         spent: dict[str, int] = ({str(k): int(v) for k, v in (before.get("repairs") or {}).items()
                                   if isinstance(v, (int, float)) and of.get(str(k)) == marks.get(str(k))} if agent else {})
+        counted = {e: marks.get(e) for e in spent}  # the example each count was made on (a reworked one starts again)
         failures: list[dict[str, Any]] = []
         rederived: list[str] = []
         fixed = self._outline_signatures(state)
@@ -3754,17 +3755,21 @@ class CodeStageMixin:
                     spent[eid] = _function_steps.REPAIRS
                     continue
                 spent[eid] = spent.get(eid, 0) + 1
+                counted[eid] = marks.get(eid)
                 if agent:
-                    # The request goes to the agent and ends this pass: the count is kept for its next round.
+                    # The request goes to the agent and ends this pass: the counts of the equations failing now are kept
+                    # for its next round (one that passed in this pass leaves the record).
+                    now = {str(x.get("id")) for x in failures}
                     self._write_json_quiet(self.fi_dir / "equation_tests.json",
-                                           {**_equation_tests.read_record(self.quest_root), "repairs": dict(spent),
-                                            "repairs_of": {e: marks.get(e) for e in spent}})
+                                           {**_equation_tests.read_record(self.quest_root),
+                                            "repairs": {e: n for e, n in spent.items() if e in now},
+                                            "repairs_of": {e: counted.get(e) for e in spent if e in now}})
                 await self._repair_equation_function(f, sources, located, fixed)
         record["failed"] = [{"id": f.get("id"), "function": f.get("function"), "status": f.get("status"),
                              "reason": _equation_tests.failure_reason(f)} for f in failures]
         if agent:
             spent = {e: n for e, n in spent.items() if e in {str(f.get("id")) for f in failures}}
-            record["repairs_of"] = {e: marks.get(e) for e in spent}
+            record["repairs_of"] = {e: counted.get(e) for e in spent}
         record["repairs"] = spent
         if rederived:
             record["example_rederived"] = rederived
