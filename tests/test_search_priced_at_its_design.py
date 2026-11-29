@@ -161,7 +161,7 @@ async def test_the_searchs_designs_are_timed_as_search_evaluations(tmp_path: Pat
     """A code may do more for a row of the study than for one design of a search: the search's designs are timed as the
     search calls them, the scan's settings as rows."""
     _, calls = await _priced(tmp_path, monkeypatch, fresh_s=2.5)
-    held = [c for c in calls if c["_name"] != "pilot_finer" and c.get("axis0", 0) == 0 and c["_kind"] == "search"]
+    held = [c for c in calls if c["_name"] == "pilot" and c.get("axis0", 0) == 0 and c["_kind"] == "search"]
     assert len(held) == 2, calls  # the baseline and a new design
     assert all(c["_kind"] == "scan" for c in calls if c.get("axis0", 0) != 0)
 
