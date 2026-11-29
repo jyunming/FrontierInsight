@@ -109,6 +109,18 @@ def read(quest_root: Path | str) -> CostModel | None:
         return None
 
 
+def terms_now(quest_root: Path | str) -> dict[str, Any] | None:
+    """The record's terms (seconds, basis, lower bound), settings run at once and slowdown as they stand now, for a copy
+    kept beside a later change; ``None`` when there is no readable record."""
+    try:
+        raw = json.loads((Path(quest_root) / RECORD).read_text(encoding="utf-8"))
+    except (OSError, ValueError, TypeError):
+        return None
+    if not isinstance(raw, dict) or not isinstance(raw.get("terms"), dict):
+        return None
+    return {"terms": raw["terms"], "at_once": raw.get("at_once"), "slowdown": raw.get("slowdown")}
+
+
 def _probe_row(p: Any) -> dict[str, Any]:
     return {"axis": None if p.axis is None else str(p.axis), "cell": {str(k): v for k, v in dict(p.cell).items()},
             "seconds": p.seconds, "at_least": bool(p.at_least), "fixed_s": p.fixed_s, "per_trial_s": p.per_trial_s,

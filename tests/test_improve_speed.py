@@ -899,3 +899,31 @@ async def test_settings_no_sample_could_hold_are_not_timed_at_full_size_first(
                                     probes=[_probe({"dx": 0.1, "s": 2}, 900.0, axis=None)], deterministic=True)
     assert timed and all(c["dx"] == 0.2 for c in timed), timed  # only copies, none at the plan's 0.1
     assert record.get("coarser") is None and "stop here" in record["stopped"]
+
+
+@pytest.mark.asyncio
+async def test_the_timing_terms_from_before_any_change_are_kept_in_the_speed_record(tmp_path: Path) -> None:
+    """The sizing after a kept change writes the cost record again: the speed record keeps the terms as they stood before,
+    so what a change saved on each term (a search's designs, the scan) can be told afterwards."""
+    engine = _engine(tmp_path, rounds=1)
+    terms = {"per_evaluation": {"seconds": 7.5, "basis": "measured", "at_least": False}}
+    (engine.quest_root / ".fi").mkdir(parents=True, exist_ok=True)
+    (engine.quest_root / ".fi" / "cost_model.json").write_text(
+        json.dumps({"terms": terms, "at_once": 4, "slowdown": 2.5}), encoding="utf-8")
+    out = await _speed(engine, _Model([_edit(LOOP, FAST)]), seconds=10_000.0)
+    assert out["kept"], "no change was kept, so this test shows nothing"
+    # the sizing after the kept change writes the cost record again; the copy in the speed record stays
+    (engine.quest_root / ".fi" / "cost_model.json").write_text(
+        json.dumps({"terms": {"per_evaluation": {"seconds": 2.0, "basis": "measured", "at_least": False}}}),
+        encoding="utf-8")
+    saved = json.loads((engine.quest_root / ".fi" / "improve_speed.json").read_text(encoding="utf-8"))
+    assert saved["cost_before"] == {"terms": terms, "at_once": 4, "slowdown": 2.5}
+
+
+def test_no_cost_record_gives_no_copy(tmp_path: Path) -> None:
+    from core import cost_model
+
+    assert cost_model.terms_now(tmp_path) is None
+    (tmp_path / ".fi").mkdir()
+    (tmp_path / ".fi" / "cost_model.json").write_text("{not json", encoding="utf-8")
+    assert cost_model.terms_now(tmp_path) is None
