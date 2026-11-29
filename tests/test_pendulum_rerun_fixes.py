@@ -51,8 +51,8 @@ def _engine(tmp_path: Path) -> Engine:
 def test_the_calculator_knows_ellipk_in_scipys_convention_only_for_fis_own_working() -> None:
     assert abs(oracle_forms.evaluate("ellipk(0.5)", {}, special=True).value - 1.8540746773013719) < 1e-12
     assert abs(oracle_forms.evaluate("(2/pi)*ellipk(sin(pi/8)**2)", {}, special=True).value - EXACT_45) < 1e-12
-    # A check's own formula (what the simulation returns, worked out) never gets it.
-    assert oracle_forms.evaluate("ellipk(0.5)", {}).value is None
+    # A check's own formula (what the simulation returns, worked out) never passes a returned name through it.
+    assert oracle_forms.evaluate("ellipk(m)", {"m": 0.5}).value is None
 
 
 def test_the_real_approx_derivation_is_a_slip_and_its_value_is_the_one_fi_works_out() -> None:

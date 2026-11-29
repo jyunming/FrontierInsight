@@ -57,7 +57,8 @@ def test_ndtri_is_the_inverse_normal(p: float) -> None:
 def test_erfinv_inverts_erf_and_the_functions_are_only_fis_own() -> None:
     assert oracle_forms.evaluate("erf(erfinv(0.3))", {}, special=True).value == pytest.approx(0.3, rel=1e-12)
     assert oracle_forms.evaluate("ndtri(1.5)", {}, special=True).problem  # outside (0, 1): an error, not a number
-    assert oracle_forms.evaluate("ndtri(0.5)", {}).unreadable  # a check's measure may not call it
+    assert oracle_forms.evaluate("ndtri(x)", {"x": 0.5}).unreadable  # a check's measure never passes a returned name
+    assert oracle_forms.evaluate("ndtri(0.5)", {}).value == 0.0  # on fixed numbers it is a number FI computes
     for name in ("ndtr", "ndtri", "erfinv"):
         assert name in oracle_forms.EXPECTED_FORMULA_LANGUAGE
 

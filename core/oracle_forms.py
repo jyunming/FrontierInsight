@@ -169,7 +169,8 @@ FUNCTION_LIST = ", ".join(sorted(FUNCTIONS))
 #: How a formula may be written, for the sentences a person and the plan read.
 LANGUAGE = (
     "numbers, the names the simulation function returns, + - * / ** %, parentheses and the functions "
-    f"{FUNCTION_LIST} (and the constant pi); over the trials of the case, `mean(x)` or `sd(x)` of a name each trial returns"
+    f"{FUNCTION_LIST} (and the constant pi); on fixed numbers only, also {', '.join(sorted(SPECIAL_FUNCTIONS))} (such as "
+    "`ndtri(0.975)`); over the trials of the case, `mean(x)` or `sd(x)` of a name each trial returns"
 )
 
 
@@ -179,11 +180,23 @@ def formula_problem(text: Any) -> str:
     return _tree(text)[1]
 
 
+def _on_fixed_numbers(call: ast.Call) -> bool:
+    """Whether a call takes no name a simulation returns: its arguments hold only numbers and calls. Not ``pi`` either: a
+    simulation that returns a value named ``pi`` gives that name its value (:func:`evaluate`)."""
+    inner = {id(c.func) for a in call.args for c in ast.walk(a) if isinstance(c, ast.Call)}
+    return all(not isinstance(n, ast.Name) or id(n) in inner for a in call.args for n in ast.walk(a))
+
+
 def _tree(text: Any, functions: dict[str, Callable[..., float]] | None = None,
-          across: bool = False) -> tuple[ast.Expression | None, str]:
+          across: bool = False, *, fixed_special: bool | None = None) -> tuple[ast.Expression | None, str]:
     """The parsed formula, or ``(None, why it cannot be read)``. ``functions``: the functions it may call (default
     :data:`FUNCTIONS`). ``across``: it is a check's measure, which may also call mean() and sd() (:data:`ACROSS_TRIALS`);
-    no other reader accepts them."""
+    no other reader accepts them. ``fixed_special``: a special function (:data:`SPECIAL_FUNCTIONS`) may also be called on
+    fixed numbers (``ndtri(0.975)``), a number FI computes itself; never on a name the simulation returns. A plan's check
+    that did so could not be read, and its two tests of an equation were counted against the code. By default only the
+    plain reader (no ``functions`` given) allows it: a reader given its own functions keeps to them."""
+    if fixed_special is None:
+        fixed_special = functions is None
     if functions is None:
         functions = {**FUNCTIONS, **dict.fromkeys(ACROSS_TRIALS)} if across else FUNCTIONS
     text = str(text if text is not None else "").strip()
@@ -203,6 +216,7 @@ def _tree(text: Any, functions: dict[str, Callable[..., float]] | None = None,
     if len(nodes) > _MAX_NODES:
         return None, "it is too long a formula"
     calls = {id(n.func) for n in nodes if isinstance(n, ast.Call)}
+    call_of = {id(n.func): n for n in nodes if isinstance(n, ast.Call)}
     for node in nodes:
         if isinstance(node, (ast.Expression, ast.Load)) or type(node) in _BINARY or type(node) in _UNARY:
             continue
@@ -212,7 +226,8 @@ def _tree(text: Any, functions: dict[str, Callable[..., float]] | None = None,
                 return None, f"it uses the operator {type(op).__name__}, which a formula here may not"
             continue
         if isinstance(node, ast.Name):
-            if id(node) in calls and node.id not in functions:
+            if id(node) in calls and node.id not in functions and not (
+                    fixed_special and node.id in SPECIAL_FUNCTIONS and _on_fixed_numbers(call_of[id(node)])):
                 return None, f"it calls {node.id}(), which is not one of {FUNCTION_LIST}"
             # A special function's name not called is a setting of that name (a damping rate `gamma`, a current `j0`).
             if id(node) not in calls and node.id in FUNCTIONS:
@@ -297,10 +312,10 @@ def across_problem(text: Any) -> str:
                for n in ast.walk(call.args[0])):
             return f"`{shown}` holds another mean() or sd(): each is taken over the trials once"
         inner = ast.unparse(call.args[0])
-        why = _tree(inner, FUNCTIONS)[1]
+        why = _tree(inner)[1]  # the value of each trial: a measure, read as one
         if why:
             return f"the value of each trial in `{shown}` cannot be read ({why})"
-        if not names(inner, FUNCTIONS):
+        if not names(inner):
             return f"`{shown}` takes nothing the simulation returns"
     return ""
 
@@ -375,7 +390,8 @@ def evaluate(text: Any, values: dict[str, Any], *,
     working-out of an expected value, which may also call :data:`SPECIAL_FUNCTIONS` (``True``) or the ones given."""
     extra = special if isinstance(special, dict) else SPECIAL_FUNCTIONS if special else {}
     functions = {**FUNCTIONS, **extra}
-    tree, why = _tree(text, functions)
+    # A reader given its own functions (prose) keeps to them; the plain reader may call a special function on fixed numbers.
+    tree, why = _tree(text, functions, fixed_special=not special)
     if tree is None:
         if across_calls(text):
             return Evaluated(unreadable="it takes mean() or sd() over trials, which have no value on one run")
@@ -419,7 +435,7 @@ def evaluate(text: Any, values: dict[str, Any], *,
                     args.extend(real(x) for x in values[a.id])
                 else:
                     args.append(walk(a))
-            return real(functions[name](*args))
+            return real((functions.get(name) or SPECIAL_FUNCTIONS[name])(*args))
         raise ValueError(f"cannot compute {type(node).__name__}")
 
     try:
