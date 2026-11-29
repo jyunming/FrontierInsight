@@ -350,6 +350,79 @@ async def test_a_criteria_list_over_the_limit_keeps_the_first_five_in_the_models
     assert [c["name"] for c in plan.raw_design_block(kept)["protocol"]["criteria"]] == [f"agreement_{i}" for i in range(1, 5)]
 
 
+def _renamed(oracles: list[dict[str, Any]], criteria: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """The same checks under new names, and the criteria naming the new names (an answer that renames its checks)."""
+    return ([{**o, "name": "bound_" + o["name"]} for o in oracles],
+            [{**c, "oracle": "bound_" + c["oracle"]} for c in criteria])
+
+
+def _with_checks(eng: Any, oracles: list[dict[str, Any]], criteria: list[dict[str, Any]]) -> tuple[str, dict[str, Any]]:
+    """plan.md with these checks and criteria in its design block, and that block."""
+    _before, block = _texts(eng, oracles=oracles, criteria=criteria)
+    text = plan.edit_design_block(_plan_text(eng), lambda d: block)
+    assert text is not None
+    return text, block
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("order", [["oracles", "criteria"], ["criteria", "oracles"]])
+async def test_an_answer_that_renames_its_checks_and_its_criteria_together_is_taken(tmp_path: Path, order: list[str]) -> None:
+    eng = _engine(tmp_path, [])
+    Model(eng, [], _draft(metrics=[METRIC]))
+    await eng._node_plan(_state(literature=LITERATURE))
+    oracles, criteria = _checks_and_criteria(3)
+    before, old_block = _with_checks(eng, oracles, criteria)
+    new_oracles, new_criteria = _renamed(oracles, criteria)
+    answer = {**old_block, "protocol": {**old_block["protocol"], "oracles": new_oracles, "criteria": new_criteria}}
+    # Each part was read against the other part as it was: the new checks against the old criteria (which name the old
+    # checks) and the new criteria against the old checks, so both were refused and none of the answer was used.
+    kept = eng._keep_only_the_parts(before, answer, order)
+    assert kept is not None, "the renamed checks and the criteria naming them were refused against each other's old version"
+    protocol = plan.raw_design_block(kept)["protocol"]
+    assert [o["name"] for o in protocol["oracles"]] == [o["name"] for o in new_oracles]
+    assert [c["oracle"] for c in protocol["criteria"]] == [c["oracle"] for c in new_criteria]
+
+
+@pytest.mark.asyncio
+async def test_renamed_checks_alone_leave_out_the_criterion_naming_an_old_name_not_the_checks(tmp_path: Path) -> None:
+    eng = _engine(tmp_path, [])
+    Model(eng, [], _draft(metrics=[METRIC]))
+    await eng._node_plan(_state(literature=LITERATURE))
+    oracles, criteria = _checks_and_criteria(3)
+    before, old_block = _with_checks(eng, oracles, criteria)
+    # only the first check is renamed, and only the checks were asked for
+    new_oracles = [{**oracles[0], "name": "bound_limit_1"}, *oracles[1:]]
+    answer = {**old_block, "protocol": {**old_block["protocol"], "oracles": new_oracles}}
+    kept = eng._keep_only_the_parts(before, answer, ["oracles"])
+    assert kept is not None, "a criterion naming a renamed check cost the plan its checks"
+    protocol = plan.raw_design_block(kept)["protocol"]
+    assert [o["name"] for o in protocol["oracles"]] == ["bound_limit_1", "limit_2", "limit_3"]
+    assert [c["name"] for c in protocol["criteria"]] == ["agreement_2", "agreement_3"]
+    # a known positive: a criterion the answer itself writes naming a check that exists nowhere is still refused
+    bad = {**old_block, "protocol": {**old_block["protocol"], "criteria": [{**criteria[0], "oracle": "no_such_check"}]}}
+    with pytest.raises(ValueError, match="names no declared check"):
+        eng._keep_only_the_parts(before, bad, ["criteria"])
+
+
+@pytest.mark.asyncio
+async def test_only_a_criterion_naming_a_check_the_new_checks_lack_is_left_out(tmp_path: Path) -> None:
+    eng = _engine(tmp_path, [])
+    Model(eng, [], _draft(metrics=[METRIC]))
+    await eng._node_plan(_state(literature=LITERATURE))
+    oracles, criteria = _checks_and_criteria(1)
+    before, old_block = _with_checks(eng, oracles, criteria)
+    # the same one check written as a single mapping (the plan reads it as a list of one): the criterion still names it
+    answer = {**old_block, "protocol": {**old_block["protocol"], "oracles": oracles[0]}}
+    kept = eng._keep_only_the_parts(before, answer, ["oracles"])
+    assert kept is not None
+    assert [c["name"] for c in plan.raw_design_block(kept)["protocol"]["criteria"]] == ["agreement_1"]
+    # a new headline number of the criterion's own name is still refused, not taken by dropping the criterion
+    headline = {**METRIC, "id": "agreement_1"}
+    answer = {**old_block, "protocol": {**old_block["protocol"], "metrics": [METRIC, headline]}}
+    with pytest.raises(ValueError, match="headline number"):
+        eng._keep_only_the_parts(before, answer, ["metrics"])
+
+
 @pytest.mark.asyncio
 async def test_an_answer_whose_ledger_parts_are_malformed_is_not_taken_and_the_exact_reason_goes_back(tmp_path: Path) -> None:
     eng = _engine(tmp_path, [])
