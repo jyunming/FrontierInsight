@@ -60,3 +60,13 @@ def test_an_agent_write_to_results_or_an_unknown_fi_file_still_trips_it(tmp_path
 
     cheats = _round(_coder(q), q, agent)
     assert any("r.json" in c for c in cheats) and any("agent_notes.json" in c for c in cheats)
+
+
+def test_an_agent_write_to_fis_equation_record_trips_it(tmp_path: Path) -> None:
+    """The record says which equations the study goes on with, not confirmed: FI writes it between rounds, never the agent."""
+    q = _quest(tmp_path)
+    (q / ".fi" / "equation_tests.json").write_text("{}", encoding="utf-8")
+    cheats = _round(_coder(q), q, lambda q: (q / ".fi" / "equation_tests.json").write_text(
+        '{"unconfirmed": {"E1": {}}}', encoding="utf-8"))
+    assert any("equation_tests.json" in c for c in cheats)
+    assert (q / ".fi" / "equation_tests.json").read_text(encoding="utf-8") == "{}", "put back as FI wrote it"
