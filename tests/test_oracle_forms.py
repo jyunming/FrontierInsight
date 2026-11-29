@@ -730,3 +730,42 @@ def test_the_digits_rule_is_left_out_after_the_plan_was_asked_once_so_nothing_is
 def test_a_formula_that_gives_another_number_does_not_make_a_check_exact() -> None:
     wrong = FORMULA_PLAN.replace("(1 - p) * 0.05", "(1 - p) * 0.07")
     assert "rate_exact" in of.precision_gaps(wrong)
+
+
+
+# --- a special function on fixed numbers in a check's measure -----------------------------------------------------------
+# A real plan's two invariant checks of one equation computed their bound with ndtri() on fixed probabilities; FI could not
+# read the measure, and the two checks were counted against the code as "no number could be measured".
+
+BOUND = "max(0, rate - 0.05*(1 + 0.6*(0.475 + ndtri(0.975)/sqrt(2*pi))))"
+
+
+def test_a_special_function_on_fixed_numbers_is_read_and_computed_in_a_measure() -> None:
+    from core import oracle_forms as forms
+
+    assert forms.problem(BOUND) is None
+    bound = 0.05 * (1 + 0.6 * (0.475 + 1.959963984540054 / (2 * 3.141592653589793) ** 0.5))
+    assert forms.evaluate(BOUND, {"rate": bound + 0.01}).value == pytest.approx(0.01, rel=1e-9)
+    assert forms.evaluate(BOUND, {"rate": bound - 0.01}).value == 0.0
+    assert forms.names(BOUND, across=True) == ["rate"], "only the returned name is a name the simulation must return"
+
+
+def test_a_returned_name_never_goes_through_a_special_function() -> None:
+    from core import oracle_forms as forms
+
+    for text in ("ndtri(rate)", "1 - ndtr(2*rate)", "gamma(n + 1)"):
+        assert forms.problem(text), text
+        assert forms.evaluate(text, {"rate": 0.5, "n": 2.0}).unreadable, text
+
+
+def test_a_reader_given_its_own_functions_keeps_to_them() -> None:
+    from core import oracle_forms as forms
+
+    assert forms.evaluate("ndtri(0.975)", {}, special=forms.PROSE_FUNCTIONS).unreadable
+    assert forms.evaluate("ndtri(0.975)", {}, special=True).value == pytest.approx(1.959963984540054)
+
+
+def test_the_plan_is_told_a_special_function_may_take_fixed_numbers() -> None:
+    from core import oracle_forms as forms
+
+    assert "on fixed numbers only, also" in forms.LANGUAGE and "ndtri" in forms.LANGUAGE
