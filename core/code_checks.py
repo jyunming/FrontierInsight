@@ -301,7 +301,7 @@ async def known_answer_values(quest_root: Path, protocol: dict[str, Any] | None,
     "undecided"}}``, for a caller that compares two versions of the code (the repair of a reader's finding). ``None`` when
     they cannot be run (no trial contract, no check with numbers to judge by). Nothing in the quest's own records changes."""
     simulate = quest_root / "code" / _split_run.SIMULATE_NAME
-    oracles = [o for o in _oracle.declared(protocol) if _oracle.limit_of(o)[1] is not None]
+    oracles = _oracle.computable([o for o in _oracle.declared(protocol) if _oracle.limit_of(o)[1] is not None])[0]
     if not oracles or not simulate.is_file() or not _trials.entries(simulate) & {"run_trial", "run_cell"}:
         return None
     protocol = protocol if isinstance(protocol, dict) else {}
@@ -340,10 +340,14 @@ async def known_answer_values(quest_root: Path, protocol: dict[str, Any] | None,
 async def _oracle_verdict(quest_root: Path, protocol: dict[str, Any] | None, *, executor: Any, python: Any,
                           env: dict[str, str], log: Any, timeout_s: int) -> Verdict:
     simulate = quest_root / "code" / _split_run.SIMULATE_NAME
-    oracles = _oracle.declared(protocol)
+    # A check whose number FI cannot compute from the plan's own measure is the plan's to fix: not run, never a failure of
+    # the code (it is named in the details).
+    oracles, not_computed = _oracle.computable(_oracle.declared(protocol))
+    aside = {"not_computed": sorted(not_computed)} if not_computed else {}
     if not oracles or not simulate.is_file():
-        return Verdict("known_answers", None, "the plan declares no known-answer check to run" if not oracles
-                       else f"there is no {simulate.name} to run")
+        return Verdict("known_answers", None, ("no known-answer check of the plan has a number FI can compute" if not_computed
+                                               else "the plan declares no known-answer check to run") if not oracles
+                       else f"there is no {simulate.name} to run", aside)
     incomplete = _oracle.unjudgeable(oracles)
     if incomplete:
         return Verdict("known_answers", None, "a known-answer check of the plan has no numbers FI can judge it by, so none was run",
@@ -372,15 +376,16 @@ async def _oracle_verdict(quest_root: Path, protocol: dict[str, Any] | None, *, 
     wrong = [j for j in seen if j["passed"] is False]
     unmeasured = [j for j in seen if j["passed"] is None]
     if not wrong and not unmeasured:
-        return Verdict("known_answers", True, f"{len(seen)} known-answer check(s) measured by running the simulation passed",
-                       {"checks": seen})
+        return Verdict("known_answers", True, f"{len(seen)} known-answer check(s) measured by running the simulation passed"
+                       + (f" ({len(not_computed)} not run: FI cannot compute its number from the plan's measure)"
+                          if not_computed else ""), {"checks": seen, **aside})
     parts = [f"check {j['name']!r}: measured {_number(j.get('value'))}, outside what the plan allows" for j in wrong]
     parts += [f"check {j['name']!r}: " + ("the trials could not decide it" if j.get("undecided") else "no number could be measured")
               for j in unmeasured]
     if problems and unmeasured:
         parts.append(_one(problems[0], 200))
     undecided_only = not wrong and all(j.get("undecided") for j in unmeasured)
-    return Verdict("known_answers", None if undecided_only else False, _one("; ".join(parts), 400), {"checks": seen})
+    return Verdict("known_answers", None if undecided_only else False, _one("; ".join(parts), 400), {"checks": seen, **aside})
 
 
 def _unread_verdict(quest_root: Path, protocol: dict[str, Any] | None, design: dict[str, Any]) -> Verdict:

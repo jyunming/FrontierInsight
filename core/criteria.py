@@ -255,7 +255,7 @@ def from_checks(protocol: dict[str, Any] | None) -> list[dict[str, Any]]:
     from . import oracle_check
 
     out: list[dict[str, Any]] = []
-    for oracle in oracle_check.declared(protocol):
+    for oracle in oracle_check.computable(oracle_check.declared(protocol))[0]:
         if len(out) >= MAX:
             break
         if oracle_check.case_of(oracle) is None:
@@ -346,7 +346,11 @@ def countable(protocol: dict[str, Any] | None, *, fi_runs: bool = True) -> list[
     none of them."""
     if not fi_runs:
         return []
-    return [c for c in declared(protocol) if not _script_measured(protocol, c)]
+    from . import oracle_check
+
+    # Nor one resting on a check whose number FI cannot compute from the plan's own measure (it is not run).
+    left = oracle_check.computable(oracle_check.declared(protocol))[1]
+    return [c for c in declared(protocol) if not _script_measured(protocol, c) and c.get("oracle") not in left]
 
 
 def plan_notes(protocol: dict[str, Any] | None, *, fi_runs: bool = True) -> list[str]:

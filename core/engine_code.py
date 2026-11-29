@@ -4831,9 +4831,17 @@ class CodeStageMixin:
         attempt = 0
         test_run_read = False  # the first measurement of the checks has been read as a test run of them
         went_on: list[dict[str, Any]] = []  # the failed checks the quest goes on with (automatic)
+        not_computed: dict[str, str] = {}  # checks whose number FI cannot compute from the plan's measure: not run
         while True:
             protocol = self._protocol_block(state) or protocol  # a plan edit, or the oracle declared just now
-            oracles = _oracle.declared(protocol)
+            # A check whose measure FI cannot read has no number whatever the code does: it is the plan's to fix, so it is
+            # not run, never sent to a repair of the code, and said in the record (and so in the paper's limitations).
+            oracles, left = _oracle.computable(_oracle.declared(protocol))
+            for name, why in left.items():
+                if not_computed.get(name) != why:
+                    self._log.warning("[oracle] the check %r is not run: %s; it is the plan's to fix and is not counted "
+                                      "against the code", name, why)
+            not_computed = left
             incomplete = _oracle.unjudgeable(oracles)  # the engine judges: an oracle with no numbers to judge by is not run
             # A search for the best design calls the simulation with the conditions held fixed and the search's
             # numerical settings: an oracle's case (the baseline, say) is run with them too.
@@ -5148,6 +5156,7 @@ class CodeStageMixin:
                 self._log.warning("[oracle] could not say why the checks did not pass (%r); run.log has them", e)
         self._oracle_record({
             "status": status, "judged_by": "engine", "attempts": attempts, "problems": found,
+            **({"not_computed": not_computed} if not_computed else {}),
             **({"contract": "trial"} if getattr(self, "_trial_mode", False) else {}),
             **({"warnings": loose} if loose else {}),
             **({"proposed_changes": proposed} if proposed else {}),

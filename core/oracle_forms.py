@@ -368,6 +368,21 @@ def read_names(measure: Any) -> list[str]:
     return list(dict.fromkeys([text, *names(text, across=True)])) if text else []
 
 
+def unreadable_measure(oracle: Any) -> str | None:
+    """Why FI cannot compute a check's number from its own `measure`, or ``None``: the check has a case FI runs, its
+    measure is written as a formula (it has an operator or a bracket, so it is not a name the simulation returns) and that
+    formula cannot be read. Decided from the plan alone, before anything runs: the plan step asks the plan's model about
+    such a check (:func:`enforce`), and a run never counts it against the code (``core.oracle_check.computable``). A
+    measure in plain words, or one returned name, is not this: it is read as a name the simulation must return."""
+    if not isinstance(oracle, dict) or not isinstance(oracle.get("case"), dict):
+        return None
+    raw = oracle.get("measure")
+    measure = raw.strip() if isinstance(raw, str) else ""
+    if not measure or is_name(measure) or not re.search(r"[()+\-*/%]", measure):
+        return None
+    return problem(measure)
+
+
 def is_name(text: Any) -> bool:
     """Whether ``text`` is one returned name alone (the form every oracle had before formulas)."""
     tree, _ = _tree(text)
@@ -621,9 +636,9 @@ def enforce(protocol: dict[str, Any] | None, *, fi_runs: bool = True,
         raw_measure = oracle.get("measure")
         measure = raw_measure.strip() if isinstance(raw_measure, str) else ""
         has_case = isinstance(oracle.get("case"), dict)
-        if measure and has_case and not is_name(measure) and problem(measure) and re.search(r"[()+\-*/%]", measure):
+        if (unreadable := unreadable_measure(oracle)) is not None:
             out.requests.append(
-                f"The check {name!r} computes its number as `{measure}`, which cannot be read ({problem(measure)}): write "
+                f"The check {name!r} computes its number as `{measure}`, which cannot be read ({unreadable}): write "
                 f"`measure` with {LANGUAGE}."
             )
             continue
