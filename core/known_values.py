@@ -11,6 +11,7 @@ import ast
 import json
 import math
 import re
+import secrets
 import time
 from decimal import Decimal
 from itertools import combinations
@@ -285,16 +286,113 @@ async def _written(kv: dict[str, Any], shown: str, *, template: Any, ask: Ask, s
     return "", f"no usable program after {'two requests' if tries == 2 else 'one request'} ({why})", False
 
 
+# FI runs each program through this wrapper of its own: the program runs unchanged (as ``__main__``), and when it ends
+# without an error FI prints the ``CASE`` it ran with, as the values it held then, so the case shown to the plan is the
+# one the program used, never a reading of its code.
+_CASE_LINE = "KNOWN_CASE:"
+_WRAPPER = """import json as _fi_json
+import sys as _fi_sys
+import types as _fi_types
+
+_FI_SOURCE = {source!r}
+_fi_main = _fi_types.ModuleType("__main__")
+_fi_main.__file__ = {name!r}
+_fi_sys.modules["__main__"] = _fi_main
+_fi_sys.argv[0] = {name!r}
+_FI_GLOBALS = _fi_main.__dict__
+
+
+def _fi_plain(x, depth=0):
+    if depth > 8:
+        return repr(x)
+    if isinstance(x, dict):
+        return {{str(k): _fi_plain(v, depth + 1) for k, v in x.items()}}
+    if isinstance(x, (list, tuple, set)):
+        return [_fi_plain(v, depth + 1) for v in x]
+    if isinstance(x, (bool, int, float, str)) or x is None:
+        return x
+    if hasattr(x, "tolist"):
+        return _fi_plain(x.tolist(), depth + 1)
+    return repr(x)
+
+
+try:
+    exec(compile(_FI_SOURCE, {name!r}, "exec"), _FI_GLOBALS)
+except SystemExit as _fi_exit:
+    _fi_code = _fi_exit.code
+else:
+    _fi_code = 0
+if _fi_code in (0, None) and isinstance(_FI_GLOBALS.get("CASE"), dict):
+    try:  # nothing FI does here may change how the program ended
+        _fi_line = {line!r} + " " + _fi_json.dumps(_fi_plain(_FI_GLOBALS["CASE"]))
+        _fi_sys.stdout.write("\\n" + _fi_line + "\\n")
+        _fi_sys.stdout.flush()
+    except Exception:
+        pass
+_fi_sys.exit(_fi_code)
+"""
+_CASE_CHARS = 3000  # the most of a program's case the plan is shown; a longer one is not shown (never cut)
+
+
+def case_notes(script: str) -> list[str]:
+    """The comments the program wrote inside its top-level ``CASE = {...}`` (what each parameter is: "fraction,
+    mean, loading, noise sd"), which the values FI records cannot carry; only text, never code."""
+    import io
+    import tokenize
+
+    try:
+        tree = ast.parse(script)
+    except (SyntaxError, ValueError):
+        return []
+    node = next((n for n in tree.body if isinstance(n, ast.Assign) and len(n.targets) == 1
+                 and isinstance(n.targets[0], ast.Name) and n.targets[0].id == "CASE"), None)
+    if node is None:
+        return []
+    notes: list[str] = []
+    try:
+        for tok in tokenize.generate_tokens(io.StringIO(script).readline):
+            if tok.type == tokenize.COMMENT and node.lineno <= tok.start[0] <= (node.end_lineno or node.lineno):
+                text = " ".join(tok.string.lstrip("#").split())
+                if text:
+                    notes.append(text[:200])
+    except (tokenize.TokenError, SyntaxError):
+        return []
+    return notes[:20]
+
+
+def _case_used(stdout: str, marker: str) -> tuple[dict[str, Any] | None, str]:
+    """``(the CASE the program ran with, the output without FI's line for it)``: the line is the last one under this
+    run's ``marker``, which holds a random part the program never sees, so a program cannot print one itself."""
+    text = str(stdout or "")
+    at = text.rfind("\n" + marker)
+    if at < 0:
+        return None, text
+    end = text.find("\n", at + 1)
+    line = text[at + 1 + len(marker):end if end >= 0 else len(text)]
+    try:
+        data = json.loads(line)
+    except ValueError:
+        data = None
+    return (data if isinstance(data, dict) else None), text[:at] + (text[end + 1:] if end >= 0 else "")
+
+
 async def _ran(path: Path, script: str, execute: Execute) -> dict[str, Any]:
-    """The program written to ``path`` and run: what it printed, its exit code and, when it stopped with an error,
+    """The program written to ``path`` and run (through FI's wrapper, :data:`_WRAPPER`): what it printed, its exit
+    code, the ``CASE`` it ran with (``case_used``, when it ended without an error) and, when it stopped with an error,
     the last line of that error."""
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(script, encoding="utf-8")
-    code, out, err = await execute(path)
+    wrapper = path.with_name(f"{path.stem}_run{path.suffix}")
+    marker = f"{_CASE_LINE}{secrets.token_hex(8)}:"
+    wrapper.write_text(_WRAPPER.format(source=script, name=path.name, line=marker), encoding="utf-8")
+    code, out, err = await execute(wrapper)
+    case, out = _case_used(out, marker)
     routes, cannot = printed(out)
     failed = (err or "").strip().splitlines()[-1][:200] if (err or "").strip() else f"exit code {code}"
     return {"program": path.name, "sha256": _commission.sha256(path), "returncode": code, "stdout_tail": out[-1500:],
-            "routes": routes, "_cannot": cannot, "_failed": failed}
+            "routes": routes, **({"case_used": case, "case_notes": case_notes(script)} if case is not None else {}),
+            "_cannot": cannot,
+            "_failed": failed}
 
 
 def _settled(ran: dict[str, Any], value: Any, tolerance: float, bound: str) -> dict[str, Any]:
@@ -420,8 +518,17 @@ def evidence(wrong: list[dict[str, Any]]) -> list[dict[str, Any]]:
             for v in wrong]
 
 
+def _matched(v: dict[str, Any]) -> dict[str, Any] | None:
+    """The program that confirmed the known value ``v`` (the one written again after an error, when it was)."""
+    if v.get("verdict") != "match":
+        return None
+    return next((p for p in reversed(v.get("programs") or []) if p.get("verdict") == "match"), None)
+
+
 def plan_block(record: dict[str, Any] | None) -> str:
-    """What FI's own computation of each known value found, for the plan's model."""
+    """What FI's own computation of each known value found, for the plan's model: for a confirmed value, also the case
+    the program ran with (``case_used``: the source's parameters, as values) and how, so that the plan's model can
+    take that case (a model that cannot reach the source's construction can never reproduce the value)."""
     values = (record or {}).get("values") or []
     if not values:
         return ""
@@ -430,6 +537,18 @@ def plan_block(record: dict[str, Any] | None) -> str:
         said = (f"{str(v['bound']).replace('_', ' ')} " if v.get("bound") else "") + _g(v["value"])
         lines.append(f"- {v['name']!r} ({said}): " + (
             f"confirmed: {v['why']}" if v["verdict"] == "match" else f"not confirmed by FI's own computation: {v['why']}"))
+        program = _matched(v) or {}
+        case = program.get("case_used")
+        shown = json.dumps(case) if isinstance(case, dict) and case else ""
+        notes = [str(n) for n in program.get("case_notes") or []]
+        if shown and len(shown) + sum(len(n) for n in notes) <= _CASE_CHARS:
+            hows = "; ".join(f"{r['route']}: {r['how']}" for r in program.get("routes") or [] if r.get("how"))
+            lines.append("  The case FI's program computed it at (its CASE, the source's parameters, as it ran):\n"
+                         f"    {shown}"
+                         + "".join(f"\n    (the program's note: {n})" for n in notes)
+                         + (f"\n  How: {hows}" if hows else "")
+                         + "\n  The study's model must be able to take this case, every parameter of it, so that the"
+                           " check of this value runs on the source's own construction.")
     return "\n".join(lines) + "\n"
 
 

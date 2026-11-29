@@ -740,3 +740,81 @@ def test_only_the_whole_text_expression_is_read_and_constant_f_strings_and_deep_
     long = " + ".join(['"a"'] * 1500)  # past the depth cap: not folded, and nothing is raised
     assert program(f"len({long})")[0]
     assert program('len((("ab" * 20) * 20) * 20 * 20)')[0]  # text past the length cap is not folded either
+
+
+async def _run_through_fi(tmp_path: Path, script: str) -> dict[str, Any]:
+    import subprocess
+    import sys
+
+    async def execute(path: Path) -> tuple[int, str, str]:
+        done = subprocess.run([sys.executable, str(path)], capture_output=True, text=True, cwd=str(path.parent))
+        return done.returncode, done.stdout, done.stderr
+
+    return await known_values._ran(tmp_path / "kv" / "k_1.py", script, execute)
+
+
+@pytest.mark.asyncio
+async def test_the_plan_is_shown_the_case_a_confirmed_value_was_computed_at(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # A plan told only "confirmed" built a model that could not take the source's construction, and the study's check of
+    # the value could never pass; FI hands on the case its own program ran with.
+    eng, model, _out = await _plan(tmp_path, monkeypatch, 0.25, 0.01, [RIGHT])
+    program = _record(eng)["values"][0]["programs"][0]
+    assert program["case_used"] == {"outlet": "open", "fill": "half"} and program["routes"][0]["value"] == 0.25
+    assert '"outlet": "open"' in model.other[0] and "must be able to take this case" in model.other[0]
+    assert "made up for a test" in model.other[0]
+
+
+@pytest.mark.asyncio
+async def test_the_case_shown_is_the_one_the_program_ran_with(tmp_path: Path) -> None:
+    script = ("import json, math\nCASE = {'n': 3, 'w': (1, 2)}\nCASE['n'] = 30\nCASE['s'] = math.sqrt(4.0)\n"
+              "print('KNOWN_JSON: ' + json.dumps({'route': 'definition', 'value': CASE['n'] / 120, 'error': 0}))\n")
+    ran = await _run_through_fi(tmp_path, script)
+    assert ran["returncode"] == 0 and ran["case_used"] == {"n": 30, "w": [1, 2], "s": 2.0}
+    assert ran["routes"][0]["value"] == 0.25 and known_values._CASE_LINE not in ran["stdout_tail"]
+
+
+@pytest.mark.asyncio
+async def test_a_program_that_stops_with_an_error_records_no_case(tmp_path: Path) -> None:
+    ran = await _run_through_fi(tmp_path, "CASE = {'n': 3}\nraise ValueError('the root finder gave up')\n")
+    assert ran["returncode"] != 0 and "case_used" not in ran and "ValueError" in ran["_failed"]
+    ran = await _run_through_fi(tmp_path, "import sys\nCASE = {'n': 3}\nsys.exit(2)\n")
+    assert ran["returncode"] == 2 and "case_used" not in ran
+    ran = await _run_through_fi(tmp_path, "import sys\nCASE = {'n': 3}\nsys.exit(0)\n")
+    assert ran["returncode"] == 0 and ran["case_used"] == {"n": 3}
+
+
+def test_no_case_is_shown_for_a_value_not_confirmed_an_older_record_or_a_case_too_long() -> None:
+    off = {"name": "k", "value": 0.25, "verdict": "no_match", "why": "off",
+           "programs": [{"verdict": "no_match", "case_used": {"n": 3}, "routes": []}]}
+    older = {"name": "k", "value": 0.25, "verdict": "match", "why": "reproduced",
+             "programs": [{"verdict": "match", "routes": [{"route": "formula", "value": 0.25, "how": "h"}]}]}
+    long = {**older, "programs": [{**older["programs"][0], "case_used": {"v": [0.123456] * 1000}}]}
+    for value in (off, older, long):
+        assert "must be able to take this case" not in known_values.plan_block({"values": [value]})
+
+
+@pytest.mark.asyncio
+async def test_fis_wrapper_changes_nothing_of_how_the_program_runs_or_what_it_printed(tmp_path: Path) -> None:
+    line = "print('KNOWN_JSON: ' + json.dumps({'route': 'definition', 'value': 0.25, 'error': 0}), end='')\n"
+    ran = await _run_through_fi(tmp_path, "import json\nCASE = {'n': 3}\n" + line)
+    assert ran["routes"][0]["value"] == 0.25 and ran["case_used"] == {"n": 3}, "a last line with no newline is kept"
+    forged = "import json\nprint('KNOWN_CASE: {\"n\": 9}')\nCASE = {'n': 3}\n" + line
+    assert (await _run_through_fi(tmp_path, forged))["case_used"] == {"n": 3}, "a program cannot print FI's line"
+    odd = ("import json, sys\nclass Odd:\n    def tolist(self):\n        raise RuntimeError('no')\n"
+           "CASE = {'n': Odd()}\nassert __name__ == '__main__' and sys.modules['__main__'].CASE is CASE\n" + line)
+    ran = await _run_through_fi(tmp_path, odd)
+    assert ran["returncode"] == 0 and ran["routes"][0]["value"] == 0.25 and "case_used" not in ran
+
+
+@pytest.mark.asyncio
+async def test_the_programs_notes_on_its_case_come_with_the_values(tmp_path: Path) -> None:
+    script = ("import json\nCASE = {\n    # cells: (volume share, inflow rate)\n    'cells': [(0.2, 1.0), (0.8, 0.05)],  # eq (4)\n}\n"
+              "x = 1  # not a note on the case\n"
+              "print('KNOWN_JSON: ' + json.dumps({'route': 'definition', 'value': 0.25, 'error': 0}))\n")
+    ran = await _run_through_fi(tmp_path, script)
+    assert ran["case_notes"] == ["cells: (volume share, inflow rate)", "eq (4)"]
+    value = {"name": "k", "value": 0.25, "verdict": "match", "why": "reproduced", "programs": [{**ran, "verdict": "match"}]}
+    block = known_values.plan_block({"values": [value]})
+    assert '"cells": [[0.2, 1.0], [0.8, 0.05]]' in block and "(the program's note: cells: (volume share, inflow rate))" in block
+    assert "not a note" not in block
