@@ -2654,6 +2654,7 @@ def _load_local_paper(path: Path) -> RetrievedDoc | None:
         metadata={
             "source": "local_paper",
             "title": path.stem.replace("_", " ").replace("-", " "),
+            "title_from_file": True,  # the file's name, not a title the paper gives (core/engine_base.py _is_citable)
             # `filename` only — we intentionally do NOT store the absolute
             # filesystem path. That leaks the user's home directory layout
             # into Axon's long-term store and makes the corpus non-portable

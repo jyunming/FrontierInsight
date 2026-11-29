@@ -453,7 +453,7 @@ def given_sources(literature: list[Any], data: dict[str, Any]) -> list[Any]:
         src = by_name.get(Path(str(meta.get("path") or "")).name) if meta else None
         if src and meta.get("source") == "user_supplied":
             doi = {"doi": str(src["doi"])} if str(src.get("doi") or "").strip() else {}
-            entry = {**entry, "metadata": {**meta, "title": str(src["title"]), **doi}}
+            entry = {**entry, "metadata": {**{k: v for k, v in meta.items() if k != "title_from_file"}, "title": str(src["title"]), **doi}}
         out.append(entry)
     return out
 
