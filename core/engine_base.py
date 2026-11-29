@@ -1119,6 +1119,9 @@ def _format_lit_header(meta: dict[str, Any], i: int, thin: str | None = None) ->
     if _retractions.is_retracted(meta):
         # Crossref lists a retraction of it (core/retractions.py): every block that names it says so.
         line1 += " [retracted]"
+    if meta.get("title_from_file"):
+        # A paper the person supplied with no title FI could read: the writer must not cite the file name as one.
+        line1 += " [title not known: the name of the file the person supplied]"
 
     extras: list[str] = []
     if venue:
@@ -1240,6 +1243,8 @@ def _is_citable(meta: dict[str, Any]) -> bool:
     # search, a corpus hit, a checkpoint saved before web search dropped it).
     if _is_bot_check_title(title):
         return False
+    if _is_supplied(meta):  # a paper the person supplied is identified by its file, whatever metadata it came with
+        return True
     has_id = bool(
         meta.get("authors")
         or meta.get("year")
@@ -8785,6 +8790,9 @@ def _ingest_user_dropped_papers(
         # character cut dropped most of a paper the person had gone to the trouble of supplying.
         merged.append(_literature_entry(quest_root, content, {
             "source": "user_supplied",
+            # A title to cite it by until the commission gives one (core/commission.py given_sources): the file's name.
+            "title": p.name,
+            "title_from_file": True,
             "filename": p.name,
             "path": str(p),
             "abstract_only": False,
