@@ -964,10 +964,13 @@ def _with_round_limit(template: Any, keep: bool) -> Any:
 
 
 def _agent_deps(message: str) -> list[str]:
-    """The packages the agent's last message names on a ``DEPS:`` line."""
+    """The packages the agent's last message names on a ``DEPS:`` line, read as a chat reply's are (only what pip can be
+    asked for: ``engine_base._deps_from_tail``)."""
+    from .engine_base import _deps_from_tail
+
     out: list[str] = []
     for line in (message or "").splitlines():
         if line.strip().upper().startswith("DEPS:"):
-            out.extend(p.strip() for p in line.split(":", 1)[1].split(",") if p.strip())
+            out.extend(_deps_from_tail(line.strip()))
     return out
 

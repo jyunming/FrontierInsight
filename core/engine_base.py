@@ -7925,10 +7925,14 @@ def _coerce_dep_list(value: Any) -> list[str]:
     into a set yields per-character entries ({"n","u","m","p","y"}).
     """
     if isinstance(value, list):
-        return [str(d).strip() for d in value if str(d).strip()]
-    if isinstance(value, str):
-        return [d.strip() for d in value.split(",") if d.strip()]
-    return []
+        items = [str(d).strip() for d in value]
+    elif isinstance(value, str):
+        items = _experiment_deps.split_requirements(value)
+    else:
+        return []
+    # Only what pip can be asked for: prose typed where a package goes ("(none beyond numpy") is dropped here, and the
+    # packages the code imports are added by FI itself.
+    return [d for d in items if _experiment_deps.is_requirement(d)]
 
 
 def _deps_from_tail(tail: str) -> list[str]:
@@ -7948,11 +7952,13 @@ def _deps_from_tail(tail: str) -> list[str]:
         if raw.startswith(opener) and raw.endswith(closer):
             raw = raw[1:-1].strip()
             break
-    return [
-        d.strip().strip("'\"")
-        for d in raw.split(",")
-        if d.strip().strip("'\"")
-    ]
+    # A name typed in quotes ('numpy') loses its quotes; a quote that belongs to a version condition stays.
+    items = [_unquoted(d) for d in _experiment_deps.split_requirements(raw)]
+    return [d for d in items if _experiment_deps.is_requirement(d)]
+
+
+def _unquoted(text: str) -> str:
+    return text[1:-1].strip() if len(text) >= 2 and text[0] == text[-1] and text[0] in "'\"" else text
 
 
 def _package_block_text(files: dict[str, str]) -> str:
