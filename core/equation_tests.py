@@ -466,6 +466,12 @@ def example_as_written(protocol: dict[str, Any] | None, eid: str) -> Any:
     return None
 
 
+def settled_on(entry: dict[str, Any], protocol: dict[str, Any] | None, eid: str) -> bool:
+    """Whether an equation the study went on with, not confirmed, was settled on the example the plan gives it now. A
+    record from before the example was kept with it is matched on its formula alone."""
+    return "example" not in entry or entry.get("example") == example_as_written(protocol, eid)
+
+
 def could_not_meet(status: Any, detail: Any = "") -> str:
     """The plain reason a worked example could not be met (:data:`_COULD_NOT_MEET`), said more exactly when the failure's
     detail shows which kind it was: a parameter the example gives no value for (the example is missing an input the

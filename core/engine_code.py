@@ -64,9 +64,12 @@ def _param_shape(signature: str) -> tuple[Any, ...] | None:
 AGENT_EQUATION_REPAIRS = 1
 
 
-def _rederive_key(eid: str, source: str, formula: str) -> str:
-    """The key of one request to the plan about an equation's worked example (``asked`` of ``.fi/examples_rederived.json``)."""
-    return f"{eid}:{source}:{' '.join(str(formula).split())}"
+def _rederive_key(eid: str, source: str, formula: str, example: Any = None) -> str:
+    """The key of one request to the plan about an equation's worked example (``asked`` and ``answered`` of
+    ``.fi/examples_rederived.json``): the equation as the plan stated it when it was asked, its formula and its example, so
+    a redesign that keeps the formula and gives another example is a request not yet made."""
+    return (f"{eid}:{source}:{' '.join(str(formula).split())}|"
+            + json.dumps(example, sort_keys=True, default=str))
 
 
 def _example_mark(protocol: dict[str, Any] | None, row: dict[str, Any]) -> str:
@@ -3655,7 +3658,8 @@ class CodeStageMixin:
         # (its formula unchanged) is neither repaired again nor put to the plan again.
         before = _equation_tests.read_record(self.quest_root)
         held = {eid: e for eid, e in (before.get(_equation_tests.UNCONFIRMED_KEY) or {}).items()
-                if isinstance(e, dict) and any(r["id"] == eid and r["formula"] == e.get("formula") for r in rows)}
+                if isinstance(e, dict) and any(r["id"] == eid and r["formula"] == e.get("formula") for r in rows)
+                and _equation_tests.settled_on(e, protocol, eid)}
         located: dict[str, Any] = {}
         env = {**(exec_env or scrub_secrets())}
         raw_dir = self._raw_root() / "equation_tests"
@@ -3822,7 +3826,9 @@ class CodeStageMixin:
         by_formula = {r["id"]: r["formula"] for r in rows}
         agrees = {r["id"] for r in rows if r.get("equation_agrees") is True}
         reworked = set((self._examples_rederived().get("examples") or {}))
-        put_to_plan = set((self._examples_rederived().get("asked") or {})) if agent else set()
+        # Only a request whose reply FI read counts, for the example the equation has now (a killed run or a rewrite
+        # that failed is not one: the whole script is repaired first, as without the agent).
+        put_to_plan = set((self._examples_rederived().get("answered") or {})) if agent else set()
         limit = self.config.engine.exec_reflect_max_iterations
         passes = {eid: int(n) for eid, n in (before.get("passes") or {}).items() if eid in failing}
         unconfirmed: dict[str, Any] = {}
@@ -3837,12 +3843,14 @@ class CodeStageMixin:
             passes[eid] = passes.get(eid, 0) + 1
             # With the coding agent the code was repaired by its rounds before this point (AGENT_EQUATION_REPAIRS): once
             # the plan has been put this example too, the study goes on with the equation not confirmed now.
-            asked_plan = _rederive_key(eid, "tests", str(f.get("formula") or "")) in put_to_plan
+            asked_plan = _rederive_key(eid, "tests", str(f.get("formula") or ""),
+                                       _equation_tests.example_as_written(protocol, eid)) in put_to_plan
             if eid not in held and passes[eid] <= limit and not asked_plan:
                 stops.append(f)  # the whole script is repaired next, as before
                 continue
             reason = _equation_tests.failure_reason(f)
-            entry = held.get(eid) or self._unconfirmed_entry(protocol, by_formula.get(eid, ""), reason, located.get(eid))
+            entry = held.get(eid) or {**self._unconfirmed_entry(protocol, by_formula.get(eid, ""), reason, located.get(eid)),
+                                      "example": _equation_tests.example_as_written(protocol, eid)}
             unconfirmed[eid] = entry
             notes.append(_equation_tests.unconfirmed_note(eid, reason))
             if eid not in held:
@@ -3934,11 +3942,12 @@ class CodeStageMixin:
         record = self._examples_rederived()
         asked = record.get("asked") if isinstance(record.get("asked"), dict) else {}
         def ask_key(a: dict[str, Any]) -> str:  # a redesign that gives the id a new formula may be asked again
-            return _rederive_key(a["id"], a["source"], a["formula"])
+            return _rederive_key(a["id"], a["source"], a["formula"], a.get("example"))
         asks = [a for a in asks if ask_key(a) not in asked]
         if not asks:
             return []
-        # Recorded before the request: a killed run does not ask again.
+        # Recorded before the request: a killed run does not ask again. That it was answered is recorded once the reply
+        # was read (``answered``), and only that counts as the plan having been put the example.
         asked = {**asked, **{ask_key(a): True for a in asks}}
         record = {**record, "asked": asked}
         self._write_json_quiet(self._examples_rederived_path(), record)
@@ -3954,6 +3963,9 @@ class CodeStageMixin:
         if failed:
             self._log.warning("[plan] %s", failed)
             return []
+        # The reply was read: written below with the example the plan gave back, in one write, so a run stopped in between
+        # never has the request answered without the reworked example kept.
+        answered = {ask_key(a): True for a in asks}
         # Only a usable new example of an asked equation is kept: every other example, an asked one the plan left
         # unusable or `untestable` included, is put back as it was, so a reply can never take an equation out of the test.
         design_after, _why = _plan.load_design(self.quest_root)
@@ -4008,9 +4020,15 @@ class CodeStageMixin:
             else:
                 self._log.warning("[plan] the plan gave no new example of %s that FI can use; the example is kept as it was "
                                   "and the equation's test goes on as before", eid)
-        if taken:
-            self._write_json_quiet(self._examples_rederived_path(),
-                                   {**self._examples_rederived(), "examples": {**(record.get("examples") or {}), **taken}})
+        # The plan's new example is its own answer to this request: it is not put to the plan again (each equation is
+        # asked once per formula, as before), and an example the plan reworked never goes on not confirmed.
+        now = self._examples_rederived()
+        self._write_json_quiet(self._examples_rederived_path(), {
+            **now,
+            "asked": {**(now.get("asked") or {}),
+                      **{_rederive_key(eid, "tests", t["formula"], t["example"]): True for eid, t in taken.items()}},
+            "answered": {**(now.get("answered") or {}), **answered},
+            **({"examples": {**(now.get("examples") or {}), **taken}} if taken or now.get("examples") else {})})
         return sorted(taken)
 
     def _write_json_quiet(self, path: Path, value: dict[str, Any]) -> None:
