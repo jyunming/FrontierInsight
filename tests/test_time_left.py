@@ -44,7 +44,20 @@ def test_the_main_run_stops_at_what_is_left_of_a_compute_step_and_at_the_whole_l
     assert RunChecksMixin._run_stop_s(whole) == 1000  # type: ignore[arg-type]
     late = _fake(1000.0, "compute", 990.0)
     late._time_left_s = lambda: RunChecksMixin._time_left_s(late)  # type: ignore[arg-type]
-    assert RunChecksMixin._run_stop_s(late) == 60  # type: ignore[arg-type]  # at least a minute
+    assert 9 <= RunChecksMixin._run_stop_s(late) <= 10  # type: ignore[arg-type]  # never more than is left
+    gone = _fake(1000.0, "compute", 5000.0)
+    gone._time_left_s = lambda: RunChecksMixin._time_left_s(gone)  # type: ignore[arg-type]
+    assert RunChecksMixin._run_stop_s(gone) == 1  # type: ignore[arg-type]
+
+
+def test_the_next_round_is_at_least_its_sample_runs_and_only_a_study_that_fits_is_held_back() -> None:
+    from core import improve_speed as sp
+
+    assert sp.next_round_s(0.0, 10.0) == (1 + 2 * sp.CONFIRM_PAIRS) * 10.0
+    assert sp.next_round_s(600.0, 10.0) == 600.0
+    assert sp.round_leaves_no_room(100.0, 10.0, 105.0)
+    assert not sp.round_leaves_no_room(100.0, 10.0, 120.0)
+    assert not sp.round_leaves_no_room(100.0, 10.0, 90.0)  # does not fit: the rounds are its only way in
 
 
 # ---- the size of the study ------------------------------------------------------------------------------------------------
@@ -99,6 +112,39 @@ async def test_a_study_that_fits_the_whole_limit_but_not_what_the_compute_step_l
     assert float(record["limit_s"]) <= 2.0 + 1e-6
     assert "allowed for this step is spent" in (eng.quest_root / ".fi" / "run.log").read_text(
         encoding="utf-8")
+
+
+@pytest.mark.asyncio
+async def test_a_fit_recorded_earlier_in_the_step_is_decided_again_when_less_is_left(tmp_path: Path,
+                                                                                      _timing: None) -> None:
+    from core import run_estimate
+    from tests.test_too_big_to_fit import _sizing
+
+    eng, _model, runner = await _sizing(tmp_path, timeout_s=3600, grid={"n": [1, 2, 4], "k": [0, 1]})
+    _in_compute_step(eng, tmp_path, 0.0)
+    assert await eng._size_the_run({"iteration": 0}, runner, sys.executable, None) is None
+    assert run_estimate.read_record(eng.quest_root)["fits"] is True
+    eng._run_started_at = time.time() - 3598.0  # the same study, with 2 s of the step left
+    await eng._size_the_run({"iteration": 0}, runner, sys.executable, None)
+    assert run_estimate.read_record(eng.quest_root).get("fits") is not True, "the earlier fit was taken as it stood"
+
+
+@pytest.mark.asyncio
+async def test_the_fit_is_decided_on_what_is_left_after_a_speed_up_that_was_not_kept(tmp_path: Path,
+                                                                                     _timing: None) -> None:
+    from core import run_estimate
+    from tests.test_too_big_to_fit import _sizing
+
+    eng, _model, runner = await _sizing(tmp_path, timeout_s=3600, grid={"n": [1, 2, 4], "k": [0, 1]})
+    _in_compute_step(eng, tmp_path, 0.0)
+
+    async def rounds_that_took_the_hour(*_a: Any, **_k: Any) -> dict[str, Any]:
+        eng._run_started_at -= 3598.0  # the rounds spent all but 2 s of the step
+        return {"kept": False}
+
+    eng._speed_up_if_long = rounds_that_took_the_hour  # type: ignore[method-assign]
+    await eng._size_the_run({"iteration": 0}, runner, sys.executable, None)
+    assert run_estimate.read_record(eng.quest_root).get("fits") is not True, "the fit was decided on the time before"
 
 
 @pytest.mark.asyncio
@@ -157,3 +203,23 @@ async def test_with_room_or_with_a_study_that_does_not_fit_the_rounds_go_on(fake
     # A study that does not fit what is left: a faster simulation is its only way in, so the rounds are tried.
     short = await _rounds(tmp_path / "b", [10_000.0])
     assert short["calls"] == 3 and short["stopped"] == "all 3 round(s) of engine.improve_rounds were used"
+
+
+@pytest.mark.asyncio
+async def test_a_search_whose_speed_up_rounds_spent_the_step_s_time_is_not_run_as_if_it_fitted(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from tests.test_cost_wiring import _engine, _size
+
+    eng, runner, block = await _engine(tmp_path, per_start=10)
+    _in_compute_step(eng, tmp_path, 0.0)
+    asked: list[bool] = []
+
+    async def rounds_that_took_the_hour(*_a: Any, **_k: Any) -> dict[str, Any]:
+        asked.append(True)
+        eng._run_started_at -= 3600.0 - 60.0  # the rounds left a minute of the hour
+        return {"kept": False}
+
+    eng._speed_up_if_long = rounds_that_took_the_hour  # type: ignore[method-assign]
+    _cut, result = await _size(eng, runner, block, monkeypatch)
+    assert asked, "the speed-up was not tried, so this test shows nothing"
+    assert result is not None and "left of the time allowed after the timing and the speed-up" in str(result)

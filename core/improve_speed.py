@@ -147,6 +147,19 @@ def bounded_sample(cells: list[dict[str, Any]], probes: list[Any] | None, *, run
 COARSER = (2, 4, 8, 16)
 
 
+def next_round_s(last_round_s: float, sample_s: float) -> float:
+    """What FI expects one more speed-up round to take: the last round's wall time, and never less than the runs of the
+    sample a kept round makes (the sample once, then :data:`CONFIRM_PAIRS` pairs of old and new). Before the first round
+    the model's answer has not been timed, so that first figure is a lower bound."""
+    return max(max(0.0, float(last_round_s)), (1 + 2 * CONFIRM_PAIRS) * max(0.0, float(sample_s)))
+
+
+def round_leaves_no_room(study_s: float, round_s: float, left_s: float) -> bool:
+    """Whether one more speed-up round would push a study that fits the time left out of it. A study that does not fit
+    (``study_s > left_s``) is never stopped here: a faster simulation is its only way in."""
+    return study_s <= left_s < study_s + round_s
+
+
 def own_budget_s(budget_s: float, padded_s: float, limit_s: float, frac: float) -> float:
     """The time the step may spend timing and sampling: what the study's timing left it, and never less than the least
     of the share of the time allowed the timing itself is given (``engine.pilot_timeout_frac``) and the least saving FI
