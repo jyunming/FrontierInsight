@@ -424,8 +424,11 @@ async def check_literature(
             else:
                 meta.pop("retraction_note", None)
             out[i] = _with_meta(entries[i], meta)
-            rows.append({"source": _source_key(meta, _content(entries[i])),
-                         "title": " ".join(str(meta.get("title") or meta.get("url") or "").split())[:200],
+            title = " ".join(str(meta.get("title") or meta.get("url") or "").split())
+            if meta.get("title_from_file") and (doi or meta.get("doi")):
+                # A file name is not the work's title: the DOI names the work, the file name where the person put it.
+                title = f"DOI {doi or meta.get('doi')} (the file {title})"
+            rows.append({"source": _source_key(meta, _content(entries[i])), "title": title[:200],
                          "doi": doi or str(meta.get("doi") or ""), "status": answer["status"], "why": answer["why"],
                          "notices": answer.get("notices") or []})
         return out, rows
