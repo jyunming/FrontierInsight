@@ -2329,7 +2329,9 @@ class RunChecksMixin:
                     left_s = self._time_left_s()
                     study = whole if whole is not None else est
                     if left_s < limit_s and _estimate.known_too_long(study, left_s):
-                        # The rounds spent the step's time and the study no longer fits what is left of it.
+                        # The rounds spent the step's time and the study no longer fits what is left of it. Only a
+                        # compute step has less left than its limit, and a step is always commissioned, which is never
+                        # cut (_run_up_to_the_limit): it stops and is handed back.
                         return self._stop_too_long(
                             f"the search's coarse scan and its {search_n:,} evaluations would take "
                             f"{'at least ' if study.at_least else 'about '}"
