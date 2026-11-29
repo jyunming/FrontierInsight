@@ -792,3 +792,29 @@ def test_no_case_is_shown_for_a_value_not_confirmed_an_older_record_or_a_case_to
     long = {**older, "programs": [{**older["programs"][0], "case_used": {"v": [0.123456] * 1000}}]}
     for value in (off, older, long):
         assert "must be able to take this case" not in known_values.plan_block({"values": [value]})
+
+
+@pytest.mark.asyncio
+async def test_fis_wrapper_changes_nothing_of_how_the_program_runs_or_what_it_printed(tmp_path: Path) -> None:
+    line = "print('KNOWN_JSON: ' + json.dumps({'route': 'definition', 'value': 0.25, 'error': 0}), end='')\n"
+    ran = await _run_through_fi(tmp_path, "import json\nCASE = {'n': 3}\n" + line)
+    assert ran["routes"][0]["value"] == 0.25 and ran["case_used"] == {"n": 3}, "a last line with no newline is kept"
+    forged = "import json\nprint('KNOWN_CASE: {\"n\": 9}')\nCASE = {'n': 3}\n" + line
+    assert (await _run_through_fi(tmp_path, forged))["case_used"] == {"n": 3}, "a program cannot print FI's line"
+    odd = ("import json, sys\nclass Odd:\n    def tolist(self):\n        raise RuntimeError('no')\n"
+           "CASE = {'n': Odd()}\nassert __name__ == '__main__' and sys.modules['__main__'].CASE is CASE\n" + line)
+    ran = await _run_through_fi(tmp_path, odd)
+    assert ran["returncode"] == 0 and ran["routes"][0]["value"] == 0.25 and "case_used" not in ran
+
+
+@pytest.mark.asyncio
+async def test_the_programs_notes_on_its_case_come_with_the_values(tmp_path: Path) -> None:
+    script = ("import json\nCASE = {\n    # cells: (volume share, inflow rate)\n    'cells': [(0.2, 1.0), (0.8, 0.05)],  # eq (4)\n}\n"
+              "x = 1  # not a note on the case\n"
+              "print('KNOWN_JSON: ' + json.dumps({'route': 'definition', 'value': 0.25, 'error': 0}))\n")
+    ran = await _run_through_fi(tmp_path, script)
+    assert ran["case_notes"] == ["cells: (volume share, inflow rate)", "eq (4)"]
+    value = {"name": "k", "value": 0.25, "verdict": "match", "why": "reproduced", "programs": [{**ran, "verdict": "match"}]}
+    block = known_values.plan_block({"values": [value]})
+    assert '"cells": [[0.2, 1.0], [0.8, 0.05]]' in block and "(the program's note: cells: (volume share, inflow rate))" in block
+    assert "not a note" not in block

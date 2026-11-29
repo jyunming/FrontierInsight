@@ -11,6 +11,7 @@ import ast
 import json
 import math
 import re
+import secrets
 import time
 from decimal import Decimal
 from itertools import combinations
@@ -291,9 +292,14 @@ async def _written(kv: dict[str, Any], shown: str, *, template: Any, ask: Ask, s
 _CASE_LINE = "KNOWN_CASE:"
 _WRAPPER = """import json as _fi_json
 import sys as _fi_sys
+import types as _fi_types
 
 _FI_SOURCE = {source!r}
-_FI_GLOBALS = {{"__name__": "__main__", "__file__": {name!r}}}
+_fi_main = _fi_types.ModuleType("__main__")
+_fi_main.__file__ = {name!r}
+_fi_sys.modules["__main__"] = _fi_main
+_fi_sys.argv[0] = {name!r}
+_FI_GLOBALS = _fi_main.__dict__
 
 
 def _fi_plain(x, depth=0):
@@ -317,28 +323,57 @@ except SystemExit as _fi_exit:
 else:
     _fi_code = 0
 if _fi_code in (0, None) and isinstance(_FI_GLOBALS.get("CASE"), dict):
-    try:
-        print({line!r} + " " + _fi_json.dumps(_fi_plain(_FI_GLOBALS["CASE"])), flush=True)
-    except (TypeError, ValueError):
+    try:  # nothing FI does here may change how the program ended
+        _fi_line = {line!r} + " " + _fi_json.dumps(_fi_plain(_FI_GLOBALS["CASE"]))
+        _fi_sys.stdout.write("\\n" + _fi_line + "\\n")
+        _fi_sys.stdout.flush()
+    except Exception:
         pass
 _fi_sys.exit(_fi_code)
 """
 _CASE_CHARS = 3000  # the most of a program's case the plan is shown; a longer one is not shown (never cut)
 
 
-def _case_used(stdout: str) -> tuple[dict[str, Any] | None, str]:
-    """``(the CASE the program ran with, the output without FI's line for it)``."""
-    case, kept = None, []
-    for line in str(stdout or "").splitlines(keepends=True):
-        if line.startswith(_CASE_LINE):
-            try:
-                data = json.loads(line[len(_CASE_LINE):])
-            except ValueError:
-                data = None
-            case = data if isinstance(data, dict) else None
-        else:
-            kept.append(line)
-    return case, "".join(kept)
+def case_notes(script: str) -> list[str]:
+    """The comments the program wrote inside its top-level ``CASE = {...}`` (what each parameter is: "fraction,
+    mean, loading, noise sd"), which the values FI records cannot carry; only text, never code."""
+    import io
+    import tokenize
+
+    try:
+        tree = ast.parse(script)
+    except (SyntaxError, ValueError):
+        return []
+    node = next((n for n in tree.body if isinstance(n, ast.Assign) and len(n.targets) == 1
+                 and isinstance(n.targets[0], ast.Name) and n.targets[0].id == "CASE"), None)
+    if node is None:
+        return []
+    notes: list[str] = []
+    try:
+        for tok in tokenize.generate_tokens(io.StringIO(script).readline):
+            if tok.type == tokenize.COMMENT and node.lineno <= tok.start[0] <= (node.end_lineno or node.lineno):
+                text = " ".join(tok.string.lstrip("#").split())
+                if text:
+                    notes.append(text[:200])
+    except (tokenize.TokenError, SyntaxError):
+        return []
+    return notes[:20]
+
+
+def _case_used(stdout: str, marker: str) -> tuple[dict[str, Any] | None, str]:
+    """``(the CASE the program ran with, the output without FI's line for it)``: the line is the last one under this
+    run's ``marker``, which holds a random part the program never sees, so a program cannot print one itself."""
+    text = str(stdout or "")
+    at = text.rfind("\n" + marker)
+    if at < 0:
+        return None, text
+    end = text.find("\n", at + 1)
+    line = text[at + 1 + len(marker):end if end >= 0 else len(text)]
+    try:
+        data = json.loads(line)
+    except ValueError:
+        data = None
+    return (data if isinstance(data, dict) else None), text[:at] + (text[end + 1:] if end >= 0 else "")
 
 
 async def _ran(path: Path, script: str, execute: Execute) -> dict[str, Any]:
@@ -348,13 +383,15 @@ async def _ran(path: Path, script: str, execute: Execute) -> dict[str, Any]:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(script, encoding="utf-8")
     wrapper = path.with_name(f"{path.stem}_run{path.suffix}")
-    wrapper.write_text(_WRAPPER.format(source=script, name=path.name, line=_CASE_LINE), encoding="utf-8")
+    marker = f"{_CASE_LINE}{secrets.token_hex(8)}:"
+    wrapper.write_text(_WRAPPER.format(source=script, name=path.name, line=marker), encoding="utf-8")
     code, out, err = await execute(wrapper)
-    case, out = _case_used(out)
+    case, out = _case_used(out, marker)
     routes, cannot = printed(out)
     failed = (err or "").strip().splitlines()[-1][:200] if (err or "").strip() else f"exit code {code}"
     return {"program": path.name, "sha256": _commission.sha256(path), "returncode": code, "stdout_tail": out[-1500:],
-            "routes": routes, **({"case_used": case} if case is not None else {}), "_cannot": cannot,
+            "routes": routes, **({"case_used": case, "case_notes": case_notes(script)} if case is not None else {}),
+            "_cannot": cannot,
             "_failed": failed}
 
 
@@ -502,11 +539,13 @@ def plan_block(record: dict[str, Any] | None) -> str:
             f"confirmed: {v['why']}" if v["verdict"] == "match" else f"not confirmed by FI's own computation: {v['why']}"))
         program = _matched(v) or {}
         case = program.get("case_used")
-        shown = json.dumps(case, indent=1) if isinstance(case, dict) and case else ""
-        if shown and len(shown) <= _CASE_CHARS:
+        shown = json.dumps(case) if isinstance(case, dict) and case else ""
+        notes = [str(n) for n in program.get("case_notes") or []]
+        if shown and len(shown) + sum(len(n) for n in notes) <= _CASE_CHARS:
             hows = "; ".join(f"{r['route']}: {r['how']}" for r in program.get("routes") or [] if r.get("how"))
             lines.append("  The case FI's program computed it at (its CASE, the source's parameters, as it ran):\n"
-                         + "\n".join(f"    {row}" for row in shown.splitlines())
+                         f"    {shown}"
+                         + "".join(f"\n    (the program's note: {n})" for n in notes)
                          + (f"\n  How: {hows}" if hows else "")
                          + "\n  The study's model must be able to take this case, every parameter of it, so that the"
                            " check of this value runs on the source's own construction.")
