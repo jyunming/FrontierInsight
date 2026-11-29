@@ -740,3 +740,31 @@ def test_only_the_whole_text_expression_is_read_and_constant_f_strings_and_deep_
     long = " + ".join(['"a"'] * 1500)  # past the depth cap: not folded, and nothing is raised
     assert program(f"len({long})")[0]
     assert program('len((("ab" * 20) * 20) * 20 * 20)')[0]  # text past the length cap is not folded either
+
+
+@pytest.mark.asyncio
+async def test_the_plan_is_shown_the_sources_case_a_confirmed_value_was_computed_at(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # A plan told only "confirmed" built a model that could not take the source's construction, and the study's check of
+    # the value could never pass; FI hands on the case its own program computed the value at.
+    eng, model, _out = await _plan(tmp_path, monkeypatch, 0.25, 0.01, [RIGHT])
+    assert _record(eng)["values"][0]["programs"][0]["case_code"] == 'CASE = {"outlet": "open", "fill": "half"}'
+    assert '"outlet": "open", "fill": "half"' in model.other[0]
+    assert "made up for a test" in model.other[0] and "must be able to take this case" in model.other[0]
+
+
+def test_a_value_not_confirmed_shows_no_case_and_an_older_record_reads_as_before() -> None:
+    program = {"verdict": "no_match", "case_code": "CASE = {'n': 3}", "routes": []}
+    off = {"name": "k", "value": 0.25, "verdict": "no_match", "why": "off", "programs": [program]}
+    assert "CASE" not in known_values.plan_block({"values": [off]})
+    older = {"name": "k", "value": 0.25, "verdict": "match", "why": "reproduced",
+             "programs": [{"verdict": "match", "routes": [{"route": "formula", "value": 0.25, "how": "h"}]}]}
+    assert "must be able to take this case" not in known_values.plan_block({"values": [older]})
+
+
+def test_the_case_is_read_only_from_a_case_dict_at_the_top_of_the_program() -> None:
+    assert known_values.case_code("import math\nCASE = {\n    'n': 3,  # the source's eq (2)\n}\nx = 1\n") == (
+        "CASE = {\n    'n': 3,  # the source's eq (2)\n}")
+    assert known_values.case_code("def f():\n    CASE = {'n': 3}\n") == ""
+    assert known_values.case_code("CASE = make()\n") == ""
+    assert known_values.case_code("this is not python (") == ""

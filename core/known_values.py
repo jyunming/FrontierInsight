@@ -23,6 +23,7 @@ from .oracle_triage import num as _number
 LINE = "KNOWN_JSON:"
 ROUTES = ("formula", "definition")  # the two ways a program computes a value (agents/known_value_program.md)
 RECORD = "known_values.json"  # in .fi/
+_CASE_CHARS = 3000  # the most of a program's CASE the plan is shown
 WITHHELD = "[value withheld]"
 EXCERPT_CHARS = 12000  # how much of the source text the program's writer is shown
 _HEAD_CHARS = 2000  # ... of which the opening of the text, when the passage is further in
@@ -294,7 +295,21 @@ async def _ran(path: Path, script: str, execute: Execute) -> dict[str, Any]:
     routes, cannot = printed(out)
     failed = (err or "").strip().splitlines()[-1][:200] if (err or "").strip() else f"exit code {code}"
     return {"program": path.name, "sha256": _commission.sha256(path), "returncode": code, "stdout_tail": out[-1500:],
-            "routes": routes, "_cannot": cannot, "_failed": failed}
+            "routes": routes, "case_code": case_code(script), "_cannot": cannot, "_failed": failed}
+
+
+def case_code(script: str) -> str:
+    """The program's ``CASE = {...}`` assignment as it wrote it (the source's parameters of the case, which the prompt
+    asks every program to put there), or ``""`` when it has none or cannot be parsed."""
+    try:
+        tree = ast.parse(script)
+    except (SyntaxError, ValueError):
+        return ""
+    for node in tree.body:
+        if (isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "CASE" for t in node.targets)
+                and isinstance(node.value, ast.Dict)):
+            return (ast.get_source_segment(script, node) or "")[:_CASE_CHARS]
+    return ""
 
 
 def _settled(ran: dict[str, Any], value: Any, tolerance: float, bound: str) -> dict[str, Any]:
@@ -420,8 +435,17 @@ def evidence(wrong: list[dict[str, Any]]) -> list[dict[str, Any]]:
             for v in wrong]
 
 
+def _matched(v: dict[str, Any]) -> dict[str, Any] | None:
+    """The program that confirmed the known value ``v`` (the one written again after an error, when it was)."""
+    if v.get("verdict") != "match":
+        return None
+    return next((p for p in reversed(v.get("programs") or []) if p.get("verdict") == "match"), None)
+
+
 def plan_block(record: dict[str, Any] | None) -> str:
-    """What FI's own computation of each known value found, for the plan's model."""
+    """What FI's own computation of each known value found, for the plan's model: for a confirmed value, also the
+    source's case it was computed at and how, so that the plan's model can take that case (a model that cannot reach
+    the source's construction can never reproduce the value)."""
     values = (record or {}).get("values") or []
     if not values:
         return ""
@@ -430,6 +454,15 @@ def plan_block(record: dict[str, Any] | None) -> str:
         said = (f"{str(v['bound']).replace('_', ' ')} " if v.get("bound") else "") + _g(v["value"])
         lines.append(f"- {v['name']!r} ({said}): " + (
             f"confirmed: {v['why']}" if v["verdict"] == "match" else f"not confirmed by FI's own computation: {v['why']}"))
+        program = _matched(v) or {}
+        case = str(program.get("case_code") or "").strip()
+        if case:
+            hows = "; ".join(f"{r['route']}: {r['how']}" for r in program.get("routes") or [] if r.get("how"))
+            lines.append("  The source's case it was computed at, with the source's parameters:\n"
+                         + "\n".join(f"    {row}" for row in case.splitlines())
+                         + (f"\n  How: {hows}" if hows else "")
+                         + "\n  The study's model must be able to take this case, every parameter of it, so that the"
+                           " check of this value runs on the source's own construction.")
     return "\n".join(lines) + "\n"
 
 
