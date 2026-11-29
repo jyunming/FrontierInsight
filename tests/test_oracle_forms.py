@@ -744,6 +744,7 @@ def test_a_special_function_on_fixed_numbers_is_read_and_computed_in_a_measure()
     from core import oracle_forms as forms
 
     assert forms.problem(BOUND) is None
+    assert forms.problem("mean(rate + ndtri(0.975))") is None, "over the trials too"
     bound = 0.05 * (1 + 0.6 * (0.475 + 1.959963984540054 / (2 * 3.141592653589793) ** 0.5))
     assert forms.evaluate(BOUND, {"rate": bound + 0.01}).value == pytest.approx(0.01, rel=1e-9)
     assert forms.evaluate(BOUND, {"rate": bound - 0.01}).value == 0.0

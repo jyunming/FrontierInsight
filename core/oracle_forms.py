@@ -312,10 +312,10 @@ def across_problem(text: Any) -> str:
                for n in ast.walk(call.args[0])):
             return f"`{shown}` holds another mean() or sd(): each is taken over the trials once"
         inner = ast.unparse(call.args[0])
-        why = _tree(inner, FUNCTIONS)[1]
+        why = _tree(inner)[1]  # the value of each trial: a measure, read as one
         if why:
             return f"the value of each trial in `{shown}` cannot be read ({why})"
-        if not names(inner, FUNCTIONS):
+        if not names(inner):
             return f"`{shown}` takes nothing the simulation returns"
     return ""
 
