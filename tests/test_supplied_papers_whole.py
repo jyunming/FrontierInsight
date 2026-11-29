@@ -120,3 +120,38 @@ def test_the_caps_give_the_short_papers_whole_and_share_the_rest() -> None:
     caps = _supplied_caps([50_000, 300_000, 300_000])
     assert caps[0] == 50_000 and caps[1] == caps[2] == (_SUPPLIED_TOTAL_CHARS - 50_000) // 2
     assert _supplied_caps([]) == []
+
+
+def test_a_short_paper_keeps_its_text_and_its_figure_readings_whole(tmp_path: Path) -> None:
+    from core.engine_base import _FIGURE_READINGS_MARK
+
+    text = _paper(before=10_000, after=10_000) + " TEXT_END"
+    readings = "Figure 2: the dead pocket holds 4% of the dye after 60 s. " * 140 + " READ_END"
+    block = _format_lit_from_state(_state(tmp_path, "user_supplied", f"{text}\n\n{_FIGURE_READINGS_MARK}\n\n{readings}"),
+                                   query=QUERY, budget=4000)
+    assert "TEXT_END" in block and "READ_END" in block
+
+
+def test_a_paper_with_only_figure_readings_keeps_them(tmp_path: Path) -> None:
+    from core.engine_base import _FIGURE_READINGS_MARK
+
+    block = _format_lit_from_state(
+        _state(tmp_path, "user_supplied", f"\n\n{_FIGURE_READINGS_MARK}\n\nFigure 1: the pocket holds 4% READ_END"),
+        query=QUERY, budget=4000)
+    assert "READ_END" in block
+
+
+def test_the_figure_readings_of_all_papers_share_a_quarter_of_the_limit(tmp_path: Path) -> None:
+    from core.engine_base import _FIGURE_READINGS_MARK, _SUPPLIED_TOTAL_CHARS
+
+    entries = []
+    for i in range(6):
+        meta = {"source": "user_supplied", "title": f"A made-up mixing note {i}", "year": 2020, "filename": f"r{i}.txt",
+                "path": str(tmp_path / f"r{i}.txt")}
+        readings = "Figure 2: the dead pocket holds 4% of the dye after 60 s. " * 700
+        entries.append(_literature_entry(tmp_path, f"{_paper(before=5_000, after=5_000)}\n\n{_FIGURE_READINGS_MARK}\n\n"
+                                                   f"{readings}", meta))
+    block = _format_lit_from_state({"literature": entries}, query=QUERY, budget=4000)
+    assert block.count(PASSAGE) == 6  # every paper's own text whole
+    readings_shown = len(block) - 6 * len(_paper(before=5_000, after=5_000))
+    assert _SUPPLIED_TOTAL_CHARS // 4 * 9 // 10 < readings_shown <= _SUPPLIED_TOTAL_CHARS // 4 + 5000
