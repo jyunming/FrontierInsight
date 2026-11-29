@@ -23,7 +23,6 @@ from .oracle_triage import num as _number
 LINE = "KNOWN_JSON:"
 ROUTES = ("formula", "definition")  # the two ways a program computes a value (agents/known_value_program.md)
 RECORD = "known_values.json"  # in .fi/
-_CASE_CHARS = 3000  # the most of a program's CASE the plan is shown
 WITHHELD = "[value withheld]"
 EXCERPT_CHARS = 12000  # how much of the source text the program's writer is shown
 _HEAD_CHARS = 2000  # ... of which the opening of the text, when the passage is further in
@@ -286,67 +285,77 @@ async def _written(kv: dict[str, Any], shown: str, *, template: Any, ask: Ask, s
     return "", f"no usable program after {'two requests' if tries == 2 else 'one request'} ({why})", False
 
 
+# FI runs each program through this wrapper of its own: the program runs unchanged (as ``__main__``), and when it ends
+# without an error FI prints the ``CASE`` it ran with, as the values it held then, so the case shown to the plan is the
+# one the program used, never a reading of its code.
+_CASE_LINE = "KNOWN_CASE:"
+_WRAPPER = """import json as _fi_json
+import sys as _fi_sys
+
+_FI_SOURCE = {source!r}
+_FI_GLOBALS = {{"__name__": "__main__", "__file__": {name!r}}}
+
+
+def _fi_plain(x, depth=0):
+    if depth > 8:
+        return repr(x)
+    if isinstance(x, dict):
+        return {{str(k): _fi_plain(v, depth + 1) for k, v in x.items()}}
+    if isinstance(x, (list, tuple, set)):
+        return [_fi_plain(v, depth + 1) for v in x]
+    if isinstance(x, (bool, int, float, str)) or x is None:
+        return x
+    if hasattr(x, "tolist"):
+        return _fi_plain(x.tolist(), depth + 1)
+    return repr(x)
+
+
+try:
+    exec(compile(_FI_SOURCE, {name!r}, "exec"), _FI_GLOBALS)
+except SystemExit as _fi_exit:
+    _fi_code = _fi_exit.code
+else:
+    _fi_code = 0
+if _fi_code in (0, None) and isinstance(_FI_GLOBALS.get("CASE"), dict):
+    try:
+        print({line!r} + " " + _fi_json.dumps(_fi_plain(_FI_GLOBALS["CASE"])), flush=True)
+    except (TypeError, ValueError):
+        pass
+_fi_sys.exit(_fi_code)
+"""
+_CASE_CHARS = 3000  # the most of a program's case the plan is shown; a longer one is not shown (never cut)
+
+
+def _case_used(stdout: str) -> tuple[dict[str, Any] | None, str]:
+    """``(the CASE the program ran with, the output without FI's line for it)``."""
+    case, kept = None, []
+    for line in str(stdout or "").splitlines(keepends=True):
+        if line.startswith(_CASE_LINE):
+            try:
+                data = json.loads(line[len(_CASE_LINE):])
+            except ValueError:
+                data = None
+            case = data if isinstance(data, dict) else None
+        else:
+            kept.append(line)
+    return case, "".join(kept)
+
+
 async def _ran(path: Path, script: str, execute: Execute) -> dict[str, Any]:
-    """The program written to ``path`` and run: what it printed, its exit code and, when it stopped with an error,
+    """The program written to ``path`` and run (through FI's wrapper, :data:`_WRAPPER`): what it printed, its exit
+    code, the ``CASE`` it ran with (``case_used``, when it ended without an error) and, when it stopped with an error,
     the last line of that error."""
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(script, encoding="utf-8")
-    code, out, err = await execute(path)
+    wrapper = path.with_name(f"{path.stem}_run{path.suffix}")
+    wrapper.write_text(_WRAPPER.format(source=script, name=path.name, line=_CASE_LINE), encoding="utf-8")
+    code, out, err = await execute(wrapper)
+    case, out = _case_used(out)
     routes, cannot = printed(out)
     failed = (err or "").strip().splitlines()[-1][:200] if (err or "").strip() else f"exit code {code}"
     return {"program": path.name, "sha256": _commission.sha256(path), "returncode": code, "stdout_tail": out[-1500:],
-            "routes": routes, "case_code": case_code(script), "_cannot": cannot, "_failed": failed}
-
-
-# What a case's parameter may be written with: numbers, text, containers of them, arithmetic and the constants and
-# elementary functions of math / numpy (``np.sqrt(91) / 10``). Anything else (another name, a loop, a call of the
-# program's own code) is computation, not a parameter, and is never shown to the plan.
-_CASE_NODES = (ast.Dict, ast.List, ast.Tuple, ast.Set, ast.Constant, ast.UnaryOp, ast.BinOp, ast.unaryop, ast.operator,
-               ast.Load)
-_CASE_MODULES = frozenset({"math", "np", "numpy"})
-_CASE_NAMES = frozenset({"sqrt", "log", "log10", "log2", "exp", "pi", "e", "inf", "cos", "sin", "tan", "arctan",
-                         "atan", "cbrt", "float64"})
-
-
-def _parameter(node: ast.AST) -> bool:
-    if isinstance(node, ast.Attribute):
-        return isinstance(node.value, ast.Name) and node.value.id in _CASE_MODULES and node.attr in _CASE_NAMES
-    if isinstance(node, ast.Call):
-        return (_parameter(node.func) and isinstance(node.func, ast.Attribute) and not node.keywords
-                and all(_parameter(a) for a in node.args))
-    return isinstance(node, _CASE_NODES) and all(_parameter(c) for c in ast.iter_child_nodes(node))
-
-
-def _names_case(node: ast.AST) -> bool:
-    return any(isinstance(n, ast.Name) and n.id == "CASE" for n in ast.walk(node))
-
-
-def case_code(script: str) -> str:
-    """The program's ``CASE = {...}`` assignment as it wrote it (the source's parameters of the case, which the prompt
-    asks every program to put there), or ``""``: when there is none, when CASE is assigned more than once or changed
-    later (the case shown must be the one the program used), when a value is computed rather than a parameter
-    (:func:`_parameter`), or when it is longer than :data:`_CASE_CHARS` (never shown cut)."""
-    try:
-        tree = ast.parse(script)
-    except (SyntaxError, ValueError):
-        return ""
-    found: list[ast.Assign] = []
-    for node in ast.walk(tree):
-        targets = (node.targets if isinstance(node, ast.Assign) else [node.target]
-                   if isinstance(node, (ast.AugAssign, ast.AnnAssign)) else node.targets
-                   if isinstance(node, ast.Delete) else [])
-        if any(_names_case(t) for t in targets):
-            if not (isinstance(node, ast.Assign) and node in tree.body and len(node.targets) == 1
-                    and isinstance(node.targets[0], ast.Name)):
-                return ""  # assigned inside a function, into one of its keys, or deleted: not one fixed case
-            found.append(node)
-        if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and _names_case(node.func.value)
-                and isinstance(node.func.value, ast.Name)):
-            return ""  # CASE.update(...), CASE.pop(...): changed after it was written
-    if len(found) != 1 or not isinstance(found[0].value, ast.Dict) or not _parameter(found[0].value):
-        return ""
-    text = ast.get_source_segment(script, found[0]) or ""
-    return text if len(text) <= _CASE_CHARS else ""
+            "routes": routes, **({"case_used": case} if case is not None else {}), "_cannot": cannot,
+            "_failed": failed}
 
 
 def _settled(ran: dict[str, Any], value: Any, tolerance: float, bound: str) -> dict[str, Any]:
@@ -421,18 +430,6 @@ async def _one(kv: dict[str, Any], text: str, folder: Path, **how: Any) -> dict[
             "why": f"a first program {missed} ({first['why']}), and a second, independent one {said}"}
 
 
-def _add_case_code(value: dict[str, Any], folder: Path) -> None:
-    """Each program of a recorded ``value`` with no ``case_code`` gets it from its file in ``folder``, when it is there."""
-    for program in [*(value.get("programs") or []), *[p["stopped_first"] for p in value.get("programs") or []
-                                                      if isinstance(p.get("stopped_first"), dict)]]:
-        name = str(program.get("program") or "")
-        if "case_code" not in program and name and (folder / name).is_file():
-            try:
-                program["case_code"] = case_code((folder / name).read_text(encoding="utf-8"))
-            except (OSError, ValueError):
-                pass
-
-
 async def check(data: dict[str, Any], quest_root: Path, *, template: Any, ask: Ask, execute: Execute) -> dict[str, Any]:
     """Every known value of the commission ``data`` computed and judged, recorded in ``.fi/known_values.json`` as each
     one is done; a value already recorded for the same commission is read back instead (a resume asks nothing again for
@@ -451,8 +448,6 @@ async def check(data: dict[str, Any], quest_root: Path, *, template: Any, ask: A
     values: list[dict[str, Any]] = []
     for kv in data.get("known_values") or []:
         value = done.get(str(kv["name"]))
-        if value is not None:
-            _add_case_code(value, folder)  # a record kept before the case was read: read it from the program on disk
         if value is None:
             value = await _one(kv, texts.get(str(kv["source"]["file"]), ""), folder, template=template, ask=ask,
                                execute=execute)
@@ -494,9 +489,9 @@ def _matched(v: dict[str, Any]) -> dict[str, Any] | None:
 
 
 def plan_block(record: dict[str, Any] | None) -> str:
-    """What FI's own computation of each known value found, for the plan's model: for a confirmed value, also the
-    source's case it was computed at and how, so that the plan's model can take that case (a model that cannot reach
-    the source's construction can never reproduce the value)."""
+    """What FI's own computation of each known value found, for the plan's model: for a confirmed value, also the case
+    the program ran with (``case_used``: the source's parameters, as values) and how, so that the plan's model can
+    take that case (a model that cannot reach the source's construction can never reproduce the value)."""
     values = (record or {}).get("values") or []
     if not values:
         return ""
@@ -506,11 +501,12 @@ def plan_block(record: dict[str, Any] | None) -> str:
         lines.append(f"- {v['name']!r} ({said}): " + (
             f"confirmed: {v['why']}" if v["verdict"] == "match" else f"not confirmed by FI's own computation: {v['why']}"))
         program = _matched(v) or {}
-        case = str(program.get("case_code") or "").strip()
-        if case:
+        case = program.get("case_used")
+        shown = json.dumps(case, indent=1) if isinstance(case, dict) and case else ""
+        if shown and len(shown) <= _CASE_CHARS:
             hows = "; ".join(f"{r['route']}: {r['how']}" for r in program.get("routes") or [] if r.get("how"))
-            lines.append("  The source's case it was computed at, with the source's parameters:\n"
-                         + "\n".join(f"    {row}" for row in case.splitlines())
+            lines.append("  The case FI's program computed it at (its CASE, the source's parameters, as it ran):\n"
+                         + "\n".join(f"    {row}" for row in shown.splitlines())
                          + (f"\n  How: {hows}" if hows else "")
                          + "\n  The study's model must be able to take this case, every parameter of it, so that the"
                            " check of this value runs on the source's own construction.")

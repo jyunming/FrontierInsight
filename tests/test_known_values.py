@@ -742,60 +742,53 @@ def test_only_the_whole_text_expression_is_read_and_constant_f_strings_and_deep_
     assert program('len((("ab" * 20) * 20) * 20 * 20)')[0]  # text past the length cap is not folded either
 
 
+async def _run_through_fi(tmp_path: Path, script: str) -> dict[str, Any]:
+    import subprocess
+    import sys
+
+    async def execute(path: Path) -> tuple[int, str, str]:
+        done = subprocess.run([sys.executable, str(path)], capture_output=True, text=True, cwd=str(path.parent))
+        return done.returncode, done.stdout, done.stderr
+
+    return await known_values._ran(tmp_path / "kv" / "k_1.py", script, execute)
+
+
 @pytest.mark.asyncio
-async def test_the_plan_is_shown_the_sources_case_a_confirmed_value_was_computed_at(
+async def test_the_plan_is_shown_the_case_a_confirmed_value_was_computed_at(
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     # A plan told only "confirmed" built a model that could not take the source's construction, and the study's check of
-    # the value could never pass; FI hands on the case its own program computed the value at.
+    # the value could never pass; FI hands on the case its own program ran with.
     eng, model, _out = await _plan(tmp_path, monkeypatch, 0.25, 0.01, [RIGHT])
-    assert _record(eng)["values"][0]["programs"][0]["case_code"] == 'CASE = {"outlet": "open", "fill": "half"}'
-    assert '"outlet": "open", "fill": "half"' in model.other[0]
-    assert "made up for a test" in model.other[0] and "must be able to take this case" in model.other[0]
+    program = _record(eng)["values"][0]["programs"][0]
+    assert program["case_used"] == {"outlet": "open", "fill": "half"} and program["routes"][0]["value"] == 0.25
+    assert '"outlet": "open"' in model.other[0] and "must be able to take this case" in model.other[0]
+    assert "made up for a test" in model.other[0]
 
 
-def test_a_value_not_confirmed_shows_no_case_and_an_older_record_reads_as_before() -> None:
-    program = {"verdict": "no_match", "case_code": "CASE = {'n': 3}", "routes": []}
-    off = {"name": "k", "value": 0.25, "verdict": "no_match", "why": "off", "programs": [program]}
-    assert "CASE" not in known_values.plan_block({"values": [off]})
+@pytest.mark.asyncio
+async def test_the_case_shown_is_the_one_the_program_ran_with(tmp_path: Path) -> None:
+    script = ("import json, math\nCASE = {'n': 3, 'w': (1, 2)}\nCASE['n'] = 30\nCASE['s'] = math.sqrt(4.0)\n"
+              "print('KNOWN_JSON: ' + json.dumps({'route': 'definition', 'value': CASE['n'] / 120, 'error': 0}))\n")
+    ran = await _run_through_fi(tmp_path, script)
+    assert ran["returncode"] == 0 and ran["case_used"] == {"n": 30, "w": [1, 2], "s": 2.0}
+    assert ran["routes"][0]["value"] == 0.25 and known_values._CASE_LINE not in ran["stdout_tail"]
+
+
+@pytest.mark.asyncio
+async def test_a_program_that_stops_with_an_error_records_no_case(tmp_path: Path) -> None:
+    ran = await _run_through_fi(tmp_path, "CASE = {'n': 3}\nraise ValueError('the root finder gave up')\n")
+    assert ran["returncode"] != 0 and "case_used" not in ran and "ValueError" in ran["_failed"]
+    ran = await _run_through_fi(tmp_path, "import sys\nCASE = {'n': 3}\nsys.exit(2)\n")
+    assert ran["returncode"] == 2 and "case_used" not in ran
+    ran = await _run_through_fi(tmp_path, "import sys\nCASE = {'n': 3}\nsys.exit(0)\n")
+    assert ran["returncode"] == 0 and ran["case_used"] == {"n": 3}
+
+
+def test_no_case_is_shown_for_a_value_not_confirmed_an_older_record_or_a_case_too_long() -> None:
+    off = {"name": "k", "value": 0.25, "verdict": "no_match", "why": "off",
+           "programs": [{"verdict": "no_match", "case_used": {"n": 3}, "routes": []}]}
     older = {"name": "k", "value": 0.25, "verdict": "match", "why": "reproduced",
              "programs": [{"verdict": "match", "routes": [{"route": "formula", "value": 0.25, "how": "h"}]}]}
-    assert "must be able to take this case" not in known_values.plan_block({"values": [older]})
-
-
-def test_the_case_is_read_only_from_a_case_dict_at_the_top_of_the_program() -> None:
-    assert known_values.case_code("import math\nCASE = {\n    'n': 3,  # the source's eq (2)\n}\nx = 1\n") == (
-        "CASE = {\n    'n': 3,  # the source's eq (2)\n}")
-    assert known_values.case_code("def f():\n    CASE = {'n': 3}\n") == ""
-    assert known_values.case_code("CASE = make()\n") == ""
-    assert known_values.case_code("this is not python (") == ""
-
-
-def test_a_case_assigned_twice_or_changed_later_is_not_shown() -> None:
-    assert known_values.case_code("CASE = {'n': 3}\nCASE = {'n': 30}\n") == ""
-    assert known_values.case_code("CASE = {'n': 3}\nCASE['n'] = 30\n") == ""
-    assert known_values.case_code("CASE = {'n': 3}\nCASE.update(n=30)\n") == ""
-
-
-def test_a_case_that_computes_rather_than_states_its_values_is_not_shown() -> None:
-    # The plan must not be handed FI's own computation, or the study's check would copy it instead of reaching it.
-    assert known_values.case_code("CASE = {'a': sum(f(i) for i in range(9))}\n") == ""
-    assert known_values.case_code("CASE = {'a': helper(3)}\n") == ""
-    assert known_values.case_code("CASE = {'a': other}\n") == ""
-    kept = "CASE = {'n': 3, 's': math.sqrt(91.0) / 10.0, 'b': [(0.96, 0.0, -3 / 10, np.sqrt(301.0) / 25.0)]}"
-    assert known_values.case_code(kept + "\n") == kept
-
-
-def test_a_case_too_long_to_show_whole_is_not_shown_cut() -> None:
-    long = "CASE = {'v': [" + ", ".join(["0.123456"] * 1000) + "]}"
-    assert known_values.case_code(long + "\n") == ""
-
-
-def test_a_record_kept_before_the_case_was_read_gets_it_from_the_program_on_disk(tmp_path: Path) -> None:
-    folder = tmp_path / "known_values"
-    folder.mkdir()
-    (folder / "k_1.py").write_text("CASE = {'n': 3}\nprint(1)\n", encoding="utf-8")
-    value = {"name": "k", "value": 0.25, "verdict": "match", "why": "reproduced",
-             "programs": [{"program": "k_1.py", "verdict": "match", "routes": []}]}
-    known_values._add_case_code(value, folder)
-    assert value["programs"][0]["case_code"] == "CASE = {'n': 3}"
-    assert "CASE = {'n': 3}" in known_values.plan_block({"values": [value]})
+    long = {**older, "programs": [{**older["programs"][0], "case_used": {"v": [0.123456] * 1000}}]}
+    for value in (off, older, long):
+        assert "must be able to take this case" not in known_values.plan_block({"values": [value]})

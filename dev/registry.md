@@ -524,8 +524,8 @@ same PR that adds, splits or renames one.
   `oracle_review.numeric` model, never shown the first's output; after a first that gave no value it decides alone);
   `agree` with a first that mismatched hands the study back (`problem`, `evidence`; `_route_after_plan` ends the graph), anything
   else goes on as `cannot_judge`. `.fi/known_values.json` (keyed by the commission's sha256, written as each value is done: a resume asks nothing
-  again for a value done); `plan_block` tells the plan (for a confirmed value also the case the program computed it at, its `CASE` as
-  `case_code` reads it, and how); `fill_checks` writes each named check's kind (`published_value`), expected value,
+  again for a value done); `plan_block` tells the plan (for a confirmed value also the `CASE` the program ran with, `case_used`, which FI's
+  own wrapper `_WRAPPER` prints after the program ends without an error, and how); `fill_checks` writes each named check's kind (`published_value`), expected value,
   tolerance and source from the commission, and adds a check for a known value the plan has none for (said in plan.md by
   `commission.oracle_gaps`; the plan's prompt no longer offers the model a published value of its own).
 - `core/config.py` — the typed `Config` tree, `rigor_profile: research` (`_RESEARCH_PROFILE`,
