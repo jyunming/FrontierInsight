@@ -1831,6 +1831,9 @@ class Engine(IdeasStageMixin, PlanStageMixin, DataStageMixin, CodeStageMixin, Im
             "design_sha256": _attempts._json_sha(design) if design else None,
             # The model calls this step made (a caller adds the steps up against the commission's limit).
             "model_calls": sum(int(n or 0) for n in (self.__dict__.get("_model_call_counts") or {}).values()),
+            # The coding agent's rounds, apart from the chat calls: each round is a program that makes its own calls, so
+            # it is counted as rounds, seconds and the tokens the program reported (core/agent_coder.py rounds_summary).
+            **({"agent_rounds": agent} if (agent := _agent_coder.rounds_summary(self.quest_root)) else {}),
             # What the compute step may take from this folder, as it is now (it refuses a folder changed since).
             **({"handed_on": _rerun_from.files_sha(self.quest_root, _rerun_from.BOUND)} if step.name == "design" else {}),
             # What the run measured (its RESULT_JSON, FI's own record of it): the numbers are in no other file.
