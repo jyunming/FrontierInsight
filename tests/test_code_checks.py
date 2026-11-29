@@ -185,6 +185,34 @@ def test_an_equation_that_fails_carries_fis_note_on_what_came_back(tmp_path: Pat
     assert got.passed is False and note not in got.says and "(it gave no usable number)" in got.says
 
 
+
+def test_an_equation_the_study_goes_on_with_not_confirmed_is_not_the_codes_fault_again(tmp_path: Path,
+                                                                                       monkeypatch: pytest.MonkeyPatch) -> None:
+    root = tmp_path / "quest"
+    for rel, text in CLEAN.items():
+        (root / "code" / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / "code" / rel).write_text(text, encoding="utf-8")
+
+    async def judged(_run: Any, case_list: list[dict[str, Any]], **_k: Any) -> tuple[list[dict[str, Any]], int, str]:
+        return [{"id": c["id"], "function": c["function"], "status": "mismatch", "detail": "", "got": 1.0}
+                for c in case_list], 0, ""
+
+    monkeypatch.setattr(code_checks._eqt, "run_and_judge", judged)
+
+    def verdict() -> code_checks.Verdict:
+        return asyncio.run(code_checks._equation_verdict(root, PROTOCOL, executor=SharedInterpreterExecutor(python_version="3.11"),
+                                                         python=sys.executable, env={}, log=None))
+
+    assert verdict().passed is False, "the known positive: a wrong number fails while nothing is settled"
+    ids = [c["id"] for c in code_checks._eqt.cases(code_checks._eqt.example_rows(PROTOCOL), code_checks._eqt.locate(
+        PROTOCOL, code_checks._equation_sources(root / "code"), None))]
+    (root / ".fi").mkdir(parents=True, exist_ok=True)
+    (root / ".fi" / "equation_tests.json").write_text(json.dumps({"unconfirmed": {i: {"formula": "f"} for i in ids}}),
+                                                      encoding="utf-8")
+    got = verdict()
+    assert got.passed is not False and "not confirmed before the run" in json.dumps(got.details)
+
+
 def test_a_known_answer_names_the_check_and_the_value_measured(runs: dict[str, list[code_checks.Verdict]]) -> None:
     got = _verdict(runs["known_answers"], "known_answers")
     assert "quality at one damping" in got.says and "measured 4" in got.says

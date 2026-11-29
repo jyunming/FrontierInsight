@@ -256,6 +256,13 @@ async def _equation_verdict(quest_root: Path, protocol: dict[str, Any] | None, *
     results, rc, _err = await _eqt.run_and_judge(_equation_run(quest_root, executor, python, log), case_list,
                                                  timeout_s=EQUATION_TIMEOUT_S, env=run_env)
     shape = {str(r.get("id")) for r in results if r.get("status") == _eqt.OUTPUTS}
+    # An equation the study goes on with, not confirmed (the engine's equation gate settled it after the agent's round and
+    # the plan's second look at its example): a wrong number for it is said, never sent back as the code's fault again.
+    held = {str(k) for k, e in (_eqt.read_record(quest_root).get(_eqt.UNCONFIRMED_KEY) or {}).items() if isinstance(e, dict)}
+    settled = [r for r in results if str(r.get("id")) in held and r.get("status") == _eqt.MISMATCH]
+    results = [r for r in results if r not in settled]
+    untested = untested + [f"equation {r.get('id')} is not confirmed before the run (FI could not tell whether the code or "
+                           "the example is wrong)" for r in settled]
     failed = [r for r in results if r.get("status") not in (_eqt.OK, _eqt.OUTPUTS)]
     tested = [str(r.get("id")) for r in results if str(r.get("id")) not in shape]
     notes = untested + [_eqt.cannot_judge_note(i) for i in sorted(shape)]

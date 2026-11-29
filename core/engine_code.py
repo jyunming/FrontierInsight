@@ -58,6 +58,12 @@ def _param_shape(signature: str) -> tuple[Any, ...] | None:
             tuple(x.arg for x in a.kwonlyargs), a.kwarg.arg if a.kwarg else None)
 
 
+#: With the coding agent, the agent's rounds that got a wrong number for one equation back before FI asks the plan to work
+#: its example out again (and, when the plan gives none, goes on with the equation not confirmed). One: an agent round is a
+#: whole repair, and a second round with the same failure ends the agent's work as making no progress.
+AGENT_EQUATION_REPAIRS = 1
+
+
 class CodeStageMixin:
     """Methods of :class:`core.engine.Engine`; see the module docstring."""
 
@@ -3644,7 +3650,13 @@ class CodeStageMixin:
         raw_dir = self._raw_root() / "equation_tests"
         raw_dir.mkdir(parents=True, exist_ok=True)
         env[_split_run.RAW_DIR_ENV] = _split_run.env_value(raw_dir, self.quest_root)
-        spent: dict[str, int] = {}
+        # With the coding agent, a failing function goes to the agent (its whole round is the repair), so the repairs are
+        # counted over its rounds, in the record: one round that got a wrong number back is the repair before the plan is
+        # asked about the example. Otherwise the agent's code was never put next to the plan's own working again, and a
+        # real study whose function computed its equation exactly stopped on an example typed from a table.
+        agent = self._agent_mode()  # type: ignore[attr-defined]
+        spent: dict[str, int] = ({str(k): int(v) for k, v in (before.get("repairs") or {}).items()
+                                  if isinstance(v, (int, float))} if agent else {})
         failures: list[dict[str, Any]] = []
         rederived: list[str] = []
         fixed = self._outline_signatures(state)
@@ -3696,11 +3708,14 @@ class CodeStageMixin:
                 self._log.info("[equations] the model's %d tested equation(s) agree with the plan's worked examples",
                                len(record["tested"]))
                 break
-            if attempt >= _function_steps.REPAIRS:
+            repairs_spent = agent and all(
+                f.get("status") == _equation_tests.MISMATCH
+                and (spent.get(str(f.get("id")), 0) >= AGENT_EQUATION_REPAIRS or str(f.get("id")) in held) for f in failures)
+            if attempt >= _function_steps.REPAIRS or repairs_spent:
                 # Code that follows the formula could not meet the plan's example: the example is the plan's own, so the
                 # plan is asked (once per equation) to work it out again from the formula, and the tests run once more,
                 # unchanged. Nothing about the code or the number it gave goes into the request.
-                if rederived or attempt > _function_steps.REPAIRS:
+                if rederived or attempt > _function_steps.REPAIRS or (agent and attempt > 0):
                     break
                 rederived = await self._rederive_failed_examples(
                     state, protocol, [f for f in failures if str(f.get("id")) not in held])
@@ -3713,7 +3728,9 @@ class CodeStageMixin:
                 continue
             for f in failures:
                 eid = str(f.get("id"))
-                if spent.get(eid, 0) >= _function_steps.REPAIRS or eid in held:
+                if eid in held or spent.get(eid, 0) >= (
+                        AGENT_EQUATION_REPAIRS if agent and f.get("status") == _equation_tests.MISMATCH
+                        else _function_steps.REPAIRS):
                     continue
                 if not _function_steps.spend(self.quest_root, _function_steps.MAX_CALLS):
                     self._log.warning("[equations] the most requests the function steps may make in this quest are spent; "
@@ -3721,13 +3738,17 @@ class CodeStageMixin:
                     spent[eid] = _function_steps.REPAIRS
                     continue
                 spent[eid] = spent.get(eid, 0) + 1
+                if agent:
+                    # The request goes to the agent and ends this pass: the count is kept for its next round.
+                    self._write_json_quiet(self.fi_dir / "equation_tests.json",
+                                           {**_equation_tests.read_record(self.quest_root), "repairs": dict(spent)})
                 await self._repair_equation_function(f, sources, located, fixed)
         record["failed"] = [{"id": f.get("id"), "function": f.get("function"), "status": f.get("status"),
                              "reason": _equation_tests.failure_reason(f)} for f in failures]
         record["repairs"] = spent
         if rederived:
             record["example_rederived"] = rederived
-        failures = self._settle_unconfirmed(protocol, rows, failures, before, held, record, located)
+        failures = self._settle_unconfirmed(protocol, rows, failures, before, held, record, located, agent=agent)
         try:
             self.fi_dir.mkdir(parents=True, exist_ok=True)
             (self.fi_dir / "equation_tests.json").write_text(json.dumps(record, indent=1, default=str) + "\n", encoding="utf-8")
@@ -3757,7 +3778,7 @@ class CodeStageMixin:
 
     def _settle_unconfirmed(self, protocol: dict[str, Any] | None, rows: list[dict[str, Any]],
                             failures: list[dict[str, Any]], before: dict[str, Any], held: dict[str, Any],
-                            record: dict[str, Any], located: dict[str, Any]) -> list[dict[str, Any]]:
+                            record: dict[str, Any], located: dict[str, Any], *, agent: bool = False) -> list[dict[str, Any]]:
         """The failures that stop the study, of the equations that still fail their worked example after their function was
         repaired alone (the same list as before when nothing changes).
 
@@ -3788,7 +3809,9 @@ class CodeStageMixin:
                 stops.append(f)
                 continue
             passes[eid] = passes.get(eid, 0) + 1
-            if eid not in held and passes[eid] <= limit:
+            # With the coding agent the code was repaired by its rounds before this point (AGENT_EQUATION_REPAIRS), and the
+            # plan has been asked about the example: the study goes on with the equation not confirmed now.
+            if eid not in held and passes[eid] <= limit and not agent:
                 stops.append(f)  # the whole script is repaired next, as before
                 continue
             reason = _equation_tests.failure_reason(f)

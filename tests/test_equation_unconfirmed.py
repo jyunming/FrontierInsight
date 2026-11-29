@@ -159,6 +159,52 @@ async def test_a_function_that_is_never_run_marks_no_result(tmp_path: Path) -> N
 # --- what QUALITY.md says, and that no figure caption carries a mark ----------------------------------------
 
 
+
+def _as_agent(engine) -> None:  # noqa: ANN001
+    """The coding agent writes the code: a request to repair a function is refused and goes to the agent."""
+    engine._agent_mode = lambda: True
+    engine._repairs_go_to = "agent"
+
+
+@pytest.mark.asyncio
+async def test_with_the_coding_agent_the_plan_is_asked_about_the_example_after_one_round(tmp_path: Path) -> None:
+    """A real study: the agent's function computed its equation exactly, the plan's example was typed from a table, and
+    FI sent the agent the same failure round after round until it stopped as no progress; the plan was never asked about
+    its example, as it is when FI repairs the code itself."""
+    from core.agent_build import RepairForAgent
+
+    engine, model, state = _setup(tmp_path, SLIP_EXAMPLE, RIGHT_CODE, rounds=3)
+    _as_agent(engine)
+    with pytest.raises(RepairForAgent):
+        await engine._equation_gate(state, None, None)  # round 1: the failure goes to the agent
+    assert _record(engine)["repairs"] == {"E1": 1} and model.asked == 0
+    assert await engine._equation_gate(state, None, None) is None, "round 2: asked about the example, then goes on"
+    assert model.asked >= 1 and model.repairs == 0, "the plan was asked; no function repair was made by chat"
+    record = _record(engine)
+    assert record["unconfirmed"]["E1"]["marked"] is True
+    assert any("equation E1 is not confirmed before the run" in n for n in record["not_tested"])
+
+
+@pytest.mark.asyncio
+async def test_with_the_coding_agent_a_wrong_function_against_the_equation_as_written_still_stops(tmp_path: Path) -> None:
+    """The known positive: when FI computes the equation as written and it gives the example's number, the code is wrong,
+    and the agent's study does not go on."""
+    from core.agent_build import RepairForAgent
+
+    global FORMULA
+    readable, FORMULA = FORMULA, "Q = m * w / c"
+    try:
+        engine, _model, state = _setup(tmp_path, RIGHT_EXAMPLE, WRONG_CODE, rounds=3)
+    finally:
+        FORMULA = readable
+    _as_agent(engine)
+    with pytest.raises(RepairForAgent):
+        await engine._equation_gate(state, None, None)
+    patch = await engine._equation_gate(state, None, None)
+    assert patch is not None and patch["exec_result"]["returncode"] == 1
+    assert "unconfirmed" not in _record(engine) or not _record(engine)["unconfirmed"]
+
+
 def _held_record(root: Path, results: list[str]) -> None:
     (root / ".fi").mkdir(parents=True, exist_ok=True)
     (root / ".fi" / "equation_tests.json").write_text(json.dumps({
