@@ -149,7 +149,31 @@ async def test_two_programs_that_agree_against_the_commission_go_on_unconfirmed_
     assert [[r["value"] for r in p["routes"]] for p in value["programs"]] == [[0.6125, 0.653], [0.6125, 0.653]]
     assert all(p["sha256"] and p["program"] for p in value["programs"])
     assert "'drain constant' (0.6125): not confirmed by FI's own computation" in model.other[0]
-    _said_in_the_quality_report(eng, "the known value 'drain constant' as other than the commission's 0.6125 within 0.05")
+    _said_in_the_quality_report(eng, "against the known value 'drain constant' (the commission's 0.6125 within 0.05)")
+
+
+def test_an_older_record_of_a_stop_reads_as_unconfirmed_and_a_row_without_its_number_is_left_out() -> None:
+    old = {"name": "drain constant", "value": 0.75, "tolerance": 0.01, "verdict": "no_match", "why": "both gave 0.25"}
+    said = known_values.computed_other({"values": [old, {"computed_other": True}, {"name": "k", "computed_other": True},
+                                                  "not a value"]})
+    assert said == ["FI's two programs found the same against the known value 'drain constant' (the commission's 0.75 "
+                    "within 0.01), which is used unconfirmed: both gave 0.25"]
+    assert known_values._current(old)["verdict"] == "cannot_judge" and known_values._current({"verdict": "match"}) == {
+        "verdict": "match"}
+
+
+@pytest.mark.asyncio
+async def test_a_resume_reads_an_older_stop_back_as_unconfirmed_and_asks_nothing(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    eng, model, _out = await _plan(tmp_path, monkeypatch, 0.75, 0.01, [RIGHT, RIGHT])
+    path = eng.quest_root / ".fi" / known_values.RECORD
+    record = json.loads(path.read_text(encoding="utf-8"))
+    record["values"][0] = {k: v for k, v in record["values"][0].items() if k != "computed_other"} | {"verdict": "no_match"}
+    path.write_text(json.dumps(record), encoding="utf-8")
+    model.programs, asked = [], len(model.asked)
+    again = await eng._known_values_first({"topic": eng.config.topic})
+    assert len(model.asked) == asked and again["values"][0]["verdict"] == "cannot_judge"
+    _said_in_the_quality_report(eng, "against the known value 'drain constant' (the commission's 0.75 within 0.01)")
 
 
 def _said_in_the_quality_report(eng: Any, words: str) -> None:
@@ -170,7 +194,7 @@ async def test_a_changed_known_value_is_said_in_the_quality_report_and_the_study
     value = _record(eng)["values"][0]
     assert value["verdict"] == "cannot_judge" and value["computed_other"] is True and "not 0.75 within 0.01" in value["why"]
     assert "'drain constant' (0.75): not confirmed by FI's own computation" in model.other[0]
-    _said_in_the_quality_report(eng, "the known value 'drain constant' as other than the commission's 0.75 within 0.01")
+    _said_in_the_quality_report(eng, "against the known value 'drain constant' (the commission's 0.75 within 0.01)")
     assert known_values.computed_other({"values": [{**value, "computed_other": False}]}) == []
 
 

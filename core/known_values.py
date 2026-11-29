@@ -516,7 +516,7 @@ async def check(data: dict[str, Any], quest_root: Path, *, template: Any, ask: A
         kept = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else None
     except (OSError, ValueError):
         kept = None
-    done = ({str(v.get("name")): v for v in kept.get("values") or [] if isinstance(v, dict)}
+    done = ({str(v.get("name")): _current(v) for v in kept.get("values") or [] if isinstance(v, dict)}
             if isinstance(kept, dict) and sha and kept.get("commission_sha256") == sha else {})
     names = _commission.staged_names(data)
     texts = {raw: _source_text(Path(quest_root), name) for raw, name in names.items()}
@@ -538,12 +538,25 @@ async def check(data: dict[str, Any], quest_root: Path, *, template: Any, ask: A
     return {"commission_sha256": sha, "at": time.time(), "values": values}
 
 
+def _current(v: dict[str, Any]) -> dict[str, Any]:
+    """A recorded value as this FI records it: a ``no_match`` an older FI recorded (two programs that agreed against
+    the commission, then a stop) reads as what it is now, unconfirmed with ``computed_other``."""
+    return {**v, "verdict": "cannot_judge", "computed_other": True} if v.get("verdict") == "no_match" else v
+
+
 def computed_other(record: dict[str, Any] | None) -> list[str]:
-    """One sentence per known value two of FI's programs both computed as other than the commission says, for the
-    quality report: the value goes on unconfirmed, and this is where the difference is said."""
-    return [f"FI's two programs computed the known value {v['name']!r} as other than the commission's "
-            f"{_commission.stated(v['value'], v['tolerance'], v.get('bound') or '')}: {v['why']}"
-            for v in (record or {}).get("values") or [] if isinstance(v, dict) and v.get("computed_other")]
+    """One sentence per known value two of FI's programs both did not confirm in the same way, for the quality report:
+    the value goes on unconfirmed, and this is where what the programs found is said. A value recorded without its
+    name or number is left out."""
+    out = []
+    for v in (record or {}).get("values") or []:
+        v = _current(v) if isinstance(v, dict) else {}
+        if not v.get("computed_other") or v.get("name") is None or _number(v.get("value")) is None:
+            continue
+        stated = _commission.stated(float(v["value"]), float(_number(v.get("tolerance")) or 0.0), v.get("bound") or "")
+        out.append(f"FI's two programs found the same against the known value {v['name']!r} (the commission's "
+                   f"{stated}), which is used unconfirmed: {v.get('why') or 'no reason recorded'}")
+    return out
 
 
 def _matched(v: dict[str, Any]) -> dict[str, Any] | None:
