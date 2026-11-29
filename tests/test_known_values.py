@@ -149,15 +149,16 @@ async def test_two_programs_that_agree_against_the_commission_go_on_unconfirmed_
     assert [[r["value"] for r in p["routes"]] for p in value["programs"]] == [[0.6125, 0.653], [0.6125, 0.653]]
     assert all(p["sha256"] and p["program"] for p in value["programs"])
     assert "'drain constant' (0.6125): not confirmed by FI's own computation" in model.other[0]
-    _said_in_the_quality_report(eng, "against the known value 'drain constant' (the commission's 0.6125 within 0.05)")
+    _said_in_the_quality_report(eng, "did not confirm the known value 'drain constant' (the commission's 0.6125 within 0.05), in the same way")
 
 
 def test_an_older_record_of_a_stop_reads_as_unconfirmed_and_a_row_without_its_number_is_left_out() -> None:
     old = {"name": "drain constant", "value": 0.75, "tolerance": 0.01, "verdict": "no_match", "why": "both gave 0.25"}
     said = known_values.computed_other({"values": [old, {"computed_other": True}, {"name": "k", "computed_other": True},
                                                   "not a value"]})
-    assert said == ["FI's two programs found the same against the known value 'drain constant' (the commission's 0.75 "
-                    "within 0.01), which is used unconfirmed: both gave 0.25"]
+    assert said == ["FI's two programs did not confirm the known value 'drain constant' (the commission's 0.75 within "
+                    "0.01), in the same way, so it is used unconfirmed: both gave 0.25"]
+    assert known_values.computed_other({"values": [{"name": "k", "value": 1.5, "computed_other": True}]}) == [],         "no tolerance recorded: no row, rather than a tolerance of 0"
     assert known_values._current(old)["verdict"] == "cannot_judge" and known_values._current({"verdict": "match"}) == {
         "verdict": "match"}
 
@@ -173,7 +174,7 @@ async def test_a_resume_reads_an_older_stop_back_as_unconfirmed_and_asks_nothing
     model.programs, asked = [], len(model.asked)
     again = await eng._known_values_first({"topic": eng.config.topic})
     assert len(model.asked) == asked and again["values"][0]["verdict"] == "cannot_judge"
-    _said_in_the_quality_report(eng, "against the known value 'drain constant' (the commission's 0.75 within 0.01)")
+    _said_in_the_quality_report(eng, "did not confirm the known value 'drain constant' (the commission's 0.75 within 0.01), in the same way")
 
 
 def _said_in_the_quality_report(eng: Any, words: str) -> None:
@@ -194,7 +195,7 @@ async def test_a_changed_known_value_is_said_in_the_quality_report_and_the_study
     value = _record(eng)["values"][0]
     assert value["verdict"] == "cannot_judge" and value["computed_other"] is True and "not 0.75 within 0.01" in value["why"]
     assert "'drain constant' (0.75): not confirmed by FI's own computation" in model.other[0]
-    _said_in_the_quality_report(eng, "against the known value 'drain constant' (the commission's 0.75 within 0.01)")
+    _said_in_the_quality_report(eng, "did not confirm the known value 'drain constant' (the commission's 0.75 within 0.01), in the same way")
     assert known_values.computed_other({"values": [{**value, "computed_other": False}]}) == []
 
 

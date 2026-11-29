@@ -547,15 +547,16 @@ def _current(v: dict[str, Any]) -> dict[str, Any]:
 def computed_other(record: dict[str, Any] | None) -> list[str]:
     """One sentence per known value two of FI's programs both did not confirm in the same way, for the quality report:
     the value goes on unconfirmed, and this is where what the programs found is said. A value recorded without its
-    name or number is left out."""
+    name, number or tolerance is left out."""
     out = []
     for v in (record or {}).get("values") or []:
         v = _current(v) if isinstance(v, dict) else {}
-        if not v.get("computed_other") or v.get("name") is None or _number(v.get("value")) is None:
+        value, tolerance = _number(v.get("value")), _number(v.get("tolerance"))
+        if not v.get("computed_other") or v.get("name") is None or value is None or tolerance is None:
             continue
-        stated = _commission.stated(float(v["value"]), float(_number(v.get("tolerance")) or 0.0), v.get("bound") or "")
-        out.append(f"FI's two programs found the same against the known value {v['name']!r} (the commission's "
-                   f"{stated}), which is used unconfirmed: {v.get('why') or 'no reason recorded'}")
+        out.append(f"FI's two programs did not confirm the known value {v['name']!r} (the commission's "
+                   f"{_commission.stated(value, tolerance, v.get('bound') or '')}), in the same way, so it is used "
+                   f"unconfirmed: {v.get('why') or 'no reason recorded'}")
     return out
 
 
