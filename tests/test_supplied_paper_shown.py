@@ -46,3 +46,31 @@ def test_a_found_source_with_only_a_title_is_still_left_out() -> None:
     assert not _is_citable({"source": "openalex", "title": "A made-up tank note"})
     assert _is_citable({"source": "user_supplied", "title": "A made-up tank note"})
     assert not _is_citable({"source": "user_supplied"})
+
+
+def test_two_files_of_one_name_in_two_folders_stay_two_sources(tmp_path: Path) -> None:
+    from core.engine_base import _labelled_sources
+
+    for folder, extra in (("a", "The inlet cell holds 20%."), ("b", "The outlet cell holds 30%.")):
+        (tmp_path / "inputs" / "papers" / folder).mkdir(parents=True)
+        (tmp_path / "inputs" / "papers" / folder / "report.txt").write_text(extra + " " + TEXT, encoding="utf-8")
+    lit, added = _ingest_user_dropped_papers(tmp_path, [], set(), logging.getLogger("test"))
+    assert added == 2 and len(_labelled_sources(lit)) == 2
+    assert {e["metadata"]["title"] for e in lit} == {"a/report.txt", "b/report.txt"}
+
+
+def test_a_file_name_is_never_given_as_a_papers_title_in_the_references(tmp_path: Path) -> None:
+    from core.engine_base import _reference_entry
+
+    meta = _dropped(tmp_path)[0]["metadata"]
+    assert _reference_entry("1", meta)["title"] == "tank_note.txt (a file the person supplied; its title is not known)"
+    assert _reference_entry("1", {**meta, "title": "A made-up tank note", "title_from_file": False})["title"] == (
+        "A made-up tank note")
+
+
+def test_a_pinned_paper_with_no_title_is_marked_so(tmp_path: Path) -> None:
+    from core.knowledge import _load_local_paper
+
+    (tmp_path / "draft_v2.txt").write_text(TEXT, encoding="utf-8")
+    doc = _load_local_paper(tmp_path / "draft_v2.txt")
+    assert doc is not None and doc.metadata["title_from_file"] is True and _is_citable(doc.metadata)

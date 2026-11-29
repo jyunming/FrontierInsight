@@ -1425,8 +1425,11 @@ def _reference_entry(label: str, meta: dict[str, Any]) -> dict[str, Any]:
     authors = meta.get("authors") or []
     if not isinstance(authors, list):
         authors = [str(authors)]
+    title = (meta.get("title") or "").strip()
+    if title and meta.get("title_from_file"):  # never presented as the paper's title in References or the exports
+        title = f"{title} (a file the person supplied; its title is not known)"
     entry = {
-        "title": (meta.get("title") or "").strip(),
+        "title": title,
         "authors": [a for a in authors if a],
         "year": meta.get("year") or (meta.get("published") or "")[:4] or "",
         "venue": meta.get("venue") or meta.get("publisher") or "",
@@ -8791,7 +8794,7 @@ def _ingest_user_dropped_papers(
         merged.append(_literature_entry(quest_root, content, {
             "source": "user_supplied",
             # A title to cite it by until the commission gives one (core/commission.py given_sources): the file's name.
-            "title": p.name,
+            "title": p.relative_to(papers_dir).as_posix(),  # two files of one name in two folders stay two
             "title_from_file": True,
             "filename": p.name,
             "path": str(p),
