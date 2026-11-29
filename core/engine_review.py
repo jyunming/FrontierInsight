@@ -2499,6 +2499,8 @@ class ReviewStageMixin:
             m = d.get("metadata") or {}
             if not (m.get("title") or m.get("doi") or m.get("arxiv_id") or m.get("pmid")):
                 continue
+            if m.get("title_from_file") and not (m.get("doi") or m.get("arxiv_id") or m.get("pmid")):
+                continue  # a supplied file whose title is not known: its file name is never kept as a paper's title
             # FI's own memory (a preliminary result, an earlier quest's records) is not an external paper; a paper the
             # person supplied (fi_local_paper) or one an earlier quest recorded (fi_external_ref_spine) is.
             if _is_preliminary_memory(m) or m.get("kind") in _FI_MEMORY_KINDS:

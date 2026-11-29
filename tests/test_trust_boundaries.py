@@ -115,6 +115,19 @@ def test_fi_memory_is_not_written_back_as_an_external_paper(tmp_path: Path) -> N
     assert [r["title"] for r in refs] == ["A real paper", "The person's own paper", "A paper an earlier quest recorded"]
 
 
+def test_a_supplied_file_whose_title_is_not_known_is_not_written_back_as_a_paper(tmp_path: Path) -> None:
+    captured: list = []
+    eng, artifacts = _writeback_engine(tmp_path, captured, result_use="research")
+    state = {**ACCEPT, "literature": [
+        {"metadata": {"source": "user_supplied", "title": "draft_v2.txt", "title_from_file": True}, "content": "x"},
+        {"metadata": {"source": "user_supplied", "title": "notes.txt", "title_from_file": True, "doi": "10.1/y"},
+         "content": "x"},
+        {"metadata": {"title": "A real paper", "doi": "10.1/x"}, "content": "abstract"},
+    ]}
+    eng._write_back_knowledge(artifacts, state, "publication_ready")
+    assert [r["title"] for r in captured[0]["metadata"]["external_refs"]] == ["notes.txt", "A real paper"]
+
+
 def test_a_preliminary_result_is_not_counted_as_a_source_or_written_as_data(tmp_path: Path) -> None:
     from core.engine import _FI_INTERNAL_KINDS, PRELIMINARY_KINDS
     assert PRELIMINARY_KINDS <= _FI_INTERNAL_KINDS
