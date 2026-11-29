@@ -118,8 +118,8 @@ class PlanStageMixin:
 
     async def _known_values_first(self, state: QuestState) -> dict[str, Any] | None:
         """A commissioned study's known values, each computed from its source before the plan (core/known_values.py);
-        ``None`` without a commission or known values. A value two independent programs agree is not what the commission
-        says hands the study back (``needs/STUCK.json``, ``known_value_mismatch``): the record then holds ``returned``."""
+        ``None`` without a commission or known values. Nothing here hands the study back: a value FI's two programs both
+        computed as other than the commission says goes on unconfirmed and is said (core/known_values.py)."""
         if not self._commissioned() or not self._commission_data().get("known_values"):  # type: ignore[attr-defined]
             return None
         self._progress("Computing the commission's known values from their sources")
@@ -135,14 +135,6 @@ class PlanStageMixin:
                                            template=self._prompts["known_value_program"], ask=ask, execute=execute)
         for v in record.get("values") or []:
             self._log.info("[plan] known value %r: %s (%s)", v["name"], v["verdict"], v["why"])
-        wrong = _known_values.mismatches(record)
-        if wrong:
-            returned = self._return_to_qc(  # type: ignore[attr-defined]
-                "known_value_mismatch", _known_values.problem(wrong), _known_values.evidence(wrong),
-                [f"computed {v['name']!r} from its source with two independent programs FI ran" for v in wrong])
-            self._log.warning("[plan] %s; handed back before the plan (needs/STUCK.json)", returned["problem"])
-            print(f"[FI] quest {self.quest_id}: {returned['say']}")
-            record = {**record, "returned": returned}
         return record
 
     async def _node_plan(self, state: QuestState) -> QuestState:
@@ -197,8 +189,6 @@ class PlanStageMixin:
             return {}
 
         known = await self._known_values_first(state)
-        if known is not None and known.get("returned"):
-            return {"stuck": known["returned"]}  # handed back before the plan: the graph ends here (_route_after_plan)
         # The rules for a search for the best design only when the topic or the person's answer points that way: a
         # topic with no word of looking for the best is planned as a measurement, as before, without their cost.
         await self._read_topic_before_the_prompt(state)

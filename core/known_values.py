@@ -1,8 +1,10 @@
 """A commissioned study's known values, each computed from its source before the plan, with the answer kept from the model.
 
 Per value the model writes one program from the source's text (the value withheld); FI runs it apart from the quest and
-judges what it printed (``.fi/known_values.json``). Only when a second, independent program agrees with a first that
-missed the value is the study handed back (``known_value_mismatch``); what FI cannot judge goes on, said to the plan.
+judges what it printed (``.fi/known_values.json``). A value FI cannot confirm goes on, said to the plan; when a second,
+independent program agrees with a first that missed the value, that is said too (``computed_other``, and a row of the
+quality report), but the study is not handed back: FI's own programs are a model's derivation, which does not overrule
+the source's value.
 """
 
 from __future__ import annotations
@@ -491,8 +493,10 @@ async def _one(kv: dict[str, Any], text: str, folder: Path, **how: Any) -> dict[
                 "why": f"a first program gave no value ({first['why']}); a second one: {second['why']}"}
     same, compared = (agree(first["routes"], second["routes"], written(kv), out["tolerance"], out.get("bound", ""))
                       if second["verdict"] == "no_match" else (False, "gave other numbers"))
-    if same:
-        return {**out, "verdict": "no_match", "why": f"{first['why']}; a second, independent program gives {compared}"}
+    if same:  # a model's derivation, twice, is still not validation: the source's value stands, unconfirmed
+        return {**out, "verdict": "cannot_judge", "computed_other": True,
+                "why": (f"{first['why']}; a second, independent program gives {compared}; FI's own programs do not "
+                        "overrule the source, so its value is used, not confirmed")}
     met, missed = (("found it within the limit", "found it beyond the limit") if out.get("bound") else
                    ("reproduced it", "did not reproduce it"))
     said = (met if second["verdict"] == "match" else
@@ -534,23 +538,12 @@ async def check(data: dict[str, Any], quest_root: Path, *, template: Any, ask: A
     return {"commission_sha256": sha, "at": time.time(), "values": values}
 
 
-def mismatches(record: dict[str, Any] | None) -> list[dict[str, Any]]:
-    return [v for v in (record or {}).get("values") or [] if v.get("verdict") == "no_match"]
-
-
-def problem(wrong: list[dict[str, Any]]) -> str:
-    """The return's sentence: which known value two programs found to be other than the commission says."""
-    return "; ".join(f"the known value {v['name']!r} ({_commission.stated(v['value'], v['tolerance'], v.get('bound') or '')}) "
-                     "was computed from "
-                     f"its source by two independent programs, and {v['why']}" for v in wrong)
-
-
-def evidence(wrong: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """What QC needs to decide: per value the commission's number, tolerance, passage and source, and each program's
-    file, hash and routes (value and error)."""
-    return [{k: v.get(k) for k in ("name", "value", "tolerance", "bound", "case", "passage", "source", "why") if k in v}
-            | {"programs": [{k: p.get(k) for k in ("program", "sha256", "routes")} for p in v.get("programs") or []]}
-            for v in wrong]
+def computed_other(record: dict[str, Any] | None) -> list[str]:
+    """One sentence per known value two of FI's programs both computed as other than the commission says, for the
+    quality report: the value goes on unconfirmed, and this is where the difference is said."""
+    return [f"FI's two programs computed the known value {v['name']!r} as other than the commission's "
+            f"{_commission.stated(v['value'], v['tolerance'], v.get('bound') or '')}: {v['why']}"
+            for v in (record or {}).get("values") or [] if isinstance(v, dict) and v.get("computed_other")]
 
 
 def _matched(v: dict[str, Any]) -> dict[str, Any] | None:

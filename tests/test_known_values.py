@@ -1,9 +1,9 @@
 """A commissioned study's known values are computed from their sources before the plan (core/known_values.py).
 
 The model is a fake: it returns small programs; FI runs them itself, apart from the quest, and judges what they printed.
-A value both programs reproduce goes on to the plan, which is told so; a value two independent programs agree is other
-than the commission says hands the study back (``needs/STUCK.json``, ``known_value_mismatch``) before the plan and the
-design; anything FI cannot judge goes on, said to the plan. The value is never in a request for a program.
+A value both programs reproduce goes on to the plan, which is told so; anything FI cannot confirm goes on, said to the
+plan, and a value two independent programs agree is other than the commission says is said in the quality report too,
+never a stop: FI's own programs do not overrule the source. The value is never in a request for a program.
 
 The topic of these tests is a made-up draining tank.
 """
@@ -131,34 +131,47 @@ async def test_a_value_both_routes_reproduce_goes_on_and_the_plan_is_told_and_fi
 
 
 @pytest.mark.asyncio
-async def test_two_routes_further_apart_than_their_errors_twice_hand_the_study_back_before_the_plan(
+async def test_two_programs_that_agree_against_the_commission_go_on_unconfirmed_and_say_so(
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     # Each route is within the commission's tolerance (0.05) of its value; only the two routes, held to their own errors
     # (0 and 0.003), tell that one of them is wrong: 0.6125 and 0.653 are 0.04 apart.
     apart = _program(("formula", "49 / 80", "0"), ("definition", "653 / 1000", "3 / 1000"))
     eng, model, out = await _plan(tmp_path, monkeypatch, 0.6125, 0.05, [apart, apart])
-    assert len(model.asked) == 2 and model.other == [], "a second program, and no plan is asked for"
+    assert len(model.asked) == 2 and model.other, "a second program, and then the plan goes on"
     assert "Another program" not in model.asked[0] and "Another program computed this value" in model.asked[1]
     assert "653" not in model.asked[1], "the second program is not shown the first one's numbers"
     _hidden(model, 0.6125)
-    record = json.loads((eng.quest_root / "needs" / "STUCK.json").read_text(encoding="utf-8"))
-    assert list(record)[0] == "return_reason" and record["return_reason"] == "known_value_mismatch"
-    assert out == {"stuck": record} and not (eng.quest_root / "plan.md").exists()
-    assert eng._route_after_plan(out) == "returned" and eng._route_after_plan({}) == "design"
-    ev = record["evidence"][0]
-    assert ev["value"] == 0.6125 and ev["tolerance"] == 0.05 and ev["passage"].startswith("The drain constant")
-    assert [[r["value"] for r in p["routes"]] for p in ev["programs"]] == [[0.6125, 0.653], [0.6125, 0.653]]
-    assert all(p["sha256"] and p["program"] for p in ev["programs"])
-    assert "further apart than their errors" in record["problem"]
+    assert "stuck" not in out and not (eng.quest_root / "needs" / "STUCK.json").exists()
+    assert eng._route_after_plan(out) == "design" and (eng.quest_root / "plan.md").exists()
+    value = _record(eng)["values"][0]
+    assert value["verdict"] == "cannot_judge" and value["computed_other"] is True
+    assert "further apart than their errors" in value["why"] and "do not overrule the source" in value["why"]
+    assert [[r["value"] for r in p["routes"]] for p in value["programs"]] == [[0.6125, 0.653], [0.6125, 0.653]]
+    assert all(p["sha256"] and p["program"] for p in value["programs"])
+    assert "'drain constant' (0.6125): not confirmed by FI's own computation" in model.other[0]
+    _said_in_the_quality_report(eng, "the known value 'drain constant' as other than the commission's 0.6125 within 0.05")
+
+
+def _said_in_the_quality_report(eng: Any, words: str) -> None:
+    from core import quality_report
+
+    rows = quality_report._plan_problems(quality_report._Quest(eng.quest_root))
+    said = [r for r in rows if words in r["text"]]
+    assert said and said[0]["status"] == "disclosed", rows
 
 
 @pytest.mark.asyncio
-async def test_a_changed_known_value_is_caught_and_handed_back(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    # The planted fault: the commission says 0.75 where its source's law gives 0.25, and both programs compute 0.25.
+async def test_a_changed_known_value_is_said_in_the_quality_report_and_the_study_goes_on(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # The planted fault: the commission says 0.75 where its source's law gives 0.25, and both programs compute 0.25. It
+    # is no longer a stop (two programs of one model can share one mistake); it is said, with both programs' numbers.
     eng, model, out = await _plan(tmp_path, monkeypatch, 0.75, 0.01, [RIGHT, RIGHT])
-    record = json.loads((eng.quest_root / "needs" / "STUCK.json").read_text(encoding="utf-8"))
-    assert record["return_reason"] == "known_value_mismatch" and out == {"stuck": record}
-    assert "not 0.75 within 0.01" in record["problem"] and model.other == []
+    assert "stuck" not in out and not (eng.quest_root / "needs" / "STUCK.json").exists()
+    value = _record(eng)["values"][0]
+    assert value["verdict"] == "cannot_judge" and value["computed_other"] is True and "not 0.75 within 0.01" in value["why"]
+    assert "'drain constant' (0.75): not confirmed by FI's own computation" in model.other[0]
+    _said_in_the_quality_report(eng, "the known value 'drain constant' as other than the commission's 0.75 within 0.01")
+    assert known_values.computed_other({"values": [{**value, "computed_other": False}]}) == []
 
 
 @pytest.mark.asyncio
@@ -252,28 +265,6 @@ async def test_without_a_commission_nothing_runs(tmp_path: Path) -> None:
     assert not (eng.quest_root / ".fi" / known_values.RECORD).exists()
 
 
-@pytest.mark.asyncio
-async def test_a_study_handed_back_at_the_plan_never_reaches_the_design(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    from core.engine import Engine
-    from tests.test_commission import _engine
-
-    async def nothing(self: Any, state: Any) -> dict[str, Any]:
-        return {}
-
-    async def design(self: Any, state: Any) -> dict[str, Any]:
-        raise AssertionError("the design step ran")
-
-    for name in ("_node_clarify_then_phased", "_node_pause_after_literature", "_node_select_skills"):
-        monkeypatch.setattr(Engine, name, nothing)
-    monkeypatch.setattr(Engine, "_node_design", design)
-    path = _commission(tmp_path / "order", 0.75, 0.01)
-    eng = _engine(tmp_path, path)
-    commission.stage(path, eng.quest_root)
-    model = Model(eng, [RIGHT, RIGHT])
-    final = await eng._build_graph().compile().ainvoke({"topic": eng.config.topic, "iteration": 0})
-    assert final["stuck"]["return_reason"] == "known_value_mismatch" and model.other == []
-
-
 F, D = "formula", "definition"
 
 
@@ -333,37 +324,6 @@ async def test_a_program_that_could_not_be_asked_for_is_not_kept_so_the_next_pas
                                       ask=refused, execute=never)
     assert record["values"][0]["verdict"] == "cannot_judge" and "could not be asked for" in record["values"][0]["why"]
     assert not (quest / ".fi" / known_values.RECORD).exists(), "a resume asks again instead of reading this back"
-
-
-@pytest.mark.asyncio
-async def test_a_quest_handed_back_at_the_plan_ends_as_a_return_not_a_failure(tmp_path: Path,
-                                                                             monkeypatch: pytest.MonkeyPatch) -> None:
-    from core.engine import Engine
-    from tests.test_commission import _engine
-
-    async def nothing(self: Any, state: Any) -> dict[str, Any]:
-        return {}
-
-    async def design(self: Any, state: Any) -> dict[str, Any]:
-        raise AssertionError("the design step ran")
-
-    for name in ("_node_clarify_then_phased", "_node_pause_after_literature", "_node_select_skills"):
-        monkeypatch.setattr(Engine, name, nothing)
-    monkeypatch.setattr(Engine, "_node_design", design)
-    path = _commission(tmp_path / "order", 0.75, 0.01)
-    eng = _engine(tmp_path, path)
-    model = Model(eng, [RIGHT, RIGHT])
-
-    async def connect(self: Any) -> None:
-        self._client = type("Stub", (), {"chat": AsyncMock(side_effect=model.chat), "aclose": AsyncMock()})()
-
-    monkeypatch.setattr(Engine, "_connect_llm", connect)
-    await eng.run()
-    record = json.loads((eng.quest_root / "needs" / "STUCK.json").read_text(encoding="utf-8"))
-    assert record["return_reason"] == "known_value_mismatch" and model.other == []
-    assert not (eng.quest_root / "quest_failed.md").exists() and not (eng.quest_root / "plan.md").exists()
-    quality = json.loads((eng.quest_root / ".fi" / "quality.json").read_text(encoding="utf-8"))
-    assert quality["outcome"]["return_reason"] == "known_value_mismatch"
 
 
 def test_a_passage_early_in_a_long_text_is_shown_with_what_follows_it() -> None:
