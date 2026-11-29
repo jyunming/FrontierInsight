@@ -125,7 +125,32 @@ def check_words(check: str) -> str:
     base, _, about = check.partition(":")
     if about and base in _SITE:
         return f"{_SITE[base]} ({about})"
+    if about and base in _CHECK_WORDS:
+        return f"{_CHECK_WORDS[base]} ({about})"
     return _CHECK_WORDS.get(check) or _SITE.get(check) or check
+
+
+def item_results(verdict: Any) -> dict[str, bool]:
+    """``{<check>:<item>: passed}`` for each equation or known-answer check one verdict judged on its own (the verdict's
+    details: ``tested`` and ``failed`` of the equation tests, ``checks`` of the known answers). The verdict passes only
+    when every item does, so a round that fixed two of three equations was judged no better than the one before it, and
+    a real study stopped at round 2 of 5 as "no progress". An item the verdict did not judge (an equation no longer
+    found in the code) is left out: it is not seen to pass. Empty for a verdict not judged or with no items."""
+    details = getattr(verdict, "details", None)
+    check = str(getattr(verdict, "check", "") or "")
+    if getattr(verdict, "passed", None) is None or not isinstance(details, dict) or not check:
+        return {}
+    out: dict[str, bool] = {}
+    if check == "equation_tests":
+        failed = {str(r.get("id")) for r in details.get("failed") or [] if isinstance(r, dict) and r.get("id")}
+        for item in [str(i) for i in details.get("tested") or [] if i] + sorted(failed):
+            out[f"{check}:{item}"] = item not in failed
+    elif check == "known_answers":
+        for row in details.get("checks") or []:
+            if isinstance(row, dict) and row.get("name") and not row.get("undecided"):
+                # a check whose number could not be measured fails as the verdict counts it
+                out[f"{check}:{row['name']}"] = row.get("passed") is True
+    return out
 
 
 def _from_gate(check: str) -> bool:
@@ -720,6 +745,9 @@ class AgentBuildMixin:
                 continue
             if checks.get(v.check) is not False:
                 checks[v.check] = v.passed
+            for item, ok in item_results(v).items():
+                if checks.get(item) is not False:
+                    checks[item] = ok
             if v.passed is False:
                 found.append(v.says)
         self._fi_own_findings = fi_own  # type: ignore[attr-defined]

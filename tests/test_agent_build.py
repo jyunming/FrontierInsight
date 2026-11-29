@@ -434,6 +434,65 @@ def test_a_break_followed_by_another_round_that_is_not_progress_stops(tmp_path: 
     assert len(agent.prompts) == 3
 
 
+
+# --- a check that judges several equations or known values (backlog -647) ------------------------------------------------
+
+
+def _equations(failed: list[str], tested: tuple[str, ...] = ("E3", "E5", "E7")) -> code_checks.Verdict:
+    """The equation tests' verdict as FI's check gives it: ``tested`` every equation run, ``failed`` those that did not
+    agree with the plan's worked example."""
+    return code_checks.Verdict("equation_tests", not failed, "equation " + ", ".join(failed) if failed else "agree",
+                               {"failed": [{"id": i, "function": f"f_{i}", "status": "mismatch"} for i in failed],
+                                "tested": list(tested), "not_tested": []})
+
+
+def _equation_rounds(table: dict[int, list[code_checks.Verdict]]) -> Any:
+    async def check(root: Path, *_a: Any, **_k: Any) -> list[code_checks.Verdict]:
+        text = (Path(root) / "code" / "experiment.py").read_text(encoding="utf-8")
+        return table[int(text.split("value = ")[1].split()[0])]
+    return check
+
+
+def test_a_round_that_fixes_two_of_three_equations_is_progress(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The real study: round 1 had three equations wrong, round 2 fixed two and left one, and the study was stopped as
+    "its last round made no check of FI's pass that failed before" (the check of the equations failed both times)."""
+    agent = _Agent([_write(v) for v in (1, 2, 3)])
+    eng = _engine(tmp_path, agent=agent)
+    monkeypatch.setattr("core.code_checks.check_code", _equation_rounds({
+        1: [_equations(["E3", "E5", "E7"])], 2: [_equations(["E7"])], 3: [_equations(["E7"])]}))
+    monkeypatch.setattr(eng, "_gate_pass", _gate_always_asks(eng))
+    _first_write(eng, agent)
+    stop, _code, _r = asyncio.run(eng._agent_build({}, "python", {}, eng.quest_root / "code" / "experiment.py"))
+    rounds = ac.AgentCoder(eng.quest_root, agent).load()["rounds"]
+    assert rounds[1]["newly_passed"] == ["equation_tests:E3", "equation_tests:E5"]
+    assert len(agent.prompts) == 3, "round 2 was progress, so the agent got round 3"
+    said = stop["exec_result"]["cannot_repair"]
+    assert "made no check of FI's pass that failed before" in said, "round 3 fixed nothing, and that still stops"
+
+
+def test_a_round_that_fixes_one_equation_and_breaks_another_is_not_progress(tmp_path: Path,
+                                                                          monkeypatch: pytest.MonkeyPatch) -> None:
+    agent = _Agent([_write(v) for v in (1, 2, 3)])
+    eng = _engine(tmp_path, agent=agent)
+    monkeypatch.setattr("core.code_checks.check_code", _equation_rounds({
+        1: [_equations(["E3", "E7"])], 2: [_equations(["E5", "E7"])], 3: [_equations(["E5", "E7"])]}))
+    monkeypatch.setattr(eng, "_gate_pass", _gate_always_asks(eng))
+    _first_write(eng, agent)
+    stop, _code, _r = asyncio.run(eng._agent_build({}, "python", {}, eng.quest_root / "code" / "experiment.py"))
+    rounds = ac.AgentCoder(eng.quest_root, agent).load()["rounds"]
+    assert rounds[1]["newly_failed"] == ["equation_tests:E5"]
+    assert "the test of each equation against the plan's worked example (E5)" in stop["exec_result"]["cannot_repair"]
+
+
+def test_an_equation_no_longer_found_in_the_code_is_not_seen_to_pass() -> None:
+    hidden = _equations(["E7"], tested=("E3", "E7"))  # E5 was renamed away: the check no longer runs it
+    assert ab.item_results(hidden) == {"equation_tests:E3": True, "equation_tests:E7": False}
+    known = code_checks.Verdict("known_answers", False, "x", {"checks": [
+        {"name": "a", "passed": True}, {"name": "b", "passed": None}, {"name": "c", "passed": None, "undecided": True}]})
+    assert ab.item_results(known) == {"known_answers:a": True, "known_answers:b": False}
+    assert ab.item_results(code_checks.Verdict("equation_tests", None, "none tested", {"not_tested": ["E1"]})) == {}
+
+
 def _second_versions(root: Path, statuses: dict[str, str], *, defined: tuple[str, ...] | None = None,
                      changed_since: bool = False) -> dict[str, bool]:
     """FI's record of the second versions with ``statuses``, each agreement reached on the package's model module as it
