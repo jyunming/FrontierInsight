@@ -1400,8 +1400,8 @@ class KnowledgeConfig(BaseModel):
     # time so a slow VPN can't stall the literature node indefinitely.
     full_text_fetch_total_s: float = 90.0
     # Most text kept of one source (its PDF read whole, scanned pages by OCR). 10 MB: only a whole book or a broken
-    # file reaches it. Prompts never take a source whole (they take the passages relevant to the question, see
-    # literature_excerpt_chars), and the quest state keeps the first 64 KB; the rest is on disk under
+    # file reaches it. Prompts take the passages of a found source relevant to the question (see literature_excerpt_chars;
+    # a paper the person supplied goes whole, up to 200,000 characters), and the quest state keeps the first 64 KB; the rest is on disk under
     # data/literature/full_text/. It was 64 KB, which cut most papers before their results.
     full_text_max_kb: int = 10 * 1024
     # Read the values off the papers' figures. Every figure with a caption is cut out of each PDF (no model; saved in
@@ -1415,7 +1415,8 @@ class KnowledgeConfig(BaseModel):
     # ``passage_ranking``) — the *relevant* N chars, not the first N — so
     # the writer/plotter see the passages that actually carry the numbers,
     # not just the abstract. The full text always lands on disk under
-    # ``data/literature/`` regardless of this budget.
+    # ``data/literature/`` regardless of this budget. A paper the person supplied
+    # (inputs/papers/, local_papers, a commission's sources) is not cut to it.
     literature_excerpt_chars: int = Field(default=4000, ge=500)
     # How prompt excerpts are ranked against the quest question:
     #   "auto"    — hybrid when a sentence-transformer model loads, else

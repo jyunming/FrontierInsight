@@ -947,6 +947,63 @@ def _load_prompts() -> dict[str, string.Template]:
 # to discuss prior work by content rather than by title alone.
 _LIT_EXCERPT_CHARS = 2000
 
+# A paper the person supplied (inputs/papers/, `knowledge.local_papers`, a commission's sources) reaches the models whole,
+# up to this many characters (about 50,000 tokens): the few passages picked for the question left out the construction a
+# known value rests on (it sat at character 71,582 of a 153,957-character paper), and the plan built another model.
+_SUPPLIED_TEXT_CHARS = 200_000
+# All the supplied papers of one prompt together (about 100,000 tokens), so several long ones stay inside a model's
+# input: when they do not all fit whole, the shorter ones stay whole and the longer ones share what is left equally.
+# What was read off their figures has a quarter of both limits beside the text.
+_SUPPLIED_TOTAL_CHARS = 400_000
+_SUPPLIED_SOURCES = ("user_supplied", "local_paper")
+
+
+def _is_supplied(meta: dict[str, Any] | None) -> bool:
+    return str((meta or {}).get("source") or "") in _SUPPLIED_SOURCES
+
+
+def _fill(lengths: list[int], each: int, total: int) -> list[int]:
+    """How much of each length to keep, in the order given: all of it when the lengths fit in ``total`` (each at most
+    ``each``); otherwise the shorter ones whole and the longer ones an equal share of what is left."""
+    kept = [0] * len(lengths)
+    left = total
+    order = sorted(range(len(lengths)), key=lambda i: lengths[i])
+    for k, i in enumerate(order):
+        kept[i] = min(lengths[i], each, left // (len(order) - k))
+        left -= kept[i]
+    return kept
+
+
+def _supplied_caps(lengths: list[int]) -> list[int]:
+    """The characters of its own text each supplied paper of a prompt keeps (:data:`_SUPPLIED_TEXT_CHARS` each,
+    :data:`_SUPPLIED_TOTAL_CHARS` together)."""
+    return _fill(lengths, _SUPPLIED_TEXT_CHARS, _SUPPLIED_TOTAL_CHARS)
+
+
+def _caps_for(metas: list[dict[str, Any]], contents: list[str]) -> list[tuple[int, int] | None]:
+    """Per source of a prompt: for a paper the person supplied, the characters of its own text and of what was read off
+    its figures it keeps (the readings beside the text, a quarter of the text's limits, never taking the text's room);
+    None for a source FI found, which keeps its excerpt."""
+    idx = [i for i, m in enumerate(metas) if _is_supplied(m)]
+    parts = [_split_figure_readings(contents[i] or "") for i in idx]
+    texts = _supplied_caps([len(text) for text, _readings in parts])
+    readings = _fill([len(r) if r.strip() else 0 for _text, r in parts],
+                     _SUPPLIED_TEXT_CHARS // 4, _SUPPLIED_TOTAL_CHARS // 4)
+    out: list[tuple[int, int] | None] = [None] * len(metas)
+    for i, t, r in zip(idx, texts, readings):
+        out[i] = (t, r)
+    return out
+
+
+def _excerpt_for(content: str, title: str, cap: tuple[int, int] | None, *, query: str, budget: int | None,
+                 mode: str) -> str:
+    """A source's text for a prompt: a supplied paper as much as its ``cap`` keeps (:func:`_caps_for`), any other
+    source the excerpt :func:`_format_lit_excerpt` picks for ``budget``."""
+    if cap is None:
+        return _format_lit_excerpt(content, title, query=query, budget=budget, mode=mode)
+    text, readings = cap
+    return _format_lit_excerpt(content, title, query=query, budget=text + readings, mode=mode, readings_room=readings)
+
 # A record the retrieval layer kept no full text of holds its title and whatever
 # followed it: an abstract, or nothing. Over the 2,321 sources of the 131 stored
 # quests, the text after the title is empty for 508 of them and 22-85 characters
@@ -1084,6 +1141,7 @@ def _format_lit_excerpt(
     query: str = "",
     budget: int | None = None,
     mode: str = "lexical",
+    readings_room: int | None = None,
 ) -> str:
     """Excerpt a source's content for a prompt. When ``query`` is given and
     the content exceeds ``budget``, the excerpt is the passages most
@@ -1102,6 +1160,8 @@ def _format_lit_excerpt(
     content, readings = _split_figure_readings(content)
     # A quarter of the budget, or all the source's own text leaves unused.
     readings_budget = min(len(readings), max(budget // 4, budget - len(content))) if readings.strip() else 0
+    if readings_room is not None:  # a supplied paper: its readings have their own room (core/engine_base.py::_caps_for)
+        readings_budget = min(len(readings), readings_room) if readings.strip() else 0
 
     def pick(text: str, room: int) -> str:
         if query and len(text) > room:
@@ -1256,17 +1316,15 @@ def _format_lit(
         return "(no prior work surfaced from the knowledge base)"
     lines: list[str] = []
     keep_idx = 0
-    for d in docs:
+    shown = [d for d in docs if _is_citable(d.metadata or {}) and _is_audience_appropriate(d.metadata or {}, audience)]
+    caps = _caps_for([d.metadata or {} for d in shown], [d.content for d in shown])
+    for d, cap in zip(shown, caps):
         meta = d.metadata or {}
-        if not _is_citable(meta):
-            continue
-        if not _is_audience_appropriate(meta, audience):
-            continue
         keep_idx += 1
         title = meta.get("title") or meta.get("source") or f"item-{keep_idx}"
         header = _source_text.mark(_format_lit_header(meta, keep_idx), meta)
-        excerpt = _format_lit_excerpt(
-            d.content, title, query=query, budget=budget, mode=mode,
+        excerpt = _excerpt_for(
+            d.content, title, cap, query=query, budget=budget, mode=mode,
         )
         lines.append(f"{header}\n{excerpt}" if excerpt else header)
     if not lines:
@@ -1294,14 +1352,16 @@ def _format_lit_from_state(
     if not items:
         return "(no prior work surfaced from the knowledge base)"
     lines: list[str] = []
-    for label, meta, item in _labelled_sources(items, audience):
+    sources = list(_labelled_sources(items, audience))
+    contents = [_item_content(item) for _label, _meta, item in sources]  # whole texts, from disk when the state holds less
+    caps = _caps_for([meta for _label, meta, _item in sources], contents)
+    for (label, meta, _item), content, cap in zip(sources, contents, caps):
         title = meta.get("title") or meta.get("source") or f"item-{label}"
-        content = _item_content(item)  # the whole text, from disk when the state holds only its first part
         header = _format_lit_header(meta, label, _thin_source(meta, content) if mark_thin else None)
         header = _source_text.mark(header, meta)
-        excerpt = _format_lit_excerpt(
+        excerpt = _excerpt_for(
             content, title,
-            query=query, budget=budget, mode=mode,
+            cap, query=query, budget=budget, mode=mode,
         )
         lines.append(f"{header}\n{excerpt}" if excerpt else header)
     if not lines:
