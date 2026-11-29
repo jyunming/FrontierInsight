@@ -162,6 +162,42 @@ async def test_a_changed_known_value_is_caught_and_handed_back(tmp_path: Path, m
 
 
 @pytest.mark.asyncio
+async def test_a_second_program_that_lacks_the_route_the_first_is_off_on_does_not_confirm_it(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # The first program's exact route is off (0.2); its noisy one (0.23, error 0.02) is inside the tolerance. The second
+    # gives only the noisy route's name, with an exact 0.18: near the noisy number, 0.02 from the exact one, which it
+    # never computed. Before, the noisy pair alone read as "the same numbers" and the study was handed back.
+    first = _program(("formula", "1 / 5", "0"), ("definition", "23 / 100", "2 / 100"))
+    second = _program(("definition", "18 / 100", "0"))
+    eng, model, out = await _plan(tmp_path, monkeypatch, 0.25, 0.01, [first, second])
+    assert "stuck" not in out and not (eng.quest_root / "needs" / "STUCK.json").exists()
+    value = _record(eng)["values"][0]
+    assert value["verdict"] == "cannot_judge" and "did not compute it by the formula route" in value["why"], value["why"]
+    assert "not confirmed by FI's own computation" in model.other[0]
+
+
+def _r(route: str, value: float, error: float) -> dict[str, Any]:
+    return {"route": route, "value": value, "error": error, "how": ""}
+
+
+def test_two_programs_agree_only_on_every_route_either_ones_verdict_rests_on() -> None:
+    exact_off, noisy = _r("formula", 0.2, 0.0), _r("definition", 0.23, 0.02)
+    same, said = known_values.agree([exact_off, noisy], [_r("definition", 0.18, 0.0)], 0.25, 0.01)
+    assert not same and said == "did not compute it by the formula route"
+    same, said = known_values.agree([_r("definition", 0.18, 0.0)], [exact_off, noisy], 0.25, 0.01)
+    assert not same and said == "computed it by the formula route, which the first did not"
+    # Known positives: the same two routes from both programs, even ones that disagree with each other, agree, and so
+    # does a lone noisy route both programs give, further short of a floor than its errors.
+    both = [_r("formula", 0.6125, 0.0), _r("definition", 0.653, 0.003)]
+    assert known_values.agree(both, both, 0.6125, 0.01) == (True, "the same numbers by the formula and definition route")
+    floor = known_values.agree([_r("definition", 0.0090, 2e-4)], [_r("definition", 0.0091, 2e-4)], 0.0104, 5e-5, "at_least")
+    assert floor[0]
+    # A route the second gives besides, inside the limit, is compared but not needed.
+    assert known_values.agree([exact_off], [_r("formula", 0.2001, 1e-4), _r("definition", 0.23, 0.01)], 0.25, 0.01)[0]
+    assert known_values.agree([exact_off], [_r("formula", 0.24, 0.0)], 0.25, 0.01) == (False, "gave other numbers")
+
+
+@pytest.mark.asyncio
 async def test_a_first_program_off_and_a_second_that_reproduces_the_value_go_on_unconfirmed(
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     wrong = _program(("formula", "2 / 5", "0"), ("definition", "4001 / 10000", "1 / 10000"))
