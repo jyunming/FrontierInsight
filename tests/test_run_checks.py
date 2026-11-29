@@ -1327,12 +1327,15 @@ def test_a_search_speed_up_is_held_to_the_baseline_and_designs_spread_over_the_s
 
     block = copy.deepcopy(_SCAN_BLOCK)
     block["grid"] = {"axis0": [0, 1, 2]}
-    cells = run_checks._search_sample(block, {"axis0": [0, 1, 2], "x": [0.0]})
+    block["fixed"] = {**block["fixed"], "axis0": 2}  # the search holds a setting that is not the scan's base (1)
+    cells = run_checks._search_sample({"optimisation": block, "thresholds": {}}, block)
     xs = [c["x"] for c in cells]
     assert xs[0] == 0.0 and len(cells) == 1 + run_checks.SEARCH_SAMPLE_DESIGNS
     assert len(set(xs)) == len(xs) and min(xs) < -1 and max(xs) > 1
-    assert all(c["axis0"] == 1 for c in cells)  # the scan's other settings at their base value
-    assert run_checks._search_sample({"design_variables": "not a list"}, {}) == []
+    # each design as the search calls it: at the setting the plan holds for the search, with its numerical setting
+    assert all(c["axis0"] == 2 and c["mesh"] == 0.5 for c in cells)
+    bad = {"design_variables": "not a list"}
+    assert run_checks._search_sample({"optimisation": bad}, bad) == []
 
 
 TWO_TYPED_SIM = TYPED_SIM.replace('"lid_on": 1.0}', '"lid_on": 1.0, "lid_off": 2.0}')

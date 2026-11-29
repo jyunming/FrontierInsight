@@ -927,3 +927,134 @@ def test_no_cost_record_gives_no_copy(tmp_path: Path) -> None:
     (tmp_path / ".fi").mkdir()
     (tmp_path / ".fi" / "cost_model.json").write_text("{not json", encoding="utf-8")
     assert cost_model.terms_now(tmp_path) is None
+
+
+KIND_TOLD = '''
+import os
+
+def run_trial(cell, trial, seed):
+    return {"told_search": 1.0 if os.environ.get("FI_CELL_KIND") == "search" else 0.0}
+'''
+
+
+@pytest.mark.asyncio
+async def test_a_search_design_in_the_sample_is_run_as_the_search_calls_it(tmp_path: Path) -> None:
+    """A code may do a whole search for a row of the study and one evaluation for a design: the sample's search designs
+    are run as search calls, its other settings as rows."""
+    engine = _engine(tmp_path)
+    root = engine.quest_root
+    (root / "code" / "simulate.py").write_text(KIND_TOLD, encoding="utf-8")
+    row, design = {"s": 1}, {"s": 2}
+    sample = await sp.run_sample(engine.executor, engine.executor.python_path(root), root, "code/simulate.py",
+                                 [row, design], deterministic=False, thresholds={}, in_each_run={}, env=None,
+                                 timeout_s=60, kinds={tr.cell_key(design): "search"})
+    assert not sample.failed, sample.failed
+    told = {k: {v["told_search"] for v in vals} for k, vals in sample.values.items()}
+    assert told == {tr.cell_key(row): {0.0}, tr.cell_key(design): {1.0}}
+
+
+def _timed(**cells: float) -> sp.Sample:
+    return sp.Sample(seconds=sum(cells.values()), cell_seconds=dict(cells))
+
+
+def test_a_change_that_only_speeds_the_scan_saves_only_the_scans_share_of_a_search():
+    """A kept change made the sample three times faster, all of it in the scan's settings, while nine tenths of the study
+    was the search's designs, which it did not touch: it was counted as saving two thirds of the study."""
+    before, after = _timed(row=100.0, design=1.0), _timed(row=33.0, design=1.0)
+    left = sp.study_left(before, after, {"design"}, 0.9)
+    assert left == pytest.approx(0.9 + 0.1 * 0.33)
+    # the search's designs made faster too: the saving follows
+    assert sp.study_left(before, _timed(row=33.0, design=0.5), {"design"}, 0.9) == pytest.approx(0.45 + 0.033)
+
+
+def test_a_measurement_keeps_the_whole_samples_ratio():
+    """The known positive: with no search, what the sample saves is what the study saves."""
+    before, after = _timed(a=60.0, b=40.0), _timed(a=30.0, b=20.0)
+    assert sp.study_left(before, after, set(), None) == pytest.approx(0.5)
+
+
+def test_a_search_the_sample_holds_no_design_of_saves_nothing_on_the_search():
+    before, after = _timed(row=100.0), _timed(row=50.0)
+    assert sp.study_left(before, after, {"design"}, 0.8) == pytest.approx(0.8 + 0.2 * 0.5)
+
+
+def test_a_part_that_changed_within_the_noise_is_counted_as_unchanged():
+    """Real sample: the search's designs took 0.04 s before a change and 0.05 s after it, within the 3.8 s two runs of
+    the same code differed; counted as 25% slower, the search made the round look like a loss on the study."""
+    before, after = _timed(row=105.6, design=0.04), _timed(row=36.25, design=0.05)
+    assert sp.study_left(before, after, {"design"}, 0.9, noise_s=3.8) == pytest.approx(0.9 + 0.1 * 36.25 / 105.6)
+
+
+@pytest.mark.asyncio
+async def test_the_study_after_a_kept_change_is_counted_as_the_sizing_counts_it(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The record said a scan would now take about 3 h 11 min (one setting after another) while the sizing, 16 at a time
+    and as much slower as measured, said half an hour: the time after a kept change is counted the sizing's way."""
+    from core import cost_model
+
+    engine = _engine(tmp_path)
+    cost_model.keep_measured(engine.quest_root, at_once=4, slowdown=2.0, limit_s=10.0)
+    counted: list[dict[str, Any]] = []
+    real = est.estimate
+
+    def estimate(*a: Any, **k: Any) -> Any:
+        counted.append(dict(k))
+        return real(*a, **k)
+
+    monkeypatch.setattr(est, "estimate", estimate)
+    out = await _speed(engine, _Model([_edit(LOOP, FAST)]))
+    assert out["kept"] is True and out.get("estimate_after_s")
+    assert counted and all(k.get("at_once") == 4 and k.get("slowdown") == 2.0 for k in counted)
+
+
+ROWS_AND_DESIGNS = '''
+import os
+import time
+
+def run_trial(cell, trial, seed):
+    if os.environ.get("FI_CELL_KIND") == "search":
+        time.sleep(0.001)  # a design
+        return {"y": 1.0}
+    time.sleep(0.1)  # a row
+    return {"y": float(cell["s"])}
+'''
+
+
+@pytest.mark.asyncio
+async def test_a_change_that_makes_the_sample_faster_but_the_search_slower_is_not_kept(tmp_path: Path) -> None:
+    """Rows made faster, the search's designs slower, with nearly all of the study in the search: the sample is faster,
+    the study is not, and the change is not kept."""
+    engine = _engine(tmp_path, source=ROWS_AND_DESIGNS)
+    engine._client = _Model([_edit("    time.sleep(0.001)  # a design\n        return {\"y\": 1.0}\n    time.sleep(0.1)  # a row",
+                                   "    time.sleep(0.15)  # a design\n        return {\"y\": 1.0}\n    time.sleep(0.001)  # a row")])
+    root = engine.quest_root
+    runner = SimpleNamespace(simulate=root / "code" / "simulate.py", deterministic=False)
+    out = await engine._speed_up({}, runner, engine.executor.python_path(root), None, {"s": [1, 2, 3]}, 50, {}, {},
+                                 SimpleNamespace(seconds=36_000.0), 10.0, extra_cells=[{"s": 9}], search_share=0.99)
+    first = out["rounds"][0]
+    assert first["outcome"] == "not kept" and "does not shorten the study" in first["reason"], first
+
+
+ONE_SLOW_CALL = '''
+import pathlib
+import time
+
+def run_cell(cell):
+    counter = pathlib.Path("calls.txt")
+    n = int(counter.read_text()) if counter.exists() else 0
+    counter.write_text(str(n + 1))
+    time.sleep({0: 0.3, 3: 0.5}.get(n, 0.0))  # the first run slow at a, the second at b
+    return {"y": float(cell["s"])}
+'''
+
+
+@pytest.mark.asyncio
+async def test_each_settings_time_comes_from_the_same_run_as_the_samples_time(tmp_path: Path) -> None:
+    engine = _engine(tmp_path, source=ONE_SLOW_CALL)
+    root = engine.quest_root
+    a, b = {"s": 1}, {"s": 2}
+    sample = await sp.run_sample(engine.executor, engine.executor.python_path(root), root, "code/simulate.py", [a, b],
+                                 deterministic=True, thresholds={}, in_each_run={}, env=None, timeout_s=60, repeats=2)
+    assert not sample.failed, sample.failed
+    assert sample.seconds == pytest.approx(sum(sample.cell_seconds.values()))
+    assert sample.cell_seconds[tr.cell_key(a)] > 0.2  # the faster run is the first, slow at a

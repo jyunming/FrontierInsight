@@ -74,6 +74,8 @@ class Sample:
     wall_s: float = 0.0
     #: The time of each run of the sample (``seconds`` is the least of them), for judging a speed-up on repeats.
     times: list[float] = field(default_factory=list)
+    #: Each setting's own time (the least over the runs), by its key: what a change saved where (:func:`study_left`).
+    cell_seconds: dict[str, float] = field(default_factory=dict)
 
 
 def sample_cells(grid: dict[str, list[Any]], oracles: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
@@ -145,6 +147,33 @@ def bounded_sample(cells: list[dict[str, Any]], probes: list[Any] | None, *, run
 #: How much coarser a copy of a sampled setting is made, in turn, when no setting of the sample finishes in the time for
 #: timing: each of the plan's numerical settings (a mesh step, a time step, a number of points) this many times coarser.
 COARSER = (2, 4, 8, 16)
+
+
+def study_left(before: Sample, after: Sample, search_keys: set[str] | frozenset[str],
+               search_share: float | None, noise_s: float = 0.0) -> float:
+    """The share of the study's time a change leaves (``after`` against ``before``), weighted by where the study's time
+    is: ``search_share`` of it is the search's evaluations (with FI's check), held to the sample's search designs
+    (``search_keys``), the rest is the coarse scan, held to the sample's other settings. A part the sample has no setting
+    of is left as it was, and so is a part whose time changed by no more than two runs of the same code differ
+    (``noise_s``): a change not shown to make the search's designs faster saves nothing on the search.
+    ``search_share`` ``None`` (a measurement, or nothing known of the split): the whole sample's ratio, as before."""
+    if after.failed or after.seconds <= 0:
+        return 1.0  # a sample that did not run shows nothing saved
+    whole = after.seconds / max(before.seconds, 1e-9)
+    if search_share is None or not before.cell_seconds or not after.cell_seconds:
+        return whole
+    share = min(1.0, max(0.0, float(search_share)))
+
+    def ratio(keys: set[str]) -> float:
+        old = sum(before.cell_seconds.get(k, 0.0) for k in keys)
+        new = sum(after.cell_seconds.get(k, 0.0) for k in keys)
+        if old <= 0 or not all(k in after.cell_seconds for k in keys) or abs(new - old) <= noise_s:
+            return 1.0
+        return new / old
+
+    searched = {k for k in before.cell_seconds if k in search_keys}
+    scanned = set(before.cell_seconds) - searched
+    return share * ratio(searched) + (1.0 - share) * ratio(scanned)
 
 
 def next_round_s(last_round_s: float, sample_s: float) -> float:
@@ -247,10 +276,12 @@ def why_not_run(rows: list[dict[str, Any]], result: Any, timeout_s: float, quest
 async def run_sample(executor: Any, python: Path | str, quest_root: Path, module: str, cells: list[dict[str, Any]], *,
                      deterministic: bool, thresholds: dict[str, Any] | None, in_each_run: dict[str, list[Any]] | None,
                      env: dict[str, str] | None, timeout_s: int, log: Any = None,
-                     timeouts: dict[str, int] | None = None, repeats: int = REPEATS) -> Sample:
+                     timeouts: dict[str, int] | None = None, repeats: int = REPEATS,
+                     kinds: dict[str, str] | None = None) -> Sample:
     """Run ``SAMPLE_TRIALS`` fixed-seed trials of each cell (``repeats`` times, ``REPEATS`` unless said) and return the values of the first run and
     the least time any run took (the calls only, the first trial of each cell left out). A run that does not give every
-    trial ends the sample, and ``failed`` says at which setting and why (:func:`why_not_run`)."""
+    trial ends the sample, and ``failed`` says at which setting and why (:func:`why_not_run`). ``kinds``: what a cell's
+    calls are told they are (``FI_CELL_KIND``), by its key; a cell not named is a row of the study (``"scan"``)."""
     quest_root = Path(quest_root)
     work = quest_root / ".fi" / "trials"
     work.mkdir(parents=True, exist_ok=True)
@@ -263,6 +294,7 @@ async def run_sample(executor: Any, python: Path | str, quest_root: Path, module
     for rep in range(max(1, int(repeats))):
         total = 0.0
         values: dict[str, list[dict[str, Any]]] = {}
+        took_here: dict[str, float] = {}
         for cell in cells:
             key = _tr.cell_key(cell)
             n = 1 if deterministic else SAMPLE_TRIALS
@@ -271,7 +303,8 @@ async def run_sample(executor: Any, python: Path | str, quest_root: Path, module
             nonce = f"speed{time.time_ns()}"
             spec.write_text(json.dumps({
                 "module": module.replace("\\", "/"), "entry": "run_cell" if deterministic else "run_trial",
-                "cell": {**cell, **inside}, "kind": "scan", "levels": _in_run.levels_json(_in_run.level_cells(inside)),
+                "cell": {**cell, **inside}, "kind": (kinds or {}).get(key, "scan"),
+                "levels": _in_run.levels_json(_in_run.level_cells(inside)),
                 "trials": [{"trial": t, "seed": None if deterministic else _tr.trial_seed(0, key, t)} for t in range(n)],
                 "nonce": nonce, "thresholds": dict(thresholds or {})}, default=str), encoding="utf-8")
             limit = (timeouts or {}).get(key, timeout_s)
@@ -292,11 +325,14 @@ async def run_sample(executor: Any, python: Path | str, quest_root: Path, module
                 out_sample.wall_s = time.monotonic() - started
                 return out_sample
             values[key] = [dict(r.get("values") or {}) for r in done]
-            total += sum(float(r.get("duration_s") or 0.0) for r in done[1:] or done)
+            took = sum(float(r.get("duration_s") or 0.0) for r in done[1:] or done)
+            total += took
+            took_here[key] = took
         if rep == 0:
             out_sample.values = values
         out_sample.times.append(total)
-        best = total if best is None else min(best, total)
+        if best is None or total < best:  # each setting's time from the same run as the sample's time
+            best, out_sample.cell_seconds = total, took_here
     out_sample.seconds = float(best or 0.0)
     out_sample.wall_s = time.monotonic() - started
     return out_sample
@@ -572,7 +608,7 @@ PROFILE_TOP = 10
 
 async def profile_text(executor: Any, python: Path | str, quest_root: Path, module: str, cell: dict[str, Any], *,
                        deterministic: bool, thresholds: dict[str, Any] | None, in_each_run: dict[str, list[Any]] | None,
-                       env: dict[str, str] | None, timeout_s: int, log: Any = None) -> str:
+                       env: dict[str, str] | None, timeout_s: int, log: Any = None, kind: str = "scan") -> str:
     """Where one setting of the sample spends its time, measured by FI (Python's own profiler around the same harness the
     sample runs): the :data:`PROFILE_TOP` functions that take the most time themselves, each with how often it was called
     and the time spent in it and in what it calls. The model is shown what costs the time instead of guessing it from
@@ -591,7 +627,7 @@ async def profile_text(executor: Any, python: Path | str, quest_root: Path, modu
     n = 1 if deterministic else 2
     spec.write_text(json.dumps({
         "module": module.replace("\\", "/"), "entry": "run_cell" if deterministic else "run_trial",
-        "cell": {**cell, **inside}, "kind": "scan", "levels": _in_run.levels_json(_in_run.level_cells(inside)),
+        "cell": {**cell, **inside}, "kind": kind, "levels": _in_run.levels_json(_in_run.level_cells(inside)),
         "trials": [{"trial": t, "seed": None if deterministic else _tr.trial_seed(0, key, t)} for t in range(n)],
         "nonce": f"profile{time.time_ns()}", "thresholds": dict(thresholds or {}),
         "profile": prof.relative_to(quest_root).as_posix()}, default=str), encoding="utf-8")

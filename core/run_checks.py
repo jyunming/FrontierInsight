@@ -223,30 +223,49 @@ def _search_rounds(block: dict[str, Any], search_n: int, at_once: int) -> tuple[
     return alone + max(0, search_n - alone - together), batches, together
 
 
-def _search_sample(block: dict[str, Any], grid: Any) -> list[dict[str, Any]]:
+def _search_sample(protocol: Any, block: dict[str, Any]) -> list[dict[str, Any]]:
     """The settings a search's speed-up is held to besides its coarse scan's: the baseline and
     :data:`SEARCH_SAMPLE_DESIGNS` designs spread over the search's space (fixed points of it, so the sample is the same on
-    every run), each with the scan's other settings at their base values. A design the scan never computes (an array
-    of free values, say) is where a search spends its time, so a change that alters a number there is caught too."""
+    every run), each as the search calls it: at the setting the plan holds for the search (its fixed conditions and
+    numerical settings, the values every evaluation goes through together; ``optimise.complete_case``), never at the
+    scan's base, which is another setting. A design is where a search spends its time, so a change is held to, and timed
+    on, the designs the search runs (run as search calls, :data:`SEARCH_KIND`)."""
     try:
         space = _optimise_search.Space(block["design_variables"])
-        base = dict(next(iter(_estimate.probe_cells(grid)))[2])
         baseline = dict((block.get("baseline") or {}).get("values") or {})
-    except (KeyError, TypeError, ValueError, StopIteration):
+    except (KeyError, TypeError, ValueError):
         return []
-    out = [{**base, **baseline}] if baseline else []
+
+    from . import optimise as _optimise
+
+    def held(design: dict[str, Any]) -> dict[str, Any]:
+        return _optimise.complete_case(protocol, dict(design), keep_inside=True)
+
+    out = [held(baseline)] if baseline else []
     n = SEARCH_SAMPLE_DESIGNS
     for i in range(n):
         # points of the unit cube spread over it by the golden ratio (each coordinate its own offset), off its centre,
         # where a baseline often sits
         u = [(0.5 + 0.618034 * (i + 1) + 0.37 * k) % 1.0 for k in range(space.dims)]
         try:
-            cell = {**base, **space.design(u)}
+            cell = held(space.design(u))
         except (KeyError, TypeError, ValueError, IndexError):
             continue
         if cell not in out:
             out.append(cell)
     return out
+
+
+def _search_share(study: Any, scan_s: float) -> float:
+    """The share of a search study's estimate (``study``: its coarse scan with the search's evaluations and FI's check, or
+    the scan alone) that is not its coarse scan (``scan_s``)."""
+    total = float(getattr(study, "seconds", 0.0) or 0.0)
+    return min(1.0, max(0.0, 1.0 - float(scan_s) / total)) if total > 0 else 0.0
+
+
+#: What a search's design in the speed-up's sample is told it is (FI_CELL_KIND): a code that does more for a row of the
+#: study than for one design is sampled at what the search asks of it.
+SEARCH_KIND = "search"
 
 
 def _whole_number(value: Any) -> bool:
@@ -2361,7 +2380,9 @@ class RunChecksMixin:
                         state, runner, python, env, grid, runs, thresholds or {}, inside or {},
                         whole if whole is not None else est, limit_s,
                         budget_s=max(0.0, budget_s - (time.monotonic() - timing_started)), probes=probes,
-                        deterministic=deterministic, extra_cells=_search_sample(block, grid))
+                        deterministic=deterministic,
+                        extra_cells=_search_sample(self._protocol_block(state), block),  # type: ignore[attr-defined]
+                        search_share=_search_share(whole if whole is not None else est, scan_alone))
                     if sped is not None and sped.get("kept"):
                         return await self._size_the_scan(state, runner, python, env, speed_done=True)
                     left_s = self._time_left_s()
@@ -2383,7 +2404,9 @@ class RunChecksMixin:
             sped = await self._speed_up_if_long(
                 state, runner, python, env, grid, runs, thresholds or {}, inside or {}, est, limit_s,
                 budget_s=max(0.0, budget_s - (time.monotonic() - timing_started)), probes=probes,
-                deterministic=deterministic, extra_cells=_search_sample(block, grid))
+                deterministic=deterministic,
+                extra_cells=_search_sample(self._protocol_block(state), block),  # type: ignore[attr-defined]
+                search_share=_search_share(est, scan_alone))
             if sped is not None and sped.get("kept"):
                 return await self._size_the_scan(state, runner, python, env, speed_done=True)
         text = self._too_long_text(est, limit_s, cut=False)
@@ -3597,7 +3620,8 @@ class RunChecksMixin:
                                thresholds: dict[str, Any], inside: dict[str, list[Any]], est: Any, limit_s: float,
                                budget_s: float = 600.0, probes: list[Any] | None = None,
                                deterministic: bool | None = None,
-                               extra_cells: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+                               extra_cells: list[dict[str, Any]] | None = None,
+                               search_share: float | None = None) -> dict[str, Any]:
         """The study does not fit, or it fits and is long (core/improve_speed.py ``worth_speeding_up``): rounds
         of one edit each that make the simulation itself faster without changing a number. FI runs a fixed sample of
         trials, the checks' own cases included, twice on the unchanged code and once after each edit; an edit is kept only
@@ -3612,7 +3636,10 @@ class RunChecksMixin:
         its own cost. After a kept edit the study is timed twice and the slower timing stands (``probes``), so the noise of
         one timing cannot make it fit. ``{"kept": bool, "rounds": [...], "calls": n, "speedup": x, "probes": [...] | None,
         "stopped": why}``. ``deterministic``: whether a setting is one call with no randomness (default: the runner's own);
-        ``extra_cells``: settings the sample holds the change to as well (a search's designs outside its coarse scan)."""
+        ``extra_cells``: settings the sample holds the change to as well (a search's designs outside its coarse scan);
+        ``search_share``: the share of the study's estimate that is the search's evaluations and FI's check, by which a
+        change's saving on the sample's search designs is weighted against its saving on the scan's settings
+        (``improve_speed.study_left``)."""
         import asyncio
 
         from . import changelog as _changelog
@@ -3636,7 +3663,14 @@ class RunChecksMixin:
         expected, measures, settings = _improve.guards(protocol, oracles, countable, trial_names)
         det = bool(runner.deterministic if deterministic is None else deterministic)
         cells = _speed.sample_cells(grid, oracles)
-        cells += [dict(c) for c in extra_cells or [] if c not in cells]
+        # A search's designs are run and timed as the search calls them; every other setting of the sample as a row. A
+        # design that is also a row of the sample stays a row: the row's numbers are the ones the change is held to.
+        added = [dict(c) for c in extra_cells or [] if c not in cells]
+        cells += added
+        kinds = {_trial_runner.cell_key(c): SEARCH_KIND for c in added}
+
+        def kind_of(cell: dict[str, Any]) -> str:
+            return kinds.get(_trial_runner.cell_key(cell), "scan")
         for cell in cells:
             for key, value in cell.items():
                 if isinstance(value, (int, float, str)) and not isinstance(value, bool):
@@ -3672,7 +3706,7 @@ class RunChecksMixin:
                 probe, why_timed = await _estimate._time_one(
                     self.executor, python, root, module, cell, runs=runs, deterministic=det,  # type: ignore[attr-defined]
                     timeout_s=int(max(5, min(share, left, timeout_s))), env=env, thresholds=thresholds,
-                    in_each_run=inside, name="speed_timing")
+                    in_each_run=inside, name="speed_timing", kind=kind_of(cell))
                 if probe is not None:
                     probes.append(probe)  # one that ran out of its time is a lower bound, left out of the sample below
                 else:
@@ -3695,6 +3729,7 @@ class RunChecksMixin:
                         copy = _speed.coarser_copy(cell, numerical, factor)
                         if copy is not None and copy not in copies:
                             copies.append(copy)
+                            kinds[_trial_runner.cell_key(copy)] = kind_of(cell)  # a coarser copy is called as its setting
                     if not copies:
                         break
                     timed: list[Any] = []
@@ -3705,7 +3740,7 @@ class RunChecksMixin:
                         probe, _why = await _estimate._time_one(
                             self.executor, python, root, module, copy, runs=runs, deterministic=det,  # type: ignore[attr-defined]
                             timeout_s=int(max(5, min(share, left, timeout_s))), env=env, thresholds=thresholds,
-                            in_each_run=inside, name="speed_timing")
+                            in_each_run=inside, name="speed_timing", kind=kind_of(copy))
                         if _speed.real_values(probe):
                             timed.append(probe)
                         elif not timed:
@@ -3741,7 +3776,8 @@ class RunChecksMixin:
         async def sample(repeats: int = _speed.REPEATS) -> Any:
             return await _speed.run_sample(self.executor, python, root, module, cells,  # type: ignore[attr-defined]
                                            deterministic=det, thresholds=thresholds, in_each_run=inside,
-                                           env=env, timeout_s=timeout_s, log=log, timeouts=timeouts, repeats=repeats)
+                                           env=env, timeout_s=timeout_s, log=log, timeouts=timeouts, repeats=repeats,
+                                           kinds=kinds)
 
         async def time_study() -> list[Any] | None:
             probes, _why = await _estimate.measure(
@@ -3792,7 +3828,8 @@ class RunChecksMixin:
         # against that, so a slow first sample cannot make an edit that changes nothing look faster.
         unchanged_s = min(first.seconds, again.seconds) if again.seconds > 0 else first.seconds
         original = _improve.snapshot(root)
-        best = {"files": original, "sample": _replace(first, seconds=unchanged_s)}
+        faster = again if 0 < again.seconds < first.seconds else first  # each setting's time from that same sample
+        best = {"files": original, "sample": _replace(first, seconds=unchanged_s, cell_seconds=dict(faster.cell_seconds))}
         unchanged = dict(best)
         pending: list[tuple[str, Any]] = []  # kept changes on coarser copies, recorded after the check at full size
         tried = {_improve.fingerprint(original)}
@@ -3800,6 +3837,7 @@ class RunChecksMixin:
         timed = {_trial_runner.cell_key(p.cell): float(p.seconds) for p in probes or [] if getattr(p, "cell", None)}
         costliest = max(cells, key=lambda c: timed.get(_trial_runner.cell_key(c), 0.0))
         profile = await _speed.profile_text(self.executor, python, root, module, costliest,  # type: ignore[attr-defined]
+                                            kind=kind_of(costliest),
                                             deterministic=det, thresholds=thresholds, in_each_run=inside, env=env,
                                             timeout_s=max(60, int(min(timeout_s, budget_s or timeout_s))), log=log)
         record["profiled"] = bool(profile)
@@ -3813,8 +3851,15 @@ class RunChecksMixin:
                        + "; trying to make the simulation faster without changing any result.")
         used = 0
         last_wall_s = 0.0
+        start_sample = best["sample"]
+        search_keys = frozenset(kinds)
+
+        def study_s(s: Any) -> float:
+            """The study's estimate with the code that gave the sample ``s``."""
+            return padded * _speed.study_left(start_sample, s, search_keys, search_share, noise_s)
+
         while used < limit:
-            study_now = padded * best["sample"].seconds / max(unchanged_s, 1e-9)
+            study_now = study_s(best["sample"])
             if last_wall_s and last_wall_s > _speed.MIN_SAVING * study_now:
                 record["stopped"] = (f"the last round took {_estimate.plain_duration(last_wall_s)}, more than the least "
                                      "saving FI keeps would give back on the study")
@@ -3833,6 +3878,7 @@ class RunChecksMixin:
             used += 1
             round_started = time.monotonic()
             before_s = best["sample"].seconds
+            before_sample = best["sample"]
             files = _improve.snapshot(root)
             allowed = _improve.editable(root)
             prompt = self._prompts["improve_speed"].substitute(  # type: ignore[attr-defined]
@@ -3894,8 +3940,12 @@ class RunChecksMixin:
                 entry.update(outcome="not kept", reason=f"the sample took {after.seconds:.3f} s against "
                                                          f"{best['sample'].seconds:.3f} s: not faster by a tenth and by "
                                                          f"more than the {noise_s:.3f} s two runs of the same code differ")
+            elif study_s(after) >= study_s(before_sample):
+                entry.update(outcome="not kept", reason=(
+                    f"the sample took {after.seconds:.3f} s against {best['sample'].seconds:.3f} s, but the study's time is "
+                    "mostly where the change saves nothing (the search's designs), so it does not shorten the study"))
             elif not await _speed.confirm(root, best["files"], candidate, sample, entry, after,
-                                          (before_s - after.seconds) / max(before_s, 1e-9) * study_now, before_s=before_s,
+                                          study_s(before_sample) - study_s(after), before_s=before_s,
                                           ignore=noisy, unchanged=first, seen=same,
                                           guards_touched=lambda: _improve.changed(before_guard, _improve.guard_hashes(root))):
                 if entry.get("outcome") == "aborted":
@@ -3936,7 +3986,7 @@ class RunChecksMixin:
             entry["wall_s"] = round(last_wall_s, 3)
             if entry["outcome"] != "kept":
                 continue  # asked again with the reason, up to the cap
-            saved_s = (before_s - best["sample"].seconds) / max(before_s, 1e-9) * study_now
+            saved_s = study_s(before_sample) - study_s(best["sample"])
             entry["saves_on_study_s"] = round(saved_s, 1)
             if last_wall_s > saved_s:
                 record["stopped"] = (f"round {used} took {_estimate.plain_duration(last_wall_s)}, more than the "
@@ -3966,7 +4016,7 @@ class RunChecksMixin:
             async def at_plan() -> Any:
                 return await _speed.run_sample(self.executor, python, root, module, [full],  # type: ignore[attr-defined]
                                                deterministic=det, thresholds=thresholds, in_each_run=inside, env=env,
-                                               timeout_s=cap, log=log, timeouts={key: cap}, repeats=1)
+                                               timeout_s=cap, log=log, timeouts={key: cap}, repeats=1, kinds=kinds)
 
             _improve.restore(root, original)
             old_full = await at_plan()
@@ -4009,11 +4059,17 @@ class RunChecksMixin:
         if record["kept"]:
             # Timed twice; the slower timing stands (one timing of the same study differs by a quarter or more).
             runs_timed = []
+            # Counted as the sizing counts it: settings asked for together run as many at a time, each as much slower,
+            # as FI measured before the change (the cost record); counted one after another, a scan of 16 at a time
+            # read as several hours where the sizing said half an hour.
+            measured = _cost_model.read(root)
+            together = (dict(at_once=int(measured.at_once), slowdown=measured.slowdown)
+                        if measured is not None and int(measured.at_once or 1) > 1 and measured.slowdown else {})
             for _ in range(2):
                 probes = await time_study()
                 if probes is None:
                     break
-                e = _estimate.estimate(grid, runs, det, probes)
+                e = _estimate.estimate(grid, runs, det, probes, **together)
                 if e is not None:
                     runs_timed.append((e.seconds, probes))
             if len(runs_timed) == 2:
