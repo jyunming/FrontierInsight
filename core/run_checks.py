@@ -2188,7 +2188,7 @@ class RunChecksMixin:
                 probe, why = await _estimate._time_one(
                     self.executor, python, self.quest_root, runner.simulate.relative_to(self.quest_root).as_posix(),  # type: ignore[attr-defined]
                     baseline, runs=runs, deterministic=deterministic, timeout_s=int(max(5, min(allowance, left))),
-                    env=env, thresholds=thresholds, in_each_run=inside or None)
+                    env=env, thresholds=thresholds, in_each_run=inside or None, kind="search")
                 if probe is None:
                     # The baseline is the first design the search evaluates: one it fails at is the same repair.
                     self._log.warning("[execute] the simulation failed while FI timed the search's baseline %s", why)  # type: ignore[attr-defined]
@@ -2206,7 +2206,7 @@ class RunChecksMixin:
                     probe, why = await _estimate._time_one(
                         self.executor, python, self.quest_root, runner.simulate.relative_to(self.quest_root).as_posix(),  # type: ignore[attr-defined]
                         fresh, runs=runs, deterministic=deterministic, timeout_s=int(max(5, min(allowance, left))),
-                        env=env, thresholds=thresholds, in_each_run=inside or None)
+                        env=env, thresholds=thresholds, in_each_run=inside or None, kind="search")
                     if probe is not None:
                         timed.append(("a new design", probe))
                     else:
@@ -2727,7 +2727,7 @@ class RunChecksMixin:
             probe, why = await _estimate._time_one(
                 self.executor, python, self.quest_root, runner.simulate.relative_to(self.quest_root).as_posix(),  # type: ignore[attr-defined]
                 cell, runs=check_runs, deterministic=deterministic, timeout_s=int(max(5, min(limit_s / 4.0, left_s))), env=env,
-                thresholds=thresholds, in_each_run=inside or None, name="pilot_finer")
+                thresholds=thresholds, in_each_run=inside or None, name="pilot_finer", kind="search")
         except Exception as exc:  # noqa: BLE001 -- an optional timing must never stop a run
             self._log.info("[execute] FI could not time one run of its check at finer settings (%r)", exc)  # type: ignore[attr-defined]
             return none

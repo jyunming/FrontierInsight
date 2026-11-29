@@ -24,7 +24,7 @@ def _timing(fresh_s: float, baseline_s: float = HELD, calls: list[dict[str, Any]
     async def timed(*a: Any, name: str = "pilot", **k: Any) -> Any:
         cell = a[4] if len(a) > 4 else k.get("cell") or {}
         if calls is not None:
-            calls.append(dict(cell))
+            calls.append({**cell, "_kind": k.get("kind", "scan"), "_name": name})
         if cell.get("axis0", 0) != 0:
             return run_estimate.Probe(None, None, dict(cell), SLOW), ""
         seconds = baseline_s if cell.get("x", 0.0) == 0.0 else fresh_s
@@ -154,3 +154,29 @@ async def test_a_baseline_that_ran_out_of_time_keeps_the_price_an_at_least_when_
     _, model = await _priced_with(tmp_path, monkeypatch, timed)
     term = model.terms["per_evaluation"]
     assert term.seconds == pytest.approx(SLOW) and term.at_least is True
+
+
+@pytest.mark.asyncio
+async def test_the_searchs_designs_are_timed_as_search_evaluations(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A code may do more for a row of the study than for one design of a search: the search's designs are timed as the
+    search calls them, the scan's settings as rows."""
+    _, calls = await _priced(tmp_path, monkeypatch, fresh_s=2.5)
+    held = [c for c in calls if c["_name"] != "pilot_finer" and c.get("axis0", 0) == 0 and c["_kind"] == "search"]
+    assert len(held) == 2, calls  # the baseline and a new design
+    assert all(c["_kind"] == "scan" for c in calls if c.get("axis0", 0) != 0)
+
+
+@pytest.mark.asyncio
+async def test_the_check_at_finer_settings_is_timed_as_the_check_calls_it(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """FI's check of the best design evaluates it as a search does: its timing is told so too."""
+    kinds: list[str] = []
+    inner = _timing(fresh_s=2.5)
+
+    async def timed(*a: Any, name: str = "pilot", **k: Any) -> Any:
+        if name == "pilot_finer":
+            kinds.append(k.get("kind", "scan"))
+        return await inner(*a, name=name, **k)
+
+    await _priced_with(tmp_path, monkeypatch, timed)
+    assert kinds == ["search"]
