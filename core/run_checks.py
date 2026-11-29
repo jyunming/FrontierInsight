@@ -1687,12 +1687,16 @@ class RunChecksMixin:
         if _frozen.load(self.quest_root) is not None:  # type: ignore[attr-defined]
             return None  # a resume of a run that was timed before it was frozen
         # The time the run is sized to: the topic's own limit when it states one (never more than FI's), else FI's
-        # ``execution.timeout_s``, which stays the hard stop of a run in either case.
-        hard_s = float(self.config.execution.timeout_s)  # type: ignore[attr-defined]
+        # ``execution.timeout_s``, which stays the hard stop of a run in either case. In a commission's compute step that is
+        # the time left of it (:meth:`_time_left_s`), read again after a speed-up; the record is keyed by the stated limit.
+        stated_s = float(self.config.execution.timeout_s)  # type: ignore[attr-defined]
         topic_s = self._topic_limit_s(state)
+        hard_s = self._time_left_s()
+        self._say_time_left(hard_s)
         by_topic = topic_s is not None and topic_s < hard_s
         limit_s = float(topic_s) if by_topic else hard_s  # type: ignore[arg-type]
-        budget_s = max(hard_s * float(self.config.engine.pilot_timeout_frac), 30.0)  # type: ignore[attr-defined]
+        keyed_s = float(topic_s) if topic_s is not None and topic_s < stated_s else stated_s  # type: ignore[arg-type]
+        budget_s = max(stated_s * float(self.config.engine.pilot_timeout_frac), 30.0)  # type: ignore[attr-defined]
         cached: dict[str, _estimate.Probe] = {}
         prior = _estimate.read_record(self.quest_root)  # type: ignore[attr-defined]
         # The note of a cut made before a resume is kept, whether the sizing finished or not.
@@ -1709,11 +1713,17 @@ class RunChecksMixin:
             once_seen = _estimate.Estimate(seconds=0.0, at_least=False, complete=True, cells=0, trials=0,
                                            once_s=float(prior["once_s"]), once_axes=list(prior.get("once_axes") or []))
         for _round in range(3):
+            if _round:
+                hard_s = self._time_left_s()
+                by_topic = topic_s is not None and topic_s < hard_s
+                limit_s = float(topic_s) if by_topic else hard_s  # type: ignore[arg-type]
             grid, runs, thresholds = self._grid_and_runs(state)
             inside = _in_run.of(self._protocol_block(state) or {})  # type: ignore[attr-defined]
-            key = self._sizing_key(runner, grid, runs, limit_s, inside)
+            key = self._sizing_key(runner, grid, runs, keyed_s, inside)
             record = _estimate.read_record(self.quest_root)  # type: ignore[attr-defined]
-            if record.get("key") == key and record.get("fits"):
+            # In a compute step the time left shrinks: a fit recorded earlier stands only while its estimate still fits.
+            if record.get("key") == key and record.get("fits") and not (
+                    limit_s < keyed_s and float(record.get("estimate_s") or 0.0) > limit_s):
                 self._log.info("[execute] %s (timed before; nothing in the experiment has changed)",  # type: ignore[attr-defined]
                                record.get("says") or "the experiment fits")
                 if int(record.get("per_process") or 1) > 1 and record.get("shared_groups"):
@@ -1748,7 +1758,7 @@ class RunChecksMixin:
             for p in probes:
                 cached[_estimate.probe_key(p.cell, runs)] = p
             # The checks of the pilot's trials get the time they always had (FI's own limit, not the topic's).
-            if (broken := await self._pilot_gate(state, runner, python, env, grid, probes, thresholds, hard_s, budget_s)) is not None:
+            if (broken := await self._pilot_gate(state, runner, python, env, grid, probes, thresholds, stated_s, budget_s)) is not None:
                 return broken
             if isinstance(runner, _trial_runner.TrialsRunner):
                 runner.cost = _estimate.setting_cost(grid, probes)  # the run starts the costliest settings first
@@ -1785,6 +1795,10 @@ class RunChecksMixin:
                     for p in sped.get("probes") or []:
                         cached[_estimate.probe_key(p.cell, runs)] = p
                     continue
+            # The timing and a speed-up not kept spent the step's time too: the fit is decided on what is left now.
+            hard_s = self._time_left_s()
+            by_topic = topic_s is not None and topic_s < hard_s
+            limit_s = float(topic_s) if by_topic else hard_s  # type: ignore[arg-type]
             line = _estimate.says(est, limit_s, topic=by_topic)
             base = {"key": key, "estimate_s": est.seconds * _estimate.SAFETY, "limit_s": limit_s, "says": line,
                     "reduced": reduced, "at": time.time(), "timed": est.timed, "cells": est.cells, "trials": est.trials,
@@ -1997,6 +2011,34 @@ class RunChecksMixin:
                        "on a setting that took %s alone)", at_once, factor, _estimate.plain_duration(timing))
         return factor
 
+    def _time_left_s(self) -> float:
+        """The time the study may still take: ``execution.timeout_s``, less, in a commission's compute step, what this run
+        has already spent (writing and checking the code, timing the study, speeding it up). A compute step is handed the
+        time its commission leaves it, and that time covers the whole step, not the main run alone: the main run was sized
+        against the whole of it after two hours of speed-up rounds. Outside a compute step: ``execution.timeout_s``."""
+        full = float(self.config.execution.timeout_s)  # type: ignore[attr-defined]
+        step = getattr(self.config, "step", None)  # type: ignore[attr-defined]
+        started = getattr(self, "_run_started_at", None)
+        if getattr(step, "name", None) != "compute" or not isinstance(started, (int, float)):
+            return full
+        return max(0.0, full - max(0.0, time.time() - float(started)))
+
+    def _say_time_left(self, left_s: float) -> None:
+        """One line when the study is sized to less than ``execution.timeout_s`` because the compute step spent the rest."""
+        full = float(self.config.execution.timeout_s)  # type: ignore[attr-defined]
+        if left_s < full:
+            self._log.info(  # type: ignore[attr-defined]
+                "[execute] %s of the %s allowed for this step is spent (the code, its checks, the timing); the study is "
+                "sized to the %s left", _estimate.plain_duration(full - left_s), _estimate.plain_duration(full),
+                _estimate.plain_duration(left_s))
+
+    def _run_stop_s(self) -> int:
+        """FI's hard stop of the main run: ``execution.timeout_s``, or in a commission's compute step the time left of it
+        (at least a second), so the step ends within its time and keeps what it ran instead of being killed from outside."""
+        full = int(self.config.execution.timeout_s)  # type: ignore[attr-defined]
+        left = self._time_left_s()
+        return full if left >= full else max(1, min(full, int(left)))
+
     def _topic_limit_s(self, state: Any) -> float | None:
         """The one run-time limit the topic states (in seconds), read as the paper's run record reads it, or ``None``."""
         from . import disclosure as _disclosure
@@ -2055,7 +2097,8 @@ class RunChecksMixin:
             pass  # a block the scan cannot be built from is reported by the run
         deterministic = "run_trial" not in _trial_runner.entries(runner.simulate)
         runs = 1 if deterministic else max(1, int(block.get("runs_per_evaluation") or 1))
-        limit_s = float(self.config.execution.timeout_s)  # type: ignore[attr-defined]
+        limit_s = self._time_left_s()  # in a commission's compute step, what is left of its time
+        self._say_time_left(limit_s)
         claimed = (block.get("evaluation_budget") or {}).get("seconds_per_evaluation")
         per_setting = float(claimed) * runs if isinstance(claimed, (int, float)) and not isinstance(claimed, bool)             and claimed > 0 else None
         thresholds = (self._protocol_block(state) or {}).get("thresholds")  # type: ignore[attr-defined]
@@ -2102,6 +2145,7 @@ class RunChecksMixin:
             _cost_model.keep_measured(self.quest_root, probes=probes, est=est, slowdown=slowdown, at_once=at_once,  # type: ignore[attr-defined]
                                       limit_s=limit_s, plan={"scan": scan}, scan_s=est.seconds if est is not None else None,
                                       design=_cost_model.design_key(block, runner.simulate))
+        limit_s = min(limit_s, self._time_left_s())  # the timing spent the step's time too
         if per_setting is not None and (est is None or per_setting * scan > est.seconds):
             est = _estimate.Estimate(seconds=per_setting * scan, at_least=False, complete=True, cells=scan, trials=scan * runs)
         if est is None:
@@ -2282,6 +2326,18 @@ class RunChecksMixin:
                         deterministic=deterministic, extra_cells=_search_sample(block, grid))
                     if sped is not None and sped.get("kept"):
                         return await self._size_the_scan(state, runner, python, env, speed_done=True)
+                    left_s = self._time_left_s()
+                    study = whole if whole is not None else est
+                    if left_s < limit_s and _estimate.known_too_long(study, left_s):
+                        # The rounds spent the step's time and the study no longer fits what is left of it. Only a
+                        # compute step has less left than its limit, and a step is always commissioned, which is never
+                        # cut (_run_up_to_the_limit): it stops and is handed back.
+                        return self._stop_too_long(
+                            f"the search's coarse scan and its {search_n:,} evaluations would take "
+                            f"{'at least ' if study.at_least else 'about '}"
+                            f"{_estimate.plain_duration(study.seconds * _estimate.SAFETY)}, more than the "
+                            f"{_estimate.plain_duration(left_s)} left of the time allowed after the timing and the "
+                            "speed-up; FI does not run a smaller study than the plan's")
                 return None
         if not speed_done and grid is not None:
             # What FI runs is the same simulation, whatever the study is called: the speed-up a measurement gets is tried
@@ -3718,6 +3774,17 @@ class RunChecksMixin:
             if last_wall_s and last_wall_s > _speed.MIN_SAVING * study_now:
                 record["stopped"] = (f"the last round took {_estimate.plain_duration(last_wall_s)}, more than the least "
                                      "saving FI keeps would give back on the study")
+                break
+            # In a commission's compute step the rounds spend the study's own time: a study that fits what is left is not
+            # pushed out of it by one more round (the last round's time, or at least the runs of the sample a kept round
+            # makes). One that does not fit goes on: a faster simulation is its only way in.
+            left_s = self._time_left_s()
+            round_s = _speed.next_round_s(last_wall_s, best["sample"].seconds)
+            if left_s < float(self.config.execution.timeout_s) and _speed.round_leaves_no_room(study_now, round_s, left_s):  # type: ignore[attr-defined]
+                record["stopped"] = (
+                    f"another round would take about {_estimate.plain_duration(round_s)}, and the study, which takes "
+                    f"about {_estimate.plain_duration(study_now)}, would then not fit the "
+                    f"{_estimate.plain_duration(left_s)} left of the time allowed")
                 break
             used += 1
             round_started = time.monotonic()

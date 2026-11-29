@@ -378,7 +378,8 @@ commission: commission.yaml
 # Optional, with a commission only: run one step of the study on its own, in its own quest folder, and stop where
 # the step ends. `design` writes plan.md and the design; `compute` takes the design of a finished design step and
 # writes and runs the code (a code/experiment.py left in that folder is run as it is), with its checks and repairs,
-# and stops before the analysis. Each step leaves needs/STEP_RECEIPT.json: how it ended (done, stopped with the
+# and stops before the analysis; its execution.timeout_s covers the whole step, so the study is sized to what is
+# left after the code and its checks. Each step leaves needs/STEP_RECEIPT.json: how it ended (done, stopped with the
 # reason, returned, paused), what it was given and made, what each of its checks did, the run's result, the
 # model calls and the coding agent's rounds (with the tokens the agent reported), and the
 # sha256 of the receipt of the step before it. A step that would have to go back to an earlier one hands the study

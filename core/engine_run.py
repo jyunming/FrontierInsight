@@ -554,7 +554,7 @@ class RunStageMixin:
                 runner.execute(
                     [str(py), str(code_path)],
                     cwd=self.quest_root,
-                    timeout_s=self.config.execution.timeout_s,
+                    timeout_s=self._run_stop_s(),
                     env=primary_env,
                 ),
                 label="running simulate.py and experiment.py" if split else "running experiment.py",
@@ -591,7 +591,7 @@ class RunStageMixin:
             result = await runner.execute(
                 [str(py), str(code_path)],
                 cwd=self.quest_root,
-                timeout_s=self.config.execution.timeout_s,
+                timeout_s=self._run_stop_s(),
                 env=primary_env,
             )
         # Which of the two scripts failed, for the repair; read now, before a replicate
@@ -863,7 +863,7 @@ class RunStageMixin:
                 rep_result = await runner.execute(
                     [str(py), str(code_path)],
                     cwd=self.quest_root,
-                    timeout_s=self.config.execution.timeout_s,
+                    timeout_s=self._run_stop_s(),
                     env=rep_env,
                 )
                 rep_rj = self._without_typed_results(_extract_result_json(_printed_result(rep_result)))
