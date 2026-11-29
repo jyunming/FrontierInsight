@@ -191,8 +191,9 @@ def rounds_summary(quest_root: Path | str) -> dict[str, Any] | None:
     """The coding agent's rounds in this quest (``.fi/agent_coder.json``): how many, their seconds, and the tokens the
     program reported, summed over the rounds that reported tokens (``usage_reported_by`` of ``rounds``; a round cut off
     is ``unfinished``). ``None`` when the agent never ran. A step's quest folder holds one step only (a resume goes on as
-    the step it started as), so its rounds are that step's. Each round's usage is that run's own (measured on the Claude
-    CLI: a continued session reports the continuing run, not a running total). The receipt carries it beside the chat calls: an agent round is not one model call."""
+    the step it started as), so its rounds are that step's. Each round's usage is summed as the program reported it
+    for that run: on the Claude CLI a continued session reports the continuing run alone (measured); for the other
+    programs this is not measured. The receipt carries it beside the chat calls: an agent round is not one model call."""
     try:
         record = json.loads((Path(quest_root) / ".fi" / "agent_coder.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
