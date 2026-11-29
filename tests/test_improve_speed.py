@@ -910,7 +910,12 @@ async def test_the_timing_terms_from_before_any_change_are_kept_in_the_speed_rec
     (engine.quest_root / ".fi").mkdir(parents=True, exist_ok=True)
     (engine.quest_root / ".fi" / "cost_model.json").write_text(
         json.dumps({"terms": terms, "at_once": 4, "slowdown": 2.5}), encoding="utf-8")
-    await _speed(engine, _Model([_edit(LOOP, FAST)]))
+    out = await _speed(engine, _Model([_edit(LOOP, FAST)]), seconds=10_000.0)
+    assert out["kept"], "no change was kept, so this test shows nothing"
+    # the sizing after the kept change writes the cost record again; the copy in the speed record stays
+    (engine.quest_root / ".fi" / "cost_model.json").write_text(
+        json.dumps({"terms": {"per_evaluation": {"seconds": 2.0, "basis": "measured", "at_least": False}}}),
+        encoding="utf-8")
     saved = json.loads((engine.quest_root / ".fi" / "improve_speed.json").read_text(encoding="utf-8"))
     assert saved["cost_before"] == {"terms": terms, "at_once": 4, "slowdown": 2.5}
 
