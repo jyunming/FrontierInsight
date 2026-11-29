@@ -2139,14 +2139,28 @@ class PlanStageMixin:
             else:
                 candidate = {**merged, part: new_protocol[part]}
             criteria_left_out: list[str] = []
-            if part != "criteria" and candidate.get("criteria") not in (None, "", []):
-                # A criterion that names a check this part renamed or dropped is the criterion's problem: it is left out
-                # with a note, as an unreadable criterion is in a draft (core.criteria.repair), never a reason to refuse
-                # the part. (Without this the new checks were read against the old criteria and the new criteria against
-                # the old checks, so an answer that renamed both was refused whole.)
-                usable, criteria_left_out = _criteria.repair(
-                    candidate["criteria"], {k: v for k, v in candidate.items() if k != "criteria"})
-                candidate = {**{k: v for k, v in candidate.items() if k != "criteria"}, **({"criteria": usable} if usable else {})}
+            if part == "oracles" and candidate.get("criteria") not in (None, "", []):
+                # A criterion that names a check the new checks renamed or dropped is the criterion's problem: it is left
+                # out with a note, never a reason to refuse the checks. (Without this the new checks were read against the
+                # old criteria and the new criteria against the old checks, so an answer that renamed both was refused
+                # whole.) Only that: a criterion refused for any other reason still refuses the part. The checks are
+                # those the plan reads from the answer (a single mapping is one check).
+                bare, _bare_fault = _plan.protocol_fault({k: v for k, v in candidate.items() if k != "criteria"})
+                if bare is not None and part in bare:
+                    known = _criteria._oracle_names(bare)
+                    items = candidate["criteria"] if isinstance(candidate["criteria"], list) else [candidate["criteria"]]
+                    usable = []
+                    for item in items:
+                        ref = str(item.get("oracle") or "").strip() if isinstance(item, dict) else ""
+                        if ref and ref.lower() not in known:
+                            criteria_left_out.append(
+                                f"`protocol.criteria` entry {str(item.get('name') or '').strip()!r} names the check {ref!r}, "
+                                "which the new checks do not have; it was left out of the plan and is not used")
+                        else:
+                            usable.append(item)
+                    if criteria_left_out:
+                        candidate = {**{k: v for k, v in candidate.items() if k != "criteria"},
+                                     **({"criteria": usable} if usable else {})}
             fixed, fault = _plan.protocol_fault(candidate)
             why = fault.reason if fault is not None else None
             if (fixed is None or part not in fixed) and part == "sub_studies" and isinstance(new_protocol[part], list):

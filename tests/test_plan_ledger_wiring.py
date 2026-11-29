@@ -405,6 +405,25 @@ async def test_renamed_checks_alone_leave_out_the_criterion_naming_an_old_name_n
 
 
 @pytest.mark.asyncio
+async def test_only_a_criterion_naming_a_check_the_new_checks_lack_is_left_out(tmp_path: Path) -> None:
+    eng = _engine(tmp_path, [])
+    Model(eng, [], _draft(metrics=[METRIC]))
+    await eng._node_plan(_state(literature=LITERATURE))
+    oracles, criteria = _checks_and_criteria(1)
+    before, old_block = _with_checks(eng, oracles, criteria)
+    # the same one check written as a single mapping (the plan reads it as a list of one): the criterion still names it
+    answer = {**old_block, "protocol": {**old_block["protocol"], "oracles": oracles[0]}}
+    kept = eng._keep_only_the_parts(before, answer, ["oracles"])
+    assert kept is not None
+    assert [c["name"] for c in plan.raw_design_block(kept)["protocol"]["criteria"]] == ["agreement_1"]
+    # a new headline number of the criterion's own name is still refused, not taken by dropping the criterion
+    headline = {**METRIC, "id": "agreement_1"}
+    answer = {**old_block, "protocol": {**old_block["protocol"], "metrics": [METRIC, headline]}}
+    with pytest.raises(ValueError, match="headline number"):
+        eng._keep_only_the_parts(before, answer, ["metrics"])
+
+
+@pytest.mark.asyncio
 async def test_an_answer_whose_ledger_parts_are_malformed_is_not_taken_and_the_exact_reason_goes_back(tmp_path: Path) -> None:
     eng = _engine(tmp_path, [])
     Model(eng, [], _draft(metrics=[METRIC], simplifications=[SIMPLIFICATION], definitions=[DEFINITION]))
