@@ -2097,6 +2097,29 @@ def level_count(block):
     return max(1, len(compared_levels(block)))
 
 
+def level_names(levels):
+    """``{condition: number of its names}`` over the alternatives :func:`compared_levels` gives, in their order."""
+    axes = {}
+    for level in levels:
+        for k, v in level.items():
+            axes.setdefault(str(k), {})[v] = None
+    return {k: len(v) for k, v in axes.items()}
+
+
+def compared_says(count, names):
+    """What ``count`` alternatives the plan compares are, in plain words. Several named conditions are said as their
+    combinations, with each condition's number of names (``names``, :func:`level_names`), so a count that is a product
+    is never read as that many alternatives of one condition."""
+    if len(names) <= 1:
+        return f"{count} alternatives the plan compares"
+    full = 1
+    for n in names.values():
+        full *= n
+    shape = " x ".join(f"{n} names of {k}" for k, n in names.items())
+    return (f"{count} combinations of {' and '.join(names)} the plan compares ({shape}"
+            + ("" if count == full else f"; {count} of the {full} are in the study") + ")")
+
+
 def level_block(block, level):
     """``block`` with the conditions of one alternative held at its names."""
     fixed = dict(block.get("fixed") if isinstance(block.get("fixed"), dict) else {})
