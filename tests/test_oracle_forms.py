@@ -753,7 +753,8 @@ def test_a_special_function_on_fixed_numbers_is_read_and_computed_in_a_measure()
 def test_a_returned_name_never_goes_through_a_special_function() -> None:
     from core import oracle_forms as forms
 
-    for text in ("ndtri(rate)", "1 - ndtr(2*rate)", "gamma(n + 1)"):
+    # pi too: a simulation that returns a value named pi gives the name that value
+    for text in ("ndtri(rate)", "1 - ndtr(2*rate)", "gamma(n + 1)", "rate + gamma(pi)"):
         assert forms.problem(text), text
         assert forms.evaluate(text, {"rate": 0.5, "n": 2.0}).unreadable, text
 
@@ -769,3 +770,6 @@ def test_the_plan_is_told_a_special_function_may_take_fixed_numbers() -> None:
     from core import oracle_forms as forms
 
     assert "on fixed numbers only, also" in forms.LANGUAGE and "ndtri" in forms.LANGUAGE
+    from core import engine_base
+
+    assert "on numbers alone (never on a name the simulation returns) also ndtr, ndtri" in engine_base._PLAN_DIRECTIVE

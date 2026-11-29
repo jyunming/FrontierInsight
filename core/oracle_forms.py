@@ -181,18 +181,22 @@ def formula_problem(text: Any) -> str:
 
 
 def _on_fixed_numbers(call: ast.Call) -> bool:
-    """Whether a call takes no name a simulation returns: its arguments hold only numbers, constants and calls."""
+    """Whether a call takes no name a simulation returns: its arguments hold only numbers and calls. Not ``pi`` either: a
+    simulation that returns a value named ``pi`` gives that name its value (:func:`evaluate`)."""
     inner = {id(c.func) for a in call.args for c in ast.walk(a) if isinstance(c, ast.Call)}
-    return all(not isinstance(n, ast.Name) or n.id in CONSTANTS or id(n) in inner for a in call.args for n in ast.walk(a))
+    return all(not isinstance(n, ast.Name) or id(n) in inner for a in call.args for n in ast.walk(a))
 
 
 def _tree(text: Any, functions: dict[str, Callable[..., float]] | None = None,
-          across: bool = False, *, fixed_special: bool = True) -> tuple[ast.Expression | None, str]:
+          across: bool = False, *, fixed_special: bool | None = None) -> tuple[ast.Expression | None, str]:
     """The parsed formula, or ``(None, why it cannot be read)``. ``functions``: the functions it may call (default
     :data:`FUNCTIONS`). ``across``: it is a check's measure, which may also call mean() and sd() (:data:`ACROSS_TRIALS`);
     no other reader accepts them. ``fixed_special``: a special function (:data:`SPECIAL_FUNCTIONS`) may also be called on
     fixed numbers (``ndtri(0.975)``), a number FI computes itself; never on a name the simulation returns. A plan's check
-    that did so could not be read, and its two tests of an equation were counted against the code."""
+    that did so could not be read, and its two tests of an equation were counted against the code. By default only the
+    plain reader (no ``functions`` given) allows it: a reader given its own functions keeps to them."""
+    if fixed_special is None:
+        fixed_special = functions is None
     if functions is None:
         functions = {**FUNCTIONS, **dict.fromkeys(ACROSS_TRIALS)} if across else FUNCTIONS
     text = str(text if text is not None else "").strip()
