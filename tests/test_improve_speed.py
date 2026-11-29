@@ -1058,3 +1058,9 @@ async def test_each_settings_time_comes_from_the_same_run_as_the_samples_time(tm
     assert not sample.failed, sample.failed
     assert sample.seconds == pytest.approx(sum(sample.cell_seconds.values()))
     assert sample.cell_seconds[tr.cell_key(a)] > 0.2  # the faster run is the first, slow at a
+
+
+def test_a_sample_with_no_settings_times_shows_nothing_saved_on_a_search():
+    before = _timed(row=100.0, design=10.0)
+    assert sp.study_left(before, sp.Sample(seconds=5.0), {"design"}, 0.9) == 1.0
+    assert sp.study_left(before, sp.Sample(seconds=0.0, failed="did not run"), {"design"}, 0.9) == 1.0

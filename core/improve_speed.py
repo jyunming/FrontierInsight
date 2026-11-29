@@ -160,8 +160,10 @@ def study_left(before: Sample, after: Sample, search_keys: set[str] | frozenset[
     if after.failed or after.seconds <= 0:
         return 1.0  # a sample that did not run shows nothing saved
     whole = after.seconds / max(before.seconds, 1e-9)
-    if search_share is None or not before.cell_seconds or not after.cell_seconds:
+    if search_share is None or not before.cell_seconds:
         return whole
+    if not after.cell_seconds:
+        return 1.0  # no setting's time to tell where it saved: nothing shown saved
     share = min(1.0, max(0.0, float(search_share)))
 
     def ratio(keys: set[str]) -> float:
