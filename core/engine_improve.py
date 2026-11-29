@@ -1110,10 +1110,20 @@ class ImproveStageMixin:
                                                same_model=bool(answer.get("same_model")))
         return entry, called
 
-    async def _declare_oracles(self, incomplete: list[str] | None = None) -> bool:
+    async def _declare_oracles(self, incomplete: list[str] | None = None, unreadable: dict[str, str] | None = None) -> bool:
         """Ask for the plan to be rewritten with at least one oracle in its protocol (or, with ``incomplete``, with the numbers
-        the declared ones lack); ``False`` when it cannot be."""
-        if incomplete:
+        the declared ones lack; with ``unreadable``, ``{name: why}`` for declared checks whose number FI cannot compute
+        from their measure, with a `measure` FI can compute); ``False`` when it cannot be."""
+        if unreadable and not incomplete:
+            request = (
+                "FI cannot compute the number of the declared checks, so none of them checks anything: "
+                + " ".join(f"the check {n!r}: {why}." for n, why in unreadable.items())
+                + f" Rewrite each check's `measure` with {_forms.LANGUAGE}, or replace the check with one whose measure "
+                "FI can compute (a closed form, a limiting case, an invariant, an exact small case or a second "
+                "implementation), with its `case`, a numeric `expected` and `tolerance`, a `kind` and a `reference`: "
+                f"{_REFERENCE_FORMS} Change nothing else."
+            )
+        elif incomplete:
             request = (
                 "These declared oracles cannot be judged by the engine: " + " ".join(incomplete) + " Give each of them a numeric "
                 "`expected` (worked out from the closed form, the limit or the invariant; 0 for an invariant's worst violation or for the difference between two implementations) and "

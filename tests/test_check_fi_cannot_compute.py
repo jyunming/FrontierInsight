@@ -118,3 +118,32 @@ def test_the_paper_says_which_checks_were_not_run(tmp_path: Path) -> None:
     assert said.startswith('The known-answer check "bad" was not run') and "checks nothing" in said
     (root / "needs" / "ORACLE_CHECK.json").write_text(json.dumps({"status": "passed"}), encoding="utf-8")
     assert disclosure._not_computed_sentence(root) == ""
+
+
+@pytest.mark.asyncio
+async def test_with_every_check_unreadable_the_plan_is_asked_to_rewrite_their_measures() -> None:
+    import logging
+
+    from core.engine_improve import ImproveStageMixin
+
+    asked: list[str] = []
+
+    class Fake:
+        _log = logging.getLogger("test")
+
+        def _planned_oracles(self) -> dict[str, Any]:
+            return {}
+
+        def _put_back_moved_expected(self, _before: Any) -> None:
+            return None
+
+        async def revise_plan(self, request: str, **_kw: Any) -> None:
+            asked.append(request)
+
+    ok = await ImproveStageMixin._declare_oracles(Fake(), None, unreadable={"bad": "FI cannot compute its number"})  # type: ignore[arg-type]
+    assert ok is True
+    assert "Rewrite each check's `measure`" in asked[0] and "the check 'bad'" in asked[0]
+    assert "declares no oracle" not in asked[0]
+    # the known positive: with nothing declared, the plan is still asked to add a check
+    await ImproveStageMixin._declare_oracles(Fake())  # type: ignore[arg-type]
+    assert asked[1].startswith("The protocol declares no oracle")

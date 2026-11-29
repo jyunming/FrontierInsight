@@ -4835,8 +4835,10 @@ class CodeStageMixin:
         while True:
             protocol = self._protocol_block(state) or protocol  # a plan edit, or the oracle declared just now
             # A check whose measure FI cannot read has no number whatever the code does: it is the plan's to fix, so it is
-            # not run, never sent to a repair of the code, and said in the record (and so in the paper's limitations).
-            oracles, left = _oracle.computable(_oracle.declared(protocol))
+            # not run, never sent to a repair of the code, and said in the record (and so in the paper's limitations). Only
+            # where FI computes the measures (the trial contract): a one-script study's oracle() reports each check itself.
+            oracles, left = (_oracle.computable(_oracle.declared(protocol)) if getattr(self, "_trial_mode", False)
+                             else (_oracle.declared(protocol), {}))
             for name, why in left.items():
                 if not_computed.get(name) != why:
                     self._log.warning("[oracle] the check %r is not run: %s; it is the plan's to fix and is not counted "
@@ -4960,9 +4962,14 @@ class CodeStageMixin:
             if not oracles or incomplete:
                 if _frozen.load(self.quest_root) is not None or plans_left == 0:
                     break  # a frozen protocol takes an oracle only through an amendment
-                self._log.warning("[oracle] %s; asking the plan for one (%d of %d)", found[0], budget - plans_left + 1, budget)
+                # Every declared check left out as one FI cannot compute: the plan is asked to rewrite their measures, not
+                # told it declares none.
+                unreadable = not_computed if not oracles and not_computed else None
+                self._log.warning("[oracle] %s; asking the plan for one (%d of %d)",
+                                  "no declared check has a number FI can compute" if unreadable else found[0],
+                                  budget - plans_left + 1, budget)
                 plans_left -= 1
-                if not await self._declare_oracles(incomplete or None):
+                if not await self._declare_oracles(incomplete or None, unreadable=unreadable):
                     break
                 continue
             # A check a repair has called wrong is not the script's to fix: its proposal is recorded, and the script

@@ -596,13 +596,26 @@ def assess(
         }
     ]):
         # Each oracle the protocol declares must have been measured and passed, not just one of them (a record written
-        # before an oracle was added to the plan does not cover it).
-        one = len(unmeasured) == 1
-        valid_gaps.append(
-            f"the oracle check did not measure {', '.join(repr(n) for n in unmeasured)}: FI never ran the simulation on "
-            f"{'its case' if one else 'their cases'} and compared the {'value' if one else 'values'} "
-            "(run the experiment again so FI checks them)"
-        )
+        # before an oracle was added to the plan does not cover it). One FI left out because it cannot compute its number
+        # from the plan's measure is a gap too, but running again would not close it: the plan's formula must change.
+        aside = oracle_record.get("not_computed") if isinstance(oracle_record, dict) else None
+        aside = {str(n).strip().lower() for n in aside} if isinstance(aside, dict) else set()
+        unreadable = [n for n in unmeasured if n.lower() in aside]
+        unmeasured = [n for n in unmeasured if n.lower() not in aside]
+        if unmeasured:
+            one = len(unmeasured) == 1
+            valid_gaps.append(
+                f"the oracle check did not measure {', '.join(repr(n) for n in unmeasured)}: FI never ran the simulation "
+                f"on {'its case' if one else 'their cases'} and compared the {'value' if one else 'values'} "
+                "(run the experiment again so FI checks them)"
+            )
+        if unreadable:
+            one = len(unreadable) == 1
+            valid_gaps.append(
+                f"FI cannot compute the number of {', '.join(repr(n) for n in unreadable)} from the plan's measure, so "
+                f"{'it was' if one else 'they were'} not run and check nothing (the plan's formula must be rewritten; "
+                "after the freeze only an amendment can)"
+            )
     if protocol is not None:
         # A check is evidence only if the code that computes its measure is not itself flagged: a second model's open
         # finding that names the check (core/code_review.py:flagged_checks) leaves it not shown, whatever it recorded.
