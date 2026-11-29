@@ -792,6 +792,8 @@ def test_the_rounds_of_a_quest_are_summed_for_its_receipt(tmp_path: Path) -> Non
         {"n": 1, "kind": "write", "status": "done", "duration_s": 100.0,
          "usage": {"input_tokens": 10, "output_tokens": 4, "turns": 3}},
         {"n": 2, "kind": "fix", "status": "failed", "duration_s": 20.5},
-        {"n": 3, "kind": "fix", "status": "started"}]}), encoding="utf-8")
-    assert ac.rounds_summary(tmp_path) == {"rounds": 2, "seconds": 120.5, "usage_reported_by": 1,
-                                           "usage": {"input_tokens": 10, "output_tokens": 4, "turns": 3}}
+        {"n": 3, "kind": "fix", "status": "done", "duration_s": 1.0, "usage": {"turns": 2}},
+        {"n": 4, "kind": "fix", "status": "started"}]}), encoding="utf-8")
+    assert ac.rounds_summary(tmp_path) == {"rounds": 4, "seconds": 121.5, "usage_reported_by": 1, "unfinished": 1,
+                                           "usage": {"input_tokens": 10, "output_tokens": 4, "turns": 5}}, (
+        "a round cut off still counts; turns alone are not tokens reported")

@@ -189,24 +189,29 @@ def usage_of(reported: Any, turns: Any = None) -> dict[str, int]:
 
 def rounds_summary(quest_root: Path | str) -> dict[str, Any] | None:
     """The coding agent's rounds in this quest (``.fi/agent_coder.json``): how many, their seconds, and the tokens the
-    program reported, summed over the rounds that reported them (``tokens_reported_by`` of ``rounds``). ``None`` when
-    the agent never ran. The receipt carries it beside the chat calls: an agent round is not one model call."""
+    program reported, summed over the rounds that reported tokens (``usage_reported_by`` of ``rounds``; a round cut off
+    is ``unfinished``). ``None`` when the agent never ran. A step's quest folder holds one step only (a resume goes on as
+    the step it started as), so its rounds are that step's. Each round's usage is that run's own (measured on the Claude
+    CLI: a continued session reports the continuing run, not a running total). The receipt carries it beside the chat calls: an agent round is not one model call."""
     try:
         record = json.loads((Path(quest_root) / ".fi" / "agent_coder.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
     rounds = [r for r in (record.get("rounds") or []) if isinstance(r, dict)] if isinstance(record, dict) else []
-    ran = [r for r in rounds if r.get("status") not in (None, "started")]
+    ran = [r for r in rounds if r.get("status")]
     if not ran:
         return None
-    reported = [r["usage"] for r in ran if isinstance(r.get("usage"), dict) and r["usage"]]
+    # A round still marked "started" was cut off (FI stopped during it): it counts, with no seconds or usage known.
+    unfinished = sum(1 for r in ran if r.get("status") == "started")
+    reported = [r["usage"] for r in ran if isinstance(r.get("usage"), dict)
+                and any(str(k).endswith("tokens") for k in r["usage"])]
     totals: dict[str, int] = {}
-    for u in reported:
+    for u in (r["usage"] for r in ran if isinstance(r.get("usage"), dict)):
         for k, v in u.items():
             if isinstance(v, int):
                 totals[k] = totals.get(k, 0) + v
     return {"rounds": len(ran), "seconds": round(sum(float(r.get("duration_s") or 0) for r in ran), 1),
-            "usage": totals, "usage_reported_by": len(reported)}
+            "usage": totals, "usage_reported_by": len(reported), **({"unfinished": unfinished} if unfinished else {})}
 
 
 class AgentRunner(Protocol):
