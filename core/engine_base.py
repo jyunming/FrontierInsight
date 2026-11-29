@@ -947,6 +947,32 @@ def _load_prompts() -> dict[str, string.Template]:
 # to discuss prior work by content rather than by title alone.
 _LIT_EXCERPT_CHARS = 2000
 
+# A paper the person supplied (inputs/papers/, `knowledge.local_papers`, a commission's sources) reaches the models whole,
+# up to this many characters (about 50,000 tokens): the few passages picked for the question left out the construction a
+# known value rests on (it sat at character 71,582 of a 153,957-character paper), and the plan built another model.
+_SUPPLIED_TEXT_CHARS = 200_000
+# All the supplied papers of one prompt together (about 100,000 tokens), so several long ones stay inside a model's
+# input: each gets an equal share of it when they do not all fit whole.
+_SUPPLIED_TOTAL_CHARS = 400_000
+_SUPPLIED_SOURCES = ("user_supplied", "local_paper")
+
+
+def _is_supplied(meta: dict[str, Any] | None) -> bool:
+    return str((meta or {}).get("source") or "") in _SUPPLIED_SOURCES
+
+
+def _source_budget(meta: dict[str, Any], content: str, budget: int | None, supplied: int) -> int | None:
+    """The characters a source gets in a prompt: a paper the person supplied gets its whole text (up to
+    :data:`_SUPPLIED_TEXT_CHARS`, or its equal share of :data:`_SUPPLIED_TOTAL_CHARS` among the ``supplied`` papers of
+    the prompt) and, beside it, what was read off its figures; a source FI found gets ``budget``."""
+    if not _is_supplied(meta):
+        return budget
+    text, readings = _split_figure_readings(content or "")
+    cap = min(_SUPPLIED_TEXT_CHARS, _SUPPLIED_TOTAL_CHARS // max(1, supplied))
+    # The readings get at most a quarter of the cap beside the text: with :func:`_format_lit_excerpt`'s split, the text
+    # then keeps all of itself when it fits the cap and never more than the cap when it does not.
+    return max(1, min(len(text), cap) + min(len(readings), cap // 4))
+
 # A record the retrieval layer kept no full text of holds its title and whatever
 # followed it: an abstract, or nothing. Over the 2,321 sources of the 131 stored
 # quests, the text after the title is empty for 508 of them and 22-85 characters
@@ -1256,6 +1282,8 @@ def _format_lit(
         return "(no prior work surfaced from the knowledge base)"
     lines: list[str] = []
     keep_idx = 0
+    supplied = sum(_is_supplied(d.metadata) and _is_citable(d.metadata or {})
+                   and _is_audience_appropriate(d.metadata or {}, audience) for d in docs)
     for d in docs:
         meta = d.metadata or {}
         if not _is_citable(meta):
@@ -1266,7 +1294,7 @@ def _format_lit(
         title = meta.get("title") or meta.get("source") or f"item-{keep_idx}"
         header = _source_text.mark(_format_lit_header(meta, keep_idx), meta)
         excerpt = _format_lit_excerpt(
-            d.content, title, query=query, budget=budget, mode=mode,
+            d.content, title, query=query, budget=_source_budget(meta, d.content, budget, supplied), mode=mode,
         )
         lines.append(f"{header}\n{excerpt}" if excerpt else header)
     if not lines:
@@ -1294,14 +1322,16 @@ def _format_lit_from_state(
     if not items:
         return "(no prior work surfaced from the knowledge base)"
     lines: list[str] = []
-    for label, meta, item in _labelled_sources(items, audience):
+    sources = list(_labelled_sources(items, audience))
+    supplied = sum(_is_supplied(meta) for _label, meta, _item in sources)
+    for label, meta, item in sources:
         title = meta.get("title") or meta.get("source") or f"item-{label}"
         content = _item_content(item)  # the whole text, from disk when the state holds only its first part
         header = _format_lit_header(meta, label, _thin_source(meta, content) if mark_thin else None)
         header = _source_text.mark(header, meta)
         excerpt = _format_lit_excerpt(
             content, title,
-            query=query, budget=budget, mode=mode,
+            query=query, budget=_source_budget(meta, content, budget, supplied), mode=mode,
         )
         lines.append(f"{header}\n{excerpt}" if excerpt else header)
     if not lines:
