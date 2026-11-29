@@ -3657,6 +3657,11 @@ class RunChecksMixin:
         padded = est.seconds * _estimate.SAFETY
         record: dict[str, Any] = {"goal": "speed", "limit_s": limit_s, "estimate_s": padded, "rounds": [], "kept": False,
                                   "calls": 0, "probes": None}
+        # The study's timing term by term as it stood before any change (core/cost_model.py): the sizing after a kept change
+        # writes that record again, so without this copy what a change saved on each term could not be told afterwards.
+        before = _cost_model.terms_now(root)
+        if before:
+            record["cost_before"] = before
         def stop(why: str) -> dict[str, Any]:
             # Every way the step ends without trying a change says why, in run.log and the record.
             record["stopped"] = why
