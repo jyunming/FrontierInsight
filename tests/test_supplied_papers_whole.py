@@ -99,3 +99,24 @@ def test_only_the_papers_shown_share_the_limit() -> None:
     untitled = [RetrievedDoc(content=_paper(), metadata={"source": "user_supplied"}) for _ in range(3)]
     block = _format_lit([shown, *untitled], query=QUERY, budget=4000)
     assert len(block) > _SUPPLIED_TOTAL_CHARS // 2 - 1000
+
+
+def test_shorter_papers_leave_their_room_to_the_longer_ones(tmp_path: Path) -> None:
+    sizes = [20_000, 37_000, 51_000, 37_000, 85_000]
+    entries = []
+    for i, n in enumerate(sizes):
+        meta = {"source": "user_supplied", "title": f"A made-up mixing note {i}", "year": 2020, "filename": f"m{i}.txt",
+                "path": str(tmp_path / f"m{i}.txt")}
+        entries.append(_literature_entry(tmp_path, _paper(before=n - 10_000, after=10_000) + f" last{i}", meta))
+    block = _format_lit_from_state({"literature": entries}, query=QUERY, budget=4000)
+    assert all(f" last{i}" in block for i in range(len(sizes)))
+    assert block.count(PASSAGE) == len(sizes)
+
+
+def test_the_caps_give_the_short_papers_whole_and_share_the_rest() -> None:
+    from core.engine_base import _SUPPLIED_TOTAL_CHARS, _supplied_caps
+
+    assert _supplied_caps([10, 20]) == [10, 20]
+    caps = _supplied_caps([50_000, 300_000, 300_000])
+    assert caps[0] == 50_000 and caps[1] == caps[2] == (_SUPPLIED_TOTAL_CHARS - 50_000) // 2
+    assert _supplied_caps([]) == []
