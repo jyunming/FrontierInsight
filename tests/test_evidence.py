@@ -1000,19 +1000,22 @@ def test_a_result_whose_every_passing_check_is_the_plans_own_derivation_is_not_i
 def test_a_check_fi_cannot_compute_is_a_gap_that_running_again_would_not_close(tmp_path: Path) -> None:
     bad = {**CITED, "name": "unreadable_check"}
 
-    def gaps(root_dir: Path, aside: bool) -> list[str]:
-        root = _quest(root_dir, freeze=False, protocol_status="ok", oracle_status="ok", protocol={"oracles": [CITED, bad]})
-        frozen_protocol.freeze(root, {"oracles": [CITED, bad]}, approved_by="test", source="plan.md", sources=SOURCES)
-        judged = [{"name": CITED["name"], "value": 2.0, "passed_by_engine": True, "measured_by": "engine"}]
+    def gaps(root_dir: Path, aside: bool, alone: bool = False) -> list[str]:
+        oracles = [bad] if alone else [CITED, bad]
+        root = _quest(root_dir, freeze=False, protocol_status="ok", oracle_status="ok", protocol={"oracles": oracles})
+        frozen_protocol.freeze(root, {"oracles": oracles}, approved_by="test", source="plan.md", sources=SOURCES)
+        judged = [] if alone else [{"name": CITED["name"], "value": 2.0, "passed_by_engine": True, "measured_by": "engine"}]
         (root / "needs" / "ORACLE_CHECK.json").write_text(json.dumps({
             "status": "ok", "judged_by": "engine", "contract": "trial", "attempts": [{"judged": judged}],
             **({"not_computed": {"unreadable_check": "FI cannot compute its number"}} if aside else {})}), encoding="utf-8")
-        got = evidence.assess(root, _state(design={"hypothesis": "h", "protocol": {"oracles": [CITED, bad]}}), settings=ON)
+        got = evidence.assess(root, _state(design={"hypothesis": "h", "protocol": {"oracles": oracles}}), settings=ON)
         return [g for v in got["all_gaps"].values() for g in v]
 
     said = gaps(tmp_path / "a", True)
     assert any("FI cannot compute the number of 'unreadable_check'" in g for g in said)
     assert not any("did not measure 'unreadable_check'" in g for g in said)
+    # every check left out: the record judged nothing, and the gap still names the check whose formula must change
+    assert any("FI cannot compute the number of 'unreadable_check'" in g for g in gaps(tmp_path / "c", True, alone=True))
     # the known positive: a declared check that simply was not measured still asks for the run again
     assert any("did not measure 'unreadable_check'" in g and "run the experiment again" in g for g in gaps(tmp_path / "b", False))
 

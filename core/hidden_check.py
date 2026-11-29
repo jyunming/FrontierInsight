@@ -73,7 +73,7 @@ def candidates(protocol: dict[str, Any] | None) -> list[dict[str, Any]]:
     """The declared checks a hidden setting is well defined for: one of :data:`KINDS`, with a case FI can run and an
     expected value and tolerance FI can judge by."""
     out = []
-    for oracle in _oracle.computable(_oracle.declared(protocol))[0]:
+    for oracle in _oracle.declared(protocol):
         if (_oracle.kind_of(oracle) in KINDS and _oracle.case_of(oracle) is not None
                 and _oracle.limit_of(oracle)[1] is not None):
             out.append(oracle)
@@ -83,16 +83,13 @@ def candidates(protocol: dict[str, Any] | None) -> list[dict[str, Any]]:
 def _not_covered(protocol: dict[str, Any] | None, chosen: list[dict[str, Any]]) -> list[dict[str, str]]:
     """``{name, why}`` for each declared check that is not run at a hidden setting."""
     names = {str(o["name"]).strip() for o in chosen}
-    not_computed = _oracle.computable(_oracle.declared(protocol))[1]
     out = []
     for oracle in _oracle.declared(protocol):
         name = str(oracle["name"]).strip()
         if name in names:
             continue
         kind = _oracle.kind_of(oracle)
-        if name in not_computed:
-            why = not_computed[name]
-        elif kind not in KINDS:
+        if kind not in KINDS:
             why = f"{_oracle.KINDS.get(kind or '', 'a check of no kind FI reads')}; its expected value belongs to its own setting"
         elif _oracle.case_of(oracle) is None:
             why = "it has no case FI can run"

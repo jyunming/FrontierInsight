@@ -1118,10 +1118,9 @@ class ImproveStageMixin:
             request = (
                 "FI cannot compute the number of the declared checks, so none of them checks anything: "
                 + " ".join(f"the check {n!r}: {why}." for n, why in unreadable.items())
-                + f" Rewrite each check's `measure` with {_forms.LANGUAGE}, or replace the check with one whose measure "
-                "FI can compute (a closed form, a limiting case, an invariant, an exact small case or a second "
-                "implementation), with its `case`, a numeric `expected` and `tolerance`, a `kind` and a `reference`: "
-                f"{_REFERENCE_FORMS} Change nothing else."
+                + f" Rewrite each check's `measure` with {_forms.LANGUAGE}, keeping the check's name (its `case`, "
+                "`expected` and `tolerance` may change with it, so they agree with the new measure). Change nothing "
+                "else."
             )
         elif incomplete:
             request = (

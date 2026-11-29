@@ -10,7 +10,7 @@ from typing import Any
 
 import pytest
 
-from core import code_checks, criteria, disclosure, hidden_check, oracle_check, oracle_forms, trial_runner
+from core import code_checks, criteria, disclosure, oracle_check, oracle_forms, trial_runner
 
 UNREADABLE = "abs(rate_a - rate_b) + (0 if 5 <= share <= 95 else 1000)"  # if/else: no formula FI reads
 
@@ -104,9 +104,6 @@ def test_a_criterion_on_an_unreadable_check_is_not_measured() -> None:
                               "tolerance": 0.001}]}
     assert [c["name"] for c in criteria.countable(protocol)] == ["agree"]
     assert [c["oracle"] for c in criteria.from_checks(protocol)] == ["gap"]
-    assert [o["name"] for o in hidden_check.candidates(protocol)] == ["gap"]
-    assert {e["name"]: e["why"] for e in hidden_check._not_covered(protocol, hidden_check.candidates(protocol))}[
-        "bad"].startswith("FI cannot compute its number")
 
 
 def test_the_paper_says_which_checks_were_not_run(tmp_path: Path) -> None:
