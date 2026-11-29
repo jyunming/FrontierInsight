@@ -174,9 +174,15 @@ def test_an_equation_that_fails_carries_fis_note_on_what_came_back(tmp_path: Pat
                 for c in case_list], 0, ""
 
     monkeypatch.setattr(code_checks._eqt, "run_and_judge", judged)
+    real_cases = code_checks._eqt.cases
     got = asyncio.run(code_checks._equation_verdict(root, PROTOCOL, executor=SharedInterpreterExecutor(python_version="3.11"),
                                                     python=sys.executable, env={}, log=None))
     assert got.passed is False and "no usable number; " + note in got.says
+    # a random equation's note says how many standard errors off, its tolerance: never shown
+    monkeypatch.setattr(code_checks._eqt, "cases", lambda *a: [{**c, "random": True} for c in real_cases(*a)])
+    got = asyncio.run(code_checks._equation_verdict(root, PROTOCOL, executor=SharedInterpreterExecutor(python_version="3.11"),
+                                                    python=sys.executable, env={}, log=None))
+    assert got.passed is False and note not in got.says and "(it gave no usable number)" in got.says
 
 
 def test_a_known_answer_names_the_check_and_the_value_measured(runs: dict[str, list[code_checks.Verdict]]) -> None:
