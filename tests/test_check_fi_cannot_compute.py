@@ -1,0 +1,146 @@
+"""A known-answer check whose number FI cannot compute from the plan's own `measure` (a formula FI cannot read, decided
+from the plan alone) is the plan's to fix: it is not run, never counted against the code, and said in the paper's
+limitations. A check whose readable measure names a value the simulation does not return stays the code's."""
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from core import code_checks, criteria, disclosure, oracle_check, oracle_forms, trial_runner
+
+UNREADABLE = "abs(rate_a - rate_b) + (0 if 5 <= share <= 95 else 1000)"  # if/else: no formula FI reads
+
+
+def _check(name: str, measure: str, **more: Any) -> dict[str, Any]:
+    return {"name": name, "kind": "invariant", "check": "the two rates agree", "case": {"n": 4}, "expected": 0.0,
+            "tolerance": 0.01, "measure": measure, "reference": "derivation: the two rates are the same quantity", **more}
+
+
+@pytest.mark.parametrize("measure", [UNREADABLE, "corr(a_hat, b_hat) over trials", "mean(v)/(s^2/3)", "ratio_of(a) - 1"])
+def test_a_formula_fi_cannot_read_is_named(measure: str) -> None:
+    assert oracle_forms.unreadable_measure(_check("c", measure))
+
+
+@pytest.mark.parametrize("measure", ["rate_gap", "error rate", "abs(rate_a - rate_b)", "mean(gap)", "p-value"])
+def test_a_name_plain_words_or_a_readable_formula_is_not(measure: str) -> None:
+    assert oracle_forms.unreadable_measure(_check("c", measure)) is None
+
+
+def test_a_check_with_no_case_is_not_judged_here() -> None:
+    assert oracle_forms.unreadable_measure({k: v for k, v in _check("c", UNREADABLE).items() if k != "case"}) is None
+
+
+def test_computable_keeps_the_rest_and_names_the_one_left_out() -> None:
+    kept, left = oracle_check.computable([_check("gap", "abs(rate_a - rate_b)"), _check("bad", UNREADABLE)])
+    assert [o["name"] for o in kept] == ["gap"]
+    assert list(left) == ["bad"] and "cannot be read" in left["bad"]
+
+
+def _quest(tmp_path: Path) -> Path:
+    root = tmp_path / "q"
+    (root / "code").mkdir(parents=True)
+    (root / "code" / "simulate.py").write_text("def run_trial(**kw):\n    return {'rate_a': 1.0}\n", encoding="utf-8")
+    return root
+
+
+def _fake_measure(seen: list[list[str]]) -> Any:
+    async def fake(*args: Any, **_kw: Any) -> tuple[list[dict[str, Any]], list[str], bool]:
+        oracles = args[4]
+        seen.append([o["name"] for o in oracles])
+        checks, problems = [], []
+        for o in oracles:
+            if o["measure"] == "abs(rate_a - 1)":
+                checks.append({"name": o["name"], "value": 0.0, "measured_by": "engine"})
+            else:  # what the real run gives: no number (unreadable, or a name the simulation did not return)
+                problems.append(f"the oracle {o['name']!r}: the simulation returned rate_a but the oracle measures "
+                                f"{o['measure']!r}")
+        return checks, problems, False
+    return fake
+
+
+@pytest.mark.asyncio
+async def test_an_unreadable_check_is_not_counted_against_the_code(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = _quest(tmp_path)
+    seen: list[list[str]] = []
+    monkeypatch.setattr(trial_runner, "measure_oracles", _fake_measure(seen))
+    protocol = {"oracles": [_check("gap", "abs(rate_a - 1)"), _check("bad", UNREADABLE)]}
+    got = await code_checks._oracle_verdict(root, protocol, executor=None, python=sys.executable, env={}, log=None,
+                                            timeout_s=10)
+    # The old code ran both and counted 'bad' as "no number could be measured", a failure of the code.
+    assert got.passed is True, got.says
+    assert seen == [["gap"]]
+    assert got.details["not_computed"] == ["bad"] and "not run" in got.says
+
+
+@pytest.mark.asyncio
+async def test_a_readable_check_naming_a_value_not_returned_still_counts(tmp_path: Path,
+                                                                        monkeypatch: pytest.MonkeyPatch) -> None:
+    root = _quest(tmp_path)
+    monkeypatch.setattr(trial_runner, "measure_oracles", _fake_measure([]))
+    for measure in ("abs(rate_b - 1)", "rate_b", "abs(rat_a - 1)"):  # a missing name, a missing bare name, a typo
+        protocol = {"oracles": [_check("gap", "abs(rate_a - 1)"), _check("other", measure)]}
+        got = await code_checks._oracle_verdict(root, protocol, executor=None, python=sys.executable, env={}, log=None,
+                                                timeout_s=10)
+        assert got.passed is False and "no number could be measured" in got.says, measure
+
+
+@pytest.mark.asyncio
+async def test_with_no_check_left_nothing_passes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = _quest(tmp_path)
+    monkeypatch.setattr(trial_runner, "measure_oracles", _fake_measure([]))
+    got = await code_checks._oracle_verdict(root, {"oracles": [_check("bad", UNREADABLE)]}, executor=None,
+                                            python=sys.executable, env={}, log=None, timeout_s=10)
+    assert got.passed is None and "FI can compute" in got.says
+
+
+def test_a_criterion_on_an_unreadable_check_is_not_measured() -> None:
+    protocol = {"oracles": [_check("gap", "abs(rate_a - 1)"), _check("bad", UNREADABLE)],
+                "criteria": [{"name": "agree", "oracle": "gap", "direction": "lower", "target": 0.01, "tolerance": 0.001},
+                             {"name": "agree too", "oracle": "bad", "direction": "lower", "target": 0.01,
+                              "tolerance": 0.001}]}
+    assert [c["name"] for c in criteria.countable(protocol)] == ["agree"]
+    assert [c["oracle"] for c in criteria.from_checks(protocol)] == ["gap"]
+
+
+def test_the_paper_says_which_checks_were_not_run(tmp_path: Path) -> None:
+    root = tmp_path / "q"
+    (root / "needs").mkdir(parents=True)
+    (root / "needs" / "ORACLE_CHECK.json").write_text(json.dumps(
+        {"status": "passed", "not_computed": {"bad": "FI cannot compute its number"}}), encoding="utf-8")
+    said = disclosure._not_computed_sentence(root)
+    assert said.startswith('The known-answer check "bad" was not run') and "checks nothing" in said
+    (root / "needs" / "ORACLE_CHECK.json").write_text(json.dumps({"status": "passed"}), encoding="utf-8")
+    assert disclosure._not_computed_sentence(root) == ""
+
+
+@pytest.mark.asyncio
+async def test_with_every_check_unreadable_the_plan_is_asked_to_rewrite_their_measures() -> None:
+    import logging
+
+    from core.engine_improve import ImproveStageMixin
+
+    asked: list[str] = []
+
+    class Fake:
+        _log = logging.getLogger("test")
+
+        def _planned_oracles(self) -> dict[str, Any]:
+            return {}
+
+        def _put_back_moved_expected(self, _before: Any) -> None:
+            return None
+
+        async def revise_plan(self, request: str, **_kw: Any) -> None:
+            asked.append(request)
+
+    ok = await ImproveStageMixin._declare_oracles(Fake(), None, unreadable={"bad": "FI cannot compute its number"})  # type: ignore[arg-type]
+    assert ok is True
+    assert "Rewrite each check's `measure`" in asked[0] and "the check 'bad'" in asked[0]
+    assert "declares no oracle" not in asked[0]
+    # the known positive: with nothing declared, the plan is still asked to add a check
+    await ImproveStageMixin._declare_oracles(Fake())  # type: ignore[arg-type]
+    assert asked[1].startswith("The protocol declares no oracle")

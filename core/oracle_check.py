@@ -932,6 +932,26 @@ def unjudgeable(oracles: list[dict[str, Any]]) -> list[str]:
     return out
 
 
+def computable(oracles: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], dict[str, str]]:
+    """``(the checks FI can compute, {name: why} for those it cannot)``. A check whose `measure` is a formula FI cannot
+    read (:func:`core.oracle_forms.unreadable_measure`, decided from the plan alone) has no number FI could compute
+    whatever the code returns: it is the plan's to fix, so it is not run and never counted against the code. Every
+    other check is kept, including one whose readable measure names a value the simulation does not return (that one is
+    the code's)."""
+    from . import oracle_forms as _forms  # a late import: core.oracle_forms imports this module
+
+    kept: list[dict[str, Any]] = []
+    left: dict[str, str] = {}
+    for oracle in oracles:
+        why = _forms.unreadable_measure(oracle)
+        if why is None:
+            kept.append(oracle)
+        else:
+            left[str(oracle["name"]).strip()] = (
+                f"FI cannot compute its number: its measure `{str(oracle.get('measure')).strip()}` cannot be read ({why})")
+    return kept, left
+
+
 def mc_of(check: Any) -> dict[str, Any] | None:
     """The record of the trials a check was decided on (core/mc_error.py), when it has one with a verdict."""
     mc = check.get("mc") if isinstance(check, dict) else None

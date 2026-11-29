@@ -367,6 +367,13 @@ def _plan_derived_failure_gaps(protocol: dict[str, Any], frozen: dict[str, Any] 
     return out
 
 
+def _not_computed_names(oracle_record: Any) -> set[str]:
+    """The lower-cased names of the checks the check record left out because FI cannot compute their number from the
+    plan's measure (``not_computed``, :func:`core.oracle_check.computable`)."""
+    aside = oracle_record.get("not_computed") if isinstance(oracle_record, dict) else None
+    return {str(n).strip().lower() for n in aside} if isinstance(aside, dict) else set()
+
+
 def assess(
     quest_root: Path, state: dict[str, Any], *, precision_missed: list[str] | None = None,
     settings: dict[str, str] | None = None, statistics_gaps: list[str] | None = None,
@@ -596,12 +603,25 @@ def assess(
         }
     ]):
         # Each oracle the protocol declares must have been measured and passed, not just one of them (a record written
-        # before an oracle was added to the plan does not cover it).
-        one = len(unmeasured) == 1
+        # before an oracle was added to the plan does not cover it). One FI left out because it cannot compute its number
+        # from the plan's measure has its own gap below: running again would not close it.
+        unmeasured = [n for n in unmeasured if n.lower() not in _not_computed_names(oracle_record)]
+        if unmeasured:
+            one = len(unmeasured) == 1
+            valid_gaps.append(
+                f"the oracle check did not measure {', '.join(repr(n) for n in unmeasured)}: FI never ran the simulation "
+                f"on {'its case' if one else 'their cases'} and compared the {'value' if one else 'values'} "
+                "(run the experiment again so FI checks them)"
+            )
+    if protocol is not None and (unreadable := [
+            str(o["name"]).strip() for o in _oracle_check.declared(protocol)
+            if str(o["name"]).strip().lower() in _not_computed_names(oracle_record)]):
+        # Whatever else the record says (every check left out, or some passed): the plan's formula must change.
+        one = len(unreadable) == 1
         valid_gaps.append(
-            f"the oracle check did not measure {', '.join(repr(n) for n in unmeasured)}: FI never ran the simulation on "
-            f"{'its case' if one else 'their cases'} and compared the {'value' if one else 'values'} "
-            "(run the experiment again so FI checks them)"
+            f"FI cannot compute the number of {', '.join(repr(n) for n in unreadable)} from the plan's measure, so "
+            f"{'it was' if one else 'they were'} not run and check nothing (the plan's formula must be rewritten; "
+            "after the freeze only an amendment can)"
         )
     if protocol is not None:
         # A check is evidence only if the code that computes its measure is not itself flagged: a second model's open

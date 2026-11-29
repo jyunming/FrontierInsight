@@ -253,7 +253,10 @@ class ImproveStageMixin:
             except Exception as e:  # noqa: BLE001
                 problems.append(f"the trials could not be run: {e!r}"[:300])
                 why_missing["trials"] = "the trials could not be run"
-        rows = _criteria.evaluate(_criteria.declared(protocol), judged=judged, series=series, why_missing=why_missing)
+        # A criterion resting on a check FI cannot compute from the plan's measure is not measured at all (core.criteria.countable).
+        left = _oracle.computable(_oracle.declared(protocol))[1]
+        rows = _criteria.evaluate([c for c in _criteria.declared(protocol) if c.get("oracle") not in left],
+                                  judged=judged, series=series, why_missing=why_missing)
         return rows, problems
 
     async def _improve_loop(self, state: QuestState, protocol: dict[str, Any], baseline: list[dict[str, Any]], *,
@@ -1107,10 +1110,19 @@ class ImproveStageMixin:
                                                same_model=bool(answer.get("same_model")))
         return entry, called
 
-    async def _declare_oracles(self, incomplete: list[str] | None = None) -> bool:
+    async def _declare_oracles(self, incomplete: list[str] | None = None, unreadable: dict[str, str] | None = None) -> bool:
         """Ask for the plan to be rewritten with at least one oracle in its protocol (or, with ``incomplete``, with the numbers
-        the declared ones lack); ``False`` when it cannot be."""
-        if incomplete:
+        the declared ones lack; with ``unreadable``, ``{name: why}`` for declared checks whose number FI cannot compute
+        from their measure, with a `measure` FI can compute); ``False`` when it cannot be."""
+        if unreadable and not incomplete:
+            request = (
+                "FI cannot compute the number of the declared checks, so none of them checks anything: "
+                + " ".join(f"the check {n!r}: {why}." for n, why in unreadable.items())
+                + f" Rewrite each check's `measure` with {_forms.LANGUAGE}, keeping the check's name (its `case`, "
+                "`expected` and `tolerance` may change with it, so they agree with the new measure). Change nothing "
+                "else."
+            )
+        elif incomplete:
             request = (
                 "These declared oracles cannot be judged by the engine: " + " ".join(incomplete) + " Give each of them a numeric "
                 "`expected` (worked out from the closed form, the limit or the invariant; 0 for an invariant's worst violation or for the difference between two implementations) and "
