@@ -133,41 +133,44 @@ def check_words(check: str) -> str:
 ITEM_CHECKS = ("equation_tests", "known_answers")
 
 
-def item_results(verdict: Any) -> dict[str, bool]:
+def item_results(verdict: Any) -> dict[str, bool | None]:
     """``{<check>:<item>: passed}`` for each equation or known-answer check one verdict judged on its own (the verdict's
     details: ``tested`` and ``failed`` of the equation tests, ``checks`` of the known answers). The verdict passes only
     when every item does, so a round that fixed two of three equations was judged no better than the one before it, and
     a real study stopped at round 2 of 5 as "no progress". An item the verdict did not judge (an equation no longer
-    found in the code, a check the trials could not decide) is left out here; one judged in an earlier round and
-    missing now fails (:func:`compare_rounds`). Two items of one name pass only when both do. Empty for a verdict with
-    no items."""
+    found in the code) is left out here, and one judged in an earlier round and missing now fails
+    (:func:`with_missing_items`); a known-answer check the trials could not decide is ``None``, not judged. Two items of
+    one name pass only when both do. Empty for a verdict with no items."""
     details = getattr(verdict, "details", None)
     check = str(getattr(verdict, "check", "") or "")
     if not isinstance(details, dict) or check not in ITEM_CHECKS:
         return {}
-    rows: list[tuple[str, bool]] = []
+    rows: list[tuple[str, bool | None]] = []
     if check == "equation_tests":
         failed = {str(r.get("id")) for r in details.get("failed") or [] if isinstance(r, dict) and r.get("id")}
         rows = [(item, item not in failed) for item in [str(i) for i in details.get("tested") or [] if i] + sorted(failed)]
     else:
-        # a check whose number could not be measured fails as the verdict counts it
-        rows = [(str(row["name"]), row.get("passed") is True) for row in details.get("checks") or []
-                if isinstance(row, dict) and row.get("name") and not row.get("undecided")]
-    out: dict[str, bool] = {}
+        # a check whose number could not be measured fails as the verdict counts it; one the trials could not decide
+        # is not judged
+        rows = [(str(row["name"]), None if row.get("undecided") else row.get("passed") is True)
+                for row in details.get("checks") or [] if isinstance(row, dict) and row.get("name")]
+    out: dict[str, bool | None] = {}
     for item, ok in rows:
         key = f"{check}:{item}"
-        out[key] = out.get(key, True) and ok
+        had = out.get(key, True)
+        out[key] = False if False in (had, ok) else (None if None in (had, ok) else True)
     return out
 
 
-def _with_missing_items(earlier: list[tuple[int, dict[str, bool | None]]],
-                        now: dict[str, bool | None]) -> dict[str, bool | None]:
-    """``now`` with every item (:func:`item_results`) an earlier round judged and this one did not, under a check this
-    round judged, as failed: an equation renamed away from FI's test is not a fix, and the one that passed before and is
-    gone now is a break."""
-    judged = {c.partition(":")[0] for c, v in now.items() if v is not None}
+def with_missing_items(earlier: list[tuple[int, dict[str, bool | None]]],
+                       now: dict[str, bool | None]) -> dict[str, bool | None]:
+    """``now`` with every item (:func:`item_results`) an earlier round had and this one does not, under a check this
+    round ran (whatever its verdict), as failed: an equation renamed away from FI's test, or every equation so that none
+    can be tested, is not a fix, and one that passed before and is gone now is a break. A check this round did not reach
+    (the round stopped before it) leaves its items out."""
+    ran = {c.partition(":")[0] for c in now}
     seen = {c for _n, r in earlier for c in r if c.partition(":")[0] in ITEM_CHECKS and ":" in c}
-    return {**now, **{c: False for c in sorted(seen) if c not in now and c.partition(":")[0] in judged}}
+    return {**now, **{c: False for c in sorted(seen) if c not in now and c.partition(":")[0] in ran}}
 
 
 def _from_gate(check: str) -> bool:
@@ -262,7 +265,6 @@ def compare_rounds(earlier: list[tuple[int, dict[str, bool | None]]], now: dict[
     out: dict[str, Any] = {"best": None, "newly_passed": [], "newly_failed": [], "still_broken": []}
     if not earlier:
         return out
-    now = _with_missing_items(earlier, now)
     with_code = [r for r in earlier if r[1].get(CODE_WRITTEN) is not False] or earlier
     best_n, best = min(reversed(with_code), key=lambda r: sum(1 for v in r[1].values() if v is False))
     out["best"] = best_n
@@ -794,6 +796,8 @@ class AgentBuildMixin:
                 checks = {**second_versions_agreed(self.quest_root), **checks}  # type: ignore[attr-defined]
             n = coder.rounds_made()
             earlier = [r for r in judged_rounds(self.quest_root) if r[0] < n]  # type: ignore[attr-defined]
+            if passed is None:
+                checks = with_missing_items(earlier, checks)  # recorded so, for the rounds after this one too
             compared = compare_rounds(earlier, checks) if passed is None else None
             note_judgement(self.quest_root, claimed=coder.last_message, found=found, passed=passed is not None  # type: ignore[attr-defined]
                            and passed[0] is None, checks=checks if passed is None else None, compared=compared,

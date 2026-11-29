@@ -489,20 +489,48 @@ def test_an_equation_no_longer_found_in_the_code_is_not_seen_to_pass() -> None:
     assert ab.item_results(hidden) == {"equation_tests:E3": True, "equation_tests:E7": False}
     known = code_checks.Verdict("known_answers", False, "x", {"checks": [
         {"name": "a", "passed": True}, {"name": "b", "passed": None}, {"name": "c", "passed": None, "undecided": True}]})
-    assert ab.item_results(known) == {"known_answers:a": True, "known_answers:b": False}
+    assert ab.item_results(known) == {"known_answers:a": True, "known_answers:b": False, "known_answers:c": None}
     assert ab.item_results(code_checks.Verdict("equation_tests", None, "none tested", {"not_tested": ["E1"]})) == {}
     # an equation that passed before and is renamed away from FI's test while another is fixed: a break, not progress
     before = {"equation_tests": False, **ab.item_results(_equations(["E3"], tested=("E3", "E5")))}
-    after = {"equation_tests": True, **ab.item_results(_equations([], tested=("E3",)))}
+    after = ab.with_missing_items([(1, before)], {"equation_tests": True,
+                                                  **ab.item_results(_equations([], tested=("E3",)))})
     compared = ab.compare_rounds([(1, before)], after)
     assert compared["newly_passed"] == ["equation_tests", "equation_tests:E3"]
     assert compared["newly_failed"] == ["equation_tests:E5"]
+    # every equation renamed away: the check finds none to test, and each one that had been tested fails
+    none_found = ab.with_missing_items([(1, before)], {"equation_tests": None})
+    assert none_found == {"equation_tests": None, "equation_tests:E3": False, "equation_tests:E5": False}
+    # a round stopped before the equations were tested leaves them out
+    assert ab.with_missing_items([(1, before)], {"run": False}) == {"run": False}
+
+
+def test_an_equation_renamed_away_is_recorded_as_failed_so_a_later_round_is_compared_with_it(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Round 1: E3 wrong, E5 right. Round 2 fixes E3 and renames E5 away from FI's test. Round 3 puts E5 back: that is
+    progress against round 2, whose record must hold E5 as failed (or round 2, with no failure recorded, is the best
+    round and round 3 shows nothing newly passing)."""
+    agent = _Agent([_write(v) for v in (1, 2, 3, 4)])
+    eng = _engine(tmp_path, agent=agent)
+    monkeypatch.setattr("core.code_checks.check_code", _equation_rounds({
+        1: [_equations(["E3"], tested=("E3", "E5"))], 2: [_equations([], tested=("E3",))],
+        3: [_equations([], tested=("E3", "E5"))], 4: [_equations([], tested=("E3", "E5"))]}))
+    monkeypatch.setattr(eng, "_gate_pass", _gate_always_asks(eng))
+    _first_write(eng, agent)
+    asyncio.run(eng._agent_build({}, "python", {}, eng.quest_root / "code" / "experiment.py"))
+    rounds = ac.AgentCoder(eng.quest_root, agent).load()["rounds"]
+    assert rounds[1]["checks"]["equation_tests:E5"] is False and rounds[1]["newly_failed"] == ["equation_tests:E5"]
+    assert rounds[2]["newly_passed"] == ["equation_tests:E5"], "round 3 put E5 back"
 
 
 def test_known_values_judged_on_their_own_when_the_rest_are_undecided_and_two_of_one_name_both_count() -> None:
     undecided = code_checks.Verdict("known_answers", None, "x", {"checks": [
         {"name": "a", "passed": True}, {"name": "b", "passed": None, "undecided": True}]})
-    assert ab.item_results(undecided) == {"known_answers:a": True}, "a passed check counts though the verdict is open"
+    assert ab.item_results(undecided) == {"known_answers:a": True, "known_answers:b": None}, \
+        "a passed check counts though the verdict is open; the undecided one is not judged"
+    passed_before = {"known_answers": True, "known_answers:a": True, "known_answers:b": True}
+    now = ab.with_missing_items([(1, passed_before)], {"known_answers": None, **ab.item_results(undecided)})
+    assert ab.compare_rounds([(1, passed_before)], now)["newly_failed"] == [], "undecided is not a break"
     twice = code_checks.Verdict("known_answers", False, "x", {"checks": [
         {"name": "a", "passed": False, "value": 1.0}, {"name": "a", "passed": True}]})
     assert ab.item_results(twice) == {"known_answers:a": False}
