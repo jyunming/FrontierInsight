@@ -739,3 +739,29 @@ def test_a_write_that_cannot_finish_leaves_the_record_as_it_was(tmp_path: Path, 
     assert est.write_record(tmp_path, {"estimate_s": 9.0}) is False
     monkeypatch.undo()
     assert est.read_record(tmp_path)["estimate_s"] == 7.0
+
+
+KIND_AWARE = '''
+import os
+import time
+
+def run_cell(cell):
+    if os.environ.get("FI_CELL_KIND") != "search":
+        time.sleep(3.0)  # a whole row of the study: a search of its own
+    return {"y": float(cell["n"])}
+'''
+
+
+def test_a_setting_is_timed_as_the_call_it_stands_for(tmp_path: Path) -> None:
+    """A code that does a whole search for a row of the study and one design for a search's evaluation: a search's
+    design is timed as a search evaluation, not as a row of the study."""
+    root = _quest(tmp_path, KIND_AWARE)
+
+    def timed(**kind: str) -> float:
+        probe, why = asyncio.run(est._time_one(
+            SharedInterpreterExecutor(python_version="3.11"), sys.executable, root, "code/simulate.py", {"n": 1},
+            runs=1, deterministic=True, timeout_s=60, env=None, thresholds=None, **kind))
+        assert probe is not None, why
+        return probe.seconds
+
+    assert timed() - timed(kind="search") > 2.0  # the process start is in both

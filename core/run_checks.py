@@ -2166,10 +2166,11 @@ class RunChecksMixin:
         lower = False
         if not _estimate.known_too_long(est, limit_s):
             # The search shares the scan's time (one deadline for both, core/optimise.py): every evaluation is a design
-            # the scan did not compute, so it costs what a setting costs the first time it runs: the search's own
-            # baseline timed once here, never less than the scan's first timed setting took the first time (the baseline
-            # may run on what the scan's timing computed) nor than the plan's own claim. Each evaluation is a whole
-            # setting with its runs.
+            # at the setting the plan holds, so it is priced at designs there, timed here: the search's baseline and one
+            # other design (the first of optimise_search.sizing_designs that is not the baseline: the baseline itself may
+            # have been computed before, by the checks or the scan, and kept), the slower of the two, never less than the
+            # plan's own claim. The scan's first setting is another setting (another size, another alternative) and only
+            # floors the price when the baseline alone was timed. Each evaluation is a whole setting with its runs.
             search_n = int(_optimisation_plan.evaluations(block)[0] or 0)
             # A study that compares named alternatives searches each one with the whole budget (the alternatives are
             # counted from the plan's own scan, core/optimise_search.py::compared_levels), and asks a few designs of every
@@ -2177,21 +2178,58 @@ class RunChecksMixin:
             alternatives = searching = _optimise_search.level_count(block)
             per_alternative = search_n // alternatives if search_n else 0
             probe_n = (alternatives - 1) * _optimise_search.PROBE_DESIGNS if search_n and alternatives > 1 else 0
-            per_eval = max(per_setting or 0.0, first_s) or None
+            per_eval = per_setting or None
+            timed: list[tuple[str, Any]] = []  # (which design, its probe) of the search's designs timed here
             left = budget_s - (time.monotonic() - timing_started)
             if search_n and left >= 5:
-                baseline = _optimise.complete_case(self._protocol_block(state), {}, keep_inside=True)  # type: ignore[attr-defined]
+                protocol_block = self._protocol_block(state)  # type: ignore[attr-defined]
+                baseline = _optimise.complete_case(protocol_block, {}, keep_inside=True)
                 allowance = max(60.0, 3.0 * limit_s / max(1, (scan + search_n) * runs))
                 probe, why = await _estimate._time_one(
                     self.executor, python, self.quest_root, runner.simulate.relative_to(self.quest_root).as_posix(),  # type: ignore[attr-defined]
                     baseline, runs=runs, deterministic=deterministic, timeout_s=int(max(5, min(allowance, left))),
-                    env=env, thresholds=thresholds, in_each_run=inside or None)
+                    env=env, thresholds=thresholds, in_each_run=inside or None, kind="search")
                 if probe is None:
                     # The baseline is the first design the search evaluates: one it fails at is the same repair.
                     self._log.warning("[execute] the simulation failed while FI timed the search's baseline %s", why)  # type: ignore[attr-defined]
                     return self._sizing_failed(why)
-                if per_eval is None or probe.seconds > per_eval:
-                    per_eval, lower = probe.seconds, probe.at_least
+                timed.append(("the baseline", probe))
+                try:
+                    designs = _optimise_search.sizing_designs(block)
+                    base_key = _optimise_search._design_key(designs[0])
+                    other = next((d for d in designs[1:] if _optimise_search._design_key(d) != base_key), None)
+                except (KeyError, TypeError, ValueError, IndexError):
+                    other = None
+                left = budget_s - (time.monotonic() - timing_started)
+                if other is not None and left >= 5:
+                    fresh = _optimise.complete_case(protocol_block, dict(other), keep_inside=True)
+                    probe, why = await _estimate._time_one(
+                        self.executor, python, self.quest_root, runner.simulate.relative_to(self.quest_root).as_posix(),  # type: ignore[attr-defined]
+                        fresh, runs=runs, deterministic=deterministic, timeout_s=int(max(5, min(allowance, left))),
+                        env=env, thresholds=thresholds, in_each_run=inside or None, kind="search")
+                    if probe is not None:
+                        timed.append(("a new design", probe))
+                    else:
+                        self._log.info("[execute] a new design of the search could not be timed %s", why)  # type: ignore[attr-defined]
+                limit_s = min(limit_s, self._time_left_s())  # the timing spent the step's time too
+            if len(timed) > 1:
+                slowest = max(timed, key=lambda t: t[1].seconds)[1]
+                if per_eval is None or slowest.seconds > per_eval:
+                    per_eval = slowest.seconds
+                # A timing that ran out of its time says only "at least"; so does the price it is part of.
+                lower = any(p.at_least for _, p in timed)
+                self._log.info(  # type: ignore[attr-defined]
+                    "[execute] FI timed the search's designs at the setting the plan holds: %s; each evaluation is counted "
+                    "at %s", "; ".join(f"{name} took {_estimate.plain_duration(p.seconds)}" for name, p in timed),
+                    _estimate.plain_duration(per_eval or 0.0))
+            elif search_n:
+                # No design but the baseline was timed (none other in the space, its timing failed, or the timing's share
+                # of the time was spent). The baseline alone may answer at once from a result kept by the checks, so the
+                # scan's first timed setting, the first time it ran, floors the price, as it did before the search's own
+                # designs were timed.
+                per_eval = max(per_setting or 0.0, first_s, *(p.seconds for _, p in timed)) or None
+                if timed and timed[0][1].at_least:  # the baseline ran out of its time: its cost may be more than any of these
+                    lower = True
             if search_n and per_eval:
                 # The search asks for designs one at a time or several together (its starting points side by side, a
                 # population, a simplex's corners), as the search itself shows when it is rehearsed (_search_rounds);
@@ -2690,7 +2728,7 @@ class RunChecksMixin:
             probe, why = await _estimate._time_one(
                 self.executor, python, self.quest_root, runner.simulate.relative_to(self.quest_root).as_posix(),  # type: ignore[attr-defined]
                 cell, runs=check_runs, deterministic=deterministic, timeout_s=int(max(5, min(limit_s / 4.0, left_s))), env=env,
-                thresholds=thresholds, in_each_run=inside or None, name="pilot_finer")
+                thresholds=thresholds, in_each_run=inside or None, name="pilot_finer", kind="search")
         except Exception as exc:  # noqa: BLE001 -- an optional timing must never stop a run
             self._log.info("[execute] FI could not time one run of its check at finer settings (%r)", exc)  # type: ignore[attr-defined]
             return none

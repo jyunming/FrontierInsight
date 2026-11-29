@@ -657,8 +657,11 @@ async def measure(
 async def _time_one(
     executor: Any, python: Path | str, quest_root: Path, module: Path | str, cell: dict[str, Any], *, runs: int,
     deterministic: bool, timeout_s: int, env: dict[str, str] | None, thresholds: dict[str, Any] | None,
-    in_each_run: dict[str, list[Any]] | None = None, name: str = "pilot",
+    in_each_run: dict[str, list[Any]] | None = None, name: str = "pilot", kind: str = "scan",
 ) -> tuple[Probe | None, str]:
+    """Time one setting as FI calls it (``kind``: what the call is told it is, ``FI_CELL_KIND``: ``"scan"`` for a row of
+    the study, ``"search"`` for a design a search evaluates; a code that does more for one than for the other is timed
+    at what the run will ask of it)."""
     work = quest_root / ".fi" / "trials"
     work.mkdir(parents=True, exist_ok=True)
     (quest_root / _tr.HARNESS_PATH).write_text(_tr.HARNESS_SOURCE, encoding="utf-8")
@@ -672,7 +675,7 @@ async def _time_one(
     nonce = f"pilot{time.time_ns()}"
     inside = {str(k): list(v) for k, v in (in_each_run or {}).items()}
     spec.write_text(json.dumps({"module": str(module).replace("\\", "/"), "entry": "run_cell" if deterministic else "run_trial",
-                                "cell": {**cell, **inside}, "kind": "scan", "levels": _in_run.levels_json(_in_run.level_cells(inside)), "trials": trials,
+                                "cell": {**cell, **inside}, "kind": kind, "levels": _in_run.levels_json(_in_run.level_cells(inside)), "trials": trials,
                                 "nonce": nonce, "thresholds": dict(thresholds or {}),
                                 **({"stop_after_s": TIMING_LATER_S} if n > 1 else {})},
                                default=str), encoding="utf-8")
