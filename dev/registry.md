@@ -721,7 +721,7 @@ same PR that adds, splits or renames one.
   (`core/provider.py::ProxySupervisor._spawn` / `_terminate`, `ProcessTree`), the experiment script
   (`core/execution.py::VenvExecutor.execute`, also `SharedInterpreterExecutor`) and the CLI providers
   (`core/provider.py::_run_cli` and `_kill_and_reap`), both `AsyncProcessTree`.
-- `core/experiment_deps.py` — what a quest environment is given before a run: requested packages minus the quest's
+- `core/experiment_deps.py` — what a quest environment is given before a run (a typed package list read by `split_requirements` / `is_requirement`, pip's own parser): requested packages minus the quest's
   own files, the selected skills' `pip_requires`, library skills on `PYTHONPATH`, one-at-a-time install fallback,
   skill names pip cannot install explained as the skill, the repair note for what could not be installed. Also the one
   pip-name / import-name table (`IMPORT_TO_PIP`, `pip_name`, `import_names`; `code_project.requirements_for` uses it

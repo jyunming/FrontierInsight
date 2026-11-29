@@ -40,6 +40,56 @@ def normalize(name: str) -> str:
     return re.sub(r"[-_.]+", "-", name).lower()
 
 
+_URL_RE = re.compile(r"(?:[A-Za-z][A-Za-z0-9+.-]*://|file:)\S+")
+
+
+def is_requirement(dep: Any) -> bool:
+    """Whether ``dep`` is something pip can be asked for, judged by the parser pip itself uses (``packaging``): a package
+    with optional extras, versions and a marker, a direct reference (``name @ url``), or a URL alone
+    (``git+https://...``, a wheel's address). A model's prose typed where a package goes (``(none beyond numpy``) is not,
+    so it is never written to requirements.txt or given to pip; FI adds every package the code imports itself
+    (``code_project.requirements_for``)."""
+    from packaging.requirements import InvalidRequirement, Requirement
+
+    text = str(dep).strip()
+    if not text:
+        return False
+    if _URL_RE.fullmatch(text):
+        return True
+    try:
+        req = Requirement(text)
+    except InvalidRequirement:
+        return False
+    # The parser takes any text after `@`; pip needs an address there.
+    return not req.url or bool(_URL_RE.fullmatch(req.url.strip()))
+
+
+def split_requirements(text: str) -> list[str]:
+    """``text`` (packages typed on one line, comma-separated) as its requirements: a comma inside brackets
+    (``pkg[a,b]``) or before another version (``scipy>=1.10,<2``) belongs to the requirement, not between two."""
+    pieces: list[str] = []
+    depth = 0
+    current = ""
+    for ch in str(text):
+        if ch in "[(":
+            depth += 1
+        elif ch in "])":
+            depth = max(0, depth - 1)
+        if ch == "," and depth == 0:
+            pieces.append(current)
+            current = ""
+            continue
+        current += ch
+    pieces.append(current)
+    out: list[str] = []
+    for piece in (x.strip() for x in pieces):
+        if out and re.match(r"(===|==|!=|<=|>=|~=|<|>)", piece):
+            out[-1] = f"{out[-1]},{piece}"
+        elif piece:
+            out.append(piece)
+    return out
+
+
 def requirement_name(dep: str) -> str:
     """The distribution name of a requirement string, or ``""`` when it has none (a URL, a path). A direct reference
     (``scikit-image @ git+https://...``) has the name before the ``@``."""

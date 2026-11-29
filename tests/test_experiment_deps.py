@@ -410,3 +410,59 @@ def test_unusable_selected_skills_are_recorded(tmp_path: Path, monkeypatch) -> N
              "skill_selection": {"uses": {"a-writing-skill": "writing"}}}
     assert eng._experiment_skill_states(state) == [ok]
     assert eng._unusable_skills == ["broken"]
+
+
+def test_prose_typed_where_the_packages_go_is_never_asked_of_pip() -> None:
+    """A real study: the code's outline gave its packages as '(none beyond numpy, matplotlib)'; split at the comma, pip
+    was asked for '(none beyond numpy' and requirements.txt carried both pieces, so `pip install -r` failed."""
+    from core.engine_base import _coerce_dep_list, _deps_from_tail
+
+    assert _coerce_dep_list("(none beyond numpy, matplotlib)") == []
+    assert _coerce_dep_list(["(none beyond numpy", "matplotlib", "matplotlib)"]) == ["matplotlib"]
+    assert _deps_from_tail("\nDEPS: numpy, (beyond that nothing)\n") == ["numpy"]
+    from core.experiment_deps import is_requirement
+
+    for good in ("numpy", "scipy>=1.10", "pandas[performance]", "numpy (>=1.2)", "torch; python_version>'3.8'",
+                 "scikit-image @ git+https://example.org/x.git", "pandas [performance] >= 2.0, <3"):
+        assert is_requirement(good), good
+    assert _coerce_dep_list("numpy, scipy>=1.10, pandas[performance]") == ["numpy", "scipy>=1.10", "pandas[performance]"]
+
+
+def test_the_delivered_requirements_still_list_what_the_code_imports_when_the_typed_list_was_prose(tmp_path) -> None:
+    from core.code_project import requirements_for
+    from core.engine_base import _coerce_dep_list
+
+    (tmp_path / "simulate.py").write_text("import numpy\nimport matplotlib.pyplot as plt\n", encoding="utf-8")
+    lines = requirements_for(tmp_path, _coerce_dep_list("(none beyond numpy, matplotlib)"))
+    assert "numpy" in lines and "matplotlib" in lines
+    assert not [ln for ln in lines if "(" in ln or ")" in ln]
+
+
+def test_the_coding_agents_package_line_is_read_like_a_chat_reply() -> None:
+    from core.agent_build import _agent_deps
+
+    assert _agent_deps("Done.\n\nDEPS: (none beyond numpy, scipy, matplotlib)") == ["scipy", "matplotlib"]
+    assert _agent_deps("DEPS: numpy, scipy>=1.10, pandas[performance]") == ["numpy", "scipy>=1.10", "pandas[performance]"]
+
+
+def test_what_pip_accepts_is_kept_and_what_it_refuses_is_not() -> None:
+    from core.agent_build import _agent_deps
+    from core.experiment_deps import is_requirement
+
+    for good in ("torch==2.1+cpu", "git+https://example.org/p.git", "https://example.org/a-1.0-py3-none-any.whl",
+                 "pkg==1.0 ; extra == 'x'", "torch; python_version > '3.8' and sys_platform != 'win32'",
+                 "pkg @ https://example.org/y.whl ; python_version > '3'", "scipy>=1.10,<2"):
+        assert is_requirement(good), good
+    for bad in ("pkg @ nonsense", "pkg; nonsense", "pkg>=1)", "beyond numpy"):
+        assert not is_requirement(bad), bad
+    assert _agent_deps("DEPS: torch; python_version > '3.8', 'numpy'") == ["torch; python_version > '3.8'", "numpy"]
+
+
+def test_a_comma_inside_a_requirement_does_not_split_it() -> None:
+    from core.engine_base import _coerce_dep_list, _deps_from_tail
+    from core.experiment_deps import is_requirement
+
+    assert _deps_from_tail("\nDEPS: pkg[a,b], scipy>=1.10,<2, numpy\n") == ["pkg[a,b]", "scipy>=1.10,<2", "numpy"]
+    assert _coerce_dep_list("pkg[a,b], scipy>=1.10, <2") == ["pkg[a,b]", "scipy>=1.10,<2"]
+    assert is_requirement('pkg; (python_version >= "3.9")') and is_requirement("ruamel.yaml")
+    assert not is_requirement("pkg==wat") and not is_requirement('pkg; made_up == "x"')
