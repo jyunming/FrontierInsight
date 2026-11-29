@@ -261,7 +261,7 @@ async def _equation_verdict(quest_root: Path, protocol: dict[str, Any] | None, *
     # Only for the formula the engine settled (as its own gate reads the record): a redesign's new formula is tested again.
     formulas = {str(r["id"]): r["formula"] for r in rows}
     held = {str(k) for k, e in (_eqt.read_record(quest_root).get(_eqt.UNCONFIRMED_KEY) or {}).items()
-            if isinstance(e, dict) and e.get("formula") == formulas.get(str(k))}
+            if isinstance(e, dict) and e.get("formula") == formulas.get(str(k)) and _eqt.settled_on(e, protocol, str(k))}
     settled = [r for r in results if str(r.get("id")) in held and r.get("status") == _eqt.MISMATCH]
     results = [r for r in results if r not in settled]
     untested = untested + [f"equation {r.get('id')} is not confirmed before the run (FI could not tell whether the code or "

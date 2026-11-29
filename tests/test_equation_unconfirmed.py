@@ -22,7 +22,8 @@ SLIP_EXAMPLE = {"inputs": {"m": 2.0, "w": 3.0, "c": 0.5}, "expected_formula": "m
 RIGHT_CODE = "# E1\ndef quality(m, w, c):\n    return m * w / c\n"
 WRONG_CODE = "# E1\ndef quality(m, w, c):\n    return w / c\n"  # the normalisation m dropped
 SIMULATE = "from spring import model\n\n\ndef run_cell(cell):\n    return {'q': model.quality(2.0, 3.0, cell['c'])}\n"
-METRICS = [{"id": "q_mean", "kind": "mean"}, {"id": "q_sd", "kind": "mean"}]
+METRICS = [{"id": "q_mean", "kind": "mean", "estimand": "the mean quality", "unit": "a trial"},
+           {"id": "q_sd", "kind": "mean", "estimand": "the spread of the quality", "unit": "a trial"}]
 
 
 def _protocol(example: dict[str, Any]) -> dict[str, Any]:
@@ -281,6 +282,78 @@ async def test_with_the_coding_agent_a_count_stays_with_the_example_it_was_made_
     patch = await engine._equation_gate(state, None, None)
     assert patch is not None
     assert _record(engine)["repairs_of"].get("E1") in (None, first), "never bound to the reworked example"
+
+
+def _put_to_plan(engine, example: dict[str, Any], *, answered: bool) -> None:  # noqa: ANN001
+    """FI's record that the plan was sent E1's example (under the key of this code and of the code before it), and,
+    when ``answered``, that its reply was read."""
+    from core.engine_code import _rederive_key
+
+    keys = {f"E1:tests:{' '.join(FORMULA.split())}": True}  # the key as FI wrote it before the example was in it
+    try:
+        keys[_rederive_key("E1", "tests", FORMULA, example)] = True
+    except TypeError:  # FI before the example was part of the key
+        pass
+    record = {"asked": keys, **({"answered": keys} if answered else {})}
+    (engine.fi_dir / "examples_rederived.json").write_text(json.dumps(record), encoding="utf-8")
+
+
+@pytest.mark.asyncio
+async def test_with_the_coding_agent_a_request_that_was_sent_but_never_answered_does_not_let_the_equation_through(
+        tmp_path: Path) -> None:
+    """A run killed while the plan was being asked (or a rewrite that failed) left the request recorded: the plan never
+    gave its second look, so after one agent round the whole script is repaired first, as without the agent."""
+    from core.agent_build import RepairForAgent
+
+    engine, model, state = _setup(tmp_path, SLIP_EXAMPLE, RIGHT_CODE, rounds=1)
+    _as_agent(engine)
+    with pytest.raises(RepairForAgent):
+        await engine._equation_gate(state, None, None)
+    _put_to_plan(engine, SLIP_EXAMPLE, answered=False)
+    patch = await engine._equation_gate(state, None, None)
+    assert patch is not None and patch["exec_result"]["returncode"] == 1, "let through on a request never answered"
+    assert not _record(engine).get("unconfirmed") and model.asked == 0
+
+
+@pytest.mark.asyncio
+async def test_with_the_coding_agent_a_request_about_an_earlier_example_does_not_count_for_this_one(tmp_path: Path) -> None:
+    """A redesign kept the formula and gave another example: the plan answered about the old one, so it is asked about
+    this one before the equation goes on not confirmed."""
+    from core.agent_build import RepairForAgent
+
+    engine, model, state = _setup(tmp_path, SLIP_EXAMPLE, RIGHT_CODE, rounds=3)
+    _as_agent(engine)
+    with pytest.raises(RepairForAgent):
+        await engine._equation_gate(state, None, None)
+    _put_to_plan(engine, {"inputs": {"m": 1.0, "w": 1.0, "c": 1.0}, "expected_formula": "m + w"}, answered=True)
+    assert await engine._equation_gate(state, None, None) is None
+    assert model.asked >= 1, "the equation went on without the plan seeing this example"
+    from core.engine_code import _rederive_key
+
+    answered = json.loads((engine.fi_dir / "examples_rederived.json").read_text(encoding="utf-8"))["answered"]
+    assert _rederive_key("E1", "tests", FORMULA, SLIP_EXAMPLE) in answered
+
+
+@pytest.mark.asyncio
+async def test_an_equation_held_on_one_example_is_tested_again_on_another(tmp_path: Path) -> None:
+    engine, _model, state = _setup(tmp_path, SLIP_EXAMPLE, RIGHT_CODE, rounds=1)
+    assert await engine._equation_gate(state, None, None) is not None
+    assert await engine._equation_gate(state, None, None) is None
+    held = _record(engine)["unconfirmed"]["E1"]
+    other = {"inputs": {"m": 2.0, "w": 3.0, "c": 0.5}, "expected_formula": "m * w * c * 2"}  # another wrong example
+    protocol = _protocol(other)
+    text = plan.render(engine.config.topic, {}, {"hypothesis": "h", "protocol": protocol})
+    plan.plan_path(engine.quest_root).write_text(text, encoding="utf-8")
+    patch = await engine._equation_gate({"design": {"protocol": protocol}}, None, None)
+    assert patch is not None, "the equation went on, held on an example the plan no longer gives"
+    assert held.get("example") == SLIP_EXAMPLE, "the record keeps the example the equation was held on"
+
+
+def test_an_unconfirmed_record_from_before_the_example_was_kept_matches_on_its_formula() -> None:
+    protocol = _protocol(SLIP_EXAMPLE)
+    assert eqt.settled_on({"formula": FORMULA}, protocol, "E1")
+    assert eqt.settled_on({"formula": FORMULA, "example": SLIP_EXAMPLE}, protocol, "E1")
+    assert not eqt.settled_on({"formula": FORMULA, "example": RIGHT_EXAMPLE}, protocol, "E1")
 
 
 def _held_record(root: Path, results: list[str]) -> None:
