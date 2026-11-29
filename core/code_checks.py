@@ -269,7 +269,11 @@ async def _equation_verdict(quest_root: Path, protocol: dict[str, Any] | None, *
             got = r.get("got")
             shown = ", ".join(f"{k}={_number(v)}" for k, v in got.items()) if isinstance(got, dict) else (
                 _number(got) if got is not None else "no usable number")
-            parts.append(f"{head} does not compute what the plan says (it gave {shown})")
+            # FI's own note on what came back ("return the outputs by name: a, b"), which never holds the expected value:
+            # without it a function returning one number where the plan's example names two outputs was told only "no
+            # usable number", and two rounds of the coding agent could not see what to change.
+            note = _one(r.get("detail"), 200) if r.get("detail") else ""
+            parts.append(f"{head} does not compute what the plan says (it gave {shown}" + (f"; {note})" if note else ")"))
         else:
             parts.append(f"{head} could not be tested: {_one(r.get('detail') or r.get('status'), 160)}")
     return Verdict("equation_tests", False, _one("; ".join(parts), 400),

@@ -159,6 +159,26 @@ def test_the_equation_that_fails_is_named_with_the_value_it_gave(runs: dict[str,
     assert [f["id"] for f in got.details["failed"]] == ["E1"]
 
 
+
+def test_an_equation_that_fails_carries_fis_note_on_what_came_back(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A function returning one number where the plan's example names two outputs: the coding agent was told only "it
+    gave no usable number" for two rounds. FI's own note (which never holds the expected value) now goes with it."""
+    root = tmp_path / "quest"
+    for rel, text in CLEAN.items():
+        (root / "code" / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / "code" / rel).write_text(text, encoding="utf-8")
+    note = "return the outputs by name: low, high (a dict with these keys); no output called low, high"
+
+    async def judged(_run: Any, case_list: list[dict[str, Any]], **_k: Any) -> tuple[list[dict[str, Any]], int, str]:
+        return [{"id": c["id"], "function": c["function"], "status": "mismatch", "detail": note, "got": None}
+                for c in case_list], 0, ""
+
+    monkeypatch.setattr(code_checks._eqt, "run_and_judge", judged)
+    got = asyncio.run(code_checks._equation_verdict(root, PROTOCOL, executor=SharedInterpreterExecutor(python_version="3.11"),
+                                                    python=sys.executable, env={}, log=None))
+    assert got.passed is False and "no usable number; " + note in got.says
+
+
 def test_a_known_answer_names_the_check_and_the_value_measured(runs: dict[str, list[code_checks.Verdict]]) -> None:
     got = _verdict(runs["known_answers"], "known_answers")
     assert "quality at one damping" in got.says and "measured 4" in got.says
