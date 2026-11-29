@@ -263,16 +263,22 @@ async def _equation_verdict(quest_root: Path, protocol: dict[str, Any] | None, *
         return Verdict("equation_tests", True, f"the model's {len(tested)} tested equation(s) agree with the plan's worked examples",
                        {"tested": tested, "not_tested": notes})
     parts = []
+    random_ids = {str(c.get("id")) for c in case_list if c.get("random")}
     for r in failed:
         head = f"equation {r.get('id')} (`{r.get('function')}`)"
         if r.get("status") == _eqt.MISMATCH:
             got = r.get("got")
             shown = ", ".join(f"{k}={_number(v)}" for k, v in got.items()) if isinstance(got, dict) else (
                 _number(got) if got is not None else "no usable number")
-            parts.append(f"{head} does not compute what the plan says (it gave {shown})")
+            # FI's own note on what came back ("return the outputs by name: a, b"), which never holds the expected value:
+            # without it a function returning one number where the plan's example names two outputs was told only "no
+            # usable number", and two rounds of the coding agent could not see what to change.
+            # A random equation's note says how far off in standard errors, which is its tolerance: never shown.
+            note = _one(r.get("detail"), 200) if r.get("detail") and str(r.get("id")) not in random_ids else ""
+            parts.append(f"{head} does not compute what the plan says (it gave {shown}" + (f"; {note})" if note else ")"))
         else:
             parts.append(f"{head} could not be tested: {_one(r.get('detail') or r.get('status'), 160)}")
-    return Verdict("equation_tests", False, _one("; ".join(parts), 400),
+    return Verdict("equation_tests", False, _one("; ".join(parts), 900),
                    {"failed": [{"id": r.get("id"), "function": r.get("function"), "status": r.get("status")} for r in failed],
                     "tested": tested, "not_tested": notes})
 
