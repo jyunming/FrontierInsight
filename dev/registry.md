@@ -522,7 +522,9 @@ same PR that adds, splits or renames one.
   lines (`printed`: one route per name of `ROUTES`, `formula` and `definition`) and judged (`judge`: two routes within 3x their combined error, each route within the larger of the
   tolerance and 3x its error). A mismatch, or a program that gave no value or stopped with an error (what it printed is then not judged), gets a second, independent program (the
   `oracle_review.numeric` model, never shown the first's output; after a first that gave no value it decides alone);
-  `agree` with a first that mismatched hands the study back (`problem`, `evidence`; `_route_after_plan` ends the graph), anything
+  `agree` (every route either program's `no_match` rests on, `_rests_on`, given by both and within the larger of the
+  tolerance and 3x their combined error; a route one program alone gives confirms nothing) with a first that
+  mismatched hands the study back (`problem`, `evidence`; `_route_after_plan` ends the graph), anything
   else goes on as `cannot_judge`. `.fi/known_values.json` (keyed by the commission's sha256, written as each value is done: a resume asks nothing
   again for a value done); `plan_block` tells the plan (for a confirmed value also the `CASE` the program ran with, `case_used`, which FI's
   own wrapper `_WRAPPER` prints after the program ends without an error, and how); `fill_checks` writes each named check's kind (`published_value`), expected value,

@@ -221,12 +221,10 @@ def judge(routes: list[dict[str, Any]], value: float | Decimal, tolerance: float
     ``at_most``) when it is not beyond that on the wrong side: any number above a floor agrees with it, so a floor's match
     says only that the result does not fall short. One route alone is a match only for a :func:`decisive` value."""
     def beyond(r: dict[str, Any]) -> bool:
-        gap = r["value"] - float(value)
-        side = -gap if bound == "at_least" else gap if bound == "at_most" else abs(gap)
-        return side > max(tolerance, 3 * r["error"])
+        return _beyond(r, value, tolerance, bound)
 
     for a, b in combinations(routes, 2):
-        if abs(a["value"] - b["value"]) > 3 * math.hypot(a["error"], b["error"]) + _half_unit(value):
+        if _apart(a, b, value):
             said = (f"its {a['route']} route gives {_g(a['value'])} (error {_g(a['error'])}) and its "
                     f"{b['route']} route {_g(b['value'])} (error {_g(b['error'])}), further apart than their errors")
             if bound and not any(beyond(r) for r in routes):  # both within the limit: nothing found against it
@@ -246,13 +244,47 @@ def judge(routes: list[dict[str, Any]], value: float | Decimal, tolerance: float
     return "match", f"reproduced: {said}"
 
 
-def agree(first: list[dict[str, Any]], second: list[dict[str, Any]], tolerance: float) -> bool:
-    """Whether two programs give the same numbers: each route both give, within the larger of the tolerance and three
-    times their combined error."""
-    by = {r["route"]: r for r in second}
-    shared = [(r, by[r["route"]]) for r in first if r["route"] in by]
-    return bool(shared) and all(abs(a["value"] - b["value"]) <= max(tolerance, 3 * math.hypot(a["error"], b["error"]))
-                                for a, b in shared)
+def _beyond(r: dict[str, Any], value: float | Decimal, tolerance: float, bound: str) -> bool:
+    """Whether route ``r`` is beyond the value (or, for a ``bound``, beyond it on the wrong side) by more than the
+    larger of the tolerance and three times its own error."""
+    gap = r["value"] - float(value)
+    side = -gap if bound == "at_least" else gap if bound == "at_most" else abs(gap)
+    return side > max(tolerance, 3 * r["error"])
+
+
+def _apart(a: dict[str, Any], b: dict[str, Any], value: float | Decimal) -> bool:
+    """Whether two routes of one program are further apart than three times their combined error (plus half a unit of
+    the value's last digit)."""
+    return abs(a["value"] - b["value"]) > 3 * math.hypot(a["error"], b["error"]) + _half_unit(value)
+
+
+def _rests_on(routes: list[dict[str, Any]], value: float | Decimal, tolerance: float, bound: str) -> set[str]:
+    """The routes a program's ``no_match`` rests on: every route when two of them disagree, else those beyond."""
+    if any(_apart(a, b, value) for a, b in combinations(routes, 2)):
+        return {r["route"] for r in routes}
+    return {r["route"] for r in routes if _beyond(r, value, tolerance, bound)}
+
+
+def agree(first: list[dict[str, Any]], second: list[dict[str, Any]], value: float | Decimal, tolerance: float,
+          bound: str = "") -> tuple[bool, str]:
+    """``(whether two programs give the same numbers, what was compared or what is missing)``. Every route either
+    program's ``no_match`` rests on must be given by the other one too, and each route both give must agree within the
+    larger of the tolerance and three times their combined error: a route one program alone gives is compared with
+    nothing, so a precise number the other program never computed is not taken as confirmed by a noisy one it did."""
+    by1, by2 = {r["route"]: r for r in first}, {r["route"]: r for r in second}
+    shared = [n for n in by1 if n in by2]
+    need = _rests_on(first, value, tolerance, bound) | _rests_on(second, value, tolerance, bound)
+    missing = sorted(need - set(shared))
+    if missing:
+        not_second, not_first = [n for n in missing if n in by1], [n for n in missing if n in by2]
+        said = ([f"did not compute it by the {' and '.join(not_second)} route"] if not_second else []) + (
+            [f"computed it by the {' and '.join(not_first)} route, which the first did not"] if not_first else [])
+        return False, "; ".join(said)
+    apart = [n for n in shared if abs(by1[n]["value"] - by2[n]["value"])
+             > max(tolerance, 3 * math.hypot(by1[n]["error"], by2[n]["error"]))]
+    if apart or not shared:
+        return False, "gave other numbers"
+    return True, f"the same numbers by the {' and '.join(shared)} route"
 
 
 def _source_text(quest_root: Path, name: str) -> str:
@@ -457,11 +489,14 @@ async def _one(kv: dict[str, Any], text: str, folder: Path, **how: Any) -> dict[
     if first.get("crashed"):  # a program that gave no value says nothing of the value: the second one decides alone
         return {**out, "verdict": "match" if second["verdict"] == "match" else "cannot_judge",
                 "why": f"a first program gave no value ({first['why']}); a second one: {second['why']}"}
-    if second["verdict"] == "no_match" and agree(first["routes"], second["routes"], out["tolerance"]):
-        return {**out, "verdict": "no_match", "why": f"{first['why']}; a second, independent program gives the same numbers"}
+    same, compared = (agree(first["routes"], second["routes"], written(kv), out["tolerance"], out.get("bound", ""))
+                      if second["verdict"] == "no_match" else (False, "gave other numbers"))
+    if same:
+        return {**out, "verdict": "no_match", "why": f"{first['why']}; a second, independent program gives {compared}"}
     met, missed = (("found it within the limit", "found it beyond the limit") if out.get("bound") else
                    ("reproduced it", "did not reproduce it"))
     said = (met if second["verdict"] == "match" else
+            f"{compared} ({second['why']})" if compared != "gave other numbers" else
             "gave other numbers" if second.get("routes") else f"could not compute it ({second['why']})")
     return {**out, "verdict": "cannot_judge",
             "why": f"a first program {missed} ({first['why']}), and a second, independent one {said}"}
