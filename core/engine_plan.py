@@ -2056,7 +2056,9 @@ class PlanStageMixin:
         merged = dict(old_protocol)
         taken: list[str] = []
         reasons: list[str] = []
-        for part in parts:
+        criteria_notes: list[str] = []  # criteria the plan had that name a check this answer renamed or dropped
+        # The criteria are read last: a criterion names a check, so it is read against the checks this answer gives.
+        for part in sorted(parts, key=lambda p: p == "criteria"):
             if part == "per_trial":
                 # Only `per_trial` of the checks asked about is taken (core/mc_error.py::unsaid_reading): never a
                 # tolerance, an expected value or anything else of a check. The checks asked about are those of the
@@ -2136,6 +2138,15 @@ class PlanStageMixin:
                 candidate = {**{k: v for k, v in merged.items() if k != "sub_studies"}, part: new_protocol[part]}
             else:
                 candidate = {**merged, part: new_protocol[part]}
+            criteria_left_out: list[str] = []
+            if part != "criteria" and candidate.get("criteria") not in (None, "", []):
+                # A criterion that names a check this part renamed or dropped is the criterion's problem: it is left out
+                # with a note, as an unreadable criterion is in a draft (core.criteria.repair), never a reason to refuse
+                # the part. (Without this the new checks were read against the old criteria and the new criteria against
+                # the old checks, so an answer that renamed both was refused whole.)
+                usable, criteria_left_out = _criteria.repair(
+                    candidate["criteria"], {k: v for k, v in candidate.items() if k != "criteria"})
+                candidate = {**{k: v for k, v in candidate.items() if k != "criteria"}, **({"criteria": usable} if usable else {})}
             fixed, fault = _plan.protocol_fault(candidate)
             why = fault.reason if fault is not None else None
             if (fixed is None or part not in fixed) and part == "sub_studies" and isinstance(new_protocol[part], list):
@@ -2180,6 +2191,12 @@ class PlanStageMixin:
                     reasons.append(f"`protocol.{part}` as you wrote it is not complete: {problems}")
                     continue
             merged[part] = fixed[part]
+            if criteria_left_out:
+                if fixed.get("criteria"):
+                    merged["criteria"] = fixed["criteria"]
+                else:
+                    merged.pop("criteria", None)
+                criteria_notes.append(f"with the new `protocol.{part}`: " + "; ".join(criteria_left_out))
             if part == "grid":
                 merged.pop("sub_studies", None)
             if moved:
@@ -2211,6 +2228,8 @@ class PlanStageMixin:
                 else:
                     merged.pop(part, None)
             taken = [p for p in taken if p not in settings_parts]
+        if criteria_notes and "criteria" not in taken:  # the answer's own criteria, when taken, replaced them anyway
+            self._log.warning("[criteria] %s", "; ".join(criteria_notes)[:800])
         if not taken:
             if reasons:  # the reader's exact reason goes back to the model with the next request
                 raise ValueError(" ".join(reasons))
