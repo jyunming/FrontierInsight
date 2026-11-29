@@ -113,7 +113,7 @@ def _host(tmp_path: Path, standin) -> ac.ClaudeCliRunner:
 
 def test_the_stream_gives_the_session_and_the_last_message() -> None:
     parsed = ac.parse_stream(STREAM)
-    assert parsed == {"session_id": SESSION, "message": "4", "is_error": False, "events": 5}
+    assert parsed == {"session_id": SESSION, "message": "4", "is_error": False, "events": 5, "usage": {"turns": 2}}
     error = ac.parse_stream(json.dumps({"type": "result", "subtype": "error_max_turns", "is_error": True,
                                         "session_id": SESSION}))
     assert error["is_error"] is True
@@ -756,3 +756,44 @@ def test_the_sentence_about_left_out_files_names_twenty_and_counts_the_rest() ->
     assert "code/out/f0.bin" in text and "code/out/f19.bin" in text and "code/out/f20.bin" not in text
     assert "and 480 more" in text and len(text) < 2000
 
+
+
+# --- what one round used: the program's own model calls ----------------------------------------------------------------
+# A real study's compute step ran four agent rounds (over 20 minutes) while its receipt said one model call: the rounds
+# were counted nowhere FI reports cost.
+
+
+def test_a_claude_round_keeps_the_tokens_and_turns_the_program_reported() -> None:
+    stream = "\n".join(json.dumps(e) for e in [
+        {"type": "system", "subtype": "init", "session_id": SESSION},
+        {"type": "result", "subtype": "success", "is_error": False, "session_id": SESSION, "result": "done",
+         "num_turns": 7, "usage": {"input_tokens": 10, "output_tokens": 5, "cache_read_input_tokens": 100,
+                                   "service_tier": "standard"}}])
+    assert ac.parse_stream(stream)["usage"] == {"input_tokens": 10, "output_tokens": 5, "cache_read_input_tokens": 100,
+                                                "turns": 7}
+    assert ac.parse_stream("")["usage"] == {}, "a program that said nothing: nothing is made up"
+
+
+def test_a_codex_round_adds_up_the_usage_of_its_turns() -> None:
+    from core import agent_runners
+
+    out = "\n".join(json.dumps(e) for e in [
+        {"type": "thread.started", "thread_id": "t1"},
+        {"type": "turn.completed", "usage": {"input_tokens": 3, "cached_input_tokens": 1, "output_tokens": 2}},
+        {"type": "turn.completed", "usage": {"input_tokens": 4, "cached_input_tokens": 0, "output_tokens": 1}}])
+    assert agent_runners.CodexAgentRunner().parse(out)["usage"] == {"input_tokens": 7, "cached_input_tokens": 1,
+                                                                    "output_tokens": 3}
+
+
+def test_the_rounds_of_a_quest_are_summed_for_its_receipt(tmp_path: Path) -> None:
+    assert ac.rounds_summary(tmp_path) is None, "the agent never ran"
+    (tmp_path / ".fi").mkdir()
+    (tmp_path / ".fi" / "agent_coder.json").write_text(json.dumps({"rounds": [
+        {"n": 1, "kind": "write", "status": "done", "duration_s": 100.0,
+         "usage": {"input_tokens": 10, "output_tokens": 4, "turns": 3}},
+        {"n": 2, "kind": "fix", "status": "failed", "duration_s": 20.5},
+        {"n": 3, "kind": "fix", "status": "done", "duration_s": 1.0, "usage": {"turns": 2}},
+        {"n": 4, "kind": "fix", "status": "started"}]}), encoding="utf-8")
+    assert ac.rounds_summary(tmp_path) == {"rounds": 4, "seconds": 121.5, "usage_reported_by": 1, "unfinished": 1,
+                                           "usage": {"input_tokens": 10, "output_tokens": 4, "turns": 5}}, (
+        "a round cut off still counts; turns alone are not tokens reported")

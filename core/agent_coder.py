@@ -173,6 +173,46 @@ class RunnerOutput:
     session_id: str = ""       # so the next round can continue the same conversation ("" when the program never ran)
     duration_s: float = 0.0
     stderr_tail: str = ""
+    #: What the program said this round used, as it reported it (token counts by kind, ``turns``); empty when it said
+    #: nothing. The round's own model calls happen inside the program, so this is FI's only count of them.
+    usage: dict[str, int] = field(default_factory=dict)
+
+
+def usage_of(reported: Any, turns: Any = None) -> dict[str, int]:
+    """The whole-number token counts of a program's usage report (``*_tokens`` keys), with ``turns`` when given."""
+    out = {str(k): int(v) for k, v in (reported.items() if isinstance(reported, dict) else [])
+           if str(k).endswith("tokens") and isinstance(v, (int, float)) and not isinstance(v, bool) and v >= 0}
+    if isinstance(turns, (int, float)) and not isinstance(turns, bool) and turns >= 0:
+        out["turns"] = int(turns)
+    return out
+
+
+def rounds_summary(quest_root: Path | str) -> dict[str, Any] | None:
+    """The coding agent's rounds in this quest (``.fi/agent_coder.json``): how many, their seconds, and the tokens the
+    program reported, summed over the rounds that reported tokens (``usage_reported_by`` of ``rounds``; a round cut off
+    is ``unfinished``). ``None`` when the agent never ran. A step's quest folder holds one step only (a resume goes on as
+    the step it started as), so its rounds are that step's. Each round's usage is summed as the program reported it
+    for that run: on the Claude CLI a continued session reports the continuing run alone (measured); for the other
+    programs this is not measured. The receipt carries it beside the chat calls: an agent round is not one model call."""
+    try:
+        record = json.loads((Path(quest_root) / ".fi" / "agent_coder.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    rounds = [r for r in (record.get("rounds") or []) if isinstance(r, dict)] if isinstance(record, dict) else []
+    ran = [r for r in rounds if r.get("status")]
+    if not ran:
+        return None
+    # A round still marked "started" was cut off (FI stopped during it): it counts, with no seconds or usage known.
+    unfinished = sum(1 for r in ran if r.get("status") == "started")
+    reported = [r["usage"] for r in ran if isinstance(r.get("usage"), dict)
+                and any(str(k).endswith("tokens") for k in r["usage"])]
+    totals: dict[str, int] = {}
+    for u in (r["usage"] for r in ran if isinstance(r.get("usage"), dict)):
+        for k, v in u.items():
+            if isinstance(v, int):
+                totals[k] = totals.get(k, 0) + v
+    return {"rounds": len(ran), "seconds": round(sum(float(r.get("duration_s") or 0) for r in ran), 1),
+            "usage": totals, "usage_reported_by": len(reported), **({"unfinished": unfinished} if unfinished else {})}
 
 
 class AgentRunner(Protocol):
@@ -256,6 +296,7 @@ def parse_stream(stdout: str) -> dict[str, Any]:
     "events"}``. The session id is on the ``system``/``init`` event and on the closing ``result`` event; the last message
     is the ``result`` event's ``result`` (or, when there is none, the last text an ``assistant`` event carried)."""
     session, message, last_text, is_error, events = "", "", "", False, 0
+    usage: dict[str, int] = {}
     for line in (stdout or "").splitlines():
         line = line.strip()
         if not line.startswith("{"):
@@ -271,6 +312,7 @@ def parse_stream(stdout: str) -> dict[str, Any]:
             session = event["session_id"]
         kind = event.get("type")
         if kind == "result":
+            usage = usage_of(event.get("usage"), event.get("num_turns"))
             if isinstance(event.get("result"), str):
                 message = event["result"]
             is_error = bool(event.get("is_error")) or str(event.get("subtype") or "").startswith("error")
@@ -279,7 +321,8 @@ def parse_stream(stdout: str) -> dict[str, Any]:
             for part in content if isinstance(content, list) else []:
                 if isinstance(part, dict) and part.get("type") == "text" and isinstance(part.get("text"), str):
                     last_text = part["text"]
-    return {"session_id": session, "message": message or last_text, "is_error": is_error, "events": events}
+    return {"session_id": session, "message": message or last_text, "is_error": is_error, "events": events,
+            "usage": usage}
 
 
 class ClaudeCliRunner:
@@ -493,7 +536,7 @@ class ClaudeCliRunner:
             return RunnerOutput(exit_code=code, message=str(parsed["message"]).strip(),
                                 session_id=str(parsed["session_id"] or (session if parsed["events"] else "")),
                                 duration_s=time.monotonic() - started,
-                                stderr_tail=stderr_b.decode("utf-8", "replace")[-_TAIL:])
+                                stderr_tail=stderr_b.decode("utf-8", "replace")[-_TAIL:], usage=parsed["usage"])
         finally:
             try:
                 if name and not done and not killed:
@@ -1082,7 +1125,8 @@ class AgentCoder:
                                                    else "timed_out" if out.timed_out else "failed"),
                       "mode": "copy", "exit_code": out.exit_code, "timed_out": out.timed_out,
                       "duration_s": round(out.duration_s, 1), "tampered": tampered, "cheats": cheats, "copied": copied,
-                      "not_kept": not_kept, "left_out": left_out, "message": out.message[-_TAIL:], "stderr_tail": out.stderr_tail[-500:]})
+                      "not_kept": not_kept, "left_out": left_out, "message": out.message[-_TAIL:], "stderr_tail": out.stderr_tail[-500:],
+                      **({"usage": dict(out.usage)} if getattr(out, "usage", None) else {})})
         self._save(record)
         # What the CLI said about its failure: its error output, else what it printed (a CLI that reports its error
         # on its normal output, as Codex and agy do).

@@ -152,7 +152,8 @@ def test_codex_output_gives_the_thread_and_the_last_message_and_a_failed_turn_is
         {"type": "item.completed", "item": {"type": "agent_message", "text": "last"}},
         {"type": "turn.completed", "usage": {}}])
     assert ar.CodexAgentRunner().parse("noise\n" + lines) == {"session_id": "t-9", "message": "last",
-                                                               "is_error": False, "finished": True, "events": 4}
+                                                               "is_error": False, "finished": True, "events": 4,
+                                                               "usage": {}}
     failed = ar.CodexAgentRunner().parse(json.dumps({"type": "turn.failed", "error": {"message": "usage limit"}}))
     assert failed["is_error"] and failed["message"] == "usage limit" and failed["session_id"] == ""
 

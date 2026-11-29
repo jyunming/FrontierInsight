@@ -30,7 +30,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from .agent_coder import RunnerOutput, _no_window, default_workdir
+from .agent_coder import RunnerOutput, _no_window, default_workdir, usage_of
 from .execution import scrub_secrets
 from .proc_tree import AsyncProcessTree
 
@@ -136,7 +136,8 @@ class CliAgentRunner:
                                 # continued, and AgentCoder then starts a new one from the whole task.
                                 session_id=str(parsed["session_id"] or ""),
                                 duration_s=time.monotonic() - started,
-                                stderr_tail=stderr_b.decode("utf-8", "replace")[-_TAIL:])
+                                stderr_tail=stderr_b.decode("utf-8", "replace")[-_TAIL:],
+                                usage=dict(parsed.get("usage") or {}))
         finally:
             # Cancelled or failed mid-call: stop the tree even when the CLI itself has exited, since a helper it started
             # can still be running and holding the pipe the call waited on.
@@ -215,11 +216,14 @@ class CodexAgentRunner(CliAgentRunner):
 
     def parse(self, stdout: str) -> dict[str, Any]:
         session, message, is_error, finished, events = "", "", False, False, 0
+        usage: dict[str, int] = {}
         for event in _events(stdout):
             events += 1
             kind = event.get("type")
             if kind in ("turn.completed", "turn.failed"):
                 finished = True
+                for k, v in usage_of(event.get("usage")).items():  # one report per turn: added up
+                    usage[k] = usage.get(k, 0) + v
             if kind == "thread.started" and isinstance(event.get("thread_id"), str):
                 session = event["thread_id"]
             elif kind == "item.completed":
@@ -230,7 +234,8 @@ class CodexAgentRunner(CliAgentRunner):
                 is_error = True
                 err = _dict(event.get("error"))
                 message = message or str(err.get("message") or event.get("message") or "")
-        return {"session_id": session, "message": message, "is_error": is_error, "finished": finished, "events": events}
+        return {"session_id": session, "message": message, "is_error": is_error, "finished": finished, "events": events,
+                "usage": usage}
 
 
 # ---- Antigravity (agy) ---------------------------------------------------------------------------------------------------
