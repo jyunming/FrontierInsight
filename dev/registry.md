@@ -507,7 +507,7 @@ same PR that adds, splits or renames one.
   `Engine._return_to_qc` (`write_return`: `return_reason` first, `kind: returned`) hands a study back
   for one of `RETURN_REASONS`: `scope_exceeds_cap` (`_node_stuck_no_findings` on `too_long`, with
   `too_long_problem`; `_no_results_verdict` skips the fit rewrite, `_lower_the_runs` and `_run_up_to_the_limit` make no
-  cut), `known_value_mismatch` (`core/known_values.py`) and `needs_earlier_step` (a step run on its own whose route
+  cut), `known_value_mismatch` (a check's three numbers, below) and `needs_earlier_step` (a step run on its own whose route
   leads back to an earlier step, `Engine._step_finish`, with `step`; also a compute step given a search plan with no search block, `_search_cannot_start_stop` with `returned_for`/`rest`). A design step's end is judged by `Engine._judge_the_search_the_design_hands_on` (`_search_ready`, record `.fi/search_ready.json`, check `search_ready` in `rerun_from.STEP_CHECKS`): a search plan lacking its block ends `stopped`. Controls (`core/controls.py`) read the settings of the run through `contract.settings_between_runs` (a search's scan), and `Engine._keep_only_the_search` leaves out, with a note, only the controls and metric references that name a setting the scan lacks (`_leave_out_what_the_scan_lacks`; anything else the strict reader refuses stays refused). What it leaves out is held in `.fi/held_beside_the_scan.json`, written once the plan is written (`_commit_held`) and tied to that plan's design block, and put back only while the plan is unchanged. The search check's own stop (`source: search_ready` in `needs/STUCK.json`) is removed when a later design step finds the search ready. `quality_report._outcome` puts the reason in the line.
   The plan overturned before the study (`mismatch_reason` picks `plan_contradicts_sources` or `known_value_mismatch`):
   `oracle_challenge.three_disagree` (three numbers of a failing check, each by its own error, `mc_error.BAND_SE`; a pair
@@ -524,7 +524,8 @@ same PR that adds, splits or renames one.
   `oracle_review.numeric` model, never shown the first's output; after a first that gave no value it decides alone);
   `agree` (every route either program's `no_match` rests on, `_rests_on`, given by both and within the larger of the
   tolerance and 3x their combined error; a route one program alone gives confirms nothing) with a first that
-  mismatched hands the study back (`problem`, `evidence`; `_route_after_plan` ends the graph), anything
+  mismatched goes on as `cannot_judge` with `computed_other` (never a stop: a model's derivation does not overrule the
+  source; `computed_other()` is the quality report's row, `quality_report._plan_problems`), and anything
   else goes on as `cannot_judge`. `.fi/known_values.json` (keyed by the commission's sha256, written as each value is done: a resume asks nothing
   again for a value done); `plan_block` tells the plan (for a confirmed value also the `CASE` the program ran with, `case_used`, which FI's
   own wrapper `_WRAPPER` prints after the program ends without an error, and how); `fill_checks` writes each named check's kind (`published_value`), expected value,
