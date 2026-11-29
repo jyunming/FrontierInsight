@@ -2243,7 +2243,7 @@ class RunChecksMixin:
                         together = whole_study(alone, batches, together_n, search_n)
                 if alternatives > 1:
                     alternatives_note = (
-                        f" ({alternatives} alternatives the plan compares"
+                        f" ({_optimise_search.compared_says(alternatives, _optimise_search.level_names(_optimise_search.compared_levels(block)))}"
                         + (f", {searching} of them searched (the others give the first one's results)"
                            if searching < alternatives else ", each searched")
                         + f" with {per_alternative:,} evaluations, and {probe_n:,} evaluations that tell whether an "
@@ -2377,6 +2377,7 @@ class RunChecksMixin:
                 fits_in["alternatives"] = alternatives
                 fits_in["alternatives_searched"] = searching
                 fits_in["alternative_conditions"] = [str(k) for k in first_level]
+                fits_in["alternative_names"] = _optimise_search.level_names(_optimise_search.compared_levels(block))
                 fits_in["per_alternative"] = per_alternative
                 fits_in["probes"] = probe_n
         # Not stopped while at least one design fits: the scan runs in the plan's order, then the search, then FI's check (the

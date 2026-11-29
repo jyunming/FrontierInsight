@@ -2096,8 +2096,11 @@ def _fit_request(why: str, fit: dict[str, Any], kept: list[str] | None = None) -
             per_alt = int(fit.get("per_alternative") or 0)
             conditions = ", ".join(str(c) for c in fit.get("alternative_conditions") or [])
             searched = int(fit.get("alternatives_searched") or alternatives)
-            search += (f" The search's evaluations come from {alternatives} alternatives the plan compares"
-                       + (f" (the names of {conditions} the study has)" if conditions else "")
+            names = fit.get("alternative_names") if isinstance(fit.get("alternative_names"), dict) else {}
+            from core.optimise_search import compared_says
+
+            search += (f" The search's evaluations come from {compared_says(alternatives, names)}"
+                       + (f" (the names of {conditions} the study has)" if conditions and len(names) <= 1 else "")
                        + (f", {searched} of which give results different from the first one's and are searched"
                           if searched < alternatives else "")
                        + f": each searched one is searched on its own with {per_alt:,} evaluations, "
