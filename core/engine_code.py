@@ -64,6 +64,17 @@ def _param_shape(signature: str) -> tuple[Any, ...] | None:
 AGENT_EQUATION_REPAIRS = 1
 
 
+def _rederive_key(eid: str, source: str, formula: str) -> str:
+    """The key of one request to the plan about an equation's worked example (``asked`` of ``.fi/examples_rederived.json``)."""
+    return f"{eid}:{source}:{' '.join(str(formula).split())}"
+
+
+def _example_mark(protocol: dict[str, Any] | None, row: dict[str, Any]) -> str:
+    """One equation as the plan states it: its formula and its worked example, as text."""
+    return json.dumps([" ".join(str(row.get("formula") or "").split()),
+                       _equation_tests.example_as_written(protocol, str(row.get("id")))], sort_keys=True, default=str)
+
+
 class CodeStageMixin:
     """Methods of :class:`core.engine.Engine`; see the module docstring."""
 
@@ -3654,9 +3665,13 @@ class CodeStageMixin:
         # counted over its rounds, in the record: one round that got a wrong number back is the repair before the plan is
         # asked about the example. Otherwise the agent's code was never put next to the plan's own working again, and a
         # real study whose function computed its equation exactly stopped on an example typed from a table.
+        # A count is of one equation as the plan states it (its formula and example): a redesign or a reworked example
+        # starts it again, and an equation that passes leaves the record.
         agent = self._agent_mode()  # type: ignore[attr-defined]
+        of = {str(k): v for k, v in (before.get("repairs_of") or {}).items()} if agent else {}
+        marks = {r["id"]: _example_mark(protocol, r) for r in rows}
         spent: dict[str, int] = ({str(k): int(v) for k, v in (before.get("repairs") or {}).items()
-                                  if isinstance(v, (int, float))} if agent else {})
+                                  if isinstance(v, (int, float)) and of.get(str(k)) == marks.get(str(k))} if agent else {})
         failures: list[dict[str, Any]] = []
         rederived: list[str] = []
         fixed = self._outline_signatures(state)
@@ -3715,7 +3730,7 @@ class CodeStageMixin:
                 # Code that follows the formula could not meet the plan's example: the example is the plan's own, so the
                 # plan is asked (once per equation) to work it out again from the formula, and the tests run once more,
                 # unchanged. Nothing about the code or the number it gave goes into the request.
-                if rederived or attempt > _function_steps.REPAIRS or (agent and attempt > 0):
+                if rederived or attempt > _function_steps.REPAIRS:
                     break
                 rederived = await self._rederive_failed_examples(
                     state, protocol, [f for f in failures if str(f.get("id")) not in held])
@@ -3723,6 +3738,7 @@ class CodeStageMixin:
                     break
                 protocol = self._protocol_block(state)
                 rows = _equation_tests.example_rows(protocol)
+                marks = {r["id"]: _example_mark(protocol, r) for r in rows}
                 record["equations"] = {r["id"]: {"state": r["state"], "why": r["why"]} for r in rows}
                 fixed = self._outline_signatures(state)  # the reworked examples' names, which the tests now call by
                 continue
@@ -3741,10 +3757,14 @@ class CodeStageMixin:
                 if agent:
                     # The request goes to the agent and ends this pass: the count is kept for its next round.
                     self._write_json_quiet(self.fi_dir / "equation_tests.json",
-                                           {**_equation_tests.read_record(self.quest_root), "repairs": dict(spent)})
+                                           {**_equation_tests.read_record(self.quest_root), "repairs": dict(spent),
+                                            "repairs_of": {e: marks.get(e) for e in spent}})
                 await self._repair_equation_function(f, sources, located, fixed)
         record["failed"] = [{"id": f.get("id"), "function": f.get("function"), "status": f.get("status"),
                              "reason": _equation_tests.failure_reason(f)} for f in failures]
+        if agent:
+            spent = {e: n for e, n in spent.items() if e in {str(f.get("id")) for f in failures}}
+            record["repairs_of"] = {e: marks.get(e) for e in spent}
         record["repairs"] = spent
         if rederived:
             record["example_rederived"] = rederived
@@ -3797,6 +3817,7 @@ class CodeStageMixin:
         by_formula = {r["id"]: r["formula"] for r in rows}
         agrees = {r["id"] for r in rows if r.get("equation_agrees") is True}
         reworked = set((self._examples_rederived().get("examples") or {}))
+        put_to_plan = set((self._examples_rederived().get("asked") or {})) if agent else set()
         limit = self.config.engine.exec_reflect_max_iterations
         passes = {eid: int(n) for eid, n in (before.get("passes") or {}).items() if eid in failing}
         unconfirmed: dict[str, Any] = {}
@@ -3809,9 +3830,10 @@ class CodeStageMixin:
                 stops.append(f)
                 continue
             passes[eid] = passes.get(eid, 0) + 1
-            # With the coding agent the code was repaired by its rounds before this point (AGENT_EQUATION_REPAIRS), and the
-            # plan has been asked about the example: the study goes on with the equation not confirmed now.
-            if eid not in held and passes[eid] <= limit and not agent:
+            # With the coding agent the code was repaired by its rounds before this point (AGENT_EQUATION_REPAIRS): once
+            # the plan has been put this example too, the study goes on with the equation not confirmed now.
+            asked_plan = _rederive_key(eid, "tests", str(f.get("formula") or "")) in put_to_plan
+            if eid not in held and passes[eid] <= limit and not asked_plan:
                 stops.append(f)  # the whole script is repaired next, as before
                 continue
             reason = _equation_tests.failure_reason(f)
@@ -3822,7 +3844,7 @@ class CodeStageMixin:
                 self._log.warning("[equations] %s still fails its worked example after the code was repaired %d time(s) and the "
                                   "plan was asked about the example; FI cannot tell whether the code or the example is wrong, so "
                                   "the study goes on with %s not confirmed and %s",
-                                  eid, limit, eid,
+                                  eid, AGENT_EQUATION_REPAIRS if asked_plan else limit, eid,
                                   "its results listed as resting on it" if entry.get("marked") else "no result resting on it (its function is never run)")
         record["passes"] = {eid: n for eid, n in passes.items() if eid not in unconfirmed}
         record[key] = unconfirmed
@@ -3907,7 +3929,7 @@ class CodeStageMixin:
         record = self._examples_rederived()
         asked = record.get("asked") if isinstance(record.get("asked"), dict) else {}
         def ask_key(a: dict[str, Any]) -> str:  # a redesign that gives the id a new formula may be asked again
-            return f"{a['id']}:{a['source']}:{a['formula']}"
+            return _rederive_key(a["id"], a["source"], a["formula"])
         asks = [a for a in asks if ask_key(a) not in asked]
         if not asks:
             return []

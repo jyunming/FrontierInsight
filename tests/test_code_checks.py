@@ -207,8 +207,11 @@ def test_an_equation_the_study_goes_on_with_not_confirmed_is_not_the_codes_fault
     ids = [c["id"] for c in code_checks._eqt.cases(code_checks._eqt.example_rows(PROTOCOL), code_checks._eqt.locate(
         PROTOCOL, code_checks._equation_sources(root / "code"), None))]
     (root / ".fi").mkdir(parents=True, exist_ok=True)
-    (root / ".fi" / "equation_tests.json").write_text(json.dumps({"unconfirmed": {i: {"formula": "f"} for i in ids}}),
-                                                      encoding="utf-8")
+    formulas = {r["id"]: r["formula"] for r in code_checks._eqt.example_rows(PROTOCOL)}
+    record = root / ".fi" / "equation_tests.json"
+    record.write_text(json.dumps({"unconfirmed": {i: {"formula": "another formula"} for i in ids}}), encoding="utf-8")
+    assert verdict().passed is False, "settled for another formula (a redesign): this one is tested again"
+    record.write_text(json.dumps({"unconfirmed": {i: {"formula": formulas[i]} for i in ids}}), encoding="utf-8")
     got = verdict()
     assert got.passed is not False and "not confirmed before the run" in json.dumps(got.details)
 

@@ -205,6 +205,61 @@ async def test_with_the_coding_agent_a_wrong_function_against_the_equation_as_wr
     assert "unconfirmed" not in _record(engine) or not _record(engine)["unconfirmed"]
 
 
+@pytest.mark.asyncio
+async def test_with_the_coding_agent_a_round_on_an_earlier_example_is_not_counted_for_this_one(tmp_path: Path) -> None:
+    """The agent's rounds are counted for one equation as the plan states it: a count left by another formula or example
+    (a redesign, a reworked example) does not send this one to the plan before the agent saw it."""
+    from core.agent_build import RepairForAgent
+
+    engine, model, state = _setup(tmp_path, SLIP_EXAMPLE, RIGHT_CODE, rounds=3)
+    _as_agent(engine)
+    with pytest.raises(RepairForAgent):
+        await engine._equation_gate(state, None, None)
+    record = _record(engine)
+    record["repairs_of"] = {"E1": "an earlier example"}
+    (engine.fi_dir / "equation_tests.json").write_text(json.dumps(record), encoding="utf-8")
+    with pytest.raises(RepairForAgent):
+        await engine._equation_gate(state, None, None)
+    assert model.asked == 0, "the agent gets this example first; the plan is not asked yet"
+
+
+@pytest.mark.asyncio
+async def test_with_the_coding_agent_an_example_the_plan_was_not_asked_about_is_not_let_through_at_once(
+        tmp_path: Path) -> None:
+    """When the plan cannot be asked (a frozen protocol, say), the study does not go on with the equation not confirmed
+    after one agent round: the whole script is repaired first, as without the agent."""
+    from core.agent_build import RepairForAgent
+
+    engine, _model, state = _setup(tmp_path, SLIP_EXAMPLE, RIGHT_CODE, rounds=1)
+    _as_agent(engine)
+
+    async def not_asked(*_a: Any, **_k: Any) -> list[str]:
+        return []
+
+    engine._rederive_failed_examples = not_asked
+    with pytest.raises(RepairForAgent):
+        await engine._equation_gate(state, None, None)
+    patch = await engine._equation_gate(state, None, None)
+    assert patch is not None and patch["exec_result"]["returncode"] == 1
+    assert not _record(engine).get("unconfirmed")
+    assert await engine._equation_gate(state, None, None) is None, "after the whole-script repairs, as without the agent"
+    assert _record(engine)["unconfirmed"]["E1"]["marked"] is True
+
+
+@pytest.mark.asyncio
+async def test_with_the_coding_agent_an_equation_that_passes_leaves_the_count(tmp_path: Path) -> None:
+    from core.agent_build import RepairForAgent
+
+    engine, _model, state = _setup(tmp_path, SLIP_EXAMPLE, RIGHT_CODE, rounds=3)
+    _as_agent(engine)
+    with pytest.raises(RepairForAgent):
+        await engine._equation_gate(state, None, None)
+    (engine.quest_root / "code" / "spring" / "model.py").write_text(
+        "# E1\ndef quality(m, w, c):\n    return m * w * c\n", encoding="utf-8")  # the agent met the example
+    assert await engine._equation_gate(state, None, None) is None
+    assert _record(engine)["repairs"] == {} and _record(engine)["repairs_of"] == {}
+
+
 def _held_record(root: Path, results: list[str]) -> None:
     (root / ".fi").mkdir(parents=True, exist_ok=True)
     (root / ".fi" / "equation_tests.json").write_text(json.dumps({
