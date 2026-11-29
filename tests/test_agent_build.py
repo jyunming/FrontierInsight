@@ -491,6 +491,21 @@ def test_an_equation_no_longer_found_in_the_code_is_not_seen_to_pass() -> None:
         {"name": "a", "passed": True}, {"name": "b", "passed": None}, {"name": "c", "passed": None, "undecided": True}]})
     assert ab.item_results(known) == {"known_answers:a": True, "known_answers:b": False}
     assert ab.item_results(code_checks.Verdict("equation_tests", None, "none tested", {"not_tested": ["E1"]})) == {}
+    # an equation that passed before and is renamed away from FI's test while another is fixed: a break, not progress
+    before = {"equation_tests": False, **ab.item_results(_equations(["E3"], tested=("E3", "E5")))}
+    after = {"equation_tests": True, **ab.item_results(_equations([], tested=("E3",)))}
+    compared = ab.compare_rounds([(1, before)], after)
+    assert compared["newly_passed"] == ["equation_tests", "equation_tests:E3"]
+    assert compared["newly_failed"] == ["equation_tests:E5"]
+
+
+def test_known_values_judged_on_their_own_when_the_rest_are_undecided_and_two_of_one_name_both_count() -> None:
+    undecided = code_checks.Verdict("known_answers", None, "x", {"checks": [
+        {"name": "a", "passed": True}, {"name": "b", "passed": None, "undecided": True}]})
+    assert ab.item_results(undecided) == {"known_answers:a": True}, "a passed check counts though the verdict is open"
+    twice = code_checks.Verdict("known_answers", False, "x", {"checks": [
+        {"name": "a", "passed": False, "value": 1.0}, {"name": "a", "passed": True}]})
+    assert ab.item_results(twice) == {"known_answers:a": False}
 
 
 def _second_versions(root: Path, statuses: dict[str, str], *, defined: tuple[str, ...] | None = None,
