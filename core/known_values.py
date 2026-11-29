@@ -298,18 +298,55 @@ async def _ran(path: Path, script: str, execute: Execute) -> dict[str, Any]:
             "routes": routes, "case_code": case_code(script), "_cannot": cannot, "_failed": failed}
 
 
+# What a case's parameter may be written with: numbers, text, containers of them, arithmetic and the constants and
+# elementary functions of math / numpy (``np.sqrt(91) / 10``). Anything else (another name, a loop, a call of the
+# program's own code) is computation, not a parameter, and is never shown to the plan.
+_CASE_NODES = (ast.Dict, ast.List, ast.Tuple, ast.Set, ast.Constant, ast.UnaryOp, ast.BinOp, ast.unaryop, ast.operator,
+               ast.Load)
+_CASE_MODULES = frozenset({"math", "np", "numpy"})
+_CASE_NAMES = frozenset({"sqrt", "log", "log10", "log2", "exp", "pi", "e", "inf", "cos", "sin", "tan", "arctan",
+                         "atan", "cbrt", "float64"})
+
+
+def _parameter(node: ast.AST) -> bool:
+    if isinstance(node, ast.Attribute):
+        return isinstance(node.value, ast.Name) and node.value.id in _CASE_MODULES and node.attr in _CASE_NAMES
+    if isinstance(node, ast.Call):
+        return (_parameter(node.func) and isinstance(node.func, ast.Attribute) and not node.keywords
+                and all(_parameter(a) for a in node.args))
+    return isinstance(node, _CASE_NODES) and all(_parameter(c) for c in ast.iter_child_nodes(node))
+
+
+def _names_case(node: ast.AST) -> bool:
+    return any(isinstance(n, ast.Name) and n.id == "CASE" for n in ast.walk(node))
+
+
 def case_code(script: str) -> str:
     """The program's ``CASE = {...}`` assignment as it wrote it (the source's parameters of the case, which the prompt
-    asks every program to put there), or ``""`` when it has none or cannot be parsed."""
+    asks every program to put there), or ``""``: when there is none, when CASE is assigned more than once or changed
+    later (the case shown must be the one the program used), when a value is computed rather than a parameter
+    (:func:`_parameter`), or when it is longer than :data:`_CASE_CHARS` (never shown cut)."""
     try:
         tree = ast.parse(script)
     except (SyntaxError, ValueError):
         return ""
-    for node in tree.body:
-        if (isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "CASE" for t in node.targets)
-                and isinstance(node.value, ast.Dict)):
-            return (ast.get_source_segment(script, node) or "")[:_CASE_CHARS]
-    return ""
+    found: list[ast.Assign] = []
+    for node in ast.walk(tree):
+        targets = (node.targets if isinstance(node, ast.Assign) else [node.target]
+                   if isinstance(node, (ast.AugAssign, ast.AnnAssign)) else node.targets
+                   if isinstance(node, ast.Delete) else [])
+        if any(_names_case(t) for t in targets):
+            if not (isinstance(node, ast.Assign) and node in tree.body and len(node.targets) == 1
+                    and isinstance(node.targets[0], ast.Name)):
+                return ""  # assigned inside a function, into one of its keys, or deleted: not one fixed case
+            found.append(node)
+        if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and _names_case(node.func.value)
+                and isinstance(node.func.value, ast.Name)):
+            return ""  # CASE.update(...), CASE.pop(...): changed after it was written
+    if len(found) != 1 or not isinstance(found[0].value, ast.Dict) or not _parameter(found[0].value):
+        return ""
+    text = ast.get_source_segment(script, found[0]) or ""
+    return text if len(text) <= _CASE_CHARS else ""
 
 
 def _settled(ran: dict[str, Any], value: Any, tolerance: float, bound: str) -> dict[str, Any]:
@@ -384,6 +421,18 @@ async def _one(kv: dict[str, Any], text: str, folder: Path, **how: Any) -> dict[
             "why": f"a first program {missed} ({first['why']}), and a second, independent one {said}"}
 
 
+def _add_case_code(value: dict[str, Any], folder: Path) -> None:
+    """Each program of a recorded ``value`` with no ``case_code`` gets it from its file in ``folder``, when it is there."""
+    for program in [*(value.get("programs") or []), *[p["stopped_first"] for p in value.get("programs") or []
+                                                      if isinstance(p.get("stopped_first"), dict)]]:
+        name = str(program.get("program") or "")
+        if "case_code" not in program and name and (folder / name).is_file():
+            try:
+                program["case_code"] = case_code((folder / name).read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                pass
+
+
 async def check(data: dict[str, Any], quest_root: Path, *, template: Any, ask: Ask, execute: Execute) -> dict[str, Any]:
     """Every known value of the commission ``data`` computed and judged, recorded in ``.fi/known_values.json`` as each
     one is done; a value already recorded for the same commission is read back instead (a resume asks nothing again for
@@ -402,6 +451,8 @@ async def check(data: dict[str, Any], quest_root: Path, *, template: Any, ask: A
     values: list[dict[str, Any]] = []
     for kv in data.get("known_values") or []:
         value = done.get(str(kv["name"]))
+        if value is not None:
+            _add_case_code(value, folder)  # a record kept before the case was read: read it from the program on disk
         if value is None:
             value = await _one(kv, texts.get(str(kv["source"]["file"]), ""), folder, template=template, ask=ask,
                                execute=execute)
