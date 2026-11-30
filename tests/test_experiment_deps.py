@@ -445,6 +445,31 @@ def test_the_coding_agents_package_line_is_read_like_a_chat_reply() -> None:
     assert _agent_deps("DEPS: numpy, scipy>=1.10, pandas[performance]") == ["numpy", "scipy>=1.10", "pandas[performance]"]
 
 
+def test_a_package_line_that_says_none_asks_pip_for_nothing(tmp_path: Path) -> None:
+    """Real studies: a coding agent's last line 'DEPS: none' (meaning it needs nothing more) was asked of pip as the
+    package `none`, which is an unrelated package on PyPI, so pip installed it and the delivered requirements.txt
+    listed it (17 stored studies)."""
+    from core.agent_build import _agent_deps
+    from core.code_project import requirements_for
+    from core.engine_base import _coerce_dep_list, _deps_from_tail
+    from core.experiment_deps import is_requirement
+
+    for said in ("DEPS: none", "DEPS: None.", "DEPS: (none)", "DEPS: [none]", "DEPS: nothing", "DEPS: n/a", "DEPS:"):
+        assert _agent_deps(f"Done.\n\n{said}") == [], said
+        assert _deps_from_tail(f"\n{said}\n") == [], said
+    assert _coerce_dep_list("none") == [] and _coerce_dep_list(["None"]) == []
+    assert _agent_deps("DEPS: numpy, none") == ["numpy"]
+    for word in ("none", "None", "NONE", "nothing", "n/a", "N/A", "none."):
+        assert not is_requirement(word), word
+    for good in ("nonebot", "none-such", "nothingness", "numpy"):  # a real name that only begins like the word stays
+        assert is_requirement(good), good
+    (tmp_path / "simulate.py").write_text("import numpy\n", encoding="utf-8")
+    assert requirements_for(tmp_path, _agent_deps("DEPS: none")) == ["numpy"]
+    # A list an older FI stored (`deps: ["none"]`), read back on a resume, goes through the install step's split.
+    install, dropped = deps_mod.split_deps(["numpy", "none", "None."], local_modules=[])
+    assert install == ["numpy"] and [d for d, _ in dropped] == ["none", "None."]
+
+
 def test_what_pip_accepts_is_kept_and_what_it_refuses_is_not() -> None:
     from core.agent_build import _agent_deps
     from core.experiment_deps import is_requirement

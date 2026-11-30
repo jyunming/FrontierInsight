@@ -41,6 +41,13 @@ def normalize(name: str) -> str:
 
 
 _URL_RE = re.compile(r"(?:[A-Za-z][A-Za-z0-9+.-]*://|file:)\S+")
+# The words a model types for an empty package list. `none` and `nothing` are also valid names on PyPI (`none` is an
+# unrelated package there), so the parser alone would install them. This is a narrow exception for those words.
+_NOTHING = frozenset({"none", "nothing", "n/a"})
+
+
+def _says_nothing(dep: Any) -> bool:
+    return str(dep).strip().rstrip(".").lower() in _NOTHING
 
 
 def is_requirement(dep: Any) -> bool:
@@ -48,11 +55,12 @@ def is_requirement(dep: Any) -> bool:
     with optional extras, versions and a marker, a direct reference (``name @ url``), or a URL alone
     (``git+https://...``, a wheel's address). A model's prose typed where a package goes (``(none beyond numpy``) is not,
     so it is never written to requirements.txt or given to pip; FI adds every package the code imports itself
-    (``code_project.requirements_for``)."""
+    (``code_project.requirements_for``). Nor is a word for an empty list (``none``), though PyPI has a package of
+    that name."""
     from packaging.requirements import InvalidRequirement, Requirement
 
     text = str(dep).strip()
-    if not text:
+    if not text or _says_nothing(text):
         return False
     if _URL_RE.fullmatch(text):
         return True
@@ -122,6 +130,8 @@ def split_deps(
         seen.add(name)
         if name in local:
             dropped.append((dep, f"is the quest's own file code/{name.replace('-', '_')}.py, not a package"))
+        elif _says_nothing(dep):  # a list stored by an older FI, read back on a resume
+            dropped.append((dep, "is a word for no package, not a package"))
         else:
             install.append(dep)
     return install, dropped
