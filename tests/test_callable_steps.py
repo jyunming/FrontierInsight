@@ -337,7 +337,7 @@ async def test_a_compute_step_after_a_folder_whose_plan_changed_is_refused_befor
 def test_the_step_key_needs_a_commission_and_compute_needs_the_design_folder(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="must name its `commission`"):
         Config(topic="t", step=StepConfig(name="design"))
-    with pytest.raises(ValueError, match="`compute` needs it"):
+    with pytest.raises(ValueError, match="`compute`, `analysis` and `paper` need it"):
         StepConfig(name="compute")
     with pytest.raises(ValueError):
         StepConfig(name="design", stop="later")  # type: ignore[call-arg]

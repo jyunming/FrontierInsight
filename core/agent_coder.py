@@ -187,19 +187,30 @@ def usage_of(reported: Any, turns: Any = None) -> dict[str, int]:
     return out
 
 
-def rounds_summary(quest_root: Path | str) -> dict[str, Any] | None:
+def rounds_held(quest_root: Path | str) -> int:
+    """How many rounds the coding agent's record in ``quest_root`` holds (0 with no readable record)."""
+    try:
+        record = json.loads((Path(quest_root) / ".fi" / "agent_coder.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return 0
+    return len([r for r in (record.get("rounds") or []) if isinstance(r, dict)]) if isinstance(record, dict) else 0
+
+
+def rounds_summary(quest_root: Path | str, *, since: int = 0) -> dict[str, Any] | None:
     """The coding agent's rounds in this quest (``.fi/agent_coder.json``): how many, their seconds, and the tokens the
     program reported, summed over the rounds that reported tokens (``usage_reported_by`` of ``rounds``; a round cut off
     is ``unfinished``). ``None`` when the agent never ran. A step's quest folder holds one step only (a resume goes on as
     the step it started as), so its rounds are that step's. Each round's usage is summed as the program reported it
     for that run: on the Claude CLI a continued session reports the continuing run alone (measured); for the other
-    programs this is not measured. The receipt carries it beside the chat calls: an agent round is not one model call."""
+    programs this is not measured. The receipt carries it beside the chat calls: an agent round is not one model call.
+    ``since``: the rounds the record already held when the step began (a step after the compute step is given the
+    compute step's record), which are not this step's."""
     try:
         record = json.loads((Path(quest_root) / ".fi" / "agent_coder.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
     rounds = [r for r in (record.get("rounds") or []) if isinstance(r, dict)] if isinstance(record, dict) else []
-    ran = [r for r in rounds if r.get("status")]
+    ran = [r for r in rounds[since:] if r.get("status")]
     if not ran:
         return None
     # A round still marked "started" was cut off (FI stopped during it): it counts, with no seconds or usage known.

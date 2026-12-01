@@ -379,13 +379,19 @@ commission: commission.yaml
 # the step ends. `design` writes plan.md and the design; `compute` takes the design of a finished design step and
 # writes and runs the code (a code/experiment.py left in that folder is run as it is), with its checks and repairs,
 # and stops before the analysis; its execution.timeout_s covers the whole step, so the study is sized to what is
-# left after the code and its checks. Each step leaves needs/STEP_RECEIPT.json: how it ended (done, stopped with the
+# left after the code and its checks. `analysis` analyses what a finished compute step measured; `paper` writes the
+# paper from a finished analysis step, checks its claims and citations, and gives the evidence level of the whole
+# study. Each step after the first takes the work of the step before it and keeps that step's records apart, read only,
+# in .fi/earlier/. Each step leaves needs/STEP_RECEIPT.json: how it ended (done, stopped with the
 # reason, returned, paused), what it was given and made, what each of its checks did, the run's result, the
 # model calls and the coding agent's rounds (with the tokens the agent reported), and the
-# sha256 of the receipt of the step before it. A step that would have to go back to an earlier one hands the study
-# back (needs/STUCK.json, return_reason: needs_earlier_step). Two calls, one config each:
-#   step: {name: design}                                          -> python launch.py --config design.yaml
-#   step: {name: compute, after: outputs/<the design quest's id>} -> python launch.py --config compute.yaml
+# sha256 of the receipt of the step before it; the paper step's evidence level counts a break in that chain as a gap.
+# A step that would have to go back to an earlier one hands the study back (needs/STUCK.json,
+# return_reason: needs_earlier_step). Four calls, one config each:
+#   step: {name: design}                                             -> python launch.py --config design.yaml
+#   step: {name: compute, after: outputs/<the design quest's id>}    -> python launch.py --config compute.yaml
+#   step: {name: analysis, after: outputs/<the compute quest's id>}  -> python launch.py --config analysis.yaml
+#   step: {name: paper, after: outputs/<the analysis quest's id>}    -> python launch.py --config paper.yaml
 # step: {name: design}
 
 # Optional: short identifier used in folder names. Defaults to a

@@ -1501,7 +1501,8 @@ class ImproveStageMixin:
         if not self._trace_checks_out():
             return []
         try:
-            return [e for e in _audit_log.read(self.audit.path) if e.get("kind") == "hidden_check"]
+            # The study's whole trace: a step after the compute step reads the events its trace kept.
+            return [e for e in self._chain_events() if e.get("kind") == "hidden_check"]  # type: ignore[attr-defined]
         except Exception:  # noqa: BLE001 -- an unreadable trace names no record, which is a gap, never a pass
             return []
 
@@ -1845,7 +1846,7 @@ class ImproveStageMixin:
         so FI's own computation of expected values is not made (the rules for a check that failed apply)."""
         try:
             return any(e.get("kind") == "node_started" and e.get("node") == "execute"
-                       for e in _audit_log.read(self.audit.path))
+                       for e in self._chain_events())  # type: ignore[attr-defined]
         except Exception:  # noqa: BLE001 -- a trace that cannot be read says nothing ran; the freeze guard still holds
             return False
 
