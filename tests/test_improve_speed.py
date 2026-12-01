@@ -1134,3 +1134,22 @@ def test_a_sample_with_no_settings_times_shows_nothing_saved_on_a_search():
     before = _timed(row=100.0, design=10.0)
     assert sp.study_left(before, sp.Sample(seconds=5.0), {"design"}, 0.9) == 1.0
     assert sp.study_left(before, sp.Sample(seconds=0.0, failed="did not run"), {"design"}, 0.9) == 1.0
+
+
+def test_a_sample_is_priced_from_fi_s_own_timing_of_each_setting() -> None:
+    """One run of the sample costs what FI timed of each of its settings; a setting with no finished timing counts nothing."""
+    cells = [{"n": 1}, {"n": 2}, {"n": 3}]
+    probes = [est.Probe(None, None, {"n": 1}, 10.0), est.Probe(None, None, {"n": 2}, 30.0),
+              est.Probe(None, None, {"n": 3}, 99.0, True)]
+    assert sp.sample_cost_s(cells, probes, runs=1, deterministic=True) == pytest.approx(40.0)
+    assert sp.sample_cost_s([{"n": 4}], probes, runs=1, deterministic=True) == 0.0
+
+
+def test_the_step_costs_too_much_when_six_runs_of_its_sample_pass_8_percent_of_the_study() -> None:
+    """Made-up study of 10,000 s: six runs of a 130 s sample (780 s) stay under its 8%; of a 140 s sample (840 s) do not.
+    A study of no measured length is never priced out."""
+    assert sp.PAID_SAMPLES == 6 and sp.MOST_OF_STUDY == pytest.approx(0.08)
+    assert not sp.costs_too_much(130.0, 10_000.0)
+    assert sp.costs_too_much(140.0, 10_000.0)
+    assert not sp.costs_too_much(0.0, 0.0)
+    assert "more than 8% of the study" in sp.costs_too_much_line(140.0, 10_000.0)

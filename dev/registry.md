@@ -253,7 +253,8 @@ same PR that adds, splits or renames one.
   config `engine.improve_rounds`; each round's row is `criteria.record(..., improve=...)`.
 - `core/improve_speed.py` — the improve loop with the goal of speed, run before the study is sized whenever the padded
   whole-study estimate is at least 10 minutes (`worth_speeding_up`, `WORTH_SPEEDING_UP_S`), and always, before the cut,
-  when the study does not fit.
+  when the study does not fit. A study that fits is not tried when `costs_too_much` (`PAID_SAMPLES` runs of the sample,
+  `sample_cost_s` from FI's timings, against `MOST_OF_STUDY` of the study; `_speed_up_rounds(fits=...)`).
   `sample_cells` (the timed settings plus each known-answer case of the plan), `untimed_cells` (those the study's timing
   never ran, timed first so `bounded_sample` limits each by its own cost), `own_budget_s` (the step's own time, never only
   what the timing left), `numerical_settings` / `coarser_copy` / `COARSER` / `real_values` (when no setting of the plan fits a

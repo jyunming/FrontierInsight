@@ -9,6 +9,7 @@ from tests._engine_text import engine_text
 import asyncio
 import copy
 import json
+import math
 import re
 import sys
 import time
@@ -1275,6 +1276,8 @@ def _every_study_is_long(monkeypatch: pytest.MonkeyPatch, seconds: float = 0.0) 
     from core import improve_speed
 
     monkeypatch.setattr(improve_speed, "WORTH_SPEEDING_UP_S", seconds)
+    # and the price of the step's sample against the study (8% of a real study) never stops it
+    monkeypatch.setattr(improve_speed, "MOST_OF_STUDY", math.inf)
 
 
 async def _slow_search(tmp_path: Path, replies: list[str], monkeypatch: pytest.MonkeyPatch) -> tuple[Engine, Any, AsyncMock]:
@@ -1320,6 +1323,36 @@ async def test_a_search_speed_up_that_changes_a_number_only_away_from_the_scan_i
     assert record["kept"] is False and record["rounds"][0]["outcome"] == "not kept"
     assert "changed" in record["rounds"][0]["reason"]
     assert _WASTE in (eng.quest_root / "code" / "simulate.py").read_text(encoding="utf-8")
+
+
+@pytest.mark.asyncio
+async def test_a_study_that_fits_is_not_sped_up_when_its_sample_costs_too_much_of_it(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A study that fit its time allowed spent half its own length sampling before the model was asked, and kept nothing.
+    A study that fits is not sped up when the sample, priced from FI's own timings, would cost too much of it:
+    no model call, and one line says why."""
+    from core import improve_speed
+
+    eng, runner, chat = await _slow_search(tmp_path, [_speed_reply(_WASTE, _ONCE), "{}"], monkeypatch)
+    monkeypatch.setattr(improve_speed, "MOST_OF_STUDY", 0.08)
+    eng.config.execution.timeout_s = 3600  # the study fits
+    await eng._size_the_run({"iteration": 0}, runner, sys.executable, None)
+    assert chat.await_count == 0
+    assert "The simulation is not sped up: the study fits, and trying a change would take at least" in _log(eng)
+    assert _WASTE in (eng.quest_root / "code" / "simulate.py").read_text(encoding="utf-8")
+
+
+@pytest.mark.asyncio
+async def test_a_study_that_does_not_fit_is_sped_up_whatever_its_sample_costs(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A faster simulation is the only way a study that does not fit gets in: the price of the sample never stops it."""
+    from core import improve_speed
+
+    eng, runner, chat = await _slow_search(tmp_path, [_speed_reply(_WASTE, _ONCE), "{}"], monkeypatch)
+    monkeypatch.setattr(improve_speed, "MOST_OF_STUDY", 0.0)
+    await eng._size_the_run({"iteration": 0}, runner, sys.executable, None)
+    assert chat.await_count >= 1
+    assert "trying a change would take at least" not in _log(eng)
 
 
 _TABLE_SEARCH = (
