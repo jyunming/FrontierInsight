@@ -34,6 +34,7 @@ from typing import TYPE_CHECKING, Any, Iterable, Mapping, Protocol
 
 from core.fi_home import fi_home
 from core.proc_tree import AsyncProcessTree
+from . import proc_tree as _proc_tree
 
 if TYPE_CHECKING:
     from core.skills.mounts import SkillMount
@@ -834,7 +835,7 @@ def _resolve_python_for_version(python_version: str) -> str | None:
         # way to target a version other than sys.executable on Windows.
         py_launcher = shutil.which("py")
         if py_launcher:
-            probe = subprocess.run(
+            probe = _proc_tree.run_quietly(
                 [py_launcher, f"-{python_version}", "-c", "import sys; print(sys.executable)"],
                 capture_output=True, text=True, timeout=15,
             )
@@ -918,7 +919,7 @@ def _build_venv(
     if not with_pip:
         cmd.append("--without-pip")
     cmd.append(str(venv_dir))
-    result = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+    result = _proc_tree.run_quietly(cmd, capture_output=True, text=True, timeout=120)
     if result.returncode != 0:
         raise RuntimeError(
             f"venv creation failed via {resolved} (python_version="

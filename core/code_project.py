@@ -23,6 +23,7 @@ from typing import Any
 
 from . import experiment_deps as _experiment_deps
 from .execution import scrub_secrets
+from . import proc_tree as _proc_tree
 from .proc_tree import ProcessTree as _ProcessTree
 from . import mc_error as _mc_error
 from . import optimise_search as _search
@@ -805,7 +806,7 @@ def pin(python: Path | str, deps: list[str]) -> list[str]:
         "    try:\n        out[n]=metadata.version(n)\n    except Exception:\n        pass\nprint(json.dumps(out))\n"
     )
     try:
-        done = subprocess.run([str(python), "-c", script, json.dumps(sorted(set(names.values())))],
+        done = _proc_tree.run_quietly([str(python), "-c", script, json.dumps(sorted(set(names.values())))],
                               capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120,
                               env=scrub_secrets())
         versions = json.loads(done.stdout.strip().splitlines()[-1]) if done.returncode == 0 else {}
@@ -828,7 +829,7 @@ def _git(code_dir: Path, *args: str, stdin: str | bytes | None = None, env_extra
     # a repository that happens to hold the quest folder (with whatever that repository has uncommitted).
     env = {**scrub_secrets(), "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull,
            "GIT_CEILING_DIRECTORIES": str(Path(code_dir).resolve().parent), **(env_extra or {})}
-    return subprocess.run(
+    return _proc_tree.run_quietly(
         ["git", "-c", "user.name=Frontier Insight", "-c", "user.email=fi@localhost", "-c", "commit.gpgsign=false",
          "-c", "core.autocrlf=false", "-c", f"core.hooksPath={null}", "-c", "core.fsmonitor=false",
          "-c", f"safe.directory={code_dir.as_posix()}", *args],
@@ -1462,13 +1463,13 @@ def verify(quest_root: Path, *, run_timeout_s: float = 900.0, install_timeout_s:
             result["reason"] = "code/ has no run.py or requirements.txt to try"
         else:
             _remove_env(env_dir)
-            subprocess.run([sys.executable, "-m", "venv", str(env_dir)], check=True, capture_output=True, timeout=300)
+            _proc_tree.run_quietly([sys.executable, "-m", "venv", str(env_dir)], check=True, capture_output=True, timeout=300)
             py = env_dir / ("Scripts/python.exe" if sys.platform == "win32" else "bin/python")
             wanted = [ln for ln in (code_dir / REQUIREMENTS).read_text(encoding="utf-8").split("\n") if ln.strip()]
             step = "installing requirements.txt"
             if wanted:
                 # Packages' install hooks and run.py are code FI did not write: they run without FI's API keys.
-                done = subprocess.run([str(py), "-m", "pip", "install", "-q", "-r", str(code_dir / REQUIREMENTS)],
+                done = _proc_tree.run_quietly([str(py), "-m", "pip", "install", "-q", "-r", str(code_dir / REQUIREMENTS)],
                                       capture_output=True, text=True, encoding="utf-8", errors="replace",
                                       timeout=install_timeout_s, env=scrub_secrets())
                 if done.returncode != 0:

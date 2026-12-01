@@ -272,7 +272,7 @@ class ProcessTree:
                 _log.warning("processes started by %s were still running %.0f s after being stopped",
                              self.proc.args, _DESCENDANT_WAIT_S)
         else:
-            subprocess.run(
+            run_quietly(
                 ["taskkill", "/F", "/T", "/PID", str(self.proc.pid)],
                 capture_output=True, stdin=subprocess.DEVNULL, check=False,
             )
@@ -427,7 +427,7 @@ class AsyncProcessTree:
             # exited program's pid could already name another process, and there is no tree to walk from it.
             try:
                 await asyncio.to_thread(
-                    subprocess.run, ["taskkill", "/F", "/T", "/PID", str(self.proc.pid)],
+                    run_quietly, ["taskkill", "/F", "/T", "/PID", str(self.proc.pid)],
                     capture_output=True, stdin=subprocess.DEVNULL, check=False,
                 )
             finally:
@@ -508,6 +508,15 @@ def _is_real(proc: Any) -> bool:
 
 # Windows: start a console program without a console window of its own.
 _NO_WINDOW = 0x08000000 if os.name == "nt" else 0
+
+
+def run_quietly(*args: Any, **kwargs: Any) -> subprocess.CompletedProcess:
+    """``subprocess.run`` for a program a study starts (git, the quest's Python, pip, a font query): on Windows with a
+    hidden console of its own (CREATE_NO_WINDOW), never the console of the process that started FI. When that console
+    is gone (a launcher whose shell was closed) a program started into it cannot start at all (3221225794,
+    0xC0000142), which hid code/'s history and the package query for the rest of a run."""
+    kwargs["creationflags"] = (kwargs.get("creationflags") or 0) | _NO_WINDOW
+    return subprocess.run(*args, **kwargs)
 
 
 def run_tree(argv: list[str], *, timeout: float, cwd: str | None = None) -> subprocess.CompletedProcess:
