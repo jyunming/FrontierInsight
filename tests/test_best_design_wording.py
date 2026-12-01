@@ -145,3 +145,24 @@ def test_the_writer_is_told_the_heading_is_fis(monkeypatch) -> None:
     monkeypatch.setattr(report, "records", lambda _root: {"best_design": _best(), "optimum_check": None})
     note = report.write_note(Path("."))
     assert f'"{report.HEADING}"' in note and "do not give a section of your own that heading" in note
+
+
+def test_the_writer_is_told_a_search_s_best_value_is_only_a_bound(monkeypatch) -> None:
+    """A paper called a hypothesis refuted because a search found no value past a level, while FI's own check said the
+    starting points disagreed: the best a search reached never shows that nothing does better."""
+    monkeypatch.setattr(report, "records", lambda _root: {"best_design": _best(), "optimum_check": None})
+    note = report.write_note(Path("."))
+    assert "a lower bound on the largest value" in note and "a hypothesis that one exists is refuted" in note
+    assert "starting points found different best designs" not in note
+    lowest = _best()
+    lowest["objective"]["direction"] = "minimise"
+    monkeypatch.setattr(report, "records", lambda _root: {"best_design": lowest, "optimum_check": None})
+    assert "an upper bound on the smallest value" in report.write_note(Path("."))
+
+
+def test_the_writer_is_told_when_the_starting_points_disagreed(monkeypatch) -> None:
+    check = {"verdict": "verified", "passed": False,
+             "checks": {"starts": {"status": "failed", "says": "the starting points found different designs"}}}
+    monkeypatch.setattr(report, "records", lambda _root: {"best_design": _best(), "optimum_check": check})
+    note = report.write_note(Path("."))
+    assert "starting points found different best designs, so even the search's own best is not settled" in note
