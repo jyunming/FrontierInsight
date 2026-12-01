@@ -48,10 +48,6 @@ ROUNDING = 1e-6
 #: A study that fits the time allowed and that FI expects to take less than this (padded, the whole study) is not sped
 #: up: the step would cost about as much time as it could save. A study that does not fit is always sped up first.
 WORTH_SPEEDING_UP_S = 600.0
-#: The most of the study's padded estimate the step spends timing and sampling (what it pays before the model is asked
-#: and for each round's sample). Over the stored studies that fit and entered the step, the ones that came out ahead spent
-#: at most 18% before the model; the two that spent more (a third and a half of the study) both came out behind.
-MOST_OF_STUDY = 2 * MIN_SAVING
 
 
 def worth_speeding_up(padded_s: float | None, fits: bool = True) -> bool:
@@ -202,12 +198,9 @@ def own_budget_s(budget_s: float, padded_s: float, limit_s: float, frac: float) 
     """The time the step may spend timing and sampling: what the study's timing left it, and never less than the least
     of the share of the time allowed the timing itself is given (``engine.pilot_timeout_frac``) and the least saving FI
     keeps on the study (:data:`MIN_SAVING` of its padded estimate). The timing of a slow study spends its whole share,
-    so the step used to get about nothing of its own. Never more than :data:`MOST_OF_STUDY` of the study: what the timing
-    leaves comes from the time allowed, and on a study far shorter than that it let the step spend half the study before
-    a change was even proposed."""
-    padded = max(0.0, float(padded_s))
-    own = min(max(0.0, float(frac)) * max(0.0, float(limit_s)), MIN_SAVING * padded)
-    return min(max(max(0.0, float(budget_s)), own), MOST_OF_STUDY * padded)
+    so the step used to get about nothing of its own."""
+    own = min(max(0.0, float(frac)) * max(0.0, float(limit_s)), MIN_SAVING * max(0.0, float(padded_s)))
+    return max(max(0.0, float(budget_s)), own)
 
 
 def numerical_settings(protocol: dict[str, Any] | None) -> dict[str, str]:
