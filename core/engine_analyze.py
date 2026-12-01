@@ -627,7 +627,7 @@ class AnalyzeStageMixin:
                    and exec_result.get("returncode") in (0, None) and not exec_result.get("timed_out")
                    and any(True for _ in _numeric_oracle.flatten_numbers(state.get("result_json"), keep_zero=True)))
             verdicts = (_controls.judge(controls, derived, _reported.read_record(self.quest_root), protocol,
-                                        repeated=repeated) if ran
+                                        repeated=repeated, once=_controls.runs_once(self.quest_root)) if ran
                         else _controls.not_judged(controls, "the run gave no results to judge it on"))
         for v in verdicts:
             say = self._log.warning if v["verdict"] == _controls.FAILED else self._log.info

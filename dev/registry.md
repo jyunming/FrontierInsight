@@ -440,7 +440,8 @@ same PR that adds, splits or renames one.
   `reference_values.grid_settings`: where `raw/trials.json` holds the quantity, the mean check's own rule,
   `mc_error.statistic` / `mean_verdict`, so a declared proportion is judged on its binomial interval and fewer than
   `MIN_TRIALS` trials decide nothing, a study that does not repeat its trials (`mc_error.quest_repeats_trials`) on its
-  value; a derived setting may also list the study's constants; else the value of
+  value; a study FI ran once per setting (`runs_once`: the code that ran defines `run_cell` only, one value per setting in
+  the record) read as random, on its one value as `MATCHES_ONE` / `MISSES_ONE`, not confirmed, a miss counted by `failed`; a derived setting may also list the study's constants; else the value of
   `data/results/derived.json` alone; a covered setting with no value makes the control `not decided` and is named, as do a study with more settings
   than `reference_values.MAX_CHECKED_SETTINGS` and several records of one setting that the plan's constants
   (`reference_values.held_values`) do not tell apart, never the first one listed;

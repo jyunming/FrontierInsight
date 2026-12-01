@@ -431,3 +431,99 @@ def test_a_control_survives_the_plan_file_and_the_contract_places_it_without_a_g
     c = contract.from_design(parsed.design)
     assert c.checks.controls == tuple(design["protocol"]["controls"])
     assert not any("controls" in g for g in c.gaps)
+
+
+# ---- a study FI ran once per setting while the plan's words read it as random ----------------------------------------
+
+
+def _once_judge(values: list[float]) -> dict[str, Any]:
+    once = {**_protocol(), "runs_per_setting": 1}
+    control = ctl.normalize([POSITIVE], once)[0][0]  # type: ignore[index]
+    return ctl.judge([control], {}, _cells({("off", 100): values}), once, repeated=True, once=True)[0]
+
+
+def test_one_value_of_a_once_per_setting_study_read_as_random_is_judged_and_marked_not_confirmed() -> None:
+    match, miss = _once_judge([0.52]), _once_judge([0.3])
+    assert match["verdict"] == ctl.MATCHES_ONE and miss["verdict"] == ctl.MISSES_ONE
+    assert ctl.words(match).startswith("Matches at one value, not confirmed")
+    assert ctl.words(miss).startswith("Misses at one value, not confirmed")
+    assert ctl.failed([miss]) == [miss] and ctl.failed([match]) == []
+    (_t, s_match), = ctl.quality_rows({"judgements": [{"controls": [match]}]})
+    (t_miss, s_miss), = ctl.quality_rows({"judgements": [{"controls": [miss]}]})
+    assert s_match == "left out" and s_miss == "not fixed" and t_miss[:220].startswith("Misses at one value")
+
+
+def test_trials_of_a_random_study_are_still_judged_by_the_mean_rule_when_fi_ran_them_once_each() -> None:
+    # several values at a setting are trials: the one-value rule never applies to them
+    assert _once_judge(_spread(0.5, 0.01, n=4))["verdict"] == ctl.NOT_DECIDED
+
+
+def _record(root: Path, values: dict[tuple[str, int], list[float]], code: str) -> None:
+    """The run's records: the trials' record and its ledger, whose entry is the one the code defines (``run_trial`` if
+    any), and the code as it ran."""
+    (root / "raw").mkdir(parents=True, exist_ok=True)
+    (root / "code").mkdir(parents=True, exist_ok=True)
+    (root / "code" / "simulate.py").write_text(code, encoding="utf-8")
+    entry = "run_trial" if "def run_trial" in code else "run_cell"
+    (root / "raw" / "ledger.jsonl").write_text("".join(
+        json.dumps({"event": "planned", "run_id": "", "cell": f"lid={lid},volume_ml={vol}", "trials": len(vals),
+                    "entry": entry}) + "\n" for (lid, vol), vals in values.items()), encoding="utf-8")
+    cells = [{"cell": c["cell"], "metrics": {"cooling_rate": {"values": c["metrics"]["cooling_rate"]}}}
+             for c in _cells(values)]
+    (root / "raw" / "trials.json").write_text(json.dumps({"schema": "fi.trials/v1", "cells": cells}), encoding="utf-8")
+
+
+@pytest.mark.parametrize("code, values, once", [
+    ("def run_cell(cell):\n    return {}\n", [0.5], True),
+    ("def run_cell(cell):\n    return {}\n", [0.5, 0.51], False),   # two values at a setting: not once
+    ("def run_trial(cell, seed):\n    return {}\n", [0.5], False),  # a random frame, even with one trial in
+])
+def test_fi_reads_once_per_setting_from_the_code_that_ran_and_its_record(tmp_path: Path, code: str,
+                                                                          values: list[float], once: bool) -> None:
+    _record(tmp_path, {("off", 100): values}, code)
+    assert ctl.runs_once(tmp_path) is once
+
+
+@pytest.mark.asyncio
+async def test_a_once_per_setting_study_read_as_random_gets_its_controls_judged_at_one_value(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    eng, state = _quest(tmp_path, centre=0.5)
+    _record(eng.quest_root, {("off", 100): [0.3], ("on", 100): [0.2]}, "def run_cell(cell):\n    return {}\n")
+    monkeypatch.setattr("core.mc_error.quest_repeats_trials", lambda *a, **k: True)  # the words read it as random
+    await eng._node_cross_check(dict(state))
+    v = ctl.read_record(eng.quest_root)["judgements"][0]["controls"][0]
+    assert v["verdict"] == ctl.MISSES_ONE
+    said = _closing_sentence(eng)
+    assert said.lower().count(KIND) == 1, "a miss at one value is named like a failure"
+
+
+def test_fi_reads_once_per_setting_from_the_run_not_from_the_code_as_it_stands(tmp_path: Path) -> None:
+    # the run called run_trial once per setting; the code was changed to run_cell afterwards: one random draw each
+    _record(tmp_path, {("off", 100): [0.5]}, "def run_trial(cell, seed):\n    return {}\n")
+    (tmp_path / "code" / "simulate.py").write_text("def run_cell(cell):\n    return {}\n", encoding="utf-8")
+    assert ctl.runs_once(tmp_path) is False
+    (tmp_path / "raw" / "ledger.jsonl").unlink()
+    assert ctl.runs_once(tmp_path) is False, "no record of the run: not read from the code"
+
+
+def test_a_miss_at_one_value_shows_the_setting_that_misses_and_its_verdict_survives_a_long_name() -> None:
+    once = {**_protocol(), "runs_per_setting": 1}
+    wide = {**POSITIVE, "name": "positive control: " + "the open cup at the smallest volume " * 6,
+            "setting": {"volume_ml": 100}}
+    control = ctl.normalize([wide], once)[0][0]  # type: ignore[index]
+    cells = _cells({("on", 100): [0.5], ("off", 100): [0.9]})
+    v = ctl.judge([control], {}, cells, once, repeated=True, once=True)[0]
+    assert v["verdict"] == ctl.MISSES_ONE
+    text = ctl.words(v)
+    assert "0.9" in text and "FI measured 0.5" not in text, "the setting that misses is the one shown"
+    (row, status), = ctl.quality_rows({"judgements": [{"controls": [v]}]})
+    assert status == "not fixed" and row[:220].startswith("Misses at one value, not confirmed")
+
+
+@pytest.mark.parametrize("trials", ["unknown", {"n": 1}, None, 0, True, 1.5])
+def test_a_planned_count_that_is_not_the_number_one_is_not_once_and_never_stops_the_judging(tmp_path: Path,
+                                                                                           trials: Any) -> None:
+    _record(tmp_path, {("off", 100): [0.5]}, "def run_cell(cell):" + chr(10) + "    return {}" + chr(10))
+    row = {"event": "planned", "run_id": "", "cell": "lid=off,volume_ml=100", "trials": trials, "entry": "run_cell"}
+    (tmp_path / "raw" / "ledger.jsonl").write_text(json.dumps(row) + chr(10), encoding="utf-8")
+    assert ctl.runs_once(tmp_path) is False
