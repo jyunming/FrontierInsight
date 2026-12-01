@@ -508,9 +508,18 @@ def oracle_gaps(data: dict[str, Any], protocol: Any) -> list[str]:
 def too_long_problem(fit: dict[str, Any] | None, said: str) -> str:
     """The sentence of a study handed back as too long, from what FI measured (``too_long_fit``)."""
     if isinstance(fit, dict) and fit.get("seconds_per_setting") is not None and fit.get("settings"):
+        from core.run_estimate import SAFETY, plain_duration
+
+        # One budget, the one the stop's own sentence names, with what FI takes off it said: its margin on its timing and
+        # the time kept for its check at finer settings (core/run_checks.py ``_what_fits``).
+        kept = float(fit.get("kept_s") or 0.0)
         said = (f"FI measured {'at least ' if fit.get('at_least') else 'about '}{float(fit['seconds_per_setting']):g} s "
                 f"for each of the study's {int(fit['settings']):,} settings, and only "
-                f"{int(fit.get('settings_that_fit') or 0):,} of them fit the {float(fit.get('limit_s') or 0) / 3600:g} h allowed")
+                f"{int(fit.get('settings_that_fit') or 0):,} of them fit the "
+                f"{plain_duration(float(fit.get('limit_s') or 0))} allowed, with FI's margin of "
+                f"{float(fit.get('margin') or SAFETY):g} times its timing"
+                + (f" and {plain_duration(kept)} of it kept for FI's check of the best design at finer settings"
+                   if kept > 0 else ""))
     return (f"the study the commission fixes cannot be done in the time allowed ({said or 'FI timed it as too long'}); "
             "FI does not make a commissioned study smaller, so it is handed back")
 
