@@ -1339,6 +1339,8 @@ async def test_a_study_that_fits_is_not_sped_up_when_its_sample_costs_too_much_o
     await eng._size_the_run({"iteration": 0}, runner, sys.executable, None)
     assert chat.await_count == 0
     assert "The simulation is not sped up: the study fits, and trying a change would take at least" in _log(eng)
+    record = json.loads((eng.quest_root / ".fi" / "improve_speed.json").read_text(encoding="utf-8"))
+    assert record["calls"] == 0 and record["sample_price_s"] > 0 and "trying a change would take" in record["stopped"]
     assert _WASTE in (eng.quest_root / "code" / "simulate.py").read_text(encoding="utf-8")
 
 

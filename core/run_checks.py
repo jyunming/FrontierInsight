@@ -3689,7 +3689,7 @@ class RunChecksMixin:
         change's saving on the sample's search designs is weighted against its saving on the scan's settings
         (``improve_speed.study_left``). ``fits``: the study fits the time allowed; it is then not sped up when its sample
         would cost more than a share of the study (``improve_speed.costs_too_much``), priced from FI's own timings before
-        anything is spent and again on the final sample."""
+        the sample is run."""
         import asyncio
 
         from . import changelog as _changelog
@@ -3747,17 +3747,8 @@ class RunChecksMixin:
             # When none of the settings the timing ran fits a sample, and the plan has numerical settings, the sample is
             # made of coarser copies: the settings it never ran are not timed at full size first (each would be given up
             # to a sample's whole share, one after another, for a cost no sample could hold).
-            known = _speed.bounded_sample(cells, probes, runs=runs, deterministic=det, budget_s=budget_s,
-                                          samples=2 + limit)[0]
-            fits_now = bool(known)
-            padded_s = est.seconds * _estimate.SAFETY
-            if fits and known and _speed.costs_too_much(
-                    paid := _speed.sample_cost_s(known, probes, runs=runs, deterministic=det), padded_s):
-                # What the timing already ran prices the sample before anything else is spent on it.
-                why = _speed.costs_too_much_line(paid, padded_s)
-                log.info("[improve] The simulation is not sped up: %s.", why)
-                return {"goal": "speed", "limit_s": limit_s, "rounds": [], "kept": False, "calls": 0, "probes": None,
-                        "stopped": why}
+            fits_now = bool(_speed.bounded_sample(cells, probes, runs=runs, deterministic=det, budget_s=budget_s,
+                                                  samples=2 + limit)[0])
             for cell in _speed.untimed_cells(cells, probes) if fits_now or not numerical else []:
                 left = budget_s - (time.monotonic() - timing_started)
                 if left < 5:
@@ -3831,10 +3822,14 @@ class RunChecksMixin:
                         "stopped": why}
             if fits and _speed.costs_too_much(
                     paid := _speed.sample_cost_s(cells, probes, runs=runs, deterministic=det), est.seconds * _estimate.SAFETY):
+                # Priced on the sample the step would run (after its untimed settings are timed: the sample bounded before
+                # that may keep a costly setting the final one leaves out), before any run of it is paid for.
                 why = _speed.costs_too_much_line(paid, est.seconds * _estimate.SAFETY)
                 log.info("[improve] The simulation is not sped up: %s.", why)
-                return {"goal": "speed", "limit_s": limit_s, "rounds": [], "kept": False, "calls": 0, "probes": None,
-                        "stopped": why}
+                priced = {"goal": "speed", "limit_s": limit_s, "estimate_s": est.seconds * _estimate.SAFETY, "rounds": [],
+                          "kept": False, "calls": 0, "probes": None, "sample_price_s": paid, "stopped": why}
+                self._save_speed_record(priced)
+                return priced
             if why:
                 log.info("[improve] %s; a speed-up is not tried on them.", why[0].upper() + why[1:])
 
