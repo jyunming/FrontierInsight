@@ -18,6 +18,7 @@ import subprocess
 import sys
 from functools import lru_cache
 from pathlib import Path
+from core import proc_tree as _proc_tree
 
 _HAN = "\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\U00020000-\U0002fa1f"
 _KANA = "\u3040-\u30ff\u31f0-\u31ff"
@@ -89,7 +90,7 @@ def _installed_families(lang: str) -> frozenset[str]:
     if exe is None:
         return frozenset()
     try:
-        out = subprocess.run(
+        out = _proc_tree.run_quietly(
             [exe, f":lang={lang}", "family"],
             capture_output=True, text=True, encoding="utf-8", errors="replace",
             timeout=60,

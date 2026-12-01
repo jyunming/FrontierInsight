@@ -35,6 +35,7 @@ from typing import Any
 from . import frozen_protocol as _frozen
 from . import numeric_warnings as _numeric
 from . import record_anchor as _record_anchor
+from . import proc_tree as _proc_tree
 
 #: What an attempt came to. ``process_error``: it crashed or produced no result. ``protocol_mismatch``: it ran something
 #: other than what the protocol fixed. ``oracle_failure``: it did not pass the known-answer checks. ``inconclusive``: it
@@ -158,7 +159,7 @@ def _git_version(repo: Path) -> dict[str, Any] | None:
     code this process loaded."""
     def git(*args: str) -> str | None:
         try:
-            out = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, timeout=5)
+            out = _proc_tree.run_quietly(["git", "-C", str(repo), *args], capture_output=True, text=True, timeout=5)
         except (OSError, subprocess.SubprocessError):
             return None
         return out.stdout.strip() if out.returncode == 0 else None

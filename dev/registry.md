@@ -717,7 +717,9 @@ same PR that adds, splits or renames one.
   started suspended inside its own Job Object that kills on close; POSIX: its own session and process group), then
   waits until all of it is gone. `AsyncProcessTree` is the same around `asyncio.create_subprocess_exec`
   (`await AsyncProcessTree.start(...)`, `await kill()`, `await aclose()` in a `finally` for cancellation; a test's
-  stand-in process gets no job or group). `run_tree` is `subprocess.run(capture_output=True, timeout=)` on a
+  stand-in process gets no job or group). `run_quietly` is `subprocess.run` with a hidden console of the program's own
+  on Windows (CREATE_NO_WINDOW), for every short program a study starts (git, the quest's Python, venv, pip, taskkill):
+  started into the launcher's console, it cannot start once that console is gone (3221225794). `run_tree` is `subprocess.run(capture_output=True, timeout=)` on a
   `ProcessTree` (the paper's pandoc + LaTeX in `PaperGenerator._run_pandoc`, the browser fallback's pandoc and
   browser in `_html_pdf._run`, the poster's LaTeX engine in `generation/poster.py::_run`). Used where a timeout or a cancellation must stop a whole tree:
   `scripts/import_scientist_skills.py` (`_git`), `generation/_office_pdf.py` (`_run`), `core/engine.py`

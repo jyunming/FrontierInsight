@@ -30,6 +30,7 @@ import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterable, Mapping
+from . import proc_tree as _proc_tree
 
 # The distribution name at the start of a requirement ("numpy>=1.26", "scikit-learn[all]", "pkg ; python_version>..").
 _NAME_RE = re.compile(r"^\s*([A-Za-z0-9][A-Za-z0-9._-]*)")
@@ -536,7 +537,7 @@ def env_packages(python: Path | str, dists: Iterable[str], modules: Iterable[str
     try:
         from .execution import scrub_secrets  # noqa: PLC0415 -- the query imports the quest's packages: no FI keys
 
-        done = subprocess.run([str(python), "-c", _ENV_QUERY, json.dumps({"dists": names, "modules": mods})],
+        done = _proc_tree.run_quietly([str(python), "-c", _ENV_QUERY, json.dumps({"dists": names, "modules": mods})],
                               capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60,
                               env=scrub_secrets())
         if done.returncode != 0:

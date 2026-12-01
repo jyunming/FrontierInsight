@@ -50,6 +50,7 @@ from pathlib import Path
 from core.skills import approval, selftest_cache
 from core.skills.base import EXTERNAL_SOURCE, SELFTEST_PY, Skill, SkillState, Status
 from core.skills.selftest_cache import SelftestCache
+from .. import proc_tree as _proc_tree
 
 _log = logging.getLogger("fi.skills")
 
@@ -450,7 +451,7 @@ def run_selftest(skill: Skill, *, timeout_s: int | None = None) -> tuple[bool, s
             # An absolute path to the real skill, for a test that wants its
             # installed location rather than this scratch copy.
             env["SKILL_DIR"] = str(skill.path)
-            proc = subprocess.run(
+            proc = _proc_tree.run_quietly(
                 [sys.executable, str(work / SELFTEST_PY)],
                 cwd=str(work),
                 env=env,
