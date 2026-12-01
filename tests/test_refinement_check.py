@@ -3,6 +3,7 @@
 nothing; an error is judged against the result's spread over the study, never against a value near zero."""
 from __future__ import annotations
 
+import asyncio
 import json
 import math
 from pathlib import Path
@@ -310,3 +311,179 @@ def test_a_setting_whose_headline_key_is_absent_at_every_level_is_not_converged_
     # known positive: every setting returning the headline still converges
     fine = {"gap=1": [{"width": 5.0}, {"width": 5.001}, {"width": 5.0005}], "gap=4": runs["gap=4"]}
     assert rc.judge(SETTING, fine, {"width": 30.0}, {"width"})["verdict"] == "converged"
+
+
+@pytest.mark.asyncio
+async def test_the_settings_run_again_beside_each_other_each_with_its_own_files(monkeypatch, tmp_path: Path) -> None:
+    (tmp_path / "code").mkdir()
+    (tmp_path / "code" / "simulate.py").write_text("def run_cell(cell):\n    return {}\n", encoding="utf-8")
+    (tmp_path / "raw").mkdir()
+    cells = [{"cell": {"gap_mm": g, "step_mm": 0.1}, "metrics": {"width": {"values": [10.0 * g]}}}
+             for g in (1.0, 2.0, 3.0, 4.0)]
+    (tmp_path / "raw" / "trials.json").write_text(json.dumps({"cells": cells}), encoding="utf-8")
+    running, most, names_used = [0], [0], []
+
+    async def fake_time_one(executor, python, quest_root, module, cell, **kw):  # noqa: ANN001
+        names_used.append(kw["name"])
+        running[0] += 1
+        most[0] = max(most[0], running[0])
+        await asyncio.sleep(0.05 if cell["gap_mm"] == 1.0 else 0.01)  # the first setting chosen finishes last
+        running[0] -= 1
+        return run_estimate.Probe(None, None, dict(cell), 1.0, trials=[{"width": 10.0 * cell["gap_mm"]}]), ""
+
+    monkeypatch.setattr(run_estimate, "_time_one", fake_time_one)
+    protocol, _why = plan.normalize_protocol(dict(PROTOCOL))
+    said: list[str] = []
+    record = await rc.run(None, "python", tmp_path, protocol, deterministic=True, timeout_s=60, env=None,
+                          thresholds=None, in_each_run=None, names={"width"}, at_once=4, progress=said.append)
+    alone = await rc.run(None, "python", tmp_path, protocol, deterministic=True, timeout_s=60, env=None,
+                         thresholds=None, in_each_run=None, names={"width"})
+    step = record["settings"]["step_mm"]
+    assert most[0] > 1, "the settings chosen run beside each other"
+    assert len(set(names_used)) == len(names_used) // 2, "each run beside the others has its own trial files"
+    assert len(said) == step["settings_chosen"] and said[-1].startswith(f"{step['settings_chosen']} of ")
+    # The same record as one at a time, in the order the settings were chosen, whichever finished first.
+    assert record["settings"] == alone["settings"]
+
+
+@pytest.mark.asyncio
+async def test_fis_harness_is_not_written_again_while_a_run_beside_may_read_it(monkeypatch, tmp_path: Path) -> None:
+    from core import trial_runner
+
+    harness = tmp_path / trial_runner.HARNESS_PATH
+    harness.parent.mkdir(parents=True, exist_ok=True)
+    harness.write_text(trial_runner.HARNESS_SOURCE, encoding="utf-8")
+    before = harness.stat().st_mtime_ns
+
+    async def no_run(*a, **kw):  # noqa: ANN002, ANN003
+        return type("R", (), {"returncode": 1, "timed_out": False, "stderr": ""})()
+
+    monkeypatch.setattr(run_estimate._outside, "execute_keeping_only_finished", no_run)
+    await run_estimate._time_one(None, "python", tmp_path, "code/simulate.py", {"a": 1}, runs=1, deterministic=True,
+                                 timeout_s=5, env=None, thresholds=None)
+    assert harness.stat().st_mtime_ns == before
+    harness.write_text("old harness", encoding="utf-8")
+    await run_estimate._time_one(None, "python", tmp_path, "code/simulate.py", {"a": 1}, runs=1, deterministic=True,
+                                 timeout_s=5, env=None, thresholds=None)
+    assert harness.read_text(encoding="utf-8") == trial_runner.HARNESS_SOURCE
+    harness.write_bytes(bytes([255, 254, 0]) + b" not text")
+    await run_estimate._time_one(None, "python", tmp_path, "code/simulate.py", {"a": 1}, runs=1, deterministic=True,
+                                 timeout_s=5, env=None, thresholds=None)
+    assert harness.read_text(encoding="utf-8") == trial_runner.HARNESS_SOURCE
+
+
+def _study(tmp_path: Path) -> None:
+    (tmp_path / "code").mkdir()
+    (tmp_path / "code" / "simulate.py").write_text("def run_cell(cell):\n    return {}\n", encoding="utf-8")
+    (tmp_path / "raw").mkdir()
+    cells = [{"cell": {"gap_mm": g, "step_mm": 0.1}, "metrics": {"width": {"values": [10.0 * g]}}}
+             for g in (1.0, 2.0, 3.0, 4.0)]
+    (tmp_path / "raw" / "trials.json").write_text(json.dumps({"cells": cells}), encoding="utf-8")
+
+
+@pytest.mark.asyncio
+async def test_each_run_again_is_from_its_own_copy_giving_back_only_its_result_file(monkeypatch, tmp_path: Path) -> None:
+    from core import outside_run
+
+    _study(tmp_path)
+    seen: list[Any] = []
+
+    async def fake_time_one(executor, python, quest_root, module, cell, **kw):  # noqa: ANN001
+        seen.append(executor)
+        return run_estimate.Probe(None, None, dict(cell), 1.0, trials=[{"width": 10.0 * cell["gap_mm"]}]), ""
+
+    monkeypatch.setattr(run_estimate, "_time_one", fake_time_one)
+    protocol, _why = plan.normalize_protocol(dict(PROTOCOL))
+    await rc.run(None, "python", tmp_path, protocol, deterministic=True, timeout_s=60, env=None, thresholds=None,
+                 in_each_run=None, names={"width"}, at_once=4)
+    assert seen and all(isinstance(e, outside_run.OutsideExecutor) and e._only_named for e in seen)
+
+
+@pytest.mark.asyncio
+async def test_no_run_starts_once_the_time_is_up_and_one_error_stays_with_its_setting(monkeypatch,
+                                                                                      tmp_path: Path) -> None:
+    _study(tmp_path)
+    called: list[dict[str, Any]] = []
+
+    async def fake_time_one(executor, python, quest_root, module, cell, **kw):  # noqa: ANN001
+        called.append(dict(cell))
+        if cell["gap_mm"] == 2.0:
+            raise OSError("disk full")
+        return run_estimate.Probe(None, None, dict(cell), 1.0, trials=[{"width": 10.0 * cell["gap_mm"]}]), ""
+
+    monkeypatch.setattr(run_estimate, "_time_one", fake_time_one)
+    protocol, _why = plan.normalize_protocol(dict(PROTOCOL))
+    record = await rc.run(None, "python", tmp_path, protocol, deterministic=True, timeout_s=600, env=None,
+                          thresholds=None, in_each_run=None, names={"width"}, at_once=4)
+    step = record["settings"]["step_mm"]
+    assert step["not_run"] == 1 and "could not run it" in step["could_not_run"][0] and "disk full" in step["could_not_run"][0]
+    assert step["settings_run"] == step["settings_chosen"] - 1, "the other settings ran to the end"
+    called.clear()
+    late = await rc.run(None, "python", tmp_path, protocol, deterministic=True, timeout_s=0, env=None,
+                        thresholds=None, in_each_run=None, names={"width"}, at_once=4)
+    assert not called, "nothing starts once the time for the check is up"
+    assert "ran out" in late["settings"]["step_mm"]["could_not_run"][0]
+
+
+@pytest.mark.asyncio
+async def test_a_run_stopped_for_its_time_still_says_how_much_memory_it_held(monkeypatch, tmp_path: Path) -> None:
+    async def timed_out(*a, **kw):  # noqa: ANN002, ANN003
+        return type("R", (), {"returncode": None, "timed_out": True, "stderr": "", "peak_mb": 900.0})()
+
+    monkeypatch.setattr(run_estimate._outside, "execute_keeping_only_finished", timed_out)
+    probe, _why = await run_estimate._time_one(None, "python", tmp_path, "code/simulate.py", {"a": 1}, runs=1,
+                                               deterministic=True, timeout_s=5, env=None, thresholds=None)
+    assert probe is not None and probe.at_least and probe.peak_mb == 900.0
+
+
+@pytest.mark.asyncio
+async def test_a_run_from_its_own_copy_is_not_cleaned_up_again_in_the_quest_folder(monkeypatch, tmp_path: Path) -> None:
+    from core import outside_run
+
+    async def must_not(*a, **kw):  # noqa: ANN002, ANN003
+        raise AssertionError("a cleanup of the quest folder around a run from its own copy")
+
+    monkeypatch.setattr(run_estimate._outside, "execute_keeping_only_finished", must_not)
+    box = outside_run.OutsideExecutor(None, tmp_path, only_named=True)
+    ran: list[list[str]] = []
+
+    async def execute(cmd, *, cwd, timeout_s, env=None):  # noqa: ANN001
+        ran.append(cmd)
+        return type("R", (), {"returncode": None, "timed_out": True, "stderr": "", "peak_mb": None})()
+
+    box.execute = execute  # type: ignore[method-assign]
+    probe, _why = await run_estimate._time_one(box, "python", tmp_path, "code/simulate.py", {"a": 1}, runs=1,
+                                               deterministic=True, timeout_s=5, env=None, thresholds=None)
+    assert ran and probe is not None and probe.at_least
+
+
+@pytest.mark.asyncio
+async def test_the_first_runs_get_the_share_of_the_runs_beside_them_and_the_shared_folder_is_settled(
+        monkeypatch, tmp_path: Path) -> None:
+    from core import outside_run
+
+    _study(tmp_path)
+    allowed: list[int] = []
+    settled: list[bool] = []
+
+    async def fake_time_one(executor, python, quest_root, module, cell, **kw):  # noqa: ANN001
+        allowed.append(kw["timeout_s"])
+        return run_estimate.Probe(None, None, dict(cell), 1.0, trials=[{"width": 10.0 * cell["gap_mm"]}]), ""
+
+    async def settle(self) -> None:  # noqa: ANN001
+        settled.append(True)
+
+    def bad_line(line: str) -> None:
+        raise ValueError("no log")
+
+    monkeypatch.setattr(run_estimate, "_time_one", fake_time_one)
+    monkeypatch.setattr(outside_run.OutsideExecutor, "settle", settle)
+    protocol, _why = plan.normalize_protocol(dict(PROTOCOL))
+    record = await rc.run(None, "python", tmp_path, protocol, deterministic=True, timeout_s=600, env=None,
+                          thresholds=None, in_each_run=None, names={"width"}, at_once=4, progress=bad_line)
+    step = record["settings"]["step_mm"]
+    runs = len(step["levels"]) * step["settings_chosen"]
+    # Four settings run beside each other: the first run may take four of the shares, not the one share of one at a time.
+    assert allowed[0] >= int(600 * 4 / runs) - 1 > int(600 / runs)
+    assert settled == [True], "what a stopped run left in the shared folder is settled once the runs are done"
+    assert step["settings_run"] == step["settings_chosen"], "a progress line that fails does not stop the check"

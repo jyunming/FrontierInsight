@@ -1473,7 +1473,8 @@ class ImproveStageMixin:
             record = await self._await_with_heartbeat(_refine.run(
                 self.executor, python, self.quest_root, protocol, deterministic="run_trial" not in _trial_runner.entries(self.quest_root / "code" / "simulate.py"),
                 timeout_s=timeout, env=env, thresholds=protocol.get("thresholds") or {},
-                in_each_run=inside, names=names),
+                in_each_run=inside, names=names, at_once=self._settings_at_once(),
+                progress=lambda line: self._log.info("[execute] %s", line)),
                 label="running the headline results again at finer numerical settings")
             _refine.write(self.quest_root, record)
         except Exception as e:  # noqa: BLE001 -- the run itself succeeded; this check must not end the quest

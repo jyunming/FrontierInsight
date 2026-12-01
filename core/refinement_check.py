@@ -29,18 +29,21 @@ evidence (:func:`evidence_gaps`). It never stops the quest.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import math
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from . import criteria as _criteria
+from . import execution as _execution
 from . import hidden_check as _hidden
 from . import in_run as _in_run
 from . import optimisation_plan as _optim
 from . import optimum_check as _optimum
+from . import outside_run as _outside
 from . import trial_runner as _trial_runner
 
 RECORD = "needs/REFINEMENT_CHECK.json"
@@ -239,8 +242,10 @@ def judge(setting: dict[str, Any], runs: dict[str, list[dict[str, float]]], spre
 
 async def run(executor: Any, python: Path | str, quest_root: Path, protocol: dict[str, Any], *, deterministic: bool,
               timeout_s: int, env: dict[str, str] | None, thresholds: dict[str, Any] | None,
-              in_each_run: dict[str, list[Any]] | None, names: set[str]) -> dict[str, Any]:
-    """Run the settings :func:`pick_cells` chooses again at every level of each numerical setting and judge them."""
+              in_each_run: dict[str, list[Any]] | None, names: set[str], at_once: int = 1,
+              progress: Callable[[str], None] | None = None) -> dict[str, Any]:
+    """Run the settings :func:`pick_cells` chooses again at every level of each numerical setting and judge them:
+    ``at_once`` settings beside each other, ``progress`` told one plain line as each setting is done."""
     from . import run_estimate as _estimate  # one setting through the harness, outside FI's record (as when timed)
 
     quest_root = Path(quest_root)
@@ -258,28 +263,79 @@ async def run(executor: Any, python: Path | str, quest_root: Path, protocol: dic
         cells = []
     chosen = pick_cells(cells, names)
     spread = spreads(cells)
+    # Each setting chosen is run at the study's level, then at each finer one (a level that fails ends that setting: a
+    # finer one would cost more and could not be judged), and the settings run beside each other like the study's own
+    # settings: ``at_once`` at a time, fewer when the computer's memory would not hold them (core/execution.py).
+    slots = max(1, int(at_once or 1))
+    gate = _execution.SettingsGate(slots)
+    run_env = _execution.threads_beside(env, slots, _execution.quest_cores(executor)) if slots > 1 else env
+    # Each run from a copy of the code outside the quest folder, giving back only the result file FI named: runs beside
+    # each other never read or remove what another wrote, and none of them changes the study's own files
+    # (core/outside_run.py; the study's shared folder of kept values is shared as the study's own settings share it).
+    box = _outside.OutsideExecutor(executor, quest_root, only_named=True)
     # The time is shared by what is left: a finer level costs more than the study's own, and gets what the coarser runs
-    # did not use (one equal share each would run out first at the finest level).
+    # did not use (one equal share each would run out first at the finest level). With n runs running together (as many
+    # as the memory lets run now, not the slots asked for), each may take n shares, never past the end.
     left = sum(len(s["levels"]) for s in wanted.values()) * max(1, len(chosen))
     deadline = time.monotonic() + timeout_s
-    for name, setting in wanted.items():
-        runs: dict[str, list[dict[str, float]]] = {}
-        failed: list[str] = []
-        for cell in chosen:
-            got: list[dict[str, float]] = []
-            for i, level in enumerate(setting["levels"]):
-                each = max(5, int((deadline - time.monotonic()) / max(1, left)))
+    jobs = [(name, k, cell) for name in wanted for k, cell in enumerate(chosen)]
+    got_by: dict[tuple[str, int], list[dict[str, float]]] = {}
+    failed_by: dict[tuple[str, int], str] = {}
+    finished = 0
+    started = time.monotonic()
+
+    async def one(j: int, name: str, k: int, cell: dict[str, Any]) -> None:
+        nonlocal left, finished
+        setting = wanted[name]
+        got: list[dict[str, float]] = []
+        for i, level in enumerate(setting["levels"]):
+            probe, why = None, ""
+            async with gate.slot():
+                remaining = deadline - time.monotonic()
                 left -= 1
-                probe, why = await _estimate._time_one(
-                    executor, python, quest_root, "code/simulate.py", {**cell, name: level}, runs=1, deterministic=True,
-                    timeout_s=each, env=env, thresholds=thresholds, in_each_run=in_each_run, name="refine")
-                if probe is None or probe.at_least or not probe.trials:
-                    failed.append(f"{_trial_runner.cell_key(cell)} at {name}={level}: {why or 'did not finish in time'}")
-                    left -= len(setting["levels"]) - i - 1
-                    break
-                got.append(_flat(probe.trials[0]))
-            if len(got) == len(setting["levels"]):
-                runs[_trial_runner.cell_key(cell)] = got
+                if remaining < 5:
+                    why = "the time for this check ran out before it started"
+                else:
+                    # The runs that will run together: the slots, no more than the settings not yet done, and once
+                    # a run's memory is known no more than the memory holds (core/execution.py at_once_for_memory).
+                    lanes = _execution.at_once_for_memory(min(slots, max(1, len(jobs) - finished)), gate.per_setting_mb)
+                    each = max(5, min(int(remaining), int(remaining * max(1, lanes) / max(1, left + 1))))
+                    try:
+                        # Each run its own files (the name): runs beside each other would overwrite one another's.
+                        probe, why = await _estimate._time_one(
+                            box, python, quest_root, "code/simulate.py", {**cell, name: level}, runs=1,
+                            deterministic=True, timeout_s=each, env=run_env, thresholds=thresholds,
+                            in_each_run=in_each_run, name=f"refine_{j}_{i}")
+                    except Exception as e:  # noqa: BLE001 -- one setting that could not be run is that setting's gap
+                        probe, why = None, f"FI could not run it ({e!r})"
+            if probe is not None:
+                gate.note(probe.peak_mb)
+            if probe is None or probe.at_least or not probe.trials:
+                failed_by[(name, k)] = f"{_trial_runner.cell_key(cell)} at {name}={level}: {why or 'did not finish in time'}"
+                left -= len(setting["levels"]) - i - 1
+                break
+            got.append(_flat(probe.trials[0]))
+        if len(got) == len(setting["levels"]):
+            got_by[(name, k)] = got
+        finished += 1
+        if progress is not None:
+            try:
+                progress(f"{finished} of {len(jobs)} setting(s) run again at the finer numerical settings "
+                         f"({(time.monotonic() - started) / 60:.0f} min so far)")
+            except Exception:  # noqa: BLE001 -- a line not written never stops the check
+                pass
+
+    try:
+        async with asyncio.TaskGroup() as group:
+            for j, (name, k, cell) in enumerate(jobs):
+                group.create_task(one(j, name, k, cell))
+    finally:
+        # What a run stopped for its time beside others left in the shared folder (a lock, a half-written file).
+        await box.settle()
+    for name, setting in wanted.items():
+        # In the order the settings were chosen, whichever finished first.
+        runs = {_trial_runner.cell_key(cell): got_by[(name, k)] for k, cell in enumerate(chosen) if (name, k) in got_by}
+        failed = [failed_by[(name, k)] for k in range(len(chosen)) if (name, k) in failed_by]
         verdict = judge(setting, runs, spread, names)
         record["settings"][name] = {"levels": setting["levels"], "from": setting["from"],
                                     "tolerance": setting["tolerance"], "settings_run": len(runs),

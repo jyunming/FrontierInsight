@@ -664,7 +664,14 @@ async def _time_one(
     at what the run will ask of it)."""
     work = quest_root / ".fi" / "trials"
     work.mkdir(parents=True, exist_ok=True)
-    (quest_root / _tr.HARNESS_PATH).write_text(_tr.HARNESS_SOURCE, encoding="utf-8")
+    harness = quest_root / _tr.HARNESS_PATH
+    # Written only when it is not already FI's: a run started beside this one may be reading it now.
+    try:
+        same = harness.read_text(encoding="utf-8") == _tr.HARNESS_SOURCE
+    except (OSError, ValueError):  # missing, unreadable, or not text: written again
+        same = False
+    if not same:
+        harness.write_text(_tr.HARNESS_SOURCE, encoding="utf-8")
     spec, out = work / f"{name}.json", work / f"{name}.out.jsonl"
     out.unlink(missing_ok=True)
     key = _tr.cell_key(cell)
@@ -680,9 +687,14 @@ async def _time_one(
                                 **({"stop_after_s": TIMING_LATER_S} if n > 1 else {})},
                                default=str), encoding="utf-8")
     t0 = time.monotonic()
-    result = await _outside.execute_keeping_only_finished(
-        executor, [str(python), _tr.HARNESS_PATH.as_posix(), spec.relative_to(quest_root).as_posix(),
-                   out.relative_to(quest_root).as_posix()], cwd=quest_root, timeout_s=timeout_s, env=env)
+    cmd = [str(python), _tr.HARNESS_PATH.as_posix(), spec.relative_to(quest_root).as_posix(),
+           out.relative_to(quest_root).as_posix()]
+    if isinstance(executor, _outside.OutsideExecutor):
+        # A run from its own copy: the copy's executor keeps what came back and cleans up after a stopped run itself,
+        # with its rules for runs beside each other; a cleanup of the quest folder around it could take another's file.
+        result = await executor.execute(cmd, cwd=quest_root, timeout_s=timeout_s, env=env)
+    else:
+        result = await _outside.execute_keeping_only_finished(executor, cmd, cwd=quest_root, timeout_s=timeout_s, env=env)
     wall = time.monotonic() - t0
     try:
         rows = [json.loads(line) for line in out.read_text(encoding="utf-8").splitlines() if line.strip()]
@@ -709,7 +721,8 @@ async def _time_one(
         # Past its allowance with `len(done)` trials in: the next one costs at least what is left of the allowance.
         per_trial = timeout_s / (len(done) + 1)
         seconds = per_trial * (1 if deterministic else max(1, int(runs)))
-        return Probe(None, None, cell, seconds, at_least=True, timed_trials=len(done)), ""
+        return Probe(None, None, cell, seconds, at_least=True, timed_trials=len(done),
+                     peak_mb=getattr(result, "peak_mb", None)), ""
     if len(done) < wanted:
         return None, f"the trial did not report (exit code {getattr(result, 'returncode', '?')})"
     durations = [float(r.get("duration_s") or 0.0) for r in done]

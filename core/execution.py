@@ -220,6 +220,11 @@ class SettingsGate:
         self._cond = asyncio.Condition()
 
     @property
+    def running(self) -> int:
+        """How many settings run now (those let through and not yet done)."""
+        return len(self._started)
+
+    @property
     def per_setting_mb(self) -> float | None:
         """The most memory one finished setting held (the largest, not the mean: a setting may be the big one)."""
         return max(self._peaks) if self._peaks else None
