@@ -1035,6 +1035,76 @@ async def test_a_change_that_makes_the_sample_faster_but_the_search_slower_is_no
     assert first["outcome"] == "not kept" and "does not shorten the study" in first["reason"], first
 
 
+TABLE_PER_DESIGN = '''
+import os
+import time
+
+
+def reference_table():
+    time.sleep(0.2)  # the same for every design
+    return 1.0
+
+
+def row_work(s):
+    time.sleep(0.05)
+    return float(s)
+
+
+def run_trial(cell, trial, seed):
+    if os.environ.get("FI_CELL_KIND") == "search":
+        return {"y": reference_table()}
+    return {"y": row_work(cell["s"])}
+'''
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("share", [0.99, 0.2])
+async def test_the_speed_up_looks_where_the_study_spends_its_time(tmp_path: Path, share: float) -> None:
+    """A search spent nine tenths of its study on its designs, each in a process of its own, redoing work that does not
+    depend on the design; the speed-up was shown a row's profile and spent both rounds on the rows. With the search most of
+    the study, the model is shown a design's profile and told that each design runs in a process of its own; otherwise,
+    the costliest row's, as before."""
+    engine = _engine(tmp_path, rounds=1, source=TABLE_PER_DESIGN)
+    model = _Model(["{}"])
+    engine._client = model
+    root = engine.quest_root
+    runner = SimpleNamespace(simulate=root / "code" / "simulate.py", deterministic=False)
+    await engine._speed_up({}, runner, engine.executor.python_path(root), None, {"s": [1, 2, 3]}, 50, {}, {},
+                           SimpleNamespace(seconds=36_000.0), 10.0, extra_cells=[{"s": 9}], search_share=share)
+    shown = model.prompts[0]
+    told = "FI runs every design the search tries in a process of its own" in shown
+    if share > 0.5:
+        assert told and "99% of the study's time is its search" in shown
+        # no design at another numerical setting in the sample: a key that leaves one out could not be caught, so the
+        # cache folder is not suggested
+        assert "data/results/cache/" not in shown
+        assert "measured by FI on one design of the search" in shown
+        assert re.search(r"reference_table \(simulate\.py:\d+\)", shown) and "row_work (" not in shown
+    else:
+        assert not told and "measured by FI on one setting of the sample" in shown
+        assert re.search(r"row_work \(simulate\.py:\d+\)", shown) and "reference_table (" not in shown
+
+
+def test_a_change_is_held_to_every_run_of_its_sample() -> None:
+    """A value kept on disk is written in one run of the sample and read in the next: a wrong value read back shows only
+    in a later run, and the change is not kept."""
+    before = sp.Sample(values={"k": [{"y": 1.0}]})
+    right = sp.Sample(values={"k": [{"y": 1.0}]}, later=[{"k": [{"y": 1.0}]}])
+    wrong = sp.Sample(values={"k": [{"y": 1.0}]}, later=[{"k": [{"y": 2.0}]}])
+    assert sp.compare_runs(before, right).bad == []
+    assert sp.compare(before, wrong).bad == []
+    bad = sp.compare_runs(before, wrong).bad
+    assert len(bad) == 1 and "in run 2 of the sample" in bad[0]
+
+
+def test_the_cache_folder_is_named_only_where_the_run_shares_it() -> None:
+    """A container does not share data/results/cache/ between the processes of a run: a value kept there is not read by
+    the next design, so the model is not pointed at it."""
+    assert "data/results/cache/" in sp.search_line(0.9, cache_shared=True)
+    assert "process of its own" in sp.search_line(0.9, cache_shared=False)
+    assert "data/results/cache/" not in sp.search_line(0.9, cache_shared=False)
+    assert sp.search_line(0.3, cache_shared=True) == "" and sp.search_line(None, cache_shared=True) == ""
+
 ONE_SLOW_CALL = '''
 import pathlib
 import time
