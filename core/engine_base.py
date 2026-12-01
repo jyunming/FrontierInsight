@@ -2081,7 +2081,10 @@ def _fit_request(why: str, fit: dict[str, Any], kept: list[str] | None = None) -
     limit = _run_estimate.plain_duration(float(fit.get("limit_s") or 0.0))
     each = (f"at least {per:.0f} s" if fit.get("at_least") else f"about {per:.0f} s") if per >= 1 else f"about {per:.2g} s"
     check = int(fit.get("check") or 0)
-    room = max(1, n - check)
+    kept_s = float(fit.get("kept_s") or 0.0)
+    # The settings that fit already leave out the time kept for the check (``kept_s``): its evaluations are not taken off
+    # them a second time.
+    room = max(1, n if kept_s > 0 else n - check)
     search = ""
     if fit.get("search"):
         search = (" A search's evaluations count as settings too: each costs about as much as one setting, so its "
@@ -2122,7 +2125,10 @@ def _fit_request(why: str, fit: dict[str, Any], kept: list[str] | None = None) -
                    "what it computed, so " + ("fewer values of " + ", ".join(axes) + " save the most time." if axes else
                                               "that cost does not grow with the settings."))
     return (f"FI timed the study before running it: {why}. One setting takes {each} on this machine, so about {n} "
-            f"settings fit the {limit} allowed with FI's margin. Change the parts of the design that set the size of the study "
+            f"settings fit the {limit} allowed with FI's margin"
+            + (f", after the {_run_estimate.plain_duration(kept_s)} kept for FI's check at finer settings (the check "
+               "is not counted in these settings)" if kept_s > 0 else "")
+            + ". Change the parts of the design that set the size of the study "
             f"so that the whole study has at most {n} settings in all, counting every setting of the grid, of every "
             "sub-study and of a search's coarse scan."
             f"{search} Keep every comparison and every quantity the topic asks for, and every check, threshold and "

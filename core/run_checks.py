@@ -2466,7 +2466,7 @@ class RunChecksMixin:
                     f"{'at least ' if lower else ''}{_estimate.plain_duration(per_eval or 0.0)}); FI does not run a smaller "
                     "study than the plan's")
         # The check's time comes out of the room for settings first: it is not a cost of each setting.
-        fits_in = (self._what_fits(core_est, max(1.0, limit_s - check_s * _estimate.SAFETY), search=True)
+        fits_in = (self._what_fits(core_est, limit_s, kept_s=check_s * _estimate.SAFETY, search=True)
                    if checked and core_est is not None else self._what_fits(est, limit_s, search=True))
         if fits_in is not None:
             # FI's own check of the best design at finer settings runs after the search and is not in its budget: the plan
@@ -4335,19 +4335,26 @@ class RunChecksMixin:
         return out
 
     @staticmethod
-    def _what_fits(est: _estimate.Estimate, limit_s: float, *, search: bool = False) -> dict[str, Any] | None:
+    def _what_fits(est: _estimate.Estimate, limit_s: float, *, kept_s: float = 0.0,
+                   search: bool = False) -> dict[str, Any] | None:
         """What FI measured about a study too long to run: the seconds one setting takes (as the run would take them,
         with the settings that run at the same time), how many settings fit the time allowed with FI's margin, and the
-        settings the plan has. ``None`` when nothing was measured."""
+        settings the plan has. ``limit_s`` is the whole time allowed, the one the stop's sentence names; ``kept_s`` is the
+        part of it kept for what runs after the settings (FI's check of a best design at finer settings), margin included.
+        ``None`` when nothing was measured."""
         if est.cells <= 0 or est.seconds <= 0:
             return None
+        kept_s = max(0.0, float(kept_s))  # the real time kept, even past the time allowed: the record never shrinks it
         # What is paid once per new value is not a cost of every setting: it is named apart, so the plan can take fewer of
         # those values, and the settings that fit are counted from what is left of the time.
         once = min(float(est.once_s) * max(1.0, float(est.slowdown or 1.0)), est.seconds * 0.999)
         per = (est.seconds - once) / est.cells
-        room = max(per, limit_s / _estimate.SAFETY - once)
+        room = max(per, (max(1.0, limit_s - kept_s)) / _estimate.SAFETY - once)
         out = {"seconds_per_setting": round(per, 3), "at_least": bool(est.at_least), "settings": int(est.cells),
-               "settings_that_fit": max(1, int(room / per)), "limit_s": float(limit_s), "search": bool(search)}
+               "settings_that_fit": max(1, int(room / per)), "limit_s": float(limit_s), "margin": _estimate.SAFETY,
+               "search": bool(search)}
+        if kept_s > 0:
+            out["kept_s"] = round(kept_s, 1)
         if once > 0:
             out.update(once_s=round(once, 1), once_axes=list(est.once_axes))
         return out

@@ -1114,6 +1114,33 @@ def test_a_study_too_long_names_what_a_new_value_pays_once_apart_from_each_setti
     assert plain is not None and "once_s" not in plain and "first time" not in _fit_request("too long", plain)
 
 
+def test_a_study_handed_back_as_too_long_names_one_budget_with_what_fi_takes_off_it() -> None:
+    """A study handed back named two budgets as allowed: its stop said 9 h 17 min, the sentence handed back said the
+    7.85 h left after the check at finer settings, and the margin that cut it again was not said. One budget, the stop's,
+    with the margin and the time kept for the check named; the settings that fit are counted as before."""
+    from core.commission import too_long_problem
+    from core.engine import _fit_request
+    from core.run_checks import RunChecksMixin
+
+    e = run_estimate.Estimate(seconds=1632 * 12.57, at_least=False, complete=True, cells=1632, trials=1632)
+    fit = RunChecksMixin._what_fits(e, 33420.0, kept_s=5154.0, search=True)
+    assert fit is not None and fit["limit_s"] == 33420.0 and fit["kept_s"] == 5154.0
+    assert fit["settings_that_fit"] == int(((33420.0 - 5154.0) / run_estimate.SAFETY) / 12.57)
+    said = too_long_problem(fit, "")
+    assert "fit the 9 h 17 min allowed, with FI's margin of 1.5 times its timing and 1 h 26 min of it kept for FI's "            "check of the best design at finer settings" in said
+    assert "7.85" not in said
+    ask = _fit_request("too long", {**fit, "check": 22})
+    assert "fit the 9 h 17 min allowed with FI's margin, after the 1 h 26 min kept for FI's check" in ask
+    assert "(the check is not counted in these settings)" in ask
+    over = RunChecksMixin._what_fits(e, 3600.0, kept_s=5400.0, search=True)
+    assert over is not None and over["kept_s"] == 5400.0 and over["settings_that_fit"] >= 1  # the real time kept is recorded
+    assert f"have at most {fit['settings_that_fit']}." in ask  # the check's time is already off: not its runs again
+    plain = RunChecksMixin._what_fits(e, 33420.0, search=True)
+    assert plain is not None and "kept_s" not in plain
+    assert "kept for FI's check" not in too_long_problem(plain, "")
+    assert f"have at most {plain['settings_that_fit'] - 22}." in _fit_request("too long", {**plain, "check": 22})
+
+
 @pytest.mark.asyncio
 async def test_a_search_whose_evaluations_do_not_fit_the_time_left_after_its_scan_is_run_up_to_the_limit(
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
