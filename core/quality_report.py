@@ -165,8 +165,14 @@ class _Quest:
     def __init__(self, root: Path) -> None:
         self.root = root
         fi = root / ".fi"
-        self.calls = _jsonl(fi / "model_calls.jsonl")
+        # A study run one step at a time (core/rerun_from.py ALONE): the report is of the study, so the model calls and
+        # the trace events of the steps before this one (kept in .fi/earlier/) come first. ``audit`` stays this folder's
+        # own trace (when its run began, its quest id); ``study_audit`` is the whole study's.
+        from . import rerun_from as _rerun_from
+
+        self.calls = [*_rerun_from.earlier_lines(root, "model_calls.jsonl"), *_jsonl(fi / "model_calls.jsonl")]
         self.audit = _jsonl(fi / "audit.jsonl")
+        self.study_audit = [*_rerun_from.earlier_events(root), *self.audit]
         self.oracle_review = _dict(_json(fi / "oracle_review.json"))
         self.code_review = _dict(_json(fi / "code_review.json"))
         self.equation_tests = _dict(_json(fi / "equation_tests.json"))
@@ -204,10 +210,15 @@ class _Quest:
         self.config = _read_yaml(root / "config.yaml")
 
     def checks(self, name: str) -> list[dict[str, Any]]:
-        return [e for e in self.audit if e.get("kind") == "check_result" and e.get("check") == name]
+        return [e for e in self.study_audit if e.get("kind") == "check_result" and e.get("check") == name]
 
     def decisions(self, node: str) -> list[dict[str, Any]]:
-        return [e for e in self.audit if e.get("kind") == "route_decision" and e.get("node") == node]
+        return [e for e in self.study_audit if e.get("kind") == "route_decision" and e.get("node") == node]
+
+
+def _where(e: dict[str, Any]) -> str:
+    """Where a trace event is: its trace (an earlier step's, for a study run one step at a time) and its number."""
+    return f"{e.get('_trace') or '.fi/audit.jsonl'} seq {e.get('seq')}"
 
 
 def _record_words(root: Path, oracle: dict[str, Any]) -> list[str]:
@@ -284,7 +295,7 @@ def _oracle_problems(q: _Quest) -> list[dict[str, str]]:
     """The known-answer checks the engine judged: what failed, and whether the last look still had it failing."""
     rounds: list[tuple[str, list[Any], str]] = []
     for e in q.checks("oracle"):
-        rounds.append((str(e.get("status") or ""), _list(e.get("problems")), f".fi/audit.jsonl seq {e.get('seq')}"))
+        rounds.append((str(e.get("status") or ""), _list(e.get("problems")), _where(e)))
     if not rounds:
         for a in _list(q.oracle_check.get("attempts")):
             a = _dict(a)
@@ -671,7 +682,7 @@ def _run_problems(q: _Quest) -> list[dict[str, str]]:
     for i, d in enumerate(retries, 1):
         out.append(_problem("run", f"the script stopped with an error (try {i})", "the run itself",
                             "not fixed" if i == len(retries) and not ended_ok else "fixed",
-                            f".fi/audit.jsonl seq {d.get('seq')}"))
+                            _where(d)))
     manifest = q.checks("run_manifest")
     # ``warned`` (engine.run_manifest_check: warn, the default) is recorded and not acted on: it is listed as not fixed.
     if any(e.get("status") in ("repairing", "stopped", "warned") for e in manifest):
@@ -683,7 +694,7 @@ def _run_problems(q: _Quest) -> list[dict[str, str]]:
         out.append(_problem("run", ("a fault of FI's own analysis, not of the study's code: " if fis else "")
                             + _one((_list(first.get("problems")) or ["the run did not report what the protocol fixed"])[0], 200),
                             found_by, "fixed" if last in ("ok", "pass", "not_applicable") else "not fixed",
-                            f".fi/audit.jsonl seq {first.get('seq')}"))
+                            _where(first)))
     # What the analysis did not print of trials FI holds whole is not a difference in the results: it is here, not in the paper.
     unprinted = _list(_dict(_json(q.root / "needs" / "RUN_MANIFEST_CHECK.json")).get("unprinted"))
     if unprinted:
@@ -848,7 +859,7 @@ def _analysis_problems(q: _Quest) -> list[dict[str, str]]:
     for e in q.checks("numeric_warnings"):
         if e.get("status") == "block":
             out.append(_problem("analysis", _one((_list(e.get("problems")) or [e.get("summary")])[0], 200),
-                                "FI's number check", "not fixed" if q.stuck else "fixed", f".fi/audit.jsonl seq {e.get('seq')}"))
+                                "FI's number check", "not fixed" if q.stuck else "fixed", _where(e)))
             break
     if q.stuck and _stuck_stage(q) == "analysis":
         out.append(_problem("analysis", q.stuck.get("problem") or "the analysis could not be read", "FI", "not fixed",
@@ -1196,7 +1207,7 @@ def _review_problems(q: _Quest) -> list[dict[str, str]]:
             fixed = False  # the last look still asked for a revision (the rounds allowed were spent)
         out.append(_problem("review", "the review asked for a revision" + (f": {', '.join(sorted(hits))}" if hits else "")
                             + ("" if i + 1 < len(ds) else " (the rounds allowed were spent; delivered as it was)"),
-                            f"{reviewer} (review)", "fixed" if fixed else "not fixed", f".fi/audit.jsonl seq {d.get('seq')}"))
+                            f"{reviewer} (review)", "fixed" if fixed else "not fixed", _where(d)))
     return out
 
 
@@ -1701,7 +1712,7 @@ def build(quest_root: Path | str, *, running: bool | None = None) -> dict[str, A
                                       *_run_problems(q), *_analysis_problems(q), *_paper_problems(q), *_citation_problems(q),
                                       *_review_problems(q),
                                       *_call_problems(q)]
-    seconds = _durations(q.audit)
+    seconds = _durations(q.study_audit)
     stages: dict[str, dict[str, Any]] = {}
     for stage in STAGES:
         wrote, reader, same, note = _stage_models(q, stage)

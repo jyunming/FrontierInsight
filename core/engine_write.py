@@ -149,7 +149,7 @@ class WriteStageMixin:
                              "Say so where the checks are described.").strip()
         # The model was changed during the quest: the paper says more than one model produced it.
         try:
-            models_note = _plan_settings.model_disclosure(_audit_log.read(self.audit.path))
+            models_note = _plan_settings.model_disclosure(self._chain_events())  # type: ignore[attr-defined]
         except Exception:  # noqa: BLE001 -- an unreadable trace is reported by the evidence check, not here
             models_note = ""
         if models_note:

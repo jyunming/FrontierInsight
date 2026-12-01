@@ -804,6 +804,11 @@ def assess(
     except Exception:  # noqa: BLE001 -- an unreadable trace is reported above under research
         trace_events = []
     ready_gaps.extend(_record_anchor.evidence_gaps(quest_root / ".fi", trace_events))
+    # A study run one step at a time (core/rerun_from.py ALONE): its last step's evidence stands on the chain of receipts
+    # back to the design, each the one the step after it names, kept unchanged since.
+    started = next((e for e in reversed(trace_events) if e.get("kind") == "step_started"), None)
+    if started:
+        ready_gaps.extend(_rerun_from.chain_gaps(quest_root, started))
     # The evidence gate, the design methodology audit and the claim check must each have run and judged. Their receipts
     # (core/receipts.py) are read: a missing, unreadable or malformed receipt is a gap, as is a check the person turned
     # off; only an explicit pass counts. It used to be the other way round (a gap only when a check reported a failure),

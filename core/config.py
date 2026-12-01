@@ -1649,10 +1649,12 @@ _COMMISSION_DEFAULTS: dict[str, dict[str, Any]] = {
 class StepConfig(BaseModel):
     """One step of a commissioned study run on its own, in its own quest folder (core/rerun_from.py ``ALONE``): ``design``
     writes plan.md from the commission; ``compute`` takes the design a finished ``design`` step left in the folder
-    ``after`` (and a script in its code/, if there is one) and runs it. It stops where the step ends."""
+    ``after`` (and a script in its code/, if there is one) and runs it; ``analysis`` analyses what a finished ``compute``
+    step in ``after`` measured; ``paper`` writes and checks the paper from a finished ``analysis`` step in ``after``, and
+    gives the evidence level of the whole chain. It stops where the step ends."""
 
     model_config = {"extra": "forbid"}
-    name: Literal["design", "compute"]
+    name: Literal["design", "compute", "analysis", "paper"]
     after: Path | None = None
 
     @field_validator("after", mode="before")
@@ -1662,9 +1664,9 @@ class StepConfig(BaseModel):
 
     @model_validator(mode="after")
     def _after_for_compute(self) -> "StepConfig":
-        if (self.name == "compute") != (self.after is not None):
-            raise ValueError("`step.after` names the folder of the finished design step: `compute` needs it, "
-                             "`design` takes none")
+        if (self.name != "design") != (self.after is not None):
+            raise ValueError("`step.after` names the folder of the finished step before this one: `compute`, "
+                             "`analysis` and `paper` need it, `design` takes none")
         return self
 
 

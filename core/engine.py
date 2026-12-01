@@ -163,11 +163,15 @@ from . import commission as _commission
 
 class _StepGraph(StateGraph):
     """The quest graph of a study run one step at a time (``Config.step``): every edge from one of the step's nodes to a
-    node outside them goes to END instead, and ``exits`` keeps where each route led (source, route) -> node."""
+    node outside them goes to END instead, and ``exits`` keeps where each route led (source, route) -> node. A step that
+    starts at a node of its own (``start``, rerun_from.FIRST) has the graph's start lead there."""
 
     keep: frozenset[str] = frozenset()
+    start: str | None = None
 
     def add_edge(self, start_key: Any, end_key: str) -> Any:
+        if start_key == START and self.start:
+            end_key = self.start
         if isinstance(start_key, str) and start_key in self.keep and end_key not in self.keep:
             end_key = END
         return super().add_edge(start_key, end_key)
@@ -700,9 +704,11 @@ class Engine(IdeasStageMixin, PlanStageMixin, DataStageMixin, CodeStageMixin, Im
                     else:
                         payload = initial
                         if self._step() is not None and (seeded := await self._step_seed()) is not None:
-                            # A step that does not start the graph: its state is written as the node before it finished.
-                            await graph.aupdate_state(run_config, {**initial, **seeded[0]}, as_node=seeded[1])
-                            payload = None
+                            if seeded[1]:  # a step that does not start the graph: its state is written as the node before it finished
+                                await graph.aupdate_state(run_config, {**initial, **seeded[0]}, as_node=seeded[1])
+                                payload = None
+                            else:  # a step whose graph starts at its own first node, given the state the step before ended with
+                                payload = {**initial, **seeded[0]}
 
                     # Clear any stale ``quest_failed.md`` NOW, at the start of
                     # this run — not only on the pause/completion paths below.
@@ -1071,7 +1077,9 @@ class Engine(IdeasStageMixin, PlanStageMixin, DataStageMixin, CodeStageMixin, Im
             # Finishing is two steps: everything the quest keeps is written first (the evidence, the attempt records),
             # then the seal naming their hashes is the trace's last event. The evidence is assessed before the seal it
             # cannot yet see; readers check that seal (core/evidence.py::verify_seal).
-            evidence_record = self._write_evidence(final_state, sealing=True) if self._step() is None else None
+            # The paper step, the last of a study run one step at a time, assessed the whole chain before its receipt.
+            evidence_record = (self._write_evidence(final_state, sealing=True) if self._step() is None
+                               else self.__dict__.get("_step_evidence"))
             end_context = await self._attempt_context(final_state, kind="quest_end")
 
             def _quest_record() -> dict[str, Any]:
@@ -1704,6 +1712,12 @@ class Engine(IdeasStageMixin, PlanStageMixin, DataStageMixin, CodeStageMixin, Im
         events = _audit_log.read(self.audit.path) if self.audit.path.is_file() else []
         return next((e for e in reversed(events) if e.get("kind") == "step_started"), {})
 
+    def _chain_events(self) -> list[dict[str, Any]]:
+        """The trace's events, after those of the steps before it when the study is run one step at a time (their traces
+        kept in ``rerun_from.EARLIER``): what happened to the study, not only in this folder."""
+        own = _audit_log.read(self.audit.path) if self.audit.path.is_file() else []
+        return [*_rerun_from.earlier_events(self.quest_root), *own]
+
     def _step_stage(self) -> None:
         """Once, before anything runs: what the step is given, recorded in the trace. ``compute`` first checks the receipt
         of the design step in ``step.after`` (it ended, for this commission, with the plan.md that folder holds), then
@@ -1717,29 +1731,50 @@ class Engine(IdeasStageMixin, PlanStageMixin, DataStageMixin, CodeStageMixin, Im
         if any(e.get("kind") == "node_started" for e in _audit_log.read(self.audit.path)):
             raise ValueError(f"quest {self.quest_id} was started as a whole study, so it cannot go on as the {step.name} "
                              "step alone; nothing was run")
-        if step.name == "compute":
+        before = _rerun_from.PREVIOUS.get(step.name)
+        if before:
             after = Path(step.after)
             try:
                 raw = (after / _rerun_from.RECEIPT).read_bytes()
                 receipt = json.loads(raw)
             except (OSError, ValueError):
                 raw, receipt = b"", {}
-            why = ("it has no readable receipt of a design step" if receipt.get("step") != "design"
-                   else f"its design step ended {receipt.get('ended')!r}, not done" if receipt.get("ended") != "done"
-                   else "its design step was run for another commission" if receipt.get("commission_sha256")
+            receipt = receipt if isinstance(receipt, dict) else {}
+            made = receipt.get("handed_on") if before == "design" else receipt.get("outputs")
+            why = (f"it has no readable receipt of a {before} step" if receipt.get("step") != before
+                   else f"its {before} step ended {receipt.get('ended')!r}, not done" if receipt.get("ended") != "done"
+                   else f"its {before} step was run for another commission" if receipt.get("commission_sha256")
                    != _commission.recorded_sha(self.quest_root)
                    else untraced if (untraced := _rerun_from.receipt_not_traced(after, raw))
-                   else "its plan.md is not the one its receipt names" if _rerun_from.files_sha(after, ["plan.md"]).get(
-                       "plan.md") != (receipt.get("outputs") or {}).get("plan.md")
-                   else "its receipt names none of the files it hands on" if not isinstance(receipt.get("handed_on"), dict)
-                   else _rerun_from.changed_since(after, receipt["handed_on"]))
+                   else "its plan.md is not the one its receipt names" if before == "design" and _rerun_from.files_sha(
+                       after, ["plan.md"]).get("plan.md") != (receipt.get("outputs") or {}).get("plan.md")
+                   else "its receipt names none of the files it hands on" if not isinstance(made, dict)
+                   else _rerun_from.changed_since(after, made, _rerun_from.BOUND if before == "design"
+                                                  else _rerun_from.STEP_OUTPUTS[before])
+                   # its own model calls, when its receipt binds them (an older FI's receipt does not: the paper step's
+                   # evidence says so)
+                   or (_rerun_from.changed_since(after, receipt["records"], _rerun_from.BOUND_RECORDS)
+                       if isinstance(receipt.get("records"), dict) else ""))
             if why:
-                raise ValueError(f"the compute step runs the design of a finished design step, and {after} cannot give "
+                raise ValueError(f"the {step.name} step runs after a finished {before} step, and {after} cannot give "
                                  f"one: {why}; nothing was run")
-            _rerun_from.hand_on(after, self.quest_root)
+            if before == "design":
+                _rerun_from.hand_on(after, self.quest_root)
+                _rerun_from.keep_records(after, self.quest_root, before)
+            else:
+                _rerun_from.carry_on(after, self.quest_root, step.name)
             previous = {"after": str(after), "previous_receipt_sha256": hashlib.sha256(raw).hexdigest(),
-                        "after_quest": receipt.get("quest_id") or after.name, "design_sha256": receipt.get("design_sha256")}
-        given = _rerun_from.files_sha(self.quest_root, ["inputs", *(_rerun_from.HANDED_ON if step.name == "compute" else [])])
+                        "after_quest": receipt.get("quest_id") or after.name, "design_sha256": receipt.get("design_sha256"),
+                        # The state the step before ended with, as its receipt names it (an older FI's names only the
+                        # compute step's result): the checkpoint read at the seed must be that one.
+                        "state_sha256": receipt.get("state_sha256"),
+                        **({"result_sha256": _attempts._json_sha(receipt.get("result"))} if before == "compute" else {}),
+                        # The records of the steps before, kept apart and read only (rerun_from.EARLIER), as given.
+                        "earlier": _rerun_from.files_sha(self.quest_root, [_rerun_from.EARLIER]),
+                        # The coding agent's rounds the record carried over already holds: the steps' before, not this one's.
+                        "agent_rounds_given": _agent_coder.rounds_held(self.quest_root)}
+        given = _rerun_from.files_sha(self.quest_root, [
+            "inputs", *(_rerun_from.HANDED_ON if before == "design" else _rerun_from.STEP_OUTPUTS[before] if before else [])])
         self._audit("step_started", step=step.name, inputs=given, **previous)
 
     def _step_inside(self, next_nodes: Any) -> None:
@@ -1753,14 +1788,17 @@ class Engine(IdeasStageMixin, PlanStageMixin, DataStageMixin, CodeStageMixin, Im
     async def _step_seed(self) -> tuple[dict[str, Any], str] | None:
         """The state a step that does not start the graph begins from, and the node it is written as. ``compute``: the
         state the design step ended with (its checkpoint), holding the design its receipt names; a script handed on in
-        code/ (experiment.py) is run as it is, so no code is written."""
-        if self._step().name != "compute":
+        code/ (experiment.py) is run as it is, so no code is written. ``analysis`` and ``paper``: the state the step
+        before ended with, its paths moved to this quest's folder; the graph starts at the step's own first node (no
+        node of the step before runs again, and none of its routes is taken again), so the node is ``""``."""
+        name = self._step().name
+        if name not in _rerun_from.PREVIOUS:
             return None
         started = self._step_started()
         # The folder is the config's: the trace keeps paths with the home folder written as ~, so its copy is not one.
         after = Path(self._step().after)
         if _audit_log.redact_text(str(after)) != started.get("after"):
-            raise ValueError(f"the compute step was started after {started.get('after')}, not after {after}; "
+            raise ValueError(f"the {name} step was started after {started.get('after')}, not after {after}; "
                              "nothing was run")
         opened = await self._open_readonly_graph(after / ".fi")
         values: dict[str, Any] = {}
@@ -1770,10 +1808,22 @@ class Engine(IdeasStageMixin, PlanStageMixin, DataStageMixin, CodeStageMixin, Im
                 values = dict((await graph.aget_state({"configurable": {"thread_id": started["after_quest"]}})).values or {})
             finally:
                 await conn.close()
+        before = _rerun_from.PREVIOUS[name]
         if not values.get("design") or _attempts._json_sha(values["design"]) != started.get("design_sha256"):
-            raise ValueError(f"the state the design step in {after} ended with does not hold the design its receipt names; "
+            raise ValueError(f"the state the {before} step in {after} ended with does not hold the design its receipt "
+                             "names; nothing was run")
+        if started.get("state_sha256") and _rerun_from.state_sha(values) != started["state_sha256"]:  # every key bound
+            raise ValueError(f"the state the {before} step in {after} ended with is not the one its receipt names; "
                              "nothing was run")
-        values = {k: v for k, v in values.items() if k not in ("quest_root", "model_call_counts", "record_anchor", "stuck")}
+        if (not started.get("state_sha256") and "result_sha256" in started
+                and _attempts._json_sha(values.get("result_json") or None) != started["result_sha256"]):
+            raise ValueError(f"the result the {before} step in {after} ended with is not the one its receipt names; "
+                             "nothing was run")
+        old_root = str(values.get("quest_root") or "")
+        values = {k: v for k, v in values.items() if k not in _rerun_from.NOT_HANDED_STATE}
+        if name != "compute":
+            await self._step_environment()
+            return _rerun_from.moved(values, old_root, self.quest_root), ""
         if self._route_after_design(values) != "implement":  # the design's own route decides, not the files handed on
             raise ValueError(f"the design in {after} is a study with no simulation, and the compute step runs a "
                              "simulation only; nothing was run")
@@ -1781,6 +1831,19 @@ class Engine(IdeasStageMixin, PlanStageMixin, DataStageMixin, CodeStageMixin, Im
         if script.is_file():
             return {**values, **_FRESH_SCRIPT, "code": script.read_text(encoding="utf-8")}, "implement"
         return values, "design"
+
+    async def _step_environment(self) -> None:
+        """A step after the compute step can run the study's code again (a repair, a redrawn figure): in a quest's own
+        environment it gets the packages the code ran against (``.fi/requirements.lock.txt``, carried over)."""
+        lock = self.quest_root / ".fi" / "requirements.lock.txt"
+        if (getattr(self.config.execution, "shared_interpreter", False) and self.config.execution.sandbox != "docker") \
+                or not lock.is_file():
+            return
+        pins = [ln.strip() for ln in lock.read_text(encoding="utf-8").splitlines() if ln.strip() and not ln.startswith("#")]
+        if pins:
+            failed = await self._install_packages(pins)
+            for pkg, why in failed:
+                self._log.warning("[step] the package %s the code ran against could not be installed: %s", pkg, why)
 
     def _step_finish(self, state: dict[str, Any], paused: bool) -> None:
         """When the step ends: a route out of it back to an earlier step hands the study back (``needs_earlier_step``,
@@ -1829,16 +1892,29 @@ class Engine(IdeasStageMixin, PlanStageMixin, DataStageMixin, CodeStageMixin, Im
                        **_rerun_from.files_sha(self.quest_root, ["inputs"])},
             "outputs": _rerun_from.files_sha(self.quest_root, _rerun_from.STEP_OUTPUTS[step.name]),
             "design_sha256": _attempts._json_sha(design) if design else None,
+            # The state it ended with (the checkpoint the step after starts from) and its own model calls.
+            "state_sha256": _rerun_from.state_sha(state),
+            "records": {rel: _rerun_from.files_sha(self.quest_root, [rel]).get(rel) for rel in _rerun_from.BOUND_RECORDS},
             # The model calls this step made (a caller adds the steps up against the commission's limit).
             "model_calls": sum(int(n or 0) for n in (self.__dict__.get("_model_call_counts") or {}).values()),
             # The coding agent's rounds, apart from the chat calls: each round is a program that makes its own calls, so
             # it is counted as rounds, seconds and the tokens the program reported (core/agent_coder.py rounds_summary).
-            **({"agent_rounds": agent} if (agent := _agent_coder.rounds_summary(self.quest_root)) else {}),
+            **({"agent_rounds": agent} if (agent := _agent_coder.rounds_summary(
+                self.quest_root, since=int(started.get("agent_rounds_given") or 0))) else {}),
             # What the compute step may take from this folder, as it is now (it refuses a folder changed since).
             **({"handed_on": _rerun_from.files_sha(self.quest_root, _rerun_from.BOUND)} if step.name == "design" else {}),
             # What the run measured (its RESULT_JSON, FI's own record of it): the numbers are in no other file.
             **({"result": state.get("result_json") or None} if step.name == "compute" else {}), "checks": checks,
         }
+        if step.name in _rerun_from.PREVIOUS and (unread := _rerun_from.unread_steps(self.quest_root, step.name)):
+            # The earlier steps whose trace this quest does not hold or cannot check: what this step would have read
+            # from them is not read, which is said, never taken as nothing to read.
+            record["earlier_not_read"] = unread
+        if step.name == "paper" and ended == "done":
+            # The last step gives the evidence level of the whole study, with the chain of receipts back to the design.
+            self._step_evidence = self._write_evidence(state, sealing=True)  # type: ignore[arg-type]
+            record["evidence"] = {"status": (self._step_evidence or {}).get("status"),
+                                  "chain_gaps": _rerun_from.chain_gaps(self.quest_root, started)}
         text = json.dumps(record, indent=1)
         (self.quest_root / _rerun_from.RECEIPT).parent.mkdir(parents=True, exist_ok=True)
         (self.quest_root / _rerun_from.RECEIPT).write_bytes(text.encode("utf-8"))  # the bytes its hash names
@@ -2194,6 +2270,7 @@ class Engine(IdeasStageMixin, PlanStageMixin, DataStageMixin, CodeStageMixin, Im
         if getattr(self.config, "step", None) is not None:  # one step alone (core/rerun_from.py ALONE): it ends where its nodes end
             g = _StepGraph(QuestState)
             g.keep, g.exits = frozenset(_rerun_from.ALONE[self.config.step.name]), {}
+            g.start = _rerun_from.FIRST.get(self.config.step.name)
             self._step_exits = g.exits
         g.add_node("clarify", self._audited("clarify", self._node_clarify_then_phased))
         g.add_node("literature", self._audited("literature", self._node_literature))
@@ -2937,7 +3014,7 @@ class Engine(IdeasStageMixin, PlanStageMixin, DataStageMixin, CodeStageMixin, Im
             if self.audit.path.is_file():
                 # The experiment's step, or a data quest's data-reading step (it reads the data).
                 already_ran = any(str(e.get("kind") or "").startswith("node_") and e.get("node") in ("execute", "data_load")
-                                  for e in _audit_log.read(self.audit.path))
+                                  for e in self._chain_events())
             else:
                 already_ran = (self.fi_dir / "state.sqlite").is_file()
         try:
@@ -3115,9 +3192,8 @@ class Engine(IdeasStageMixin, PlanStageMixin, DataStageMixin, CodeStageMixin, Im
                 return "write"
             frozen = _frozen.load(self.quest_root)
             step = "data_load" if data_quest else "execute"
-            explore_runs = sum(1 for e in _audit_log.read(self.audit.path)
-                               if e.get("kind") == "node_completed" and e.get("node") == step) \
-                if self.audit.path.is_file() else 0
+            explore_runs = sum(1 for e in self._chain_events()
+                               if e.get("kind") == "node_completed" and e.get("node") == step)
             try:
                 _record, lines = _phased.enter_confirm(
                     self.quest_root, explore_result=state.get("result_json"),

@@ -1556,7 +1556,10 @@ def evidence_settings(quest_root: Path) -> dict[str, str]:
     if _confirmations.path(quest_root).is_file() or isinstance((record or {}).get("frozen_at_confirm"), dict):
         trace = Path(quest_root) / ".fi" / "audit.jsonl"
         try:
-            events = _audit_log.read(trace) if trace.is_file() else None
+            # A study run one step at a time: the earlier steps' traces too (core/rerun_from.py EARLIER).
+            from . import rerun_from as _rerun_from
+
+            events = [*_rerun_from.earlier_events(Path(quest_root)), *_audit_log.read(trace)] if trace.is_file() else None
         except Exception:  # noqa: BLE001 -- a trace that cannot be read is its own gap elsewhere
             events = None
         gap = record_gap(quest_root, record, events)

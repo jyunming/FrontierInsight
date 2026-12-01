@@ -198,7 +198,16 @@ ALONE: dict[str, tuple[str, ...]] = {
     "design": ("clarify", "literature", "pause_after_literature", "select_skills", "plan", "design"),
     "compute": ("implement_outline", "implement", "execute", "execute_reflect", "improve",
                 "wait_for_data", "data_load", "web_plots", "web_figures", "evidence_gate", "stuck_no_findings"),
+    # ``analysis`` and ``paper`` start at their first node from the state the step before ended with. The analysis ends
+    # at the gate's way to the writing; the paper ends when its citations are checked (a person's own look after that is
+    # not part of a step run on its own).
+    "analysis": ("analyze", "cross_check", "evidence_gate", "stuck_no_findings"),
+    "paper": ("write", "replot_layout", "claim_check", "review", "citation_check"),
 }
+# The step each step runs after: its ``step.after`` folder holds that step, finished.
+PREVIOUS: dict[str, str] = {"compute": "design", "analysis": "compute", "paper": "analysis"}
+# The node a step that does not go on from a node of the step before starts at (the graph's start leads there).
+FIRST: dict[str, str] = {"analysis": "analyze", "paper": "write"}
 # The receipt each step leaves: what it was given, what it made and what its checks judged (``Engine._step_finish``).
 RECEIPT = "needs/STEP_RECEIPT.json"
 # What the compute step copies from the design step's folder: the plan and its records (and code a caller put there).
@@ -210,6 +219,12 @@ STEP_OUTPUTS: dict[str, tuple[str, ...]] = {
     "design": ("plan.md", "needs/receipts/design_audit.json", "needs/DESIGN_HISTORY.json", ".fi/known_values.json"),
     "compute": ("code", "results.json", "raw", "figures", "needs/FROZEN_PROTOCOL.json", *_RUN_RECORDS,
                 ".fi/gate_receipt.json", ".fi/code_review.json"),
+    # What the paper is written from: the code and what it measured (an analysis can repair and run the code), the
+    # judgement of the controls and of the evidence.
+    "analysis": ("code", "results.json", "results", "raw", "figures", "needs/FROZEN_PROTOCOL.json", *_RUN_RECORDS,
+                 ".fi/controls.json", "needs/EVIDENCE.json", "needs/receipts/evidence_gate.json"),
+    "paper": ("paper", "paper.md", "figures", "needs/EVIDENCE.json", "needs/receipts/claim_check.json",
+              "needs/receipts/citation_check.json", ".fi/citation_check.json", ".fi/paper_record_check.json"),
 }
 # Each step's checks: the record FI's own check leaves, and the engine setting that turns it off (None: no such setting).
 STEP_CHECKS: dict[str, dict[str, tuple[str, str | None]]] = {
@@ -219,7 +234,240 @@ STEP_CHECKS: dict[str, dict[str, tuple[str, str | None]]] = {
                 "known_answer_checks": ("needs/ORACLE_CHECK.json", "oracle_check"),
                 "protocol_check": ("needs/PROTOCOL_CHECK.json", "protocol_check"),
                 "run_manifest_check": ("needs/RUN_MANIFEST_CHECK.json", "run_manifest_check")},
+    "analysis": {"evidence_gate": ("needs/receipts/evidence_gate.json", None)},
+    "paper": {"claim_check": ("needs/receipts/claim_check.json", None),
+              "citation_check": ("needs/receipts/citation_check.json", None)},
 }
+# A step's own records. The step after it keeps them apart, read only, in .fi/earlier/<step>/ (with the records the step
+# itself was given there), never as its own: its trace starts anew, as every quest's does.
+EARLIER = ".fi/earlier"
+RECORDS = (".fi/audit.jsonl", ".fi/model_calls.jsonl", ".fi/attempts.jsonl", ".fi/cost.jsonl", RECEIPT)
+# What the analysis and paper steps do not take from the folder before them: its environment and checkpoint, its records
+# (kept apart, above) and FI's note of how far it wrote them, what a quest writes about itself as it ends, and the
+# commission, which every quest stages for itself.
+_NOT_CARRIED = (".venv", ".fi/state.sqlite", ".fi/state.sqlite-wal", ".fi/state.sqlite-shm", ".fi/record_heads.sqlite",
+                ".fi/record_heads.lost", ".fi/audit.jsonl", ".fi/model_calls.jsonl", ".fi/model_calls.after_seal.jsonl",
+                ".fi/model_calls.closed", ".fi/attempts.jsonl", ".fi/branch_ledger.jsonl", ".fi/cost.jsonl",
+                ".fi/cost.summary.json", ".fi/thinking.jsonl", ".fi/run.log", ".fi/launch.log", ".fi/progress.log",
+                ".fi/process.json", ".fi/process_history.jsonl", ".fi/quality.json", EARLIER, ".fi/previous",
+                "QUALITY.md", "NEXT_STEP.md", "quest_failed.md", "frontier_insight_summary.json", "config.yaml",
+                "commission.yaml", "commission.json", ".fi/commission_files.json", RECEIPT, "needs/STUCK.json")
+
+
+# What a step's receipt binds of its own records (complete when it is written: no model call follows), so the step after
+# refuses a folder whose calls were changed since, and the last step's evidence finds a kept copy that differs.
+BOUND_RECORDS = (".fi/model_calls.jsonl", ".fi/cost.jsonl")
+# What a step's state holds that is this quest's own, not the study's: the next step does not take it.
+NOT_HANDED_STATE = ("quest_root", "model_call_counts", "record_anchor", "stuck")
+
+
+def state_sha(values: dict[str, Any]) -> str:
+    """The sha256 of the whole state a step ended with (every key, an empty value too, and the folder its paths are
+    in), written the same way wherever it is read: the receipt binds the checkpoint the step after starts from."""
+    import hashlib
+    import json
+
+    return hashlib.sha256(json.dumps(dict(values or {}), sort_keys=True, default=str).encode("utf-8")).hexdigest()
+
+
+def carry_on(after: Path, quest_root: Path, step: str) -> None:
+    """Give the ``analysis`` or ``paper`` step in ``quest_root`` the work of the finished step in ``after``: its files
+    (all but ``_NOT_CARRIED``; a file the new quest already made is kept), and its records apart in .fi/earlier/."""
+    after, quest_root = Path(after), Path(quest_root)
+    skip = {(after / rel).resolve() for rel in _NOT_CARRIED}
+    for src in _own_files(after):
+        if any(p in skip for p in (src.resolve(), *src.resolve().parents)):
+            continue
+        dst = quest_root / src.relative_to(after)
+        if not dst.exists():
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src, dst)
+    keep_records(after, quest_root, PREVIOUS[step])
+
+
+def _inside(path: Path, bound: Path) -> bool:
+    """Whether ``path`` really lies in ``bound`` (its real place, every link and junction on the way resolved)."""
+    try:
+        return Path(path).resolve().is_relative_to(Path(bound).resolve())
+    except OSError:
+        return False
+
+
+def _own_files(folder: Path, bound: Path | None = None) -> list[Path]:
+    """The files under ``folder`` that are its own: a link (or a Windows junction) is not followed, and a file whose real
+    place is outside ``bound`` (default ``folder``) is left out, so a step never copies what lies outside the folder it
+    was given; a ``folder`` that itself leads outside ``bound`` gives nothing."""
+    import os
+
+    root = Path(bound if bound is not None else folder).resolve()
+    if not _inside(folder, root):
+        return []
+    out: list[Path] = []
+    for here, dirs, files in os.walk(folder, followlinks=False):
+        dirs[:] = [d for d in dirs if not os.path.islink(os.path.join(here, d))
+                   and Path(here, d).resolve().is_relative_to(root)]
+        for name in files:
+            path = Path(here) / name
+            if not path.is_symlink() and path.resolve().is_relative_to(root) and path.is_file():
+                out.append(path)
+    return sorted(out)
+
+
+def keep_records(after: Path, quest_root: Path, previous: str) -> None:
+    """The records of the step ``previous`` in ``after`` (and the earlier ones it kept) into ``quest_root``'s
+    .fi/earlier/, read only."""
+    earlier = Path(after) / EARLIER
+    if earlier.is_dir():
+        for src in _own_files(earlier, Path(after)):
+            dst = Path(quest_root) / EARLIER / src.relative_to(earlier)
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src, dst)
+    for rel in RECORDS:
+        if (Path(after) / rel).is_file() and not (Path(after) / rel).is_symlink() and _inside(Path(after) / rel, Path(after)):
+            dst = Path(quest_root) / EARLIER / previous / Path(rel).name
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(Path(after) / rel, dst)
+
+
+def moved(value: Any, old_root: str, quest_root: Path) -> Any:
+    """``value`` (a state, or any part of one) with every path in the quest folder ``old_root`` moved to the same place
+    in ``quest_root``: the step after reads its own copy, never the folder of the step before."""
+    if not old_root:
+        return value
+    olds = list(dict.fromkeys([old_root, old_root.replace("\\", "/"), old_root.replace("/", "\\")]))
+    new = str(quest_root)
+
+    def walk(v: Any) -> Any:
+        if isinstance(v, str):
+            for old in olds:
+                if v == old or v.startswith(old + "/") or v.startswith(old + "\\"):
+                    return new + v[len(old):]
+            return v
+        if isinstance(v, dict):
+            return {k: walk(x) for k, x in v.items()}
+        if isinstance(v, list):
+            return [walk(x) for x in v]
+        if isinstance(v, tuple):
+            return tuple(walk(x) for x in v)
+        return v
+
+    return walk(value)
+
+
+def earlier_steps(step: str) -> list[str]:
+    """The steps a study run one step at a time ran before ``step``, first first."""
+    order = list(ALONE)
+    return order[:order.index(step)] if step in order else []
+
+
+def earlier_events(quest_root: Path) -> list[dict[str, Any]]:
+    """The events of the traces the earlier steps of this quest's chain kept (.fi/earlier/<step>/audit.jsonl), first
+    step first, each with the trace it is in (``_trace``). A trace that is not there or does not check out gives none
+    (:func:`unread_steps` names it)."""
+    from . import audit_log
+
+    out: list[dict[str, Any]] = []
+    for step in ALONE:
+        trace = Path(quest_root) / EARLIER / step / "audit.jsonl"
+        if trace.is_file() and audit_log.verify(trace).ok:
+            out.extend({**e, "_trace": f"{EARLIER}/{step}/audit.jsonl"} for e in audit_log.read(trace))
+    return out
+
+
+def earlier_lines(quest_root: Path, name: str) -> list[dict[str, Any]]:
+    """The lines of one record (a JSON-lines file, such as ``model_calls.jsonl``) the earlier steps of this quest's chain
+    kept, first step first; a line that is not a JSON object is left out."""
+    import json
+
+    out: list[dict[str, Any]] = []
+    for step in ALONE:
+        path = Path(quest_root) / EARLIER / step / name
+        if not path.is_file():
+            continue
+        for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(row, dict):
+                out.append(row)
+    return out
+
+
+def unread_steps(quest_root: Path, step: str) -> list[str]:
+    """The earlier steps of ``step`` whose trace this quest does not hold, or holds but cannot check."""
+    from . import audit_log
+
+    out = []
+    for before in earlier_steps(step):
+        trace = Path(quest_root) / EARLIER / before / "audit.jsonl"
+        if not trace.is_file() or not audit_log.verify(trace).ok:
+            out.append(before)
+    return out
+
+
+def chain_gaps(quest_root: Path, started: dict[str, Any]) -> list[str]:
+    """Why the chain of receipts behind a step run on its own (``started``: its ``step_started`` event) cannot be shown
+    whole: a kept record changed since the step started, a receipt not kept, not the one the step after it names, not
+    the one its own trace names, or of a step that did not end done. Empty when the chain checks out to the design."""
+    import hashlib
+    import json
+
+    from . import audit_log
+
+    step = str(started.get("step") or "")
+    if step not in PREVIOUS:
+        return []
+    gaps: list[str] = []
+    now, given = files_sha(quest_root, [EARLIER]), started.get("earlier") or {}
+    changed = [k for k in sorted(set(now) | set(given)) if now.get(k) != given.get(k)]
+    if changed:
+        gaps.append(f"the records of the earlier steps ({', '.join(changed[:3])}{' and more' if len(changed) > 3 else ''}) "
+                    "changed since this step started")
+    want = started.get("previous_receipt_sha256")
+    for before in reversed(earlier_steps(step)):
+        folder = Path(quest_root) / EARLIER / before
+        path = folder / Path(RECEIPT).name
+        if not path.is_file():
+            gaps.append(f"the {before} step's receipt was not handed on, so the chain of receipts cannot be checked "
+                        "back to it")
+            break
+        raw = path.read_bytes()
+        sha = hashlib.sha256(raw).hexdigest()
+        if sha != want:
+            gaps.append(f"the {before} step's receipt is not the one the step after it names")
+            break
+        trace = folder / "audit.jsonl"
+        named = ([e.get("sha256") for e in audit_log.read(trace) if e.get("kind") == "step_receipt"]
+                 if trace.is_file() and audit_log.verify(trace).ok else [])
+        if not named or named[-1] != sha:
+            gaps.append(f"the {before} step's receipt is not the one its own trace names")
+        try:
+            receipt = json.loads(raw)
+        except ValueError:
+            receipt = {}
+        if not isinstance(receipt, dict) or receipt.get("step") != before or receipt.get("ended") != "done":
+            gaps.append(f"the {before} step's receipt does not say that step ended done")
+            break
+        bound = receipt.get("records")
+        if not isinstance(bound, dict):
+            gaps.append(f"the {before} step's receipt binds none of its own records (it was made by an older FI), so "
+                        "its model calls cannot be shown to be the ones it made")
+        else:
+            kept = {rel: (folder / Path(rel).name) for rel in BOUND_RECORDS}
+            differ = [Path(rel).name for rel, path in kept.items()
+                      if (hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else None) != bound.get(rel)]
+            if differ:
+                gaps.append(f"the {before} step's {', '.join(differ)} kept here is not the one its receipt names")
+        # What that step was given of the steps before it is what is kept here now.
+        if trace.is_file() and audit_log.verify(trace).ok:
+            its_start = next((e for e in reversed(audit_log.read(trace)) if e.get("kind") == "step_started"), {})
+            given_then = its_start.get("earlier") or {}
+            now_here = files_sha(quest_root, list(given_then))
+            if any(now_here.get(k) != v for k, v in given_then.items()):
+                gaps.append(f"the records the {before} step was given of the steps before it are not the ones kept here")
+        want = receipt.get("previous_receipt_sha256")
+    return gaps
 
 
 def files_sha(quest_root: Path, patterns: list[str] | tuple[str, ...]) -> dict[str, str]:
@@ -251,9 +499,10 @@ def hand_on(after: Path, quest_root: Path) -> list[str]:
     return copied
 
 
-def changed_since(folder: Path, recorded: dict[str, str]) -> str:
-    """How the files ``BOUND`` names in ``folder`` differ from the sha256s a receipt recorded (``""``: they do not)."""
-    now = files_sha(folder, BOUND)
+def changed_since(folder: Path, recorded: dict[str, str], patterns: list[str] | tuple[str, ...] | None = None) -> str:
+    """How the files ``patterns`` (default ``BOUND``) names in ``folder`` differ from the sha256s a receipt recorded
+    (``""``: they do not)."""
+    now = files_sha(folder, BOUND if patterns is None else patterns)
     diff = [k for k in sorted(set(now) | set(recorded)) if now.get(k) != recorded.get(k)]
     return f"its {', '.join(diff[:3])}{' and more' if len(diff) > 3 else ''} changed since its receipt" if diff else ""
 
