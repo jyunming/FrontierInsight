@@ -203,7 +203,8 @@ same PR that adds, splits or renames one.
   `optimisation_plan.check_levels`), `pick_cells` (where each headline result is lowest and highest, then spread),
   `judge` (headline results only, names compared by `criteria._key`; lost value, no effect, the study's value's distance to the finest level plus
   `optimum_check.numerical_error` against the result's spread over the study), `run` (each setting once per level
-  through `run_estimate._time_one`, outside FI's record, the time shared by what is left), `key` (the settings
+  through `run_estimate._time_one`, outside FI's record, the settings beside each other under an
+  `execution.SettingsGate`, each run from an `outside_run.OutsideExecutor(only_named=True)` copy with its own trial files, the time shared by what is left, a progress line per setting), `key` (the settings
   judged), `write` / `read` (`needs/REFINEMENT_CHECK.json`), `lines`, `evidence_gaps`. Called by `Engine._refinement_check` in `_node_execute`
   after a successful two-script run; the gaps join `_write_evidence`'s list and the lines the writer's evidence.
 - `core/criteria.py` — how a quest judges whether its code got better: the protocol's `criteria` (two to five checks of
