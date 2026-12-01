@@ -24,7 +24,10 @@ which has no interval. A control is ``failed`` when one of its settings is outsi
 setting it covers is inside it, ``not decided`` when a setting is not decided or has no value in FI's record (those
 settings are named), when FI did not list every setting it covers (the study has more than FI lists), or when several
 records of one setting differ in settings the plan does not vary and the plan's constants do not pick one, and ``not
-judged`` when FI's record holds no value at any of them. A control is a check, never a
+judged`` when FI's record holds no value at any of them. A study FI ran once per setting (:func:`runs_once`) while the plan's
+words read it as random has one value per setting, which the mean rule would never decide: it is judged on that value,
+``matches at one value`` or ``misses at one value``, both said as not confirmed (the value may carry sampling error from
+inside the code), a miss named like a failure and a match listed in the quality report. A control is a check, never a
 route: a failed one is listed in the quality report and named by the paper's closing sentence (core/quality_pointer.py),
 and the study is written up as it ran.
 """
@@ -42,6 +45,9 @@ PART = "controls"
 RECORD_PATH = Path(".fi") / "controls.json"
 SCHEMA = "fi.controls/v1"
 PASSED, FAILED, NOT_DECIDED, NOT_JUDGED = "passed", "failed", "not decided", "not judged"
+#: A study FI ran once per setting while the plan's words read it as random: each setting has one value, judged on it, and
+#: the verdict is not confirmed (FI cannot tell whether that one value carries sampling error from inside the code).
+MATCHES_ONE, MISSES_ONE = "matches at one value", "misses at one value"
 
 #: The plan's rule for the part (the plan directive in core/engine_base.py carries it).
 PLAN_FIELD = ('"controls": [{"name": "<what the control is, in plain words, e.g. positive control: the exactly solvable '
@@ -272,7 +278,7 @@ def _one(found: list[tuple[dict[str, Any], Any]], setting: dict[str, Any], held:
 
 
 def _judge_setting(control: dict[str, Any], values: list[float], derived_value: float | None,
-                   protocol: Any, repeated: bool | None) -> dict[str, Any]:
+                   protocol: Any, repeated: bool | None, once: bool = False) -> dict[str, Any]:
     """The verdict at one setting. When the trials hold the quantity it is judged on them alone, by the mean check's own
     rule (:func:`core.mc_error.statistic` and :func:`core.mc_error.mean_verdict`: a declared proportion on its binomial
     interval; fewer than :data:`core.mc_error.MIN_TRIALS` trials, or no standard error, decide nothing), except that a
@@ -283,6 +289,12 @@ def _judge_setting(control: dict[str, Any], values: list[float], derived_value: 
 
     quantity, expected, limit = control["quantity"], float(control["expected"]), _limit(control)
     protocol = protocol if isinstance(protocol, dict) else None
+    if values and once and repeated is not False and len(values) == 1:
+        # The code computes each setting once (FI's record), so the trials the mean rule waits for never come: the one
+        # value is judged, and the verdict says it is one value, not confirmed.
+        inside = mc_error.decide(float(values[0]), expected, limit, 0.0) == "pass"
+        return {"value": float(values[0]), "se": None, "trials": 1, "on": "one",
+                "verdict": MATCHES_ONE if inside else MISSES_ONE, "why": ""}
     if values:
         stat = mc_error.statistic([{quantity: v} for v in values], quantity, expected=expected, limit=limit,
                                   proportions=mc_error.proportion_names(protocol), repeated=repeated)
@@ -323,12 +335,12 @@ def _cell_values(cells: list[dict[str, Any]], setting: dict[str, Any], quantity:
 
 
 def judge(controls: list[dict[str, Any]], derived: dict[str, Any] | None, cells: list[dict[str, Any]] | None,
-          protocol: Any = None, *, repeated: bool | None = None) -> list[dict[str, Any]]:
+          protocol: Any = None, *, repeated: bool | None = None, once: bool = False) -> list[dict[str, Any]]:
     """Each control's verdict from FI's own record: ``derived`` (``data/results/derived.json``) and ``cells`` (the trials'
     record as :func:`core.reported_settings.read_record` gives it), at every setting of ``protocol``'s grid the control
     covers. ``repeated``: whether the study repeats its trials (the engine passes
-    :func:`core.mc_error.quest_repeats_trials`; ``None`` reads the protocol's run counts alone). See the module docstring
-    for the rules."""
+    :func:`core.mc_error.quest_repeats_trials`; ``None`` reads the protocol's run counts alone). ``once``: FI ran the
+    simulation once per setting (:func:`runs_once`). See the module docstring for the rules."""
     from . import mc_error
 
     if repeated is None:
@@ -358,13 +370,15 @@ def judge(controls: list[dict[str, Any]], derived: dict[str, Any] | None, cells:
                                  "verdict": NOT_DECIDED, "why": why_trials or why_analysis})
                 continue
             settings.append({"setting": dict(setting),
-                             **_judge_setting(control, values, given[0] if given else None, protocol, repeated)})
+                             **_judge_setting(control, values, given[0] if given else None, protocol, repeated, once)})
         verdicts = [s["verdict"] for s in settings]
         missing = [s["setting"] for s in settings if s["verdict"] == NOT_JUDGED]
         verdict = (FAILED if FAILED in verdicts else
+                   MISSES_ONE if MISSES_ONE in verdicts else
                    NOT_DECIDED if cut and (not settings or len(missing) < len(settings)) else
                    NOT_JUDGED if not settings or len(missing) == len(settings) else
-                   PASSED if all(v == PASSED for v in verdicts) else NOT_DECIDED)
+                   PASSED if all(v == PASSED for v in verdicts) else
+                   MATCHES_ONE if all(v in (PASSED, MATCHES_ONE) for v in verdicts) else NOT_DECIDED)
         why = ""
         if verdict == NOT_DECIDED and cut:
             why = (f"the study has more settings than the {_refs.MAX_CHECKED_SETTINGS} FI lists, so FI did not list "
@@ -394,7 +408,39 @@ def not_judged(controls: list[dict[str, Any]], why: str) -> list[dict[str, Any]]
 
 
 def failed(verdicts: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
-    return [v for v in verdicts or [] if isinstance(v, dict) and v.get("verdict") == FAILED]
+    """The controls that failed, or missed at the one value FI has of a setting (not confirmed, but a miss)."""
+    return [v for v in verdicts or [] if isinstance(v, dict) and v.get("verdict") in (FAILED, MISSES_ONE)]
+
+
+def runs_once(quest_root: Path | str) -> bool:
+    """Whether FI ran the simulation once per setting, from the run's own records: every setting of the trials' ledger
+    (``raw/ledger.jsonl``, written with the trials' record by the run) was called through ``run_cell`` with one trial
+    planned, and the trials' record holds at most one value of every result at every setting. Never read from the code
+    file as it stands (it may have changed since the run)."""
+    from . import reported_settings as _reported
+    from . import trial_runner as _trial_runner
+
+    seen = False
+    try:
+        with open(Path(quest_root) / _trial_runner.RAW_DIRNAME / _trial_runner.LEDGER_NAME, encoding="utf-8") as fh:
+            for line in fh:
+                if '"planned"' not in line:
+                    continue
+                row = json.loads(line)
+                if not isinstance(row, dict) or row.get("event") != "planned":
+                    continue
+                trials = row.get("trials")
+                # exactly one trial planned through run_cell; anything else (a count that is not the number 1) is not once
+                if row.get("entry") != "run_cell" or isinstance(trials, bool) or trials != 1:
+                    return False
+                seen = True
+    except (OSError, ValueError):
+        return False
+    if not seen:
+        return False
+    cells = _reported.read_record(Path(quest_root))
+    return bool(cells) and all(len(v or []) <= 1 for c in cells if isinstance(c, dict)
+                               for v in (c.get("metrics") or {}).values() if isinstance(v, list))
 
 
 # ---- words ----------------------------------------------------------------------------------------------------------------
@@ -413,6 +459,8 @@ def _measured(s: dict[str, Any]) -> str:
                 + (f", standard error {float(se):.2g}" if _number(se) and se else "") + ")")
     if s.get("on") == "analysis":
         return f"{_num(s['value'])} (no interval)"
+    if s.get("on") == "one":
+        return f"{_num(s['value'])} (one value)"
     return "no value"
 
 
@@ -435,13 +483,18 @@ def words(v: dict[str, Any]) -> str:
     if v["verdict"] == NOT_JUDGED:
         return f"{head}; not judged: {v['why']}"
     measured = [s for s in v.get("settings") or [] if s.get("verdict") != NOT_JUDGED]
-    shown = [s for s in measured if v["verdict"] != FAILED or s.get("verdict") == FAILED]
+    shown = [s for s in measured if v["verdict"] not in (FAILED, MISSES_ONE) or s.get("verdict") == v["verdict"]]
     apart = _differing(v.get("settings") or [], v["setting"])
     where = "; ".join(_measured(s) + (" at " + _key_words({a: s["setting"].get(a) for a in apart}) if apart else "")
                       for s in shown[:3])
     more = f" (and {len(shown) - 3} more settings)" if len(shown) > 3 else ""
     if v["verdict"] == NOT_DECIDED:
         return f"{head}; not decided: {v['why']}" + (f"; FI measured {where}{more}" if where else "")
+    if v["verdict"] in (MATCHES_ONE, MISSES_ONE):
+        # The verdict first: the quality report keeps about 220 characters, and a long name must not cut it off.
+        said = "Matches" if v["verdict"] == MATCHES_ONE else "Misses"
+        return (f"{said} at one value, not confirmed: {head}; FI measured {where}{more} (the code computes each setting "
+                "once, so FI cannot tell whether the value carries sampling error)")
     said = {PASSED: "passed", FAILED: "failed"}[v["verdict"]]
     return f"{head}; {said}: FI measured {where}{more}"
 
@@ -483,8 +536,8 @@ def quality_rows(record: dict[str, Any]) -> list[tuple[str, str]]:
     rows: list[tuple[str, str]] = []
     for v in last(record):
         # The verdict and the numbers come first: the quality report keeps the first 220 characters of a row.
-        if v.get("verdict") == FAILED:
+        if v.get("verdict") in (FAILED, MISSES_ONE):
             rows.append((words(v), "not fixed"))
-        elif v.get("verdict") in (NOT_JUDGED, NOT_DECIDED):
+        elif v.get("verdict") in (NOT_JUDGED, NOT_DECIDED, MATCHES_ONE):
             rows.append((words(v), "left out"))
     return rows
