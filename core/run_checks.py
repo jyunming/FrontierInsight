@@ -229,7 +229,11 @@ def _search_sample(protocol: Any, block: dict[str, Any]) -> list[dict[str, Any]]
     every run), each as the search calls it: at the setting the plan holds for the search (its fixed conditions and
     numerical settings, the values every evaluation goes through together; ``optimise.complete_case``), never at the
     scan's base, which is another setting. A design is where a search spends its time, so a change is held to, and timed
-    on, the designs the search runs (run as search calls, :data:`SEARCH_KIND`)."""
+    on, the designs the search runs (run as search calls, :data:`SEARCH_KIND`). Last, the first of them again with each
+    of the search's numerical settings one step coarser in turn (:func:`_one_step_coarser`, one setting changed in each),
+    run after the others: a value the code keeps across processes (in data/results/cache/) under a key that leaves out a
+    numerical setting is read there and gives another number. Coarser, not finer: in most codes it costs no more than a
+    design, so the sample keeps it."""
     try:
         space = _optimise_search.Space(block["design_variables"])
         baseline = dict((block.get("baseline") or {}).get("values") or {})
@@ -253,6 +257,49 @@ def _search_sample(protocol: Any, block: dict[str, Any]) -> list[dict[str, Any]]
             continue
         if cell not in out:
             out.append(cell)
+    try:
+        coarser = _one_step_coarser(block)
+    except (KeyError, TypeError, ValueError, IndexError):
+        coarser = {}
+    for name, value in coarser.items():
+        cell = held({name: value})  # the baseline design (complete_case), this one setting one step coarser
+        if cell not in out:
+            out.append(cell)
+    return out
+
+
+def _each_setting_alone(cells: list[dict[str, Any]], axes: list[str]) -> bool:
+    """Whether, for every numerical setting in ``axes``, two of ``cells`` differ in that setting alone: then a value kept
+    under a key that leaves out any one of them is read at the wrong setting by one of the cells."""
+    points = {tuple(repr(c.get(a)) for a in axes) for c in cells}
+    if not axes:
+        return False
+    for i in range(len(axes)):
+        if not any(p[i] != q[i] and all(p[j] == q[j] for j in range(len(axes)) if j != i)
+                   for p in points for q in points):
+            return False
+    return True
+
+
+def _one_step_coarser(block: dict[str, Any]) -> dict[str, Any]:
+    """Each of the search's numerical settings one step coarser: the mirror of the first finer level of FI's check
+    (``optimum_check.levels_of``) about the search's own value (``search ** 2 / finer``; a whole number stays whole and at
+    least 1). Only the settings that level changes; empty when it changes none or a value is not a positive number."""
+    from . import optimum_check as _optimum_check
+
+    levels = _optimum_check.levels_of(block)
+    finer = next((level for level in levels.get("levels") or [] if level), None) or {}
+    search = levels.get("search") or {}
+    out: dict[str, Any] = {}
+    for name, fine in finer.items():
+        at = search.get(name)
+        if isinstance(at, bool) or isinstance(fine, bool) or not isinstance(at, (int, float)) \
+                or not isinstance(fine, (int, float)) or at <= 0 or fine <= 0 or fine == at:
+            continue
+        value = float(at) ** 2 / float(fine)
+        out[name] = max(1, round(value)) if isinstance(at, int) else value
+        if out[name] == at:
+            del out[name]
     return out
 
 
@@ -3809,6 +3856,9 @@ class RunChecksMixin:
         if again.failed:
             return stop(f"the sample did not run a second time ({again.failed})")
         noisy = _speed.varying(first, again)
+        # and what differs between the runs of one sample of the unchanged code (a value kept between processes)
+        for run in (*first.later, *again.later):
+            noisy |= _speed.varying(first, _speed.Sample(values=run))
         if noisy:
             names = sorted(noisy)
             shown = [f"{k or 'its only setting'} trial {t} {n}" for k, t, n in names[:3]]
@@ -3833,15 +3883,29 @@ class RunChecksMixin:
         unchanged = dict(best)
         pending: list[tuple[str, Any]] = []  # kept changes on coarser copies, recorded after the check at full size
         tried = {_improve.fingerprint(original)}
-        # Where the time goes, measured on the costliest setting the timing saw (the base when none was timed).
+        # Where the time goes, measured where the study spends it: on one of the search's designs, run as the search runs
+        # it (a process of its own), when the search is most of the study; else on the costliest setting the timing saw
+        # (the base when none was timed). A scan row's profile sent both of a search's rounds to work its designs never do.
+        # The folder is named only where the run shares it (not in a container) and where the sample can catch a value kept
+        # there under a key that leaves out a numerical setting: it holds a search design at another numerical setting
+        # (the design at the check's finer level, _search_sample, unless the sample left it out for its cost).
+        searched = [c for c in cells if kind_of(c) == SEARCH_KIND]
+        axes = sorted(a for a in _trial_runner.numerical_axes(protocol) if any(a in c for c in searched))
+        search = _speed.search_line(search_share if added else None,
+                                    cache_shared=_each_setting_alone(searched, axes)
+                                    and not isinstance(self.executor, _execution.DockerExecutor))  # type: ignore[attr-defined]
         timed = {_trial_runner.cell_key(p.cell): float(p.seconds) for p in probes or [] if getattr(p, "cell", None)}
         costliest = max(cells, key=lambda c: timed.get(_trial_runner.cell_key(c), 0.0))
+        what = "one setting of the sample"
+        if search and searched:
+            # a design the sample holds (a coarser copy when the sample is made of those), so its cost is known
+            costliest, what = searched[0], "one design of the search, run as the search runs it (in a process of its own)"
         profile = await _speed.profile_text(self.executor, python, root, module, costliest,  # type: ignore[attr-defined]
-                                            kind=kind_of(costliest),
+                                            kind=kind_of(costliest), what=what,
                                             deterministic=det, thresholds=thresholds, in_each_run=inside, env=env,
                                             timeout_s=max(60, int(min(timeout_s, budget_s or timeout_s))), log=log)
         record["profiled"] = bool(profile)
-        block = _speed.speed_block(padded, limit_s, first, cells, runs, profile=profile)
+        block = _speed.speed_block(padded, limit_s, first, cells, runs, profile=profile, search=search)
         over = padded > limit_s
         log.info("[improve] The study would take about %s, %s the %s allowed. Trying to make the simulation itself faster "
                  "without changing any result, one change at a time while each saves at least a tenth (up to %d).",
@@ -3933,7 +3997,7 @@ class RunChecksMixin:
                 break
             if after.failed:
                 entry.update(outcome="not kept", reason=f"the sample did not run ({after.failed})")
-            elif (same := _speed.compare(first, after, ignore=noisy)).bad:
+            elif (same := _speed.compare_runs(first, after, ignore=noisy)).bad:
                 entry.update(outcome="not kept",
                              reason=f"{len(same.bad)} value(s) of the sample changed, first: {same.bad[0]}")
             elif not _speed.fast_enough(best["sample"].seconds, after.seconds, noise_s):

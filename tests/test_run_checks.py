@@ -1322,6 +1322,51 @@ async def test_a_search_speed_up_that_changes_a_number_only_away_from_the_scan_i
     assert _WASTE in (eng.quest_root / "code" / "simulate.py").read_text(encoding="utf-8")
 
 
+_TABLE_SEARCH = (
+    "import json\nimport os\nimport time\n\n"
+    "def _table(mesh):\n"
+    "    time.sleep(0.8)\n"
+    "    return 1.0 + mesh\n\n"
+    "def run_cell(cell):\n"
+    "    return {'f': float(cell['x']) ** 2 + _table(float(cell['mesh']))}\n"
+)
+_TABLE_WORK = "    time.sleep(0.8)\n    return 1.0 + mesh\n"
+
+
+def _kept_on_disk(key: str) -> str:
+    """The table kept in data/results/cache/ under ``key`` (a Python expression), written whole."""
+    return ("    path = os.path.join('data', 'results', 'cache', 'table_' + " + key + " + '.json')\n"
+            "    try:\n        with open(path) as f:\n            return json.load(f)\n"
+            "    except (OSError, ValueError):\n        pass\n"
+            "    time.sleep(0.8)\n    value = 1.0 + mesh\n"
+            "    os.makedirs(os.path.dirname(path), exist_ok=True)\n"
+            "    with open(path + '.tmp', 'w') as f:\n        json.dump(value, f)\n"
+            "    os.replace(path + '.tmp', path)\n    return value\n")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("key, kept", [("'all'", False), ("repr(mesh)", True)])
+async def test_a_value_kept_on_disk_under_a_key_without_a_numerical_setting_is_caught(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, key: str, kept: bool) -> None:
+    """Each design of a search runs in a process of its own, and the speed-up is told to keep a value that does not depend
+    on the design in data/results/cache/. A key that leaves out the numerical setting gives FI's check at finer settings
+    the search's value: the sample's design one step coarser reads it and the change is not kept.
+    The same table keyed on that setting is kept."""
+    eng, runner, chat = await _slow_search(tmp_path, [_speed_reply(_TABLE_WORK, _kept_on_disk(key)), "{}"], monkeypatch)
+    (eng.quest_root / "code" / "simulate.py").write_text(_TABLE_SEARCH, encoding="utf-8")
+    # time enough for the whole sample (with 25 s the timing's share left one row of it, and nothing could be caught)
+    eng.config.execution.timeout_s = 3600
+    await eng._size_the_run({"iteration": 0}, runner, sys.executable, None)
+    assert "settings are left out" not in _log(eng)
+    record = json.loads((eng.quest_root / ".fi" / "improve_speed.json").read_text(encoding="utf-8"))
+    first = record["rounds"][0]
+    assert first["outcome"] == ("kept" if kept else "not kept"), first
+    # the model was pointed at the folder: the sample holds the design one step coarser that catches a wrong key
+    assert "data/results/cache/" in chat.await_args_list[0].args[0][-1]["content"]
+    if not kept:
+        assert "changed" in first["reason"] and "mesh=1.0" in first["reason"], first["reason"]
+
+
 def test_a_search_speed_up_is_held_to_the_baseline_and_designs_spread_over_the_space() -> None:
     from core import run_checks
 
@@ -1329,13 +1374,35 @@ def test_a_search_speed_up_is_held_to_the_baseline_and_designs_spread_over_the_s
     block["grid"] = {"axis0": [0, 1, 2]}
     block["fixed"] = {**block["fixed"], "axis0": 2}  # the search holds a setting that is not the scan's base (1)
     cells = run_checks._search_sample({"optimisation": block, "thresholds": {}}, block)
+    *cells, finer = cells
     xs = [c["x"] for c in cells]
     assert xs[0] == 0.0 and len(cells) == 1 + run_checks.SEARCH_SAMPLE_DESIGNS
     assert len(set(xs)) == len(xs) and min(xs) < -1 and max(xs) > 1
     # each design as the search calls it: at the setting the plan holds for the search, with its numerical setting
     assert all(c["axis0"] == 2 and c["mesh"] == 0.5 for c in cells)
+    # last, the baseline one step coarser (the mirror of the check's first finer level, 0.25), so a value kept under a key
+    # without the mesh is caught at no more than a design's cost
+    assert finer == {**cells[0], "mesh": 1.0}
     bad = {"design_variables": "not a list"}
     assert run_checks._search_sample({"optimisation": bad}, bad) == []
+
+
+def test_each_numerical_setting_is_made_coarser_alone_so_a_key_without_any_one_of_them_is_caught() -> None:
+    """Both settings made coarser in one design: a key holding only one of them still differs there, so a value kept
+    without the other was not caught. Each is made coarser in a design of its own; the cache folder is suggested only when
+    the sample holds, for every setting, two designs that differ in it alone."""
+    from core import run_checks
+
+    block = copy.deepcopy(_SCAN_BLOCK)
+    block["grid"] = {"axis0": [0, 1, 2]}
+    block["numerical_settings"] = {"mesh": {"search": 0.5}, "steps": {"search": 200, "finer": "larger"}}
+    guards = run_checks._search_sample({"optimisation": block, "thresholds": {}}, block)[-2:]
+    base = run_checks._search_sample({"optimisation": block, "thresholds": {}}, block)[0]
+    assert {(g["mesh"], g["steps"]) for g in guards} == {(1.0, 200), (0.5, 100)}
+    assert run_checks._each_setting_alone([base, *guards], ["mesh", "steps"])
+    both = {**base, "mesh": 1.0, "steps": 100}
+    assert not run_checks._each_setting_alone([base, both], ["mesh", "steps"])
+    assert not run_checks._each_setting_alone([base], ["mesh"]) and not run_checks._each_setting_alone([base, both], [])
 
 
 TWO_TYPED_SIM = TYPED_SIM.replace('"lid_on": 1.0}', '"lid_on": 1.0, "lid_off": 2.0}')

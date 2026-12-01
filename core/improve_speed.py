@@ -76,6 +76,9 @@ class Sample:
     times: list[float] = field(default_factory=list)
     #: Each setting's own time (the least over the runs), by its key: what a change saved where (:func:`study_left`).
     cell_seconds: dict[str, float] = field(default_factory=dict)
+    #: The values of each run of the sample after the first (``values`` is the first's): a code that keeps values across
+    #: processes reads them in the later runs, so a change is held to these too (:func:`compare_runs`).
+    later: list[dict[str, list[dict[str, Any]]]] = field(default_factory=list)
 
 
 def sample_cells(grid: dict[str, list[Any]], oracles: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
@@ -332,6 +335,8 @@ async def run_sample(executor: Any, python: Path | str, quest_root: Path, module
             took_here[key] = took
         if rep == 0:
             out_sample.values = values
+        else:
+            out_sample.later.append(values)
         out_sample.times.append(total)
         if best is None or total < best:  # each setting's time from the same run as the sample's time
             best, out_sample.cell_seconds = total, took_here
@@ -482,6 +487,20 @@ def compare(before: Sample, after: Sample, *, ignore: set[tuple[str, int, str]] 
     return out
 
 
+def compare_runs(before: Sample, after: Sample, *, ignore: set[tuple[str, int, str]] | frozenset[Any] = frozenset()
+                 ) -> Comparison:
+    """:func:`compare` of ``after``'s first run, and of each later run of its sample too (``Sample.later``): a value the
+    code keeps on disk is written in one run and read in the next, so a wrong value read back shows only there."""
+    out = compare(before, after, ignore=ignore)
+    for n, values in enumerate(after.later, start=2):
+        again = compare(before, Sample(values=values), ignore=ignore)
+        out.bad += [f"{text} (in run {n} of the sample)" for text in again.bad]
+        if again.rounded:
+            out.rounded += again.rounded
+            out.largest = max(out.largest, again.largest)
+    return out
+
+
 def disagreements(before: Sample, after: Sample, *, ignore: set[tuple[str, int, str]] | frozenset[Any] = frozenset(),
                   reference: tuple[Sample, ...] = ()) -> list[str]:
     """Where the sample's numbers are not the same (:func:`compare`), by setting, trial and name."""
@@ -610,11 +629,12 @@ PROFILE_TOP = 10
 
 async def profile_text(executor: Any, python: Path | str, quest_root: Path, module: str, cell: dict[str, Any], *,
                        deterministic: bool, thresholds: dict[str, Any] | None, in_each_run: dict[str, list[Any]] | None,
-                       env: dict[str, str] | None, timeout_s: int, log: Any = None, kind: str = "scan") -> str:
+                       env: dict[str, str] | None, timeout_s: int, log: Any = None, kind: str = "scan",
+                       what: str = "one setting of the sample") -> str:
     """Where one setting of the sample spends its time, measured by FI (Python's own profiler around the same harness the
     sample runs): the :data:`PROFILE_TOP` functions that take the most time themselves, each with how often it was called
     and the time spent in it and in what it calls. The model is shown what costs the time instead of guessing it from
-    the code. Empty when the setting could not be profiled."""
+    the code. ``what``: the setting, as the model is told it. Empty when the setting could not be profiled."""
     import pstats
 
     quest_root = Path(quest_root)
@@ -659,12 +679,35 @@ async def profile_text(executor: Any, python: Path | str, quest_root: Path, modu
         return ""
     lines = [f"- {label}: {own:.2f} s of its own ({own / total:.0%} of the setting), called {calls:,} times, "
              f"{cum:.2f} s with what it calls" for own, calls, cum, label in rows[:PROFILE_TOP]]
-    return (f"Where the time goes, measured by FI on one setting of the sample ({total:.1f} s in all; the functions that "
+    return (f"Where the time goes, measured by FI on {what} ({total:.1f} s in all; the functions that "
             "take the most time themselves):\n" + "\n".join(lines))
 
 
+#: A search whose evaluations are at least this share of the study's time is where the speed-up looks: its profile is
+#: one of the search's designs, and the model is told how the search runs its designs.
+SEARCH_MOST = 0.5
+
+
+def search_line(search_share: float | None, cache_shared: bool) -> str:
+    """What the model is told of a search that holds most of the study's time (:data:`SEARCH_MOST`): FI runs each design
+    in a process of its own, so what the code keeps in memory is worked out again for every design; where the run shares
+    data/results/cache/ between its processes (not in a container), a value that does not depend on the design can be
+    kept there. Empty for any other study."""
+    if search_share is None or search_share < SEARCH_MOST:
+        return ""
+    line = (f"About {search_share:.0%} of the study's time is its search for the best design. FI runs every design the "
+            "search tries in a process of its own, so nothing the code keeps in memory (a cache in the code, a table built "
+            "when the module loads) carries over from one design to the next: work that does not depend on the design is "
+            "done again for every design.")
+    if cache_shared:
+        line += (" A value that does not depend on the design can be kept on disk in data/results/cache/: FI shares that "
+                 "folder between all the processes of this study and empties it whenever the code changes. Write each "
+                 "file there whole (to a temporary name, then rename it), and key it on every input the value depends on.")
+    return line
+
+
 def speed_block(est_seconds: float, limit_s: float, before: Sample, cells: list[dict[str, Any]], runs: int,
-                profile: str = "") -> str:
+                profile: str = "", search: str = "") -> str:
     per_cell = before.seconds / max(1, len(cells))
     if est_seconds > limit_s:
         need = f"It has to be about {est_seconds / max(limit_s, 1e-9):.1f} times faster to fit."
@@ -675,4 +718,5 @@ def speed_block(est_seconds: float, limit_s: float, before: Sample, cells: list[
             f"FI timed {len(cells)} settings ({SAMPLE_TRIALS} trials each, fixed seeds): about "
             f"{per_cell * 1000:.0f} ms of computing per setting on average for the trials after the first, in the "
             f"code below. The study runs {runs} trials of each setting."
+            + (f"\n\n{search}" if search else "")
             + (f"\n\n{profile}" if profile else ""))
