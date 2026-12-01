@@ -802,7 +802,21 @@ def test_the_step_has_time_of_its_own_when_the_timing_used_its_share() -> None:
     """A live 8 h study's timing spent its whole share (96 min); the step was left one second a sample."""
     assert sp.own_budget_s(4.0, padded_s=18 * 3600.0, limit_s=8 * 3600.0, frac=0.2) == pytest.approx(0.2 * 8 * 3600.0)
     assert sp.own_budget_s(4.0, padded_s=600.0, limit_s=8 * 3600.0, frac=0.2) == pytest.approx(60.0)
-    assert sp.own_budget_s(5000.0, padded_s=600.0, limit_s=8 * 3600.0, frac=0.2) == 5000.0
+    assert sp.own_budget_s(4000.0, padded_s=30000.0, limit_s=8 * 3600.0, frac=0.2) == 4000.0
+
+
+def test_the_step_never_spends_more_than_its_share_of_the_study_before_the_model_is_asked() -> None:
+    """A 4 h study allowed 20 h: the timing left the step 4 h of the time allowed's share, and one run of the sample
+    could take a tenth of the whole study before a speed-up was even proposed. The step's own time is now held to
+    MOST_OF_STUDY of the study, whatever the time allowed leaves it."""
+    padded = 4 * 3600.0
+    got = sp.own_budget_s(4 * 3600.0, padded_s=padded, limit_s=20 * 3600.0, frac=0.2)
+    assert got == pytest.approx(sp.MOST_OF_STUDY * padded)
+    assert sp.sample_share_s(got, 5) <= 0.02 * padded + 1e-9
+    # the floor stays under the cap, so a slow study's timing that spent its share still leaves the step its floor
+    assert sp.own_budget_s(0.0, padded_s=padded, limit_s=20 * 3600.0, frac=0.2) == pytest.approx(sp.MIN_SAVING * padded)
+    # a study that does not fit is longer than the time allowed: the time allowed's share binds before the cap does
+    assert sp.own_budget_s(4.0, padded_s=40 * 3600.0, limit_s=20 * 3600.0, frac=0.2) == pytest.approx(0.2 * 20 * 3600.0)
 
 
 @pytest.mark.asyncio

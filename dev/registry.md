@@ -256,7 +256,7 @@ same PR that adds, splits or renames one.
   when the study does not fit.
   `sample_cells` (the timed settings plus each known-answer case of the plan), `untimed_cells` (those the study's timing
   never ran, timed first so `bounded_sample` limits each by its own cost), `own_budget_s` (the step's own time, never only
-  what the timing left), `numerical_settings` / `coarser_copy` / `COARSER` / `real_values` (when no setting of the plan fits a
+  what the timing left, and never more than `MOST_OF_STUDY` of the study's padded estimate), `numerical_settings` / `coarser_copy` / `COARSER` / `real_values` (when no setting of the plan fits a
   sample, copies made coarser in the plan's numerical settings until one finishes with real numbers; a change kept on them is
   checked once more on one setting of the plan, `record['full_check']`), `run_sample` (fixed-seed trials through the
   harness in an outside copy, the least time of two repeats, each setting's own time in `Sample.cell_seconds`, each told its kind by `kinds`; `why_not_run` says why a run gave too few trials), `study_left` (what a change leaves of the study, weighted by where its time is: the search's designs by the search's share, the scan's settings by the rest, a part changed within the noise unchanged; `run_checks._search_share` gives the share),
