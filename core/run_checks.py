@@ -3656,7 +3656,8 @@ class RunChecksMixin:
             return None
         if int(self.config.engine.improve_rounds or 0) <= 0:  # type: ignore[attr-defined]
             return None
-        return await self._speed_up(state, runner, python, env, grid, runs, thresholds, inside, est, limit_s, **kwargs)
+        return await self._speed_up(state, runner, python, env, grid, runs, thresholds, inside, est, limit_s, fits=fits,
+                                    **kwargs)
 
     async def _speed_up(self, *args: Any, **kwargs: Any) -> dict[str, Any]:
         """:meth:`_speed_up_rounds`, which commits each version it keeps with its own words (code_project.CodeRuns)."""
@@ -3668,7 +3669,7 @@ class RunChecksMixin:
                                budget_s: float = 600.0, probes: list[Any] | None = None,
                                deterministic: bool | None = None,
                                extra_cells: list[dict[str, Any]] | None = None,
-                               search_share: float | None = None) -> dict[str, Any]:
+                               search_share: float | None = None, fits: bool = False) -> dict[str, Any]:
         """The study does not fit, or it fits and is long (core/improve_speed.py ``worth_speeding_up``): rounds
         of one edit each that make the simulation itself faster without changing a number. FI runs a fixed sample of
         trials, the checks' own cases included, twice on the unchanged code and once after each edit; an edit is kept only
@@ -3686,7 +3687,9 @@ class RunChecksMixin:
         ``extra_cells``: settings the sample holds the change to as well (a search's designs outside its coarse scan);
         ``search_share``: the share of the study's estimate that is the search's evaluations and FI's check, by which a
         change's saving on the sample's search designs is weighted against its saving on the scan's settings
-        (``improve_speed.study_left``)."""
+        (``improve_speed.study_left``). ``fits``: the study fits the time allowed; it is then not sped up when its sample
+        would cost more than a share of the study (``improve_speed.costs_too_much``), priced from FI's own timings before
+        the sample is run."""
         import asyncio
 
         from . import changelog as _changelog
@@ -3817,6 +3820,16 @@ class RunChecksMixin:
                 log.info("[improve] The simulation is not sped up: %s.", why)
                 return {"goal": "speed", "limit_s": limit_s, "rounds": [], "kept": False, "calls": 0, "probes": None,
                         "stopped": why}
+            if fits and _speed.costs_too_much(
+                    paid := _speed.sample_cost_s(cells, probes, runs=runs, deterministic=det), est.seconds * _estimate.SAFETY):
+                # Priced on the sample the step would run (after its untimed settings are timed: the sample bounded before
+                # that may keep a costly setting the final one leaves out), before any run of it is paid for.
+                why = _speed.costs_too_much_line(paid, est.seconds * _estimate.SAFETY)
+                log.info("[improve] The simulation is not sped up: %s.", why)
+                priced = {"goal": "speed", "limit_s": limit_s, "estimate_s": est.seconds * _estimate.SAFETY, "rounds": [],
+                          "kept": False, "calls": 0, "probes": None, "sample_price_s": paid, "stopped": why}
+                self._save_speed_record(priced)
+                return priced
             if why:
                 log.info("[improve] %s; a speed-up is not tried on them.", why[0].upper() + why[1:])
 

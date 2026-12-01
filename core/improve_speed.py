@@ -50,6 +50,17 @@ ROUNDING = 1e-6
 WORTH_SPEEDING_UP_S = 600.0
 
 
+#: A study that fits is not sped up when the least the step pays in samples, :data:`PAID_SAMPLES` runs of its sample
+#: (two on the unchanged code and the first change's, each of :data:`REPEATS` runs), is more than this share of the study's
+#: padded estimate. Over the 26 stored entries into the step by a study that fit, every one that came out ahead had a
+#: sample of at most 0.9% of its study (5.4% for the six runs); the eight with a sample of 1.7% to 10.4% all came
+#: out behind. Any share from 5.4% to 10.2% makes those same 26 decisions; this one is the middle of that range, so a
+#: sample may cost about half again as much, or a third less, before one of them changes. It was chosen on those same
+#: entries (leave-one-out over them: 11.4 h saved against 3.4 h, one gaining entry stopped).
+MOST_OF_STUDY = 0.08
+PAID_SAMPLES = 3 * REPEATS
+
+
 def worth_speeding_up(padded_s: float | None, fits: bool = True) -> bool:
     """Whether a study is sped up before it runs: always when it does not fit the time allowed (before it is cut,
     whatever its length); when it fits, only when its padded whole-study estimate (the search and FI's check at finer
@@ -102,6 +113,35 @@ def sample_cells(grid: dict[str, list[Any]], oracles: list[dict[str, Any]] | Non
 SAMPLE_ALLOWANCE = 3.0
 
 
+def _setting_cost_s(p: Any, n: int, runs: int, deterministic: bool) -> float:
+    """What one setting of the sample costs, from FI's timing of it (``p``): ``n`` trials of it."""
+    if getattr(p, "fixed_s", None) is not None and getattr(p, "per_trial_s", None) is not None:
+        return max(0.0, float(p.fixed_s)) + n * max(0.0, float(p.per_trial_s))
+    return float(p.seconds) * (1 if deterministic else n / max(1, int(runs)))
+
+
+def sample_cost_s(cells: list[dict[str, Any]], probes: list[Any] | None, *, runs: int, deterministic: bool) -> float:
+    """What one run of a sample of ``cells`` costs, from FI's timing of each (a setting it has no finished timing of
+    counts nothing, so this is a lower bound when one is missing)."""
+    by_key = {_tr.cell_key(p.cell): p for p in probes or [] if getattr(p, "cell", None) is not None}
+    n = 1 if deterministic else SAMPLE_TRIALS
+    return sum(_setting_cost_s(p, n, runs, deterministic) for cell in cells
+               for p in [by_key.get(_tr.cell_key(cell))] if p is not None and not getattr(p, "at_least", False))
+
+
+def costs_too_much(sample_s: float, padded_s: float) -> bool:
+    """Whether the step's least cost in samples (:data:`PAID_SAMPLES` runs of a sample costing ``sample_s``) is more than
+    :data:`MOST_OF_STUDY` of a study FI estimates at ``padded_s`` (padded)."""
+    return PAID_SAMPLES * max(0.0, float(sample_s)) > MOST_OF_STUDY * max(0.0, float(padded_s))
+
+
+def costs_too_much_line(sample_s: float, padded_s: float) -> str:
+    """Why a study that fits is not sped up when its sample costs too much (:func:`costs_too_much`)."""
+    return (f"the study fits, and trying a change would take at least {_estimate.plain_duration(PAID_SAMPLES * sample_s)} "
+            f"of sampling, more than {MOST_OF_STUDY:.0%} of the study's {_estimate.plain_duration(padded_s)}, which it "
+            "would be unlikely to give back")
+
+
 def bounded_sample(cells: list[dict[str, Any]], probes: list[Any] | None, *, runs: int, deterministic: bool,
                    budget_s: float, samples: int) -> tuple[list[dict[str, Any]], dict[str, int], str]:
     """The settings of the sample FI can afford, and the time each may take, from what the timing measured of that very
@@ -115,9 +155,7 @@ def bounded_sample(cells: list[dict[str, Any]], probes: list[Any] | None, *, run
     n = 1 if deterministic else SAMPLE_TRIALS
 
     def cost(p: Any) -> float:
-        if getattr(p, "fixed_s", None) is not None and getattr(p, "per_trial_s", None) is not None:
-            return max(0.0, float(p.fixed_s)) + n * max(0.0, float(p.per_trial_s))
-        return float(p.seconds) * (1 if deterministic else n / max(1, int(runs)))
+        return _setting_cost_s(p, n, runs, deterministic)
 
     costed: list[tuple[float, dict[str, Any]]] = []
     for cell in cells:
