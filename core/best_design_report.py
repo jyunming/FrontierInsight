@@ -671,6 +671,32 @@ def write_note(quest_root: Path) -> str:
     if verdict != "verified" or not passed:
         note += (" Not every check of the best design passed (" + _VERDICT_SHORT.get(verdict, verdict) + "): call it "
                  "\"the best design found\", never optimal or the best possible, and say what the check found.")
+    # What a search reached is a bound on the best the design space holds, never that best itself: a search that found no
+    # design past a value has not shown that none exists. True of every search, whatever its checks.
+    ev = best.get("evaluations") if isinstance(best.get("evaluations"), dict) else {}
+    compared = best.get("compared") if isinstance(best.get("compared"), dict) else {}
+    every_one = ((best.get("method") or {}).get("used") == "exhaustive" and ev.get("stopped_because") == "finished"
+                 and not ev.get("failed") and not compared.get("levels"))
+    if every_one:
+        # Every combination was evaluated and none failed: none of them does better, at the search's settings. The best is
+        # chosen among those that meet every limit, so a combination that broke one may give a better objective; with none
+        # that meets them there is no best to compare with. Still nothing about designs outside the combinations searched.
+        if isinstance(best.get("best"), dict):
+            those = "of those that meet every limit" if ev.get("infeasible") else ""
+            note += (" The search evaluated every combination of the designs it searched, and none failed: say that none "
+                     f"{those or 'of them'} does better at the search's numerical settings, never that no design outside "
+                     "those combinations could.")
+    else:
+        lowest = str((best.get("objective") or {}).get("direction") or "minimise") == "minimise"
+        word, bound = ("smallest", "an upper bound on the smallest") if lowest else ("largest", "a lower bound on the largest")
+        note += (f" The {word} value the search reached (in any setting or alternative) is {bound} value the designs it "
+                 "searched can give, not that value itself: never write, from it, that no design does better, that a "
+                 "value past it cannot occur, or that a hypothesis that one exists is refuted; say that the search found "
+                 "none.")
+    starts = ((check or {}).get("checks") or {}).get("starts") if isinstance(check, dict) else None
+    if isinstance(starts, dict) and starts.get("status") == "failed":
+        # Only a failed comparison: ``unverified`` is one start, or starts with nothing to compare.
+        note += " The search's starting points found different best designs, so even the search's own best is not settled."
     target = best.get("target") if isinstance(best.get("target"), dict) else None
     if target and target.get("from") == "refine":
         reached = target.get("reached_at_finest_settings")

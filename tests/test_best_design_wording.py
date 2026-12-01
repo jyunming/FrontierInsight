@@ -145,3 +145,56 @@ def test_the_writer_is_told_the_heading_is_fis(monkeypatch) -> None:
     monkeypatch.setattr(report, "records", lambda _root: {"best_design": _best(), "optimum_check": None})
     note = report.write_note(Path("."))
     assert f'"{report.HEADING}"' in note and "do not give a section of your own that heading" in note
+
+
+def test_the_writer_is_told_a_search_s_best_value_is_only_a_bound(monkeypatch) -> None:
+    """A paper called a hypothesis refuted because a search found no value past a level, while FI's own check said the
+    starting points disagreed: the best a search reached never shows that nothing does better."""
+    monkeypatch.setattr(report, "records", lambda _root: {"best_design": _best(), "optimum_check": None})
+    note = report.write_note(Path("."))
+    assert "a lower bound on the largest value" in note and "a hypothesis that one exists is refuted" in note
+    assert "starting points found different best designs" not in note
+    lowest = _best()
+    lowest["objective"]["direction"] = "minimise"
+    monkeypatch.setattr(report, "records", lambda _root: {"best_design": lowest, "optimum_check": None})
+    assert "an upper bound on the smallest value" in report.write_note(Path("."))
+
+
+def test_the_writer_is_told_when_the_starting_points_disagreed(monkeypatch) -> None:
+    check = {"verdict": "verified", "passed": False,
+             "checks": {"starts": {"status": "failed", "says": "the starting points found different designs"}}}
+    monkeypatch.setattr(report, "records", lambda _root: {"best_design": _best(), "optimum_check": check})
+    note = report.write_note(Path("."))
+    assert "starting points found different best designs, so even the search's own best is not settled" in note
+
+
+def test_a_search_that_evaluated_every_combination_is_not_called_a_bound(monkeypatch) -> None:
+    """Every combination evaluated and none failed: none of them does better at the search's settings. It is not only a
+    bound; a search that failed some, or compared alternatives, still is."""
+    whole = _best(method="exhaustive")
+    whole["evaluations"] = {"search": 12, "budget": 100, "stopped_because": "finished", "failed": 0}
+    monkeypatch.setattr(report, "records", lambda _root: {"best_design": whole, "optimum_check": None})
+    note = report.write_note(Path("."))
+    assert "evaluated every combination of the designs it searched" in note
+    assert "never that no design outside those combinations could" in note
+    assert "a lower bound on the largest value" not in note
+    whole["evaluations"]["failed"] = 2
+    assert "a lower bound on the largest value" in report.write_note(Path("."))
+
+
+def test_a_single_starting_point_is_not_said_to_disagree(monkeypatch) -> None:
+    """``unverified`` is one start, or starts with nothing to compare: nothing disagreed."""
+    check = {"verdict": "unverified", "passed": False, "checks": {"starts": {"status": "unverified"}}}
+    monkeypatch.setattr(report, "records", lambda _root: {"best_design": _best(), "optimum_check": check})
+    assert "starting points found different best designs" not in report.write_note(Path("."))
+
+
+def test_an_exhaustive_search_with_designs_that_broke_a_limit_says_so(monkeypatch) -> None:
+    """The best is chosen among the designs that meet every limit: one that broke a limit may give a better objective, and
+    with none that meets them there is no best to compare with."""
+    whole = _best(method="exhaustive")
+    whole["evaluations"] = {"search": 12, "budget": 100, "stopped_because": "finished", "failed": 0, "infeasible": 3}
+    monkeypatch.setattr(report, "records", lambda _root: {"best_design": whole, "optimum_check": None})
+    assert "say that none of those that meet every limit does better" in report.write_note(Path("."))
+    whole["best"] = None
+    assert "evaluated every combination" not in report.write_note(Path("."))
