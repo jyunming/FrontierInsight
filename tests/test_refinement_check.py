@@ -366,6 +366,10 @@ async def test_fis_harness_is_not_written_again_while_a_run_beside_may_read_it(m
     await run_estimate._time_one(None, "python", tmp_path, "code/simulate.py", {"a": 1}, runs=1, deterministic=True,
                                  timeout_s=5, env=None, thresholds=None)
     assert harness.read_text(encoding="utf-8") == trial_runner.HARNESS_SOURCE
+    harness.write_bytes(bytes([255, 254, 0]) + b" not text")
+    await run_estimate._time_one(None, "python", tmp_path, "code/simulate.py", {"a": 1}, runs=1, deterministic=True,
+                                 timeout_s=5, env=None, thresholds=None)
+    assert harness.read_text(encoding="utf-8") == trial_runner.HARNESS_SOURCE
 
 
 def _study(tmp_path: Path) -> None:

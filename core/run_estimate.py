@@ -668,7 +668,7 @@ async def _time_one(
     # Written only when it is not already FI's: a run started beside this one may be reading it now.
     try:
         same = harness.read_text(encoding="utf-8") == _tr.HARNESS_SOURCE
-    except OSError:
+    except (OSError, ValueError):  # missing, unreadable, or not text: written again
         same = False
     if not same:
         harness.write_text(_tr.HARNESS_SOURCE, encoding="utf-8")
