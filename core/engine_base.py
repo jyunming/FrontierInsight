@@ -2911,9 +2911,10 @@ def _oracle_with_reader_flags(quest_root: Path, judged: list[dict[str, Any]]) ->
 
 def cited_numbers(sentences: Sequence[str]) -> list[str]:
     """The numbers the citing sentences write, each whole and signed (core/passages.py:number_tokens), in order, once
-    each: what the excerpt of the cited source must show where the source has them. FI's own value marks are left out
-    (the number they hold is FI's, and their settings are not the sentence's), and so are single digits, which every
-    passage has."""
+    each: what the excerpt of the cited source must show where the source has them. The inside of FI's own value marks
+    (``<!-- fi:v {{v:key @ settings}} -->``) is left out, since its settings are not the sentence's; the number such a
+    mark wraps is read like any other, since the sentence states it. Single digits, which every passage has, are left
+    out."""
     from .passages import number_tokens
 
     seen: list[str] = []
