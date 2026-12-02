@@ -52,6 +52,9 @@ MAX_CELLS = 8
 #: A result is converged when its numerical error is at most this share of its spread over the study, unless the plan
 #: gives its own ``tolerance``.
 DEFAULT_TOLERANCE = 0.05
+#: What this check is, in the words its gap lines use: what it runs again, so a reader never takes it for every
+#: check at finer settings (a search's best design has its own, core/optimum_check.py).
+CHECK_NAME = f"FI's convergence check of the study (up to {MAX_CELLS} of its settings run again at finer numerical values)"
 
 
 def settings(protocol: dict[str, Any] | None) -> dict[str, dict[str, Any]]:
@@ -369,7 +372,10 @@ def lines(record: dict[str, Any]) -> list[str]:
     """One plain sentence per numerical setting, for run.log, the writer and the evidence."""
     out: list[str] = []
     if record.get("status") == "not_judged":
-        return [f"the numerical settings were not run again at finer values: {record.get('why')}"]
+        # Named for what it is: this one check did not run. A search's check of its best design runs at finer settings by
+        # itself (core/optimum_check.py), and "the numerical settings were not run again" read as if nothing had: one
+        # paper said so in its limitations, and the claim check called the sentence unsupported.
+        return [f"{CHECK_NAME} did not run: {record.get('why')}"]
     for name, s in (record.get("settings") or {}).items():
         levels = ", ".join(_plain(v) for v in s.get("levels") or [])
         verdict = s.get("verdict")
@@ -410,7 +416,7 @@ def evidence_gaps(quest_root: Path, protocol: dict[str, Any] | None) -> list[str
         return []
     record = read(quest_root)
     if not record:
-        return ["the plan's numerical settings were not run again at finer values (no record of FI's refinement check)"]
+        return [f"there is no record of {CHECK_NAME}"]
     if not _hidden.same_code(record.get("code_sha256"), quest_root):  # main's rule for a record an older FI wrote
         return ["FI's refinement check ran on other code than the code as it is now"]
     if record.get("key") != key(protocol):
