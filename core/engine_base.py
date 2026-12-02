@@ -36,7 +36,7 @@ import yaml
 from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Awaitable, Callable, TypedDict, get_args
+from typing import Any, Awaitable, Callable, Sequence, TypedDict, get_args
 
 # Human-feedback gate callback. Receives the review snapshot dict
 # (verdict / score / strengths / weaknesses / suggestions / paper_md_path)
@@ -1145,6 +1145,7 @@ def _format_lit_excerpt(
     budget: int | None = None,
     mode: str = "lexical",
     readings_room: int | None = None,
+    numbers: Sequence[str] = (),
 ) -> str:
     """Excerpt a source's content for a prompt. When ``query`` is given and
     the content exceeds ``budget``, the excerpt is the passages most
@@ -1169,7 +1170,7 @@ def _format_lit_excerpt(
     def pick(text: str, room: int) -> str:
         if query and len(text) > room:
             from .passages import select_relevant_excerpt
-            return select_relevant_excerpt(text, query, budget_chars=room, mode=mode)
+            return select_relevant_excerpt(text, query, budget_chars=room, mode=mode, numbers=numbers)
         return text[:room]
 
     excerpt = pick(content, budget - readings_budget)
@@ -2908,6 +2909,21 @@ def _oracle_with_reader_flags(quest_root: Path, judged: list[dict[str, Any]]) ->
     return _oracle.with_reader_flags(judged, flagged)
 
 
+def cited_numbers(sentences: Sequence[str]) -> list[str]:
+    """The numbers the citing sentences write, each whole and signed (core/passages.py:number_tokens), in order, once
+    each: what the excerpt of the cited source must show where the source has them. FI's own value marks are left out
+    (the number they hold is FI's, and their settings are not the sentence's), and so are single digits, which every
+    passage has."""
+    from .passages import number_tokens
+
+    seen: list[str] = []
+    for sentence in sentences:
+        for number in number_tokens(re.sub(r"<!--.*?-->", " ", str(sentence))):
+            if len(re.sub(r"\D", "", number)) > 1 and number not in seen:
+                seen.append(number)
+    return seen
+
+
 def _claim_source_block(label: str, meta: dict[str, Any], text: str, sentences: list[str], *, readings: str = "") -> str:
     """One source for the claim check: its label and title, and, when the
     paper cites it, the passages of its text most related to the citing
@@ -2920,7 +2936,8 @@ def _claim_source_block(label: str, meta: dict[str, Any], text: str, sentences: 
         return head
     if not text.strip():
         return head + "\n(no text of this source was retrieved, so nothing can be quoted from it)"
-    excerpt = _format_lit_excerpt(text, title, query=" ".join(sentences), budget=_CLAIM_SOURCE_CHARS)
+    excerpt = _format_lit_excerpt(text, title, query=" ".join(sentences), budget=_CLAIM_SOURCE_CHARS,
+                                  numbers=cited_numbers(sentences))
     block = head + "\nText:\n" + excerpt.strip()
     if readings.strip():
         block += (

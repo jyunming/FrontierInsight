@@ -898,6 +898,35 @@ def test_the_source_excerpt_is_as_long_as_the_budget_allows(monkeypatch) -> None
     assert lengths[1500] < lengths[6000]
 
 
+def test_cited_numbers_are_the_sentences_own() -> None:
+    from core.engine_base import cited_numbers
+
+    sentences = [
+        "The bound at level 0.05 is 4.8317 [2], and <!-- fi:v {{v:ratio @ q=0.01}} -->4.910<!-- /fi:v --> here.",
+        "Over 3 settings and 200 trials the bound held (4.8317 again) [2].",
+    ]
+    # In order, once each; FI's value marks and single digits are left out; the number a mark holds is kept.
+    assert cited_numbers(sentences) == ["0.05", "4.8317", "4.910", "200"]
+
+
+def test_a_cited_table_value_reaches_the_claim_check() -> None:
+    from core import engine as E
+
+    # Prose paragraphs that each nearly fill a passage and share the sentence's words; the table shares none of them.
+    prose = "\n\n".join(("The damping ratio of the coupled oscillator at its usual operating point is bounded by the damping "
+                         "constant of the spring. " * 12)[:1180] for _ in range(8))
+    # Too long to be taken only to fill the room the prose leaves.
+    table = ("q\n" + "\n".join(f"0.{i:02d}" for i in range(1, 31)) + "\nratio\n4.9102\n4.8317\n"
+             + "\n".join(f"1.{9000 - 17 * i}" for i in range(28)) + "\nTable 2: computed values.")
+    text = "Title: A made-up source\n\n" + prose + "\n\n" + table + "\n\n" + prose
+    sentences = ["The damping ratio at the usual operating point is 4.8317 [2]."]
+    block = E._claim_source_block("2", {"title": "A made-up source"}, text, sentences)
+    assert "4.8317" in block.split("\nText:\n", 1)[1]
+    # The same sentence with a value the source does not have brings no table in.
+    planted = E._claim_source_block("2", {"title": "A made-up source"}, text, [sentences[0].replace("4.8317", "4.8417")])
+    assert "4.8317" not in planted
+
+
 def test_the_check_sees_the_passage_that_supports_a_citation(tmp_path: Path) -> None:
     from core.engine import _normalized_text
 
