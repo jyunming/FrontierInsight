@@ -392,3 +392,16 @@ def test_a_tie_of_more_than_two_names_every_tied_alternative() -> None:
     c = _comparison([10.0, 10.0, 10.0])
     assert c["statement_1"] is False
     assert "shape = cup, shape = mug and shape = bowl all reach 10 J; no alternative is shown better" in c["says_1"]
+
+
+def test_the_check_of_a_comparison_whose_search_ran_out_of_budget_runs_to_the_end() -> None:
+    """A real check crashed (ValueError: not enough values to unpack) on a search that compared alternatives, earned the
+    first statement and stopped on its budget: the budget check named a local after the alternatives it listed, which
+    the second statement then read as the check's own result for them."""
+    simulation = _finer_sim()
+    block, record, rows = _search_and_check(simulation)
+    assert record["compared"]["comparison"]["statement_1"] is True
+    record = {**record, "evaluations": {**(record.get("evaluations") or {}), "stopped_because": "budget"}}
+    out = check.check_sync(block, record, rows, simulation)
+    assert out["alternatives"]["checked"] is True and len(out["alternatives"]["against"]) == 2
+    assert out["checks"]["budget"]["status"] != "passed"
