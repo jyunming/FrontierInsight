@@ -1859,8 +1859,10 @@ def _apply_title_only_rule(
 _CLAIM_SOURCE_CHARS = 6000
 # The citation check shows the reader this much of each cited source: the passages most related to the sentences citing it.
 _CITATION_SOURCE_CHARS = 2500
-# A quote shorter than this could be found in almost any source.
-_QUOTE_MIN_CHARS = 25
+# A quote shorter than this could be found in almost any source. Measured on stored papers: a 15-character span of one
+# topic's sources turned up in another topic's about 4% of the time (25 characters: 1%), while at 25 nearly every
+# rejected quote under 25 characters (19 of 21: a formula, a bound, a percentage) was in its source as written.
+_QUOTE_MIN_CHARS = 15
 # A paper has a title and sections. Text this short with no heading at all is
 # the provider's error message ("You've hit your weekly limit ...") that
 # arrived as content; three Sonnet quests ended rc=0 with a review "accept" on
