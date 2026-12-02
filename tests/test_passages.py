@@ -68,6 +68,95 @@ def test_select_relevant_surfaces_buried_passage() -> None:
     assert "0.96 per 0.1 NDVI" not in content[:2000]
 
 
+def _table_source() -> str:
+    """A source whose table of values shares few words with a sentence citing one of them, while prose passages share
+    many: the shape of a real source whose table value was left out of the claim check's excerpt."""
+    # Each prose paragraph nearly fills a passage, so the table is a passage of its own.
+    paragraphs = [
+        (f"Section {i}. The damping ratio of the coupled oscillator at its usual operating point is bounded by "
+         f"the damping constant, as the damping analysis of the spring shows. " * 8)[:1180]
+        for i in range(8)
+    ]
+    # Too long to be taken only to fill the room the prose leaves.
+    levels = [f"0.{i:02d}" for i in range(1, 31)]
+    ratios = ["4.9102", "4.8317", "4.7765"] + [f"1.{9000 - 17 * i}" for i in range(27)]
+    table = "q\n" + "\n".join(levels) + "\nratio\n" + "\n".join(ratios) + "\nTable 2: computed values."
+    return "\n\n".join(["Title: A made-up source", *paragraphs[:4], table, *paragraphs[4:]])
+
+
+def test_cited_number_brings_its_passage_into_the_excerpt() -> None:
+    content = _table_source()
+    query = "The damping ratio at the usual operating point is 4.8317 [2]."
+    words_only = select_relevant_excerpt(content, query, budget_chars=1500, mode="lexical")
+    assert "4.8317" not in words_only  # ranked by words alone, the table loses to the prose
+    out = select_relevant_excerpt(content, query, budget_chars=1500, mode="lexical", numbers=["4.8317"])
+    assert "4.8317" in out and "4.9102" in out  # the whole table passage, so the reader sees the row
+    assert len(out) <= 1500
+
+
+def test_cited_decimal_finds_the_source_value_written_to_more_places() -> None:
+    content = _table_source()
+    out = select_relevant_excerpt(content, "damping is 4.831", budget_chars=1500, mode="lexical", numbers=["4.831"])
+    assert "4.8317" in out
+
+
+def test_number_the_source_lacks_changes_nothing() -> None:
+    content = _table_source()
+    query = "The damping ratio at the usual operating point is 4.8417 [2]."
+    plain = select_relevant_excerpt(content, query, budget_chars=1500, mode="lexical")
+    # A planted wrong value: nothing holds it, so the excerpt is the one ranked by words alone.
+    assert select_relevant_excerpt(content, query, budget_chars=1500, mode="lexical", numbers=["4.8417"]) == plain
+    # Nor is a number found inside a longer one: 317 is not 4.8317.
+    assert select_relevant_excerpt(content, query, budget_chars=1500, mode="lexical", numbers=["571"]) == plain
+
+
+def test_numbers_are_read_whole() -> None:
+    from core.passages import _same_number, number_tokens
+
+    assert number_tokens("cut by -12.5, then +12.5 and −3") == ["-12.5", "12.5", "-3"]
+    assert number_tokens("rate 1e-3 and 3.0e-5; 2.5E+4") == ["1e-3", "3.0e-5", "2.5E+4"]
+    # Part of a word, a longer number or a power is not a number of its own.
+    assert number_tokens("x10 10.5 10^3 v2 10-12") == ["10.5", "10"]
+    # A sign that cannot be told is not dropped: the number is not read at all.
+    assert number_tokens("x-12.5 x−12.5 12.5−3.0 10^-12") == ["12.5"]
+    assert _same_number("4.831", "4.8317") and not _same_number("4.8317", "4.831")
+    assert not _same_number("12.5", "-12.5") and not _same_number("3.0", "3.0e-5") and not _same_number("1.25", "11.25")
+
+
+def _three(a: str, b: str) -> str:
+    return "\n\n".join(["H" * 70, a, b])
+
+
+def test_a_number_with_another_sign_or_exponent_brings_nothing_in() -> None:
+    words = "treatment reduced risk substantially " + "x" * 20
+    content = _three(words, "Other result +12.5 " + "y" * 35)
+    q = "treatment reduced risk by -12.5"
+    kw = {"budget_chars": 150, "chunk_chars": 80, "mode": "lexical"}
+    assert select_relevant_excerpt(content, q, numbers=["-12.5"], **kw) == select_relevant_excerpt(content, q, **kw)
+    content = _three("Effect 3.0e-5 " + "x" * 30, "Table 3.0 " + "y" * 30)
+    assert "Table 3.0" in select_relevant_excerpt(content, "Effect 3.0", numbers=["3.0"], **kw)
+
+
+def test_a_number_already_shown_or_too_long_tries_the_next_passage() -> None:
+    kw = {"chunk_chars": 80, "mode": "lexical"}
+    # The best-ranked passage holding the number does not fit; a shorter one that holds it does.
+    content = "\n\n".join(["H" * 70, "value 7.25 words words " + "w" * 50, "other " + "z" * 30, "7.25"])
+    out = select_relevant_excerpt(content, "words value 7.25", budget_chars=130, numbers=["7.25"], **kw)
+    assert out.endswith("7.25") and "words words" not in out
+    # The head already shows it: nothing is pinned for it.
+    content = "\n\n".join(["head 7.25 " + "H" * 60, "words " * 10, "table\n7.25 " + "t" * 60])
+    q = "words 7.25"
+    assert (select_relevant_excerpt(content, q, budget_chars=160, numbers=["7.25"], **kw)
+            == select_relevant_excerpt(content, q, budget_chars=160, **kw))
+
+
+def test_numbers_of_equal_length_keep_the_callers_order() -> None:
+    content = "\n\n".join(["H" * 70, "12.34 " + "a" * 60, "56.78 " + "b" * 60])
+    kw = {"budget_chars": 150, "chunk_chars": 80, "mode": "lexical"}
+    assert "12.34" in select_relevant_excerpt(content, "x", numbers=["12.34", "56.78"], **kw)
+    assert "56.78" in select_relevant_excerpt(content, "x", numbers=["56.78", "12.34"], **kw)
+
+
 def test_select_relevant_degenerate_cases() -> None:
     content = "Some content here.\n\n" + ("more text. " * 100)
     # No query → first-N slice (back-compatible).

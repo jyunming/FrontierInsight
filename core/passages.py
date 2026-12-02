@@ -23,6 +23,7 @@ import math
 import os
 import re
 from collections import Counter
+from collections.abc import Sequence
 from pathlib import Path
 
 _log = logging.getLogger("frontier_insight.passages")
@@ -254,6 +255,28 @@ def rank_by_relevance(texts: list[str], query: str) -> list[float]:
 MAX_RANKED_CHARS = 300_000
 
 
+# A number as a whole: its sign, its digits, its decimals and its exponent, never part of a word, a longer number or a
+# power (``x10``, ``10.5`` and ``10^3`` hold no ``10``; ``3.0e-5`` holds no ``3.0``). A number whose sign cannot be
+# told (``x-12.5``, ``12.5-3.0``, ``10^-12``: a hyphen, an operator or an exponent) is not read at all, rather than
+# read without its sign.
+_NUMBER_RE = re.compile(
+    r"(?<![\w.^])(?<!\w[-−+])(?<!\^[-−+])([-−+]?)(\d+(?:\.\d+)?(?:[eE][-−+]?\d+)?)(?![\w^]|\.\d)")
+
+
+def number_tokens(text: str) -> list[str]:
+    """The numbers ``text`` writes, each whole, a minus sign kept (``−`` read as ``-``) and a plus sign dropped."""
+    return [("-" if sign in "-−" and sign else "") + digits.replace("−", "-") for sign, digits in _NUMBER_RE.findall(text or "")]
+
+
+def _same_number(cited: str, written: str) -> bool:
+    """Whether a source writing ``written`` writes the number ``cited``: the same number, or the same decimal written
+    to more places (4.831 for 4.8317); never one with another sign or exponent."""
+    if cited == written:
+        return True
+    plain = re.fullmatch(r"-?\d+\.\d+", cited) and re.fullmatch(r"-?\d+\.\d+", written)
+    return bool(plain) and written.startswith(cited)
+
+
 def select_relevant_excerpt(
     content: str,
     query: str,
@@ -261,12 +284,18 @@ def select_relevant_excerpt(
     budget_chars: int = 4000,
     chunk_chars: int = 1200,
     mode: str = "auto",
+    numbers: Sequence[str] = (),
 ) -> str:
     """Return up to ``budget_chars`` of the passages in ``content`` most
     relevant to ``query``, in original document order (reading flow
     preserved). The leading chunk (title + abstract) is always kept for
     orientation. Falls back to ``content[:budget_chars]`` when there's
     nothing to rank — short content, no query, or a single chunk.
+
+    ``numbers``: numbers as :func:`number_tokens` reads them (``"1.25"``,
+    ``"-3"``, ``"2e-5"``); for each one no chosen passage has yet, the
+    best-ranked passage that writes it (:func:`_same_number`) and still fits
+    is chosen first.
 
     ``mode``: ``"auto"`` (default — hybrid when a sentence-transformer model
     loads, else lexical), ``"hybrid"`` (blend of embedding cosine + lexical
@@ -292,12 +321,27 @@ def select_relevant_excerpt(
     order = sorted(range(len(chunks)), key=lambda i: scores[i], reverse=True)
     chosen = {0}  # always keep the head (title + abstract) for orientation
     total = len(chunks[0])
-    for i in order:
-        if i in chosen:
-            continue
-        if total + len(chunks[i]) + len(_GAP) > budget_chars:
-            continue
+    # For each number the caller names, the best-ranked passage holding it goes in before any passage picked for its
+    # words alone: a number a sentence cites sits in a table or a list of values that shares few words with the
+    # sentence, and ranking by words left one real source's table value out while keeping its caption.
+    def take(i: int) -> bool:
+        nonlocal total
+        if i in chosen or total + len(chunks[i]) + len(_GAP) > budget_chars:
+            return False
         chosen.add(i)
         total += len(chunks[i]) + len(_GAP)
+        return True
+
+    if numbers:
+        held = [number_tokens(c) for c in chunks]
+        # The longest numbers first: 4.8317 is in few passages and says which one is meant, 10 is in many.
+        # Ties keep the caller's order, so the same sentences always bring in the same passages.
+        for number in sorted(dict.fromkeys(numbers), key=lambda n: -len(re.sub(r"\D", "", n))):
+            hits = [i for i in order if any(_same_number(number, t) for t in held[i])]
+            # Already shown (the head has it, or an earlier number's passage), or the best-ranked one that fits.
+            if not any(i in chosen for i in hits):
+                next((i for i in hits if take(i)), None)
+    for i in order:
+        take(i)
     out = _GAP.join(chunks[i] for i in sorted(chosen))
     return out[:budget_chars]

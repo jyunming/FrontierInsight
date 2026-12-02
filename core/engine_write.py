@@ -20,7 +20,7 @@ from .engine_base import (  # noqa: F401
     _code_project, _code_review, _cs, _disclosure, _discover_skill_names, _equation_tests, _experiment_deps,
     _extension_values, _figure_facts, _figure_label_findings, _figure_list_for_prompt, _figure_plan, _figures_drawn,
     _finalize_paper_sources, _finalize_with_numbering, _format_clarify, _format_cross_check, _format_evidence_note,
-    _format_lit_excerpt, _format_lit_from_state, _format_review_for_writer, 
+    _format_lit_excerpt, _format_lit_from_state, cited_numbers, _format_review_for_writer,
     _frozen, _further_reading_block, _grounding_after_trim, _has_full_text, _hit_name,
     _improve, _is_not_a_paper, _item_content, _labelled_sources, _literature_key, _mark_preliminary, _metric_spec,
     _objection_key, _one_line, _optim, _optimise, _optimise_refine, _page_limit_note, _paper_basis,
@@ -1796,7 +1796,8 @@ class WriteStageMixin:
                 return head + "\n(no text of this source was retrieved, so nothing can be quoted from it)"
             first = given.get(label, "")
             rest = _format_lit_excerpt(src.text, src.title, query=" ".join(sentences),
-                                       budget=max(_CITATION_SOURCE_CHARS - len(first), 0)).strip()
+                                       budget=max(_CITATION_SOURCE_CHARS - len(first), 0),
+                                       numbers=cited_numbers(sentences)).strip()
             return head + "\nText:\n" + (first + "\n\n" + rest if first else rest)
 
         def judge_prompt(asked: list[tuple[str, Any, str]], srcs: dict[str, _cs.Source]) -> str:
