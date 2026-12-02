@@ -3672,9 +3672,9 @@ async def measure_oracles(executor: Any, python: Path | str, quest_root: Path, m
             try:
                 await asyncio.wait_for(done.wait(), timeout=ORACLE_BEAT_S)
             except asyncio.TimeoutError:
-                from .run_estimate import plain_duration
-
                 try:
+                    from .run_estimate import plain_duration
+
                     log.info("[oracle] checking the code against %d known answer(s) — still running, %s elapsed",
                              len(oracles), plain_duration(time.monotonic() - start))
                 except Exception:  # noqa: BLE001 -- a line that cannot be written never stops the checks
