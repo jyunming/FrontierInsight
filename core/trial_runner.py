@@ -3684,9 +3684,9 @@ async def measure_oracles(executor: Any, python: Path | str, quest_root: Path, m
     try:
         return await _measure_oracles(executor, python, quest_root, module, oracles, **kw)
     finally:
+        # Stopped, not awaited: waiting here could swallow a cancellation of the caller that arrives during the wait.
         done.set()
-        with contextlib.suppress(BaseException):
-            await task
+        task.cancel()
 
 
 async def _measure_oracles(executor: Any, python: Path | str, quest_root: Path, module: Path | str,
