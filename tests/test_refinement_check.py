@@ -127,8 +127,8 @@ async def test_a_study_with_random_numbers_is_not_judged_here(tmp_path: Path) ->
     assert "the numerical settings were not run again" not in gaps[0]
 
 
-def test_a_missing_record_says_only_that_there_is_no_record() -> None:
-    gaps = rc.evidence_gaps(Path("no-such-quest"), plan.normalize_protocol(dict(PROTOCOL))[0])
+def test_a_missing_record_says_only_that_there_is_no_record(tmp_path: Path) -> None:
+    gaps = rc.evidence_gaps(tmp_path, plan.normalize_protocol(dict(PROTOCOL))[0])
     # Without a record FI cannot say the check did not run, only that nothing shows it did.
     assert gaps == [f"there is no record of {rc.CHECK_NAME}"]
 
