@@ -77,9 +77,6 @@ def _example_mark(protocol: dict[str, Any] | None, row: dict[str, Any]) -> str:
     return json.dumps([" ".join(str(row.get("formula") or "").split()),
                        _equation_tests.example_as_written(protocol, str(row.get("id")))], sort_keys=True, default=str)
 
-#: How often a line in run.log says the known-answer checks before the main run are still running (seconds).
-ORACLE_BEAT_S = 60.0
-
 
 class CodeStageMixin:
     """Methods of :class:`core.engine.Engine`; see the module docstring."""
@@ -4873,17 +4870,6 @@ class CodeStageMixin:
                            for o in oracles]
 
             async def measure(limit_s: int) -> tuple[dict[str, Any] | None, int, bool, str, list[str]]:
-                """One run of the checks, with a line in run.log every minute while it runs: a run of the known-answer
-                checks at the plan's own precision can take most of an hour with nothing else written, which reads as a
-                hang to a person or a watcher."""
-                from .run_estimate import plain_duration
-
-                return await self._await_with_heartbeat(
-                    measure_once(limit_s), interval_s=ORACLE_BEAT_S,
-                    label=(f"checking the code against {len(run_oracles)} known answer(s) before the main run "
-                           f"(up to {plain_duration(limit_s)})"))
-
-            async def measure_once(limit_s: int) -> tuple[dict[str, Any] | None, int, bool, str, list[str]]:
                 """One run of the checks: (what was reported, exit code, ran out of time, the error output, the trial
                 contract's problems)."""
                 reported: dict[str, Any] | None = None

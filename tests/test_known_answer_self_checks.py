@@ -416,7 +416,7 @@ async def test_a_long_run_of_the_checks_says_in_run_log_that_it_is_still_running
     """A real run of the checks before the main run took 53 minutes and wrote nothing, which read as a hang."""
     import asyncio
 
-    from core import engine_code, trial_runner
+    from core import trial_runner
 
     engine = Engine(_config(tmp_path))
     engine._client = _Model()
@@ -425,12 +425,11 @@ async def test_a_long_run_of_the_checks_says_in_run_log_that_it_is_still_running
         await asyncio.sleep(0.5)
         return [{"name": RK4["name"], "value": 1.6e-08, "measured_by": "engine"}], [], False
 
-    monkeypatch.setattr(trial_runner, "measure_oracles", measure)
-    monkeypatch.setattr(engine_code, "ORACLE_BEAT_S", 0.1, raising=False)
+    monkeypatch.setattr(trial_runner, "_measure_oracles", measure, raising=False)
+    monkeypatch.setattr(trial_runner, "ORACLE_BEAT_S", 0.1, raising=False)
     await _gate(engine, [RK4], RK4_SOURCE)
     log = (engine.quest_root / ".fi" / "run.log").read_text(encoding="utf-8")
-    assert "checking the code against 1 known answer(s) before the main run (up to " in log
-    assert "still running" in log
+    assert "[oracle] checking the code against 1 known answer(s) — still running" in log
 
 # --- a unit or a representation: pure ----------------------------------------------------------------------------------
 
