@@ -173,7 +173,7 @@ def test_a_citation_counts_only_with_a_quote_from_the_sources_text(tmp_path: Pat
         {"claim": "Explicit Euler is unstable for oscillators [1]", "basis": "citation", "citation_index": 1,
          "quote": "explicit Euler methods are unstable in oscillatory systems"},
         {"claim": "Euler is conditionally stable [1]", "basis": "citation", "citation_index": 1},
-        {"claim": "Too short a quote [1]", "basis": "citation", "citation_index": 1, "quote": "gradient systems"},
+        {"claim": "Too short a quote [1]", "basis": "citation", "citation_index": 1, "quote": "gradient"},
         {"claim": "Euler adds energy [W1]", "basis": "citation", "citation_index": "W1",
          "quote": "explicit Euler adds energy to an undamped oscillator ... every step"},
     ], "summary": ""}))
@@ -1374,3 +1374,22 @@ def test_a_run_with_no_figure_says_so_to_the_check(tmp_path: Path) -> None:
              "result_json": {"x": 1}, "literature": [], "figures": []}
     asyncio.run(eng._node_claim_check(state))  # type: ignore[arg-type]
     assert "FI's record holds no figure from this run" in seen[0]
+
+
+def test_a_short_exact_quote_of_a_bound_is_in_its_source_and_a_shorter_or_changed_one_is_not() -> None:
+    """A source often states a result in a few symbols (a bound, a percentage): a quote of 15 characters or more copied
+    as written is the source's own words. Shorter than that it could be found in almost any source, and a changed number
+    is still not in the source."""
+    from core.engine import _quote_in_source
+
+    source = ("Theorem 2. For every sample size n at least 40, the estimator satisfies\n"
+              "BIASn < 0.0231 < eps, so the correction is needed. The error falls by 2.6% at 45 degrees.")
+    assert _quote_in_source("BIASn < 0.0231 < eps", source)
+    assert _quote_in_source("by 2.6% at 45 degrees", source)
+    assert not _quote_in_source("BIASn < 0.0231", source)  # 14 characters
+    assert not _quote_in_source("BIASn < 0.0213 < eps", source)
+    assert not _quote_in_source("by 2.6% at 54 degrees", source)
+    # Under 25 characters a quote must be there as written: no allowance for a source's layout may change what it says.
+    assert not _quote_in_source("the value is 103", "the value is 10^3")
+    assert not _quote_in_source("therapist spoke", "the rapist spoke")
+    assert not _quote_in_source("risk is 1/2 cases", "risk is 1 2 cases")

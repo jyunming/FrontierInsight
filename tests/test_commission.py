@@ -105,7 +105,7 @@ REFUSALS: list[tuple[str, dict[str, Any], str]] = [
     ("passage not in its file", {"known_values": _known(passage="The drain constant of the reference tank is 0.25 per minute")},
      "passage of the known value 'drain constant' is not in its source file"),
     ("passage too short to find", {"known_values": _known(passage="0.25 per hour")},
-     "give the sentence of the source that states it, at least 25 characters"),
+     "give the sentence of the source that states it, at least 15 characters"),
 ]
 
 
