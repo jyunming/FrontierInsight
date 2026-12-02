@@ -121,6 +121,16 @@ async def test_a_study_with_random_numbers_is_not_judged_here(tmp_path: Path) ->
     rc.write(tmp_path, record)
     gaps = rc.evidence_gaps(tmp_path, protocol)
     assert gaps and "random numbers" in gaps[0], "a check the plan asked for and FI did not make is a gap, not a pass"
+    # The gap names the one check that did not run and what it runs again. A search's check of its best design runs at
+    # finer settings by itself, and a note saying "the numerical settings were not run again" read as if nothing had.
+    assert rc.CHECK_NAME in gaps[0] and "did not run" in gaps[0]
+    assert "the numerical settings were not run again" not in gaps[0]
+
+
+def test_a_missing_record_says_only_that_there_is_no_record() -> None:
+    gaps = rc.evidence_gaps(Path("no-such-quest"), plan.normalize_protocol(dict(PROTOCOL))[0])
+    # Without a record FI cannot say the check did not run, only that nothing shows it did.
+    assert gaps == [f"there is no record of {rc.CHECK_NAME}"]
 
 
 def test_no_record_on_a_plan_with_numerical_settings_is_a_gap_and_none_without_them(tmp_path: Path) -> None:
