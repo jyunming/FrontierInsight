@@ -3652,8 +3652,45 @@ async def _measure_every(executor: Any, python: Path | str, quest_root: Path, mo
     return check, problem, False
 
 
+#: How often ``measure_oracles`` says in the log that the known-answer checks are still running (seconds).
+ORACLE_BEAT_S = 60.0
+
+
 async def measure_oracles(executor: Any, python: Path | str, quest_root: Path, module: Path | str,
-                          oracles: list[dict[str, Any]], *, timeout_s: int, env: dict[str, str] | None = None,
+                          oracles: list[dict[str, Any]], **kw: Any) -> tuple[list[dict[str, Any]], list[str], bool]:
+    """:func:`_measure_oracles`, with a line in ``log`` every :data:`ORACLE_BEAT_S` seconds while it runs: a run of the
+    checks at the plan's own precision can take most of an hour with nothing else written (53 minutes on a real study),
+    which a person or a watcher cannot tell from a hang. Every caller runs the checks through here."""
+    log = kw.get("log")
+    if not hasattr(log, "info"):
+        return await _measure_oracles(executor, python, quest_root, module, oracles, **kw)
+    done = asyncio.Event()
+    start = time.monotonic()
+
+    async def beat() -> None:
+        while not done.is_set():
+            try:
+                await asyncio.wait_for(done.wait(), timeout=ORACLE_BEAT_S)
+            except asyncio.TimeoutError:
+                try:
+                    from .run_estimate import plain_duration
+
+                    log.info("[oracle] checking the code against %d known answer(s) — still running, %s elapsed",
+                             len(oracles), plain_duration(time.monotonic() - start))
+                except Exception:  # noqa: BLE001 -- a line that cannot be written never stops the checks
+                    pass
+
+    task = asyncio.ensure_future(beat())
+    try:
+        return await _measure_oracles(executor, python, quest_root, module, oracles, **kw)
+    finally:
+        # Stopped, not awaited: waiting here could swallow a cancellation of the caller that arrives during the wait.
+        done.set()
+        task.cancel()
+
+
+async def _measure_oracles(executor: Any, python: Path | str, quest_root: Path, module: Path | str,
+                           oracles: list[dict[str, Any]], *, timeout_s: int, env: dict[str, str] | None = None,
                           thresholds: dict[str, Any] | None = None, case_env: dict[str, str] | None = None,
                           in_each_run: dict[str, list[Any]] | None = None, log: Any = None,
                           mean_names: Collection[str] | None = None, most_trials: int | None = None,
