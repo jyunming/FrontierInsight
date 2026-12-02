@@ -1863,6 +1863,9 @@ _CITATION_SOURCE_CHARS = 2500
 # topic's sources turned up in another topic's about 4% of the time (25 characters: 1%), while at 25 nearly every
 # rejected quote under 25 characters (19 of 21: a formula, a bound, a percentage) was in its source as written.
 _QUOTE_MIN_CHARS = 15
+# A quote shorter than this must be in the source as written: the allowances for a source's layout (mathematics folded, a
+# space inside a word, a fraction on two lines) are tried only for a quote at least this long.
+_QUOTE_FOLD_MIN_CHARS = 25
 # A paper has a title and sections. Text this short with no heading at all is
 # the provider's error message ("You've hit your weekly limit ...") that
 # arrived as content; three Sonnet quests ended rc=0 with a review "accept" on
@@ -3207,7 +3210,10 @@ def _quote_in_source(quote: str, source: str) -> bool:
     Every one is only ever a further chance: a quote found as written is
     accepted on that alone, and the length floor is measured before any of
     them, so no quote a source really does contain can be rejected because of
-    them. The letters, digits and operators the quotation has, and the order
+    them. They are tried only for a quote of :data:`_QUOTE_FOLD_MIN_CHARS` or
+    more: in a shorter one an allowance changes what it says too easily (a
+    folded ``10^3`` reads as ``103``, a space taken out of ``the rapist`` makes
+    ``therapist``). The letters, digits and operators the quotation has, and the order
     they come in, must all be there; so a word changed, a word left out, two
     sentences that are not neighbours run together, a formula the source has
     lost (:func:`_part_in_layouts`) and a quotation of another source are all
@@ -3219,6 +3225,8 @@ def _quote_in_source(quote: str, source: str) -> bool:
         return False
     if all(p in haystack for p in parts):
         return True
+    if sum(len(p) for p in parts) < _QUOTE_FOLD_MIN_CHARS:
+        return False
     folded = _math_folded(haystack)
     # Folding can leave nothing (a "quotation" of dollar signs), and nothing is
     # in every text.

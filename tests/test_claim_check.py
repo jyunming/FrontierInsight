@@ -1389,3 +1389,7 @@ def test_a_short_exact_quote_of_a_bound_is_in_its_source_and_a_shorter_or_change
     assert not _quote_in_source("BIASn < 0.0231", source)  # 14 characters
     assert not _quote_in_source("BIASn < 0.0213 < eps", source)
     assert not _quote_in_source("by 2.6% at 54 degrees", source)
+    # Under 25 characters a quote must be there as written: no allowance for a source's layout may change what it says.
+    assert not _quote_in_source("the value is 103", "the value is 10^3")
+    assert not _quote_in_source("therapist spoke", "the rapist spoke")
+    assert not _quote_in_source("risk is 1/2 cases", "risk is 1 2 cases")
