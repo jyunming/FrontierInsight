@@ -3817,9 +3817,12 @@ class RunChecksMixin:
                              "work), and a kept change is checked once more on a setting of the plan itself.",
                              coarser["factor"], ", ".join(coarser["settings"]))
             if not cells:
+                # Said in the record too, as every other way the step ends without trying a change.
                 log.info("[improve] The simulation is not sped up: %s.", why)
-                return {"goal": "speed", "limit_s": limit_s, "rounds": [], "kept": False, "calls": 0, "probes": None,
-                        "stopped": why}
+                unsampled = {"goal": "speed", "limit_s": limit_s, "rounds": [], "kept": False, "calls": 0, "probes": None,
+                             "stopped": why}
+                self._save_speed_record(unsampled)
+                return unsampled
             if fits and _speed.costs_too_much(
                     paid := _speed.sample_cost_s(cells, probes, runs=runs, deterministic=det), est.seconds * _estimate.SAFETY):
                 # Priced on the sample the step would run (after its untimed settings are timed: the sample bounded before
