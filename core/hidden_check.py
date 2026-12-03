@@ -273,10 +273,16 @@ def write(quest_root: Path, record: dict[str, Any]) -> str:
 
 
 def _forget_case(quest_root: Path) -> None:
-    """The harness leaves the case it ran in ``.fi/trials/``: removed, so later code cannot read the hidden setting."""
-    for name in ("oracle.json", "oracle.out.jsonl"):
+    """A batch of trials removes its own files once read; any left (a file that could not be removed then, or one an older
+    FI named ``oracle.json``) is removed here, so later code cannot read the hidden setting."""
+    folder = Path(quest_root) / ".fi" / "trials"
+    try:
+        names = [p.name for p in folder.iterdir() if p.name.startswith("oracle.") and p.name.endswith((".json", ".jsonl"))]
+    except OSError:
+        names = []
+    for name in names:
         try:
-            (Path(quest_root) / ".fi" / "trials" / name).unlink(missing_ok=True)
+            (folder / name).unlink(missing_ok=True)
         except OSError:
             pass
 

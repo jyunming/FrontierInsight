@@ -2839,6 +2839,27 @@ def _outside_executor(executor: Any, quest_root: Path | str, log: Any = None) ->
                                                                                                     log=log)
 
 
+def _put_harness(path: Path, source: str) -> None:
+    """FI's harness at ``path``, as FI wrote it: left as it is when it already reads ``source``, else written whole under
+    another name and moved into place. Batches run side by side each copy the quest's code when they start: a harness
+    rewritten in place while another batch copied it was copied half written, and that batch ran nothing and reported
+    nothing. Anything else at ``path`` (an edit of the experiment's) is replaced, so nothing the experiment wrote is run."""
+    try:
+        if path.read_text(encoding="utf-8") == source:
+            return
+    except (OSError, UnicodeDecodeError):
+        pass
+    temp = path.with_name(f"{path.name}.{os.getpid()}.{time.time_ns()}.tmp")
+    try:
+        temp.write_text(source, encoding="utf-8")
+        os.replace(temp, path)
+    except OSError:
+        # Another batch has the file open: written whole by the one that got there first, or it says so.
+        temp.unlink(missing_ok=True)
+        if path.read_text(encoding="utf-8") != source:
+            raise
+
+
 async def _run_batch(executor: Any, python: Path | str, quest_root: Path, module: Path | str, *, entry: str,
                      cell: dict[str, Any], trials: list[dict[str, Any]], timeout_s: int, env: dict[str, str] | None,
                      thresholds: dict[str, Any] | None, spy_trial: bool = False,
@@ -2852,26 +2873,34 @@ async def _run_batch(executor: Any, python: Path | str, quest_root: Path, module
     quest_root = Path(quest_root)
     work = quest_root / ".fi" / "trials"
     work.mkdir(parents=True, exist_ok=True)
-    (quest_root / HARNESS_PATH).write_text(HARNESS_SOURCE, encoding="utf-8")
-    spec = work / "oracle.json"
-    out = work / "oracle.out.jsonl"
-    out.unlink(missing_ok=True)
-    nonce = hashlib.sha256(f"oracle|{time.time_ns()}".encode()).hexdigest()[:24]
-    spec.write_text(json.dumps({"module": str(module).replace(chr(92), "/"), "entry": entry,
-                                "cell": cell, "kind": kind,
-                                "levels": _in_run.levels_json(levels), "trials": list(trials), "nonce": nonce,
-                                "thresholds": dict(thresholds or {}), "spy_trial": bool(spy_trial),
-                                **({"budget_s": float(budget_s)} if budget_s is not None else {})}, default=str),
-                    encoding="utf-8")
-    # From a copy of code/ outside the quest folder (core/outside_run.py), as every cell of the study runs.
-    result = await _outside_executor(executor, quest_root, log).execute(
-        [str(python), HARNESS_PATH.as_posix(), spec.relative_to(quest_root).as_posix(), out.relative_to(quest_root).as_posix()],
-        cwd=quest_root, timeout_s=timeout_s, env=env,
-    )
+    _put_harness(quest_root / HARNESS_PATH, HARNESS_SOURCE)
+    # Each batch its own files, named by its nonce: batches run side by side must not overwrite each other's spec or rows.
+    nonce = hashlib.sha256(f"oracle|{time.time_ns()}|{id(trials)}".encode()).hexdigest()[:24]
+    spec = work / f"oracle.{nonce}.json"
+    out = work / f"oracle.{nonce}.out.jsonl"
     try:
-        rows = [json.loads(line) for line in out.read_text(encoding="utf-8").splitlines() if line.strip()]
-    except (OSError, ValueError):
-        rows = []
+        spec.write_text(json.dumps({"module": str(module).replace(chr(92), "/"), "entry": entry,
+                                    "cell": cell, "kind": kind,
+                                    "levels": _in_run.levels_json(levels), "trials": list(trials), "nonce": nonce,
+                                    "thresholds": dict(thresholds or {}), "spy_trial": bool(spy_trial),
+                                    **({"budget_s": float(budget_s)} if budget_s is not None else {})}, default=str),
+                        encoding="utf-8")
+        # From a copy of code/ outside the quest folder (core/outside_run.py), as every cell of the study runs.
+        result = await _outside_executor(executor, quest_root, log).execute(
+            [str(python), HARNESS_PATH.as_posix(), spec.relative_to(quest_root).as_posix(), out.relative_to(quest_root).as_posix()],
+            cwd=quest_root, timeout_s=timeout_s, env=env,
+        )
+        try:
+            rows = [json.loads(line) for line in out.read_text(encoding="utf-8").splitlines() if line.strip()]
+        except (OSError, ValueError):
+            rows = []
+    finally:
+        # Gone once read (or the run stopped): no later code reads the case a check ran, and no batch's files pile up.
+        for done in (spec, out):
+            try:
+                done.unlink(missing_ok=True)
+            except OSError:
+                pass
     # Only what the harness FI started wrote (its nonce), each trial it was given once.
     given = {int(t["trial"]): t.get("seed") for t in trials}
     kept: list[dict[str, Any]] = []
@@ -3696,7 +3725,7 @@ async def _measure_oracles(executor: Any, python: Path | str, quest_root: Path, 
                           mean_names: Collection[str] | None = None, most_trials: int | None = None,
                           paired: bool = False, proportion_names: Collection[str] | None = None,
                           repeated: bool | None = None, unrun: dict[str, str] | None = None,
-                          protocol: dict[str, Any] | None = None,
+                          protocol: dict[str, Any] | None = None, at_once: int = 1,
                           ) -> tuple[list[dict[str, Any]], list[str], bool]:
     """``(checks, problems, timed_out)`` for the declared oracles. An oracle with a case is measured by the ENGINE: it calls
     the simulation function on that case and reads the measure from what comes back (``measured_by: "engine"``). The rest
@@ -3705,15 +3734,21 @@ async def _measure_oracles(executor: Any, python: Path | str, quest_root: Path, 
     On a simulation with ``run_trial`` (core/mc_error.py), a check whose number is a mean over trials is decided on as
     many trials as its tolerance needs, at most ``most_trials``, and a rule every trial keeps is judged on the worst of a
     first batch of trials; such a check carries ``mc``: how it was read, its trials, their error and the verdict they
-    gave (``pass``, ``fail`` or ``undecided``). All of these checks share ``timeout_s`` (each is given what is left
-    divided by the checks still to measure, so one that is decided quickly leaves its time to the others).
+    gave (``pass``, ``fail`` or ``undecided``). All of these checks share ``timeout_s``: each is given an equal part of it
+    (``timeout_s`` over the number of such checks, never more than is left of it, at least 1 s), whatever runs beside it.
     ``mean_names``: the protocol's metrics that are means over runs (a mean check whose names are all among them is the
     formula on their means). ``paired``: the study gives trial ``t`` of every setting one seed, and so do the checks.
     ``unrun``: when given, it is filled with ``{check name: why}`` for each case the simulation could not be run on (the
     run's own reason: a trial that did not report, a load error; a :class:`TimeLimit` when FI stopped it at its limit).
     ``protocol``: when given, each case is made a full setting the way the study's own cells are (the case's named values
     over the settings every cell holds, :func:`core.optimise.complete_case`), so a check is not called without a setting the
-    simulation reads in every cell of the study."""
+    simulation reads in every cell of the study.
+    ``at_once``: how many cases are checked at the same time (the engine passes the settings it runs at once). The checks
+    on one case run one after another, so they share its trials; the cases run side by side, each check on trials given
+    ``timeout_s`` over the number of such checks (never more than is left of it, at least 1 s), the same share at any
+    ``at_once``. With 1 every check runs in turn, as before; the checks and problems are given in the oracles' order
+    either way (a check decided within its share gives the same value, trials and verdict; one stopped by time may run
+    fewer extra trials side by side, as trials there are slower)."""
     checks: list[dict[str, Any]] = []
     problems: list[str] = []
     timed_out = False
@@ -3747,14 +3782,18 @@ async def _measure_oracles(executor: Any, python: Path | str, quest_root: Path, 
         except (OSError, ValueError):
             return ""
 
-    left_checks = sum(1 for o in oracles if on_trials(o))
+    total = sum(1 for o in oracles if on_trials(o))  # the checks on trials, which share the limit equally
     began = time.monotonic()
     store: dict[str, Any] = {}  # the trials run in this one run of the checks, shared by the checks on one case
     per_run = _in_run.per_run_names(protocol) if protocol is not None else set()
-    for oracle in oracles:
+    results: dict[int, tuple[list[dict[str, Any]], list[str], list[bool]]] = {}
+
+    async def measure_one(index: int, oracle: dict[str, Any]) -> None:
+        out: tuple[list[dict[str, Any]], list[str], list[bool]] = ([], [], [False])
+        results[index] = out
         own = _oracle.case_of(oracle)
         if own is None:
-            continue
+            return
         case, measure = own
         name = str(oracle["name"]).strip()
         how = on_trials(oracle)
@@ -3762,8 +3801,12 @@ async def _measure_oracles(executor: Any, python: Path | str, quest_root: Path, 
         # one of them is not read as the value the case names (core/in_run.py ``unplaced``).
         per_value = [n for n in dict.fromkeys(re.findall(r"[A-Za-z_]\w*", str(measure))) if n not in per_run]
         if how:
-            share = max(1.0, (timeout_s - (time.monotonic() - began)) / max(left_checks, 1))
-            left_checks -= 1
+            # Each check gets an equal part of the limit, whatever runs beside it and in whatever order the checks start
+            # (never more than is left of the limit, at least 1 s): a rule every trial keeps spends a set part of its share on more
+            # trials, so a share that grew with the time saved side by side (what is left over the checks still to
+            # start) gave the last check to start nearly all of the limit, and a real study's checks took longer side by
+            # side than one at a time. The time saved is the cases' overlap.
+            share = max(1.0, min(timeout_s / max(total, 1), timeout_s - (time.monotonic() - began)))
             kw = dict(oracle=oracle, case=case, measure=measure, timeout_s=timeout_s, budget_s=share, env=cenv,
                       thresholds=thresholds, in_each_run=in_each_run, paired=paired, most_trials=most,
                       store=store, per_value=per_value)
@@ -3775,32 +3818,84 @@ async def _measure_oracles(executor: Any, python: Path | str, quest_root: Path, 
             if got is not None:
                 check, problem, not_run = got
                 if not_run:
-                    problems.append(f"the oracle {name!r}: the simulation could not be run on its case "
-                                    f"({clip_keeping_place(problem, 300)})")
+                    out[1].append(f"the oracle {name!r}: the simulation could not be run on its case "
+                                  f"({clip_keeping_place(problem, 300)})")
                     if unrun is not None:
                         unrun[name] = problem
-                    timed_out = timed_out or isinstance(problem, TimeLimit)
+                    out[2][0] = out[2][0] or isinstance(problem, TimeLimit)
                 else:
                     if check is not None:
-                        checks.append(check)
+                        out[0].append(check)
                     if problem:
-                        problems.append(problem)
-                continue
+                        out[1].append(problem)
+                return
         values, why = await run_case(executor, python, quest_root, module, cell=case, timeout_s=timeout_s, env=cenv,
                                      thresholds=thresholds, oracle=oracle, in_each_run=in_each_run, paired=paired, log=log,
                                      per_value=per_value)
         if values is None:
-            problems.append(f"the oracle {name!r}: the simulation could not be run on its case "
-                            f"({clip_keeping_place(why, 300)})")
+            out[1].append(f"the oracle {name!r}: the simulation could not be run on its case "
+                          f"({clip_keeping_place(why, 300)})")
             if unrun is not None:
                 unrun[name] = why
-            timed_out = timed_out or isinstance(why, TimeLimit)
-            continue
+            out[2][0] = out[2][0] or isinstance(why, TimeLimit)
+            return
         check, problem = _check_from(name, measure, values, case)
         if check is not None:
-            checks.append(check)
+            out[0].append(check)
         if problem:
-            problems.append(problem)
+            out[1].append(problem)
+
+    # One group per case, in the oracles' order: the checks on one case run in turn (they share its trials in ``store``),
+    # the cases side by side, at most ``at_once`` at a time.
+    groups: dict[str, list[tuple[int, dict[str, Any]]]] = {}
+    for index, oracle in enumerate(oracles):
+        own = _oracle.case_of(oracle)
+        if own is None:
+            continue
+        groups.setdefault(json.dumps(own[0], sort_keys=True, default=str), []).append((index, oracle))
+    slots = max(1, min(int(at_once or 1), len(groups)))
+    if slots == 1:
+        # One at a time: in the oracles' own order, as before.
+        for index, oracle in enumerate(oracles):
+            await measure_one(index, oracle)
+    else:
+        # Each case beside the others gets its share of the cores, and fewer cases run at once when the memory would
+        # not hold them, as the study's settings run side by side do (a case's checks run in one process at a time).
+        # The same share as each of the study's own settings gets (``at_once`` of them side by side), whatever the number
+        # of cases.
+        cenv = _execution.threads_beside(cenv, int(at_once), _execution.quest_cores(executor))
+        gate = _execution.SettingsGate(slots, log=log)
+        metered = executor.meter
+
+        def meter(peak_mb: float | None) -> None:
+            gate.note(peak_mb)
+            if metered is not None:
+                metered(peak_mb)
+
+        async def measure_group(members: list[tuple[int, dict[str, Any]]]) -> None:
+            async with gate.slot():
+                for index, oracle in members:
+                    await measure_one(index, oracle)
+
+        tasks: list[asyncio.Future[None]] = []
+        try:
+            executor.meter = meter
+            tasks = [asyncio.ensure_future(measure_group(members)) for members in groups.values()]
+            await asyncio.gather(*tasks)
+        except BaseException:
+            # One case could not be measured: the others are stopped and waited for, so none goes on writing after
+            # the checks have returned.
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            raise
+        finally:
+            executor.meter = metered
+    for index in sorted(results):
+        got_checks, got_problems, got_timed_out = results[index]
+        checks += got_checks
+        problems += got_problems
+        timed_out = timed_out or got_timed_out[0]
     if any(_oracle.case_of(o) is None for o in oracles):
         values, why = await run_oracle(executor, python, quest_root, module, timeout_s=timeout_s, env=env, thresholds=thresholds,
                                        log=log)
