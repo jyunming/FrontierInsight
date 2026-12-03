@@ -294,12 +294,20 @@ class Model:
 
 
 class _Counting(SharedInterpreterExecutor):
+    """Counts every call (``calls``) and, apart, the calls that time the experiment (``timings``): every call except FI's
+    call of run_trial that sees whether it runs one trial. That call has the run's own limit; on a busy machine a 1 s limit
+    can end it before it reports, and an unfinished one is made again on a resume by design (core/trial_runner.py
+    settle_aggregate), which is not a timing."""
+
     def __init__(self) -> None:
         super().__init__(python_version="3.11")
         self.calls = 0
+        self.timings = 0
 
     async def execute(self, cmd, **kw):  # noqa: ANN001, ANN003
         self.calls += 1
+        if not (len(cmd) > 1 and str(cmd[1]) == trial_runner.AGGREGATE_HARNESS_PATH.as_posix()):  # the check's own script
+            self.timings += 1
         return await super().execute(cmd, **kw)
 
 
@@ -351,13 +359,13 @@ async def test_a_run_that_fits_goes_on_after_one_plain_line(tmp_path: Path, caps
     record = run_estimate.read_record(eng.quest_root)
     assert record["fits"] is True and record["timed"] == 3 and eng._run_checks_note() == ""
     # A resume with the same simulation and plan does not time it again.
-    before = ex.calls
+    before = ex.timings
     assert await eng._size_the_run({"iteration": 0}, runner, sys.executable, None) is None
-    assert ex.calls == before and "timed before" in _log(eng)
+    assert ex.timings == before and "timed before" in _log(eng)
     # A changed simulation is timed again.
     (eng.quest_root / "code" / "simulate.py").write_text(SLOW_SIM + "\n# changed\n", encoding="utf-8")
     assert await eng._size_the_run({"iteration": 0}, runner, sys.executable, None) is None
-    assert ex.calls > before
+    assert ex.timings > before
 
 
 @pytest.mark.asyncio
@@ -412,9 +420,9 @@ async def test_a_run_that_cannot_fit_at_the_fewest_runs_stops_plainly_and_a_resu
     assert "more than the 1 second allowed" in stuck["stuck"]["say"] and "does not run a smaller study" in stuck["stuck"]["say"]
     assert "No paper was written" in stuck["stuck"]["say"]
     assert (eng.quest_root / "needs" / "STUCK.json").is_file() and not (eng.quest_root / "paper.md").exists()
-    calls = ex.calls
+    timings = ex.timings
     again = await eng._size_the_run({"iteration": 0}, runner, sys.executable, None)
-    assert again is not None and again["exec_result"]["too_long"] == text and ex.calls == calls
+    assert again is not None and again["exec_result"]["too_long"] == text and ex.timings == timings
 
 
 # a count kept between settings: a number depends on how many ran before it in the same process
@@ -468,9 +476,9 @@ async def test_the_groups_of_a_checked_study_are_kept_in_the_record_and_restored
     # A resume: a fresh runner is given the kept groups, with nothing timed again.
     kept = (runner.per_process, [list(g) for g in runner.shared_groups], runner.group_allowance_s)
     runner.per_process, runner.shared_groups, runner.group_allowance_s = 1, None, None
-    calls = ex.calls
+    timings = ex.timings
     assert await eng._size_the_run({"iteration": 0}, runner, sys.executable, None) is None
-    assert ex.calls == calls and "timed before" in _log(eng)
+    assert ex.timings == timings and "timed before" in _log(eng)
     assert (runner.per_process, runner.shared_groups, runner.group_allowance_s) == kept
 
 
@@ -492,9 +500,9 @@ async def test_nothing_is_timed_for_a_later_pass_or_a_cluster_job(tmp_path: Path
     assert await eng._size_the_run({"iteration": 1}, runner, sys.executable, None) is None and ex.calls > 0
     assert not (eng.fi_dir / "run_estimate.json").exists()
     eng.config.execution.background_jobs = True
-    after_redesign = ex.calls
-    assert await eng._size_the_run({"iteration": 0}, runner, sys.executable, None) is None and ex.calls == after_redesign
-    assert await eng._size_the_run({"iteration": 1}, runner, sys.executable, None) is None and ex.calls == after_redesign
+    after_redesign = ex.timings
+    assert await eng._size_the_run({"iteration": 0}, runner, sys.executable, None) is None and ex.timings == after_redesign
+    assert await eng._size_the_run({"iteration": 1}, runner, sys.executable, None) is None and ex.timings == after_redesign
 
 
 FAILS_AT_END = '''\
