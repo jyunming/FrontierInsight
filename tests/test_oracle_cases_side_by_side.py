@@ -215,6 +215,30 @@ def test_the_harness_is_not_rewritten_when_it_already_reads_as_fi_wrote_it(tmp_p
     assert [p.name for p in tmp_path.iterdir()] == ["harness.py"], "no temporary file is left"
 
 
+def test_a_harness_another_batch_holds_open_is_used_when_the_spare_copy_cannot_be_removed(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # On Windows a file another process holds open can be neither replaced nor removed: the harness that batch wrote is
+    # used, and the spare copy left behind does not stop this batch.
+    path = tmp_path / "harness.py"
+    path.write_text("print('fi')\n", encoding="utf-8")
+    real_read = Path.read_text
+    reads = iter([OSError("held open"), None])
+
+    def read_text(self: Path, *a: Any, **k: Any) -> str:
+        if self == path and (step := next(reads, None)) is not None:
+            raise step  # the first look finds the file busy, so FI writes its own copy
+        return real_read(self, *a, **k)
+
+    def busy(*_a: Any, **_k: Any) -> None:
+        raise PermissionError("held open by another batch")
+
+    monkeypatch.setattr(Path, "read_text", read_text)
+    monkeypatch.setattr(trial_runner.os, "replace", busy)
+    monkeypatch.setattr(Path, "unlink", busy)
+    trial_runner._put_harness(path, "print('fi')\n")
+    assert real_read(path, encoding="utf-8") == "print('fi')\n"
+
+
 def test_many_batches_side_by_side_all_report(tmp_path: Path) -> None:
     oracles = [_check(f"rate_{k}", k) for k in range(100, 180, 10)]
     root, _log = _quest(tmp_path)

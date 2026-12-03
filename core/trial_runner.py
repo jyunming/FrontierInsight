@@ -2854,8 +2854,12 @@ def _put_harness(path: Path, source: str) -> None:
         temp.write_text(source, encoding="utf-8")
         os.replace(temp, path)
     except OSError:
-        # Another batch has the file open: written whole by the one that got there first, or it says so.
-        temp.unlink(missing_ok=True)
+        # Another batch has the file open: written whole by the one that got there first, or it says so. A spare copy
+        # that cannot be removed either (also held open) is left behind rather than hiding which of the two it was.
+        try:
+            temp.unlink(missing_ok=True)
+        except OSError:
+            pass
         if path.read_text(encoding="utf-8") != source:
             raise
 
