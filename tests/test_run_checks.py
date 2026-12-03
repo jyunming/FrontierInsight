@@ -1381,6 +1381,7 @@ async def test_a_speed_up_that_changes_a_number_only_at_settings_left_out_for_ti
     _only_the_base_fits(monkeypatch)
     eng, runner, chat = await _slow_search(tmp_path, [_speed_reply(_WASTE, _ONLY_AT_THE_BASE)], monkeypatch)
     assert await eng._size_the_run({"iteration": 0}, runner, sys.executable, None) is None
+    assert (eng.quest_root / ".fi" / "improve_speed.json").is_file(), _log(eng)[-4000:]
     record = json.loads((eng.quest_root / ".fi" / "improve_speed.json").read_text(encoding="utf-8"))
     assert record["kept"] is False
     assert record["left_out_check"]["passed"] is False and "changed" in record["left_out_check"]["why"]
