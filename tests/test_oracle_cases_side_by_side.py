@@ -245,3 +245,73 @@ def test_many_batches_side_by_side_all_report(tmp_path: Path) -> None:
     checks, problems = _measure(root, oracles, at_once=8)
     assert not problems and len(checks) == 8
     assert all(c["mc"]["verdict"] == "pass" for c in checks)
+
+
+# A check's trials in the processes the cases leave free. The real case: a study's checks on four cases, with sixteen
+# settings allowed at once, used 2.7 cores of sixteen; each check's trials ran one after another in one process.
+
+def _pids(log: Path) -> dict[int, set[str]]:
+    """Per case (its ``k``): the processes its trials ran in."""
+    pids: dict[int, set[str]] = {}
+    for path in log.iterdir():
+        k, _trial, pid, _ns = path.name.split("-")
+        pids.setdefault(int(k), set()).add(pid)
+    return pids
+
+
+def test_one_case_s_trials_run_in_the_processes_left_free_with_the_same_numbers(tmp_path: Path) -> None:
+    oracles = [_check("rate_a", 100), _check("rate_a_tight", 100, tolerance=0.004)]
+    root1, log1 = _quest(tmp_path / "one")
+    root4, log4 = _quest(tmp_path / "four")
+    checks1, problems1 = _measure(root1, oracles, at_once=1)
+    checks4, problems4 = _measure(root4, oracles, at_once=4)
+    assert len(_pids(log1)[100]) == 1 and len(_pids(log4)[100]) > 1, "one case's trials ran in several processes"
+    assert _verdicts(checks4) == _verdicts(checks1) and problems4 == problems1
+    trials = [t for k, t, _s, _e in _rows(log4) if k == 100]
+    assert len(trials) == len(set(trials)), "each trial ran once"
+
+
+def test_a_planted_fault_still_fails_with_a_case_s_trials_split(tmp_path: Path) -> None:
+    root, _log = _quest(tmp_path, wrong_k=160)
+    checks, _problems = _measure(root, [_check("rate_wrong", 160), _check("rate_a", 100)], at_once=6)
+    assert [v[3] for v in _verdicts(checks)] == ["fail", "pass"]
+
+
+def test_never_more_processes_than_the_settings_at_once(tmp_path: Path) -> None:
+    root, log = _quest(tmp_path)
+    _measure(root, [_check("rate_a", 100), _check("rate_b", 120), _check("rate_c", 140)], at_once=4)
+    spans: dict[str, tuple[float, float]] = {}  # per process: its first trial's start, its last trial's end
+    for path in log.iterdir():
+        _k, _trial, start, end = path.read_text(encoding="utf-8").split()
+        pid = path.name.split("-")[2]
+        a, b = spans.get(pid, (float("inf"), 0.0))
+        spans[pid] = (min(a, float(start)), max(b, float(end)))
+    peak = max(sum(1 for a, b in spans.values() if a <= t < b) for t, _ in spans.values())
+    assert 1 < peak <= 4, f"{peak} processes ran trials at once"
+
+
+def test_trials_past_a_gap_are_not_counted_and_are_read_from_the_store_when_asked(tmp_path: Path,
+                                                                                    monkeypatch: Any) -> None:
+    # Processes side by side stop at their time limit at different places: one ran trials 0 and 2, the other only 1,
+    # not 3. The callers ask next for the trials after those counted, so trial 2 must not be counted before 3 is run.
+    root, _log = _quest(tmp_path)
+    asked: list[list[int]] = []
+
+    async def batch(*_a: Any, trials: list[dict[str, Any]], **_kw: Any):
+        asked.append([t["trial"] for t in trials])
+        done = [t for t in trials if t["trial"] != 3] if len(asked) <= 2 else trials
+        return [{"trial": t["trial"], "status": "ok", "values": {"rate": 0.01 * t["trial"]}} for t in done], None
+
+    monkeypatch.setattr(trial_runner, "_run_batch", batch)
+    store: dict[str, Any] = {}
+
+    async def ask(trials: list[int]):
+        return await trial_runner.run_case_trials(
+            SharedInterpreterExecutor(python_version="3.11"), sys.executable, root, "code/simulate.py",
+            cell={"k": 100}, trials=trials, timeout_s=60, store=store, parts=2)
+
+    rows, _why, _failed, started = asyncio.run(ask([0, 1, 2, 3, 4, 5]))
+    assert started == 3 and [r["rate"] for r in rows] == [0.0, 0.01, 0.02], "only the trials before the gap"
+    rows, _why, _failed, started = asyncio.run(ask([3, 4, 5, 6, 7]))
+    assert [r["rate"] for r in rows] == [0.03, 0.04, 0.05, 0.06, 0.07] and started == 5
+    assert sorted(t for got in asked[2:] for t in got) == [3, 6, 7], "trials 4 and 5 were read from the store, not run again"
