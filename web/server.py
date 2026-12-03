@@ -1155,24 +1155,15 @@ def make_app(
         retroactively populated. Returns per-quest success/failure
         so the UI can show what landed."""
         try:
-            from core import knowledge as _knowledge_mod
             from core.config import KnowledgeConfig
+            from core.knowledge import Knowledge
         except Exception as e:
             raise HTTPException(500, f"knowledge module unavailable: {e!r}")
-        if not getattr(_knowledge_mod, "_AXON_AVAILABLE", False):
-            raise HTTPException(
-                503,
-                "Axon package not installed — can't ingest. "
-                "Run `pip install axon-rag` (or pull the axon repo into "
-                "PYTHONPATH) first.",
-            )
-        from core.knowledge import Knowledge
-        # Build a minimal Knowledge instance with enabled=True and the
-        # default AxonConfig — same path the engine uses for the
-        # post-quest write-back.
+        # The same knowledge layer the engine uses for its write-back, which decides whether Axon is there: the service
+        # mode needs the running service, the in-process mode the axon package.
         kn = Knowledge(KnowledgeConfig(enabled=True))
         if not kn.enabled:
-            raise HTTPException(503, "Axon brain failed to initialize")
+            raise HTTPException(503, f"can't ingest: {kn.unavailable_reason or 'the Axon knowledge base is not available'}")
         results: list[dict[str, Any]] = []
         for d in sorted(app.state.output_root.iterdir()):
             if not d.is_dir() or d.name.startswith("_"):

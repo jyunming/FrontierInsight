@@ -1484,12 +1484,6 @@ def test_source_catalog_seeds_axon_when_enabled(monkeypatch) -> None:
         "core.knowledge.Knowledge._build_brain",
         staticmethod(lambda c: brain),
     )
-    # Skip the AxonRetriever ctor.
-    monkeypatch.setattr(
-        "core.knowledge.AxonRetriever",
-        lambda **kw: type("R", (), {"invoke": lambda s, q: [], "with_overrides": lambda s, _: s})(),
-    )
-
     k = Knowledge(cfg)
     assert k.enabled is True
     assert len(brain.calls) == len(_SOURCE_CATALOG)

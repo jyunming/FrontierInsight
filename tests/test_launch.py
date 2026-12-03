@@ -700,3 +700,23 @@ def test_review_accept_refused_when_refine_already_staged(tmp_path: Path) -> Non
     # the refine answer is preserved, NOT overwritten
     assert json.loads(
         (fi / "human_review_answer.json").read_text(encoding="utf-8"))["action"] == "refine"
+
+
+def test_ingest_says_why_the_knowledge_base_is_not_there(tmp_path, monkeypatch, capsys) -> None:
+    """--ingest names the knowledge layer's own reason (a service that cannot be reached is not fixed by installing a
+    package)."""
+    import core.knowledge as kn
+
+    class _Off:
+        enabled = False
+        unavailable_reason = "the Axon knowledge base could not be reached (connection refused)"
+
+        def __init__(self, cfg) -> None:  # noqa: ANN001
+            pass
+
+    monkeypatch.setattr(kn, "Knowledge", _Off)
+    paper = tmp_path / "a.md"
+    paper.write_text("# A note\n", encoding="utf-8")
+    assert launch._ingest_papers([paper], axon_config_path=None) == 1
+    err = capsys.readouterr().err
+    assert "could not be reached (connection refused)" in err and "pip install" not in err

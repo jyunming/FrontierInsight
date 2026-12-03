@@ -514,9 +514,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         type=Path,
         nargs="+",
         help="Ingest one or more PDF / Markdown / TXT files into Axon "
-             "(kind=fi_local_paper) and exit. Requires Axon (`pip install axon-rag`) "
-             "to be installed; optionally pass --axon-config to point at a "
-             "non-default Axon corpus. PDF support requires `pypdf` installed.",
+             "(kind=fi_local_paper) and exit. Uses the running Axon service; "
+             "only when it is down does FI start one, which needs Axon installed "
+             "(`pip install axon-rag`), and with --no-axon-sidecar it never does. "
+             "The service keeps the configuration it was started with, so "
+             "--axon-config is not used here. PDF support "
+             "requires `pypdf` installed.",
     )
     mode.add_argument(
         "--tidy-knowledge",
@@ -1190,8 +1193,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--axon-config",
         type=Path,
         default=None,
-        help="YAML AxonConfig for --ingest mode (the same shape the engine "
-             "passes via knowledge.axon_config). Defaults to AxonConfig() if omitted.",
+        help="Not used: --ingest uses the running Axon service, which keeps the "
+             "configuration it was started with (accepted so older scripts still run).",
     )
     p.add_argument(
         "--max-concurrent",
@@ -5092,8 +5095,8 @@ def _ingest_papers(paths: list[Path], *, axon_config_path: Path | None) -> int:
         return 1
     if not k.enabled:
         print(
-            "[FI ingest] Axon not available (install it with `pip install axon-rag`). "
-            "Files were parsed but not ingested into a persistent store.",
+            f"[FI ingest] Axon not available: {k.unavailable_reason or 'the knowledge base is turned off'}. "
+            "Nothing was ingested.",
             file=sys.stderr,
         )
         return 1

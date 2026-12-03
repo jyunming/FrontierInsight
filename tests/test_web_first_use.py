@@ -163,3 +163,28 @@ def _answers() -> dict:
 # ---------------------------------------------------------------- text drift
 
 
+
+
+def test_reingest_uses_the_running_service_without_the_axon_package(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The service mode needs the running service, not the axon package in FI's environment: re-ingest goes through the
+    knowledge layer, which uses the service, and only a knowledge layer that is not there stops it."""
+    from core import knowledge as kmod
+
+    written: list[str] = []
+
+    class Brain:
+        def ingest(self, documents):  # noqa: ANN001, ANN202
+            written.extend(d["metadata"]["quest_id"] for d in documents)
+            return len(documents)
+
+        def finalize_ingest(self) -> None:
+            pass
+
+    monkeypatch.setattr(kmod, "_AXON_AVAILABLE", False)
+    monkeypatch.setattr(kmod, "_AXON_IMPORT_ERROR", ImportError("No module named 'axon'"), raising=False)
+    monkeypatch.setattr(kmod.Knowledge, "_build_brain", staticmethod(lambda cfg: Brain()))
+    monkeypatch.setattr(kmod.Knowledge, "_seed_source_catalog", lambda self: None)
+    (tmp_path / "outputs" / "q1" / "paper").mkdir(parents=True)
+    (tmp_path / "outputs" / "q1" / "paper" / "paper.md").write_text("# A paper\n\nText.\n", encoding="utf-8")
+    body = TestClient(make_app(tmp_path / "outputs")).post("/api/knowledge/reingest").json()
+    assert body["ingested"] == 1 and written == ["q1"]
