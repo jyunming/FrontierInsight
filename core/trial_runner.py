@@ -3220,8 +3220,9 @@ async def run_case_trials(executor: Any, python: Path | str, quest_root: Path, m
                           store: dict[str, dict[str, dict[str, Any]]] | None = None,
                           per_value: Collection[str] = (), narrow: bool = True, parts: int = 1,
                           ) -> tuple[list[dict[str, Any]], str, list[str], int]:
-    """The trials ``trials`` of ``run_trial`` on one case, in ONE process (or ``parts`` processes side by side, each given
-    every ``parts``-th trial: a trial's numbers come from its own seed, so they are the same in any process), each with the
+    """The trials ``trials`` of ``run_trial`` on one case, in ONE process (or up to ``parts`` processes side by side, at
+    least two trials to each, each given every k-th trial: a trial's numbers come from its own seed, so they are the same
+    in any process), each with the
     seed FI gives that trial of
     that setting (trial 0 gets the seed :func:`run_case` gives it; ``paired``: the seed the paired study gives trial
     ``t`` of every setting, ``key=""``): ``(the values of each trial that finished, in order; why the first trial gave
