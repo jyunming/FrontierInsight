@@ -1153,3 +1153,20 @@ def test_the_step_costs_too_much_when_six_runs_of_its_sample_pass_8_percent_of_t
     assert sp.costs_too_much(140.0, 10_000.0)
     assert not sp.costs_too_much(0.0, 0.0)
     assert "more than 8% of the study" in sp.costs_too_much_line(140.0, 10_000.0)
+
+
+def test_a_kept_change_is_checked_on_the_settings_left_out_for_time_that_the_timing_saw_finish() -> None:
+    a, b, c, d, e = {"x": 0}, {"x": 1}, {"x": 2}, {"x": 3}, {"x": 4}
+    probes = [est.Probe(None, None, a, 1.0, fixed_s=0.0, per_trial_s=0.5),
+              est.Probe(None, None, b, 2.0, fixed_s=1.0, per_trial_s=0.5),
+              est.Probe(None, None, c, 9.0, at_least=True),  # not seen to finish
+              est.Probe(None, None, d, 50.0, fixed_s=10.0, per_trial_s=20.0)]  # e was never timed
+    cells, trials, caps, unchecked = sp.left_out_settings([a, b, c, d, e], [a], probes, runs=4, deterministic=False,
+                                                          budget_s=10.0)
+    # b (2 trials: 2 s) fits; d (50 s) does not and is counted; c and e have no finished timing
+    assert cells == [b] and trials == {tr.cell_key(b): 2} and caps == {tr.cell_key(b): 60} and unchecked == 1
+    cells, _t, _c, unchecked = sp.left_out_settings([a, b, c, d, e], [a], probes, runs=4, deterministic=False,
+                                                    budget_s=1000.0)
+    assert cells == [b, d] and unchecked == 0  # in the sample's order
+    assert sp.left_out_settings([a, b], [a, b], probes, runs=4, deterministic=False, budget_s=1000.0)[0] == []
+    assert sp.left_out_settings([a, b], [a], probes, runs=4, deterministic=True, budget_s=1000.0)[1] == {tr.cell_key(b): 1}

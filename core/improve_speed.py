@@ -185,6 +185,46 @@ def bounded_sample(cells: list[dict[str, Any]], probes: list[Any] | None, *, run
             {_tr.cell_key(cell): max(60, math.ceil(SAMPLE_ALLOWANCE * c)) for c, cell in kept}, note)
 
 
+#: How many trials of a setting the sample left out for time a kept change is checked on (the first ones, the sample's
+#: seeds); a study with no randomness runs its one.
+LEFT_OUT_TRIALS = 2
+
+
+def left_out_settings(cells: list[dict[str, Any]], kept: list[dict[str, Any]], probes: list[Any] | None, *,
+                      runs: int, deterministic: bool, budget_s: float
+                      ) -> tuple[list[dict[str, Any]], dict[str, int], dict[str, int], int]:
+    """The settings of the sample ``cells`` that the time bound left out of ``kept`` and that FI's timing saw finish, to
+    run a kept change on once, old and new, with the first :data:`LEFT_OUT_TRIALS` trials (the seeds the sample gives
+    them): a change that alters a number only at a setting the sample could not afford still shows there. The cheapest
+    first, as many as one run of them fits in ``budget_s`` by what the timing measured; each may take
+    :data:`SAMPLE_ALLOWANCE` times its own cost. ``(settings, {key: trials}, {key: time limit}, how many of the left-out
+    settings the timing saw finish were not taken for time)``. A setting the timing did not see finish is not here."""
+    by_key = {_tr.cell_key(p.cell): p for p in probes or [] if getattr(p, "cell", None) is not None}
+    kept_keys = {_tr.cell_key(c) for c in kept}
+    n = 1 if deterministic else LEFT_OUT_TRIALS
+    costed: list[tuple[float, int, dict[str, Any]]] = []
+    seen: set[str] = set()
+    for i, cell in enumerate(cells):
+        key = _tr.cell_key(cell)
+        p = by_key.get(key)
+        if key in kept_keys or key in seen or p is None or getattr(p, "at_least", False):
+            continue
+        seen.add(key)
+        costed.append((_setting_cost_s(p, n, runs, deterministic), i, dict(cell)))
+    chosen: list[tuple[float, int, dict[str, Any]]] = []
+    total = 0.0
+    for cost, i, cell in sorted(costed, key=lambda item: (item[0], item[1])):
+        if total + cost > budget_s:
+            break
+        chosen.append((cost, i, cell))
+        total += cost
+    chosen.sort(key=lambda item: item[1])
+    keys = [_tr.cell_key(cell) for _c, _i, cell in chosen]
+    return ([cell for _c, _i, cell in chosen], {k: n for k in keys},
+            {k: max(60, math.ceil(SAMPLE_ALLOWANCE * c)) for k, (c, _i, _cell) in zip(keys, chosen)},
+            len(costed) - len(chosen))
+
+
 #: How much coarser a copy of a sampled setting is made, in turn, when no setting of the sample finishes in the time for
 #: timing: each of the plan's numerical settings (a mesh step, a time step, a number of points) this many times coarser.
 COARSER = (2, 4, 8, 16)
@@ -320,11 +360,12 @@ async def run_sample(executor: Any, python: Path | str, quest_root: Path, module
                      deterministic: bool, thresholds: dict[str, Any] | None, in_each_run: dict[str, list[Any]] | None,
                      env: dict[str, str] | None, timeout_s: int, log: Any = None,
                      timeouts: dict[str, int] | None = None, repeats: int = REPEATS,
-                     kinds: dict[str, str] | None = None) -> Sample:
+                     kinds: dict[str, str] | None = None, trials: dict[str, int] | None = None) -> Sample:
     """Run ``SAMPLE_TRIALS`` fixed-seed trials of each cell (``repeats`` times, ``REPEATS`` unless said) and return the values of the first run and
     the least time any run took (the calls only, the first trial of each cell left out). A run that does not give every
     trial ends the sample, and ``failed`` says at which setting and why (:func:`why_not_run`). ``kinds``: what a cell's
-    calls are told they are (``FI_CELL_KIND``), by its key; a cell not named is a row of the study (``"scan"``)."""
+    calls are told they are (``FI_CELL_KIND``), by its key; a cell not named is a row of the study (``"scan"``).
+    ``trials``: how many trials of a cell, by its key, when not ``SAMPLE_TRIALS`` (the first ones, with the same seeds)."""
     quest_root = Path(quest_root)
     work = quest_root / ".fi" / "trials"
     work.mkdir(parents=True, exist_ok=True)
@@ -340,7 +381,7 @@ async def run_sample(executor: Any, python: Path | str, quest_root: Path, module
         took_here: dict[str, float] = {}
         for cell in cells:
             key = _tr.cell_key(cell)
-            n = 1 if deterministic else SAMPLE_TRIALS
+            n = 1 if deterministic else max(1, int((trials or {}).get(key, SAMPLE_TRIALS)))
             spec, out = work / "speed.json", work / "speed.out.jsonl"
             out.unlink(missing_ok=True)
             nonce = f"speed{time.time_ns()}"
