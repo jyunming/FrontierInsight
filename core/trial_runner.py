@@ -3218,9 +3218,12 @@ async def run_case_trials(executor: Any, python: Path | str, quest_root: Path, m
                           thresholds: dict[str, Any] | None = None, in_each_run: dict[str, list[Any]] | None = None,
                           budget_s: float | None = None, paired: bool = False,
                           store: dict[str, dict[str, dict[str, Any]]] | None = None,
-                          per_value: Collection[str] = (), narrow: bool = True,
+                          per_value: Collection[str] = (), narrow: bool = True, parts: int = 1,
                           ) -> tuple[list[dict[str, Any]], str, list[str], int]:
-    """The trials ``trials`` of ``run_trial`` on one case, all in ONE process, each with the seed FI gives that trial of
+    """The trials ``trials`` of ``run_trial`` on one case, in ONE process (or up to ``parts`` processes side by side, at
+    least two trials to each, each given every k-th trial: a trial's numbers come from its own seed, so they are the same
+    in any process), each with the
+    seed FI gives that trial of
     that setting (trial 0 gets the seed :func:`run_case` gives it; ``paired``: the seed the paired study gives trial
     ``t`` of every setting, ``key=""``): ``(the values of each trial that finished, in order; why the first trial gave
     none ("" when it did); why each later trial failed; how many trials were started)``. ``budget_s``: no trial is
@@ -3230,7 +3233,12 @@ async def run_case_trials(executor: Any, python: Path | str, quest_root: Path, m
     ``store``: the trials already run in this one run of the checks (:func:`measure_oracles` makes it), by case, seed
     and settings: a trial in it is read from it instead of being run again, so two checks on the same case share their
     trials. It lives only as long as that one run of the checks: no trial is ever kept from one run of the checks to
-    the next, since no key can name everything a trial reads (a data file, an environment variable, a package)."""
+    the next, since no key can name everything a trial reads (a data file, an environment variable, a package).
+
+    Only the trials asked for up to the first one not started are given back and counted: the callers ask next for the
+    trials after those they were given. One process stops at its time limit after a run of trials, but processes side by
+    side can stop at different places; a trial started past the first gap stays in ``store``, and is read from it when it
+    is asked for."""
     inside = {str(k): list(v) for k, v in (in_each_run or {}).items()}
     levels: list[dict[str, Any]] | None = None
     narrowed = False
@@ -3260,9 +3268,16 @@ async def run_case_trials(executor: Any, python: Path | str, quest_root: Path, m
     todo = [p for p in plan if str(p["trial"]) not in stored]
     result: Any = None
     if todo:
-        rows, result = await _run_batch(executor, python, quest_root, module, entry="run_trial", cell=given,
-                                        trials=todo, timeout_s=timeout_s, env=env, thresholds=thresholds,
-                                        levels=levels, budget_s=budget_s)
+        # At least two trials to a process: a process costs its start (and its copy of code/). Each process starts its
+        # first trial whatever is left of ``budget_s``, after its start-up, as one process does: they start and run
+        # side by side, so the time past the limit is still about one process's start-up and one trial.
+        count = max(1, min(int(parts or 1), len(todo) // 2))
+        batches = await asyncio.gather(*(
+            _run_batch(executor, python, quest_root, module, entry="run_trial", cell=given, trials=todo[g::count],
+                       timeout_s=timeout_s, env=env, thresholds=thresholds, levels=levels, budget_s=budget_s)
+            for g in range(count)))
+        rows = [row for got, _ in batches for row in got]
+        result = batches[0][1]
         fresh: dict[str, dict[str, Any]] = {}
         for row in rows:
             if row.get("load_error"):
@@ -3282,7 +3297,7 @@ async def run_case_trials(executor: Any, python: Path | str, quest_root: Path, m
     for p in plan:
         row = stored.get(str(p["trial"]))
         if row is None:
-            continue  # not started (the time ran out first)
+            break  # not started (the time ran out first): the trials after it are not given back either
         started += 1
         if row.get("status") == "ok":
             got = dict(row.get("values") or {})
@@ -3298,7 +3313,8 @@ async def run_case_trials(executor: Any, python: Path | str, quest_root: Path, m
                 # the code names the values itself rather than reading the list it is given: ask it as the study does
                 return await run_case_trials(executor, python, quest_root, module, cell=cell, trials=trials,
                                              timeout_s=timeout_s, env=env, thresholds=thresholds, in_each_run=in_each_run,
-                                             budget_s=budget_s, paired=paired, store=store, per_value=per_value, narrow=False)
+                                             budget_s=budget_s, paired=paired, store=store, per_value=per_value, narrow=False,
+                                             parts=parts)
             return [], why, [], started
         failed.append(str(row.get("reason") or "run_trial() failed"))
     if not values:
@@ -3481,7 +3497,7 @@ async def _measure_mean(executor: Any, python: Path | str, quest_root: Path, mod
                         budget_s: float, env: dict[str, str] | None, thresholds: dict[str, Any] | None,
                         in_each_run: dict[str, list[Any]] | None, means: Collection[str], paired: bool,
                         most_trials: int, store: dict[str, Any] | None = None, proportions: Collection[str] = (),
-                        repeated: bool | None = None, per_value: Collection[str] = (),
+                        repeated: bool | None = None, per_value: Collection[str] = (), parts: int = 1,
                         ) -> tuple[dict[str, Any] | None, str, bool] | None:
     """An oracle whose number is a mean over trials (:func:`core.mc_error.reads_a_mean`), decided on trials of
     ``run_trial`` (core/mc_error.py): a first batch, then more trials, sized from their spread, until three standard
@@ -3498,7 +3514,7 @@ async def _measure_mean(executor: Any, python: Path | str, quest_root: Path, mod
     rows, why, failed, ran = await _case_trials(seen, 
         executor, python, quest_root, module, cell=case, trials=list(range(min(_mc.PILOT_TRIALS, most))),
         timeout_s=timeout_s, env=env, thresholds=thresholds, in_each_run=in_each_run,
-        budget_s=budget_s * _mc.PILOT_SHARE, paired=paired, store=store, per_value=per_value)
+        budget_s=budget_s * _mc.PILOT_SHARE, paired=paired, store=store, per_value=per_value, parts=parts)
     if not rows:
         return None, why, True
     first = rows[0]
@@ -3546,7 +3562,7 @@ async def _measure_mean(executor: Any, python: Path | str, quest_root: Path, mod
                 fresh, _why, more_failed, more_ran = await _case_trials(seen, 
                     executor, python, quest_root, module, cell=case, trials=list(range(ran, ran + n)),
                     timeout_s=max(1, int(math.ceil(left)) + 1), env=env, thresholds=thresholds,
-                    in_each_run=in_each_run, budget_s=left, paired=paired, store=store, per_value=per_value)
+                    in_each_run=in_each_run, budget_s=left, paired=paired, store=store, per_value=per_value, parts=parts)
                 failed, ran = failed + more_failed, ran + more_ran
             alone = _mc.statistic(fresh, measure, means, expected, limit, proportions, repeated=repeated) if fresh else None
             again = _mc.mean_verdict(alone, expected, limit) if alone is not None else None
@@ -3571,7 +3587,7 @@ async def _measure_mean(executor: Any, python: Path | str, quest_root: Path, mod
         more, _why, more_failed, more_ran = await _case_trials(seen, 
             executor, python, quest_root, module, cell=case, trials=list(range(ran, ran + max(1, wanted - len(rows)))),
             timeout_s=max(1, int(math.ceil(left)) + 1), env=env, thresholds=thresholds, in_each_run=in_each_run,
-            budget_s=left, paired=paired, store=store, per_value=per_value)
+            budget_s=left, paired=paired, store=store, per_value=per_value, parts=parts)
         rows, failed, ran = rows + more, failed + more_failed, ran + more_ran
         if not more:
             why_open = "time"
@@ -3607,7 +3623,7 @@ async def _measure_every(executor: Any, python: Path | str, quest_root: Path, mo
                          budget_s: float, env: dict[str, str] | None, thresholds: dict[str, Any] | None,
                          in_each_run: dict[str, list[Any]] | None, paired: bool,
                          most_trials: int, store: dict[str, Any] | None = None, per_value: Collection[str] = (),
-                         ) -> tuple[dict[str, Any] | None, str, bool] | None:
+                         parts: int = 1) -> tuple[dict[str, Any] | None, str, bool] | None:
     """A rule every trial keeps (core/mc_error.py), judged on a first batch of ``run_trial`` trials (trial 0 among them,
     with the seed :func:`run_case` gives it, so it is never weaker than trial 0 alone): the trial furthest from the
     expected value decides. Same return as :func:`_measure_mean`. Trials that all give the same number are judged as
@@ -3624,7 +3640,7 @@ async def _measure_every(executor: Any, python: Path | str, quest_root: Path, mo
     rows, why, failed, ran = await _case_trials(seen, 
         executor, python, quest_root, module, cell=case, trials=list(range(pilot)),
         timeout_s=timeout_s, env=env, thresholds=thresholds, in_each_run=in_each_run,
-        budget_s=budget_s, paired=paired, store=store, per_value=per_value)
+        budget_s=budget_s, paired=paired, store=store, per_value=per_value, parts=parts)
     if not rows:
         return None, why, True
     first = rows[0]
@@ -3663,7 +3679,7 @@ async def _measure_every(executor: Any, python: Path | str, quest_root: Path, mo
             more, _why, more_failed, more_ran = await _case_trials(seen, 
                 executor, python, quest_root, module, cell=case, trials=list(range(ran, most)),
                 timeout_s=max(1, int(math.ceil(left)) + 1), env=env, thresholds=thresholds, in_each_run=in_each_run,
-                budget_s=left, paired=paired, store=store, per_value=per_value)
+                budget_s=left, paired=paired, store=store, per_value=per_value, parts=parts)
             rows, failed, ran = rows + more, failed + more_failed, ran + more_ran
         check, problem, verdict, why_failed, lost, values, varies = judge()
         if check is None or check.get("value") is None:
@@ -3791,6 +3807,9 @@ async def _measure_oracles(executor: Any, python: Path | str, quest_root: Path, 
     store: dict[str, Any] = {}  # the trials run in this one run of the checks, shared by the checks on one case
     per_run = _in_run.per_run_names(protocol) if protocol is not None else set()
     results: dict[int, tuple[list[dict[str, Any]], list[str], list[bool]]] = {}
+    # The processes the cases do not fill (``at_once`` over the cases run side by side) go to each case's trials.
+    cases = len({json.dumps(c[0], sort_keys=True, default=str) for c in map(_oracle.case_of, oracles) if c is not None})
+    parts = max(1, int(at_once or 1) // max(1, min(int(at_once or 1), cases)))
 
     async def measure_one(index: int, oracle: dict[str, Any]) -> None:
         out: tuple[list[dict[str, Any]], list[str], list[bool]] = ([], [], [False])
@@ -3813,7 +3832,7 @@ async def _measure_oracles(executor: Any, python: Path | str, quest_root: Path, 
             share = max(1.0, min(timeout_s / max(total, 1), timeout_s - (time.monotonic() - began)))
             kw = dict(oracle=oracle, case=case, measure=measure, timeout_s=timeout_s, budget_s=share, env=cenv,
                       thresholds=thresholds, in_each_run=in_each_run, paired=paired, most_trials=most,
-                      store=store, per_value=per_value)
+                      store=store, per_value=per_value, parts=parts)
             got = (await _measure_mean(executor, python, quest_root, module, means=means, proportions=proportions,
                                        repeated=repeated, **kw)
                    if how == "mean"
@@ -3858,7 +3877,7 @@ async def _measure_oracles(executor: Any, python: Path | str, quest_root: Path, 
             continue
         groups.setdefault(json.dumps(own[0], sort_keys=True, default=str), []).append((index, oracle))
     slots = max(1, min(int(at_once or 1), len(groups)))
-    if slots == 1:
+    if slots == 1 and parts == 1:
         # One at a time: in the oracles' own order, as before.
         for index, oracle in enumerate(oracles):
             await measure_one(index, oracle)
@@ -3867,12 +3886,14 @@ async def _measure_oracles(executor: Any, python: Path | str, quest_root: Path, 
         # not hold them, as the study's settings run side by side do (a case's checks run in one process at a time).
         # The same share as each of the study's own settings gets (``at_once`` of them side by side), whatever the number
         # of cases.
+        # A case's trials run in ``parts`` processes: never more processes than ``at_once``, each with the share of the
+        # cores one of the study's settings gets, and a case counted in memory as all of them.
         cenv = _execution.threads_beside(cenv, int(at_once), _execution.quest_cores(executor))
         gate = _execution.SettingsGate(slots, log=log)
         metered = executor.meter
 
         def meter(peak_mb: float | None) -> None:
-            gate.note(peak_mb)
+            gate.note(peak_mb * parts if peak_mb is not None else None)
             if metered is not None:
                 metered(peak_mb)
 

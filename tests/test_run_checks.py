@@ -1354,16 +1354,23 @@ async def test_a_search_speed_up_that_changes_a_number_only_away_from_the_scan_i
 
 def _only_the_base_fits(monkeypatch: pytest.MonkeyPatch) -> None:
     """The time for timing holds only the settings at the base design (x = 0), as on a slow or busy machine: every other
-    design of the sample is left out for time, whatever the machine measures."""
+    design of the sample is left out for time, whatever the machine measures. The base settings are taken from all the
+    sample's settings, not from those this machine's own timing kept: on a busy CI runner that bound left out the base
+    too, the step had nothing to sample, and the test failed on the machine instead of on FI."""
     from core import improve_speed
 
     real = improve_speed.bounded_sample
 
+    from core import trial_runner
+
     def squeezed(cells: list[dict[str, Any]], probes: Any, **kw: Any) -> Any:
-        kept, timeouts, _why = real(cells, probes, **kw)
-        at_base = [c for c in kept if float(c.get("x", 0.0)) == 0.0]
-        over = len(kept) - len(at_base)
-        return at_base, timeouts, f"{over} would not fit in the time left for timing" if over else ""
+        base = [c for c in cells if float(c.get("x", 0.0)) == 0.0]
+        assert base, cells
+        # the cap the timing gives each base setting, or the bound's own floor (60 s) when its timing did not finish
+        _kept, timeouts, _why = real(base, probes, **{**kw, "budget_s": 1e9})
+        timeouts = {trial_runner.cell_key(c): timeouts.get(trial_runner.cell_key(c), 60) for c in base}
+        over = len(cells) - len(base)
+        return base, timeouts, f"{over} would not fit in the time left for timing" if over else ""
 
     monkeypatch.setattr(improve_speed, "bounded_sample", squeezed)
     # and the check on the settings left out has room for all of them on any machine (its budget has a unit test)
@@ -1416,6 +1423,21 @@ async def test_a_number_that_varies_only_at_settings_left_out_for_time_does_not_
     assert await eng._size_the_run({"iteration": 0}, runner, sys.executable, None) is None
     record = json.loads((eng.quest_root / ".fi" / "improve_speed.json").read_text(encoding="utf-8"))
     assert record["kept"] is True and record["left_out_check"]["passed"] is True
+
+
+@pytest.mark.asyncio
+async def test_a_step_with_no_setting_it_can_sample_says_why_in_its_record(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """When no setting of the sample fits the time for timing, the step ends without trying a change, and its record says
+    why, as every other way it ends (it said so only in run.log, and a later reader of the record found none)."""
+    from core import improve_speed
+
+    eng, runner, chat = await _slow_search(tmp_path, [_speed_reply(_WASTE, _ONCE), "{}"], monkeypatch)
+    monkeypatch.setattr(improve_speed, "bounded_sample", lambda cells, probes, **kw: ([], {}, "no setting fits"))
+    await eng._size_the_run({"iteration": 0}, runner, sys.executable, None)
+    record = json.loads((eng.quest_root / ".fi" / "improve_speed.json").read_text(encoding="utf-8"))
+    assert record["kept"] is False and record["calls"] == 0 and "no setting fits" in record["stopped"]
+    assert chat.await_count == 0
 
 
 @pytest.mark.asyncio

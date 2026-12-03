@@ -1864,9 +1864,6 @@ _CITATION_SOURCE_CHARS = 2500
 # topic's sources turned up in another topic's about 4% of the time (25 characters: 1%), while at 25 nearly every
 # rejected quote under 25 characters (19 of 21: a formula, a bound, a percentage) was in its source as written.
 _QUOTE_MIN_CHARS = 15
-# A quote shorter than this must be in the source as written: the allowances for a source's layout (mathematics folded, a
-# space inside a word, a fraction on two lines) are tried only for a quote at least this long.
-_QUOTE_FOLD_MIN_CHARS = 25
 # A paper has a title and sections. Text this short with no heading at all is
 # the provider's error message ("You've hit your weekly limit ...") that
 # arrived as content; three Sonnet quests ended rc=0 with a review "accept" on
@@ -3092,166 +3089,24 @@ def _normalized_text(text: str) -> str:
     return " ".join(text.split())
 
 
-# NFKC already folds the mathematical letters themselves: every character of
-# the Letterlike Symbols and Mathematical Alphanumeric Symbols blocks except
-# the turned F becomes its ASCII letter (script R to R, script l to l, bold and
-# double-struck A to A). These two it does not: the Weierstrass p folds to
-# itself, and the reduced Planck constant folds to a stroked Latin h.
-_MATH_LETTERS = str.maketrans({"℘": "p", "ħ": "h"})
-# A LaTeX font command wraps a name without changing what it names, so the
-# braced name is the name.
-_MATH_FONT_RE = re.compile(
-    r"\\(?:mathcal|mathrm|mathbf|mathbb|mathit|mathsf|boldsymbol|bm|text|operatorname)"
-    r"\s*\{([^{}]*)\}"
-)
-# ``^`` and ``_`` mark a script the source may have rendered as layout instead.
-_MATH_SCRIPT_MARK_RE = re.compile(r"[\^_]")
-# Spacing around an operator is typesetting, not content. Deliberately no ``.``
-# and no ``,``, and no digit and no letter: what a formula *says* -- its
-# numbers, its operators and their order -- has to keep mattering, or a
-# quotation that changed one of them would start matching.
-_MATH_SPACE_RE = re.compile(r"\s*([()\[\]{}+\-*/=<>|])\s*")
-# A subscript a PDF broke onto its own line comes back as ``R 0``.
-_MATH_LETTER_DIGIT_RE = re.compile(r"\b([a-z])\s+(\d)")
-# One a PDF parenthesised instead comes back as ``R(0)``, and a parenthesised
-# superscript as ``)( i )``. Braces because a paper writing the same subscript
-# in LaTeX writes ``R_{0}``, which the script marks above leave as ``R{0}``.
-_MATH_PAREN_SCRIPT_RE = re.compile(r"(?<=[a-z0-9)])[({]([a-z0-9]{1,3})[)}]")
-
-
-def _math_folded(text: str) -> str:
-    """``text`` with the ways a PDF flattens mathematics into characters folded
-    together, so a quotation of a formula matches the formula it quotes.
-
-    One source wrote its reproduction number ``ℛ(0)`` in its abstract and
-    ``R``-newline-``0`` in its full text, and the same exponent as ``( i )``
-    and as a bare ``i``; the paper quoting it wrote ``R0`` and ``^i``. Every
-    one of those is the same formula, and none is a substring of another.
-
-    Only layout is folded. The numbers, the operators and the order of the
-    tokens are left exactly as they are, so this lets a *correct* quotation
-    match without letting an incorrect one match. Expects
-    :func:`_normalized_text` output: lower case, single-spaced, and with the
-    dashes already straightened, which is what makes folding the spaces around
-    a ``-`` safe to do here."""
-    text = text.translate(_MATH_LETTERS)
-    text = _MATH_FONT_RE.sub(r"\1", text.replace("$", ""))
-    text = _MATH_SCRIPT_MARK_RE.sub("", text)
-    text = _MATH_SPACE_RE.sub(r"\1", text)
-    text = _MATH_LETTER_DIGIT_RE.sub(r"\1\2", text)
-    text = _MATH_PAREN_SCRIPT_RE.sub(r"\1", text)
-    return " ".join(text.split())
-
-
-# What text extraction does to the layout of a source, and a quotation of it
-# does not repeat. Each is a further chance for a part that is not there as
-# written (see _quote_in_source), and none lets a different word match.
-#
-# A PDF hyphenates at the end of a line and can leave a space before the
-# hyphen ("inap -" newline "propriate"); _normalized_text joins only a hyphen
-# that touches the word.
-_SPACED_HYPHEN_BREAK_RE = re.compile(r"(\w)[ \t]+-[ \t]*\r?\n\s*(\w)")
-# A stacked fraction comes out as numerator, line break, denominator ("( 1",
-# "R0", ")i") with no bar; the paper quoting it writes the bar. Only a bar with
-# an operand on each side is one.
-_FRACTION_BAR_RE = re.compile(r"(?<=[\w)\]])\s*/\s*(?=[\w(\[])")
-
-
-def _spaced_pattern(text: str) -> re.Pattern[str]:
-    """``text`` as a pattern that also matches it with one stray space inside
-    any of its words. A PDF puts a space into a word ("equati on", "p
-    robability") and the quotation, written from the text, does not have it.
-
-    One direction only, on purpose: the source may have a space the quotation
-    does not, but the words the quotation separates stay separate, so "the
-    rapist" is not found in "therapist"."""
-    return re.compile(" ".join(" ?".join(map(re.escape, word)) for word in text.split()))
-
-
-def _layout_views(source: str, haystack: str, folded: str) -> list[tuple[str, bool]]:
-    """The source as :func:`_quote_in_source` looks in it: as normalised and
-    with the mathematics folded, and, when it has a hyphen a PDF broke a word
-    at with a space before it, again with that word joined. Each with whether
-    the mathematics is folded, which the part being looked for must match."""
-    views = [(haystack, False), (folded, True)]
-    if _SPACED_HYPHEN_BREAK_RE.search(source):
-        joined = _normalized_text(_SPACED_HYPHEN_BREAK_RE.sub(r"\1\2", source))
-        views += [(joined, False), (_math_folded(joined), True)]
-    return views
-
-
-def _part_in_layouts(part: str, views: list[tuple[str, bool]]) -> bool:
-    """Whether ``part`` is in the source once the layout of the source is
-    allowed for: a stray space inside a word, or a line break where the
-    quotation has a fraction bar.
-
-    A formula the source has lost altogether is not a layout difference. A web
-    page's text can read "Given  and , the epidemic ends at time t, when ."
-    for "Given S(t) and I(t), the epidemic ends at time t, when I(t)=0.", and
-    nothing in it says what the formulas were, so a quotation that spans one is
-    not found: the words around it could be, but the formula between them could
-    be anything."""
-    shapes = [part]
-    if "/" in part:
-        # The one place an operator is dropped, and only from the quotation,
-        # only as a last chance, and only for a bar between two operands:
-        # "(1/R0)" is looked for as "(1 R0)", so "(R0/1)" is still not found
-        # in "(1 R0)".
-        shapes.append(_FRACTION_BAR_RE.sub(" ", part))
-    for shape in shapes:
-        for text, is_folded in views:
-            needle = _math_folded(shape) if is_folded else shape
-            # Folding can leave nothing (a "quotation" of dollar signs), and
-            # nothing is in every text.
-            if needle and (needle in text or _spaced_pattern(needle).search(text)):
-                return True
-    return False
-
-
 def _quote_in_source(quote: str, source: str) -> bool:
-    """Whether ``quote`` is words ``source`` has. Parts an ellipsis joins are
-    looked for one by one, and together they must be long enough to mean
-    something.
+    """Whether ``quote`` is words ``source`` has, as written: compared in lower case, with spacing, dashes and quote
+    marks made uniform and a word a PDF hyphenated across lines joined (:func:`_normalized_text`). Parts an ellipsis
+    joins are looked for one by one, and together they must be long enough to mean something
+    (:data:`_QUOTE_MIN_CHARS`).
 
-    A part that is not there as written is looked for again, each time with
-    something a source's text extraction is known to do to its layout allowed
-    for, and never with a different word allowed:
-
-    * the mathematics folded (:func:`_math_folded`), because a source that
-      renders a formula one way and a paper that quotes it another are still
-      quoting it;
-    * a stray space inside a word of the source (:func:`_spaced_pattern`), and a
-      hyphen a PDF broke a word at with a space before it;
-    * a fraction bar in the quotation where the source has the numerator and
-      the denominator on separate lines.
-
-    Every one is only ever a further chance: a quote found as written is
-    accepted on that alone, and the length floor is measured before any of
-    them, so no quote a source really does contain can be rejected because of
-    them. They are tried only for a quote of :data:`_QUOTE_FOLD_MIN_CHARS` or
-    more: in a shorter one an allowance changes what it says too easily (a
-    folded ``10^3`` reads as ``103``, a space taken out of ``the rapist`` makes
-    ``therapist``). The letters, digits and operators the quotation has, and the order
-    they come in, must all be there; so a word changed, a word left out, two
-    sentences that are not neighbours run together, a formula the source has
-    lost (:func:`_part_in_layouts`) and a quotation of another source are all
-    still rejected."""
+    Nothing else is allowed for. Allowances for a source's layout (mathematics folded, a stray space inside a word, a
+    fraction bar where the source has two lines) accepted quotations that say something else: words run together
+    ("in sensitivity" quoted as "insensitivity", "are a" as "area"), a power's mark dropped ("10^3" read as "103"), a
+    fraction read into two numbers. Planted on stored quotes, every run-together word was accepted, and of 1362 stored
+    quotes found, 2 needed an allowance. A quotation the source has only in another layout is not found: the writer
+    quotes words the source has as written."""
     haystack = _normalized_text(source)
     parts = [p.strip(" .,;:[]") for p in re.split(r"\.\.\.", _normalized_text(quote))]
     parts = [p for p in parts if p]
     if not parts or sum(len(p) for p in parts) < _QUOTE_MIN_CHARS:
         return False
-    if all(p in haystack for p in parts):
-        return True
-    if sum(len(p) for p in parts) < _QUOTE_FOLD_MIN_CHARS:
-        return False
-    folded = _math_folded(haystack)
-    # Folding can leave nothing (a "quotation" of dollar signs), and nothing is
-    # in every text.
-    if all(p in haystack or (bool(m := _math_folded(p)) and m in folded) for p in parts):
-        return True
-    views = _layout_views(source, haystack, folded)
-    return all(_part_in_layouts(p, views) for p in parts)
+    return all(p in haystack for p in parts)
 
 
 def render_references_marp_slide(refs: list[dict[str, Any]], *, paper_md: str = "") -> str:

@@ -241,21 +241,18 @@ def _allen_text() -> str:
             / "claim_check_allen_lahodny_2012.txt").read_text(encoding="utf-8")
 
 
-def test_a_formula_the_source_renders_differently_is_still_quoted_from_it() -> None:
-    """Each of these is the source's own sentence, written the way the quoting
-    paper renders mathematics. All of them are in the source."""
+def test_a_formula_quoted_in_another_rendering_than_the_source_s_is_not_found() -> None:
+    """A quote counts only as the source writes it. The source has this sentence with "ℛ(0)" and "( i )"; four real
+    runs quoted it with "R0", "^i", a LaTeX font command or a bare exponent, and those are not found: allowing for the
+    rendering also let quotations that say something else through ("10^3" read as "103", two words run into one). The
+    quote as the source has it is found."""
     from core.engine import _quote_in_source
 
     text = _allen_text()
-    # The two renderings really are both in the one stored source, and really
-    # are different strings — otherwise this test proves nothing. Compared with
-    # the line breaks flattened, because the subscript of the second one is a
-    # line break and git hands this file to Windows with a different one.
     flat = " ".join(text.split())
     assert "1-(1/ℛ(0))( i )" in flat
-    assert "1 − (1/R 0)i" in flat
     for name, quote in ALLEN_QUOTES.items():
-        assert _quote_in_source(quote, text), name
+        assert _quote_in_source(quote, text) is (name == "verbatim, script R"), name
 
 
 def test_a_quotation_that_changes_the_mathematics_is_not_in_the_source() -> None:
@@ -268,52 +265,33 @@ def test_a_quotation_that_changes_the_mathematics_is_not_in_the_source() -> None
     text = _allen_text()
     for name, quote in ALLEN_FABRICATIONS.items():
         assert not _quote_in_source(quote, text), name
-
-
-def test_folding_keeps_the_numbers_the_operators_and_the_order() -> None:
-    from core.engine import _math_folded
-
-    # A subscript, however the PDF flattened it, is the same symbol — and
-    # however the paper quoting it wrote the subscript in LaTeX.
-    assert _math_folded("r(0)>1") == _math_folded("r0 > 1") == _math_folded("r 0>1")
-    assert _math_folded("r_{0}") == _math_folded("r_0") == _math_folded("r0")
-    assert _math_folded("r^{i}") == _math_folded("r^i") == _math_folded("ri")
-    # An exponent, spaced, parenthesised, carried or bare.
-    assert _math_folded("(1/r0)( i )") == _math_folded("(1/r0)^i") == _math_folded("(1/r0)i")
-    # A group that is not a script keeps its parentheses: the divisor here is
-    # an expression, not a subscript, and must not collapse into the token
-    # before it.
-    assert "(1/r0)" in _math_folded("1-(1/r0)i")
-    # The two mathematical letters NFKC does not fold to an ASCII letter (it
-    # leaves the Weierstrass p alone and folds the reduced Planck constant to a
-    # stroked h, which is still not "h").
-    assert _math_folded("℘") == "p"
-    assert _math_folded("ħ") == "h"
-    # What the formula says still separates these.
-    assert _math_folded("1-(1/r0)( i )") != _math_folded("1-(1/r0)( 2 )")
-    assert _math_folded("1-(1/r0)i") != _math_folded("1+(1/r0)i")
-    assert _math_folded("r0>1") != _math_folded("r0<1")
+    # The verbatim quotation, found, with exactly one number or operator changed: not found.
+    verbatim = ALLEN_QUOTES["verbatim, script R"]
+    assert _quote_in_source(verbatim, text)
+    for was, now in (("( i )", "( 2 )"), ("ℛ(0)>1", "ℛ(0)>2"), ("1-(1/", "1+(1/"), ("ℛ(0)>1", "ℛ(0)<1")):
+        assert verbatim.count(was) == 1, was
+        assert not _quote_in_source(verbatim.replace(was, now), text), (was, now)
 
 
 def test_the_grounding_accepts_the_real_quotation_and_rejects_the_fabricated_one(
     tmp_path: Path,
 ) -> None:
-    """End to end through the node, on the stored source: the quest whose
-    CLAIMS.md said "the quote is not in the text of [3]" about a formula that
-    was in the text of [3]."""
+    """End to end through the node, on the stored source: the quotation as the source writes it is found; the same
+    formula in another rendering, and one with a number changed, are not."""
     eng = _engine(tmp_path)
     _set_chat(eng, json.dumps({"claims": [
         {"claim": "The outbreak probability is 1 - (1/R0)^i [1]", "basis": "citation",
          "citation_index": 1, "quote": ALLEN_QUOTES["R0, parenthesised exponent"]},
-        {"claim": "The same formula, quoted with a caret [1]", "basis": "citation",
-         "citation_index": 1, "quote": ALLEN_QUOTES["R0, caret exponent"]},
+        {"claim": "The same formula, quoted as the source writes it [1]", "basis": "citation",
+         "citation_index": 1, "quote": ALLEN_QUOTES["verbatim, script R"]},
         {"claim": "The outbreak probability is 1 - (1/R0)^2 [1]", "basis": "citation",
          "citation_index": 1, "quote": ALLEN_FABRICATIONS["the exponent is a different number"]},
     ], "summary": ""}))
     state = {"topic": "t", "paper_md": _paper(tmp_path, "# P\n\nThe threshold [1].\n"),
              "literature": [{"content": _allen_text(), "metadata": ALLEN_2012}]}
     claims = asyncio.run(eng._node_claim_check(state))["claim_grounding"]["claims"]  # type: ignore[arg-type]
-    assert [c["basis"] for c in claims] == ["citation", "citation", "unsupported"]
+    assert [c["basis"] for c in claims] == ["unsupported", "citation", "unsupported"]
+    assert "the quote is not in the text of [1]" in claims[0]["evidence"]
     assert "the quote is not in the text of [1]" in claims[2]["evidence"]
 
 
@@ -596,14 +574,28 @@ LAYOUT_MISQUOTES = {
 }
 
 
-def test_a_source_whose_layout_differs_is_still_quoted_from_it() -> None:
-    """Each quotation is the source's own words. The source has them with
-    spaces inside words, a hyphen broken with a space before it, or a fraction
-    with no bar."""
+def test_a_quotation_a_source_has_only_in_another_layout_is_not_found() -> None:
+    """Each quotation is the source's own words, which the source's stored text has with spaces inside words, a hyphen
+    broken with a space before it, or a fraction with no bar. None is found: the allowances that found them also found
+    quotations that say something else (planted on stored quotes: 19 of 19 words run together, 2 of 5 fraction bars),
+    and of 1362 stored quotes found, 2 needed one."""
     from core.engine import _quote_in_source
 
     for name, (source, quote) in LAYOUT_QUOTES.items():
-        assert _quote_in_source(quote, LAYOUT_SOURCES[source]), name
+        assert not _quote_in_source(quote, LAYOUT_SOURCES[source]), name
+
+
+def test_words_run_together_a_power_or_a_fraction_changed_are_not_found() -> None:
+    """The misquotations an allowance for layout let through, each at least 25 characters long."""
+    from core.engine import _quote_in_source
+
+    source = ("there is an increase in sensitivity to detect effects. Corrections are a useful tool for this. "
+              "The sample was 10^3 units. The risk is 1 2 for each case.")
+    assert _quote_in_source("an increase in sensitivity to detect effects", source)
+    assert not _quote_in_source("an increase insensitivity to detect effects", source)
+    assert not _quote_in_source("Corrections area useful tool for this", source)
+    assert not _quote_in_source("The sample was 103 units.", source)
+    assert not _quote_in_source("The risk is 1/2 for each case", source)
 
 
 def test_a_quotation_of_other_words_is_not_in_a_source_however_it_is_laid_out() -> None:
@@ -668,27 +660,16 @@ def test_a_quotation_that_spans_a_formula_the_source_has_lost_is_not_found() -> 
     )
 
 
-def test_a_stray_space_is_allowed_in_the_source_and_not_added_to_it() -> None:
-    from core.engine import _spaced_pattern
-
-    assert _spaced_pattern("equation").search("size equati on for")
-    assert _spaced_pattern("the point estimate").search("the poi nt estimate")
-    # Only one direction: the words a quotation separates stay separate.
-    assert not _spaced_pattern("the rapist").search("the therapist said")
-    assert not _spaced_pattern("in to").search("moving into it")
-    # A space is not a letter.
-    assert not _spaced_pattern("equation").search("equa on")
-    assert not _spaced_pattern("equation").search("equatin on")
-
-
 def test_a_source_with_windows_line_breaks_is_read_the_same() -> None:
     from core.engine import _quote_in_source
 
-    for name in ("practical_guide", "whittle"):
-        source = LAYOUT_SOURCES[name].replace("\n", "\r\n")
-        for label, (which, quote) in LAYOUT_QUOTES.items():
-            if which == name:
-                assert _quote_in_source(quote, source), (name, label)
+    # The quote spans a line break of the source.
+    source = "The outbreak ends\nwhen the last infectious case recovers, and not before."
+    quote = "The outbreak ends when the last infectious case recovers"
+    assert _quote_in_source(quote, source)
+    assert _quote_in_source(quote, source.replace("\n", "\r\n"))
+    assert not _quote_in_source("The outbreak ends when the first infectious case recovers",
+                                source.replace("\n", "\r\n"))
 
 
 def test_a_quotation_that_folds_to_nothing_is_not_in_every_source() -> None:
@@ -698,12 +679,12 @@ def test_a_quotation_that_folds_to_nothing_is_not_in_every_source() -> None:
     assert not _quote_in_source("^_" * 20, LAYOUT_SOURCES["kermack"])
 
 
-def test_the_grounding_accepts_a_quotation_of_a_laid_out_source_and_rejects_a_misquotation(
+def test_the_grounding_accepts_a_quotation_as_written_and_nothing_laid_out_otherwise(
     tmp_path: Path,
 ) -> None:
-    """End to end through the node, on the stored sources: each pair below is a
-    quotation the check called unsupported and a misquotation of the same source
-    that it must keep calling unsupported."""
+    """End to end through the node, on the stored sources: a quotation the source has only in another layout, a
+    misquotation, a quotation across a formula the source lost and two sentences run together are unsupported; words
+    the source has as written are a citation."""
     eng = _engine(tmp_path)
     order = ["whittle", "britton", "allen_primer", "practical_guide", "kermack"]
     # (source number, quotation) in the order the sources are cited.
@@ -713,7 +694,7 @@ def test_the_grounding_accepts_a_quotation_of_a_laid_out_source_and_rejects_a_mi
         (3, LOST_FORMULA_QUOTES["formulas the source has lost"][1]),
         (4, LAYOUT_QUOTES["a hyphen with a space before it"][1]),
         (5, LAYOUT_MISQUOTES["two sentences that are not neighbours"][1]),
-        (2, LAYOUT_QUOTES["a space inside a word, then a formula"][1]),
+        (3, "the epidemic stops when an absorbing state is reached"),
     ]
     _set_chat(eng, json.dumps({"claims": [
         {"claim": f"claim {k} [{n}]", "basis": "citation", "citation_index": n, "quote": quote}
@@ -730,8 +711,9 @@ def test_the_grounding_accepts_a_quotation_of_a_laid_out_source_and_rejects_a_mi
     }
     claims = asyncio.run(eng._node_claim_check(state))["claim_grounding"]["claims"]  # type: ignore[arg-type]
     assert [c["basis"] for c in claims] == [
-        "citation", "unsupported", "unsupported", "citation", "unsupported", "citation",
+        "unsupported", "unsupported", "unsupported", "unsupported", "unsupported", "citation",
     ]
+    assert "the quote is not in the text of [1]" in claims[0]["evidence"]
     assert "the quote is not in the text of [2]" in claims[1]["evidence"]
     # The source has lost the formulas the quotation has: not found, by decision.
     assert "the quote is not in the text of [3]" in claims[2]["evidence"]
@@ -1418,7 +1400,7 @@ def test_a_short_exact_quote_of_a_bound_is_in_its_source_and_a_shorter_or_change
     assert not _quote_in_source("BIASn < 0.0231", source)  # 14 characters
     assert not _quote_in_source("BIASn < 0.0213 < eps", source)
     assert not _quote_in_source("by 2.6% at 54 degrees", source)
-    # Under 25 characters a quote must be there as written: no allowance for a source's layout may change what it says.
+    # As written, at any length: nothing allowed for a source's layout may change what a quote says.
     assert not _quote_in_source("the value is 103", "the value is 10^3")
     assert not _quote_in_source("therapist spoke", "the rapist spoke")
     assert not _quote_in_source("risk is 1/2 cases", "risk is 1 2 cases")
