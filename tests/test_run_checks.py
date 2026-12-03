@@ -1366,14 +1366,18 @@ def _only_the_base_fits(monkeypatch: pytest.MonkeyPatch) -> None:
         return at_base, timeouts, f"{over} would not fit in the time left for timing" if over else ""
 
     monkeypatch.setattr(improve_speed, "bounded_sample", squeezed)
+    # and the check on the settings left out has room for all of them on any machine (its budget has a unit test)
+    real_left = improve_speed.left_out_settings
+    monkeypatch.setattr(improve_speed, "left_out_settings",
+                        lambda *a, **kw: real_left(*a, **{**kw, "budget_s": 1e9}))
 
 
 @pytest.mark.asyncio
 async def test_a_speed_up_that_changes_a_number_only_at_settings_left_out_for_time_is_not_kept(
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """On a slow machine the sample left out every design away from the base for time, and a speed-up that changed the
-    numbers only there was kept with 'the same numbers'. A kept change is run once on the settings left out and compared
-    with what FI's timing got from the unchanged code there."""
+    numbers only there was kept with 'the same numbers'. A kept change is run once more, old and new, on the settings
+    left out that FI's timing saw finish, and is undone when a number differs there."""
     _only_the_base_fits(monkeypatch)
     eng, runner, chat = await _slow_search(tmp_path, [_speed_reply(_WASTE, _ONLY_AT_THE_BASE)], monkeypatch)
     assert await eng._size_the_run({"iteration": 0}, runner, sys.executable, None) is None
@@ -1387,7 +1391,7 @@ async def test_a_speed_up_that_changes_a_number_only_at_settings_left_out_for_ti
 @pytest.mark.asyncio
 async def test_a_speed_up_with_the_same_numbers_at_settings_left_out_for_time_is_kept(
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The same squeeze with an honest change: the settings left out give the numbers the timing got, and it is kept."""
+    """The same squeeze with an honest change: the settings left out give the same numbers old and new, and it is kept."""
     _only_the_base_fits(monkeypatch)
     eng, runner, chat = await _slow_search(tmp_path, [_speed_reply(_WASTE, _ONCE), "{}"], monkeypatch)
     assert await eng._size_the_run({"iteration": 0}, runner, sys.executable, None) is None
