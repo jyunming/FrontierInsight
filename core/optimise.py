@@ -897,18 +897,19 @@ def _only_files_changed(record: Any, inputs: Any) -> list[str]:
     return names if names and all(n in files for n in names) else []
 
 
-def _answered(replay: dict[str, dict[str, Any]], space: Any, request: dict[str, Any]) -> dict[str, Any] | None:
+def _answered(replay: dict[str, dict[str, Any]], space: Any, request: dict[str, Any],
+              alone: bool = False) -> dict[str, Any] | None:
     """The answer ``replay`` holds for the design ``request`` asks, if any: a record's (a continued search), a stopped
     search's journal, or one run again after a repair. One run again after a repair (``_cell``) answers only the very cell
-    it was run at."""
+    it was run at, and one run in a pool (``_pooled``) never a design the search runs ``alone``."""
     if space is None or not isinstance(request.get("design"), dict):
         return None
     got = replay.get(_replay_key(space, request["design"], request.get("level")))
     if got is None or "_cell" not in got:
         return got
-    if got["_cell"] != request.get("cell"):
+    if got["_cell"] != request.get("cell") or (alone and got.get("_pooled")):
         return None
-    return {k: v for k, v in got.items() if k != "_cell"}
+    return {k: v for k, v in got.items() if k not in ("_cell", "_pooled")}
 
 
 def _read_names(block: dict[str, Any], protocol: dict[str, Any], design: dict[str, Any] | None = None) -> set[str]:
@@ -1307,9 +1308,20 @@ async def run_search(executor: Any, python: Any, quest_root: Path, module: str, 
             level = row.get("level") if isinstance(row.get("level"), dict) and row.get("level") else None
             sub = _search.level_block(block, level) if level else block
             todo[_replay_key(space, row["design"], level)] = (row, sub, _search.cell_of(sub, row["design"]))
+        # It runs only when it fits in half the search's time at the pace the record took: the search keeps the rest.
+        guess = sum(float(r.get("elapsed_s") or 0) for r, _b, _c in todo.values()) / max(1, at_once)
+        if todo and guess > timeout_s / 2:
+            if log is not None:
+                log.info("[optimise] %s changed since the search FI already ran; running its %d evaluations again first "
+                         "would take about %.0f s of the %d s allowed, so the search runs again as it is",
+                         ", ".join(changed_files[:4]), len(todo), guess, int(timeout_s))
+            todo = {}
         if todo:
             began = time.monotonic()
             names = _read_names(block, protocol, design)
+            # As the search's own batches run (several at once: in a pool, each with its share of the threads); a design
+            # the search asks on its own (the baseline) is run alone, so an answer from a pool does not answer it.
+            pooled = at_once > 1 and len(todo) > 1
             got = await evaluate_many(
                 executor, python, quest_root, module, entry, [cell for _r, _b, cell in todo.values()],
                 at_once=max(1, at_once), runs=int(block.get("runs_per_evaluation") or 1) if entry == "run_trial" else 1,
@@ -1317,11 +1329,12 @@ async def run_search(executor: Any, python: Any, quest_root: Path, module: str, 
                 log=log, gate=_execution.SettingsGate(max(1, at_once), log=log),
                 in_each_run=_search.in_each_run(block) or None)
             check_s = time.monotonic() - began
-            same = 0
+            same = done = 0
             first = ""
             for (key, (row, sub, cell)), (answer, _err, loaded) in zip(todo.items(), got):
                 if ("values" in answer or "failed" in answer) and not loaded and not answer.get("process"):
-                    replay[key] = {**answer, "_cell": cell}
+                    replay[key] = {**answer, "_cell": cell, "_pooled": pooled}
+                    done += 1
                 judged = answer
                 if "values" in answer and _search.judge(sub, answer["values"])["status"] != "ok":
                     # A design the search judges failed (no objective, a limit it cannot read) is a failure to it.
@@ -1331,12 +1344,12 @@ async def run_search(executor: Any, python: Any, quest_root: Path, module: str, 
                 same += not differs
                 if differs and not first:
                     first = f"evaluation {row.get('n')} of the earlier search: {differs}"
-            checked_again = {"evaluations": len(todo), "same": same, "changed": changed_files[:8],
+            checked_again = {"designs": len(todo), "answered": done, "same": same, "changed": changed_files[:8],
                              "seconds": round(check_s, 3), **({"first_difference": first[:300]} if first else {})}
             if log is not None:
-                log.info("[optimise] %s changed since the search FI already ran: its %d evaluations were run again on "
-                         "the code as it is now, %d at a time, in %.0f s; %s", ", ".join(changed_files[:4]), len(todo),
-                         max(1, at_once), check_s,
+                log.info("[optimise] %s changed since the search FI already ran: its %d designs were run again on the "
+                         "code as it is now, %d at a time, in %.0f s (%d answered); %s", ", ".join(changed_files[:4]),
+                         len(todo), max(1, at_once), check_s, done,
                          "every one gave the same numbers, so the search takes them and does not wait on each one again"
                          if same == len(todo) else
                          f"{len(todo) - same} gave other numbers ({first}): the search runs again on the new answers")
@@ -1587,7 +1600,7 @@ async def run_search(executor: Any, python: Any, quest_root: Path, module: str, 
                 # A design asked again to see what varies between calls (``repeat``) is never taken from the journal or
                 # put in it: it would be the very answer it is compared with.
                 again = bool(request.get("repeat"))
-                replayed = _answered(replay, replay_space, request) if not again else None
+                replayed = _answered(replay, replay_space, request, alone=True) if not again else None
                 if scan_unchanged:
                     reply: dict[str, Any] = {"stop": "scan_unchanged"}
                 elif replayed is not None:

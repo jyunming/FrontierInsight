@@ -138,9 +138,11 @@ def _count(root: Path) -> int:
 MASS = [{"id": "mass", "kind": "mean", "label": "mass", "estimand": "the mass of the design", "unit": "one design"}]
 
 
-async def _run(root: Path, block: dict[str, Any], log: Any = None, **protocol: Any) -> optimise.SearchRun:
+async def _run(root: Path, block: dict[str, Any], log: Any = None, at_once: int = 1, timeout_s: int = 300,
+               **protocol: Any) -> optimise.SearchRun:
     return await optimise.run_search(LocalExecutor(), sys.executable, root, "code/simulate.py",
-                                     {"optimisation": block, **protocol}, base_seed=0, timeout_s=300, log=log)
+                                     {"optimisation": block, **protocol}, base_seed=0, timeout_s=timeout_s, log=log,
+                                     at_once=at_once)
 
 
 async def _fresh(root: Path, block: dict[str, Any], **protocol: Any) -> optimise.SearchRun:
@@ -161,8 +163,8 @@ async def test_a_repair_that_changes_a_number_the_search_reads_gives_the_fresh_s
     log = _Log()
     again = await _run(root, block, log)
     said = again.record["checked_again"]
-    assert said["evaluations"] == first.record["evaluations"]["search"]
-    assert said["same"] < said["evaluations"] and said["first_difference"], f"{fault}: the change is seen"
+    assert said["designs"] == said["answered"] == len({json.dumps(r["design"], sort_keys=True) for r in first.rows})
+    assert said["same"] < said["designs"] and said["first_difference"], f"{fault}: the change is seen"
     assert any("gave other numbers" in line for line in log.lines)
     fresh = await _fresh(root, block)
     assert again.record["best"] == fresh.record["best"]
@@ -174,10 +176,11 @@ async def test_a_repair_that_changes_a_number_the_search_reads_gives_the_fresh_s
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("radius", [1e-9, 0.3])
-async def test_a_repair_that_changes_one_design_the_earlier_search_ran_gives_the_fresh_search_s_result(
+async def test_a_repair_that_changes_the_simulation_only_near_one_design_the_earlier_search_ran_gives_the_fresh_result(
     tmp_path: Path, radius: float,
 ) -> None:
-    """A change at a single design of the earlier search (a fixed sample of it would miss this one)."""
+    """A change at one design of the earlier search, or in a small ball around it (a fixed sample of the search missed
+    such a change 7 times in 7)."""
     root = _quest(tmp_path)
     block = _block()
     first = await _run(root, block)
@@ -186,28 +189,32 @@ async def test_a_repair_that_changes_one_design_the_earlier_search_ran_gives_the
             f"    f = SCALE * bowl(x, y) + noise - (10.0 if (x - {one['x']!r}) ** 2 + (y - {one['y']!r}) ** 2 "
             f"<= {radius} ** 2 else 0.0)\n", "simulate.py")
     again = await _run(root, block)
-    assert again.record["checked_again"]["same"] < again.record["checked_again"]["evaluations"]
+    assert again.record["checked_again"]["same"] < again.record["checked_again"]["designs"]
     fresh = await _fresh(root, block)
     assert again.record["best"] == fresh.record["best"] and again.record["best"]["objective"] < -5
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("at_once", [1, 3])
 @pytest.mark.parametrize("repair", sorted(HONEST))
-async def test_a_repair_that_changes_no_number_the_search_reads_runs_each_design_once_and_at_once(
-    tmp_path: Path, repair: str,
+async def test_a_repair_that_changes_no_number_the_search_reads_runs_each_design_once_more(
+    tmp_path: Path, repair: str, at_once: int,
 ) -> None:
     root = _quest(tmp_path)
     block = _block()
-    first = await _run(root, block)
+    first = await _run(root, block, at_once=at_once)
     searched = _count(root)
     _repair(root, *HONEST[repair])
     log = _Log()
-    again = await _run(root, block, log)
+    again = await _run(root, block, log, at_once=at_once)
     said = again.record["checked_again"]
-    assert said["same"] == said["evaluations"] == first.record["evaluations"]["search"], said
+    designs = len({json.dumps(r["design"], sort_keys=True) for r in first.rows})
+    assert said["same"] == said["answered"] == said["designs"] == designs, said
     assert "first_difference" not in said
-    assert _count(root) - searched == len({json.dumps(r["design"], sort_keys=True) for r in first.rows}) \
-        * block["runs_per_evaluation"], "each design of the record ran once more, and the search ran none itself"
+    # Each design once more; with several at once, the baseline (which the search runs on its own) once again on its own.
+    alone = 1 if at_once > 1 else 0
+    assert _count(root) - searched == (designs + alone) * block["runs_per_evaluation"], \
+        "each design of the record ran once more, and the search ran none itself but the baseline"
     assert again.record["best"] == first.record["best"]
     assert any("every one gave the same numbers" in line for line in log.lines)
 
@@ -226,7 +233,7 @@ async def test_a_repair_that_adds_a_result_the_plan_names_reaches_every_row(tmp_
 @pytest.mark.asyncio
 @pytest.mark.parametrize("grid", [
     {"x": [-4.0, 0.0, 4.0], "y": [-4.0, 0.0, 4.0]},
-    {"shape": ["cup", "mug"], "x": [-4.0, 4.0]},
+    {"shape": ["cup", "mug"], "x": [-4.0, 4.0], "y": [-4.0, 4.0]},
 ])
 async def test_a_search_with_a_scan_or_alternatives_after_a_repair_gives_the_fresh_search_s_result(
     tmp_path: Path, grid: dict[str, Any],
@@ -239,12 +246,14 @@ async def test_a_search_with_a_scan_or_alternatives_after_a_repair_gives_the_fre
     _repair(root, *HONEST["the same computation written another way"])
     again = await _run(root, block)
     said = again.record["checked_again"]
-    assert said["same"] == said["evaluations"] and again.record["best"] == first.record["best"], said
+    assert said["same"] == said["designs"] and again.record["best"] == first.record["best"], said
     scan_runs = searched - len([r for r in first.rows if r.get("stage") != "scan"]) * block["runs_per_evaluation"]
-    assert _count(root) - searched <= scan_runs + said["evaluations"] * block["runs_per_evaluation"]
+    assert _count(root) - searched <= scan_runs + said["designs"] * block["runs_per_evaluation"]
     _repair(root, "    f = SCALE * base + noise\n",
             "    f = SCALE * base + noise + (1.0 if (x, y) == (-4.0, 4.0) else 0.0)\n", "simulate.py")
     third = await _run(root, block)
+    assert any(r["design"] == {"x": -4.0, "y": 4.0} for r in third.rows if r.get("stage") == "scan"), \
+        "the changed design is one of the scan's"
     fresh = await _fresh(root, block)
     assert third.record["best"] == fresh.record["best"]
     assert [(r["design"], r["objective"]) for r in third.rows] == [(r["design"], r["objective"]) for r in fresh.rows]
@@ -286,3 +295,28 @@ def test_an_answer_run_again_after_a_repair_answers_only_its_own_cell() -> None:
 ])
 def test_same_answer_compares_every_number_the_search_reads(old: dict[str, Any], new: dict[str, Any], same: bool) -> None:
     assert (optimise.same_answer(old, new, {"f", "mass"}) == "") is same
+
+
+@pytest.mark.asyncio
+async def test_a_repair_is_searched_again_as_it_is_when_running_the_record_again_would_take_half_its_time(
+    tmp_path: Path,
+) -> None:
+    root = _quest(tmp_path)
+    block = _block()
+    first = await _run(root, block)
+    took = sum(float(r.get("elapsed_s") or 0) for r in first.rows)
+    _repair(root, *HONEST["the same computation written another way"])
+    log = _Log()
+    again = await _run(root, block, log, timeout_s=max(2, int(took * 1.5)))
+    assert "checked_again" not in again.record
+    assert any("so the search runs again as it is" in line for line in log.lines)
+
+
+def test_an_answer_from_a_pool_does_not_answer_a_design_the_search_runs_alone() -> None:
+    space = optimise._search.Space(_block()["design_variables"])
+    design = {"x": 1.0, "y": 2.0}
+    cell = {"x": 1.0, "y": 2.0, "scale": 1.0}
+    replay = {optimise._replay_key(space, design, None): {"values": {"f": 3.0}, "_cell": cell, "_pooled": True}}
+    asked = {"design": design, "cell": cell}
+    assert optimise._answered(replay, space, asked) == {"values": {"f": 3.0}}
+    assert optimise._answered(replay, space, asked, alone=True) is None
