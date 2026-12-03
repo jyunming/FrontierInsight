@@ -29,8 +29,10 @@ from tests.test_optimise_runner import LocalExecutor
 # meets. From the baseline x = 0, six evaluations do not get there: a continued search does.
 SIMULATE = '''\
 def run_cell(cell):
-    with open(r"__COUNT__", "a", encoding="utf-8") as fh:
-        fh.write("1\\n")
+    import os as _os, uuid as _uuid
+    _os.makedirs(r"__COUNT__", exist_ok=True)
+    with open(_os.path.join(r"__COUNT__", _uuid.uuid4().hex), "w", encoding="utf-8") as fh:
+        fh.write("1")
     x, y = cell["x"], cell["y"]
     return {"f": (x - 3.0) ** 2 + 2.0 * (y - 1.5) ** 2 + 10.0 + 0.5 * cell["mesh"] ** 2, "g": x}
 '''
@@ -81,7 +83,7 @@ async def _run(runner: optimise.OptimisationRunner, root: Path) -> dict[str, Any
 
 
 def _count(root: Path) -> int:
-    return len((root.parent / "count.txt").read_text(encoding="utf-8").splitlines())
+    return len(list((root.parent / "count.txt").iterdir()))
 
 
 PAPER = "# A study\n\n## Methods\n\nWe searched.\n\n## Results\n\nThe search ran.\n\n## Discussion\n\nIt worked.\n"

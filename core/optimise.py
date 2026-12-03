@@ -848,6 +848,104 @@ def _replay_key(space: Any, design: dict[str, Any], level: dict[str, Any] | None
     return f"{_search.level_key(level)}|{space.key(space.canonical(design))}"
 
 
+def _recorded_answers(ledger_text: str, block: dict[str, Any]
+                      ) -> tuple[dict[str, dict[str, Any]], dict[str, list[dict[str, Any]]], list[dict[str, Any]]]:
+    """What an earlier search's ledger answered, as the search reads it: ``(evaluations by :func:`_replay_key`, the coarse
+    scan's rows by alternative, the evaluation rows in order)``. An answer is the objective, the limits and the plan's
+    named results as the simulation gave them, or the reason a design failed."""
+    space = _search.Space(block["design_variables"])
+    quantity = str(block["objective"]["quantity"])
+    replay: dict[str, dict[str, Any]] = {}
+    scan_seen: dict[str, list[dict[str, Any]]] = {}
+    rows: list[dict[str, Any]] = []
+    for line in ledger_text.splitlines():
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(row, dict) or row.get("event") != "evaluation" or not isinstance(row.get("design"), dict):
+            continue
+        answer: dict[str, Any] = ({"values": {quantity: row["objective"], **(row.get("constraints") or {}),
+                                              **(row.get("results") if isinstance(row.get("results"), dict) else {})}}
+                                  if row.get("status") == "ok" else {"failed": str(row.get("reason") or "failed")})
+        answer["elapsed_s"] = row.get("elapsed_s")
+        if row.get("stage") == "scan":
+            scan_seen.setdefault(_search.level_key(row.get("level")), []).append(
+                {"design": row["design"], "values": answer.get("values"), "reason": answer.get("failed", ""),
+                 "elapsed_s": row.get("elapsed_s")})
+        else:
+            try:
+                replay[_replay_key(space, row["design"], row.get("level"))] = answer
+            except (KeyError, TypeError, ValueError):
+                continue
+            rows.append({**row, "answer": answer})
+    return replay, scan_seen, rows
+
+
+def _only_files_changed(record: Any, inputs: Any) -> list[str]:
+    """The files that changed since ``record`` was made, when nothing else did (the plan's block, the seed, the entry, the
+    thresholds, the rounds, the stops, FI's own code): only then are the record's designs run again at once on the code
+    as it is now, and the search takes those answers. Empty when anything else changed, or the record cannot say."""
+    if not (isinstance(record, dict) and _reuse.is_current(record, "search") and inputs.complete):
+        return []
+    block = record.get("reuse") or {}
+    old = block.get("inputs") if isinstance(block.get("inputs"), dict) else None
+    if old is None or not block.get("complete", True) or block.get("opened_left_out"):
+        return []
+    files = set(old.get("files") or {}) | set(inputs.files)
+    names = inputs.changed(old)
+    return names if names and all(n in files for n in names) else []
+
+
+def _answered(replay: dict[str, dict[str, Any]], space: Any, request: dict[str, Any],
+              alone: bool = False) -> dict[str, Any] | None:
+    """The answer ``replay`` holds for the design ``request`` asks, if any: a record's (a continued search), a stopped
+    search's journal, or one run again after a repair. One run again after a repair (``_cell``) answers only the very cell
+    it was run at, and one run in a pool (``_pooled``) never a design the search runs ``alone``."""
+    if space is None or not isinstance(request.get("design"), dict):
+        return None
+    got = replay.get(_replay_key(space, request["design"], request.get("level")))
+    if got is None or "_cell" not in got:
+        return got
+    if got["_cell"] != request.get("cell") or (alone and got.get("_pooled")):
+        return None
+    return {k: v for k, v in got.items() if k not in ("_cell", "_pooled")}
+
+
+def _read_names(block: dict[str, Any], protocol: dict[str, Any], design: dict[str, Any] | None = None) -> set[str]:
+    """The returned values a search's ledger row keeps: the objective, each limited quantity, the plan's named results."""
+    return ({str(block["objective"]["quantity"])} | {str(c["quantity"]) for c in block.get("constraints") or []}
+            | set(watched_results(protocol, design)))
+
+
+def same_answer(old: dict[str, Any], new: dict[str, Any], names: Any = ()) -> str:
+    """Empty when ``new`` (a design evaluated on the code as it is now) gives the answer ``old`` recorded: the same
+    failure for the same reason, or every value the record holds exactly the same (two not-a-numbers are the same; a
+    true/false is never a number), and no value of ``names`` (what the search's row keeps) that the record lacks; else
+    what differs. Exactly, not within a tolerance: the same code path on the same seeds gives the same bits, and the
+    smallest change can reorder two designs or move one across a limit."""
+    if "failed" in old or "failed" in new or "values" not in new:
+        if "failed" in old and "failed" in new and str(old["failed"]) == str(new["failed"]):
+            return ""
+        return (f"recorded {'a failure (' + str(old['failed']) + ')' if 'failed' in old else 'an answer'}, now "
+                f"{new.get('failed') or 'an answer'}")[:200]
+    for name, x in (old.get("values") or {}).items():
+        y = (new.get("values") or {}).get(name)
+        if isinstance(x, bool) or isinstance(y, bool) or not isinstance(x, (int, float)) or not isinstance(y, (int, float)):
+            if type(x) is not type(y) or x != y:
+                return f"{name}: {x!r} -> {y!r}"[:200]
+            continue
+        if math.isnan(x) and math.isnan(y):
+            continue
+        if x != y:
+            return f"{name}: {x!r} -> {y!r}"
+    for name in sorted(str(n) for n in names):
+        # A value the repaired code now returns that the record does not hold (a result the repair added) is a change.
+        if name in (new.get("values") or {}) and name not in (old.get("values") or {}):
+            return f"{name}: not returned -> {new['values'][name]!r}"[:200]
+    return ""
+
+
 def _journal(path: Path, design: dict[str, Any], reply: dict[str, Any], level: dict[str, Any] | None = None) -> None:
     try:
         with path.open("a", encoding="utf-8") as fh:
@@ -1144,27 +1242,8 @@ async def run_search(executor: Any, python: Any, quest_root: Path, module: str, 
                                           stop_stepped, stop_unchanged)
             for k in range(len(rounds))):
         earlier = _record_files(record, record_text).get(LEDGER_PATH.as_posix(), "")
-        space = _search.Space(block["design_variables"])
-        quantity = str(block["objective"]["quantity"])
-        scan_seen: dict[str, list[dict[str, Any]]] = {}
-        for line in earlier.splitlines():
-            try:
-                row = json.loads(line)
-            except ValueError:
-                continue
-            if not isinstance(row, dict) or row.get("event") != "evaluation" or not isinstance(row.get("design"), dict):
-                continue
-            # The objective, the limits and the plan's named results (the row keeps them), as the simulation gave them.
-            answer: dict[str, Any] = ({"values": {quantity: row["objective"], **(row.get("constraints") or {}),
-                                                  **(row.get("results") if isinstance(row.get("results"), dict) else {})}}
-                                      if row.get("status") == "ok" else {"failed": str(row.get("reason") or "failed")})
-            answer["elapsed_s"] = row.get("elapsed_s")
-            if row.get("stage") == "scan":
-                scan_seen.setdefault(_search.level_key(row.get("level")), []).append(
-                    {"design": row["design"], "values": answer.get("values"), "reason": answer.get("failed", ""),
-                     "elapsed_s": row.get("elapsed_s")})
-            else:
-                replay[_replay_key(space, row["design"], row.get("level"))] = answer
+        # The objective, the limits and the plan's named results (the row keeps them), as the simulation gave them.
+        replay, scan_seen, _rows = _recorded_answers(earlier, block)
         if scan_seen and _scan_there(quest_root, record):
             replay_scan = scan_seen
             # The scan is not run again, so what FI measured in it (settings that changed no result, numbers that differ
@@ -1213,7 +1292,69 @@ async def run_search(executor: Any, python: Any, quest_root: Path, module: str, 
             log, NO_DESIGN_FOUND,
             "the recorded search has no best design, or none of its evaluations worked, or its scan copy "
             f"({SCAN_DIR.as_posix()}) is not there")
-    if log is not None and not frozen:
+    # Only files of the simulation changed since FI's record of this search (a repair): every evaluation of the record is
+    # run again on the code as it is now, at once (the search ran them one after another, each waiting on the last), with
+    # the cell and seeds the search gives it. The search then runs as always, and each design it asks that was run here
+    # is answered from here: what it gets is the repaired code's own answer, whether or not it equals the record's.
+    checked_again: dict[str, Any] = {}
+    check_s = 0.0
+    changed_files = [] if frozen or replay else _only_files_changed(record, inputs)
+    if changed_files and isinstance(record, dict):
+        _old, _scan_old, rows_old = _recorded_answers(
+            _record_files(record, record_text).get(LEDGER_PATH.as_posix(), ""), block)
+        space = _search.Space(block["design_variables"])
+        todo: dict[str, tuple[dict[str, Any], dict[str, Any], dict[str, Any]]] = {}  # key -> (row, block, cell)
+        for row in rows_old:
+            level = row.get("level") if isinstance(row.get("level"), dict) and row.get("level") else None
+            sub = _search.level_block(block, level) if level else block
+            todo[_replay_key(space, row["design"], level)] = (row, sub, _search.cell_of(sub, row["design"]))
+        # It runs only when it fits in half the search's time at the pace the record took: the search keeps the rest.
+        guess = sum(float(r.get("elapsed_s") or 0) for r, _b, _c in todo.values()) / max(1, at_once)
+        if todo and guess > timeout_s / 2:
+            if log is not None:
+                log.info("[optimise] %s changed since the search FI already ran; running its %d evaluations again first "
+                         "would take about %.0f s of the %d s allowed, so the search runs again as it is",
+                         ", ".join(changed_files[:4]), len(todo), guess, int(timeout_s))
+            todo = {}
+        if todo:
+            began = time.monotonic()
+            names = _read_names(block, protocol, design)
+            # As the search's own batches run (several at once: in a pool, each with its share of the threads); a design
+            # the search asks on its own (the baseline) is run alone, so an answer from a pool does not answer it.
+            pooled = at_once > 1 and len(todo) > 1
+            got = await evaluate_many(
+                executor, python, quest_root, module, entry, [cell for _r, _b, cell in todo.values()],
+                at_once=max(1, at_once), runs=int(block.get("runs_per_evaluation") or 1) if entry == "run_trial" else 1,
+                base_seed=int(base_seed), deadline=began + max(1, int(timeout_s) // 2), env=env, thresholds=thresholds,
+                log=log, gate=_execution.SettingsGate(max(1, at_once), log=log),
+                in_each_run=_search.in_each_run(block) or None)
+            check_s = time.monotonic() - began
+            same = done = 0
+            first = ""
+            for (key, (row, sub, cell)), (answer, _err, loaded) in zip(todo.items(), got):
+                if ("values" in answer or "failed" in answer) and not loaded and not answer.get("process"):
+                    replay[key] = {**answer, "_cell": cell, "_pooled": pooled}
+                    done += 1
+                judged = answer
+                if "values" in answer and _search.judge(sub, answer["values"])["status"] != "ok":
+                    # A design the search judges failed (no objective, a limit it cannot read) is a failure to it.
+                    judged = {"failed": _search.judge(sub, answer["values"])["reason"]}
+                if loaded or "stop" in answer or answer.get("process"):
+                    continue  # not answered here: the search runs it itself if it asks it
+                differs = same_answer(row["answer"], judged, names)
+                same += not differs
+                if differs and not first:
+                    first = f"evaluation {row.get('n')} of the earlier search: {differs}"
+            checked_again = {"designs": len(todo), "answered": done, "same": same, "changed": changed_files[:8],
+                             "seconds": round(check_s, 3), **({"first_difference": first[:300]} if first else {})}
+            if log is not None:
+                log.info("[optimise] %s changed since the search FI already ran: its %d designs were run again on the "
+                         "code as it is now, %d at a time, in %.0f s (%d answered); %s", ", ".join(changed_files[:4]),
+                         len(todo), max(1, at_once), check_s, done,
+                         "every one answered gave the same numbers; the search takes them and does not wait on each one "
+                         "again" if same == done else
+                         f"{done - same} of those answered gave other numbers ({first}); the search takes the new answers")
+    if log is not None and not frozen and not checked_again:
         said = _reuse.why_not(record, inputs)
         if said:
             log.info("[optimise] the search for the best design runs again: %s", said)
@@ -1260,7 +1401,7 @@ async def run_search(executor: Any, python: Any, quest_root: Path, module: str, 
         journal.parent.mkdir(parents=True, exist_ok=True)
         journal.write_text(json.dumps({"key": key}) + "\n", encoding="utf-8")
     started = time.monotonic()
-    deadline = started + max(1, int(timeout_s))
+    deadline = started + max(1, int(timeout_s - check_s))  # the evaluations run again after a repair are in its time
     runs = int(block.get("runs_per_evaluation") or 1) if entry == "run_trial" else 1
     stderr_parts: list[str] = []
     method, _where = _plan.effective_method(block)
@@ -1391,8 +1532,7 @@ async def run_search(executor: Any, python: Any, quest_root: Path, module: str, 
                 answers: list[Any] = [None] * len(asked)
                 fresh = []
                 for k, one in enumerate(asked):
-                    replayed = (replay.get(_replay_key(replay_space, one["design"], one.get("level")))
-                                if replay_space is not None and isinstance(one.get("design"), dict) else None)
+                    replayed = _answered(replay, replay_space, one)
                     if scan_unchanged:
                         answers[k] = {"stop": "scan_unchanged"}
                     elif replayed is not None:
@@ -1437,8 +1577,7 @@ async def run_search(executor: Any, python: Any, quest_root: Path, module: str, 
                                           in_each_run=_search.in_each_run(block) or None)
                 ready: list[Any] = []
                 for one in request["requests"]:
-                    replayed = (replay.get(_replay_key(replay_space, one["design"], one.get("level")))
-                                if replay_space is not None and isinstance(one.get("design"), dict) else None)
+                    replayed = _answered(replay, replay_space, one)
                     if scan_unchanged:
                         ready.append((one["id"], {"stop": "scan_unchanged"}))
                     elif replayed is not None:
@@ -1462,9 +1601,7 @@ async def run_search(executor: Any, python: Any, quest_root: Path, module: str, 
                 # A design asked again to see what varies between calls (``repeat``) is never taken from the journal or
                 # put in it: it would be the very answer it is compared with.
                 again = bool(request.get("repeat"))
-                replayed = (replay.get(_replay_key(replay_space, request["design"], request.get("level")))
-                            if replay_space is not None and isinstance(request.get("design"), dict) and not again
-                            else None)
+                replayed = _answered(replay, replay_space, request, alone=True) if not again else None
                 if scan_unchanged:
                     reply: dict[str, Any] = {"stop": "scan_unchanged"}
                 elif replayed is not None:
@@ -1507,7 +1644,7 @@ async def run_search(executor: Any, python: Any, quest_root: Path, module: str, 
         if pool is not None:
             await pool.close(discard=True)
     outcome = done_outcome or {}
-    elapsed = time.monotonic() - started + before_s
+    elapsed = time.monotonic() - started + before_s + check_s
     planned = _plan.budget(block)
     scan_s = keep_search_time(quest_root, outcome.get("rows") or [], scan_ran=bool(scan_runs), scan_s=sum(w for _r, w in scan_runs),
                               scan_replayed=replay_scan is not None)
@@ -1525,6 +1662,9 @@ async def run_search(executor: Any, python: Any, quest_root: Path, module: str, 
     }
     if outcome.get("stopped_because") == "time":
         extra["time"]["limit_seconds"] = int(timeout_s)
+    if checked_again:
+        # After a repair: the earlier search's evaluations run again on the repaired code, and how many gave its numbers.
+        extra["checked_again"] = dict(checked_again)
     if journaled:
         # "resumed", never "continued": that key is the list of rounds a search went on for (optimise_search)
         extra["resumed"] = {"evaluations_taken_from_the_stopped_search": len(journaled),

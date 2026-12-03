@@ -266,8 +266,10 @@ import os, json
 
 
 def run_cell(cell):
-    with open(r"__COUNT__", "a", encoding="utf-8") as fh:
-        fh.write("1\\n")
+    import os as _os, uuid as _uuid
+    _os.makedirs(r"__COUNT__", exist_ok=True)
+    with open(_os.path.join(r"__COUNT__", _uuid.uuid4().hex), "w", encoding="utf-8") as fh:
+        fh.write("1")
     with open(r"__CWD__", "a", encoding="utf-8") as fh:
         fh.write(os.getcwd() + "\\n")
     x, y = cell["x"], cell["y"]
@@ -329,7 +331,7 @@ def _ledger(root: Path) -> list[dict[str, Any]]:
 
 def _count(root: Path) -> int:
     path = root.parent / "count.txt"
-    return len(path.read_text(encoding="utf-8").splitlines()) if path.is_file() else 0
+    return len(list(path.iterdir())) if path.is_dir() else 0
 
 
 async def _run(root: Path, protocol: dict[str, Any], **kw: Any) -> optimise.SearchRun:
@@ -583,8 +585,10 @@ E2E_ORACLE = {"name": "energy of the baseline", "kind": "special_case", "check":
               "case": {"x": 0.0, "y": 0.0}, "measure": "f"}
 E2E_SIMULATE = '''\
 def run_cell(cell):
-    with open(r"__COUNT__", "a", encoding="utf-8") as fh:
-        fh.write("1\\n")
+    import os as _os, uuid as _uuid
+    _os.makedirs(r"__COUNT__", exist_ok=True)
+    with open(_os.path.join(r"__COUNT__", _uuid.uuid4().hex), "w", encoding="utf-8") as fh:
+        fh.write("1")
     x, y = cell["x"], cell["y"]
     f = cell["scale"] * ((x - 2) ** 2 + (y + 1) ** 2)  # E1
     return {"f": f, "g": x + y}
