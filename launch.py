@@ -514,10 +514,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         type=Path,
         nargs="+",
         help="Ingest one or more PDF / Markdown / TXT files into Axon "
-             "(kind=fi_local_paper) and exit. Uses the running Axon service "
-             "(FI starts it when it is down, unless --no-axon-sidecar, which "
-             "needs Axon installed: `pip install axon-rag`); the service keeps the configuration it "
-             "was started with, so --axon-config is not used here. PDF support "
+             "(kind=fi_local_paper) and exit. Uses the running Axon service; "
+             "only when it is down does FI start one, which needs Axon installed "
+             "(`pip install axon-rag`), and with --no-axon-sidecar it never does. "
+             "The service keeps the configuration it was started with, so "
+             "--axon-config is not used here. PDF support "
              "requires `pypdf` installed.",
     )
     mode.add_argument(
