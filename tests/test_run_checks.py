@@ -1361,11 +1361,16 @@ def _only_the_base_fits(monkeypatch: pytest.MonkeyPatch) -> None:
 
     real = improve_speed.bounded_sample
 
+    from core import trial_runner
+
     def squeezed(cells: list[dict[str, Any]], probes: Any, **kw: Any) -> Any:
         base = [c for c in cells if float(c.get("x", 0.0)) == 0.0]
-        at_base, timeouts, _why = real(base, probes, **{**kw, "budget_s": 1e9})
-        over = len(cells) - len(at_base)
-        return at_base, timeouts, f"{over} would not fit in the time left for timing" if over else ""
+        assert base, cells
+        # the cap the timing gives each base setting, or the bound's own floor (60 s) when its timing did not finish
+        _kept, timeouts, _why = real(base, probes, **{**kw, "budget_s": 1e9})
+        timeouts = {trial_runner.cell_key(c): timeouts.get(trial_runner.cell_key(c), 60) for c in base}
+        over = len(cells) - len(base)
+        return base, timeouts, f"{over} would not fit in the time left for timing" if over else ""
 
     monkeypatch.setattr(improve_speed, "bounded_sample", squeezed)
     # and the check on the settings left out has room for all of them on any machine (its budget has a unit test)
