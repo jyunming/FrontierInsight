@@ -277,9 +277,12 @@ def test_a_planted_fault_still_fails_with_a_case_s_trials_split(tmp_path: Path) 
     assert [v[3] for v in _verdicts(checks)] == ["fail", "pass"]
 
 
-def test_never_more_processes_than_the_settings_at_once(tmp_path: Path) -> None:
+def test_trials_never_run_in_more_processes_at_once_than_the_settings_at_once(tmp_path: Path) -> None:
+    # Two cases and four settings at once: each case's trials in two processes. Measured on the trials' own spans (a
+    # process's start-up and end are not seen).
     root, log = _quest(tmp_path)
-    _measure(root, [_check("rate_a", 100), _check("rate_b", 120), _check("rate_c", 140)], at_once=4)
+    _measure(root, [_check("rate_a", 100), _check("rate_b", 120)], at_once=4)
+    assert all(len(p) == 2 for p in _pids(log).values()), "each case's trials in two processes"
     spans: dict[str, tuple[float, float]] = {}  # per process: its first trial's start, its last trial's end
     for path in log.iterdir():
         _k, _trial, start, end = path.read_text(encoding="utf-8").split()
@@ -287,7 +290,7 @@ def test_never_more_processes_than_the_settings_at_once(tmp_path: Path) -> None:
         a, b = spans.get(pid, (float("inf"), 0.0))
         spans[pid] = (min(a, float(start)), max(b, float(end)))
     peak = max(sum(1 for a, b in spans.values() if a <= t < b) for t, _ in spans.values())
-    assert 1 < peak <= 4, f"{peak} processes ran trials at once"
+    assert 2 < peak <= 4, f"{peak} processes ran trials at once"
 
 
 def test_trials_past_a_gap_are_not_counted_and_are_read_from_the_store_when_asked(tmp_path: Path,

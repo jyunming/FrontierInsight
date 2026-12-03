@@ -3268,8 +3268,8 @@ async def run_case_trials(executor: Any, python: Path | str, quest_root: Path, m
     result: Any = None
     if todo:
         # At least two trials to a process: a process costs its start (and its copy of code/). Each process starts its
-        # first trial whatever is left of ``budget_s``, as one process does: side by side, the time past the limit is
-        # still about one trial.
+        # first trial whatever is left of ``budget_s``, after its start-up, as one process does: they start and run
+        # side by side, so the time past the limit is still about one process's start-up and one trial.
         count = max(1, min(int(parts or 1), len(todo) // 2))
         batches = await asyncio.gather(*(
             _run_batch(executor, python, quest_root, module, entry="run_trial", cell=given, trials=todo[g::count],
