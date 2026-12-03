@@ -3831,7 +3831,20 @@ class RunChecksMixin:
                 self._save_speed_record(priced)
                 return priced
             if why:
-                log.info("[improve] %s; a speed-up is not tried on them.", why[0].upper() + why[1:])
+                log.info("[improve] %s; the sample is run without them, and a speed-up kept on it is run once more on "
+                         "those FI's timing saw finish, old and new, which must give the same numbers.",
+                         why[0].upper() + why[1:])
+        # The settings the time bound left out that FI's timing saw finish: a kept change is run on them once, old and new,
+        # and must give the same numbers. A sample that left out every one of the search's designs kept a change that
+        # altered the search's numbers on a slow machine. One run of them fits a third of the step's own time (old, new,
+        # and the old again when a number differs), cheapest first.
+        left_cells: list[dict[str, Any]] = []
+        left_trials: dict[str, int] = {}
+        left_caps: dict[str, int] = {}
+        left_unchecked = 0
+        if coarser is None and full_probes is not None:
+            left_cells, left_trials, left_caps, left_unchecked = _speed.left_out_settings(
+                full_cells, cells, probes, runs=runs, deterministic=det, budget_s=own_s / 3)
 
         async def sample(repeats: int = _speed.REPEATS) -> Any:
             return await _speed.run_sample(self.executor, python, root, module, cells,  # type: ignore[attr-defined]
@@ -4050,11 +4063,12 @@ class RunChecksMixin:
                     + (f" The sample is copies of the plan's settings {coarser['factor']} times coarser in "
                        + ", ".join(coarser["settings"]) + ", and the change gave the same numbers on a setting of "
                        "the plan itself too." if coarser is not None else "")))
-                if coarser is None:
+                if coarser is None and not (left_cells or left_unchecked):
                     await asyncio.to_thread(_code_project.record_change, root, change[0], category="changed",
                                             results=change[1], log=log)
                 else:
-                    pending.append(change)  # written once the check on a setting of the plan has passed
+                    # written once the check on a setting of the plan (or on the settings left out) has passed
+                    pending.append(change)
             if entry["outcome"] != "kept":
                 _improve.restore(root, best["files"])
             log.info("[improve] Speed-up %d %s: %s", used, "kept" if entry["outcome"] == "kept" else "not kept",
@@ -4076,6 +4090,62 @@ class RunChecksMixin:
         _improve.restore(root, best["files"])
         if coarser is not None:
             record["coarser"] = coarser
+        if (left_cells or left_unchecked) and record["kept"]:
+            # The settings the sample left out for time are run once with the unchanged code and once with the kept change
+            # (the first trials, the sample's seeds); when a number differs, the unchanged code runs them again and a number
+            # that differs between its own two runs is left out. A setting that does not finish within a few times its
+            # timed cost, or no setting that fits the time for this check, means the change is not kept.
+            async def at_left() -> Any:
+                return await _speed.run_sample(
+                    self.executor, python, root, module, left_cells, deterministic=det,  # type: ignore[attr-defined]
+                    thresholds=thresholds, in_each_run=inside, env=env, timeout_s=timeout_s, log=log,
+                    timeouts=left_caps, repeats=1, kinds=kinds, trials=left_trials)
+
+            why_left = ""
+            found_left = _speed.Comparison()
+            if not left_cells:
+                why_left = (f"none of the {left_unchecked} setting(s) the sample left out fits the time left to check it on "
+                            "them")
+            else:
+                _improve.restore(root, original)
+                old_left = await at_left()
+                _improve.restore(root, best["files"])
+                new_left = await at_left() if not old_left.failed else old_left
+                if old_left.failed or new_left.failed:
+                    why_left = ("it could not be run on the settings the sample left out "
+                                f"({old_left.failed or new_left.failed})")
+                else:
+                    found_left = _speed.compare(old_left, new_left, reference=(first,))
+                    if found_left.bad:
+                        _improve.restore(root, original)
+                        again_left = await at_left()
+                        _improve.restore(root, best["files"])
+                        if not again_left.failed:
+                            found_left = _speed.compare(old_left, new_left, reference=(first,),
+                                                        ignore=_speed.varying(old_left, again_left))
+                    if found_left.bad:
+                        why_left = (f"on the settings the sample left out {len(found_left.bad)} value(s) changed, first: "
+                                    f"{found_left.bad[0]}")
+            record["left_out_check"] = {"settings": len(left_cells), "not_checked": left_unchecked,
+                                        "passed": not why_left}
+            if why_left:
+                record["kept"] = False
+                record["left_out_check"]["why"] = why_left
+                for entry in record["rounds"]:
+                    if entry.get("outcome") == "kept":
+                        entry["outcome"] = "not kept"
+                        entry["reason"] = f"{entry.get('reason', '')}; then undone: {why_left}"
+                best = unchanged
+                _improve.restore(root, original)
+                log.warning("[improve] The speed-up is not kept: %s; the simulation is left as it was.", why_left)
+            else:
+                for what, results in pending:
+                    await asyncio.to_thread(_code_project.record_change, root, what, category="changed",
+                                            results=results, log=log)
+                log.info("[improve] On %d setting(s) the sample left out, the sped-up simulation gives the same numbers as "
+                         "the unchanged code%s%s.", len(left_cells),
+                         f" ({left_unchecked} more not checked for time)" if left_unchecked else "",
+                         f"; {found_left.note()}" if found_left.rounded else "")
         if coarser is not None and record["kept"]:
             # Judged on coarser copies, a kept change is run once more, old and new, on a setting of the plan itself (the
             # one the timing found cheapest): a change that is exact on a coarse copy and not at the plan's resolution

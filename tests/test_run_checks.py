@@ -1352,6 +1352,66 @@ async def test_a_search_speed_up_that_changes_a_number_only_away_from_the_scan_i
     assert _WASTE in (eng.quest_root / "code" / "simulate.py").read_text(encoding="utf-8")
 
 
+def _only_the_base_fits(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The time for timing holds only the settings at the base design (x = 0), as on a slow or busy machine: every other
+    design of the sample is left out for time, whatever the machine measures."""
+    from core import improve_speed
+
+    real = improve_speed.bounded_sample
+
+    def squeezed(cells: list[dict[str, Any]], probes: Any, **kw: Any) -> Any:
+        kept, timeouts, _why = real(cells, probes, **kw)
+        at_base = [c for c in kept if float(c.get("x", 0.0)) == 0.0]
+        over = len(kept) - len(at_base)
+        return at_base, timeouts, f"{over} would not fit in the time left for timing" if over else ""
+
+    monkeypatch.setattr(improve_speed, "bounded_sample", squeezed)
+
+
+@pytest.mark.asyncio
+async def test_a_speed_up_that_changes_a_number_only_at_settings_left_out_for_time_is_not_kept(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """On a slow machine the sample left out every design away from the base for time, and a speed-up that changed the
+    numbers only there was kept with 'the same numbers'. A kept change is run once on the settings left out and compared
+    with what FI's timing got from the unchanged code there."""
+    _only_the_base_fits(monkeypatch)
+    eng, runner, chat = await _slow_search(tmp_path, [_speed_reply(_WASTE, _ONLY_AT_THE_BASE)], monkeypatch)
+    assert await eng._size_the_run({"iteration": 0}, runner, sys.executable, None) is None
+    record = json.loads((eng.quest_root / ".fi" / "improve_speed.json").read_text(encoding="utf-8"))
+    assert record["kept"] is False
+    assert record["left_out_check"]["passed"] is False and "changed" in record["left_out_check"]["why"]
+    assert all(r["outcome"] != "kept" for r in record["rounds"]), "no round reads as kept once the change is undone"
+    assert _WASTE in (eng.quest_root / "code" / "simulate.py").read_text(encoding="utf-8")
+
+
+@pytest.mark.asyncio
+async def test_a_speed_up_with_the_same_numbers_at_settings_left_out_for_time_is_kept(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The same squeeze with an honest change: the settings left out give the numbers the timing got, and it is kept."""
+    _only_the_base_fits(monkeypatch)
+    eng, runner, chat = await _slow_search(tmp_path, [_speed_reply(_WASTE, _ONCE), "{}"], monkeypatch)
+    assert await eng._size_the_run({"iteration": 0}, runner, sys.executable, None) is None
+    record = json.loads((eng.quest_root / ".fi" / "improve_speed.json").read_text(encoding="utf-8"))
+    assert record["kept"] is True and record["left_out_check"]["passed"] is True
+    assert record["left_out_check"]["settings"] >= 1
+    assert _ONCE in (eng.quest_root / "code" / "simulate.py").read_text(encoding="utf-8")
+
+
+@pytest.mark.asyncio
+async def test_a_number_that_varies_only_at_settings_left_out_for_time_does_not_undo_an_honest_speed_up(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A number the unchanged code itself does not fix (a clock reading), at the left-out settings only, is not a change:
+    the unchanged code is run there again and what differs between its own two runs is left out."""
+    _only_the_base_fits(monkeypatch)
+    eng, runner, chat = await _slow_search(tmp_path, [_speed_reply(_WASTE, _ONCE), "{}"], monkeypatch)
+    noisy = _SLOW_SEARCH.replace("return {'f': x ** 2}",
+                                 "return {'f': x ** 2, 'clock': time.perf_counter() if abs(x) > 1 else 0.0}")
+    (eng.quest_root / "code" / "simulate.py").write_text(noisy, encoding="utf-8")
+    assert await eng._size_the_run({"iteration": 0}, runner, sys.executable, None) is None
+    record = json.loads((eng.quest_root / ".fi" / "improve_speed.json").read_text(encoding="utf-8"))
+    assert record["kept"] is True and record["left_out_check"]["passed"] is True
+
+
 @pytest.mark.asyncio
 async def test_a_study_that_fits_is_not_sped_up_when_its_sample_costs_too_much_of_it(
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
