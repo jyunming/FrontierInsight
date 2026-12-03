@@ -282,7 +282,7 @@ def test_the_grounding_accepts_the_real_quotation_and_rejects_the_fabricated_one
     _set_chat(eng, json.dumps({"claims": [
         {"claim": "The outbreak probability is 1 - (1/R0)^i [1]", "basis": "citation",
          "citation_index": 1, "quote": ALLEN_QUOTES["R0, parenthesised exponent"]},
-        {"claim": "The same formula, quoted with a caret [1]", "basis": "citation",
+        {"claim": "The same formula, quoted as the source writes it [1]", "basis": "citation",
          "citation_index": 1, "quote": ALLEN_QUOTES["verbatim, script R"]},
         {"claim": "The outbreak probability is 1 - (1/R0)^2 [1]", "basis": "citation",
          "citation_index": 1, "quote": ALLEN_FABRICATIONS["the exponent is a different number"]},
