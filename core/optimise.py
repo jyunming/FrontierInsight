@@ -884,8 +884,8 @@ def _recorded_answers(ledger_text: str, block: dict[str, Any]
 
 def _only_files_changed(record: Any, inputs: Any) -> list[str]:
     """The files that changed since ``record`` was made, when nothing else did (the plan's block, the seed, the entry, the
-    thresholds, the rounds, the stops, FI's own code): only then may the search be answered from that record once a sample
-    of it gives the same answers on the code as it is now. Empty when anything else changed, or the record cannot say."""
+    thresholds, the rounds, the stops, FI's own code): only then are the record's designs run again at once on the code
+    as it is now, and the search takes those answers. Empty when anything else changed, or the record cannot say."""
     if not (isinstance(record, dict) and _reuse.is_current(record, "search") and inputs.complete):
         return []
     block = record.get("reuse") or {}
