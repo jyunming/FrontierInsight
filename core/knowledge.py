@@ -83,6 +83,7 @@ import hashlib
 import html as _htmlmod
 import json
 import logging
+from types import SimpleNamespace
 import os
 import re
 import threading
@@ -113,7 +114,6 @@ logging.getLogger("trafilatura").setLevel(logging.CRITICAL)
 
 try:
     from axon import AxonBrain, AxonConfig  # type: ignore[import-not-found]
-    from axon.integrations.langchain import AxonRetriever  # type: ignore[import-not-found]
 
     _AXON_AVAILABLE = True
 except Exception as e:
@@ -121,7 +121,6 @@ except Exception as e:
     _AXON_IMPORT_ERROR: Exception = e
     AxonBrain = None  # type: ignore[assignment]
     AxonConfig = None  # type: ignore[assignment]
-    AxonRetriever = None  # type: ignore[assignment]
 
 
 # Serializes the read-modify-write of the process-global HF env vars in
@@ -4019,6 +4018,31 @@ def _build_http_brain(cfg: KnowledgeConfig) -> Any:
             time.sleep(1.0)
     return brain
 
+class _BrainRetriever:
+    """Axon's passages for a query, through the brain's own ``search_raw``: the in-process brain and the service's
+    client both have it, so the service needs no axon package in this process and both modes read rows the same way."""
+
+    def __init__(self, brain: Any, top_k: int) -> None:
+        self.brain = brain
+        self.top_k = top_k
+
+    def with_overrides(self, overrides: dict[str, Any]) -> "_BrainRetriever":
+        return _BrainRetriever(self.brain, int(overrides.get("top_k", self.top_k)))
+
+    def invoke(self, query: str) -> list[Any]:
+        rows, _diagnostics, _trace = self.brain.search_raw(query, overrides={"top_k": self.top_k})
+        docs = []
+        for row in rows:
+            meta = dict(row.get("metadata") or {})
+            for key in ("id", "score"):
+                if key in row and key not in meta:
+                    meta[key] = row[key]
+            if row.get("is_web"):
+                meta.setdefault("source_kind", "web")
+            docs.append(SimpleNamespace(page_content=row.get("text") or "", metadata=meta))
+        return docs
+
+
 class Knowledge:
     def __init__(self, cfg: KnowledgeConfig) -> None:
         self.cfg = cfg
@@ -4033,14 +4057,17 @@ class Knowledge:
         ):
             if value and not os.environ.get(env_name):
                 os.environ[env_name] = value
-        self.enabled = cfg.enabled and _AXON_AVAILABLE
+        # The service mode talks to the running Axon service over HTTP and needs no axon package here; only the
+        # in-process mode builds Axon from the package.
+        missing_package = cfg.enabled and cfg.axon_mode != "http" and not _AXON_AVAILABLE
+        self.enabled = cfg.enabled and not missing_package
         #: Why a knowledge base the config asks for is not there (Axon not installed, or not reachable); None when it
         #: is there or the config turns it off. Not the same as turned off: what it holds cannot be seen, not absent.
         self.unavailable_reason: str | None = (
-            f"axon is not installed ({_AXON_IMPORT_ERROR})" if cfg.enabled and not _AXON_AVAILABLE else None)
+            f"axon is not installed ({_AXON_IMPORT_ERROR})" if missing_package else None)
         self._brain: Any | None = None
         self._retriever: Any | None = None
-        if cfg.enabled and not _AXON_AVAILABLE:
+        if missing_package:
             _log.warning(
                 "axon not importable (%s); knowledge layer disabled. "
                 "External sources (%s) will still run if configured.",
@@ -4061,7 +4088,7 @@ class Knowledge:
                 self._brain = None
                 self.unavailable_reason = f"the Axon knowledge base could not be reached ({e})"
         if self.enabled:
-            self._retriever = AxonRetriever(brain=self._brain, top_k=cfg.top_k)
+            self._retriever = _BrainRetriever(self._brain, cfg.top_k)
             if cfg.seed_source_catalog:
                 self._seed_source_catalog()
 

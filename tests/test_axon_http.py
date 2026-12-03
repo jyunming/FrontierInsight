@@ -232,8 +232,33 @@ def _knowledge(monkeypatch, **cfg):
     from core.config import KnowledgeConfig
 
     monkeypatch.setattr(kn, "_AXON_AVAILABLE", True)
-    monkeypatch.setattr(kn, "AxonRetriever", lambda **kw: ("retriever", kw["brain"]))
     return kn, KnowledgeConfig(enabled=True, seed_source_catalog=False, **cfg)
+
+
+def test_the_service_is_used_and_searched_without_the_axon_package_in_this_process(monkeypatch, service) -> None:
+    """The service mode needs the running service, not the axon package: with the package not importable (an install
+    left pointing at a moved source), the knowledge base is on and a search returns the service's passages."""
+    from core import axon_sidecar
+
+    monkeypatch.delenv("FI_NO_AXON_SIDECAR", raising=False)
+    monkeypatch.setattr(axon_sidecar, "ensure_axon_up", lambda **kw: {"running": True, "ready": True, "url": service.url, "error": None, "source": "test"})
+    kn, cfg = _knowledge(monkeypatch, top_k=2)
+    monkeypatch.setattr(kn, "_AXON_AVAILABLE", False)
+    monkeypatch.setattr(kn, "_AXON_IMPORT_ERROR", ImportError("No module named 'axon'"), raising=False)
+    k = kn.Knowledge(cfg)
+    assert k.enabled and k.unavailable_reason is None and isinstance(k._brain, AxonHTTPBrain)
+    docs = k._search_axon("a question", top_k=3)
+    assert [d.content for d in docs] == ["a passage"] * 3
+    assert docs[0].metadata == {"kind": "fi_local_paper", "id": "d1", "score": 0.5}
+
+
+def test_in_process_without_the_axon_package_still_says_it_is_not_installed(monkeypatch) -> None:
+    kn, cfg = _knowledge(monkeypatch, axon_mode="in_process")
+    monkeypatch.setattr(kn, "_AXON_AVAILABLE", False)
+    monkeypatch.setattr(kn, "_AXON_IMPORT_ERROR", ImportError("No module named 'axon'"), raising=False)
+    k = kn.Knowledge(cfg)
+    assert k.enabled is False and k._brain is None
+    assert k.unavailable_reason and "axon is not installed" in k.unavailable_reason
 
 
 def test_http_is_the_default_and_in_process_stays_selectable() -> None:
