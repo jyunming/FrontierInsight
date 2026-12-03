@@ -1325,7 +1325,7 @@ async def run_search(executor: Any, python: Any, quest_root: Path, module: str, 
             got = await evaluate_many(
                 executor, python, quest_root, module, entry, [cell for _r, _b, cell in todo.values()],
                 at_once=max(1, at_once), runs=int(block.get("runs_per_evaluation") or 1) if entry == "run_trial" else 1,
-                base_seed=int(base_seed), deadline=began + max(1, int(timeout_s)), env=env, thresholds=thresholds,
+                base_seed=int(base_seed), deadline=began + max(1, int(timeout_s) // 2), env=env, thresholds=thresholds,
                 log=log, gate=_execution.SettingsGate(max(1, at_once), log=log),
                 in_each_run=_search.in_each_run(block) or None)
             check_s = time.monotonic() - began
@@ -1339,8 +1339,9 @@ async def run_search(executor: Any, python: Any, quest_root: Path, module: str, 
                 if "values" in answer and _search.judge(sub, answer["values"])["status"] != "ok":
                     # A design the search judges failed (no objective, a limit it cannot read) is a failure to it.
                     judged = {"failed": _search.judge(sub, answer["values"])["reason"]}
-                differs = (loaded or ("it did not finish" if "stop" in answer or answer.get("process")
-                                      else same_answer(row["answer"], judged, names)))
+                if loaded or "stop" in answer or answer.get("process"):
+                    continue  # not answered here: the search runs it itself if it asks it
+                differs = same_answer(row["answer"], judged, names)
                 same += not differs
                 if differs and not first:
                     first = f"evaluation {row.get('n')} of the earlier search: {differs}"
@@ -1350,9 +1351,9 @@ async def run_search(executor: Any, python: Any, quest_root: Path, module: str, 
                 log.info("[optimise] %s changed since the search FI already ran: its %d designs were run again on the "
                          "code as it is now, %d at a time, in %.0f s (%d answered); %s", ", ".join(changed_files[:4]),
                          len(todo), max(1, at_once), check_s, done,
-                         "every one gave the same numbers, so the search takes them and does not wait on each one again"
-                         if same == len(todo) else
-                         f"{len(todo) - same} gave other numbers ({first}): the search runs again on the new answers")
+                         "every one answered gave the same numbers; the search takes them and does not wait on each one "
+                         "again" if same == done else
+                         f"{done - same} of those answered gave other numbers ({first}); the search takes the new answers")
     if log is not None and not frozen and not checked_again:
         said = _reuse.why_not(record, inputs)
         if said:

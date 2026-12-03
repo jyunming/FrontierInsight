@@ -216,7 +216,7 @@ async def test_a_repair_that_changes_no_number_the_search_reads_runs_each_design
     assert _count(root) - searched == (designs + alone) * block["runs_per_evaluation"], \
         "each design of the record ran once more, and the search ran none itself but the baseline"
     assert again.record["best"] == first.record["best"]
-    assert any("every one gave the same numbers" in line for line in log.lines)
+    assert any("every one answered gave the same numbers" in line for line in log.lines)
 
 
 @pytest.mark.asyncio
@@ -242,7 +242,7 @@ async def test_a_search_with_a_scan_or_alternatives_after_a_repair_gives_the_fre
     block = _block(grid=grid, fixed={"scale": 1.0, **({"shape": "cup"} if "shape" in grid else {})})
     first = await _run(root, block)
     searched = _count(root)
-    # An honest repair, then one that changes only one design of the scan.
+    # An honest repair, then one that changes only one design of the scan (at each alternative there is one).
     _repair(root, *HONEST["the same computation written another way"])
     again = await _run(root, block)
     said = again.record["checked_again"]
