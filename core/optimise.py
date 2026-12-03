@@ -882,10 +882,6 @@ def _recorded_answers(ledger_text: str, block: dict[str, Any]
     return replay, scan_seen, rows
 
 
-#: How many of an earlier search's evaluations FI runs again on changed code before it answers the search from that record.
-REUSE_SAMPLE = 16
-
-
 def _only_files_changed(record: Any, inputs: Any) -> list[str]:
     """The files that changed since ``record`` was made, when nothing else did (the plan's block, the seed, the entry, the
     thresholds, the rounds, the stops, FI's own code): only then may the search be answered from that record once a sample
@@ -901,49 +897,18 @@ def _only_files_changed(record: Any, inputs: Any) -> list[str]:
     return names if names and all(n in files for n in names) else []
 
 
-def _reuse_sample(rows: list[dict[str, Any]], direction: str) -> list[dict[str, Any]]:
-    """The earlier search's evaluations FI runs again before it answers the search from its record: each alternative's
-    baseline and best design, the first design of each start, a failed one if any, and evenly spaced others, at most
-    :data:`REUSE_SAMPLE`, in the order the search ran them. The best is the best that meets every limit when one does,
-    and there is one failed design of each reason the record gives."""
-    chosen: dict[int, dict[str, Any]] = {}
-
-    def take(i: int) -> None:
-        if len(chosen) < REUSE_SAMPLE:
-            chosen.setdefault(i, rows[i])
-
-    by_level: dict[str, list[int]] = {}
-    for i, row in enumerate(rows):
-        by_level.setdefault(_search.level_key(row.get("level")), []).append(i)
-    for idx in by_level.values():
-        for i in idx:
-            if rows[i].get("stage") == "baseline":
-                take(i)
-                break
-        ok = [i for i in idx if rows[i].get("status") == "ok" and isinstance(rows[i].get("objective"), (int, float))]
-        # The best design the search reports meets every limit: a better objective that breaks one is not it.
-        ok = [i for i in ok if rows[i].get("feasible") is not False] or ok
-        if ok:
-            pick = max if direction == "maximise" else min
-            take(pick(ok, key=lambda i: float(rows[i]["objective"])))
-    starts: set[tuple[str, Any]] = set()
-    for i, row in enumerate(rows):
-        at = (_search.level_key(row.get("level")), row.get("start"))
-        if at not in starts:
-            starts.add(at)
-            take(i)
-    reasons: set[str] = set()
-    for i, row in enumerate(rows):
-        # One failed design of each reason: a repair is often of a failure, and of one kind of it.
-        if row.get("status") != "ok" and str(row.get("reason") or "") not in reasons:
-            reasons.add(str(row.get("reason") or ""))
-            take(i)
-    left = REUSE_SAMPLE - len(chosen)
-    if left > 0 and rows:
-        step = max(1, len(rows) // (left + 1))
-        for i in range(step, len(rows), step):
-            take(i)
-    return [chosen[i] for i in sorted(chosen)]
+def _answered(replay: dict[str, dict[str, Any]], space: Any, request: dict[str, Any]) -> dict[str, Any] | None:
+    """The answer ``replay`` holds for the design ``request`` asks, if any: a record's (a continued search), a stopped
+    search's journal, or one run again after a repair. One run again after a repair (``_cell``) answers only the very cell
+    it was run at."""
+    if space is None or not isinstance(request.get("design"), dict):
+        return None
+    got = replay.get(_replay_key(space, request["design"], request.get("level")))
+    if got is None or "_cell" not in got:
+        return got
+    if got["_cell"] != request.get("cell"):
+        return None
+    return {k: v for k, v in got.items() if k != "_cell"}
 
 
 def _read_names(block: dict[str, Any], protocol: dict[str, Any], design: dict[str, Any] | None = None) -> set[str]:
@@ -1326,73 +1291,56 @@ async def run_search(executor: Any, python: Any, quest_root: Path, module: str, 
             log, NO_DESIGN_FOUND,
             "the recorded search has no best design, or none of its evaluations worked, or its scan copy "
             f"({SCAN_DIR.as_posix()}) is not there")
-    # Only files of the simulation changed since FI's record of this search (a repair): a sample of the record's
-    # evaluations is run again on the code as it is now, with the same cells and seeds. When every one gives the recorded
-    # answer, the recorded evaluations answer this search (as a continued search's do); the coarse scan runs again and is
-    # compared too (``check_scan``). Otherwise the search runs again, and the sample's new answers are used in it.
-    reuse_scan_old: dict[str, list[dict[str, Any]]] | None = None
-    reused_on_sample: dict[str, Any] = {}
-    sampled_keys: set[str] = set()  # the evaluations the sample ran again on the code as it is now
-    reuse_names: set[str] = set()  # the returned values the search's rows keep, compared both ways
-    sample_s = 0.0
+    # Only files of the simulation changed since FI's record of this search (a repair): every evaluation of the record is
+    # run again on the code as it is now, at once (the search ran them one after another, each waiting on the last), with
+    # the cell and seeds the search gives it. The search then runs as always, and each design it asks that was run here
+    # is answered from here: what it gets is the repaired code's own answer, whether or not it equals the record's.
+    checked_again: dict[str, Any] = {}
+    check_s = 0.0
     changed_files = [] if frozen or replay else _only_files_changed(record, inputs)
     if changed_files and isinstance(record, dict):
-        recorded, scan_old, rows_old = _recorded_answers(
+        _old, _scan_old, rows_old = _recorded_answers(
             _record_files(record, record_text).get(LEDGER_PATH.as_posix(), ""), block)
-        sample = _reuse_sample(rows_old, str(block["objective"].get("direction") or "minimise"))
-        if sample:
+        space = _search.Space(block["design_variables"])
+        todo: dict[str, tuple[dict[str, Any], dict[str, Any], dict[str, Any]]] = {}  # key -> (row, block, cell)
+        for row in rows_old:
+            level = row.get("level") if isinstance(row.get("level"), dict) and row.get("level") else None
+            sub = _search.level_block(block, level) if level else block
+            todo[_replay_key(space, row["design"], level)] = (row, sub, _search.cell_of(sub, row["design"]))
+        if todo:
             began = time.monotonic()
-            space = _search.Space(block["design_variables"])
-            each = int(block.get("runs_per_evaluation") or 1) if entry == "run_trial" else 1
-            names = reuse_names = _read_names(block, protocol, design)
-            differs = ""
-            sampled: dict[str, dict[str, Any]] = {}
-            for n, row in enumerate(sample, 1):
-                level = row.get("level") if isinstance(row.get("level"), dict) and row.get("level") else None
-                sub = _search.level_block(block, level) if level else block
-                left = timeout_s - (time.monotonic() - began)
-                wait = min(left, max(60.0, 3 * float(row.get("elapsed_s") or 0)))
-                if wait <= 1:
-                    differs = "no time was left to compare the sample"
-                    break
-                answer, _err, loaded = await _evaluate(
-                    executor, python, quest_root, module, entry, _search.cell_of(sub, row["design"]), runs=each,
-                    base_seed=int(base_seed), timeout_s=max(1, math.floor(wait)), env=env, thresholds=thresholds,
-                    in_each_run=_search.in_each_run(block) or None)
-                if loaded:
-                    differs = "the simulation could not be loaded"
-                    break
-                if ("values" in answer or "failed" in answer) and not answer.get("process"):
-                    sampled[_replay_key(space, row["design"], level)] = answer
+            names = _read_names(block, protocol, design)
+            got = await evaluate_many(
+                executor, python, quest_root, module, entry, [cell for _r, _b, cell in todo.values()],
+                at_once=max(1, at_once), runs=int(block.get("runs_per_evaluation") or 1) if entry == "run_trial" else 1,
+                base_seed=int(base_seed), deadline=began + max(1, int(timeout_s)), env=env, thresholds=thresholds,
+                log=log, gate=_execution.SettingsGate(max(1, at_once), log=log),
+                in_each_run=_search.in_each_run(block) or None)
+            check_s = time.monotonic() - began
+            same = 0
+            first = ""
+            for (key, (row, sub, cell)), (answer, _err, loaded) in zip(todo.items(), got):
+                if ("values" in answer or "failed" in answer) and not loaded and not answer.get("process"):
+                    replay[key] = {**answer, "_cell": cell}
                 judged = answer
                 if "values" in answer and _search.judge(sub, answer["values"])["status"] != "ok":
                     # A design the search judges failed (no objective, a limit it cannot read) is a failure to it.
                     judged = {"failed": _search.judge(sub, answer["values"])["reason"]}
-                differs = ("it did not finish" if "stop" in answer or answer.get("process")
-                           else same_answer(row["answer"], judged, names))
-                if differs:
-                    differs = f"evaluation {row.get('n', n)} of the earlier search ({differs})"
-                    break
-            sample_s = time.monotonic() - began
-            sampled_keys = set(sampled)
-            reused_on_sample = {"compared": len(sampled), "sample": len(sample), "changed": changed_files[:8],
-                                "seconds": round(sample_s, 3)}
-            if not differs:
-                replay = recorded
-                reuse_scan_old = scan_old
-                reused_on_sample["evaluations_from_record"] = len(recorded)
-                if log is not None:
-                    log.info("[optimise] %s changed since the search FI already ran; %d of its evaluations, run again "
-                             "with the same seeds, gave the same numbers, so its %d evaluations answer this search "
-                             "(the coarse scan runs again and is compared too)", ", ".join(changed_files[:4]),
-                             len(sample), len(recorded))
-            else:
-                replay = sampled
-                reused_on_sample["differs"] = differs[:300]
-                if log is not None:
-                    log.info("[optimise] the search for the best design runs again: %s changed and %s gives other "
-                             "numbers now", ", ".join(changed_files[:4]), differs)
-    if log is not None and not frozen and not reused_on_sample:
+                differs = (loaded or ("it did not finish" if "stop" in answer or answer.get("process")
+                                      else same_answer(row["answer"], judged, names)))
+                same += not differs
+                if differs and not first:
+                    first = f"evaluation {row.get('n')} of the earlier search: {differs}"
+            checked_again = {"evaluations": len(todo), "same": same, "changed": changed_files[:8],
+                             "seconds": round(check_s, 3), **({"first_difference": first[:300]} if first else {})}
+            if log is not None:
+                log.info("[optimise] %s changed since the search FI already ran: its %d evaluations were run again on "
+                         "the code as it is now, %d at a time, in %.0f s; %s", ", ".join(changed_files[:4]), len(todo),
+                         max(1, at_once), check_s,
+                         "every one gave the same numbers, so the search takes them and does not wait on each one again"
+                         if same == len(todo) else
+                         f"{len(todo) - same} gave other numbers ({first}): the search runs again on the new answers")
+    if log is not None and not frozen and not checked_again:
         said = _reuse.why_not(record, inputs)
         if said:
             log.info("[optimise] the search for the best design runs again: %s", said)
@@ -1439,7 +1387,7 @@ async def run_search(executor: Any, python: Any, quest_root: Path, module: str, 
         journal.parent.mkdir(parents=True, exist_ok=True)
         journal.write_text(json.dumps({"key": key}) + "\n", encoding="utf-8")
     started = time.monotonic()
-    deadline = started + max(1, int(timeout_s - sample_s))  # the sample run again after a repair is in the search's time
+    deadline = started + max(1, int(timeout_s - check_s))  # the evaluations run again after a repair are in its time
     runs = int(block.get("runs_per_evaluation") or 1) if entry == "run_trial" else 1
     stderr_parts: list[str] = []
     method, _where = _plan.effective_method(block)
@@ -1458,46 +1406,6 @@ async def run_search(executor: Any, python: Any, quest_root: Path, module: str, 
     scan_runs: list[tuple[Any, float]] = []  # the coarse scans this call ran, with the wall seconds of each
     scan_opened: set[str] = set()  # the files the scan's processes opened to read (core/reuse_key.py::left_out)
 
-    def check_scan(summary: dict[str, Any]) -> None:
-        """A search answered from its record after a repair (``reused_on_sample``): the coarse scan, run again on the code
-        as it is now, must give what the record's scan gave at each of its designs, or the record answers nothing more
-        (only the sample's own evaluations, which ran on this code, still do)."""
-        if reuse_scan_old is None or reused_on_sample.get("scan_differs") is not None:
-            return
-        space = _search.Space(block["design_variables"])
-        why = ""
-
-        def at(design: Any) -> str:
-            try:
-                return space.key(space.canonical(design))
-            except (KeyError, TypeError, ValueError):
-                return ""
-
-        for lk, old_rows in reuse_scan_old.items():
-            sub = _search.level_block(block, json.loads(lk)) if lk else block
-            now = {at(r["design"]): r for r in _search.scan_rows(summary, sub)}
-            for old_row in old_rows:
-                new_row = now.get(at(old_row["design"])) if at(old_row["design"]) else None
-                if new_row is None:
-                    why = f"the scan no longer has the design {old_row['design']}"
-                else:
-                    as_answer = (lambda r: {"values": r["values"]} if r.get("values") is not None
-                                 else {"failed": r.get("reason") or "failed"})
-                    why = same_answer(as_answer(old_row), as_answer(new_row), reuse_names)
-                if why:
-                    why = f"the coarse scan at {old_row['design']}: {why}"
-                    break
-            if why:
-                break
-        reused_on_sample["scan_differs"] = why[:300]
-        if why:
-            # A recorded answer may already have been given (a baseline before the scan): each is in the sample, so it
-            # was run again on this code; every other one is now evaluated afresh.
-            for k in [k for k in replay if k not in sampled_keys]:
-                replay.pop(k)
-            if log is not None:
-                log.info("[optimise] the search FI already ran is not used after all: %s", why)
-
     async def scan(grid: dict[str, list[Any]], scan_block: dict[str, Any] | None = None,
                    level: dict[str, Any] | None = None, pool: bool = False) -> list[dict[str, Any]]:
         """The coarse scan, through the trial runner itself (``raw/trials.json``, which the analysis can plot). It
@@ -1515,11 +1423,6 @@ async def run_search(executor: Any, python: Any, quest_root: Path, module: str, 
             return (_search.scan_candidates if pool else _search.scan_rows)(scanned[grid_key], scan_block or block)
         left = deadline - time.monotonic()
         if left <= 0:
-            if reuse_scan_old is not None and reused_on_sample.get("scan_differs") is None:
-                # The scan the record's answers are compared on cannot run: the record answers nothing more.
-                reused_on_sample["scan_differs"] = "the coarse scan had no time left to run"
-                for k in [k for k in replay if k not in sampled_keys]:
-                    replay.pop(k)
             return []
         scan_began = time.monotonic()
         trial_run = await _trials.run_trials(
@@ -1539,7 +1442,6 @@ async def run_search(executor: Any, python: Any, quest_root: Path, module: str, 
         reasons = {c.key: next((r.get("reason") for r in c.rows if r.get("reason")), "") for c in trial_run.cells}
         for cell in summary.get("cells") or []:
             cell["reason"] = reasons.get(cell.get("key"), "")
-        check_scan(summary)
         rows = _search.scan_rows(summary, scan_block or block)
         # A number that differs when the same setting is called again (a timing) is no result of any setting.
         unsteady = await _trials.unsteady_names(
@@ -1616,8 +1518,7 @@ async def run_search(executor: Any, python: Any, quest_root: Path, module: str, 
                 answers: list[Any] = [None] * len(asked)
                 fresh = []
                 for k, one in enumerate(asked):
-                    replayed = (replay.get(_replay_key(replay_space, one["design"], one.get("level")))
-                                if replay_space is not None and isinstance(one.get("design"), dict) else None)
+                    replayed = _answered(replay, replay_space, one)
                     if scan_unchanged:
                         answers[k] = {"stop": "scan_unchanged"}
                     elif replayed is not None:
@@ -1662,8 +1563,7 @@ async def run_search(executor: Any, python: Any, quest_root: Path, module: str, 
                                           in_each_run=_search.in_each_run(block) or None)
                 ready: list[Any] = []
                 for one in request["requests"]:
-                    replayed = (replay.get(_replay_key(replay_space, one["design"], one.get("level")))
-                                if replay_space is not None and isinstance(one.get("design"), dict) else None)
+                    replayed = _answered(replay, replay_space, one)
                     if scan_unchanged:
                         ready.append((one["id"], {"stop": "scan_unchanged"}))
                     elif replayed is not None:
@@ -1687,9 +1587,7 @@ async def run_search(executor: Any, python: Any, quest_root: Path, module: str, 
                 # A design asked again to see what varies between calls (``repeat``) is never taken from the journal or
                 # put in it: it would be the very answer it is compared with.
                 again = bool(request.get("repeat"))
-                replayed = (replay.get(_replay_key(replay_space, request["design"], request.get("level")))
-                            if replay_space is not None and isinstance(request.get("design"), dict) and not again
-                            else None)
+                replayed = _answered(replay, replay_space, request) if not again else None
                 if scan_unchanged:
                     reply: dict[str, Any] = {"stop": "scan_unchanged"}
                 elif replayed is not None:
@@ -1732,7 +1630,7 @@ async def run_search(executor: Any, python: Any, quest_root: Path, module: str, 
         if pool is not None:
             await pool.close(discard=True)
     outcome = done_outcome or {}
-    elapsed = time.monotonic() - started + before_s + sample_s
+    elapsed = time.monotonic() - started + before_s + check_s
     planned = _plan.budget(block)
     scan_s = keep_search_time(quest_root, outcome.get("rows") or [], scan_ran=bool(scan_runs), scan_s=sum(w for _r, w in scan_runs),
                               scan_replayed=replay_scan is not None)
@@ -1750,9 +1648,9 @@ async def run_search(executor: Any, python: Any, quest_root: Path, module: str, 
     }
     if outcome.get("stopped_because") == "time":
         extra["time"]["limit_seconds"] = int(timeout_s)
-    if reused_on_sample:
-        # After a repair: how many of the earlier search's evaluations were run again, and whether they answered this one.
-        extra["reused_on_sample"] = dict(reused_on_sample)
+    if checked_again:
+        # After a repair: the earlier search's evaluations run again on the repaired code, and how many gave its numbers.
+        extra["checked_again"] = dict(checked_again)
     if journaled:
         # "resumed", never "continued": that key is the list of rounds a search went on for (optimise_search)
         extra["resumed"] = {"evaluations_taken_from_the_stopped_search": len(journaled),
