@@ -4889,7 +4889,7 @@ class CodeStageMixin:
                             mean_names=_mc_error.mean_names(protocol), paired=_mc_error.paired(protocol, self.quest_root),
                             proportion_names=_mc_error.proportion_names(protocol),
                             repeated=_mc_error.quest_repeats_trials(self.quest_root, protocol), protocol=protocol,
-                            log=self._log,
+                            log=self._log, at_once=self._settings_at_once(),
                         )
                     except Exception as e:  # noqa: BLE001 -- a run that cannot start is a problem to report
                         checks, trial_problems = [], [f"the oracles could not be run: {e!r}"[:300]]
