@@ -514,9 +514,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         type=Path,
         nargs="+",
         help="Ingest one or more PDF / Markdown / TXT files into Axon "
-             "(kind=fi_local_paper) and exit. Requires Axon (`pip install axon-rag`) "
-             "to be installed; optionally pass --axon-config to point at a "
-             "non-default Axon corpus. PDF support requires `pypdf` installed.",
+             "(kind=fi_local_paper) and exit. Uses the running Axon service "
+             "(FI starts it when it is down, which needs Axon installed: "
+             "`pip install axon-rag`); the service keeps the configuration it "
+             "was started with, so --axon-config is not used here. PDF support "
+             "requires `pypdf` installed.",
     )
     mode.add_argument(
         "--tidy-knowledge",
@@ -5092,7 +5094,7 @@ def _ingest_papers(paths: list[Path], *, axon_config_path: Path | None) -> int:
         return 1
     if not k.enabled:
         print(
-            "[FI ingest] Axon not available (install it with `pip install axon-rag`). "
+            f"[FI ingest] Axon not available: {k.unavailable_reason or 'the knowledge base is turned off'}. "
             "Files were parsed but not ingested into a persistent store.",
             file=sys.stderr,
         )
