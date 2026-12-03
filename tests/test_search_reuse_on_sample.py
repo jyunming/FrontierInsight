@@ -190,6 +190,7 @@ async def test_a_repair_that_changes_only_a_coarse_scan_setting_runs_the_search_
     root = _quest(tmp_path)
     block = _block(grid={"x": [-4.0, 0.0, 4.0], "y": [-4.0, 0.0, 4.0]})
     await _run(root, block)
+    searched = _count(root)
     # Only at one design of the scan, which no evaluation of the search is at.
     _repair(root, "    f = SCALE * bowl(x, y) + noise\n",
             "    f = SCALE * bowl(x, y) + noise + (1.0 if (x, y) == (-4.0, 4.0) else 0.0)\n", "simulate.py")
@@ -199,8 +200,9 @@ async def test_a_repair_that_changes_only_a_coarse_scan_setting_runs_the_search_
     assert "differs" not in said, "the sample does not reach the scan's corner"
     assert said["scan_differs"], "the scan, run again, finds it"
     assert any("not used after all" in line for line in log.lines)
-    ok = [r for r in again.rows if r.get("status") == "ok" and r.get("stage") != "scan"]
-    assert len(ok) > said["compared"], "the search's evaluations ran again on the repaired code"
+    rows = [r for r in again.rows if r.get("stage") != "scan"]
+    assert _count(root) - searched >= (len(rows) - said["compared"]) * block["runs_per_evaluation"], \
+        "every evaluation but the sample's ran again on the repaired code"
 
 
 @pytest.mark.asyncio
@@ -224,11 +226,14 @@ def test_the_sample_takes_each_baseline_best_and_start_first() -> None:
 
 
 @pytest.mark.parametrize(("old", "new", "same"), [
-    ({"values": {"f": 1.0}}, {"values": {"f": 1.0 + 1e-13}}, True),
-    ({"values": {"f": 1.0}}, {"values": {"f": 1.0 + 1e-6}}, False),
+    ({"values": {"f": 1.0}}, {"values": {"f": 1.0}}, True),
+    ({"values": {"f": 1.0}}, {"values": {"f": 1.0 + 1e-15}}, False),
+    ({"values": {"f": True}}, {"values": {"f": 1}}, False),
+    ({"values": {"f": 2}}, {"values": {"f": 2.0}}, True),
     ({"values": {"f": float("nan")}}, {"values": {"f": float("nan")}}, True),
     ({"values": {"f": 1.0, "g": 2.0}}, {"values": {"f": 1.0}}, False),
-    ({"failed": "a"}, {"failed": "b"}, True),
+    ({"failed": "a"}, {"failed": "a"}, True),
+    ({"failed": "a"}, {"failed": "b"}, False),
     ({"failed": "a"}, {"values": {"f": 1.0}}, False),
     ({"values": {"f": 1.0}}, {"failed": "a"}, False),
     ({"values": {"f": 1.0}}, {"values": {"f": 1.0, "mass": 2.0}}, False),
@@ -288,3 +293,36 @@ def test_the_sample_takes_one_failed_design_of_each_reason() -> None:
              "design": {"x": float(i)}} for i in range(60)]
     picked = {r["n"] for r in optimise._reuse_sample(rows, "minimise")}
     assert {4, 26} <= picked
+
+
+@pytest.mark.asyncio
+async def test_a_scan_with_no_time_left_to_run_leaves_nothing_of_the_record_to_answer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root = _quest(tmp_path)
+    block = _block(grid={"x": [-4.0, 0.0, 4.0], "y": [-4.0, 0.0, 4.0]})
+    await _run(root, block)
+    _repair(root, *HONEST["the same computation written another way"])
+    late = {"on": False}
+    real_time = optimise.time
+
+    class Clock:  # optimise's clock only: once the search has started, its time is up
+        def __getattr__(self, name: str) -> Any:
+            return getattr(real_time, name)
+
+        @staticmethod
+        def monotonic() -> float:
+            return real_time.monotonic() + (10_000.0 if late["on"] else 0.0)
+
+    real_compare = optimise._search.compare
+
+    def compare(*a: Any, **k: Any) -> Any:
+        late["on"] = True
+        return real_compare(*a, **k)
+
+    monkeypatch.setattr(optimise, "time", Clock())
+    monkeypatch.setattr(optimise._search, "compare", compare)
+    again = await _run(root, block)
+    said = again.record["reused_on_sample"]
+    assert said["scan_differs"] == "the coarse scan had no time left to run", said
+    assert len([r for r in again.rows if r.get("stage") != "scan"]) <= said["compared"],         "no recorded answer but the sample's reached the search"

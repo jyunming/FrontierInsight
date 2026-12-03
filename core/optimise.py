@@ -954,22 +954,25 @@ def _read_names(block: dict[str, Any], protocol: dict[str, Any], design: dict[st
 
 def same_answer(old: dict[str, Any], new: dict[str, Any], names: Any = ()) -> str:
     """Empty when ``new`` (a design evaluated on the code as it is now) gives the answer ``old`` recorded: the same
-    failure, or every value the record holds the same to nine digits (two not-a-numbers are the same), and no value of
-    ``names`` (what the search's row keeps) that the record lacks; else what differs."""
+    failure for the same reason, or every value the record holds exactly the same (two not-a-numbers are the same; a
+    true/false is never a number), and no value of ``names`` (what the search's row keeps) that the record lacks; else
+    what differs. Exactly, not within a tolerance: the same code path on the same seeds gives the same bits, and the
+    smallest change can reorder two designs or move one across a limit."""
     if "failed" in old or "failed" in new or "values" not in new:
-        if "failed" in old and "failed" in new:
+        if "failed" in old and "failed" in new and str(old["failed"]) == str(new["failed"]):
             return ""
-        return f"recorded {'a failure' if 'failed' in old else 'an answer'}, now {new.get('failed') or 'an answer'}"[:200]
+        return (f"recorded {'a failure (' + str(old['failed']) + ')' if 'failed' in old else 'an answer'}, now "
+                f"{new.get('failed') or 'an answer'}")[:200]
     for name, x in (old.get("values") or {}).items():
         y = (new.get("values") or {}).get(name)
         if isinstance(x, bool) or isinstance(y, bool) or not isinstance(x, (int, float)) or not isinstance(y, (int, float)):
-            if x != y:
+            if type(x) is not type(y) or x != y:
                 return f"{name}: {x!r} -> {y!r}"[:200]
             continue
         if math.isnan(x) and math.isnan(y):
             continue
-        if not (x == y or (math.isfinite(x) and math.isfinite(y) and abs(x - y) <= 1e-12 + 1e-9 * abs(x))):
-            return f"{name}: {x:.12g} -> {y:.12g}"
+        if x != y:
+            return f"{name}: {x!r} -> {y!r}"
     for name in sorted(str(n) for n in names):
         # A value the repaired code now returns that the record does not hold (a result the repair added) is a change.
         if name in (new.get("values") or {}) and name not in (old.get("values") or {}):
@@ -1512,6 +1515,11 @@ async def run_search(executor: Any, python: Any, quest_root: Path, module: str, 
             return (_search.scan_candidates if pool else _search.scan_rows)(scanned[grid_key], scan_block or block)
         left = deadline - time.monotonic()
         if left <= 0:
+            if reuse_scan_old is not None and reused_on_sample.get("scan_differs") is None:
+                # The scan the record's answers are compared on cannot run: the record answers nothing more.
+                reused_on_sample["scan_differs"] = "the coarse scan had no time left to run"
+                for k in [k for k in replay if k not in sampled_keys]:
+                    replay.pop(k)
             return []
         scan_began = time.monotonic()
         trial_run = await _trials.run_trials(
