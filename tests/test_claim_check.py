@@ -265,6 +265,12 @@ def test_a_quotation_that_changes_the_mathematics_is_not_in_the_source() -> None
     text = _allen_text()
     for name, quote in ALLEN_FABRICATIONS.items():
         assert not _quote_in_source(quote, text), name
+    # The verbatim quotation, found, with exactly one number or operator changed: not found.
+    verbatim = ALLEN_QUOTES["verbatim, script R"]
+    assert _quote_in_source(verbatim, text)
+    for was, now in (("( i )", "( 2 )"), ("ℛ(0)>1", "ℛ(0)>2"), ("1-(1/", "1+(1/"), ("ℛ(0)>1", "ℛ(0)<1")):
+        assert verbatim.count(was) == 1, was
+        assert not _quote_in_source(verbatim.replace(was, now), text), (was, now)
 
 
 def test_the_grounding_accepts_the_real_quotation_and_rejects_the_fabricated_one(
@@ -657,10 +663,13 @@ def test_a_quotation_that_spans_a_formula_the_source_has_lost_is_not_found() -> 
 def test_a_source_with_windows_line_breaks_is_read_the_same() -> None:
     from core.engine import _quote_in_source
 
-    quote = "the epidemic stops when an absorbing state is reached"
-    source = LAYOUT_SOURCES["allen_primer"]
+    # The quote spans a line break of the source.
+    source = "The outbreak ends\nwhen the last infectious case recovers, and not before."
+    quote = "The outbreak ends when the last infectious case recovers"
     assert _quote_in_source(quote, source)
     assert _quote_in_source(quote, source.replace("\n", "\r\n"))
+    assert not _quote_in_source("The outbreak ends when the first infectious case recovers",
+                                source.replace("\n", "\r\n"))
 
 
 def test_a_quotation_that_folds_to_nothing_is_not_in_every_source() -> None:
