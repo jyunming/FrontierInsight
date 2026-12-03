@@ -23,8 +23,10 @@ from tests.test_optimise_runner import LocalExecutor
 
 SIMULATE = '''\
 def run_cell(cell):
-    with open(r"__COUNT__", "a", encoding="utf-8") as fh:
-        fh.write("1\\n")
+    import os as _os, uuid as _uuid
+    _os.makedirs(r"__COUNT__", exist_ok=True)
+    with open(_os.path.join(r"__COUNT__", _uuid.uuid4().hex), "w", encoding="utf-8") as fh:
+        fh.write("1")
     x, y = cell["x"], cell["y"]
     return {"f": (x - 3.0) ** 2 + 2.0 * (y - 1.5) ** 2 + 10.0 + 0.5 * cell["mesh"] ** 2, "g": x}
 '''
@@ -191,7 +193,7 @@ async def _go(runner: optimise.OptimisationRunner, root: Path, timeout_s: int = 
 
 def _count(root: Path) -> int:
     path = root.parent / "count.txt"
-    return len(path.read_text(encoding="utf-8").splitlines()) if path.is_file() else 0
+    return len(list(path.iterdir())) if path.is_dir() else 0
 
 
 def _rounds(root: Path) -> list[dict[str, Any]]:

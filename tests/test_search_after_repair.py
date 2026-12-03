@@ -31,8 +31,10 @@ SCALE = 1.0
 
 
 def run_trial(cell, trial_id, seed):
-    with open(r"__COUNT__", "a", encoding="utf-8") as fh:
-        fh.write("1\\n")
+    import os as _os, uuid as _uuid
+    _os.makedirs(r"__COUNT__", exist_ok=True)
+    with open(_os.path.join(r"__COUNT__", _uuid.uuid4().hex), "w", encoding="utf-8") as fh:
+        fh.write("1")
     rng = random.Random(seed)
     draws = [rng.gauss(0.0, 1.0) for k in range(8)]
     noise = 0.001 * sum(draws) / len(draws)
@@ -132,7 +134,7 @@ def _repair(root: Path, old: str, new: str, name: str) -> None:
 
 def _count(root: Path) -> int:
     path = root.parent / "count.txt"
-    return len(path.read_text(encoding="utf-8").splitlines()) if path.is_file() else 0
+    return len(list(path.iterdir())) if path.is_dir() else 0
 
 
 MASS = [{"id": "mass", "kind": "mean", "label": "mass", "estimand": "the mass of the design", "unit": "one design"}]

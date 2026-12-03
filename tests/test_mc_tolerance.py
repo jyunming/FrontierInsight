@@ -921,8 +921,10 @@ COUNTED = '''
 import random
 
 def run_trial(cell, trial_id, seed):
-    with open(CALLS, "a") as fh:
-        fh.write("x\\n")
+    import os as _os, uuid as _uuid
+    _os.makedirs(CALLS, exist_ok=True)
+    with open(_os.path.join(CALLS, _uuid.uuid4().hex), "w") as fh:
+        fh.write("x")
     rng = random.Random(seed)
     return {"rate": sum(rng.random() < 0.05 for _ in range(100)) / 100}
 '''
@@ -930,7 +932,7 @@ def run_trial(cell, trial_id, seed):
 
 def _calls(root: Path) -> int:
     path = root.parent / "calls.txt"
-    return len(path.read_text(encoding="utf-8").splitlines()) if path.is_file() else 0
+    return len(list(path.iterdir())) if path.is_dir() else 0
 
 
 def test_two_checks_on_one_case_share_their_trials_in_one_run_of_the_checks_and_never_across_runs(

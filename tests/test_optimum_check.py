@@ -414,8 +414,10 @@ import math
 
 
 def run_cell(cell):
-    with open(r"__COUNT__", "a", encoding="utf-8") as fh:
-        fh.write("1\\n")
+    import os as _os, uuid as _uuid
+    _os.makedirs(r"__COUNT__", exist_ok=True)
+    with open(_os.path.join(r"__COUNT__", _uuid.uuid4().hex), "w", encoding="utf-8") as fh:
+        fh.write("1")
     x = cell["x"]
     return {"f": x ** 2 - 60.0 * cell["mesh"] ** 2 * math.exp(-((x - 3.0) ** 2))}
 '''
@@ -470,11 +472,11 @@ async def test_a_failed_check_is_reported_and_the_analysis_still_runs(tmp_path: 
     assert "[optimise] check at finer numerical settings: The improvement over the baseline disappears" in text
     assert "changed FI's record of the search" in text
     # The check's evaluations went through FI's harness too: the simulation counted them.
-    count = len((root.parent / "count.txt").read_text(encoding="utf-8").splitlines())
+    count = len(list((root.parent / "count.txt").iterdir()))
     assert count == best["evaluations"]["search"] + check["evaluations"]["check"]
     # A second run (an analysis repair) uses the search and the check FI already ran.
     await runner.execute([sys.executable, str(root / "code" / "experiment.py")], cwd=root, timeout_s=120)
-    assert len((root.parent / "count.txt").read_text(encoding="utf-8").splitlines()) == count
+    assert len(list((root.parent / "count.txt").iterdir())) == count
     assert any("the check at finer settings FI already ran is used" in line for line in logs)
     # The evidence level is limited, with the check's plain sentence.
     gaps = oc.evidence_gaps(root, {"optimisation": block})
