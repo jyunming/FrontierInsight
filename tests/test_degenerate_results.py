@@ -760,3 +760,14 @@ def test_a_group_missing_a_checks_number_does_not_take_the_exemption_from_a_whol
     cells = _with_values(grid, loss=lambda r: r + 1)
     next(c for c in cells if c.get("level"))["metrics"]["at_origin"] = [1.0]
     assert _after_record(cells, SEARCH_PLAN, REPORTED | {"at_origin"}) == []
+
+
+def test_a_setting_varied_only_in_another_group_still_makes_a_result_depending_on_it_judged() -> None:
+    """The settings that vary are read over all the run's records: the records of each compared value hold one value of
+    the setting a result depends on, and that result, flat there, is still judged."""
+    plan = {"metrics": [{"id": "score", "depends_on": ["rate"]}]}
+    grid = [{"cell": {"rate": r}, "metrics": {"gain": [float(r)]}} for r in (1, 2, 3)]
+    per_value = [{"cell": {"rate": 1}, "level": {"method": m}, "metrics": {"score": [2.0], "loss": [float(i)]}}
+                 for i, m in enumerate(("a", "b", "c"), 1)]
+    found = dr.quantity_problems(grid + per_value, {"score", "loss", "gain"}, set(), plan)
+    assert [(q.name, q.kind) for q in found] == [("score", "constant")]

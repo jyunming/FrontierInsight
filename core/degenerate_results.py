@@ -275,7 +275,7 @@ def quantity_problems(cells: list[dict[str, Any]], reported: set[str], exempt: s
     # each group is judged and exempted over its own records: a group that lacks a check's number does not take the
     # exemption from a group whose every record holds it at the check's answer
     return [q for group in _in_run.groups(cells)
-            for q in _quantity_problems_in(group, reported, set(exempt) | (expected_by_record(group, protocol)
+            for q in _quantity_problems_in(group, reported, set(exempt) | (expected_by_record(cells, protocol, group)
                                                                             if protocol is not None else set()))]
 
 
@@ -402,7 +402,8 @@ def _check_constants(protocol: dict[str, Any] | None) -> set[str]:
     return out
 
 
-def expected_by_record(cells: list[dict[str, Any]], protocol: dict[str, Any] | None) -> set[str]:
+def expected_by_record(cells: list[dict[str, Any]], protocol: dict[str, Any] | None,
+                       records: list[dict[str, Any]] | None = None) -> set[str]:
     """Names the plan's own record says stay put, read with the run's settings (``cells``):
 
     * a declared result whose ``depends_on`` (a list, empty too) names none of the settings that vary: the study's ``grid`` and
@@ -412,7 +413,10 @@ def expected_by_record(cells: list[dict[str, Any]], protocol: dict[str, Any] | N
       run at every setting that returned it, the check's own expected value within its own tolerance
       (:func:`core.oracle_check.limit_of`): a constant equal to the answer the plan expects is that answer, not a result that
       shows nothing. Read over the records that hold it: a check's number returned by the grid's settings and not by the
-      records of each compared value was judged as missing there, and a correct study was sent back for it."""
+      records of each compared value was judged as missing there, and a correct study was sent back for it.
+
+    ``records`` (default ``cells``) are the records a check's number is read from, for one group of them; which settings
+    vary is always read over all of ``cells``."""
     from . import contract as _contract
     from . import in_run as _in_run
     from . import oracle_check as _oracle
@@ -434,11 +438,12 @@ def expected_by_record(cells: list[dict[str, Any]], protocol: dict[str, Any] | N
         if not (_IDENT.fullmatch(measure) and _oracle.kind_of(o) in _MEASURED_KINDS):
             continue
         expected, limit, _mode = _oracle.limit_of(o)
-        if expected is None or limit is None or not cells:
+        held_in = cells if records is None else records
+        if expected is None or limit is None or not held_in:
             continue
         # each group of records (core/in_run.py::groups) that holds the measure holds it in every record: a measure
         # missing from some records of a group is not read as that group's constant
-        held = [g for g in _in_run.groups(cells) if any(measure in (c.get("metrics") or {}) for c in g)]
+        held = [g for g in _in_run.groups(held_in) if any(measure in (c.get("metrics") or {}) for c in g)]
         if not held or any(measure not in (c.get("metrics") or {}) for g in held for c in g):
             continue
         runs = [c["metrics"][measure] for g in held for c in g]
