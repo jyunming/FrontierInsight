@@ -1614,6 +1614,27 @@ def test_the_gate_is_told_when_no_round_of_the_agents_can_follow(tmp_path: Path,
     assert seen == [(k, k == ab.FIX_ROUNDS) for k in range(ab.FIX_ROUNDS + 1)], seen
 
 
+def test_a_known_answer_that_measured_nothing_is_named_with_the_failing_ones(tmp_path: Path) -> None:
+    """A check that stops being measured is not taken for fixed: the gate names it among the checks it sends back."""
+    from tests.test_known_answer_self_checks import _gate
+
+    eng = _agent_gate_engine(tmp_path, [])
+    unmeasured = {**_LIT, "name": "gone", "measure": "z"}
+    with pytest.raises(RepairForAgent):
+        asyncio.run(_gate(eng, [_LIT, unmeasured], _FAILING_CELL))
+    assert eng._oracle_failing == ("gone", "lit")  # type: ignore[attr-defined]
+
+
+def test_the_rounds_count_is_not_left_for_a_gate_run_after_the_loop(tmp_path: Path, monkeypatch) -> None:  # noqa: ANN001
+    agent = _Agent([_write(1)])
+    eng = _engine(tmp_path, agent=agent)
+    _no_code_checks(monkeypatch)
+    monkeypatch.setattr(eng, "_gate_pass", _gate_failing(eng, {}))
+    _first_write(eng, agent)
+    assert asyncio.run(eng._agent_build({}, "python", {}, eng.quest_root / "code" / "experiment.py")) == (None, None, False)
+    assert eng._oracle_repairs_used is None and eng._no_agent_round_after is False  # type: ignore[attr-defined]
+
+
 def test_in_agent_mode_a_failing_known_answer_with_a_repair_left_is_sent_to_the_agent(tmp_path: Path) -> None:
     """The known positive: one repair used, one left, so the failing check goes back to the agent, by name."""
     from tests.test_known_answer_self_checks import _gate

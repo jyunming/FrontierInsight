@@ -5069,7 +5069,9 @@ class CodeStageMixin:
                 "[oracle] %d problem(s): %s; asking for a repair (%d of %d)",
                 len(to_fix), "; ".join(to_fix), budget - repairs_left + 1, budget,
             )
-            self._oracle_failing = tuple(sorted({str(j.get("name")) for j in measured_to_fix if j.get("name")}))
+            self._oracle_failing = tuple(sorted({str(j.get("name")) for j in judged_now if j.get("name")
+                                                 and j.get("passed_by_engine") is not True
+                                                 and str(j.get("name")) not in disputed + aside}))
             code_before, new_code_before = seed_path.read_text(encoding="utf-8"), new_code
             package_before = self._package_snapshot()
             hints = self._multiple_hints(oracles, measured_to_fix, attempts[-1], hinted)
