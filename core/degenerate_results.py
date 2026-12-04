@@ -269,13 +269,14 @@ def quantity_problems(cells: list[dict[str, Any]], reported: set[str], exempt: s
     """The constant and the stuck quantities among those the analysis reported (``reported``: the keys it printed or wrote).
     A number per run is judged over the settings and a number per value over the settings and values, each over the records
     that hold it (:func:`core.in_run.groups`). With the ``protocol``, what its record says stays put at these settings
-    (:func:`expected_by_record`) is not judged."""
+    (:func:`expected_by_record`, read over each group's own records) is not judged."""
     from . import in_run as _in_run
 
-    if protocol is not None:
-        exempt = set(exempt) | expected_by_record(cells, protocol)
-
-    return [q for group in _in_run.groups(cells) for q in _quantity_problems_in(group, reported, exempt)]
+    # each group is judged and exempted over its own records: a group that lacks a check's number does not take the
+    # exemption from a group whose every record holds it at the check's answer
+    return [q for group in _in_run.groups(cells)
+            for q in _quantity_problems_in(group, reported, set(exempt) | (expected_by_record(group, protocol)
+                                                                            if protocol is not None else set()))]
 
 
 def _quantity_problems_in(cells: list[dict[str, Any]], reported: set[str], exempt: set[str] | frozenset[str]

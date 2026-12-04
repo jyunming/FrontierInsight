@@ -753,3 +753,10 @@ def test_a_variant_of_a_name_the_plan_says_depends_on_a_setting_is_still_sent_ba
     cells = _search_cells(gain=lambda r: 3 * r, score_n=2.0)
     judged, _kept = dr.split_flat(dr.quantity_problems(cells, REPORTED | {"score_n"}, dr.expected_constants(plan), plan), plan)
     assert [q.name for q in judged] == ["score_n"]
+
+
+def test_a_group_missing_a_checks_number_does_not_take_the_exemption_from_a_whole_group() -> None:
+    grid = _search_cells(gain=lambda r: 3 * r, at_origin=1.0)
+    cells = _with_values(grid, loss=lambda r: r + 1)
+    next(c for c in cells if c.get("level"))["metrics"]["at_origin"] = [1.0]
+    assert _after_record(cells, SEARCH_PLAN, REPORTED | {"at_origin"}) == []
