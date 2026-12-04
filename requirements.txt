@@ -40,6 +40,9 @@ tqdb>=0.9.1
 # FastAPI status GUI. Loaded lazily only when `launch.py --serve`
 # is used; the rest of FI runs without invoking it.
 fastapi>=0.110
+# FastAPI's request telemetry calls opentelemetry-api's log function with the arguments its
+# releases before 1.46 take; 1.46 made them keyword-only and every web request fails.
+opentelemetry-api<1.46
 uvicorn>=0.27
 # Multipart form parsing — required by the GUI's paper-upload endpoint
 # (POST /api/quests/{id}/papers). FastAPI hard-errors on a form/file route
