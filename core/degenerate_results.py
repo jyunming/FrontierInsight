@@ -413,6 +413,7 @@ def expected_by_record(cells: list[dict[str, Any]], protocol: dict[str, Any] | N
       shows nothing. Read over the records that hold it: a check's number returned by the grid's settings and not by the
       records of each compared value was judged as missing there, and a correct study was sent back for it."""
     from . import contract as _contract
+    from . import in_run as _in_run
     from . import oracle_check as _oracle
 
     p = protocol if isinstance(protocol, dict) else {}
@@ -434,8 +435,13 @@ def expected_by_record(cells: list[dict[str, Any]], protocol: dict[str, Any] | N
         expected, limit, _mode = _oracle.limit_of(o)
         if expected is None or limit is None or not cells:
             continue
-        runs = [c["metrics"][measure] for c in cells if measure in (c.get("metrics") or {})]
-        if runs and all(isinstance(r, list) and r and all(isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x)
+        # each group of records (core/in_run.py::groups) that holds the measure holds it in every record: a measure
+        # missing from some records of a group is not read as that group's constant
+        held = [g for g in _in_run.groups(cells) if any(measure in (c.get("metrics") or {}) for c in g)]
+        if not held or any(measure not in (c.get("metrics") or {}) for g in held for c in g):
+            continue
+        runs = [c["metrics"][measure] for g in held for c in g]
+        if all(isinstance(r, list) and r and all(isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x)
                                                    and abs(x - expected) <= limit for x in r) for r in runs):
             out.add(measure)
     return out
@@ -491,6 +497,14 @@ def plan_estimates(protocol: dict[str, Any] | None) -> set[str]:
     return out
 
 
+def _depends_on_settings(protocol: dict[str, Any] | None) -> set[str]:
+    """The plan's results that it says depend on at least one setting (a non-empty ``depends_on``): a name the plan also gives
+    a check is still the plan's estimate."""
+    p = protocol if isinstance(protocol, dict) else {}
+    return {str(m["id"]) for m in p.get("metrics") if isinstance(m, dict) and m.get("id")
+            and isinstance(m.get("depends_on"), list) and m["depends_on"]} if isinstance(p.get("metrics"), list) else set()
+
+
 def split_flat(quantities: list[QuantityProblem], protocol: dict[str, Any] | None
                ) -> tuple[list[QuantityProblem], list[QuantityProblem]]:
     """``(judged, kept)``: a flat quantity is judged (sent back, then left out) only when the plan says it is estimated from
@@ -499,7 +513,7 @@ def split_flat(quantities: list[QuantityProblem], protocol: dict[str, Any] | Non
     never ties to the data is not a name FI can say is wrong. A name matched only to what a check measures and the plan
     expects to stay put (:func:`_check_constants`: the difference between two implementations) is not judged either: the
     exemption took the exact name only, so a code that reported two variants of such a difference was sent back for them."""
-    named = plan_estimates(protocol) - _check_constants(protocol)
+    named = plan_estimates(protocol) - (_check_constants(protocol) - _depends_on_settings(protocol))
     judged = [q for q in quantities if any(q.name == n or _rs.names_setting(q.name, n) or _rs.names_setting(n, q.name) for n in named)]
     return judged, [q for q in quantities if q not in judged]
 

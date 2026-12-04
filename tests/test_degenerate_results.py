@@ -735,3 +735,21 @@ def test_variants_of_a_difference_the_plan_expects_to_stay_zero_are_kept_not_sen
     flat_estimate = _search_cells(gain=2.0, loss=lambda r: r + 1)
     assert [q.name for q in dr.split_flat(dr.quantity_problems(flat_estimate, REPORTED, dr.expected_constants(IMPL_PLAN),
                                                                 IMPL_PLAN), IMPL_PLAN)[0]] == ["gain"], "known positive"
+
+
+def test_a_known_answer_measure_missing_from_some_records_of_a_group_is_not_exempt() -> None:
+    grid = _search_cells(gain=lambda r: 3 * r)
+    for c in grid[:5]:
+        c["metrics"]["at_origin"] = [1.0]
+    assert "at_origin" not in dr.expected_by_record(grid, SEARCH_PLAN)
+
+
+def test_a_variant_of_a_name_the_plan_says_depends_on_a_setting_is_still_sent_back() -> None:
+    """A plan that gives one name both to a result depending on a setting and to a check's measure: the result's variants
+    are still the plan's estimate."""
+    plan = {"metrics": [{"id": "score", "depends_on": ["rate"]}],
+            "oracles": [{"name": "two versions agree", "kind": "second_implementation", "measure": "score",
+                         "expected": 0, "tolerance": 0}]}
+    cells = _search_cells(gain=lambda r: 3 * r, score_n=2.0)
+    judged, _kept = dr.split_flat(dr.quantity_problems(cells, REPORTED | {"score_n"}, dr.expected_constants(plan), plan), plan)
+    assert [q.name for q in judged] == ["score_n"]
