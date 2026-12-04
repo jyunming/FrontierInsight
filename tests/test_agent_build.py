@@ -1503,15 +1503,19 @@ def test_a_repair_after_the_freeze_stopped_at_its_limit_starts_no_round_once_the
 # --- the known-answer gate in agent mode -----------------------------------------------------------------------------------
 
 
-def _gate_failing(eng: Engine, failing: dict[int, tuple[str, ...]]) -> Callable[..., Any]:
-    """A stand-in for the known-answer gate: for ``value = v`` the checks ``failing[v]`` fail (none: the code passes), and
-    the gate names them before it asks for a repair, as the real one does (``Engine._oracle_failing``)."""
+def _gate_failing(eng: Engine, failing: dict[int, tuple[str, ...]],
+                  passing: dict[int, tuple[str, ...]] | None = None) -> Callable[..., Any]:
+    """A stand-in for the known-answer gate: for ``value = v`` the checks ``failing[v]`` fail (none: the code passes) and
+    ``passing[v]`` were measured passing; the gate names both before it asks for a repair, as the real one does
+    (``Engine._oracle_failing``, ``Engine._oracle_passing``)."""
     async def gate(state: Any, py: Any, exec_env: Any, seed_path: Path) -> tuple[Any, Any, bool]:
         text = (eng.quest_root / "code" / "experiment.py").read_text(encoding="utf-8")
-        names = failing.get(int(text.split("value = ")[1].split()[0]), ())
+        value = int(text.split("value = ")[1].split()[0])
+        names = failing.get(value, ())
         if not names:
             return None, None, False
         eng._oracle_failing = names  # type: ignore[attr-defined]
+        eng._oracle_passing = (passing or {}).get(value, ())  # type: ignore[attr-defined]
         await eng._chat("repair the script so the checks pass", node="implement_oracle")
         raise AssertionError("the chat model was asked to repair the agent's code")
     return gate
@@ -1523,7 +1527,7 @@ def test_a_round_that_fixes_one_of_two_failing_known_answers_is_progress(tmp_pat
     agent = _Agent([_write(1), _write(2), _write(3)])
     eng = _engine(tmp_path, agent=agent)
     _no_code_checks(monkeypatch)
-    monkeypatch.setattr(eng, "_gate_pass", _gate_failing(eng, {1: ("lit", "limit"), 2: ("limit",)}))
+    monkeypatch.setattr(eng, "_gate_pass", _gate_failing(eng, {1: ("lit", "limit"), 2: ("limit",)}, {2: ("lit",)}))
     _first_write(eng, agent)
     out = asyncio.run(eng._agent_build({}, "python", {}, eng.quest_root / "code" / "experiment.py"))
     assert out == (None, None, False), "the round that fixed one check was progress, and the next one passed"
@@ -1531,6 +1535,18 @@ def test_a_round_that_fixes_one_of_two_failing_known_answers_is_progress(tmp_pat
     assert rounds[0]["checks"]["implement_oracle:lit"] is False and rounds[0]["checks"]["implement_oracle:limit"] is False
     assert rounds[1]["newly_passed"] == ["implement_oracle:lit"]
     assert ab.check_words("implement_oracle:lit") != "implement_oracle:lit"
+
+
+def test_a_known_answer_not_measured_passing_is_not_taken_for_fixed(tmp_path: Path, monkeypatch) -> None:  # noqa: ANN001
+    """A check that drops out of the gate's request without being measured passing (set aside, or the gate not reached)
+    is not progress."""
+    agent = _Agent([_write(1), _write(2)])
+    eng = _engine(tmp_path, agent=agent)
+    _no_code_checks(monkeypatch)
+    monkeypatch.setattr(eng, "_gate_pass", _gate_failing(eng, {1: ("lit", "limit"), 2: ("limit",)}))
+    _first_write(eng, agent)
+    stop, _code, _r = asyncio.run(eng._agent_build({}, "python", {}, eng.quest_root / "code" / "experiment.py"))
+    assert "made no check of FI's pass that failed before" in stop["exec_result"]["cannot_repair"]
 
 
 def test_a_round_that_fixes_no_failing_known_answer_still_stops(tmp_path: Path, monkeypatch) -> None:  # noqa: ANN001
@@ -1601,7 +1617,8 @@ def test_the_gate_is_told_when_no_round_of_the_agents_can_follow(tmp_path: Path,
     eng = _engine(tmp_path, agent=agent)
     _no_code_checks(monkeypatch)
     seen: list[tuple[int, bool]] = []
-    stand_in = _gate_failing(eng, {v: (f"check{v}",) for v in range(1, 6)})
+    stand_in = _gate_failing(eng, {v: (f"check{v}",) for v in range(1, 6)},
+                             {v: (f"check{v - 1}",) for v in range(2, 6)})
 
     async def gate(*a: Any) -> tuple[Any, Any, bool]:
         seen.append((eng._oracle_repairs_used, eng._no_agent_round_after))  # type: ignore[attr-defined]
