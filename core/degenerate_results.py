@@ -368,17 +368,7 @@ def expected_constants(protocol: dict[str, Any] | None, design: dict[str, Any] |
     rare event that did not happen in a small pilot, no failures). A name that is only
     an operand of a measure's expression (``abs(Ea_hat - Ea_polyfit)``) is not exempt: what the check measures is the
     expression, and ``Ea_hat`` in it is still the plan's own estimate."""
-    from . import oracle_check as _oracle
-
-    own = _own_estimates(protocol)
-    out: set[str] = set()
-    for o in _oracle.declared(protocol):
-        measure = str(o.get("measure") or "").strip()
-        if not _IDENT.fullmatch(measure):
-            continue
-        kind = _oracle.kind_of(o)
-        if kind in _EXPECTED_KINDS or (kind in _MEASURED_KINDS and measure not in own and _runs_on_fixed_inputs(o, protocol)):
-            out.add(measure)
+    out = _check_constants(protocol)
     from . import plausibility as _plausibility
 
     marked = [a.path for a in _plausibility.parse_assertions(design if isinstance(design, dict) else {}) if a.may_equal_bound]
@@ -393,6 +383,24 @@ def expected_constants(protocol: dict[str, Any] | None, design: dict[str, Any] |
     return out
 
 
+def _check_constants(protocol: dict[str, Any] | None) -> set[str]:
+    """What a declared check measures when the plan expects it to stay put: the bare-name measure of an invariant, symmetry or
+    second-implementation check, and of a special-case or published-value check on its own fixed inputs that the plan does
+    not list as an estimate of its own (the check part of :func:`expected_constants`)."""
+    from . import oracle_check as _oracle
+
+    own = _own_estimates(protocol)
+    out: set[str] = set()
+    for o in _oracle.declared(protocol):
+        measure = str(o.get("measure") or "").strip()
+        if not _IDENT.fullmatch(measure):
+            continue
+        kind = _oracle.kind_of(o)
+        if kind in _EXPECTED_KINDS or (kind in _MEASURED_KINDS and measure not in own and _runs_on_fixed_inputs(o, protocol)):
+            out.add(measure)
+    return out
+
+
 def expected_by_record(cells: list[dict[str, Any]], protocol: dict[str, Any] | None) -> set[str]:
     """Names the plan's own record says stay put, read with the run's settings (``cells``):
 
@@ -400,8 +408,10 @@ def expected_by_record(cells: list[dict[str, Any]], protocol: dict[str, Any] | N
       ``in_each_run`` axes (:func:`core.contract.varied_settings`) and every setting whose value differs between the run's
       settings (a search varies its settings without a grid). The plan says it does not change with them;
     * the bare-name measure of a declared known-answer check (``special_case`` / ``published_value``) whose value is, in every
-      run at every setting, the check's own expected value within its own tolerance (:func:`core.oracle_check.limit_of`): a
-      constant equal to the answer the plan expects is that answer, not a result that shows nothing."""
+      run at every setting that returned it, the check's own expected value within its own tolerance
+      (:func:`core.oracle_check.limit_of`): a constant equal to the answer the plan expects is that answer, not a result that
+      shows nothing. Read over the records that hold it: a check's number returned by the grid's settings and not by the
+      records of each compared value was judged as missing there, and a correct study was sent back for it."""
     from . import contract as _contract
     from . import oracle_check as _oracle
 
@@ -424,8 +434,8 @@ def expected_by_record(cells: list[dict[str, Any]], protocol: dict[str, Any] | N
         expected, limit, _mode = _oracle.limit_of(o)
         if expected is None or limit is None or not cells:
             continue
-        runs = [c.get("metrics", {}).get(measure) for c in cells]
-        if all(isinstance(r, list) and r and all(isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x)
+        runs = [c["metrics"][measure] for c in cells if measure in (c.get("metrics") or {})]
+        if runs and all(isinstance(r, list) and r and all(isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x)
                                                    and abs(x - expected) <= limit for x in r) for r in runs):
             out.add(measure)
     return out
@@ -486,8 +496,10 @@ def split_flat(quantities: list[QuantityProblem], protocol: dict[str, Any] | Non
     """``(judged, kept)``: a flat quantity is judged (sent back, then left out) only when the plan says it is estimated from
     the data (:func:`plan_estimates`, the same name matching as for a setting); any other flat quantity is kept and stated in
     the limitations from FI's record. A theory value, a design constant and a count are flat by nature, and a name the plan
-    never ties to the data is not a name FI can say is wrong."""
-    named = plan_estimates(protocol)
+    never ties to the data is not a name FI can say is wrong. A name matched only to what a check measures and the plan
+    expects to stay put (:func:`_check_constants`: the difference between two implementations) is not judged either: the
+    exemption took the exact name only, so a code that reported two variants of such a difference was sent back for them."""
+    named = plan_estimates(protocol) - _check_constants(protocol)
     judged = [q for q in quantities if any(q.name == n or _rs.names_setting(q.name, n) or _rs.names_setting(n, q.name) for n in named)]
     return judged, [q for q in quantities if q not in judged]
 
