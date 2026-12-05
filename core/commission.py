@@ -520,8 +520,10 @@ def too_long_problem(fit: dict[str, Any] | None, said: str) -> str:
                 f"{float(fit.get('margin') or SAFETY):g} times its timing"
                 + (f" and {plain_duration(kept)} of it kept for FI's check of the best design at finer settings"
                    if kept > 0 else ""))
-    return (f"the study the commission fixes cannot be done in the time allowed ({said or 'FI timed it as too long'}); "
-            "FI does not make a commissioned study smaller, so it is handed back")
+    # A commissioned grid is never cut; a commissioned search is cut to its time and stops here only when not even one
+    # design fits (core/run_checks.py ``_run_up_to_the_limit``), so the sentence claims neither.
+    return (f"the commissioned study cannot be done in the time allowed ({said or 'FI timed it as too long'}), "
+            "so it is handed back")
 
 
 def mismatch_reason(oracle: dict[str, Any], data: dict[str, Any]) -> str:
