@@ -78,6 +78,23 @@ async def test_the_search_is_given_the_evaluations_the_cost_model_says_fit(tmp_p
 
 
 @pytest.mark.asyncio
+async def test_a_commissioned_search_too_long_for_its_time_is_made_smaller_and_run_not_handed_back(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A commission fixes no search size, so the plan's 20,000 evaluations are the plan's own: FI lowers them to what its
+    cost model says fits and runs the search to its deadline, as without a commission, instead of handing the study back."""
+    from tests.test_commission import _commission
+
+    eng, runner, block = await _engine(tmp_path)
+    eng.config.commission = _commission(tmp_path / "commission")
+    cut, result = await _size(eng, runner, block, monkeypatch)
+    assert result is None and cut is not None, "the commissioned search stopped instead of running to its limit"
+    starts, per = _plan_budget(eng)
+    assert 0 < starts * per < 20000 and cut["evaluations_lowered_to"] == starts * per
+    assert runner.search_deadline_s is not None
+    assert not (eng.quest_root / "needs" / "STUCK.json").exists()
+
+
+@pytest.mark.asyncio
 async def test_the_check_reserve_is_the_finer_run_times_the_safety_factor_not_the_search_design(
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     eng, runner, cut, _ = await _sized(tmp_path, monkeypatch, per_eval=15.0, finer=45.0)

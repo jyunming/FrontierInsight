@@ -4358,8 +4358,12 @@ class RunChecksMixin:
         search runs its baseline, its coarse scan, its search and then FI's check, as it always does; the check keeps the
         time it needs (``reserve_s``, never more than half the limit) so the scan and the search cannot take all of it. The
         cut is kept in ``.fi/run_estimate.json`` (``truncated``); the paper and the quality report say what ran from FI's
-        records (:func:`core.disclosure.cut_short_text`). A commissioned study is never cut: it stops, and is handed back."""
-        if not _estimate.one_fits(one_s, limit_s) or getattr(self.config, "commission", None) is not None:  # type: ignore[attr-defined]
+        records (:func:`core.disclosure.cut_short_text`). What a commission fixes is never cut: a commissioned grid stops and
+        is handed back. A search's size (its starting points and evaluations) is never one of them: a commission has no key
+        for it, so it is the plan's own choice and runs up to the limit, as it does without a commission."""
+        if not _estimate.one_fits(one_s, limit_s):
+            return False
+        if kind != "search" and getattr(self.config, "commission", None) is not None:  # type: ignore[attr-defined]
             return False
         reserve = min(max(0.0, reserve_s), limit_s / 2.0)
         cut = {"kind": kind, "estimate_s": est.seconds * _estimate.SAFETY, "at_least": bool(est.at_least),
