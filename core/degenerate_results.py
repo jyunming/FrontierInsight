@@ -269,13 +269,14 @@ def quantity_problems(cells: list[dict[str, Any]], reported: set[str], exempt: s
     """The constant and the stuck quantities among those the analysis reported (``reported``: the keys it printed or wrote).
     A number per run is judged over the settings and a number per value over the settings and values, each over the records
     that hold it (:func:`core.in_run.groups`). With the ``protocol``, what its record says stays put at these settings
-    (:func:`expected_by_record`) is not judged."""
+    (:func:`expected_by_record`, read over each group's own records) is not judged."""
     from . import in_run as _in_run
 
-    if protocol is not None:
-        exempt = set(exempt) | expected_by_record(cells, protocol)
-
-    return [q for group in _in_run.groups(cells) for q in _quantity_problems_in(group, reported, exempt)]
+    # each group is judged and exempted over its own records: a group that lacks a check's number does not take the
+    # exemption from a group whose every record holds it at the check's answer
+    return [q for group in _in_run.groups(cells)
+            for q in _quantity_problems_in(group, reported, set(exempt) | (expected_by_record(cells, protocol, group)
+                                                                            if protocol is not None else set()))]
 
 
 def _quantity_problems_in(cells: list[dict[str, Any]], reported: set[str], exempt: set[str] | frozenset[str]
@@ -368,17 +369,7 @@ def expected_constants(protocol: dict[str, Any] | None, design: dict[str, Any] |
     rare event that did not happen in a small pilot, no failures). A name that is only
     an operand of a measure's expression (``abs(Ea_hat - Ea_polyfit)``) is not exempt: what the check measures is the
     expression, and ``Ea_hat`` in it is still the plan's own estimate."""
-    from . import oracle_check as _oracle
-
-    own = _own_estimates(protocol)
-    out: set[str] = set()
-    for o in _oracle.declared(protocol):
-        measure = str(o.get("measure") or "").strip()
-        if not _IDENT.fullmatch(measure):
-            continue
-        kind = _oracle.kind_of(o)
-        if kind in _EXPECTED_KINDS or (kind in _MEASURED_KINDS and measure not in own and _runs_on_fixed_inputs(o, protocol)):
-            out.add(measure)
+    out = _check_constants(protocol)
     from . import plausibility as _plausibility
 
     marked = [a.path for a in _plausibility.parse_assertions(design if isinstance(design, dict) else {}) if a.may_equal_bound]
@@ -393,16 +384,41 @@ def expected_constants(protocol: dict[str, Any] | None, design: dict[str, Any] |
     return out
 
 
-def expected_by_record(cells: list[dict[str, Any]], protocol: dict[str, Any] | None) -> set[str]:
+def _check_constants(protocol: dict[str, Any] | None) -> set[str]:
+    """What a declared check measures when the plan expects it to stay put: the bare-name measure of an invariant, symmetry or
+    second-implementation check, and of a special-case or published-value check on its own fixed inputs that the plan does
+    not list as an estimate of its own (the check part of :func:`expected_constants`)."""
+    from . import oracle_check as _oracle
+
+    own = _own_estimates(protocol)
+    out: set[str] = set()
+    for o in _oracle.declared(protocol):
+        measure = str(o.get("measure") or "").strip()
+        if not _IDENT.fullmatch(measure):
+            continue
+        kind = _oracle.kind_of(o)
+        if kind in _EXPECTED_KINDS or (kind in _MEASURED_KINDS and measure not in own and _runs_on_fixed_inputs(o, protocol)):
+            out.add(measure)
+    return out
+
+
+def expected_by_record(cells: list[dict[str, Any]], protocol: dict[str, Any] | None,
+                       records: list[dict[str, Any]] | None = None) -> set[str]:
     """Names the plan's own record says stay put, read with the run's settings (``cells``):
 
     * a declared result whose ``depends_on`` (a list, empty too) names none of the settings that vary: the study's ``grid`` and
       ``in_each_run`` axes (:func:`core.contract.varied_settings`) and every setting whose value differs between the run's
       settings (a search varies its settings without a grid). The plan says it does not change with them;
     * the bare-name measure of a declared known-answer check (``special_case`` / ``published_value``) whose value is, in every
-      run at every setting, the check's own expected value within its own tolerance (:func:`core.oracle_check.limit_of`): a
-      constant equal to the answer the plan expects is that answer, not a result that shows nothing."""
+      run at every setting that returned it, the check's own expected value within its own tolerance
+      (:func:`core.oracle_check.limit_of`): a constant equal to the answer the plan expects is that answer, not a result that
+      shows nothing. Read over the records that hold it: a check's number returned by the grid's settings and not by the
+      records of each compared value was judged as missing there, and a correct study was sent back for it.
+
+    ``records`` (default ``cells``) are the records a check's number is read from, for one group of them; which settings
+    vary is always read over all of ``cells``."""
     from . import contract as _contract
+    from . import in_run as _in_run
     from . import oracle_check as _oracle
 
     p = protocol if isinstance(protocol, dict) else {}
@@ -422,9 +438,15 @@ def expected_by_record(cells: list[dict[str, Any]], protocol: dict[str, Any] | N
         if not (_IDENT.fullmatch(measure) and _oracle.kind_of(o) in _MEASURED_KINDS):
             continue
         expected, limit, _mode = _oracle.limit_of(o)
-        if expected is None or limit is None or not cells:
+        held_in = cells if records is None else records
+        if expected is None or limit is None or not held_in:
             continue
-        runs = [c.get("metrics", {}).get(measure) for c in cells]
+        # each group of records (core/in_run.py::groups) that holds the measure holds it in every record: a measure
+        # missing from some records of a group is not read as that group's constant
+        held = [g for g in _in_run.groups(held_in) if any(measure in (c.get("metrics") or {}) for c in g)]
+        if not held or any(measure not in (c.get("metrics") or {}) for g in held for c in g):
+            continue
+        runs = [c["metrics"][measure] for g in held for c in g]
         if all(isinstance(r, list) and r and all(isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x)
                                                    and abs(x - expected) <= limit for x in r) for r in runs):
             out.add(measure)
@@ -481,13 +503,23 @@ def plan_estimates(protocol: dict[str, Any] | None) -> set[str]:
     return out
 
 
+def _depends_on_settings(protocol: dict[str, Any] | None) -> set[str]:
+    """The plan's results that it says depend on at least one setting (a non-empty ``depends_on``): a name the plan also gives
+    a check is still the plan's estimate."""
+    p = protocol if isinstance(protocol, dict) else {}
+    return {str(m["id"]) for m in p.get("metrics") if isinstance(m, dict) and m.get("id")
+            and isinstance(m.get("depends_on"), list) and m["depends_on"]} if isinstance(p.get("metrics"), list) else set()
+
+
 def split_flat(quantities: list[QuantityProblem], protocol: dict[str, Any] | None
                ) -> tuple[list[QuantityProblem], list[QuantityProblem]]:
     """``(judged, kept)``: a flat quantity is judged (sent back, then left out) only when the plan says it is estimated from
     the data (:func:`plan_estimates`, the same name matching as for a setting); any other flat quantity is kept and stated in
     the limitations from FI's record. A theory value, a design constant and a count are flat by nature, and a name the plan
-    never ties to the data is not a name FI can say is wrong."""
-    named = plan_estimates(protocol)
+    never ties to the data is not a name FI can say is wrong. A name matched only to what a check measures and the plan
+    expects to stay put (:func:`_check_constants`: the difference between two implementations) is not judged either: the
+    exemption took the exact name only, so a code that reported two variants of such a difference was sent back for them."""
+    named = plan_estimates(protocol) - (_check_constants(protocol) - _depends_on_settings(protocol))
     judged = [q for q in quantities if any(q.name == n or _rs.names_setting(q.name, n) or _rs.names_setting(n, q.name) for n in named)]
     return judged, [q for q in quantities if q not in judged]
 

@@ -698,3 +698,76 @@ def test_a_constant_that_depends_only_on_settings_that_never_vary_is_not_flagged
     cells = _search_cells(gain=lambda r: 3 * r, from_fixed=2.0, undeclared=2.0)
     names = REPORTED | {"from_fixed", "undeclared"}
     assert _after_record(cells, plan, names) == [("undeclared", "constant")], "no depends_on: judged as before"
+
+
+def _with_values(grid: list[dict[str, Any]], **per_value: Any) -> list[dict[str, Any]]:
+    """The grid's records and, for each, two records of values compared inside the run (``level``) holding ``per_value``."""
+    out = list(grid)
+    for c in grid:
+        for k in (1, 2):
+            out.append({"cell": dict(c["cell"]), "level": {"K": k},
+                        "metrics": {n: [fn(c["cell"]["rate"]) * k if callable(fn) else fn] for n, fn in per_value.items()}})
+    return out
+
+
+def test_a_known_answer_measure_returned_only_by_the_grids_settings_is_judged_where_it_is_returned() -> None:
+    """A real study's check number came back from its grid settings only, constant at the check's answer; the records of
+    each compared value had none of it, and the study was sent back as if it showed nothing."""
+    cells = _with_values(_search_cells(gain=lambda r: 3 * r, at_origin=1.0), loss=lambda r: r + 1)
+    assert "at_origin" in dr.expected_by_record(cells, SEARCH_PLAN)
+    assert _after_record(cells, SEARCH_PLAN, REPORTED | {"at_origin"}) == []
+    off = _with_values(_search_cells(gain=lambda r: 3 * r, at_origin=1.5), loss=lambda r: r + 1)
+    assert _after_record(off, SEARCH_PLAN, REPORTED | {"at_origin"}) == [("at_origin", "constant")], "known positive"
+
+
+IMPL_PLAN = {"metrics": [{"id": "gain", "depends_on": ["rate"]}, {"id": "impl_diff", "depends_on": []}],
+             "oracles": [{"name": "loop vs vectorised", "kind": "second_implementation", "measure": "impl_diff",
+                          "expected": 0, "tolerance": 0}]}
+
+
+def test_variants_of_a_difference_the_plan_expects_to_stay_zero_are_kept_not_sent_back() -> None:
+    """A real study's code reported two variants of its second-implementation difference (0 everywhere); the exact name was
+    exempt, the variants were matched to it and sent back."""
+    cells = _search_cells(gain=lambda r: 3 * r, impl_diff_n=0.0, impl_diff_fdp=0.0)
+    judged, kept = dr.split_flat(dr.quantity_problems(cells, REPORTED | {"impl_diff_n", "impl_diff_fdp"},
+                                                      dr.expected_constants(IMPL_PLAN), IMPL_PLAN), IMPL_PLAN)
+    assert judged == [] and sorted(q.name for q in kept) == ["impl_diff_fdp", "impl_diff_n"]
+    flat_estimate = _search_cells(gain=2.0, loss=lambda r: r + 1)
+    assert [q.name for q in dr.split_flat(dr.quantity_problems(flat_estimate, REPORTED, dr.expected_constants(IMPL_PLAN),
+                                                                IMPL_PLAN), IMPL_PLAN)[0]] == ["gain"], "known positive"
+
+
+def test_a_known_answer_measure_missing_from_some_records_of_a_group_is_not_exempt() -> None:
+    grid = _search_cells(gain=lambda r: 3 * r)
+    for c in grid[:5]:
+        c["metrics"]["at_origin"] = [1.0]
+    assert "at_origin" not in dr.expected_by_record(grid, SEARCH_PLAN)
+
+
+def test_a_variant_of_a_name_the_plan_says_depends_on_a_setting_is_still_sent_back() -> None:
+    """A plan that gives one name both to a result depending on a setting and to a check's measure: the result's variants
+    are still the plan's estimate."""
+    plan = {"metrics": [{"id": "score", "depends_on": ["rate"]}],
+            "oracles": [{"name": "two versions agree", "kind": "second_implementation", "measure": "score",
+                         "expected": 0, "tolerance": 0}]}
+    cells = _search_cells(gain=lambda r: 3 * r, score_n=2.0)
+    judged, _kept = dr.split_flat(dr.quantity_problems(cells, REPORTED | {"score_n"}, dr.expected_constants(plan), plan), plan)
+    assert [q.name for q in judged] == ["score_n"]
+
+
+def test_a_group_missing_a_checks_number_does_not_take_the_exemption_from_a_whole_group() -> None:
+    grid = _search_cells(gain=lambda r: 3 * r, at_origin=1.0)
+    cells = _with_values(grid, loss=lambda r: r + 1)
+    next(c for c in cells if c.get("level"))["metrics"]["at_origin"] = [1.0]
+    assert _after_record(cells, SEARCH_PLAN, REPORTED | {"at_origin"}) == []
+
+
+def test_a_setting_varied_only_in_another_group_still_makes_a_result_depending_on_it_judged() -> None:
+    """The settings that vary are read over all the run's records: the records of each compared value hold one value of
+    the setting a result depends on, and that result, flat there, is still judged."""
+    plan = {"metrics": [{"id": "score", "depends_on": ["rate"]}]}
+    grid = [{"cell": {"rate": r}, "metrics": {"gain": [float(r)]}} for r in (1, 2, 3)]
+    per_value = [{"cell": {"rate": 1}, "level": {"method": m}, "metrics": {"score": [2.0], "loss": [float(i)]}}
+                 for i, m in enumerate(("a", "b", "c"), 1)]
+    found = dr.quantity_problems(grid + per_value, {"score", "loss", "gain"}, set(), plan)
+    assert [(q.name, q.kind) for q in found] == [("score", "constant")]
