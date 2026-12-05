@@ -2436,8 +2436,8 @@ class RunChecksMixin:
                     study = whole if whole is not None else est
                     if left_s < limit_s and _estimate.known_too_long(study, left_s):
                         # The rounds spent the step's time and the study no longer fits what is left of it. Only a
-                        # compute step has less left than its limit, and a step is always commissioned, which is never
-                        # cut (_run_up_to_the_limit): it stops and is handed back.
+                        # compute step has less left than its limit; it stops and is handed back here, although a
+                        # commissioned search that never fitted is cut to its time (_run_up_to_the_limit): backlog item.
                         return self._stop_too_long(
                             f"the search's coarse scan and its {search_n:,} evaluations would take "
                             f"{'at least ' if study.at_least else 'about '}"
@@ -4345,7 +4345,7 @@ class RunChecksMixin:
                 f"{_estimate.plain_duration(est.seconds * _estimate.SAFETY)}{at_once}, more than the "
                 f"{_estimate.plain_duration(limit_s)} allowed, and only {n:,} of them fit, fewer than one in ten; "
                 + ("FI asks the plan once for a study that fits before it runs only a part of this one" if asks else
-                   "a commissioned study is not made smaller, so it is handed back"))
+                   "a commissioned grid of settings is not made smaller, so it is handed back"))
 
     def _run_up_to_the_limit(self, runner: Any, est: _estimate.Estimate, limit_s: float, one_s: float | None, *, kind: str,
                              base: dict[str, Any] | None = None, planned: dict[str, Any] | None = None,
