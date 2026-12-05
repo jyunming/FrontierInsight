@@ -2436,8 +2436,8 @@ class RunChecksMixin:
                     study = whole if whole is not None else est
                     if left_s < limit_s and _estimate.known_too_long(study, left_s):
                         # The rounds spent the step's time and the study no longer fits what is left of it. Only a
-                        # compute step has less left than its limit, and a step is always commissioned, which is never
-                        # cut (_run_up_to_the_limit): it stops and is handed back.
+                        # compute step has less left than its limit; it stops and is handed back here, although a
+                        # commissioned search that never fitted is cut to its time (_run_up_to_the_limit): backlog item.
                         return self._stop_too_long(
                             f"the search's coarse scan and its {search_n:,} evaluations would take "
                             f"{'at least ' if study.at_least else 'about '}"
@@ -4345,7 +4345,7 @@ class RunChecksMixin:
                 f"{_estimate.plain_duration(est.seconds * _estimate.SAFETY)}{at_once}, more than the "
                 f"{_estimate.plain_duration(limit_s)} allowed, and only {n:,} of them fit, fewer than one in ten; "
                 + ("FI asks the plan once for a study that fits before it runs only a part of this one" if asks else
-                   "a commissioned study is not made smaller, so it is handed back"))
+                   "a commissioned grid of settings is not made smaller, so it is handed back"))
 
     def _run_up_to_the_limit(self, runner: Any, est: _estimate.Estimate, limit_s: float, one_s: float | None, *, kind: str,
                              base: dict[str, Any] | None = None, planned: dict[str, Any] | None = None,
@@ -4358,8 +4358,12 @@ class RunChecksMixin:
         search runs its baseline, its coarse scan, its search and then FI's check, as it always does; the check keeps the
         time it needs (``reserve_s``, never more than half the limit) so the scan and the search cannot take all of it. The
         cut is kept in ``.fi/run_estimate.json`` (``truncated``); the paper and the quality report say what ran from FI's
-        records (:func:`core.disclosure.cut_short_text`). A commissioned study is never cut: it stops, and is handed back."""
-        if not _estimate.one_fits(one_s, limit_s) or getattr(self.config, "commission", None) is not None:  # type: ignore[attr-defined]
+        records (:func:`core.disclosure.cut_short_text`). What a commission fixes is never cut: a commissioned grid stops and
+        is handed back. A search's size (its starting points and evaluations) is never one of them: a commission has no key
+        for it, so it is the plan's own choice and runs up to the limit, as it does without a commission."""
+        if not _estimate.one_fits(one_s, limit_s):
+            return False
+        if kind != "search" and getattr(self.config, "commission", None) is not None:  # type: ignore[attr-defined]
             return False
         reserve = min(max(0.0, reserve_s), limit_s / 2.0)
         cut = {"kind": kind, "estimate_s": est.seconds * _estimate.SAFETY, "at_least": bool(est.at_least),

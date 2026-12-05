@@ -2433,7 +2433,8 @@ class AnalyzeStageMixin:
             # results hold, so the reason the quest reports is the one that stopped it.
             why = str(exec_result[stopped])  # type: ignore[index]
             fit = exec_result.get("too_long_fit") if stopped == "too_long" else None  # type: ignore[union-attr]
-            # A commissioned study's scope is not FI's to make smaller: it is handed back instead (_node_stuck_no_findings).
+            # A commissioned study's scope is not FI's to make smaller: it is handed back instead (_node_stuck_no_findings);
+            # a commissioned search that does not fit is cut to its time before this (_run_up_to_the_limit).
             if (isinstance(fit, dict) and int(state.get("evidence_fit_redesigns") or 0) < 1
                     and int(state.get("iteration", 0) or 0) == 0 and _plan.plan_path(self.quest_root).is_file()
                     and not self._commissioned()):  # type: ignore[attr-defined]

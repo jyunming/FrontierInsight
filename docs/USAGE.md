@@ -352,7 +352,7 @@ failure:
 doubts: []
 ```
 
-FI runs the study as written and never changes it. It does not search the literature: it reads only the full texts the commission gives. A study that cannot be done in the time allowed is handed back (`needs/STUCK.json`, `return_reason` first), not made smaller. A quest started before commissions existed is not resumed (the CLI says so and points to `fi new`); reading it (`--trace`, `--why`, `--quality`) still works. Every example under `examples/` has a `commission.yaml` beside its config.
+FI runs the study as written and never changes it. It does not search the literature: it reads only the full texts the commission gives. A study that cannot be done in the time allowed is handed back (`needs/STUCK.json`, `return_reason` first), not made smaller; the one exception is a search for the best design, whose number of evaluations the commission does not set: FI makes the search smaller to fit and runs it to the time limit, and the paper says so. A quest started before commissions existed is not resumed (the CLI says so and points to `fi new`); reading it (`--trace`, `--why`, `--quality`) still works. Every example under `examples/` has a `commission.yaml` beside its config.
 
 ## YAML config schema
 
