@@ -197,6 +197,22 @@ def second_versions_agreed(quest_root: Path) -> dict[str, bool]:
     return out
 
 
+#: The repair the known-answer gate asks for (``Engine._oracle_gate``). In agent mode each check it sends back is judged on
+#: its own (``implement_oracle:<check>``: False when sent back, True only when the gate measured it passing), and every
+#: round it sent back uses one of the gate's repairs (:func:`oracle_rounds`).
+ORACLE_NODE = "implement_oracle"
+
+
+def oracle_rounds(quest_root: Path, before: int | None = None) -> int:
+    """How many judged rounds (before round ``before``, when given) the known-answer gate sent back to the agent: each is
+    one repair of the gate's
+    ``engine.oracle_repair_attempts``. The gate runs again in every round with its count afresh, so without this an agent
+    was sent the same failing check round after round and the gate's own end (FI's referee, then going on with the check
+    marked unconfirmed) was never reached: a study stopped as "no progress" on a check the plan had worked out itself."""
+    return sum(1 for n, checks in judged_rounds(quest_root) if before is None or n < before
+               if any(v is False and c.partition(":")[0] == ORACLE_NODE for c, v in checks.items()))
+
+
 #: The checks before the run that send the code back (``exec_result["check"]`` of ``Engine._code_review_failed_run``):
 #: ``before_run:<check>``, each its own check; ``before_run`` alone for one that does not name itself.
 BEFORE_RUN = "before_run"
@@ -720,7 +736,16 @@ class AgentBuildMixin:
         try:
             stop, oracle_code, repaired = await self._gate_pass(state, py, exec_env, seed_path)  # type: ignore[attr-defined]
         except RepairForAgent as asked:
-            checks[asked.check] = False
+            # The known-answer gate names the checks it sends back: each is judged on its own, so a round that fixes one of
+            # two is progress (one check for the whole gate stopped a study whose round had fixed one of its two).
+            sent = getattr(self, "_oracle_failing", ()) if asked.node == ORACLE_NODE else ()
+            for name in sent or (asked.check,):
+                checks[f"{ORACLE_NODE}:{name}" if sent else name] = False
+            if sent:
+                # a known-answer check counts as fixed only when the gate measured it passing, never by its absence (a
+                # round stopped before the gate, or a check set aside, has not fixed it)
+                for name in getattr(self, "_oracle_passing", ()):
+                    checks.setdefault(f"{ORACLE_NODE}:{name}", True)
             found.append(f"{asked.what} did not pass.")
             found.extend(without_numbers(line) for line in lines.lines[-6:])
             stop = None
@@ -791,7 +816,20 @@ class AgentBuildMixin:
         while True:
             if layout is not None and self._script_layout(state) != layout:  # type: ignore[attr-defined]
                 return LAYOUT_CHANGED, None, False
-            passed, found, checks = await self._agent_judge(state, py, exec_env, seed_path)
+            # the known-answer gate's repairs the rounds before this one used (a round judged again on a resume is not one)
+            used = oracle_rounds(self.quest_root, before=coder.rounds_made())  # type: ignore[attr-defined]
+            # No round of the agent's can follow this judgement (the same limits as the stop below): a repair the gate asked
+            # for now could only end the study, so the gate takes its own end instead (a real study's last fix round was
+            # spent while the gate still had a repair to ask for, and the study stopped on a check the plan worked out).
+            last = (coder.fixes_left() <= 0 or fixes_before_the_run(self.quest_root) >= FIX_ROUNDS  # type: ignore[attr-defined]
+                    or seconds_used(self.quest_root) >= TOTAL_S)  # type: ignore[attr-defined]
+            try:
+                self._oracle_repairs_used, self._no_agent_round_after = used, last  # type: ignore[attr-defined]
+                passed, found, checks = await self._agent_judge(state, py, exec_env, seed_path)
+            finally:
+                # this judgement's only: a gate run after the loop (a check run again later) counts from the record
+                self._oracle_repairs_used = None  # type: ignore[attr-defined]
+                self._no_agent_round_after = False  # type: ignore[attr-defined]
             if passed is None:
                 checks = {**second_versions_agreed(self.quest_root), **checks}  # type: ignore[attr-defined]
             n = coder.rounds_made()

@@ -1498,3 +1498,166 @@ def test_a_repair_after_the_freeze_stopped_at_its_limit_starts_no_round_once_the
     assert len(agent.prompts) == 2, "the stopped repair round, and no round after it"
     said = patch["exec_give_up_reason"]
     assert f"its {ab.TOTAL_S // 60} minutes for the code are used" in said and "stopped at its limit" in said
+
+
+# --- the known-answer gate in agent mode -----------------------------------------------------------------------------------
+
+
+def _gate_failing(eng: Engine, failing: dict[int, tuple[str, ...]],
+                  passing: dict[int, tuple[str, ...]] | None = None) -> Callable[..., Any]:
+    """A stand-in for the known-answer gate: for ``value = v`` the checks ``failing[v]`` fail (none: the code passes) and
+    ``passing[v]`` were measured passing; the gate names both before it asks for a repair, as the real one does
+    (``Engine._oracle_failing``, ``Engine._oracle_passing``)."""
+    async def gate(state: Any, py: Any, exec_env: Any, seed_path: Path) -> tuple[Any, Any, bool]:
+        text = (eng.quest_root / "code" / "experiment.py").read_text(encoding="utf-8")
+        value = int(text.split("value = ")[1].split()[0])
+        names = failing.get(value, ())
+        if not names:
+            return None, None, False
+        eng._oracle_failing = names  # type: ignore[attr-defined]
+        eng._oracle_passing = (passing or {}).get(value, ())  # type: ignore[attr-defined]
+        await eng._chat("repair the script so the checks pass", node="implement_oracle")
+        raise AssertionError("the chat model was asked to repair the agent's code")
+    return gate
+
+
+def test_a_round_that_fixes_one_of_two_failing_known_answers_is_progress(tmp_path: Path, monkeypatch) -> None:  # noqa: ANN001
+    """A real study stopped as "no progress" after a round that fixed one of its two failing known-answer checks: the gate
+    was one check for the agent, failing in both rounds."""
+    agent = _Agent([_write(1), _write(2), _write(3)])
+    eng = _engine(tmp_path, agent=agent)
+    _no_code_checks(monkeypatch)
+    monkeypatch.setattr(eng, "_gate_pass", _gate_failing(eng, {1: ("lit", "limit"), 2: ("limit",)}, {2: ("lit",)}))
+    _first_write(eng, agent)
+    out = asyncio.run(eng._agent_build({}, "python", {}, eng.quest_root / "code" / "experiment.py"))
+    assert out == (None, None, False), "the round that fixed one check was progress, and the next one passed"
+    rounds = ac.AgentCoder(eng.quest_root, agent).load()["rounds"]
+    assert rounds[0]["checks"]["implement_oracle:lit"] is False and rounds[0]["checks"]["implement_oracle:limit"] is False
+    assert rounds[1]["newly_passed"] == ["implement_oracle:lit"]
+    assert ab.check_words("implement_oracle:lit") != "implement_oracle:lit"
+
+
+def test_a_known_answer_not_measured_passing_is_not_taken_for_fixed(tmp_path: Path, monkeypatch) -> None:  # noqa: ANN001
+    """A check that drops out of the gate's request without being measured passing (set aside, or the gate not reached)
+    is not progress."""
+    agent = _Agent([_write(1), _write(2)])
+    eng = _engine(tmp_path, agent=agent)
+    _no_code_checks(monkeypatch)
+    monkeypatch.setattr(eng, "_gate_pass", _gate_failing(eng, {1: ("lit", "limit"), 2: ("limit",)}))
+    _first_write(eng, agent)
+    stop, _code, _r = asyncio.run(eng._agent_build({}, "python", {}, eng.quest_root / "code" / "experiment.py"))
+    assert "made no check of FI's pass that failed before" in stop["exec_result"]["cannot_repair"]
+
+
+def test_a_round_that_fixes_no_failing_known_answer_still_stops(tmp_path: Path, monkeypatch) -> None:  # noqa: ANN001
+    agent = _Agent([_write(1), _write(2)])
+    eng = _engine(tmp_path, agent=agent)
+    _no_code_checks(monkeypatch)
+    monkeypatch.setattr(eng, "_gate_pass", _gate_failing(eng, {1: ("lit", "limit"), 2: ("lit", "limit")}))
+    _first_write(eng, agent)
+    stop, _code, _r = asyncio.run(eng._agent_build({}, "python", {}, eng.quest_root / "code" / "experiment.py"))
+    assert "made no check of FI's pass that failed before" in stop["exec_result"]["cannot_repair"]
+
+
+def test_the_known_answer_repairs_are_counted_over_the_agents_rounds() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d)
+        (root / ".fi").mkdir()
+        rounds = [{"n": 1, "checks": {"implement_oracle:a": False, "implement_oracle:b": False}},
+                  {"n": 2, "checks": {"implement_oracle": False}},
+                  {"n": 3, "checks": {"implement_seed": False}},
+                  {"n": 4, "checks": {"implement_oracle:a": None}}]
+        (root / ".fi" / "agent_coder.json").write_text(json.dumps({"rounds": rounds}), encoding="utf-8")
+        assert ab.oracle_rounds(root) == 2
+        assert ab.oracle_rounds(root, before=2) == 1, "a round judged again on a resume is not counted"
+
+
+_FAILING_CELL = "def run_cell(cell):\n    return {\"y\": 0.5}\n"
+_LIT = {"name": "lit", "kind": "special_case", "check": "y at the reference case", "expected": 1.0, "tolerance": 0.01,
+        "case": {"dt": 0.1}, "measure": "y", "reference": "a published table of y for this case"}
+
+
+def _agent_gate_engine(tmp_path: Path, earlier: list[dict[str, Any]]) -> Engine:
+    from tests.test_known_answer_self_checks import _Model, _config
+
+    eng = Engine(_config(tmp_path, code_writer="agent"))
+    eng._client = _Model()  # type: ignore[assignment]
+    assert eng._repairs_go_to == "agent"
+    (eng.quest_root / ".fi").mkdir(parents=True, exist_ok=True)
+    (eng.quest_root / ".fi" / "agent_coder.json").write_text(json.dumps({"rounds": earlier}), encoding="utf-8")
+    return eng
+
+
+def test_in_agent_mode_a_known_answer_still_failing_after_its_repairs_goes_on_marked_unconfirmed(tmp_path: Path) -> None:
+    """Each of the agent's rounds ran the gate afresh with both its repairs left: a real study was told "repair 1 of 2"
+    twice and never reached the gate's own end (FI's referee, then going on with the check marked unconfirmed)."""
+    from tests.test_known_answer_self_checks import _gate, _record
+
+    eng = _agent_gate_engine(tmp_path, [{"n": 1, "checks": {"implement_oracle:lit": False}},
+                                        {"n": 2, "checks": {"implement_oracle:lit": False}}])
+    asyncio.run(_gate(eng, [_LIT], _FAILING_CELL))
+    record = _record(eng)
+    assert record["status"] == "went_on_failing" and record["went_on"][0]["by"] == "automatic"
+    assert record["attempts"][-1]["judged"][0]["passed_by_engine"] is False, "the check stays failed"
+
+
+def test_in_agent_mode_a_known_answer_goes_on_marked_unconfirmed_when_the_agent_has_no_round_left(tmp_path: Path) -> None:
+    """A real study's last fix round was spent while the gate still had a repair to ask for: the repair could only end the
+    study, so the gate takes its own end instead."""
+    from tests.test_known_answer_self_checks import _gate, _record
+
+    eng = _agent_gate_engine(tmp_path, [{"n": 1, "checks": {"implement_oracle:lit": False}}])
+    eng._no_agent_round_after = True  # type: ignore[attr-defined]
+    asyncio.run(_gate(eng, [_LIT], _FAILING_CELL))
+    assert _record(eng)["status"] == "went_on_failing"
+
+
+def test_the_gate_is_told_when_no_round_of_the_agents_can_follow(tmp_path: Path, monkeypatch) -> None:  # noqa: ANN001
+    agent = _Agent([_write(1), _write(2), _write(3), _write(4), _write(5)])
+    eng = _engine(tmp_path, agent=agent)
+    _no_code_checks(monkeypatch)
+    seen: list[tuple[int, bool]] = []
+    stand_in = _gate_failing(eng, {v: (f"check{v}",) for v in range(1, 6)},
+                             {v: (f"check{v - 1}",) for v in range(2, 6)})
+
+    async def gate(*a: Any) -> tuple[Any, Any, bool]:
+        seen.append((eng._oracle_repairs_used, eng._no_agent_round_after))  # type: ignore[attr-defined]
+        return await stand_in(*a)
+
+    monkeypatch.setattr(eng, "_gate_pass", gate)
+    _first_write(eng, agent)
+    stop, _code, _r = asyncio.run(eng._agent_build({}, "python", {}, eng.quest_root / "code" / "experiment.py"))
+    assert f"its {ab.FIX_ROUNDS} round(s) of fixes before the run are used" in stop["exec_result"]["cannot_repair"]
+    assert seen == [(k, k == ab.FIX_ROUNDS) for k in range(ab.FIX_ROUNDS + 1)], seen
+
+
+def test_a_known_answer_that_measured_nothing_is_named_with_the_failing_ones(tmp_path: Path) -> None:
+    """A check that stops being measured is not taken for fixed: the gate names it among the checks it sends back."""
+    from tests.test_known_answer_self_checks import _gate
+
+    eng = _agent_gate_engine(tmp_path, [])
+    unmeasured = {**_LIT, "name": "gone", "measure": "z"}
+    with pytest.raises(RepairForAgent):
+        asyncio.run(_gate(eng, [_LIT, unmeasured], _FAILING_CELL))
+    assert eng._oracle_failing == ("gone", "lit")  # type: ignore[attr-defined]
+
+
+def test_the_rounds_count_is_not_left_for_a_gate_run_after_the_loop(tmp_path: Path, monkeypatch) -> None:  # noqa: ANN001
+    agent = _Agent([_write(1)])
+    eng = _engine(tmp_path, agent=agent)
+    _no_code_checks(monkeypatch)
+    monkeypatch.setattr(eng, "_gate_pass", _gate_failing(eng, {}))
+    _first_write(eng, agent)
+    assert asyncio.run(eng._agent_build({}, "python", {}, eng.quest_root / "code" / "experiment.py")) == (None, None, False)
+    assert eng._oracle_repairs_used is None and eng._no_agent_round_after is False  # type: ignore[attr-defined]
+
+
+def test_in_agent_mode_a_failing_known_answer_with_a_repair_left_is_sent_to_the_agent(tmp_path: Path) -> None:
+    """The known positive: one repair used, one left, so the failing check goes back to the agent, by name."""
+    from tests.test_known_answer_self_checks import _gate
+
+    eng = _agent_gate_engine(tmp_path, [{"n": 1, "checks": {"implement_oracle:lit": False}}])
+    with pytest.raises(RepairForAgent) as asked:
+        asyncio.run(_gate(eng, [_LIT], _FAILING_CELL))
+    assert asked.value.node == "implement_oracle" and eng._oracle_failing == ("lit",)  # type: ignore[attr-defined]
+    assert "asking for a repair (2 of 2)" in (eng.quest_root / ".fi" / "run.log").read_text(encoding="utf-8")

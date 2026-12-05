@@ -30,7 +30,7 @@ from .engine_base import (  # noqa: F401
 
 from dataclasses import replace as _dc_replace
 
-from .agent_build import SECOND_VERSION_REPAIR, RepairForAgent
+from .agent_build import SECOND_VERSION_REPAIR, RepairForAgent, oracle_rounds
 
 
 def _defined_functions(module: Path) -> dict[str, str]:
@@ -4836,6 +4836,16 @@ class CodeStageMixin:
         # together, a quest that first needed its plan completed, then its FI_ORACLE branch added, had no repair left
         # for the numerical problem that only showed once the checks finally ran.
         plans_left, repairs_left, call_failures_left = budget, budget, 1
+        if self._repairs_go_to == "agent":
+            # The coding agent's code: this gate runs again in each of its rounds, so the repairs are counted over the
+            # rounds it sent back (core/agent_build.py::oracle_rounds). Once they are used, a check still failing goes the
+            # way it does with the chat writer: FI's referee, then on with the check marked unconfirmed.
+            used = getattr(self, "_oracle_repairs_used", None)
+            repairs_left = max(0, budget - (oracle_rounds(self.quest_root) if used is None else int(used)))
+            if getattr(self, "_no_agent_round_after", False):
+                repairs_left = 0  # the agent has no round left to make a repair in: one asked for now would end the study
+        self._oracle_failing: tuple[str, ...] = ()  # the checks the last repair request sent back (agent mode judges each)
+        self._oracle_passing: tuple[str, ...] = ()  # and the checks it measured passing
         # A repair whose code cannot be used (it does not parse, or lacks the function FI calls) changed nothing: not
         # counted as one of the repairs, once per gate run (a second one is, so the loop stays bounded).
         unusable_left = 1
@@ -5060,6 +5070,11 @@ class CodeStageMixin:
                 "[oracle] %d problem(s): %s; asking for a repair (%d of %d)",
                 len(to_fix), "; ".join(to_fix), budget - repairs_left + 1, budget,
             )
+            self._oracle_failing = tuple(sorted({str(j.get("name")) for j in judged_now if j.get("name")
+                                                 and j.get("passed_by_engine") is not True
+                                                 and str(j.get("name")) not in disputed + aside}))
+            self._oracle_passing = tuple(sorted({str(j.get("name")) for j in judged_now
+                                                 if j.get("name") and j.get("passed_by_engine") is True}))
             code_before, new_code_before = seed_path.read_text(encoding="utf-8"), new_code
             package_before = self._package_snapshot()
             hints = self._multiple_hints(oracles, measured_to_fix, attempts[-1], hinted)
