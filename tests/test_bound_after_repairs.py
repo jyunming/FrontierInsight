@@ -334,9 +334,19 @@ async def test_a_finished_run_is_not_thrown_away_for_a_repair_that_has_no_time_t
     eng._time_left_s = lambda: 30.0  # type: ignore[method-assign]
     state = _state(_design(physical=False), RESULT, iters=0)
     state["exec_result"]["duration_s"] = 556.0
-    await eng._node_execute_reflect(state)
+    patch = await eng._node_execute_reflect(state)
     assert eng._client.chat.await_count == 0  # no repair asked of the model
     assert "yield_frac" in _kept(eng.quest_root) and "drift_rate" in _kept(eng.quest_root)
+    # and the run goes on to the analysis, not back to run the same code again
+    assert eng._route_after_execute_reflect({**state, **(patch or {})}) == "proceed"
+    # a value beyond a physical bound is left out and the run goes on too
+    phys = _engine(tmp_path / "phys")
+    phys._time_left_s = lambda: 30.0  # type: ignore[method-assign]
+    state = _state(_design(physical=True), RESULT, iters=0)
+    state["exec_result"]["duration_s"] = 556.0
+    patch = await phys._node_execute_reflect(state)
+    assert "yield_frac" in rc.left_out_by_record(phys.quest_root)
+    assert phys._route_after_execute_reflect({**state, **(patch or {})}) == "proceed"
 
     roomy = _engine(tmp_path / "roomy")
     roomy._time_left_s = lambda: 5000.0  # type: ignore[method-assign]
@@ -344,3 +354,4 @@ async def test_a_finished_run_is_not_thrown_away_for_a_repair_that_has_no_time_t
     state["exec_result"]["duration_s"] = 556.0
     await roomy._node_execute_reflect(state)
     assert roomy._client.chat.await_count >= 1  # the repair is still asked for
+    assert roomy._route_after_execute_reflect(_state(_design(physical=False), RESULT, iters=0)) == "retry"

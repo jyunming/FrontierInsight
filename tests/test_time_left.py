@@ -249,13 +249,14 @@ def test_a_commission_s_hours_cover_the_whole_study_and_keep_time_for_the_analys
     # The compute step was handed 2674 s (the hour less the design) and has spent 1000 s; the study began 1810 s ago.
     eng = _commissioned(2674.0, "compute", 1000.0, hours=1, study_spent_s=1810.0)
     left = RunChecksMixin._time_left_s(eng)  # type: ignore[arg-type]
-    assert 3600.0 - 1810.0 - WRITING_RESERVE_S - 5.0 <= left <= 3600.0 - 1810.0 - WRITING_RESERVE_S
+    assert 3600.0 - 1810.0 - WRITING_RESERVE_S - 5.0 <= left <= 3600.0 - 1810.0 - WRITING_RESERVE_S + 0.01  # a trace's
+    # time is kept to the microsecond
     # the step's own limit still bounds it when it is the smaller (a caller handing a shorter time)
     tight = _commissioned(1200.0, "compute", 1000.0, hours=1, study_spent_s=1810.0)
     assert 195.0 <= RunChecksMixin._time_left_s(tight) <= 200.0  # type: ignore[arg-type]
     # the whole study run at once is held to the hour too
     whole = _commissioned(3600.0, None, 1810.0, hours=1, study_spent_s=1810.0)
-    assert RunChecksMixin._time_left_s(whole) <= 3600.0 - 1810.0 - WRITING_RESERVE_S  # type: ignore[arg-type]
+    assert RunChecksMixin._time_left_s(whole) <= 3600.0 - 1810.0 - WRITING_RESERVE_S + 0.01  # type: ignore[arg-type]
     # the hour spent: nothing is left for the run, never a negative time
     gone = _commissioned(2674.0, "compute", 100.0, hours=1, study_spent_s=3500.0)
     assert RunChecksMixin._time_left_s(gone) == 0.0  # type: ignore[arg-type]

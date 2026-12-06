@@ -1751,6 +1751,15 @@ class RunStageMixin:
             patch["exec_reflect_history"] = history  # the repair's own reason for giving up, kept
         return patch
 
+    def _no_time_to_run_again(self, state: QuestState) -> bool:
+        """Whether a run that finished (exit 0, with results) took longer than the time left (the rest of a compute step,
+        or of a commission's hours): a repaired run could not finish, so its values beyond a declared bound are not sent
+        back for one (the reflect node and the router after it both ask this)."""
+        exec_result = state.get("exec_result") or {}
+        ran_s = float(exec_result.get("duration_s") or 0.0)
+        return (exec_result.get("returncode", 0) == 0 and bool(state.get("result_json")) and ran_s > 0
+                and self._time_left_s() < ran_s)
+
     def _bounds_after_repairs(self, state: QuestState, implausible: list[Any]) -> QuestState:
         """The repairs have run out (or gave up) and the run goes on to the analysis with values still beyond a declared
         bound (``implausible``): what FI does with each quantity is decided from the plan alone
@@ -2043,15 +2052,15 @@ class RunStageMixin:
                 return fis_stop
         # A finished run is not thrown away for a repair that could not run again in the time left (the rest of a compute
         # step, or of a commission's hours): its values beyond a declared bound go on, as when no repair is left.
-        ran_s = float(exec_result.get("duration_s") or 0.0)
-        if (rc == 0 and has_result_json and implausible and not degenerate and not manifest_turn and not numeric_turn
-                and not gate_turn and ran_s > 0 and self._time_left_s() < ran_s):
+        if (implausible and not degenerate and not manifest_turn and not numeric_turn and not gate_turn
+                and self._no_time_to_run_again(state)):
             from . import run_estimate as _estimate
 
             self._log.warning(
                 "[execute_reflect] %d value(s) break the design's declared bounds; no repair: the run took %s and %s is "
                 "left, so a repaired run could not finish; going on with the run as it is", len(implausible),
-                _estimate.plain_duration(ran_s), _estimate.plain_duration(self._time_left_s()))
+                _estimate.plain_duration(float(exec_result.get("duration_s") or 0.0)),
+                _estimate.plain_duration(self._time_left_s()))
             return self._bounds_after_repairs(state, implausible)
         if iters >= self.config.engine.exec_reflect_max_iterations and not manifest_turn and not numeric_turn and not gate_turn:
             # A run the run-manifest check sent back, with no repair left (earlier crashes spent them, or none are
