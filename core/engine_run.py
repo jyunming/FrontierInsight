@@ -2041,6 +2041,18 @@ class RunStageMixin:
             fis_stop = self._fis_analysis_route(state, exec_result, rc, []).get("stop")
             if fis_stop is not None:
                 return fis_stop
+        # A finished run is not thrown away for a repair that could not run again in the time left (the rest of a compute
+        # step, or of a commission's hours): its values beyond a declared bound go on, as when no repair is left.
+        ran_s = float(exec_result.get("duration_s") or 0.0)
+        if (rc == 0 and has_result_json and implausible and not degenerate and not manifest_turn and not numeric_turn
+                and not gate_turn and ran_s > 0 and self._time_left_s() < ran_s):
+            from . import run_estimate as _estimate
+
+            self._log.warning(
+                "[execute_reflect] %d value(s) break the design's declared bounds; no repair: the run took %s and %s is "
+                "left, so a repaired run could not finish; going on with the run as it is", len(implausible),
+                _estimate.plain_duration(ran_s), _estimate.plain_duration(self._time_left_s()))
+            return self._bounds_after_repairs(state, implausible)
         if iters >= self.config.engine.exec_reflect_max_iterations and not manifest_turn and not numeric_turn and not gate_turn:
             # A run the run-manifest check sent back, with no repair left (earlier crashes spent them, or none are
             # allowed): the difference stands, and the quest stops and names it, never going on with no results.
