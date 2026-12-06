@@ -507,10 +507,13 @@ def test_the_one_setting_worker_is_the_text_it_was_before_sharing_existed() -> N
     # It moves again for the recording of what a checked function is called with (`_fi_capture` in the harness body)
     # keeping dicts with text keys and complex numbers and arrays, and only for that. It was ba2e9f8d..., and the text
     # without the audit lines was f6c6ebe3...
+    # It moves again for the capture's ``replace`` (a function of the model swapped for the one a file defines before the
+    # study is loaded, which only a second-version known-answer run asks for), and only for that. It was b4fb608d..., and
+    # the text without the audit lines was 98dba930...
     assert hashlib.sha256(trial_runner.HARNESS_SOURCE.encode("utf-8")).hexdigest() == (
-        "b4fb608d2027c6719235ee562245744e6c4423f172cc38d9e0d96ad9356d503e")
+        "7eae0c1909ad36dba3c31f200df68abbadbf1a702a4c71b5773c162b3823c5e1")
     assert hashlib.sha256(trial_runner._without_audit(trial_runner.HARNESS_SOURCE).encode("utf-8")).hexdigest() == (
-        "98dba93062aec27688e4cc886e9e2cae9c3068b46b227ddf249ed120cbd0a3e6")
+        "43db227e89de23c03d3414101c9db290d77890a8d07f24a47120b8556afbdc89")
     assert trial_runner.GROUP_HARNESS_SOURCE != trial_runner.HARNESS_SOURCE and "members" in trial_runner.GROUP_HARNESS_SOURCE
 
 

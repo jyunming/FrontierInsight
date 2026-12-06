@@ -9,7 +9,10 @@ and compares the answers:
 
 * ``agree``: the two give the same results on every input both can take. Weaker evidence when both writers are the same
   model family (``same_family`` in the record says so).
-* ``disagree``: a judge reads the description and both versions and says ``main_wrong`` (the main version is repaired,
+* ``disagree``: first FI runs the plan's known-answer checks once with each version (:meth:`SecondImpl._known_value`);
+  when the first version meets a known value the function decides and the second does not (and none favours the
+  second), the first is kept, nothing is repaired and the judge is not asked (``unresolved`` with ``known_value``).
+  Otherwise a judge reads the description and both versions and says ``main_wrong`` (the main version is repaired,
   and the repair is kept only if the function still passes its own tests), ``reference_wrong`` (the second version is
   rewritten once) or ``card_ambiguous``. At most :data:`MAX_ROUNDS` rounds; what is still open is ``unresolved``.
 * ``unconfirmed``: the comparison could not be made (no inputs, a version that would not load, a request that was lost,
@@ -70,6 +73,10 @@ REL = 1e-6
 #: Below this, a result that is exactly 0 on one side agrees with a round-off result on the other.
 ZERO_FLOOR = 1e-12
 MAX_REFERENCE_LINES = 120
+#: The time the plan's known-answer checks may take, in all, to run both versions of a function (:meth:`SecondImpl._known_value`),
+#: and the most one run may take. Running out is never a stop: the judge is asked as it would be without them.
+KNOWN_VALUE_BUDGET_S = 180.0
+KNOWN_VALUE_RUN_S = 60.0
 
 NODE_WRITE, NODE_ADJUDICATE = "second_impl", "second_impl.adjudicate"
 AGREE, DISAGREE, UNCONFIRMED, UNRESOLVED, SKIPPED, WORKING = "agree", "disagree", "unconfirmed", "unresolved", "skipped", "working"
@@ -463,13 +470,19 @@ async def capture_inputs(run: Callable[[list[str]], Awaitable[Any]], quest_root:
 async def _run_instrumented(run: Callable[[list[str]], Awaitable[Any]], root: Path, package: str, names: list[str],
                             cell: dict[str, Any], tag: str, *, deterministic: bool,
                             in_each_run: dict[str, list[Any]] | None, thresholds: dict[str, Any] | None,
-                            shift: dict[str, Any] | None = None, kind: str = "scan") -> dict[str, Any] | None:
+                            shift: dict[str, Any] | None = None, kind: str = "scan",
+                            replace: dict[str, Any] | None = None,
+                            also: list[str] | None = None) -> dict[str, Any] | None:
     """One run of the simulation at ``cell`` through FI's trial harness with ``names`` instrumented (and, with ``shift``
-    ``{"name", "scale"}``, that function's result changed by that share): ``{"cases", "counts", "shifted", "row"}`` (the
-    trial's row as the harness wrote it), ``None`` when the run could not be made."""
+    ``{"name", "scale"}``, that function's result changed by that share; with ``replace`` ``{"name", "path", ...}``, that
+    function of the model replaced by the one the file at ``path`` defines, see ``_fi_capture``; ``also``: files that
+    run reads, named on the command line so a run kept apart from the quest is given them):
+    ``{"cases", "counts", "shifted", "row"}`` (the trial's row as the harness wrote it), ``None`` when the run could not
+    be made."""
     from . import trial_runner as _trials
 
     folder = root / DIR / "capture"
+    folder.mkdir(parents=True, exist_ok=True)
     plan = _trials._plan(root, "code/simulate.py", {k: [v] for k, v in cell.items()}, runs_per_setting=1, base_seed=0,
                          deterministic=deterministic, folder=folder, out_name=tag + "-{index}.out.jsonl",
                          thresholds=thresholds, in_each_run=in_each_run, kind=kind)
@@ -482,10 +495,11 @@ async def _run_instrumented(run: Callable[[list[str]], Awaitable[Any]], root: Pa
     try:
         data = json.loads(spec_path.read_text(encoding="utf-8"))
         data["capture"] = {"module": f"{package}.model", "names": list(names), "path": part.as_posix(),
-                           "limit": CAPTURE_CALLS, "max_elements": CAPTURE_ELEMENTS, "shift": shift}
+                           "limit": CAPTURE_CALLS, "max_elements": CAPTURE_ELEMENTS, "shift": shift,
+                           "replace": replace}
         spec_path.write_text(json.dumps(data, default=str), encoding="utf-8")
         # The record's path is named on the command line too, so a run made from a copy of the quest gives it back.
-        await run([_trials.HARNESS_PATH.as_posix(), task["spec"], task["out"], part.as_posix()])
+        await run([_trials.HARNESS_PATH.as_posix(), task["spec"], task["out"], part.as_posix(), *(also or [])])
         got = json.loads((root / part).read_text(encoding="utf-8"))
     except Exception:  # noqa: BLE001 -- no record of the run
         return None
@@ -1584,8 +1598,13 @@ class SecondImpl:
         return None if not a or not b else a == b
 
     def _finish(self, spec: _fs.Spec, entry: dict[str, Any], status: str, why: str = "", cases: list[dict[str, Any]] | None = None,
-                recheck: bool = False) -> None:
+                recheck: bool = False, limitation: str = "") -> None:
         entry["status"] = status
+        # A function kept because the first version meets the source's known value (:meth:`_known_value`) says so.
+        if limitation and status == UNRESOLVED:
+            entry["known_value"] = True
+        else:
+            entry.pop("known_value", None)
         entry.pop("pending", None)
         entry.pop("recheck", None)
         if status == AGREE:
@@ -1593,7 +1612,7 @@ class SecondImpl:
         else:
             entry.pop("code_sha", None)
         if status == UNRESOLVED:
-            entry["limitation"] = limitation_unresolved(spec, cases or entry.get("disagreements") or [])
+            entry["limitation"] = limitation or limitation_unresolved(spec, cases or entry.get("disagreements") or [])
             entry["why"] = why
         elif status == UNCONFIRMED:
             entry["limitation"] = limitation_unconfirmed(spec, why)
@@ -1878,12 +1897,124 @@ class SecondImpl:
             if int(entry.get("rounds") or 0) >= MAX_ROUNDS:
                 self._finish(spec, entry, UNRESOLVED, "still different after the rounds allowed", entry["disagreements"])
                 return
+            kept = await self._known_value(spec, entry)
+            if kept:
+                self._finish(spec, entry, UNRESOLVED, kept["why"], entry["disagreements"], limitation=kept["limitation"])
+                return
             entry["rounds"] = int(entry.get("rounds") or 0) + 1
             verdict = await self._adjudicate(spec, entry)
             if verdict is None:
                 self._finish(spec, entry, UNCONFIRMED, "the judge could not be asked")
                 return
             self._save()
+
+    def _known_checks(self) -> list[tuple[str, dict[str, Any], str, float, float]]:
+        """The plan's known-answer checks that can be read on one run: ``(name, case, measure, expected, limit)`` of each
+        oracle that names a run FI makes itself, has a numeric expected value and tolerance, is not itself a second
+        implementation, and whose measure is not a mean or spread over trials."""
+        from . import oracle_check as _oc
+
+        out: list[tuple[str, dict[str, Any], str, float, float]] = []
+        for oracle in _oc.declared(self.protocol):
+            if _oc.kind_of(oracle) == "second_implementation":
+                continue
+            own = _oc.case_of(oracle)
+            expected, limit, _mode = _oc.limit_of(oracle)
+            if (own is None or expected is None or limit is None or _forms.across_calls(own[1])
+                    or _forms.unreadable_measure(oracle)):
+                continue
+            out.append((str(oracle["name"]).strip(), own[0], own[1], expected, limit))
+        return out
+
+    async def _known_value(self, spec: _fs.Spec, entry: dict[str, Any]) -> dict[str, str] | None:
+        """Before the judge is asked about a function whose versions differ: FI makes the fact itself. It runs the plan's
+        known-answer checks once with the first version and once with the second swapped in for the function, and a check
+        whose number differs between the two covers the function. When a covering check is met by the first version and
+        missed by the second, and none is met by the second and missed by the first, the disagreement does not count
+        against the first version: ``{"why", "limitation"}`` (nothing is repaired, the judge is not asked). ``None`` in
+        every other case (no covering check, both meet or both miss it, a run that could not be made or a second version
+        that fails, the time given spent), and the judge is asked. Never a stop."""
+        try:
+            return await self._known_value_runs(spec, entry)
+        except Exception as e:  # noqa: BLE001 -- an aid to the judge; its failure leaves the judge to decide
+            self.log.info("[second_impl] the known-answer checks of %s's two versions could not be made: %r", spec.name, e)
+            return None
+
+    async def _known_value_runs(self, spec: _fs.Spec, entry: dict[str, Any]) -> dict[str, str] | None:
+        import asyncio
+
+        from . import in_run as _in_run
+        from . import trial_runner as _trials
+        from .optimise import complete_case
+
+        study, ref = self.root / "code" / "simulate.py", self._ref_path(spec.name)
+        if not isinstance(self.protocol, dict) or not study.is_file() or not ref.is_file():
+            return None
+        checks = self._known_checks()
+        if not checks:
+            return None
+        deterministic = "run_trial" not in _trials.entries(study)
+        thresholds = self.protocol.get("thresholds") if isinstance(self.protocol.get("thresholds"), dict) else None
+        inside = _in_run.of_study(self.protocol)
+        uses = [d for d in spec.depends_on if d != spec.name]
+        own = {d: (DIR / f"{d}.py").as_posix() for d in uses if (self.root / DIR / f"{d}.py").is_file()}
+        replace = {"name": spec.name, "path": (DIR / f"{spec.name}.py").as_posix(), "uses": uses, "own": own}
+        also = [replace["path"], *own.values()]
+        (self.root / _trials.HARNESS_PATH).parent.mkdir(parents=True, exist_ok=True)
+        (self.root / _trials.HARNESS_PATH).write_text(_trials.HARNESS_SOURCE, encoding="utf-8")
+        deadline = time.monotonic() + KNOWN_VALUE_BUDGET_S
+        runs: dict[tuple[str, bool], dict[str, Any] | None] = {}
+
+        async def number(name: str, case: dict[str, Any], measure: str, second: bool) -> tuple[str, float]:
+            """``("ok", the check's number)`` from one run; ``("none", 0.0)`` when the run was made but gave no number
+            (the study failed on the case, or the measure cannot be read from what it returned); ``("abort", 0.0)`` when
+            no run could be made or the time is spent."""
+            left = deadline - time.monotonic()
+            if left <= 1.0:
+                return "abort", 0.0
+            full = complete_case(self.protocol, case)
+            key = (json.dumps(full, sort_keys=True, default=str), second)
+            if key not in runs:
+                try:
+                    runs[key] = await asyncio.wait_for(
+                        _run_instrumented(self.run, self.root, self.package, [], full, f"known{int(second)}_{len(runs)}",
+                                          deterministic=deterministic, in_each_run=inside, thresholds=thresholds,
+                                          kind="check", replace=replace if second else None, also=also if second else None),
+                        timeout=min(KNOWN_VALUE_RUN_S, left))
+                except Exception:  # noqa: BLE001 -- no run (a time-out too)
+                    runs[key] = None
+            row = (runs[key] or {}).get("row") or {}
+            if not row:
+                return "abort", 0.0
+            if row.get("status") != "ok" or not isinstance(row.get("values"), dict):
+                return "none", 0.0
+            got, _problem = _trials._check_from(name, measure, dict(row["values"]), full)
+            value = (got or {}).get("value")
+            return ("ok", float(value)) if _is_num(value) and math.isfinite(float(value)) else ("none", 0.0)
+
+        covering: list[tuple[str, bool, bool]] = []  # (check, the first version meets it, the second version meets it)
+        for name, case, measure, expected, limit in checks:
+            state, first = await number(name, case, measure, False)
+            if state == "abort":
+                return None
+            if state == "none":  # the first version gives no number there: it says nothing about the second
+                continue
+            state, second = await number(name, case, measure, True)
+            if state != "ok":  # the second version failed, or no run could be made: the judge decides
+                return None
+            if _same_value(first, second):
+                continue
+            covering.append((name, abs(first - expected) <= limit, abs(second - expected) <= limit))
+        entry["known_value_checks"] = [{"check": n, "first_meets": a, "second_meets": b} for n, a, b in covering]
+        kept = [n for n, a, b in covering if a and not b]
+        if not kept or any(b and not a for _n, a, b in covering):
+            return None
+        plural = "s" if len(kept) > 1 else ""
+        return {"why": f"the first version meets the known value{plural} {', '.join(kept)} and the second does not",
+                "limitation": (f"A second version of {label(spec)} written from the plan's description gives different results, "
+                               f"but the study's version meets the source's known value{plural} "
+                               f"{', '.join(f'`{n}`' for n in kept)} and the second version does not, so the description is "
+                               "in doubt and the study's version is kept.")}
 
     async def _adjudicate(self, spec: _fs.Spec, entry: dict[str, Any]) -> tuple[str, str] | None:
         if not self._spend(entry, "adjudicate"):

@@ -511,7 +511,10 @@ def required_items(quest_root: Path | str) -> list[Item]:
         from . import second_impl as _second
 
         for fname, entry in ((_second.load(root).get("functions") or {}).items()):
-            if isinstance(entry, dict) and entry.get("status") == _second.UNRESOLVED and not _second_not_used(root, fname):
+            # (A function kept because its first version meets the source's known value and the second does not is in the
+            # quality report only: the description the second version followed is what is in doubt, not the results.)
+            if (isinstance(entry, dict) and entry.get("status") == _second.UNRESOLVED and not entry.get("known_value")
+                    and not _second_not_used(root, fname)):
                 add(SECOND_VERSION, fname, _sentence(second_version_text(root, fname)))
     except Exception:  # noqa: BLE001 -- a record that cannot be read adds nothing
         pass
