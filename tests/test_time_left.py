@@ -275,6 +275,24 @@ def test_without_a_commission_s_hours_or_a_recorded_start_the_limit_is_as_before
         assert RunChecksMixin._time_left_s(eng) == 1000.0  # type: ignore[arg-type]
 
 
+def test_the_log_names_the_commission_only_when_its_hours_are_the_limit_that_binds(caplog: pytest.LogCaptureFixture) -> None:
+    """The sizing line says the commission's time set the study only when it did; when the step's own time is the smaller,
+    the line says the step's time is spent."""
+    import logging
+
+    def said(eng: Any) -> str:
+        eng._log = logging.getLogger("fi.test_time_left")
+        caplog.clear()
+        with caplog.at_level(logging.INFO, logger="fi.test_time_left"):
+            RunChecksMixin._say_time_left(eng, RunChecksMixin._time_left_s(eng))  # type: ignore[arg-type]
+        return caplog.text
+
+    # the step's own time binds: 200 s left of it, while the hour still has about 1190 s for the run
+    assert "allowed for this step is spent" in said(_commissioned(1200.0, "compute", 1000.0, hours=1, study_spent_s=1810.0))
+    # the commission's hours bind
+    assert "left of the commission's time" in said(_commissioned(2674.0, "compute", 1000.0, hours=1, study_spent_s=1810.0))
+
+
 @pytest.mark.parametrize("study_left_s, expected", [(None, 900.0), (3600.0, 900.0), (480.0 + 300.0, 300.0), (500.0, None)])
 async def test_the_paper_s_clean_try_of_the_code_gets_only_what_the_commission_s_hours_leave(
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch, study_left_s: float | None, expected: float | None) -> None:

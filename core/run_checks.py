@@ -2138,7 +2138,7 @@ class RunChecksMixin:
         if left_s >= full:
             return
         study = RunChecksMixin._study_left_s(self)  # type: ignore[arg-type]
-        if study is not None and left_s <= study - WRITING_RESERVE_S + 1.0:
+        if study is not None and abs(left_s - max(0.0, study - WRITING_RESERVE_S)) <= 1.0:  # the commission's limit is the one that binds
             self._log.info(  # type: ignore[attr-defined]
                 "[execute] the study is sized to the %s left of the commission's time, keeping about %s of it for the "
                 "analysis and the paper", _estimate.plain_duration(left_s), _estimate.plain_duration(WRITING_RESERVE_S))
