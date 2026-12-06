@@ -2595,7 +2595,8 @@ class Engine(IdeasStageMixin, PlanStageMixin, DataStageMixin, CodeStageMixin, Im
             # physically wrong (unit error, factor of two, sign flip). The
             # design declared what its outputs may legally be; enforce it
             # here, before a paper gets written from them.
-            if _assertion_violations(self._in_force(state), self._walk_memo()):
+            # (a run with no time left to run again goes on with them, as the reflect node decided: _no_time_to_run_again)
+            if _assertion_violations(self._in_force(state), self._walk_memo()) and not self._no_time_to_run_again(state):
                 return "retry"
             # Figures with a legend or a title drawn over what a reader needs go
             # back once: the reflect node writes the redraw, and the flag it sets

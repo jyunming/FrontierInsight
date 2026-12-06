@@ -679,6 +679,16 @@ class WriteStageMixin:
             if marker.is_file() and marker.read_text(encoding="utf-8") == digest:
                 return
             limit = float(min(self.config.execution.clean_check_timeout_s, self.config.execution.timeout_s))
+            # A commission's hours cover the paper too: the clean try gets only what is left beyond the paper's own work.
+            study = self._study_left_s()
+            if study is not None:
+                from .run_checks import PAPER_RESERVE_S
+
+                limit = min(limit, study - PAPER_RESERVE_S)
+                if limit < 60.0:
+                    self._log.info("[code] code/ was not tried in a clean environment: the commission's time is used "
+                                   "up, and what is left goes to the paper")
+                    return
             self._progress(
                 f"Trying code/ in a clean environment (at most {limit / 60:g} min; it does not change the results)"
             )
