@@ -463,7 +463,8 @@ def prompt_block(data: dict[str, Any], labels: dict[str, str]) -> str:
     lim = data.get("limits") or {}
     lines = ["WHAT THE COMMISSION FIXES (the study was commissioned; do not change the question, the scope or these values)",
              f"Question: {data.get('question')}", f"Scope: {data.get('scope')}",
-             f"Limits: at most {lim.get('hours')} hours of computing and {lim.get('model_calls')} model calls."]
+             f"Limits: at most {lim.get('hours')} hours for the whole study, the analysis and the paper included, and "
+             f"{lim.get('model_calls')} model calls."]
     known = data.get("known_values") or []
     lines.append("Known values. Give each one a check in `protocol.oracles` with this exact `name`, the study's `case` and "
                  "its `measure`; FI writes its kind, expected value, tolerance and source from the commission:"
@@ -582,7 +583,7 @@ method: simulate
 # What the study covers and what it leaves out: the cases, the ranges of the parameters, the methods compared.
 scope: ""
 
-# The most the study may use: hours of computing and model calls.
+# The most the study may use: hours for the whole study (the analysis and the paper included) and model calls.
 limits:
   hours: 1
   model_calls: 60

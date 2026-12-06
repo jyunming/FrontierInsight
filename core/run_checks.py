@@ -207,6 +207,13 @@ def unread_findings(files: dict[str, str], protocol: dict[str, Any], design: Any
 #: How many designs of a search's own space (besides its baseline) a speed-up is held to.
 SEARCH_SAMPLE_DESIGNS = 3
 
+#: The part of a commission's hours a study's run leaves for what follows it, the analysis and the paper (measured on five
+#: commissioned studies in 2026-12: the analysis 1-2 min, the paper's own work 6-8 min, apart from its clean try of
+#: code/, which is held to the time still left: ``Engine._check_code_project``).
+WRITING_RESERVE_S = 600.0
+#: The part of it the paper's own work takes; the clean try of code/ gets only what is left beyond it.
+PAPER_RESERVE_S = 480.0
+
 
 def _search_rounds(block: dict[str, Any], search_n: int, at_once: int) -> tuple[int, int, int]:
     """How the search's ``search_n`` evaluations wait, from the search itself rehearsed on a stand-in objective
@@ -2077,26 +2084,69 @@ class RunChecksMixin:
                        "on a setting that took %s alone)", at_once, factor, _estimate.plain_duration(timing))
         return factor
 
+    def _study_left_s(self) -> float | None:
+        """What is left of the commission's ``limits.hours`` for the whole study, counted from the start of its first step
+        (the first ``quest_started`` of the chain's traces, this folder's included), or ``None`` (no commission, no hours,
+        no start in the traces). The hours cover everything the study does, the analysis and the paper too."""
+        if not getattr(self.config, "commission", None):  # type: ignore[attr-defined]
+            return None
+        from datetime import datetime
+
+        from . import commission as _commission
+
+        try:
+            limits = self._commission_data().get("limits")  # type: ignore[attr-defined]
+            hours = limits.get("hours") if isinstance(limits, dict) else None
+            if not _commission.hours_ok(hours):
+                return None
+            starts = []
+            for event in self._chain_events():  # type: ignore[attr-defined]
+                if event.get("kind") == "quest_started" and isinstance(event.get("ts"), str):
+                    try:
+                        starts.append(datetime.fromisoformat(event["ts"]).timestamp())
+                    except ValueError:
+                        continue
+        except Exception:  # noqa: BLE001 -- an unreadable record leaves the step's own limit, as before
+            return None
+        if not starts:
+            return None
+        return float(hours) * 3600.0 - max(0.0, time.time() - min(starts))
+
     def _time_left_s(self) -> float:
-        """The time the study may still take: ``execution.timeout_s``, less, in a commission's compute step, what this run
-        has already spent (writing and checking the code, timing the study, speeding it up). A compute step is handed the
-        time its commission leaves it, and that time covers the whole step, not the main run alone: the main run was sized
-        against the whole of it after two hours of speed-up rounds. Outside a compute step: ``execution.timeout_s``."""
+        """The time the study's run may still take: ``execution.timeout_s``, less, in a commission's compute step, what this
+        run has already spent (writing and checking the code, timing the study, speeding it up). A compute step is handed
+        the time its commission leaves it, and that time covers the whole step, not the main run alone: the main run was
+        sized against the whole of it after two hours of speed-up rounds. In a commissioned study (its compute step, or the
+        whole study run at once) it is never more than what is left of the commission's hours less
+        ``WRITING_RESERVE_S``, kept for the analysis and the paper. Otherwise: ``execution.timeout_s``."""
         full = float(self.config.execution.timeout_s)  # type: ignore[attr-defined]
-        step = getattr(self.config, "step", None)  # type: ignore[attr-defined]
+        name = getattr(getattr(self.config, "step", None), "name", None)  # type: ignore[attr-defined]
         started = getattr(self, "_run_started_at", None)
-        if getattr(step, "name", None) != "compute" or not isinstance(started, (int, float)):
-            return full
-        return max(0.0, full - max(0.0, time.time() - float(started)))
+        left = full
+        if name == "compute" and isinstance(started, (int, float)):
+            left = max(0.0, full - max(0.0, time.time() - float(started)))
+        if name in (None, "compute"):
+            study = RunChecksMixin._study_left_s(self)  # type: ignore[arg-type]
+            if study is not None:
+                left = min(left, max(0.0, study - WRITING_RESERVE_S))
+        return left
 
     def _say_time_left(self, left_s: float) -> None:
-        """One line when the study is sized to less than ``execution.timeout_s`` because the compute step spent the rest."""
+        """One line when the study is sized to less than ``execution.timeout_s`` because the step spent the rest or the
+        commission's hours keep time for the analysis and the paper."""
         full = float(self.config.execution.timeout_s)  # type: ignore[attr-defined]
-        if left_s < full:
+        if left_s >= full:
+            return
+        study = RunChecksMixin._study_left_s(self)  # type: ignore[arg-type]
+        if study is not None and left_s <= study - WRITING_RESERVE_S + 1.0:
             self._log.info(  # type: ignore[attr-defined]
-                "[execute] %s of the %s allowed for this step is spent (the code, its checks, the timing); the study is "
-                "sized to the %s left", _estimate.plain_duration(full - left_s), _estimate.plain_duration(full),
-                _estimate.plain_duration(left_s))
+                "[execute] the study is sized to the %s left of the commission's time, keeping about %s of it for the "
+                "analysis and the paper", _estimate.plain_duration(left_s), _estimate.plain_duration(WRITING_RESERVE_S))
+            return
+        self._log.info(  # type: ignore[attr-defined]
+            "[execute] %s of the %s allowed for this step is spent (the code, its checks, the timing); the study is "
+            "sized to the %s left", _estimate.plain_duration(full - left_s), _estimate.plain_duration(full),
+            _estimate.plain_duration(left_s))
 
     def _run_stop_s(self) -> int:
         """FI's hard stop of the main run: ``execution.timeout_s``, or in a commission's compute step the time left of it

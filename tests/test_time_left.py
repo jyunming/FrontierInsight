@@ -223,3 +223,75 @@ async def test_a_search_whose_speed_up_rounds_spent_the_step_s_time_is_not_run_a
     _cut, result = await _size(eng, runner, block, monkeypatch)
     assert asked, "the speed-up was not tried, so this test shows nothing"
     assert result is not None and "left of the time allowed after the timing and the speed-up" in str(result)
+
+
+def _commissioned(timeout_s: float, step: str | None, spent_s: float | None, *, hours: Any, study_spent_s: float | None,
+                  commission: Any = "commission.yaml") -> Any:
+    """A fake engine of a commissioned study: the chain's first step started ``study_spent_s`` ago (``None``: no start
+    in the traces)."""
+    from datetime import datetime, timezone
+
+    eng = _fake(timeout_s, step, spent_s)
+    eng.config.commission = commission
+    eng._commission_data = lambda: {"limits": {"hours": hours, "model_calls": 100}}
+    events = [] if study_spent_s is None else [
+        {"kind": "quest_started", "ts": datetime.fromtimestamp(time.time() - study_spent_s, timezone.utc).isoformat()},
+        {"kind": "quest_started", "ts": datetime.fromtimestamp(time.time() - 60.0, timezone.utc).isoformat()}]
+    eng._chain_events = lambda: events
+    return eng
+
+
+def test_a_commission_s_hours_cover_the_whole_study_and_keep_time_for_the_analysis_and_the_paper() -> None:
+    """The 1 h chain of 2026-12-05: the design took 13.5 min, the compute step was handed the rest of the hour, the search
+    ran to it, and the analysis and the paper came after the hour. Now the run is held to the hour less the writing."""
+    from core.run_checks import WRITING_RESERVE_S
+
+    # The compute step was handed 2674 s (the hour less the design) and has spent 1000 s; the study began 1810 s ago.
+    eng = _commissioned(2674.0, "compute", 1000.0, hours=1, study_spent_s=1810.0)
+    left = RunChecksMixin._time_left_s(eng)  # type: ignore[arg-type]
+    assert 3600.0 - 1810.0 - WRITING_RESERVE_S - 5.0 <= left <= 3600.0 - 1810.0 - WRITING_RESERVE_S
+    # the step's own limit still bounds it when it is the smaller (a caller handing a shorter time)
+    tight = _commissioned(1200.0, "compute", 1000.0, hours=1, study_spent_s=1810.0)
+    assert 195.0 <= RunChecksMixin._time_left_s(tight) <= 200.0  # type: ignore[arg-type]
+    # the whole study run at once is held to the hour too
+    whole = _commissioned(3600.0, None, 1810.0, hours=1, study_spent_s=1810.0)
+    assert RunChecksMixin._time_left_s(whole) <= 3600.0 - 1810.0 - WRITING_RESERVE_S  # type: ignore[arg-type]
+    # the hour spent: nothing is left for the run, never a negative time
+    gone = _commissioned(2674.0, "compute", 100.0, hours=1, study_spent_s=3500.0)
+    assert RunChecksMixin._time_left_s(gone) == 0.0  # type: ignore[arg-type]
+
+
+def test_without_a_commission_s_hours_or_a_recorded_start_the_limit_is_as_before() -> None:
+    no_commission = _commissioned(1000.0, "compute", 300.0, hours=1, study_spent_s=3500.0, commission=None)
+    assert 695.0 <= RunChecksMixin._time_left_s(no_commission) <= 700.0  # type: ignore[arg-type]
+    no_start = _commissioned(1000.0, "compute", 300.0, hours=1, study_spent_s=None)
+    assert 695.0 <= RunChecksMixin._time_left_s(no_start) <= 700.0  # type: ignore[arg-type]
+    bad_hours = _commissioned(1000.0, "compute", 300.0, hours="soon", study_spent_s=3500.0)
+    assert 695.0 <= RunChecksMixin._time_left_s(bad_hours) <= 700.0  # type: ignore[arg-type]
+    # the steps after the run are never cut by it (their work is what the reserve is kept for)
+    for later in ("design", "analysis", "paper"):
+        eng = _commissioned(1000.0, later, 300.0, hours=1, study_spent_s=3500.0)
+        assert RunChecksMixin._time_left_s(eng) == 1000.0  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("study_left_s, expected", [(None, 900.0), (3600.0, 900.0), (480.0 + 300.0, 300.0), (500.0, None)])
+async def test_the_paper_s_clean_try_of_the_code_gets_only_what_the_commission_s_hours_leave(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, study_left_s: float | None, expected: float | None) -> None:
+    """The clean try of code/ at the start of the paper ran to its 15 min cap on two of five commissioned chains; within a
+    commission's hours it gets only what is left beyond the paper's own work, and none when less than a minute is."""
+    import logging
+
+    from core import code_project
+    from core.engine_write import WriteStageMixin
+
+    asked: list[float] = []
+    monkeypatch.setattr(code_project, "code_digest", lambda root: "d1")
+    monkeypatch.setattr(code_project, "verify", lambda root, run_timeout_s: asked.append(run_timeout_s) or {"ok": True,
+                                                                                                         "says": "ran"})
+    eng = SimpleNamespace(
+        config=SimpleNamespace(execution=SimpleNamespace(sandbox="venv", background_jobs=False, clean_check_timeout_s=900,
+                                                         timeout_s=40000)),
+        quest_root=tmp_path, fi_dir=tmp_path / ".fi", _progress=lambda text: None, _log=logging.getLogger("t"),
+        _code_runs=None, _study_left_s=lambda: study_left_s)
+    await WriteStageMixin._check_code_project(eng)  # type: ignore[arg-type]
+    assert asked == ([] if expected is None else [pytest.approx(expected)])
