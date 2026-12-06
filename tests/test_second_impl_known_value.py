@@ -210,3 +210,16 @@ def test_a_second_version_that_fails_on_the_check_leaves_the_judge_to_decide(tmp
     root, rec, sent = run_it(tmp_path, fake, main=RIGHT)
     assert fake.prompts.count("second_impl.adjudicate") == 1
     assert not rec["functions"]["spin_rate"].get("known_value")
+
+
+def test_a_check_the_first_version_gives_no_number_for_but_the_second_meets_leaves_the_judge_to_decide(tmp_path):
+    """A check that goes the second version's way counts even when the first gives no number there: the first is not kept
+    on another check alone."""
+    gaps = RIGHT.replace("return 6.283185 / turn_time", "return 6.283185 / turn_time if turn_time < 2.5 else float('nan')")
+    proto = protocol()
+    proto["oracles"].append({"name": "other_rate", "kind": "published_value", "case": {"turn_time": 3.0}, "measure": "rate",
+                             "expected": 18.849555, "tolerance": 0.001})
+    fake = Fake(write=[fenced(WRONG_REF)], adjudicate=[verdict("card_ambiguous")])
+    root, rec, sent = run_it(tmp_path, fake, main=gaps, proto=proto)
+    e = rec["functions"]["spin_rate"]
+    assert "second_impl.adjudicate" in fake.prompts and not e.get("known_value") and not sent

@@ -73,10 +73,10 @@ REL = 1e-6
 #: Below this, a result that is exactly 0 on one side agrees with a round-off result on the other.
 ZERO_FLOOR = 1e-12
 MAX_REFERENCE_LINES = 120
-#: The time the plan's known-answer checks may take, in all, to run both versions of a function (:meth:`SecondImpl._known_value`),
-#: and the most one run may take. Running out is never a stop: the judge is asked as it would be without them.
+#: The time after which no further run of the plan's known-answer checks is started for one function's two versions
+#: (:meth:`SecondImpl._known_value`); a run already started is held to the executor's own limit. Running out is never a
+#: stop: the judge is asked as it would be without them.
 KNOWN_VALUE_BUDGET_S = 180.0
-KNOWN_VALUE_RUN_S = 60.0
 
 NODE_WRITE, NODE_ADJUDICATE = "second_impl", "second_impl.adjudicate"
 AGREE, DISAGREE, UNCONFIRMED, UNRESOLVED, SKIPPED, WORKING = "agree", "disagree", "unconfirmed", "unresolved", "skipped", "working"
@@ -1941,7 +1941,6 @@ class SecondImpl:
             return None
 
     async def _known_value_runs(self, spec: _fs.Spec, entry: dict[str, Any]) -> dict[str, str] | None:
-        import asyncio
 
         from . import in_run as _in_run
         from . import trial_runner as _trials
@@ -1975,13 +1974,14 @@ class SecondImpl:
             full = complete_case(self.protocol, case)
             key = (json.dumps(full, sort_keys=True, default=str), second)
             if key not in runs:
+                # Each run is held to the run's own limit by the executor, which ends it with everything it started in
+                # both sandboxes (a cancelled wait would leave a container's run going); the budget is read before each.
                 try:
-                    runs[key] = await asyncio.wait_for(
-                        _run_instrumented(self.run, self.root, self.package, [], full, f"known{int(second)}_{len(runs)}",
-                                          deterministic=deterministic, in_each_run=inside, thresholds=thresholds,
-                                          kind="check", replace=replace if second else None, also=also if second else None),
-                        timeout=min(KNOWN_VALUE_RUN_S, left))
-                except Exception:  # noqa: BLE001 -- no run (a time-out too)
+                    runs[key] = await _run_instrumented(
+                        self.run, self.root, self.package, [], full, f"known{int(second)}_{len(runs)}",
+                        deterministic=deterministic, in_each_run=inside, thresholds=thresholds,
+                        kind="check", replace=replace if second else None, also=also if second else None)
+                except Exception:  # noqa: BLE001 -- no run
                     runs[key] = None
             row = (runs[key] or {}).get("row") or {}
             if not row:
@@ -1997,7 +1997,12 @@ class SecondImpl:
             state, first = await number(name, case, measure, False)
             if state == "abort":
                 return None
-            if state == "none":  # the first version gives no number there: it says nothing about the second
+            if state == "none":
+                # The first version gives no number there: when the second meets the check, the check goes the second's
+                # way, and the judge decides; otherwise it says nothing either way.
+                state, second = await number(name, case, measure, True)
+                if state == "abort" or (state == "ok" and abs(second - expected) <= limit):
+                    return None
                 continue
             state, second = await number(name, case, measure, True)
             if state != "ok":  # the second version failed, or no run could be made: the judge decides
