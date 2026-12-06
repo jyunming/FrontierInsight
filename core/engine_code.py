@@ -3302,6 +3302,10 @@ class CodeStageMixin:
                                    int(e.get("inputs_tried") or 0),
                                    " (both versions were written by the same kind of model, so this counts for less)"
                                    if e.get("same_family") else "")
+                elif status == _second_impl.UNRESOLVED and e.get("known_value"):
+                    self._log.info("[implement] a second version of %s differs from the first, but the first meets the "
+                                   "source's known value and the second does not: the first is kept (%s)", name,
+                                   e.get("why") or "no reason recorded")
                 elif status == _second_impl.UNRESOLVED:
                     self._log.warning("[implement] a second version of %s differs from the first and FI could not settle which "
                                       "is right; the paper's limitations say so", name)

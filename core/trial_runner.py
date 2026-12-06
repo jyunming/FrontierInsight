@@ -223,6 +223,34 @@ def _fi_capture(cfg):
             return got
         return recorded
 
+    # ``replace``: ``{"name", "path"}`` (and, for a second version that calls other functions of the model, ``"uses"``: their
+    # names, and ``"own"``: the files of those that have a second version of their own), the one function of the model
+    # that is replaced, before the simulation is loaded, by the function of that name defined in the file at ``path``
+    # (the second version a comparison made, core/second_impl.py). The functions it calls are the model's own, as in
+    # the comparison.
+    replace = cfg.get("replace") or {}
+    if replace.get("name"):
+        old_fn = getattr(mod, replace["name"])
+        own = replace.get("own") or {}
+        ref_spec = importlib.util.spec_from_file_location("second_impl_reference", replace["path"])
+        ref_mod = importlib.util.module_from_spec(ref_spec)
+        for used in replace.get("uses") or []:
+            if used in own:
+                dep_spec = importlib.util.spec_from_file_location("second_impl_reference_" + used, own[used])
+                dep_mod = importlib.util.module_from_spec(dep_spec)
+                for other in replace.get("uses") or []:
+                    if other != used and hasattr(mod, other):
+                        setattr(dep_mod, other, getattr(mod, other))
+                dep_spec.loader.exec_module(dep_mod)
+                setattr(ref_mod, used, getattr(dep_mod, used))
+            elif hasattr(mod, used):
+                setattr(ref_mod, used, getattr(mod, used))
+        ref_spec.loader.exec_module(ref_mod)
+        new_fn = getattr(ref_mod, replace["name"])
+        setattr(mod, replace["name"], new_fn)
+        for mname, m in list(sys.modules.items()):  # a module of the package that imported the function by name
+            if m is not None and m is not mod and getattr(m, replace["name"], None) is old_fn:
+                setattr(m, replace["name"], new_fn)
     originals = {}
     for name in cfg.get("names") or []:
         fn = getattr(mod, name, None)
