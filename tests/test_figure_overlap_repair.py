@@ -227,6 +227,52 @@ async def test_a_redraw_is_not_offered_when_no_attempt_would_be_left_to_repair_i
 
 
 @pytest.mark.asyncio
+async def test_a_redraw_is_not_offered_when_the_study_could_not_run_again_in_the_time_left(tmp_path: Path) -> None:
+    """A redraw runs the study again. A finished run of 155 s with 1 s of a commission's time left is not sent back for
+    it (before, it was: the reflect node made no redraw for lack of time, the router sent the run back anyway, the study
+    ran again unchanged, was stopped for time, and the finished results were lost). With the time, it still is."""
+    eng = _engine(tmp_path)
+    chat = _ask(eng, {"code": REDRAW})
+    eng._time_left_s = lambda: 1.0  # type: ignore[method-assign]
+    eng._time_room_s = lambda: 1.0  # type: ignore[method-assign]
+    state = _overlapping(exec_result={"returncode": 0, "stdout_tail": "", "stderr_tail": "", "duration_s": 155.0})
+    assert eng._route_after_execute_reflect(state) == "proceed"
+    assert await eng._node_execute_reflect(state) == {}  # type: ignore[arg-type]
+    assert chat.await_count == 0
+    ample = _engine(tmp_path / "ample")
+    asked = _ask(ample, {"code": REDRAW, "patch_summary": "legend outside the axes"})
+    ample._time_left_s = lambda: 3 * 3600.0  # type: ignore[method-assign]
+    ample._time_room_s = lambda: 3 * 3600.0  # type: ignore[method-assign]
+    assert ample._route_after_execute_reflect(state) == "retry"
+    patch = await ample._node_execute_reflect(state)  # type: ignore[arg-type]
+    assert asked.await_count == 1 and patch["exec_patch_pending"] is True and patch["code"] == REDRAW
+    assert ample._route_after_execute_reflect({**state, **patch}) == "retry", "known positive: with time it is redrawn"
+
+
+@pytest.mark.asyncio
+async def test_a_redraw_written_after_the_time_for_another_run_passed_is_not_used(tmp_path: Path) -> None:
+    """The time left was enough when the redraw was asked for and ran out while it was written: the script is kept as
+    it is and the finished run goes on (running it again would be stopped for time and lose its results)."""
+    eng = _engine(tmp_path)
+    clock = {"left": 3 * 3600.0}
+
+    async def slow_answer(*_a: Any, **_k: Any) -> str:
+        clock["left"] = 100.0  # the run took 155 s: another one no longer fits
+        return json.dumps({"code": REDRAW, "patch_summary": "legend outside the axes"})
+
+    eng._chat = slow_answer  # type: ignore[method-assign]
+    eng._time_left_s = lambda: clock["left"]  # type: ignore[method-assign]
+    eng._time_room_s = lambda: clock["left"]  # type: ignore[method-assign]
+    script = eng.quest_root / "code" / "experiment.py"
+    script.write_text("print('RESULT_JSON: {}')\n", encoding="utf-8")
+    state = _overlapping(exec_result={"returncode": 0, "stdout_tail": "", "stderr_tail": "", "duration_s": 155.0})
+    patch = await eng._node_execute_reflect(state)  # type: ignore[arg-type]
+    assert not patch.get("exec_patch_pending") and "code" not in patch
+    assert script.read_text(encoding="utf-8") == "print('RESULT_JSON: {}')\n"
+    assert eng._route_after_execute_reflect({**state, **patch}) == "proceed"
+
+
+@pytest.mark.asyncio
 async def test_a_run_that_is_broken_another_way_is_repaired_for_that_first(tmp_path: Path) -> None:
     """The figures are drawn again by any repair, and measured again after it, so
     the round is kept for a run whose numbers are settled."""

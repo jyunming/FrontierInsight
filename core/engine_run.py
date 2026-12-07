@@ -2017,6 +2017,7 @@ class RunStageMixin:
                 self._log.warning(
                     "[execute_reflect] figure_overlap left as drawn (%s): %s",
                     "the one redraw has been made" if state.get("figure_overlap_repaired")
+                    else "no time to run the study again" if self._no_time_to_run_again(state)
                     else "no repair attempt to spare", "; ".join(left[:3]),
                 )
             self._log.info("[execute_reflect] script succeeded; skipping repair")
@@ -2382,6 +2383,12 @@ class RunStageMixin:
                 **(drawn := await self._figures_after_give_up(state)),
                 **self._bounds_after_repairs({**state, **drawn}, implausible),  # type: ignore[arg-type]
             }
+        if overlaps and self._no_time_to_run_again(state):
+            # The time left ran out while the redraw was written: running the study again would not finish, and the
+            # finished run would be lost for a figure. The script and the figures are kept as they are.
+            self._log.warning("[execute_reflect] figure_overlap left as drawn (no time to run the study again): the "
+                              "redraw was written after the time for another run had passed")
+            return spent
         if overlaps:
             try:
                 ast.parse(new_code)
