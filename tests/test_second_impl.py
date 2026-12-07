@@ -10,6 +10,7 @@ import os
 import string
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -1494,7 +1495,7 @@ def _pair():
     return specs, _dep_protocol()
 
 
-def test_a_budget_under_the_comparison_base_compares_nothing_and_never_agrees(tmp_path):
+def test_a_pass_with_none_of_its_time_left_compares_nothing_and_never_agrees(tmp_path):
     specs, proto = _pair()
     root = make_quest(tmp_path, PAIR_MAIN)
     ran = []
@@ -1503,7 +1504,7 @@ def test_a_budget_under_the_comparison_base_compares_nothing_and_never_agrees(tm
         ran.append(limit_s)
         return 0, "", ""
 
-    s = build(root, Fake(), specs, proto, time_budget_s=si.COMPARE_BASE_S - 1)
+    s = build(root, Fake(), specs, proto, time_budget_s=0.0)
     s.run = run
     rec = asyncio.run(s.run_all())
     assert ran == [] and s.chat.__self__.count() == 0, "no comparison and no request is made"
@@ -1514,26 +1515,230 @@ def test_a_budget_under_the_comparison_base_compares_nothing_and_never_agrees(tm
     assert len(si.limitations(rec)) == 2
 
 
-def test_a_budget_for_one_function_caps_its_run_and_leaves_the_next_unconfirmed(tmp_path):
+def test_a_budget_under_the_comparison_limit_still_compares_functions_whose_comparison_fits(tmp_path):
+    """A pass budget of 130 s (a quarter of about 9 minutes left), under the comparison's 180 s limit: two functions whose
+    comparisons take a second or two are written and compared, each run held to what is left, and their measured
+    comparison time is kept. The fixed 180 s reserve once cut both before anything ran."""
     specs, proto = _pair()
     root = make_quest(tmp_path, PAIR_MAIN)
     real, limits = make_run(root), []
-    s = build(root, Fake(write=[fenced(PAIR_REF_A), fenced(PAIR_REF_B)]), specs, proto, time_budget_s=200.0)
+    fake = Fake(write=[fenced(PAIR_REF_A), fenced(PAIR_REF_B)])
+    s = build(root, fake, specs, proto, time_budget_s=130.0)
 
     async def run(argv, limit_s=None):
         limits.append(limit_s)
-        out = await real(argv)
-        s._budget_end -= 100.0  # the comparison "took" 100 s: under the base limit is left
-        return out
+        return await real(argv)
 
     s.run = run
     rec = asyncio.run(s.run_all())
+    assert fake.count("second_impl") == 2 and len(limits) == 2
     # the time left is a difference of clock readings, so it may round a hair over the budget
-    assert len(limits) == 1 and limits[0] is not None and limits[0] <= 200.0 + 1e-6
-    statuses = {n: rec["functions"][n]["status"] for n in ("a", "b")}
-    assert sorted(statuses.values()) == ["agree", "unconfirmed"]
-    cut = next(n for n, v in statuses.items() if v == "unconfirmed")
-    assert rec["functions"][cut]["why"] == NOT_COMPARED and not rec["functions"][cut].get("recheck")
+    assert all(x is not None and x <= 130.0 + 1e-6 for x in limits), limits
+    for name in ("a", "b"):
+        e = rec["functions"][name]
+        assert e["status"] == "agree" and not e.get("time_cut"), e
+        assert 0 < e["compare_s"] < 130.0
+
+
+def test_a_function_whose_measured_comparison_is_longer_than_what_is_left_is_not_started(tmp_path):
+    """The planted slow function: an earlier pass measured its comparison at 500 s (stopped there, not finished). A pass
+    with 200 s compares the fast function and never starts the slow one: no request, no run; it ends unconfirmed (never
+    agreeing), said in the limitations, and a later pass with the time takes it up again."""
+    specs, proto = _pair()
+    root = make_quest(tmp_path, PAIR_MAIN)
+    si.save(root, {"functions": {"b": {"status": "unconfirmed", "rounds": 0, "inputs_tried": 0, "disagreements": [],
+                                       "same_family": None, "compare_s": 500.0, "recheck": True,
+                                       "why": "the comparison could not be run here (timed out)"}}, "calls": 0})
+    (root / si.DIR).mkdir(parents=True, exist_ok=True)
+    (root / si.DIR / "b.py").write_text(PAIR_REF_B, encoding="utf-8")  # written by that pass
+    real, ran = make_run(root), []
+    fake = Fake(write=[fenced(PAIR_REF_A)])
+    s = build(root, fake, specs, proto, time_budget_s=200.0)
+
+    async def run(argv, limit_s=None):
+        ran.append(argv)
+        return await real(argv)
+
+    s.run = run
+    rec = asyncio.run(s.run_all())
+    assert fake.count("second_impl") == 1 and len(ran) == 1, "only the fast function is written and compared"
+    assert rec["functions"]["a"]["status"] == "agree"
+    e = rec["functions"]["b"]
+    assert e["status"] == "unconfirmed" and e["why"] == NOT_COMPARED and e.get("time_cut") and e["limitation"]
+    assert e["compare_s"] == 500.0, "the measured cost is kept for the next pass"
+    rec = asyncio.run(build(root, Fake(), specs, proto, time_budget_s=1000.0).run_all())
+    assert rec["functions"]["b"]["status"] == "agree"
+
+
+def test_a_slow_function_met_first_is_stopped_at_the_budget_and_not_started_again_without_its_time(tmp_path):
+    """A slow function FI has never timed is started (nothing measured says it will not fit), its run is held to what is
+    left and stopped there: it ends unconfirmed, never agreeing, and the time it ran is kept. The next pass, with less
+    time than that, does not start it."""
+    root = make_quest(tmp_path, GOOD_MAIN)
+    proto = protocol()
+    limits = []
+
+    async def slow_run(argv, limit_s=None):
+        limits.append(limit_s)
+        await asyncio.sleep(min(float(limit_s), 30.0))
+        return -1, "", "(timed out)"
+
+    s = build(root, Fake(write=[fenced(GOOD_REF)]), [spec_for(proto)], proto, time_budget_s=3.0)
+    s.run = slow_run
+    rec = asyncio.run(s.run_all())
+    e = rec["functions"]["activation_energy"]
+    assert e["status"] == "unconfirmed" and e["status"] != "agree" and e["limitation"]
+    assert e.get("time_cut") and e.get("recheck"), "a run stopped at the end of the budget is a time cut"
+    assert limits and all(x <= 3.0 + 1e-6 for x in limits)
+    assert e["compare_s"] >= 2.0
+    ran = []
+
+    async def counted(argv, limit_s=None):
+        ran.append(argv)
+        return -1, "", "(timed out)"
+
+    s = build(root, Fake(), [spec_for(proto)], proto, time_budget_s=1.0)
+    s.run = counted
+    rec = asyncio.run(s.run_all())
+    e = rec["functions"]["activation_energy"]
+    assert ran == [] and e["status"] == "unconfirmed" and e["why"] == NOT_COMPARED and e.get("time_cut")
+
+
+def test_a_measurement_cut_at_the_budget_never_lowers_an_earlier_one(tmp_path):
+    """Known-answer runs measured at 100 s, then cut by a later pass's budget after 99 s: 99 s is only a lower bound of
+    what they need, so 100 s is kept (the pass after would otherwise start them with 102 s and be cut again). A
+    measurement that ends inside the budget replaces the earlier one."""
+    proto = protocol()
+    root = make_quest(tmp_path, GOOD_MAIN)
+    s = build(root, Fake(), [spec_for(proto)], proto, time_budget_s=1.0)
+    s._budget_end = time.monotonic()  # the budget is spent
+    entry = {"known_value_s": 100.0, "compare_s": 2.0}
+    s._measured(entry, "known_value_s", time.monotonic() - 99.0)
+    assert entry["known_value_s"] == 100.0
+    s._measured(entry, "compare_s", time.monotonic() - 4.0)
+    assert entry["compare_s"] == 4.0, "longer than before: kept"
+    s._budget_end = time.monotonic() + 500.0  # time left: the run ended on its own
+    s._measured(entry, "known_value_s", time.monotonic() - 30.0)
+    assert entry["known_value_s"] == 30.0
+
+
+def test_the_repairs_own_checks_are_held_to_the_budget_and_a_cut_repair_is_undone(tmp_path):
+    """The judge finds the first version wrong with little of the budget left; the repair is written, but its own tests
+    hang: they are stopped at the end of the budget, the repair is undone and the difference stays open, said as a time
+    cut. Before, the tests ran 30 s past a budget of a few seconds and the repair was kept."""
+    fake = Fake(write=[fenced(GOOD_REF)], adjudicate=[verdict("main_wrong", "the sign of the slope is lost")])
+    root = make_quest(tmp_path, MUTANT_MAIN)
+    proto = protocol()
+
+    async def repair_main(name, problem, cases):
+        (root / "code" / "pkg" / "model.py").write_text(GOOD_MAIN, encoding="utf-8")
+        return True
+
+    async def still_passes(name):
+        await asyncio.sleep(30.0)
+        return True
+
+    s = build(root, fake, [spec_for(proto)], proto, repair_main=repair_main, still_passes=still_passes,
+              time_budget_s=15.0)
+    began = time.monotonic()
+    rec = asyncio.run(s.run_all())
+    assert time.monotonic() - began < 25.0, "the pass ends at its budget"
+    e = rec["functions"]["activation_energy"]
+    assert e["status"] == "unresolved" and e.get("time_cut") and e["disagreements"] and e["limitation"]
+    assert (root / "code" / "pkg" / "model.py").read_text(encoding="utf-8") == MUTANT_MAIN, "the repair is undone"
+
+
+def test_a_setup_time_that_is_not_a_number_does_not_break_the_comparison(tmp_path):
+    """The recorded setup trial's duration is not a number: the comparison runs with no time added for it (as the
+    estimate reads it), instead of failing on it and ending unconfirmed."""
+    study = "def run_trial(cell, trial_id, seed):\n    raise RuntimeError('no')\n"
+    proto = protocol(example=False)
+    root = make_quest(tmp_path, "def activation_energy(slope):\n    return -slope * 8.314\n")
+    (root / "code" / "simulate.py").write_text(study, encoding="utf-8")
+    (root / ".fi" / "second_impl").mkdir(parents=True)
+    record = {"cases": {"activation_energy": [{"slope": 2.0}]}, "ran": [0],
+              "setup": {"entry": "run_trial", "cell": {}, "kind": "scan", "thresholds": {}, "seed": 1,
+                        "duration_s": "unknown"}}
+    (root / si.CAPTURED).write_text(json.dumps(record), encoding="utf-8")
+    s = build(root, Fake(write=[fenced(GOOD_REF)]), [spec_for(proto)], proto, captured=record["cases"])
+    real, extra = make_run(root), []
+
+    async def run(argv, extra_s=0.0):
+        extra.append(extra_s)
+        return await real(argv)
+
+    s.run = run
+    e = asyncio.run(s.run_all())["functions"]["activation_energy"]
+    assert e["status"] == "agree" and extra == [0.0]
+
+
+def test_a_difference_left_open_is_not_compared_again_by_a_pass_with_less_time_than_its_measured_cost(tmp_path):
+    """A difference left open for time, whose comparison (2 s) and the known-answer runs it led to (298 s) took 300 s: a
+    later pass with 100 s on the same code does not compare it again (it would spend the 100 s and end where it was); the
+    difference stays open as recorded."""
+    root = make_quest(tmp_path, GOOD_MAIN)
+    proto = protocol()
+    (root / si.DIR).mkdir(parents=True, exist_ok=True)
+    (root / si.DIR / "activation_energy.py").write_text(BAD_REF, encoding="utf-8")
+    cases = [{"input": {"slope": 1.0}, "main": -8.314, "reference": 8.314}]
+    entry = {"status": "unresolved", "rounds": 0, "inputs_tried": 4, "disagreements": cases, "same_family": None,
+             "compare_s": 2.0, "known_value_s": 298.0, "time_cut": True,
+             "limitation": "Two independently written versions differ.",
+             "why": "the two versions differ; not judged: the study's time was kept for its run"}
+    si.save(root, {"functions": {"activation_energy": dict(entry)}, "calls": 1, "code_sha": si._sha(root / "code" / "pkg" / "model.py")})
+    ran, later = [], Fake()
+    s = build(root, later, [spec_for(proto)], proto, time_budget_s=100.0)
+
+    async def run(argv, limit_s=None):
+        ran.append(argv)
+        return 0, "", ""
+
+    s.run = run
+    rec = asyncio.run(s.run_all())
+    e = rec["functions"]["activation_energy"]
+    assert ran == [] and later.count() == 0
+    assert e["status"] == "unresolved" and e["disagreements"] == cases and e["limitation"] == entry["limitation"]
+
+
+def test_a_difference_in_code_changed_since_is_compared_again_when_its_comparison_fits(tmp_path):
+    """The first version changed since the difference was found (a repair): the difference is about other code, so only
+    the comparison's own measured 2 s counts, not the 56 s of known-answer runs the old difference led to. A pass with
+    35 s compares it again."""
+    root = make_quest(tmp_path, GOOD_MAIN)
+    proto = protocol()
+    (root / si.DIR).mkdir(parents=True, exist_ok=True)
+    (root / si.DIR / "activation_energy.py").write_text(GOOD_REF, encoding="utf-8")
+    cases = [{"input": {"slope": 1.0}, "main": -8.314, "reference": 8.314}]
+    entry = {"status": "unresolved", "rounds": 1, "inputs_tried": 4, "disagreements": cases, "same_family": None,
+             "compare_s": 2.0, "known_value_s": 55.8, "time_cut": True,
+             "limitation": "Two independently written versions differ.",
+             "why": "the two versions differ; not judged: the study's time was kept for its run"}
+    si.save(root, {"functions": {"activation_energy": entry}, "calls": 1, "code_sha": "code before the repair"})
+    real, ran = make_run(root), []
+    s = build(root, Fake(), [spec_for(proto)], proto, time_budget_s=35.0)
+
+    async def run(argv, limit_s=None):
+        ran.append(limit_s)
+        return await real(argv)
+
+    s.run = run
+    rec = asyncio.run(s.run_all())
+    e = rec["functions"]["activation_energy"]
+    assert len(ran) == 1 and e["status"] == "agree" and not e.get("time_cut"), e
+
+
+def test_a_function_with_no_inputs_says_so_on_a_pass_with_no_time_left(tmp_path):
+    """A function FI has no inputs for runs nothing: on a pass with no time left it ends for that reason, not as one cut
+    for time."""
+    root = make_quest(tmp_path, GOOD_MAIN)
+    proto = protocol()
+    spec = spec_for(proto)
+    s = build(root, Fake(), [spec], proto, time_budget_s=0.0)
+    s._inputs_problem = lambda _spec: "the plan gives no example inputs to call it with"
+    rec = asyncio.run(s.run_all())
+    e = rec["functions"]["activation_energy"]
+    assert e["status"] == "unconfirmed" and e["why"] == "the plan gives no example inputs to call it with"
+    assert not e.get("time_cut")
 
 
 def test_an_ample_budget_still_sends_a_wrong_first_version_to_the_judge(tmp_path):
@@ -1572,7 +1777,7 @@ def test_a_time_cut_first_undoes_a_repair_an_earlier_pass_left_unjudged(tmp_path
 
     with pytest.raises(asyncio.CancelledError):
         asyncio.run(build(root, fake, [spec_for(proto)], proto, repair_main=repair_main).run_all())
-    rec = asyncio.run(build(root, Fake(), [spec_for(proto)], proto, time_budget_s=si.COMPARE_BASE_S - 1).run_all())
+    rec = asyncio.run(build(root, Fake(), [spec_for(proto)], proto, time_budget_s=0.0).run_all())
     e = rec["functions"]["activation_energy"]
     assert e["status"] == "unresolved" and e.get("time_cut") and e["disagreements"] and not e.get("repair_pending")
     assert e["why"] != NOT_COMPARED and e["limitation"].startswith("Two independently written versions")
@@ -1583,7 +1788,7 @@ def test_a_time_cut_first_undoes_a_repair_an_earlier_pass_left_unjudged(tmp_path
 def test_a_function_cut_for_time_is_compared_by_a_later_pass_that_has_the_time(tmp_path):
     root = make_quest(tmp_path, GOOD_MAIN)
     proto = protocol()
-    rec = asyncio.run(build(root, Fake(), [spec_for(proto)], proto, time_budget_s=si.COMPARE_BASE_S - 1).run_all())
+    rec = asyncio.run(build(root, Fake(), [spec_for(proto)], proto, time_budget_s=0.0).run_all())
     assert rec["functions"]["activation_energy"]["why"] == NOT_COMPARED and rec["functions"]["activation_energy"].get("time_cut")
     rec = asyncio.run(build(root, Fake(write=[fenced(GOOD_REF)]), [spec_for(proto)], proto).run_all())
     e = rec["functions"]["activation_energy"]
@@ -1591,15 +1796,19 @@ def test_a_function_cut_for_time_is_compared_by_a_later_pass_that_has_the_time(t
 
 
 def test_a_difference_found_with_no_time_left_to_judge_stays_open_and_is_not_judged(tmp_path):
+    """Less is left than the function's comparison took, so a verdict could not be compared again: not judged."""
+    import time
+
     root = make_quest(tmp_path, GOOD_MAIN)
     proto = protocol()
     real = make_run(root)
     fake = Fake(write=[fenced(BAD_REF)], adjudicate=[verdict("card_ambiguous", "units are not stated")])
-    s = build(root, fake, [spec_for(proto)], proto, time_budget_s=si.COMPARE_BASE_S + 20.0)
+    s = build(root, fake, [spec_for(proto)], proto, time_budget_s=1000.0)
 
     async def run(argv, limit_s=None):
+        await asyncio.sleep(0.6)  # the comparison takes at least 0.6 s
         out = await real(argv)
-        s._budget_end -= 100.0  # the comparison "took" 100 s: under the base limit is left
+        s._budget_end = time.monotonic() + 0.2  # under what it took is left
         return out
 
     s.run = run
@@ -1632,15 +1841,17 @@ class SlowFake(Fake):
 
 
 def _short_budget_after_the_comparison(s, root, left_s: float):
-    """A run that compares for real, then leaves ``left_s`` of the pass's budget (over the comparison base, which the
-    test sets low, so the judge is still asked)."""
+    """A run that compares for real, then leaves ``left_s`` of the pass's budget, plus twice what the run took when
+    ``left_s`` is positive (more than the comparison's measured cost, so the judge is still asked)."""
     import time
 
     real = make_run(root)
 
     async def run(argv, limit_s=None):
+        began = time.monotonic()
         out = await real(argv)
-        s._budget_end = time.monotonic() + left_s
+        took = time.monotonic() - began
+        s._budget_end = time.monotonic() + left_s + (2.0 * took if left_s > 0 else 0.0)
         return out
 
     return run
@@ -1750,7 +1961,7 @@ def test_a_difference_left_open_for_time_stays_open_in_a_later_pass_with_no_time
     first = asyncio.run(s.run_all())["functions"]["activation_energy"]
     assert first["status"] == "unresolved" and first.get("time_cut") and first["disagreements"]
     later = Fake()
-    rec = asyncio.run(build(root, later, [spec_for(proto)], proto, time_budget_s=0.1).run_all())
+    rec = asyncio.run(build(root, later, [spec_for(proto)], proto, time_budget_s=0.0).run_all())
     e = rec["functions"]["activation_energy"]
     assert later.count() == 0 and e["status"] == "unresolved" and e.get("time_cut"), e
     assert e["disagreements"] == first["disagreements"] and e["limitation"] == first["limitation"]
