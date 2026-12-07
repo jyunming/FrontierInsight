@@ -139,6 +139,32 @@ async def test_the_study_is_sized_to_the_time_left_after_the_search_was_timed(
 
 
 @pytest.mark.asyncio
+async def test_the_study_is_sized_to_the_time_left_after_the_speed_up(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The speed-up (and the search's rehearsal) run after the search was timed and spend the step's time too: the search,
+    its deadline, the check's reserve and the record of the cut are sized to what is left after them. A live run sized
+    its search to the 593 s left before them; its run had 279 s, and the check's reserve, half of 593 s, left the search
+    nothing."""
+    eng, runner, block = await _engine(tmp_path, per_start=50)
+    spent = {"speed": False}
+
+    async def speed_up(*a: Any, **k: Any) -> None:
+        spent["speed"] = True
+        return None
+
+    monkeypatch.setattr(run_estimate, "_time_one", _timing(fresh_s=2.5))
+    monkeypatch.setattr(eng, "_speed_up_if_long", speed_up)
+    monkeypatch.setattr(eng, "_time_left_s", lambda: 280.0 if spent["speed"] else 600.0)
+    await eng._size_the_run({"iteration": 0}, runner, sys.executable, None)
+    assert spent["speed"], "the speed-up was tried"
+    cut = run_estimate.read_record(eng.quest_root).get("truncated")
+    assert isinstance(cut, dict)
+    assert cut["limit_s"] == pytest.approx(280.0), f"the cut was sized to {cut['limit_s']} s, not the 280 s left"
+    assert cut["check_reserve_s"] <= 140.0
+    assert cut.get("search_deadline_s") is None or cut["search_deadline_s"] <= 280.0
+
+
+@pytest.mark.asyncio
 async def test_a_baseline_that_ran_out_of_time_keeps_the_price_an_at_least_when_the_floor_is_higher(
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Only the baseline was timed and it ran out of its time at 5 s; the scan's first setting (30 s) is the price, but the

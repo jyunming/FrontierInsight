@@ -211,23 +211,34 @@ SEARCH_SAMPLE_DESIGNS = 3
 #: commissioned studies in 2026-12: the analysis 1-2 min, the paper's own work 6-8 min, apart from its clean try of
 #: code/, which is held to the time still left: ``Engine._check_code_project``).
 WRITING_RESERVE_S = 600.0
+#: The least time the rehearsal of a search's order of requests gets when the timing has spent its share: well under a
+#: second for most searches; one stopped early is scaled from the part it reached (:func:`_search_rounds`).
+REHEARSAL_AT_LEAST_S = 5.0
 #: The part of it the paper's own work takes; the clean try of code/ gets only what is left beyond it.
 PAPER_RESERVE_S = 480.0
 
 
-def _search_rounds(block: dict[str, Any], search_n: int, at_once: int) -> tuple[int, int, int]:
+def _search_rounds(block: dict[str, Any], search_n: int, at_once: int,
+                   within_s: float | None = None) -> tuple[int, int, int]:
     """How the search's ``search_n`` evaluations wait, from the search itself rehearsed on a stand-in objective
     (:func:`core.optimise_search.rehearse`, with the run's own ``batch``): ``(alone, batches, together)``: the evaluations
     asked for one at a time, the rounds of ``at_once`` the designs asked for together run in, and how many designs those
     are. Evaluations the rehearsal did not spend (a start that converged early on the stand-in) are counted alone, and a
-    search that cannot be rehearsed (a library method) is counted one at a time."""
-    widths = _optimise_search.rehearse(block, batch=at_once > 1) if at_once > 1 else None
+    search that cannot be rehearsed (a library method) is counted one at a time. A rehearsal stopped after ``within_s``
+    seconds counts the evaluations it did not reach as waiting the way those it reached did."""
+    widths = _optimise_search.rehearse(block, batch=at_once > 1, within_s=within_s) if at_once > 1 else None
     if not widths:
         return search_n, 0, 0
     alone = sum(w for w in widths if w == 1)
     together = sum(w for w in widths if w > 1)
     batches = sum(math.ceil(w / at_once) for w in widths if w > 1)
-    return alone + max(0, search_n - alone - together), batches, together
+    rest = max(0, search_n - alone - together)
+    if rest and (alone + together) and isinstance(widths, _optimise_search.PartRehearsed):
+        # Whole evaluations: every one of the rest is counted, alone or together, at the mix reached.
+        more_together = min(rest, round(rest * together / (alone + together)))
+        more_batches = math.ceil(batches * more_together / together) if together else 0
+        return alone + rest - more_together, batches + more_batches, together + more_together
+    return alone + rest, batches, together
 
 
 def _search_sample(protocol: Any, block: dict[str, Any]) -> list[dict[str, Any]]:
@@ -2305,6 +2316,7 @@ class RunChecksMixin:
         scan_alone = est.seconds  # the coarse scan's own seconds, before the search and the check are added to it
         searched = 0
         sized: Any = None  # FI's size for the search (core/cost_model.py::search_plan), once the study was found too long
+        size_args: tuple[int, str, int] | None = None  # what it is sized from, once the search was priced
         core_est: Any = None  # the scan and the search without the check, once the check was added
         check_s = 0.0
         checked = 0  # the evaluations of FI's check at finer settings, counted when they make the study too long
@@ -2389,7 +2401,15 @@ class RunChecksMixin:
                 # another, a search that runs 8 at a time was counted several times too long.
                 # One search is rehearsed (all alternatives search alike); what is counted is its rounds once for each
                 # alternative the run searches, and the probes of every alternative after the first, asked together.
-                alone1, batches1, together1 = await asyncio.to_thread(_search_rounds, block, per_alternative, at_once)
+                # The rehearsal is part of the timing and held to its share: a search of many evaluations of a large
+                # design took over 3 minutes to rehearse, unbounded, with nothing in the log.
+                rehearse_s = max(budget_s - (time.monotonic() - timing_started), REHEARSAL_AT_LEAST_S)
+                if at_once > 1:
+                    self._log.info(  # type: ignore[attr-defined]
+                        "[execute] FI rehearses the search on a stand-in to count how many designs it asks for at a time "
+                        "(at most %s)", _estimate.plain_duration(rehearse_s))
+                alone1, batches1, together1 = await asyncio.to_thread(_search_rounds, block, per_alternative, at_once,
+                                                                      rehearse_s)
 
                 def priced(searched_n: int) -> tuple[int, int, int, int]:
                     a, b, t = alone1 * searched_n, batches1 * searched_n, together1 * searched_n
@@ -2496,7 +2516,7 @@ class RunChecksMixin:
                                             "check_batches": check_batches, "check_trials": check_trials,
                                             "check_at_once": check_together},
                                       design=design_key)
-            sized = self._size_the_search(block, limit_s, check_n, scan_alone, design_key, searched or checked)
+            size_args = (check_n, design_key, searched or checked)
             if not searched and not checked:
                 # The line a person reads is the whole study: the scan alone said "about 6 minutes" of a search that ran
                 # for hours.
@@ -2542,6 +2562,11 @@ class RunChecksMixin:
                 search_share=_search_share(est, scan_alone))
             if sped is not None and sped.get("kept"):
                 return await self._size_the_scan(state, runner, python, env, speed_done=True)
+        # The rehearsal and the speed-up spent the step's time too: the search, its deadline, the check's reserve and the
+        # record of the cut are sized to what is left now (a search sized to the 593 s left before them got a 279 s run).
+        limit_s = min(limit_s, self._time_left_s())
+        if size_args is not None:
+            sized = self._size_the_search(block, limit_s, size_args[0], scan_alone, size_args[1], size_args[2])
         text = self._too_long_text(est, limit_s, cut=False)
         if searched or checked:
             text = (f"the coarse scan's {scan:,} settings and the search's {searched:,} evaluations{alternatives_note}"
