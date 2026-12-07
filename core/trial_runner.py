@@ -3733,6 +3733,27 @@ async def _measure_every(executor: Any, python: Path | str, quest_root: Path, mo
 ORACLE_BEAT_S = 60.0
 
 
+def _case_key(case: Any) -> str:
+    """One case's identity among the checks of one run of them: the checks with the same case share its trials."""
+    return json.dumps(case, sort_keys=True, default=str)
+
+
+def case_reads(oracles: list[dict[str, Any]]) -> dict[str, list[str]]:
+    """For each case of ``oracles`` (by :func:`_case_key`), the names the checks on it read from what a call returns: every
+    name each check's ``measure`` may be read from (:func:`core.oracle_forms.read_names`), in the checks' order. FI's own
+    record of what a check takes from a call, told to every call of that case
+    (:data:`core.oracle_check.CHECK_READS_ENV`), so the code computes those numbers and may skip the rest of the study: the
+    check of one real study took 47 s a trial, of which its own numbers took 0.9 s."""
+    out: dict[str, list[str]] = {}
+    for oracle in oracles:
+        own = _oracle.case_of(oracle)
+        if own is None:
+            continue
+        key = _case_key(own[0])
+        out[key] = list(dict.fromkeys([*out.get(key, []), *_forms.read_names(own[1])]))
+    return out
+
+
 async def measure_oracles(executor: Any, python: Path | str, quest_root: Path, module: Path | str,
                           oracles: list[dict[str, Any]], **kw: Any) -> tuple[list[dict[str, Any]], list[str], bool]:
     """:func:`_measure_oracles`, with a line in ``log`` every :data:`ORACLE_BEAT_S` seconds while it runs: a run of the
@@ -3807,9 +3828,14 @@ async def _measure_oracles(executor: Any, python: Path | str, quest_root: Path, 
     # Every case, every batch of trials and the script's oracle() run from a copy of code/ outside the quest folder
     # (core/outside_run.py), as the study's cells do.
     executor = _outside_executor(executor, quest_root, log)
-    # The simulation must not be able to tell it is being checked: a case runs with the environment a trial of the main run
-    # has (``case_env``; the engine gives it exactly that), never with the oracle-mode variable ``FI_ORACLE`` set for the script's own oracle().
+    # A case runs with the environment a trial of the main run has (``case_env``; the engine gives it exactly that), never
+    # with the oracle-mode variable ``FI_ORACLE`` set for the script's own oracle(); what FI adds is said by FI's own records
+    # (the call's kind, and below what its checks read), never a mode the code may answer with other numbers.
     cenv = case_env if case_env is not None else {k: v for k, v in (env or {}).items() if k != "FI_ORACLE"}
+    # What the checks on each case read from its calls, told to every call of that case (:func:`case_reads`): a call of a
+    # check computes what the check needs, not the whole study. One list per case, so the checks on one case still share
+    # its trials (the environment is part of what names a stored trial).
+    reads = case_reads(oracles)
     path = Path(module) if Path(module).is_absolute() else Path(quest_root) / module
     try:
         has_trial = "run_trial" in entries(path)
@@ -3848,6 +3874,7 @@ async def _measure_oracles(executor: Any, python: Path | str, quest_root: Path, 
         case, measure = own
         name = str(oracle["name"]).strip()
         how = on_trials(oracle)
+        told = {**cenv, _oracle.CHECK_READS_ENV: json.dumps(reads[_case_key(case)])}
         # The numbers this check reads that may differ between the values compared inside each run: a plain number for
         # one of them is not read as the value the case names (core/in_run.py ``unplaced``).
         per_value = [n for n in dict.fromkeys(re.findall(r"[A-Za-z_]\w*", str(measure))) if n not in per_run]
@@ -3858,7 +3885,7 @@ async def _measure_oracles(executor: Any, python: Path | str, quest_root: Path, 
             # start) gave the last check to start nearly all of the limit, and a real study's checks took longer side by
             # side than one at a time. The time saved is the cases' overlap.
             share = max(1.0, min(timeout_s / max(total, 1), timeout_s - (time.monotonic() - began)))
-            kw = dict(oracle=oracle, case=case, measure=measure, timeout_s=timeout_s, budget_s=share, env=cenv,
+            kw = dict(oracle=oracle, case=case, measure=measure, timeout_s=timeout_s, budget_s=share, env=told,
                       thresholds=thresholds, in_each_run=in_each_run, paired=paired, most_trials=most,
                       store=store, per_value=per_value, parts=parts)
             got = (await _measure_mean(executor, python, quest_root, module, means=means, proportions=proportions,
@@ -3880,7 +3907,7 @@ async def _measure_oracles(executor: Any, python: Path | str, quest_root: Path, 
                     if problem:
                         out[1].append(problem)
                 return
-        values, why = await run_case(executor, python, quest_root, module, cell=case, timeout_s=timeout_s, env=cenv,
+        values, why = await run_case(executor, python, quest_root, module, cell=case, timeout_s=timeout_s, env=told,
                                      thresholds=thresholds, oracle=oracle, in_each_run=in_each_run, paired=paired, log=log,
                                      per_value=per_value)
         if values is None:
@@ -3903,7 +3930,7 @@ async def _measure_oracles(executor: Any, python: Path | str, quest_root: Path, 
         own = _oracle.case_of(oracle)
         if own is None:
             continue
-        groups.setdefault(json.dumps(own[0], sort_keys=True, default=str), []).append((index, oracle))
+        groups.setdefault(_case_key(own[0]), []).append((index, oracle))
     slots = max(1, min(int(at_once or 1), len(groups)))
     if slots == 1 and parts == 1:
         # One at a time: in the oracles' own order, as before.

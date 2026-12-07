@@ -262,3 +262,24 @@ def test_without_a_results_heading_the_section_with_most_keys_among_the_eligible
              "## Discussion\n\nD.\n")
     text = pf.without_marks(_engine(root)._with_fi_blocks(draft, {}))
     assert text.index("## Analysis") < text.index("**Table 1.**") < text.index("## Discussion")
+
+
+_MANY = ("one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve", "thirteen",
+         "fourteen")
+
+
+def test_a_study_of_many_settings_has_its_table_filled_never_printed_as_raw_keys(tmp_path):
+    """A key names every axis of the trials (``=all`` for one it pools), so FI's own key for a study of many settings is
+    longer than any fixed bound: the table once printed it as raw template text, unfilled and never said to be missing."""
+    root = _quest(tmp_path)
+    cells = _cells()
+    for c in cells:
+        c["cell"].update({f"numerical_setting_{w}": 1 for w in _MANY})
+    (root / "raw" / "trials.json").write_text(json.dumps({"cells": cells}), encoding="utf-8")
+    marked = _engine(root)._with_fi_blocks(REWRITTEN, {})
+    keys = re.findall(r"\{\{v:([^{}]*)\}\}", (root / ".fi" / "asked_results.md").read_text(encoding="utf-8"))
+    assert keys and all(len(k) > 300 for k in keys)  # the case: FI's own key is long
+    text = pf.without_marks(marked)
+    assert "{{" not in text and "not recorded" not in text
+    row = next(ln for ln in text.splitlines() if ln.startswith("| Decay rate"))
+    assert pv.resolve(keys[0], pv.records_of(root, PROTOCOL)).text in row  # the value the record gives, as for any key

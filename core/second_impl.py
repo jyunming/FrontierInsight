@@ -843,7 +843,7 @@ def tolerance_for(spec: _fs.Spec, protocol: dict[str, Any] | None) -> Tolerance:
         example = spec.card.get("example")
     else:
         eq = next((e for e in _eqt.eligible(protocol) if _eqt._text(e["id"]) == spec.equation), None)
-        example = (eq or {}).get("example")
+        example = _eqt.stated_example(eq) if eq else None  # a tolerance stated beside the example counts too
     if isinstance(example, dict):
         stated = _eqt._number(example.get("tolerance"))
         mode = _text(example.get("tolerance_mode")).lower() or "relative"
@@ -1546,13 +1546,18 @@ class SecondImpl:
                  cap: int = MAX_KEY, log: Any = None,
                  verify_package: Callable[[], Awaitable[str]] | None = None,
                  captured: dict[str, list[dict[str, Any]]] | None = None, repair_by_writer: bool = False,
-                 more_time_s: float = 0.0) -> None:
+                 more_time_s: float = 0.0, time_budget_s: float | None = None) -> None:
         self.root, self.package, self.specs, self.protocol = Path(quest_root), package, list(specs), protocol
         #: The code's own writer (a coding agent) repairs a function the judge finds wrong: ``repair_main`` hands the
         #: finding over and does not return (it raises), FI writes nothing and sends no request of its own for it.
         self.repair_by_writer = bool(repair_by_writer)
         # The time the study's comparisons may add, together, to compare the inputs a stopped comparison did not reach.
         self.more_time_s = max(0.0, float(more_time_s or 0.0))
+        #: The time the whole pass may use when the study has a deadline (a quarter of what the study has left when the pass
+        #: starts); ``None`` with no deadline, and then nothing here changes. Kept on the instance, never saved: its clock
+        #: (monotonic) starts when :meth:`run_all` does.
+        self.time_budget_s = None if time_budget_s is None else max(0.0, float(time_budget_s))
+        self._budget_end: float | None = None
         self.prompts, self.chat, self.run = prompts, chat, run
         self.repair_main, self.still_passes = repair_main, still_passes
         #: ``verify_package()``: the model's other tests, run once on the package a repair left; ``""`` when none fails, else
@@ -1598,8 +1603,12 @@ class SecondImpl:
         return None if not a or not b else a == b
 
     def _finish(self, spec: _fs.Spec, entry: dict[str, Any], status: str, why: str = "", cases: list[dict[str, Any]] | None = None,
-                recheck: bool = False, limitation: str = "") -> None:
+                recheck: bool = False, limitation: str = "", time_cut: bool = False) -> None:
         entry["status"] = status
+        if time_cut:  # it ended for the study's time: a later pass with the time takes it up again (:meth:`run_all`)
+            entry["time_cut"] = True
+        else:
+            entry.pop("time_cut", None)
         # A function kept because the first version meets the source's known value (:meth:`_known_value`) says so.
         if limitation and status == UNRESOLVED:
             entry["known_value"] = True
@@ -1628,6 +1637,29 @@ class SecondImpl:
                                     "in that function would not show.")
         self.log.info("[second_impl] %s: %s%s", label(spec), status, f" ({why})" if why else "")
         self._save()
+
+    def _budget_left(self) -> float | None:
+        """What is left of the pass's time budget (:attr:`time_budget_s`), in seconds; ``None`` when the study has no
+        deadline."""
+        if self.time_budget_s is None:
+            return None
+        if self._budget_end is None:
+            self._budget_end = time.monotonic() + self.time_budget_s
+        return max(0.0, self._budget_end - time.monotonic())
+
+    def _out_of_time(self, spec: _fs.Spec, entry: dict[str, Any]) -> bool:
+        """The study's time is kept for its run: with under :data:`COMPARE_BASE_S` of the pass's budget left, a function is
+        not compared further. It ends unconfirmed (never agreeing) and says so; ``True`` when it was cut. A repair of the
+        first version left unjudged by an earlier pass is undone first, as :meth:`_one` would, so a cut never leaves an
+        untested repair in the code. The entry is marked ``time_cut``: a later pass with time compares it again."""
+        left = self._budget_left()
+        if left is None or left >= COMPARE_BASE_S:
+            return False
+        self._restore_unverified_repair(spec, entry)
+        self.log.info("[second_impl] %s is not compared: the study's time is kept for its run", label(spec))
+        self._finish(spec, entry, UNCONFIRMED, "not compared: the study's time was kept for its run", recheck=False,
+                     time_cut=True)
+        return True
 
     def _orig_path(self, name: str) -> Path:
         return self.root / DIR / f"{name}.orig.py"
@@ -1707,10 +1739,16 @@ class SecondImpl:
     async def _run_script(self, script: str, named: list[str], setup_s: float) -> tuple[int, str, str]:
         """``python -c script`` through the injected ``run``; ``named`` (files the script reads) follow it on the command
         line, which a run kept apart from the quest copies in. A ``run`` that takes ``extra_s`` is told how long the study's
-        setup trial took in FI's own run, which the limit then includes."""
-        if "extra_s" in inspect.signature(self.run).parameters:
-            return await self.run(["-c", script, *named], extra_s=setup_s)  # type: ignore[call-arg]
-        return await self.run(["-c", script, *named])
+        setup trial took in FI's own run, which the limit then includes. With a time budget (:attr:`time_budget_s`) a ``run``
+        that takes ``limit_s`` is told what is left of it, and holds the run to no more than that."""
+        params = inspect.signature(self.run).parameters
+        kwargs: dict[str, float] = {}
+        if "extra_s" in params:
+            kwargs["extra_s"] = setup_s
+        left = self._budget_left()
+        if left is not None and "limit_s" in params:
+            kwargs["limit_s"] = left
+        return await self.run(["-c", script, *named], **kwargs)
 
     async def _compare(self, spec: _fs.Spec, entry: dict[str, Any]) -> dict[str, Any]:
         """One subprocess runs both versions on every input. ``status`` unconfirmed with ``why`` when it cannot be judged."""
@@ -1812,7 +1850,8 @@ class SecondImpl:
         need = max(1.0, need)
         # The run's real limit is the comparison's base limit plus ``need``: both must fit what is left, so the study's
         # comparisons never add more than they are given.
-        if need + COMPARE_BASE_S > self.more_time_s:
+        left = self._budget_left()
+        if need + COMPARE_BASE_S > (self.more_time_s if left is None else min(self.more_time_s, left)):
             entry["more_time_needed_s"] = round(need, 1)
             return partial
         script = compare_script(code_dir="code", module=f"{self.package}.model", name=spec.name,
@@ -1871,6 +1910,8 @@ class SecondImpl:
                     self._finish(spec, entry, outcome[0], outcome[1], entry.get("disagreements"))
                     return
                 continue
+            if self._out_of_time(spec, entry):
+                return
             res = await self._compare(spec, entry)
             entry["disagreements"] = res["disagreements"][:3]
             entry["compared"] = res.get("compared", 0)
@@ -1900,6 +1941,12 @@ class SecondImpl:
             kept = await self._known_value(spec, entry)
             if kept:
                 self._finish(spec, entry, UNRESOLVED, kept["why"], entry["disagreements"], limitation=kept["limitation"])
+                return
+            left = self._budget_left()
+            if left is not None and left < COMPARE_BASE_S:
+                # The two versions differ and no time is left to judge which is right: the difference stays open and is said.
+                self._finish(spec, entry, UNRESOLVED, "the two versions differ; not judged: the study's time was kept for its run",
+                             entry["disagreements"], time_cut=True)
                 return
             entry["rounds"] = int(entry.get("rounds") or 0) + 1
             verdict = await self._adjudicate(spec, entry)
@@ -1961,7 +2008,8 @@ class SecondImpl:
         also = [replace["path"], *own.values()]
         (self.root / _trials.HARNESS_PATH).parent.mkdir(parents=True, exist_ok=True)
         (self.root / _trials.HARNESS_PATH).write_text(_trials.HARNESS_SOURCE, encoding="utf-8")
-        deadline = time.monotonic() + KNOWN_VALUE_BUDGET_S
+        left = self._budget_left()
+        deadline = time.monotonic() + (KNOWN_VALUE_BUDGET_S if left is None else min(KNOWN_VALUE_BUDGET_S, left))
         runs: dict[tuple[str, bool], dict[str, Any] | None] = {}
 
         async def number(name: str, case: dict[str, Any], measure: str, second: bool) -> tuple[str, float]:
@@ -2112,7 +2160,9 @@ class SecondImpl:
     # -- all --
 
     async def run_all(self) -> dict[str, Any]:
-        """Check the key functions and return (and save) the record."""
+        """Check the key functions and return (and save) the record. With a time budget (:attr:`time_budget_s`) the whole
+        pass stays inside it: a function started or compared again with under :data:`COMPARE_BASE_S` of it left ends
+        unconfirmed, never agreeing."""
         self.record = load(self.root)
         self.record["package"] = self.package  # where the model module compared is (:func:`agree_now`)
         self.more_time_s = max(0.0, self.more_time_s - float(self.record.get("more_time_spent_s") or 0.0))
@@ -2129,19 +2179,25 @@ class SecondImpl:
         for name, why in skipped.items():
             funcs.setdefault(name, {"status": SKIPPED, "rounds": 0, "inputs_tried": 0, "disagreements": [], "same_family": None, "why": why})
         self._save()
+        self._budget_end = None  # the pass's clock starts here
+        self._budget_left()
         for spec in selected:
             entry = funcs.get(spec.name)
             if entry is None:
                 entry = funcs[spec.name] = {"status": WORKING, "rounds": 0, "inputs_tried": 0, "disagreements": [], "same_family": None}
             elif entry.get("status") in FINAL:
-                again = entry.get("recheck") or (stale and entry.get("status") in (AGREE, UNRESOLVED))
-                if not again or not self._ref_path(spec.name).is_file():
+                self._restore_unverified_repair(spec, entry)  # a final entry never keeps an unjudged repair in the code
+                cut = bool(entry.get("time_cut"))  # ended for time: compared when a pass has the time (written first if need be)
+                again = entry.get("recheck") or cut or (stale and entry.get("status") in (AGREE, UNRESOLVED))
+                if not again or not (cut or self._ref_path(spec.name).is_file()):
                     continue  # finished: a resume reuses it and asks nothing
                 entry["status"] = WORKING
                 entry["rounds"] = 0
                 entry["rewrites"] = 0
                 entry.pop("adjudication", None)  # the first version changed: an earlier verdict is about other code
             try:
+                if self._out_of_time(spec, entry):
+                    continue
                 await self._one(spec, entry)
             except Exception as e:  # noqa: BLE001 -- one function's trouble never stops the others
                 self.log.info("[second_impl] %s: %r", label(spec), e)

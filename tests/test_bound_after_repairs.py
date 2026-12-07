@@ -355,3 +355,34 @@ async def test_a_finished_run_is_not_thrown_away_for_a_repair_that_has_no_time_t
     await roomy._node_execute_reflect(state)
     assert roomy._client.chat.await_count >= 1  # the repair is still asked for
     assert roomy._route_after_execute_reflect(_state(_design(physical=False), RESULT, iters=0)) == "retry"
+
+
+@pytest.mark.asyncio
+async def test_a_value_beyond_a_bound_is_not_sent_back_when_the_repair_and_the_run_again_do_not_fit(tmp_path: Path) -> None:
+    """The finished run of 196.5 s would fit in the 215 s left, but the coding agent's last repair took 190 s with its
+    checks: the repair cannot be asked for (the finished run would be thrown away), the values are kept and marked."""
+    def record(eng: Engine) -> None:
+        path = eng.quest_root / ".fi" / "agent_coder.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"rounds": [{"n": 1, "kind": "write", "duration_s": 750.0, "checks_s": 300.0},
+                                               {"n": 2, "kind": "fix", "duration_s": 150.0, "checks_s": 40.0}]}), encoding="utf-8")
+
+    eng = _engine(tmp_path)
+    record(eng)
+    eng._time_left_s = lambda: 215.0  # type: ignore[method-assign]
+    eng._time_room_s = lambda: 215.0  # type: ignore[method-assign]
+    state = _state(_design(physical=False), RESULT, iters=0)
+    state["exec_result"]["duration_s"] = 196.5
+    patch = await eng._node_execute_reflect(state)
+    assert eng._client.chat.await_count == 0  # no repair asked of the model
+    assert "yield_frac" in _kept(eng.quest_root)
+    assert eng._route_after_execute_reflect({**state, **(patch or {})}) == "proceed"
+    # the same run with the time for a repair and a run again: the repair is asked for
+    roomy = _engine(tmp_path / "roomy")
+    record(roomy)
+    roomy._time_left_s = lambda: 3 * 3600.0  # type: ignore[method-assign]
+    roomy._time_room_s = lambda: 3 * 3600.0  # type: ignore[method-assign]
+    state = _state(_design(physical=False), RESULT, iters=0)
+    state["exec_result"]["duration_s"] = 196.5
+    await roomy._node_execute_reflect(state)
+    assert roomy._client.chat.await_count >= 1

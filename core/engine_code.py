@@ -3063,10 +3063,13 @@ class CodeStageMixin:
         capture's runs have always been given an empty dict."""
         from .small_run import budget as _small_run_budget
 
-        async def run(argv: list[str], extra_s: float = 0.0) -> Any:
+        async def run(argv: list[str], extra_s: float = 0.0, limit_s: float | None = None) -> Any:
+            timeout_s = (max(_second_impl.COMPARE_BASE_S if comparison else 0,
+                             _small_run_budget(self.config.execution.timeout_s)) + int(math.ceil(max(0.0, extra_s))))
+            if limit_s is not None:  # what is left of the second versions' time: the run is held to it
+                timeout_s = min(timeout_s, max(1, int(math.ceil(limit_s))))
             return await self._run_in_env(
-                argv, timeout_s=max(_second_impl.COMPARE_BASE_S if comparison else 0,
-                                    _small_run_budget(self.config.execution.timeout_s)) + int(math.ceil(max(0.0, extra_s))),
+                argv, timeout_s=timeout_s,
                 env=(None if exec_env is None and comparison else dict(exec_env or {})), apart=True)
 
         return run
@@ -3281,12 +3284,17 @@ class CodeStageMixin:
 
             captured = await self._captured_calls(state, protocol, package, specs, exec_env)
             before = self._package_snapshot()
+            try:  # a study with a deadline gives the second versions a quarter of the time it has left
+                room = self._time_room_s()
+            except Exception:  # noqa: BLE001 -- a clock that cannot be read is no deadline
+                room = None
             result = await _second_impl.second_versions(
                 verify_package=verify_package, captured=captured,
                 quest_root=self.quest_root, package=package, specs=specs, protocol=protocol,
                 prompts={"write": self._prompts["second_impl_write"], "adjudicate": self._prompts["second_impl_adjudicate"]},
                 chat=chat, run=self._run_apart_from_study(exec_env, comparison=True), repair_main=repair_main, still_passes=still_passes, passages=passages,
                 repair_by_writer=agent,
+                time_budget_s=None if room is None else _second_impl.MORE_TIME_FRACTION * float(room),
                 more_time_s=max(_second_impl.COMPARE_BASE_S,
                                 _second_impl.MORE_TIME_FRACTION * float(self.config.execution.timeout_s)),
                 family_of=self._family_of_node, topic_block=self._topic_block(), log=self._log)
@@ -5031,7 +5039,8 @@ class CodeStageMixin:
             to_fix = _oracle.undisputed(found, disputed + aside)
             judged_now = attempts[-1]["judged"]
             if ((not to_fix or repairs_left == 0)
-                    and await self._referee_failing_checks(state, oracles, judged_now, protocol, attempts[-1])):
+                    and await self._referee_failing_checks(state, oracles, judged_now, protocol, attempts[-1],
+                                                           repair_left=repairs_left > 0)):
                 # Before FI goes on with a check the plan worked out still failing, the number computed from the
                 # definitions decides which side is wrong: a corrected check is measured again, a wrong code repaired.
                 corrected = self._correct_expected_values(judged_now, oracles)
@@ -5079,6 +5088,7 @@ class CodeStageMixin:
                                                  and str(j.get("name")) not in disputed + aside}))
             self._oracle_passing = tuple(sorted({str(j.get("name")) for j in judged_now
                                                  if j.get("name") and j.get("passed_by_engine") is True}))
+            self._oracle_hand_over(seed_path, oracles, attempts, self._oracle_failing)
             code_before, new_code_before = seed_path.read_text(encoding="utf-8"), new_code
             package_before = self._package_snapshot()
             hints = self._multiple_hints(oracles, measured_to_fix, attempts[-1], hinted)
@@ -5179,6 +5189,7 @@ class CodeStageMixin:
             for j in attempts[-1].get("judged") or [])]
         for duplicate in _oracle.duplicate_names(oracles, {"checks": attempts[-1].get("checks") or []}):
             self._log.warning("[oracle] %s", duplicate)
+        self._oracle_hand_over(seed_path, oracles, attempts, settled=[*disputed_failing, *aside_failing])
         # Which side FI's own look points to, and why, in a scientist's words (core/oracle_card.py): recorded with the
         # automatic decision and said in the console; the numbers stay in the record and run.log.
         explained: dict[str, str] = {}
@@ -5617,6 +5628,46 @@ class CodeStageMixin:
             return Path(path).resolve().relative_to(self.quest_root.resolve()).as_posix()
         except ValueError:
             return Path(path).name
+
+    def _oracle_hand_over(self, seed_path: Path, oracles: list[dict[str, Any]], attempts: list[dict[str, Any]],
+                          to_fix: Any = None, *, settled: Any = ()) -> None:
+        """Keep the gate's own word on the known-answer checks for the coding agent's list of the code's faults
+        (core/code_checks.py, ``known_answers``): what the gate measured last (``attempts[-1]``) on which version of the
+        code, and which failing checks it settled as not the code's to fix (every one not passing that it does not send to
+        the code). Written where the gate hands over: when it asks for a repair (``to_fix``: the checks it sends back), and
+        at its end (``to_fix`` None: every failing check but those it ``settled`` -- disputed or set aside -- and those FI's
+        referee sided with neither working on; one the referee found the code's stays the code's). The list then never
+        judges these checks a second time on its own, so a check the gate settled is not sent back to the code as a fault,
+        and one the gate sends back still is."""
+        judged = (attempts[-1].get("judged") or []) if attempts else []
+        if to_fix is None:
+            refereed = {str(t.get("check")): t.get("outcome") for a in attempts for t in a.get("triage") or []
+                        if isinstance(t, dict) and t.get("kind") == "referee"}
+            not_codes = {str(n) for n in settled} | {n for n, outcome in refereed.items() if outcome == "unsettled"}
+            to_fix = [str(j.get("name")) for j in judged
+                      if j.get("name") and j.get("passed_by_engine") is not True and str(j.get("name")) not in not_codes]
+        to_fix = {str(n) for n in to_fix}
+        prints = {str(o.get("name") or "").strip(): _oracle_triage.fingerprint(o) for o in oracles}
+        settled = {str(j.get("name")): prints[str(j.get("name"))] for j in judged
+                   if str(j.get("name") or "") in prints and j.get("passed_by_engine") is not True
+                   and str(j.get("name")) not in to_fix}
+        self._oracle_handed_over = {
+            "settled": settled,
+            # Only FI's own measurement (the trial contract) stands for the list's: a script's own oracle() report is not.
+            **({"judged": [dict(j) for j in judged], "fingerprints": prints, "version": self._measuring_code_version(seed_path)}
+               if getattr(self, "_trial_mode", False) else {}),
+        }
+
+    def _known_answers_from_gate(self, seed_path: Path) -> dict[str, Any] | None:
+        """The gate's last word on the known-answer checks, for :func:`core.code_checks.check_code` (``gate``):
+        ``{"settled": {check: its version}}``, and the gate's measurement (``judged``, ``fingerprints``) only when it
+        measured the code as it is now. ``None`` when the gate has handed over nothing in this run."""
+        record = getattr(self, "_oracle_handed_over", None)
+        if not isinstance(record, dict):
+            return None
+        same = bool(record.get("version")) and record.get("version") == self._measuring_code_version(seed_path)
+        return {"settled": dict(record.get("settled") or {}),
+                **({"judged": record["judged"], "fingerprints": record["fingerprints"]} if same else {})}
 
     def _measuring_code_version(self, seed_path: Path) -> str:
         """The version of the code that measured the known-answer checks: the script the checks ran, the helper modules beside it and the model's

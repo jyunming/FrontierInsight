@@ -11,8 +11,8 @@ held-back confirm counts as on unseen data only when one of two things held whil
   encrypted (:func:`seal`, Fernet: AES with an HMAC, from the ``cryptography`` package) with a key made for that run of
   FI and kept only in FI's own memory, never on disk and never in the environment of the quest's code; and, before the
   confirm run, the quest's code was read for any path that leads out of the quest folder (:func:`scan`) and none was
-  found. A scan is a reading of the code as it is before the confirm run for plain patterns (an absolute path, ``..`` or
-  ``os.pardir``, a parent of the working folder or of the script past the quest folder, the home folder, the name
+  found. A scan is a reading of the code as it is before the confirm run for plain patterns (an absolute path or ``..``
+  in a path the code opens, ``os.pardir``, a parent of the working folder or of the script past the quest folder, the home folder, the name
   ``_held_back``, a read of another program's memory), not proof: a path built from pieces at run time is not seen, and
   anything it finds keeps the result below publication-ready.
 
@@ -145,7 +145,11 @@ def _scan_python(path: Path, rel: str, depth: int) -> list[str]:
         tree = ast.parse(path.read_text(encoding="utf-8", errors="replace"))
     except SyntaxError:
         return _scan_text(path, rel)
+    from .agent_coder import path_strings
+
     docs = _docstrings(tree)
+    # An absolute or climbing path counts only where the code opens it (a plotting fill pattern '..' is not a path).
+    paths = path_strings(tree)
     hits: list[str] = []
 
     def hit(node: ast.AST, what: str) -> None:
@@ -158,6 +162,8 @@ def _scan_python(path: Path, rel: str, depth: int) -> list[str]:
                 hit(node, "names the folder the held-back rows are kept in (_held_back)")
             elif re.match(r"^/proc/(?:\d|\{)", text) or text in _MEMORY:
                 hit(node, "reads the memory of another program")
+            elif id(node) not in paths:
+                continue
             elif "://" not in text and "\n" not in text and _ABSOLUTE.match(text):
                 hit(node, f"opens an absolute path ({text[:60]!r})")
             elif "\n" not in text and _UP.search(text):

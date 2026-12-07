@@ -937,14 +937,21 @@ class ImproveStageMixin:
             _oracle_triage.write(self.fi_dir, {**_oracle_triage.read(self.fi_dir), _oracle_challenge.RECORD_KEY: record})
 
     async def _referee_failing_checks(self, state: QuestState, oracles: list[dict[str, Any]],
-                                      judged: list[dict[str, Any]], protocol: Any, attempt: dict[str, Any]) -> bool:
+                                      judged: list[dict[str, Any]], protocol: Any, attempt: dict[str, Any], *,
+                                      repair_left: bool = True) -> bool:
         """Each check still failing when FI is about to go on (no repair left, or none to spend) whose expected value is
         the plan's (worked out or typed; not a published value) and that nothing has objected to yet: the number computed
         numerically from the definitions
         (:meth:`_numeric_reference`) decides which side is wrong (core/oracle_challenge.py::settle_referee). Once per check
         per run; each number kept in ``.fi/oracle_triage.json`` by the check's version, so a resume never asks again. A
         correction is only proposed here (``source`` ``numeric``) and made by :meth:`_correct_expected_values`, never once
-        the protocol is frozen. Returns whether anything was proposed or a repair was told what to fix."""
+        the protocol is frozen. Returns whether anything was proposed or a repair was told what to fix.
+
+        ``repair_left``: whether a repair can still follow this judgement. Without one, and with a script written by the
+        simulation's own model or a frozen protocol, no answer can change what FI does (a correction is not allowed, a
+        wrong code cannot be repaired): it would only be said. Then, when the time it takes comes out of the study's run
+        (:meth:`_run_time_counted`), the referee is not asked and the record says so (``outcome`` ``not_asked``); a number
+        an earlier run kept is still used, as it costs nothing."""
         declared = {str(o.get("name") or "").strip(): o for o in oracles}
         kept = _oracle_triage.read(self.fi_dir)
         key = _oracle_challenge.REFEREE_KEY
@@ -958,6 +965,12 @@ class ImproveStageMixin:
         # in both would agree, so with the same model the referee never corrects a check (it can still find the code
         # wrong, which only sends it to a repair).
         same_coder = not self._referee_independent()
+        # Whether any answer can change what FI does: a repair follows ("code"), or a correction is allowed ("corrected",
+        # and the three-way hand-back of a commissioned study). Decided from FI's own state, never from a check's words.
+        can_act = repair_left or not (same_coder or frozen)
+        why_not = ("no repair is left and " + ("the protocol is frozen" if frozen else "the script would be written by "
+                                               "the model that wrote the simulation")) if not can_act else ""
+        spend_run_time: bool | None = None  # read once, when first needed
         acted = changed = False
         for j in judged:
             name = str(j.get("name") or "").strip()
@@ -979,6 +992,19 @@ class ImproveStageMixin:
                 oracle=oracle, protocol=self._protocol_block(state))
             cache = fp + "|" + hashlib.sha256(shown.encode("utf-8")).hexdigest()[:16]
             numeric = record.get(cache) if isinstance(record.get(cache), dict) else None
+            if numeric is None and not can_act:
+                if spend_run_time is None:
+                    spend_run_time = self._run_time_counted(
+                        _oracle_challenge.numeric_timeout(self.config.execution.timeout_s))  # the referee's own bound
+                if spend_run_time:
+                    # Its answer could only be said, and the minutes it takes (11 in a stored study) are the run's.
+                    text = (f"FI did not compute the check '{name}' numerically from the definitions: {why_not}, so its "
+                            "answer could not change what FI does, and the time it takes would come out of the study's "
+                            "run; the check goes on unconfirmed")
+                    self._log.warning("[oracle] %s", text)
+                    attempt.setdefault("triage", []).append(
+                        {"kind": "referee", "check": name, "outcome": "not_asked", "tried": text})
+                    continue
             if numeric is None:
                 numeric = await self._numeric_reference(state, oracle)
                 if numeric.get("value") is not None:  # a script that gave no value is tried again on resume
@@ -1012,7 +1038,8 @@ class ImproveStageMixin:
                 "kind": "referee", "check": name, "outcome": result["outcome"], "tried": result["text"],
                 **({"points_to": "check"} if result["outcome"] == "corrected" else
                    {"points_to": "script"} if result["outcome"] == "code" else {}),
-                "numeric": {k: numeric.get(k) for k in ("value", "error", "how", "model", "script") if k in numeric}})
+                "numeric": {k: numeric.get(k) for k in ("value", "error", "how", "model", "script", "fixed_after")
+                            if k in numeric}})
         if changed:
             _oracle_triage.write(self.fi_dir, {**_oracle_triage.read(self.fi_dir), key: record})
         return acted
@@ -1027,35 +1054,66 @@ class ImproveStageMixin:
     async def _numeric_reference(self, state: QuestState, oracle: dict[str, Any]) -> dict[str, Any]:
         """The check's number computed numerically from the definitions by a short script the model named for
         ``oracle_review`` writes (never shown either working or the measurement) and FI runs in the quest's environment,
-        bounded in time: ``{"value", "how", "model", "script"}`` (``value`` None when it gave none; ``error``, its own numerical error bound, only when the script gave one)."""
+        bounded in time: ``{"value", "how", "model", "script"}`` (``value`` None when it gave none; ``error``, its own numerical error bound, only when the script gave one).
+
+        A script that crashed, or that FI refused to run, gets exactly one fix (prompt ``oracle_numeric_fix``): the same
+        model is shown its own script and what went wrong (the end of the traceback, or why it was refused) with the
+        request it answered, and still nothing of either working or the measurement. A fixed script that fails again
+        gives no value; one that ran out of time is not tried again (a second run would double the time). A value from a
+        fixed script says so (``fixed_after``: how the first one failed)."""
         model = self._model_for_node(_oracle_challenge.NUMERIC_NODE) or self.config.provider.model or "the provider's default model"
         self._progress("Computing a known answer numerically, from the definitions")
+        request = _oracle_challenge.numeric_prompt(
+            self._prompts["oracle_numeric_reference"], topic=str(state.get("topic") or self.config.topic or ""),
+            oracle=oracle, protocol=self._protocol_block(state))
         try:
-            reply = await self._chat(_oracle_challenge.numeric_prompt(
-                self._prompts["oracle_numeric_reference"], topic=str(state.get("topic") or self.config.topic or ""),
-                oracle=oracle, protocol=self._protocol_block(state)), node=_oracle_challenge.NUMERIC_NODE)
+            reply = await self._chat(request, node=_oracle_challenge.NUMERIC_NODE)
         except Exception as e:  # noqa: BLE001 -- a referee that could not be had leaves the check unconfirmed
             return {"value": None, "how": f"it could not be asked ({str(e)[:160] or type(e).__name__})", "model": model,
                     "error": True}
+        first, retry = await self._run_numeric_script(oracle, reply, model, fix=False)
+        if retry is None:
+            return first
+        self._progress("Fixing the script for the known answer once, shown its own error")
+        try:
+            reply = await self._chat(_oracle_challenge.numeric_fix_prompt(
+                self._prompts["oracle_numeric_fix"], request=request, script=retry[0], error=retry[1]),
+                node=_oracle_challenge.NUMERIC_NODE)
+        except Exception as e:  # noqa: BLE001 -- a fix that could not be asked leaves the first failure as it was
+            return {**first, "how": f"{first['how']}; its fix could not be asked ({str(e)[:160] or type(e).__name__})"}
+        fixed, _again = await self._run_numeric_script(oracle, reply, model, fix=True)
+        if fixed.get("value") is None:
+            return {**fixed, "how": f"the fixed script gave no value either: {fixed['how']} (the first: {first['how']})"}
+        return {**fixed, "fixed_after": first["how"]}
+
+    async def _run_numeric_script(self, oracle: dict[str, Any], reply: Any, model: str, *, fix: bool,
+                                  ) -> tuple[dict[str, Any], tuple[str, str] | None]:
+        """Run the script of one reply of :meth:`_numeric_reference`: ``(its result, (the script, what went wrong) when
+        it may get its one fix, else None)``. A fix is due when FI refused the script or it ended with an error and no
+        value; never after it ran out of time, nor for a reply with no script (there is nothing of its own to fix)."""
         script, why = _oracle_challenge.numeric_script(reply)
         if not script:
-            return {"value": None, "how": why, "model": model}
+            written = _oracle_challenge.script_block(reply)
+            self._log.info("[oracle] the numerical computation of %r from the definitions: %s", str(oracle.get("name")), why)
+            return {"value": None, "how": why, "model": model}, (written, why) if written else None
         folder = self.fi_dir / "numeric_reference"
         folder.mkdir(parents=True, exist_ok=True)
         safe = re.sub(r"[^A-Za-z0-9_]+", "_", str(oracle.get("name") or "check"))[:60] or "check"
-        path = folder / f"{safe}_{_oracle_triage.fingerprint(oracle)[:8]}.py"
+        path = folder / f"{safe}_{_oracle_triage.fingerprint(oracle)[:8]}{'_fixed' if fix else ''}.py"
         path.write_text(script, encoding="utf-8")
         code, out, err = await self._run_in_env([self._rel_to_quest(path)], timeout_s=_oracle_challenge.numeric_timeout(self.config.execution.timeout_s),
                                                 apart=True)
         value, how, error = _oracle_challenge.numeric_value(out)
+        retry: tuple[str, str] | None = None
         if (err or "").rstrip().endswith("(timed out)"):
             value, how, error = None, "the script ran out of time", None  # what a stopped script printed is not its value
-        if value is None and code != 0:
+        elif value is None and code != 0:
             how = f"the script failed ({(err or '').strip().splitlines()[-1][:200] if (err or '').strip() else code})"
-        self._log.info("[oracle] the numerical computation of %r from the definitions: %s", str(oracle.get("name")),
-                       f"{_oracle.fmt_digits(value)} ({how})" if value is not None else how)
-        return {"value": value, "how": how, "model": model, "script": self._rel_to_quest(path),
-                **({"error": error} if error is not None else {})}
+            retry = (script, _oracle_challenge.failure_tail(err) or f"it ended with exit code {code} and printed no error")
+        self._log.info("[oracle] the numerical computation of %r from the definitions%s: %s", str(oracle.get("name")),
+                       " (its one fix)" if fix else "", f"{_oracle.fmt_digits(value)} ({how})" if value is not None else how)
+        return ({"value": value, "how": how, "model": model, "script": self._rel_to_quest(path),
+                 **({"error": error} if error is not None else {})}, retry)
 
     async def _recompute_expected(self, state: QuestState, oracle: dict[str, Any], value: float | None,
                                   ) -> tuple[dict[str, Any], bool]:

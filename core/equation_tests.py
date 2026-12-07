@@ -21,7 +21,7 @@ inputs and which returns the equation's output as one number. The outline step n
 **The tolerance is a rule, not a guess.** A closed form agrees within a relative 1e-6 (and, only for an output that is exactly
 0, an absolute 1e-12: the size of floating-point round-off). When the plan states a numerical method for the equation
 (``"method"``), the plan's own numerical setting decides (``"tolerance"`` and ``"tolerance_mode"``, required with a
-method); a stated tolerance without a method can only make the test tighter. FI never invents a looser one, and never
+method; in the example, or beside it on the equation when the example states none, :func:`stated_example`); a stated tolerance without a method can only make the test tighter. FI never invents a looser one, and never
 widens the bar: an example that differs from its equation as written by more than the bar (``0.61`` in the equation,
 ``0.6098`` in the example) is two numbers, not one rounded two ways, so the example is refused (``unusable``) and the plan
 is asked to write one; a gap the written digits could explain is not evidence that the two are the same number.
@@ -210,6 +210,24 @@ def eligible(protocol: dict[str, Any] | None) -> list[dict[str, Any]]:
     return out
 
 
+#: The keys that say how closely an example is met (:func:`_tolerance`).
+TOLERANCE_KEYS = ("method", "tolerance", "tolerance_mode")
+
+
+def stated_example(eq: dict[str, Any]) -> Any:
+    """Equation ``eq``'s worked example as the test holds the code to it: the ``example`` as the plan wrote it, with each
+    of the numerical method, tolerance and tolerance mode the plan stated on the equation itself (beside ``example``, not
+    inside it) that the example does not state (key by key). Both places are the plan's own statement about the same example; read in only one, a
+    real plan's method and tolerance written beside the example were not read, the example was held to round-off, and
+    code that met it well within the plan's tolerance was sent back for it. A tolerance the example states itself is never
+    replaced. Any other example (none, not a mapping) is returned as it is."""
+    example = eq.get("example")
+    if not isinstance(example, dict):
+        return example
+    beside = {k: eq[k] for k in TOLERANCE_KEYS if k not in example and eq.get(k) is not None}  # per key
+    return {**example, **beside} if beside else example
+
+
 def _tolerance(example: dict[str, Any]) -> tuple[float, float, str, str]:
     """``(relative, absolute, method, problem)`` for one example: the rule above. ``problem`` is non-empty when a
     stated method has no usable tolerance."""
@@ -266,7 +284,7 @@ def example_rows(protocol: dict[str, Any] | None) -> list[dict[str, Any]]:
                "rel": RELATIVE, "abs": ABSOLUTE_FLOOR, "method": "", "random": is_random(eq), "variance": None,
                "outputs": names}
         rows.append(row)
-        example = eq.get("example")
+        example = stated_example(eq)
         if example is None or (isinstance(example, str) and not example.strip()):
             continue
         if not isinstance(example, dict):

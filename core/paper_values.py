@@ -94,7 +94,15 @@ _MARK = re.compile(r"<!-- fi:v \{\{v:(.*?)\}\} -->(.*?)<!-- /fi:v -->", re.S)
 SPAN_OPEN = "<!-- fi:v-span {original} -->"
 SPAN_CLOSE = "<!-- /fi:v-span -->"
 _SPAN = re.compile(r"<!-- fi:v-span (.*?) -->(.*?)<!-- /fi:v-span -->", re.S)
-_PLACEHOLDER = re.compile(r"\{\{v:([^{}]{1,300})\}\}")
+#: A key as the paper holds it. No bound on its length: a key names every axis of the trials (``=all`` for one it pools), so a
+#: study of many settings has keys of any length, FI's own among them; a bounded pattern left such a key unread, so it was
+#: neither filled nor said to be "not recorded" and printed as raw text.
+_PLACEHOLDER = re.compile(r"\{\{v:([^{}]+)\}\}")
+#: What is left of a key after :data:`_PLACEHOLDER` has read every key it can (a brace inside it, spaces before ``v:``, no
+#: closing braces on its line): a key all the same, which reads "not recorded" and never prints raw (:func:`stray_keys`). It
+#: ends at its closing braces, else before the next marker on its line (a value FI filled there stays whole), else at the end
+#: of the line.
+_STRAY = re.compile(r"\{\{[\s{]*v\s*:((?:(?!<!--)[^\n])*?)(\}\}+|(?=<!--)|$)", re.M)
 #: A number of the method FI computes from the plan's own numbers: the writer types ``{{calc:1 - alpha / 2}}``, FI keeps it
 #: as the key ``calc:1 - alpha / 2`` (filled, marked and taken out like every other key) and shows it to the writer as typed.
 CALC = "calc:"
@@ -103,7 +111,7 @@ CALC = "calc:"
 #: setting. Typed like ``calc``, kept as ``{{v:trend:...}}``.
 TREND = "trend:"
 COMPARISON = "comparison:"
-_CALC_TYPED = re.compile(r"\{\{\s*(calc|trend|comparison)\s*:\s*([^{}\n]{1,300}?)\s*\}\}")
+_CALC_TYPED = re.compile(r"\{\{\s*(calc|trend|comparison)\s*:\s*([^{}\n]+?)\s*\}\}")  # no length bound, as for a key
 _WORDS = ("zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten")
 
 
@@ -1919,6 +1927,27 @@ def fill_values(markdown: str, rec: Records | None, plain: Any = None, span_of: 
         pos = m.end()
     out.append(text[pos:])
     return "".join(out), values
+
+
+def stray_keys(markdown: str, hidden: Any = None) -> tuple[str, list[Value]]:
+    """``markdown`` (filled by :func:`fill_values`) with every key FI could not read turned into a key that reads "not
+    recorded", and its :class:`Value`: it is then sent back, listed and taken out with its sentence like any other key FI
+    cannot fill, and never prints as raw text. Its marker holds the key as typed with each brace made a parenthesis (a brace
+    would end the marker), so a later round neither reads it as a different key nor fills it with a guess. ``hidden``: a
+    function of a text offset that says no reader sees it there (math, code, a comment, FI's own markers); left as it is."""
+    values: list[Value] = []
+
+    def one(m: re.Match[str]) -> str:
+        if hidden is not None and hidden(m.start()):
+            return m.group(0)
+        typed = (m.group(1) + m.group(2)[:-2]).translate(str.maketrans("{}", "()")).strip() or "unreadable"
+        value = Value(typed, NOT_RECORDED, Hit(typed, "FI cannot read this key: a key is written "
+                                                      "{{v:<result> @ <setting>=<value>, ...}} with no brace inside it"))
+        values.append(value)
+        # a key with no closing braces ends where the text after it begins: the space before that text stays
+        return value.marked + ("" if m.group(2) else m.group(1)[len(m.group(1).rstrip()):])
+
+    return _STRAY.sub(one, markdown or ""), values
 
 
 def fill(markdown: str, rec: Records | None) -> tuple[str, list[Hit]]:

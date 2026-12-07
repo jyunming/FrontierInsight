@@ -205,9 +205,13 @@ def _within(oracle: dict[str, Any], a: float | None, b: float | None) -> bool:
 
 
 def zero_by_form(oracle: dict[str, Any]) -> bool:
-    """Whether the check measures how far a rule is broken and expects 0, which is 0 by its form: its expected value is
-    never disputed or corrected to a measured size (core/oracle_triage.py rules the same)."""
-    return _oracle.kind_of(oracle) in _forms.VIOLATION_KINDS and _oracle.limit_of(oracle)[0] == 0
+    """Whether the check measures how far a rule of mathematics is broken (a conserved quantity, a symmetry) and expects
+    0, which is 0 by its form: its expected value is never disputed or corrected to a measured size. A second
+    implementation is not such a check: its 0 says that two computations give the same number, which holds only when
+    they compute the same quantity (not a limit against a finite run, nor two estimators of different things), so it is
+    the plan's claim like any expected value the plan writes, and FI's referee may find it wrong
+    (:data:`core.oracle_forms.RULE_KINDS`)."""
+    return _oracle.kind_of(oracle) in _forms.RULE_KINDS and _oracle.limit_of(oracle)[0] == 0
 
 
 def challenge_of(oracle: dict[str, Any], proposal: dict[str, Any], measured: float | None = None,
@@ -399,14 +403,20 @@ def numeric_prompt(template: Any, *, topic: str, oracle: dict[str, Any], protoco
         measure=str(oracle.get("measure") or "").strip() or "(not given)", line=NUMERIC_LINE)
 
 
+def script_block(reply: Any) -> str:
+    """The reply's first fenced Python block, as written (``""`` when there is none), whether or not FI would run it."""
+    import re
+
+    blocks = re.findall(r"```(?:python|py)?\s*\n(.*?)```", str(reply or ""), re.DOTALL)
+    return (blocks[0] if blocks else "").strip()
+
+
 def numeric_script(reply: Any) -> tuple[str, str]:
     """``(the script, "")`` from the reply's one fenced Python block, or ``("", why)`` when there is none or it uses the
     simulation's own code (or reads or runs anything else)."""
     import re
 
-    text = str(reply or "")
-    blocks = re.findall(r"```(?:python|py)?\s*\n(.*?)```", text, re.DOTALL)
-    script = (blocks[0] if blocks else "").strip()
+    script = script_block(reply)
     if not script:
         return "", "the reply held no Python script"
     bad = next((f for f in _FORBIDDEN if re.search(r"(?<![\w.])" + re.escape(f) + (r"(?!\w)" if f[-1].isalnum() else ""),
@@ -414,6 +424,26 @@ def numeric_script(reply: Any) -> tuple[str, str]:
     if bad:
         return "", f"the script uses `{bad}`: it must compute the number from the definitions alone"
     return script + "\n", ""
+
+
+#: How much of a failed script's error output its one fix is shown (the end of a traceback says where and why).
+FIX_ERROR_LINES = 25
+FIX_ERROR_CHARS = 3000
+
+
+def failure_tail(stderr: str) -> str:
+    """The end of a failed script's error output, as its one fix is shown it."""
+    lines = [line.rstrip() for line in str(stderr or "").strip().splitlines()]
+    return "\n".join(lines[-FIX_ERROR_LINES:])[-FIX_ERROR_CHARS:]
+
+
+def numeric_fix_prompt(template: Any, *, request: str, script: str, error: str) -> str:
+    """The one request to fix a numerical script that failed or that FI refused to run (prompt
+    ``oracle_numeric_fix``): the model is shown its own script, what went wrong (the end of the traceback, or why FI
+    refused it) and the request it answered (:func:`numeric_prompt`), which never holds either working, the check's
+    expected value or the measurement; nothing else is added."""
+    return template.substitute(script=str(script or "").strip()[:20000], error=str(error or "").strip()[:FIX_ERROR_CHARS],
+                               request=str(request or ""))
 
 
 def numeric_value(stdout: str) -> tuple[float | None, str, float | None]:
@@ -520,14 +550,17 @@ def three_disagree(oracle: dict[str, Any], judged: dict[str, Any], referee: dict
     """A failing check whose three numbers disagree pairwise, each judged by its own error: the simulation's measured value
     (its trials' standard error, ``mc.se``), the plan's expected value (exact: a derivation has no error) and the referee's
     number (its own ``error``). Only a referee that sided with neither working by the check's tolerance (``unsettled``)
-    counts, never on a check that is 0 by its form; a number with no error given has an unknown error, and nothing is
-    found. ``{"numbers", "gaps"}`` when every pair is more than ``mc_error.BAND_SE`` of its standard errors apart, else None;
+    counts, never on a violation kind that expects 0 (an invariant, a symmetry, a second implementation): a second
+    implementation's 0 may be corrected towards a referee that sides with the simulation (:func:`zero_by_form`), but a
+    referee that sides with neither is no ground to hand the study back; a number with no error given has an unknown
+    error, and nothing is found. ``{"numbers", "gaps"}`` when every pair is more than ``mc_error.BAND_SE`` of its standard errors apart, else None;
     a pair whose errors are both 0 is apart only beyond the check's own tolerance (no difference is beyond a zero error)."""
     mc = judged.get("mc") if isinstance(judged.get("mc"), dict) else {}
     numeric = (referee or {}).get("numeric") if isinstance((referee or {}).get("numeric"), dict) else {}
     plan, sim, sim_err = referee_expected(oracle), _triage_num(judged.get("value")), _triage_num(mc.get("se"))
     ref, ref_err = _triage_num(numeric.get("value")), _triage_num(numeric.get("error"))
-    if (judged.get("passed_by_engine") is not False or (referee or {}).get("outcome") != "unsettled" or zero_by_form(oracle)
+    violation_zero = _oracle.kind_of(oracle) in _forms.VIOLATION_KINDS and _oracle.limit_of(oracle)[0] == 0
+    if (judged.get("passed_by_engine") is not False or (referee or {}).get("outcome") != "unsettled" or violation_zero
             or plan is None or sim is None or ref is None or sim_err is None or ref_err is None or min(sim_err, ref_err) < 0):
         return None
     from .mc_error import BAND_SE

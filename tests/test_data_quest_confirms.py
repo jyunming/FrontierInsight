@@ -537,6 +537,13 @@ def test_the_scan_finds_reads_outside_the_quest_folder_and_leaves_ordinary_code_
     from core import code_project
 
     (code / "run.py").write_text(code_project.RUN_SOURCE, encoding="utf-8")
+    # a plotting fill pattern '..' and a string that only looks like a path are not paths the code opens
+    (code / "plots.py").write_text(
+        "def draw(ax, xs, ys):\n    for i, y in enumerate(ys):\n"
+        "        ax.bar(xs, y, hatch=['', '//', '..', 'xx'][i])\n    ax.set_title('k = 1..n')\n"
+        "    h = ['', '..', 'xx']\n    ax.bar(xs, y, hatch=h[0])\n", encoding="utf-8")
+    # a name set again before the open holds only its last value
+    (code / "again.py").write_text("h = '..'\np = h\np = 'data.csv'\nopen(p)\n", encoding="utf-8")
     assert phased_isolation.scan(root) == []
     bad = {
         "a.py": "open('../_held_back/q/held_back/d.csv')",
@@ -549,6 +556,11 @@ def test_the_scan_finds_reads_outside_the_quest_folder_and_leaves_ordinary_code_
         "h.py": "import os\nopen(os.path.join(os.pardir, 'x.csv'))",
         "i.py": "from pathlib import Path\nprint(list(Path().resolve().parent.iterdir()))",
         "j.py": "import ctypes\nctypes.windll.kernel32.ReadProcessMemory(0, 0, 0, 0, 0)",
+        "k.py": "import os\nparts = ['..', 'x.csv']\nprint(open(os.path.join(*parts)).read())",
+        "l.py": "p = '../held.csv'\nq = p\nopen(q)",
+        "m.py": "paths = ['../held.csv']\nopen(paths[0])",
+        "n.py": "p = 'd.csv'\np = '../held.csv'\nopen(p)",
+        "o.py": "p = '../held.csv'\nif c:\n    p = 'd.csv'\nopen(p)",
     }
     for name, text in bad.items():
         (code / name).write_text(text, encoding="utf-8")

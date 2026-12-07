@@ -1462,6 +1462,22 @@ _SCRIPT_CONTRACT = (
     "state the expected value or the tolerance: the engine judges the value against the `expected` and `tolerance` the "
     "protocol fixes above (for an invariant the value is the worst violation observed, and the expected value is 0).\n\n"
 )
+#: What FI tells a call of a check's case it reads from what the call returns: the environment variable FI sets beside
+#: ``FI_CELL_KIND=check`` (:func:`core.trial_runner.measure_oracles`), a JSON list of the names the plan's checks on that case
+#: take from the call (each check's ``measure``, :func:`core.oracle_forms.read_names`). FI's own record of what it reads, so
+#: the code never works out from the values which check it is answering; a call not told (unset) computes everything.
+CHECK_READS_ENV = "FI_CHECK_READS"
+
+#: The contract's one sentence about :data:`CHECK_READS_ENV`, said the same way in every request that describes a check's call.
+CHECK_READS_RULE = (
+    "For a `check` call FI also sets the environment variable `FI_CHECK_READS` to a JSON list of what the plan's checks "
+    "read from what that call returns: each check's `measure` as written, then the names it uses. Compute every name in "
+    "that list that the function returns, with the real simulation, by the same code any other call uses for it (an entry "
+    "that is not one of its names, such as a formula, asks for nothing more); any other number may be skipped in that call "
+    "(left out, or null with the reason under `why_missing`), so a check costs only what its own numbers cost. When the "
+    "variable is not set, compute everything."
+)
+
 #: How the simulation is checked when it is a function FI calls itself (the two-script layout). There is no FI_ORACLE
 #: run and no ORACLE_JSON line there; saying otherwise sent repairs (and people) to write a branch nothing reads.
 _TRIAL_CONTRACT = (
@@ -1475,7 +1491,7 @@ _TRIAL_CONTRACT = (
     "which computes each such check with the same simulation code and returns its value keyed by the check's name. "
     "FI sets the environment variable `FI_CELL_KIND` to `check` for that call (the case is the call's cell, with no "
     "extra key), and code that treats a search design or a grid row differently must take the `check` branch, as it "
-    "does when the variable is unset. "
+    "does when the variable is unset. " + CHECK_READS_RULE + " "
     "There is no FI_ORACLE variable and no ORACLE_JSON line. Nothing the script writes decides pass or fail: the "
     "engine judges each value against the `expected` and `tolerance` the protocol fixes above (for an invariant the "
     "value is the worst violation observed, and the expected value is 0).\n\n"
@@ -1489,7 +1505,7 @@ _FRAME_CONTRACT = (
     "is read from `def oracle() -> dict` in simulate.py, which computes each such check with the same simulation code and "
     "returns its value keyed by the check's name. FI sets the environment variable `FI_CELL_KIND` to `check` for that call "
     "(the case is the call's cell, with no extra key), and code that treats a search design or a grid row differently must "
-    "take the `check` branch, as it does when the variable is unset. "
+    "take the `check` branch, as it does when the variable is unset. " + CHECK_READS_RULE + " "
     "Nothing the script writes decides pass or fail: the engine judges each value against the `expected` and `tolerance` the "
     "protocol fixes above (for an invariant the value is the worst violation observed, and the expected value is 0).\n\n"
 )

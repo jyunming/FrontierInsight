@@ -95,10 +95,10 @@ def _sans_frame(prompt: str) -> str:
 
 @pytest.mark.asyncio
 async def test_with_the_frame_off_the_code_request_is_what_it_was(tmp_path: Path) -> None:
-    """The request hash is that of the commit before this change (6ad6c160), except for the one placeholder line of the setup block, now "(none — no setup questions were asked)" (it said "clarify mode is off")."""
+    """The request hash is that of the commit before this change (6ad6c160), except for the one placeholder line of the setup block, now "(none — no setup questions were asked)" (it said "clarify mode is off"), and the sentence on what a check's call is told it must compute (``oracle_check.CHECK_READS_RULE``; without it the hash is 47b10734...)."""
     engine, model = await _implement(tmp_path, skeleton_on=False)
     text = model.prompts[0].replace(str(engine.quest_root), "<quest>").replace(str(tmp_path), "<tmp>")
-    assert hashlib.sha256(text.encode("utf-8")).hexdigest() == "47b1073424b802685e801ef04f6cb2df9ece9486d01932ac7325bf51d45fc53a"
+    assert hashlib.sha256(text.encode("utf-8")).hexdigest() == "8451c3ebc9f7eb101a63fce3481f9753c458733a64df2c8a350cff2270025a39"
 
 
 @pytest.mark.asyncio

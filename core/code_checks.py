@@ -18,7 +18,10 @@ Checks composed, in order (the ``check`` name of the verdict in brackets):
 4. one small test per equation of the plan's model (``equation_tests``: the functions are called in a process of their own
    and judged in FI's, :func:`core.equation_tests.run_and_judge`);
 5. the known-answer checks the plan declares (``known_answers``: :func:`core.trial_runner.measure_oracles` runs the
-   simulation on each check's case and :func:`core.oracle_check.judged` judges the number);
+   simulation on each check's case and :func:`core.oracle_check.judged` judges the number). With ``gate`` (the engine's
+   known-answer gate's own word, ``Engine._known_answers_from_gate``) the gate's measurement of this very code is used
+   instead of a second run, and a failing check the gate settled as not the code's to fix (disputed, set aside, gone on
+   with after FI's referee) is not judged against the code (``settled``); every other failing check still fails;
 6. a swept setting of the grid that nothing reads (``unread_settings``: :func:`core.run_checks.unread_findings`);
 7. a figure drawn from numbers typed into the plotting code (``figure_data``:
    :func:`core.figure_data_check.typed_series_in`).
@@ -70,6 +73,7 @@ from . import metric_spec as _metric_spec
 from . import optimise as _optimise
 from . import optimise_search as _optimise_search
 from . import oracle_check as _oracle
+from . import oracle_triage as _oracle_triage
 from . import outside_run as _outside
 from . import run_checks as _run_checks
 from . import small_run as _small
@@ -238,23 +242,39 @@ async def small_run_refusal(quest_root: Path, protocol: dict[str, Any] | None, *
 
 
 async def _equation_verdict(quest_root: Path, protocol: dict[str, Any] | None, *, executor: Any, python: Any,
-                            env: dict[str, str], log: Any) -> Verdict:
+                            env: dict[str, str], log: Any, equation_names: dict[str, str] | None = None) -> Verdict:
+    """The ``equation_tests`` verdict. ``equation_names``: each equation's id to the function the code outline names for it
+    (``Engine._outline_equation_names``), the one source of which function implements an equation, as the engine's own
+    equation test reads it (:func:`core.equation_tests.locate`). Without it a ``# E1`` comment that sat above a helper made
+    the helper the tested function, and the agent was told the helper must take the example's inputs. An equation whose
+    planned function the code does not have fails (status ``missing``): a label on another function is not read in its
+    place."""
     code_dir = quest_root / "code"
     if not isinstance(protocol, dict) or not (code_dir / _split_run.SIMULATE_NAME).is_file() or not _eqt.eligible(protocol):
         return Verdict("equation_tests", None, "the plan's model has no equation with a worked example to test")
     rows = _eqt.example_rows(protocol)
     sources = _equation_sources(code_dir)
-    located = _eqt.locate(protocol, sources, None)
+    located = _eqt.locate(protocol, sources, equation_names)
     case_list = _eqt.cases(rows, located)
-    untested = _eqt.untested_notes(rows, located)
-    if not case_list:
+    untested = _eqt.untested_notes(rows, located, equation_names)
+    # An equation with a usable example whose function, the one the outline names, the code does not have: the agent was
+    # given that name to keep, so it fails here (a label on another function is not read in its place).
+    planned = {str(k).strip().upper(): str(v).strip() for k, v in (equation_names or {}).items() if str(v or "").strip()}
+    absent = [{"id": r["id"], "function": planned[r["id"].upper()], "status": "missing",
+               "detail": f"the code has no function `{planned[r['id'].upper()]}`, the one the code outline names for it"}
+              for r in rows if r["state"] == "ok" and r["id"].upper() in planned and not located.get(r["id"])]
+    if not case_list and not absent:
         return Verdict("equation_tests", None, "no equation could be tested: " + (untested[0] if untested else "none has an example"),
                        {"not_tested": untested})
-    raw_dir = _split_run.raw_root_of(quest_root) / "equation_tests"
-    raw_dir.mkdir(parents=True, exist_ok=True)
-    run_env = {**env, _split_run.RAW_DIR_ENV: _split_run.env_value(raw_dir, quest_root)}
-    results, rc, _err = await _eqt.run_and_judge(_equation_run(quest_root, executor, python, log), case_list,
-                                                 timeout_s=EQUATION_TIMEOUT_S, env=run_env)
+    results: list[dict[str, Any]] = []
+    if case_list:
+        raw_dir = _split_run.raw_root_of(quest_root) / "equation_tests"
+        raw_dir.mkdir(parents=True, exist_ok=True)
+        run_env = {**env, _split_run.RAW_DIR_ENV: _split_run.env_value(raw_dir, quest_root)}
+        results, _rc, _err = await _eqt.run_and_judge(_equation_run(quest_root, executor, python, log), case_list,
+                                                      timeout_s=EQUATION_TIMEOUT_S, env=run_env)
+    untested = [n for n in untested if not any(f"equation {a['id']} " in n for a in absent)]
+    results = results + absent
     shape = {str(r.get("id")) for r in results if r.get("status") == _eqt.OUTPUTS}
     # An equation the study goes on with, not confirmed (the engine's equation gate settled it after the agent's round and
     # the plan's second look at its example): a wrong number for it is said, never sent back as the code's fault again.
@@ -338,7 +358,12 @@ async def known_answer_values(quest_root: Path, protocol: dict[str, Any] | None,
 
 
 async def _oracle_verdict(quest_root: Path, protocol: dict[str, Any] | None, *, executor: Any, python: Any,
-                          env: dict[str, str], log: Any, timeout_s: int) -> Verdict:
+                          env: dict[str, str], log: Any, timeout_s: int, gate: dict[str, Any] | None = None) -> Verdict:
+    """The ``known_answers`` verdict. ``gate``: the known-answer gate's own word (``Engine._known_answers_from_gate``):
+    which failing checks it settled as not the code's to fix (``settled``: check -> its version), and its measurement when
+    it measured the code as it is now (``judged``, with the ``fingerprints`` of the checks it measured). Whose fault a
+    failing check is, is the gate's to say: one it settled, while the check is as it was then, is not judged against the
+    code; any other failing check fails, as without ``gate``."""
     simulate = quest_root / "code" / _split_run.SIMULATE_NAME
     # A check whose number FI cannot compute from the plan's own measure is the plan's to fix: not run, never a failure of
     # the code (it is named in the details).
@@ -355,37 +380,63 @@ async def _oracle_verdict(quest_root: Path, protocol: dict[str, Any] | None, *, 
     if not _trials.entries(simulate) & {"run_trial", "run_cell"}:
         return Verdict("known_answers", None, "the simulation does not follow the trial contract, so its cases cannot be run here")
     protocol = protocol if isinstance(protocol, dict) else {}
-    thresholds = protocol.get("thresholds") if isinstance(protocol.get("thresholds"), dict) else None
-    raw_dir = _split_run.raw_root_of(quest_root) / "oracle_check"
-    raw_dir.mkdir(parents=True, exist_ok=True)
-    base = {**env, _split_run.SEED_ENV: "0", _split_run.INDEX_ENV: "0"}
-    try:
-        checks, problems, _timed_out_ = await _trials.measure_oracles(
-            executor, python, quest_root, simulate.relative_to(quest_root).as_posix(), oracles, timeout_s=timeout_s,
-            env={**base, "FI_ORACLE": "1", _split_run.RAW_DIR_ENV: _split_run.env_value(raw_dir, quest_root)},
-            thresholds=thresholds, in_each_run=_in_run.of_study(protocol), mean_names=_mc_error.mean_names(protocol),
-            paired=_mc_error.paired(protocol, quest_root), proportion_names=_mc_error.proportion_names(protocol),
-            repeated=_mc_error.quest_repeats_trials(quest_root, protocol), log=log, protocol=protocol)
-    except Exception as exc:  # noqa: BLE001 -- a run that cannot start is reported, not raised
-        return Verdict("known_answers", None, _one(f"the known-answer checks could not be run ({exc!r})"))
-    judged = _oracle.judged(oracles, {"checks": checks, "engine_measured": True})
+    gate = gate if isinstance(gate, dict) else {}
+    prints = {str(o.get("name") or "").strip(): _oracle_triage.fingerprint(o) for o in oracles}
+    # A check the gate settled is settled only while it is the check the gate judged (a changed or corrected check is not).
+    settled = {str(n) for n, fp in (gate.get("settled") or {}).items() if prints.get(str(n)) == fp}
+    measured = gate.get("judged") if isinstance(gate.get("judged"), list) else None
+    if measured is not None and (gate.get("fingerprints") != prints
+                                 or {str(j.get("name") or "") for j in measured if isinstance(j, dict)} != set(prints)):
+        measured = None  # the gate measured other checks than these: they are run here
+    problems: list[str] = []
+    if measured is not None:
+        # The gate measured this very code on these very checks: its measurement is the verdict's, never a second run.
+        judged = [j for j in measured if isinstance(j, dict)]
+    else:
+        thresholds = protocol.get("thresholds") if isinstance(protocol.get("thresholds"), dict) else None
+        raw_dir = _split_run.raw_root_of(quest_root) / "oracle_check"
+        raw_dir.mkdir(parents=True, exist_ok=True)
+        base = {**env, _split_run.SEED_ENV: "0", _split_run.INDEX_ENV: "0"}
+        try:
+            checks, problems, _timed_out_ = await _trials.measure_oracles(
+                executor, python, quest_root, simulate.relative_to(quest_root).as_posix(), oracles, timeout_s=timeout_s,
+                env={**base, "FI_ORACLE": "1", _split_run.RAW_DIR_ENV: _split_run.env_value(raw_dir, quest_root)},
+                thresholds=thresholds, in_each_run=_in_run.of_study(protocol), mean_names=_mc_error.mean_names(protocol),
+                paired=_mc_error.paired(protocol, quest_root), proportion_names=_mc_error.proportion_names(protocol),
+                repeated=_mc_error.quest_repeats_trials(quest_root, protocol), log=log, protocol=protocol)
+        except Exception as exc:  # noqa: BLE001 -- a run that cannot start is reported, not raised
+            return Verdict("known_answers", None, _one(f"the known-answer checks could not be run ({exc!r})"))
+        judged = _oracle.judged(oracles, {"checks": checks, "engine_measured": True})
     # Neither the expected value nor the tolerance leaves this function, and a check that passed gives no value either (it
-    # is the expected value to within the tolerance).
-    seen = [{"name": j["name"], **({} if j["passed_by_engine"] is True else {"value": j["value"]}),
-             "passed": j["passed_by_engine"], **({"undecided": True} if j.get("undecided") else {})} for j in judged]
+    # is the expected value to within the tolerance); nor does a settled check's value, which is not the code's to change.
+    # A settlement covers only the outcome the gate judged: a failing number. On code the gate did not measure (``measured``
+    # is None: the checks were run here), a settled check that gave no number (it crashed, or was not decided) is a new
+    # fault of this code, never settled.
+    seen = [{"name": j.get("name"), "passed": None, "settled": True} if (
+                j.get("passed_by_engine") is not True and str(j.get("name")) in settled
+                and (measured is not None or j.get("passed_by_engine") is False)) else
+            {"name": j.get("name"), **({} if j.get("passed_by_engine") is True else {"value": j.get("value")}),
+             "passed": j.get("passed_by_engine"), **({"undecided": True} if j.get("undecided") else {})} for j in judged]
     wrong = [j for j in seen if j["passed"] is False]
-    unmeasured = [j for j in seen if j["passed"] is None]
+    unmeasured = [j for j in seen if j["passed"] is None and not j.get("settled")]
+    left = [j for j in seen if j.get("settled")]
+    by = " (as FI's known-answer gate measured them on this code)" if measured is not None else ""
+    beside = (f"; {len(left)} the gate found not the code's to fix (" + ", ".join(repr(j["name"]) for j in left) + ")"
+              if left else "")
     if not wrong and not unmeasured:
-        return Verdict("known_answers", True, f"{len(seen)} known-answer check(s) measured by running the simulation passed"
+        passing = len(seen) - len(left)
+        return Verdict("known_answers", None if left else True,
+                       f"{passing} known-answer check(s) measured by running the simulation passed{by}{beside}"
                        + (f" ({len(not_computed)} not run: FI cannot compute its number from the plan's measure)"
-                          if not_computed else ""), {"checks": seen, **aside})
+                          if not_computed else ""), {"checks": seen, **aside, **({"from_gate": True} if by else {})})
     parts = [f"check {j['name']!r}: measured {_number(j.get('value'))}, outside what the plan allows" for j in wrong]
     parts += [f"check {j['name']!r}: " + ("the trials could not decide it" if j.get("undecided") else "no number could be measured")
               for j in unmeasured]
     if problems and unmeasured:
         parts.append(_one(problems[0], 200))
     undecided_only = not wrong and all(j.get("undecided") for j in unmeasured)
-    return Verdict("known_answers", None if undecided_only else False, _one("; ".join(parts), 400), {"checks": seen, **aside})
+    return Verdict("known_answers", None if undecided_only else False, _one("; ".join(parts) + beside, 400),
+                   {"checks": seen, **aside, **({"from_gate": True} if by else {})})
 
 
 def _unread_verdict(quest_root: Path, protocol: dict[str, Any] | None, design: dict[str, Any]) -> Verdict:
@@ -537,12 +588,15 @@ async def _figure_dry_run_verdict(quest_root: Path, protocol: dict[str, Any] | N
 
 async def check_code(quest_root: Path | str, protocol: dict[str, Any] | None, *, executor: Any, python: Any,
                      env: dict[str, str] | None = None, log: Any = None, design: dict[str, Any] | None = None,
-                     timeout_s: int | None = None) -> list[Verdict]:
+                     timeout_s: int | None = None, gate: dict[str, Any] | None = None,
+                     equation_names: dict[str, str] | None = None) -> list[Verdict]:
     """Judge ``<quest_root>/code`` with FI's own checks (see the module docstring), in the order of the gate pass. No model is
     asked and nothing in ``code/`` is changed. ``protocol``: the plan's protocol (the frozen one, or the draft). ``executor``
     and ``python``: how the quest's code is run (:mod:`core.execution`). ``env``: the environment of those runs (default: FI's
     own, without secrets). ``design`` and ``timeout_s`` (default :data:`DEFAULT_TIMEOUT_S`; the small run is given
-    :func:`core.small_run.budget` of it) are optional. A check that cannot be made is a verdict with ``passed=None``."""
+    :func:`core.small_run.budget` of it) are optional. ``gate``: the engine's known-answer gate's own word on its checks
+    (see :func:`_oracle_verdict`). ``equation_names``: the function the code outline names for each equation, which the
+    equation tests call (:func:`_equation_verdict`). A check that cannot be made is a verdict with ``passed=None``."""
     quest_root = Path(quest_root)
     code_dir = quest_root / "code"
     log = log if log is not None else _LOG
@@ -577,9 +631,10 @@ async def check_code(quest_root: Path | str, protocol: dict[str, Any] | None, *,
                         lambda: _small_run_verdicts(quest_root, protocol, executor=executor, python=python, env=run_env,
                                                     timeout_s=limit))
     await guarded_async(["equation_tests"], lambda: _equation_verdict(quest_root, protocol, executor=executor, python=python,
-                                                                       env=run_env, log=log))
+                                                                       env=run_env, log=log,
+                                                                       equation_names=equation_names))
     await guarded_async(["known_answers"], lambda: _oracle_verdict(quest_root, protocol, executor=executor, python=python,
-                                                                    env=run_env, log=log, timeout_s=limit))
+                                                                    env=run_env, log=log, timeout_s=limit, gate=gate))
     guarded("unread_settings", lambda: _unread_verdict(quest_root, protocol, design))
     guarded("figure_data", lambda: _figure_verdict(code_dir))
     await guarded_async(["figure_dry_run"], lambda: _figure_dry_run_verdict(quest_root, protocol, executor=executor, python=python,

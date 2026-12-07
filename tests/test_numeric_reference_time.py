@@ -18,5 +18,7 @@ def test_the_engine_bounds_the_reference_by_the_runs_limit() -> None:
 
     from core.engine import Engine
 
-    src = inspect.getsource(Engine._numeric_reference)
+    # The script and its one fix are both run by _run_numeric_script, which _numeric_reference calls.
+    assert "_run_numeric_script(" in inspect.getsource(Engine._numeric_reference)
+    src = inspect.getsource(Engine._run_numeric_script)
     assert "numeric_timeout(self.config.execution.timeout_s)" in src

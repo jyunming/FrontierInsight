@@ -731,6 +731,16 @@ class ResultChecksMixin:
         used = self._result_counter(state)
         repair_left = (int(state.get("exec_reflect_iter", 0) or 0) < self.config.engine.exec_reflect_max_iterations  # type: ignore[attr-defined]
                        and not state.get("exec_give_up_reason"))
+        if (found and used < REPAIRS and repair_left and float(result.duration_s or 0.0) > 0
+                and self._time_room_s() is not None):  # type: ignore[attr-defined]  # no deadline: nothing changes
+            # The run just finished (not state["exec_result"], which may hold an earlier run): the repair, FI's checks after
+            # it and the run again must fit in the time left, or the finished run is kept and not thrown away.
+            no_fit, need_s, left_s = self._repair_would_not_fit(float(result.duration_s))  # type: ignore[attr-defined]
+            if no_fit:
+                self._log.warning(  # type: ignore[attr-defined]
+                    "[execute] the run is kept as it is: a repair and a run again would take about %.0f s, and %.0f s are "
+                    "left; what the results check found is left out of the results and said", need_s, left_s)
+                repair_left = False
         body = ""
         if found and split and not any(f.fix == SIMULATION for f in found) and self._analysis_on():  # type: ignore[attr-defined]
             # FI wrote the analysis (core/analysis_frame.py): what is flagged goes to the function of derive.py FI's record

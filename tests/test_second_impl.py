@@ -1478,3 +1478,133 @@ def test_a_repair_of_fi_s_own_cut_short_keeps_what_a_resume_needs_to_undo_it(tmp
         asyncio.run(build(root, fake, [spec_for(proto)], proto, repair_main=repair_main).run_all())
     e = si.load(root)["functions"]["activation_energy"]
     assert e.get("repair_pending") is True and list((root / si.DIR).glob("*.orig.py"))
+
+
+# --- the study's clock: the pass keeps inside a budget when the study has a deadline ------------------------------------------
+
+PAIR_MAIN = "def a(x=2.0):\n    return 2.0 * x\n\n\ndef b(x=2.0):\n    return 3.0 * x\n"
+PAIR_REF_A = "def a(x=2.0):\n    return x + x\n"
+PAIR_REF_B = "def b(x=2.0):\n    return x * 3.0\n"
+NOT_COMPARED = "not compared: the study's time was kept for its run"
+
+
+def _pair():
+    specs = [fs.Spec(name="a", signature="def a(x=2.0):", purpose="double", equation="E1"),
+             fs.Spec(name="b", signature="def b(x=2.0):", purpose="triple", equation="E2")]
+    return specs, _dep_protocol()
+
+
+def test_a_budget_under_the_comparison_base_compares_nothing_and_never_agrees(tmp_path):
+    specs, proto = _pair()
+    root = make_quest(tmp_path, PAIR_MAIN)
+    ran = []
+
+    async def run(argv, limit_s=None):
+        ran.append(limit_s)
+        return 0, "", ""
+
+    s = build(root, Fake(), specs, proto, time_budget_s=si.COMPARE_BASE_S - 1)
+    s.run = run
+    rec = asyncio.run(s.run_all())
+    assert ran == [] and s.chat.__self__.count() == 0, "no comparison and no request is made"
+    for name in ("a", "b"):
+        e = rec["functions"][name]
+        assert e["status"] == "unconfirmed" and e["why"] == NOT_COMPARED and not e.get("recheck")
+        assert e["limitation"]
+    assert len(si.limitations(rec)) == 2
+
+
+def test_a_budget_for_one_function_caps_its_run_and_leaves_the_next_unconfirmed(tmp_path):
+    specs, proto = _pair()
+    root = make_quest(tmp_path, PAIR_MAIN)
+    real, limits = make_run(root), []
+    s = build(root, Fake(write=[fenced(PAIR_REF_A), fenced(PAIR_REF_B)]), specs, proto, time_budget_s=200.0)
+
+    async def run(argv, limit_s=None):
+        limits.append(limit_s)
+        out = await real(argv)
+        s._budget_end -= 100.0  # the comparison "took" 100 s: under the base limit is left
+        return out
+
+    s.run = run
+    rec = asyncio.run(s.run_all())
+    assert len(limits) == 1 and limits[0] is not None and limits[0] <= 200.0
+    statuses = {n: rec["functions"][n]["status"] for n in ("a", "b")}
+    assert sorted(statuses.values()) == ["agree", "unconfirmed"]
+    cut = next(n for n, v in statuses.items() if v == "unconfirmed")
+    assert rec["functions"][cut]["why"] == NOT_COMPARED and not rec["functions"][cut].get("recheck")
+
+
+def test_an_ample_budget_still_sends_a_wrong_first_version_to_the_judge(tmp_path):
+    fake = Fake(write=[fenced(BAD_REF)], adjudicate=[verdict("card_ambiguous", "units are not stated")])
+    root, s, rec = run_it(tmp_path, fake, time_budget_s=10_000.0)
+    e = rec["functions"]["activation_energy"]
+    assert e["status"] == "unresolved" and rec["calls"] == 2 and fake.count("second_impl.adjudicate") == 1
+    assert e["disagreements"]
+
+
+def test_no_budget_calls_run_without_a_limit(tmp_path):
+    root = make_quest(tmp_path, GOOD_MAIN)
+    proto = protocol()
+    real, seen = make_run(root), []
+
+    async def run(argv, limit_s=None):
+        seen.append(limit_s)
+        return await real(argv)
+
+    s = build(root, Fake(write=[fenced(GOOD_REF)]), [spec_for(proto)], proto)
+    s.run = run
+    rec = asyncio.run(s.run_all())
+    assert seen and all(v is None for v in seen) and rec["functions"]["activation_energy"]["status"] == "agree"
+
+
+def test_a_time_cut_first_undoes_a_repair_an_earlier_pass_left_unjudged(tmp_path):
+    """A pass cut for time never leaves an untested repair of the first version in the code: it is undone first."""
+    fake = Fake(write=[fenced(GOOD_REF)], adjudicate=[verdict("main_wrong", "the sign of the slope is lost")])
+    root = make_quest(tmp_path, MUTANT_MAIN)
+    proto = protocol()
+
+    async def repair_main(name, problem, cases):
+        (root / "code" / "pkg" / "model.py").write_text(GOOD_MAIN.replace("8.314", "8.0"), encoding="utf-8")
+        raise asyncio.CancelledError()
+
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(build(root, fake, [spec_for(proto)], proto, repair_main=repair_main).run_all())
+    rec = asyncio.run(build(root, Fake(), [spec_for(proto)], proto, time_budget_s=si.COMPARE_BASE_S - 1).run_all())
+    e = rec["functions"]["activation_energy"]
+    assert e["status"] == "unconfirmed" and e["why"] == NOT_COMPARED and not e.get("repair_pending")
+    assert (root / "code" / "pkg" / "model.py").read_text(encoding="utf-8") == MUTANT_MAIN
+    assert not list((root / si.DIR).glob("*.orig.py"))
+
+
+def test_a_function_cut_for_time_is_compared_by_a_later_pass_that_has_the_time(tmp_path):
+    root = make_quest(tmp_path, GOOD_MAIN)
+    proto = protocol()
+    rec = asyncio.run(build(root, Fake(), [spec_for(proto)], proto, time_budget_s=si.COMPARE_BASE_S - 1).run_all())
+    assert rec["functions"]["activation_energy"]["why"] == NOT_COMPARED and rec["functions"]["activation_energy"].get("time_cut")
+    rec = asyncio.run(build(root, Fake(write=[fenced(GOOD_REF)]), [spec_for(proto)], proto).run_all())
+    e = rec["functions"]["activation_energy"]
+    assert e["status"] == "agree" and not e.get("time_cut")
+
+
+def test_a_difference_found_with_no_time_left_to_judge_stays_open_and_is_not_judged(tmp_path):
+    root = make_quest(tmp_path, GOOD_MAIN)
+    proto = protocol()
+    real = make_run(root)
+    fake = Fake(write=[fenced(BAD_REF)], adjudicate=[verdict("card_ambiguous", "units are not stated")])
+    s = build(root, fake, [spec_for(proto)], proto, time_budget_s=si.COMPARE_BASE_S + 20.0)
+
+    async def run(argv, limit_s=None):
+        out = await real(argv)
+        s._budget_end -= 100.0  # the comparison "took" 100 s: under the base limit is left
+        return out
+
+    s.run = run
+    rec = asyncio.run(s.run_all())
+    e = rec["functions"]["activation_energy"]
+    assert e["status"] == "unresolved" and e["disagreements"] and e["limitation"] and e.get("time_cut")
+    assert fake.count("second_impl.adjudicate") == 0
+    # a later pass with the time asks the judge
+    fake2 = Fake(write=[], adjudicate=[verdict("card_ambiguous", "units are not stated")])
+    rec = asyncio.run(build(root, fake2, [spec_for(protocol())], protocol()).run_all())
+    assert fake2.count("second_impl.adjudicate") == 1 and not rec["functions"]["activation_energy"].get("time_cut")

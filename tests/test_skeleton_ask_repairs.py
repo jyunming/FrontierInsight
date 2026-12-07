@@ -269,10 +269,12 @@ def test_with_no_frame_every_changed_message_is_what_it_was() -> None:
 
 #: sha256 (first 16 hex digits) of the same messages as the code before this change made them (commit 6ad6c160), except that
 #: "small_run" and "failures" carry the reason of a refused per-value result as the harness now writes it ("LevelsRefused: ..."
-#: where it wrote "TypeError: ..."), the only change in those two messages.
+#: where it wrote "TypeError: ..."), the only change in those two messages, and that "oracle" (the trial contract) carries the
+#: sentence on what a check's call is told it must compute (``oracle_check.CHECK_READS_RULE``; without that sentence the
+#: message is the old one, c8b1dcea470a2f8e).
 PINS_AT_6AD6C160 = {
     "small_run": "ba9b079aa3a3593c", "small_run_other": "7ad3e4770282781c", "failures": "03a0b2eb488c1141",
-    "oracle": "c8b1dcea470a2f8e", "oracle_script": "89cff3048184af42", "extend": "8503839e96ba908c", "repair_note": "e3b0c44298fc1c14"}
+    "oracle": "fd10cd305e205544", "oracle_script": "89cff3048184af42", "extend": "8503839e96ba908c", "repair_note": "e3b0c44298fc1c14"}
 
 
 # ---- round 4: the search path, the frame's own business, the outline's replace targets ---------------------------------------------

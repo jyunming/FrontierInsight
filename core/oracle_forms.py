@@ -42,6 +42,10 @@ from . import oracle_check as _oracle
 
 #: The kinds whose number is the worst violation of a rule, expected to be 0.
 VIOLATION_KINDS = ("invariant", "symmetry", "second_implementation")
+#: The violation kinds whose 0 holds by mathematics (a conserved quantity's drift, a symmetry's violation). A second
+#: implementation's 0 holds only when both computations compute the same quantity: that is the plan's claim, which FI's
+#: referee may dispute (core/oracle_challenge.py::zero_by_form).
+RULE_KINDS = ("invariant", "symmetry")
 #: The kinds whose number is the quantity itself, compared with a known value.
 QUANTITY_KINDS = ("special_case", "published_value", "convergence_rate")
 

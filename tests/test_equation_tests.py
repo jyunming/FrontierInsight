@@ -71,6 +71,62 @@ def test_the_tolerance_is_a_rule_a_closed_form_is_relative_1e_6_and_a_method_bri
     assert no_tol["state"] == "unusable" and "no tolerance of its own" in no_tol["why"], "the method's setting is never guessed"
 
 
+def _beside(example: dict[str, Any], **on_equation: Any) -> dict[str, Any]:
+    """A protocol whose one equation states ``on_equation`` (method, tolerance) beside its example, not inside it."""
+    return {"model": {"equations": [{"id": "E1", "formula": "y = a^2 with a correction found by a root search",
+                                     "role": "analyses", "example": example, **on_equation}]}}
+
+
+def test_a_method_and_tolerance_the_plan_wrote_beside_the_example_are_the_examples() -> None:
+    """A real plan wrote `method`, `tolerance` and `tolerance_mode` on the equation, next to `example`: the test read only
+    the example, held a numerical method's output to round-off, and code that met the example well within the plan's
+    tolerance was sent back to the coding agent for it."""
+    example = {"inputs": {"a": 2.0}, "expected_formula": "a ** 2"}
+    row = eqt.example_rows(_beside(example, method="root search on a bracket", tolerance=0.001,
+                                   tolerance_mode="relative"))[0]
+    assert row["state"] == "ok" and row["rel"] == 0.001 and row["method"] == "root search on a bracket"
+    assert eqt.stated_example(_beside(example)["model"]["equations"][0]) == example, "nothing stated beside: as written"
+    # a tolerance the example states itself is never replaced by the equation's
+    own = {**example, "method": "Newton", "tolerance": 1e-8, "tolerance_mode": "relative"}
+    assert eqt.example_rows(_beside(own, method="root search", tolerance=0.001, tolerance_mode="relative"))[0]["rel"] == 1e-8
+    # beside the example as inside it: a method with no tolerance is still the plan's to give, never guessed
+    assert eqt.example_rows(_beside(example, method="root search"))[0]["state"] == "unusable"
+    # and a tolerance without a method only tightens the test
+    assert eqt.example_rows(_beside(example, tolerance=0.001))[0]["rel"] == eqt.RELATIVE
+
+
+def test_the_tolerance_keys_are_taken_one_by_one_from_the_example_then_the_equation() -> None:
+    """The method beside the example and the tolerance inside it (or the reverse) are both the plan's: each key the
+    example lacks comes from the equation."""
+    base = {"inputs": {"a": 2.0}, "expected_formula": "a ** 2"}
+    row = eqt.example_rows(_beside({**base, "tolerance": 0.05}, method="midpoint", tolerance_mode="absolute"))[0]
+    assert row["state"] == "ok" and row["method"] == "midpoint" and row["rel"] == 0.0 and row["abs"] == 0.05
+    row = eqt.example_rows(_beside({**base, "method": "midpoint", "tolerance_mode": "absolute"}, tolerance=0.05))[0]
+    assert row["state"] == "ok" and row["method"] == "midpoint" and row["abs"] == 0.05
+    # the example's own key still wins over the equation's
+    row = eqt.example_rows(_beside({**base, "tolerance": 0.05}, method="midpoint", tolerance=0.5,
+                                   tolerance_mode="absolute"))[0]
+    assert row["abs"] == 0.05
+
+
+def test_the_plans_tolerance_beside_the_example_passes_a_near_value_and_still_fails_a_wrong_one(tmp_path: Path) -> None:
+    """Run through FI's own test file: 1e-4 off passes the plan's 0.1%, 0.3% off (the known positive) still fails."""
+    protocol = _beside({"inputs": {"a": 2.0}, "expected_formula": "a ** 2"}, method="root search", tolerance=0.001,
+                       tolerance_mode="relative")
+    code = tmp_path / "code"
+    results = {}
+    for name, factor in (("near", 1.0001), ("wrong", 1.003)):
+        if code.exists():
+            shutil.rmtree(code)
+        _write_package(code, f"# E1\ndef square(a):\n    return {factor} * a ** 2\n")
+        located = eqt.locate(protocol, {"spring/model.py": (code / "spring" / "model.py").read_text(encoding="utf-8")})
+        case_list = eqt.cases(eqt.example_rows(protocol), located)
+        eqt.write(code, case_list)
+        eqt.write_values(code, case_list)
+        results[name] = _run(code)[0][0]["status"]
+    assert results == {"near": "ok", "wrong": "mismatch"}
+
+
 def _write_package(code: Path, model_source: str) -> None:
     (code / "spring").mkdir(parents=True)
     (code / "spring" / "__init__.py").write_text("from . import model\n", encoding="utf-8")

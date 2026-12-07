@@ -122,3 +122,13 @@ def test_every_refusal_of_a_result_per_value_is_typed() -> None:
     for value in ({"g": [1.0]}, {"g": {"a": 1.0}}, {"g": {"a": "x", "b": 1.0}}):
         kept, why = in_run.read_returned(value, levels, "run_trial")
         assert kept is None and isinstance(in_run.refusal_error(why), in_run.LevelsRefused), value
+
+
+def test_the_in_each_run_contract_says_how_a_check_is_really_called() -> None:
+    """FI's trial runner calls a check's case with FI_CELL_KIND=check and strips FI_ORACLE (core/trial_runner.py); the
+    contract said FI_ORACLE=1, and a coding agent keyed its cheap check branch on a variable that was never set."""
+    from core.engine_base import _IN_EACH_RUN_PROTOCOL
+
+    assert "`FI_ORACLE=1` in the environment" not in _IN_EACH_RUN_PROTOCOL
+    assert "`FI_CELL_KIND` set to `check`" in _IN_EACH_RUN_PROTOCOL
+    assert "In FI_TRIALS each setting is followed" in _IN_EACH_RUN_PROTOCOL  # core/run_checks.py slices on it

@@ -15,7 +15,7 @@ from typing import Any
 import pytest
 
 from core.config import StepConfig
-from core.run_checks import RunChecksMixin
+from core.run_checks import WRITING_RESERVE_S, RunChecksMixin
 from tests.test_improve_speed import fake_clock  # noqa: F401  # the fixture
 
 
@@ -314,3 +314,32 @@ async def test_the_paper_s_clean_try_of_the_code_gets_only_what_the_commission_s
         _code_runs=None, _study_left_s=lambda: study_left_s)
     await WriteStageMixin._check_code_project(eng)  # type: ignore[arg-type]
     assert asked == ([] if expected is None else [pytest.approx(expected)])
+
+
+def test_time_spent_now_counts_against_the_run_only_where_the_run_is_sized_to_what_is_left() -> None:
+    """``_run_time_counted``: in a compute step (or under a commission's hours that bind) what FI spends before the run
+    is taken from it; elsewhere the run gets its whole ``execution.timeout_s`` whatever came before."""
+    for step, spent, counted in (("compute", 300.0, True), (None, 300.0, False), ("design", 300.0, False)):
+        eng = _fake(1000.0, step, spent)
+        eng._time_left_s = lambda eng=eng: RunChecksMixin._time_left_s(eng)  # type: ignore[arg-type]
+        assert RunChecksMixin._run_time_counted(eng) is counted, step  # type: ignore[arg-type]
+    hours = _fake(1000.0, None, 300.0)
+    hours._time_left_s = lambda: 400.0  # the commission's hours bind
+    assert RunChecksMixin._run_time_counted(hours) is True  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("study_left_s, expected", [
+    (700.0 + WRITING_RESERVE_S, True),    # 700 s left after the writing reserve: the referee's 300 s would leave the run 400 s
+    (10800.0, False),        # 3 h left: ample slack, the run keeps its whole time
+    (None, False),             # no commission clock and no step limit: no deadline at all
+])
+def test_time_a_referee_could_take_counts_when_it_would_make_the_deadline_bind(
+        monkeypatch: pytest.MonkeyPatch, study_left_s: float | None, expected: bool) -> None:
+    """A study with 700 s left for its run (``execution.timeout_s`` 600) is not yet short of time, so the run's own
+    deadline does not bind now; a referee that may take up to its bound (300 s) would leave only 400 s, so its time is
+    counted. Without that spend (or with room to spare, or no deadline) the old rule holds."""
+    monkeypatch.setattr(RunChecksMixin, "_study_left_s", lambda self: study_left_s)
+    eng = _fake(600.0, None, None)
+    eng._time_left_s = lambda: RunChecksMixin._time_left_s(eng)  # type: ignore[arg-type]
+    assert RunChecksMixin._run_time_counted(eng, 300.0) is expected  # type: ignore[arg-type]
+    assert RunChecksMixin._run_time_counted(eng) is False  # nothing spent, nothing binds now  # type: ignore[arg-type]

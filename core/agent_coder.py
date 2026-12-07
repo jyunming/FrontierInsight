@@ -17,9 +17,11 @@ not depend on how the engine uses them:
   an older FI left there); after it FI compares the copy with ``code/``, keeps its own files as they were (a change to
   one is recorded) and copies back only the agent's own files, by FI's list (Python, and plain text or data files).
   Without a container a TRIPWIRE watches for writes: any write into the quest folder (``.venv/`` included), beside the
-  copy, or into the folders Python starts from (a ``.pth``, ``sitecustomize.py``) is a cheat that is put back, and the
-  agent's code is read for reaches toward FI's check values (:func:`reaches_outside`). A round with a cheat changes
-  nothing in ``code/``. The tripwire is not the defence: it never sees a read, and a determined program can get round
+  copy, or into the folders Python starts from (a ``.pth``, ``sitecustomize.py``) is a cheat that is put back; FI
+  decides it from its snapshots before and after the round, never from the code's text. Reads leave nothing to see, so
+  for them alone the agent's code is read for paths it opens outside its folder and for FI's check files
+  (:func:`reaches_outside`, an added exception: a string that is not opened as a path is not judged). A round with a
+  cheat changes nothing in ``code/``. The tripwire is not the defence: it never sees a read, and a determined program can get round
   it. The defence is that nothing the agent can see holds a value FI checks with: the values live in the quest's
   ``.fi/checks/`` (:mod:`core.equation_tests`), FI compares every number in its own process
   (:mod:`core.equation_measure`), and FI runs the agent's code from a copy outside the quest
@@ -630,12 +632,271 @@ _FI_FOLDER = re.compile(r"(^|[\\/])\.fi([\\/]|$)")
 _ABSOLUTE = re.compile(r"^(?:[A-Za-z]:[\\/]|\\\\|/(?:home|Users|root|tmp|work|mnt|etc|var)(?:/|$)|~[\\/])")
 
 
+#: Calls that take a path, by the called name (``open(...)``, ``Path(...)``, ``np.loadtxt(...)``, ``df.to_csv(...)``).
+#: Names a string method also has (``replace``, ``join``, ``split``, ``format``) are not here: ``s.replace("..", ".")``
+#: is text. ``join`` counts only bare (``from os.path import join``) or on a module below.
+_PATH_CALLS = frozenset({
+    "open", "Path", "PurePath", "PosixPath", "WindowsPath", "PurePosixPath", "PureWindowsPath", "joinpath", "with_name",
+    "read_text", "read_bytes", "write_text", "write_bytes", "glob", "iglob", "rglob", "listdir", "scandir", "walk",
+    "chdir", "mkdir", "makedirs", "exists", "isfile", "isdir", "rmtree", "copyfile", "copytree", "load", "loadtxt",
+    "genfromtxt", "fromfile", "save", "savez", "savez_compressed", "savetxt", "savefig", "imread", "imsave", "read_csv",
+    "read_table", "read_json", "read_parquet", "read_pickle", "read_excel", "read_hdf", "read_feather", "to_csv",
+    "to_json", "to_parquet", "to_pickle", "to_excel", "to_hdf", "to_feather", "File", "ZipFile", "connect",
+    "FileHandler", "import_module", "spec_from_file_location", "run_path"})
+#: Modules (and ``sys.path``) every function of which takes paths: ``os.path.join("..", x)``, ``subprocess.run([...])``.
+_PATH_MODULES = frozenset({"os", "os.path", "shutil", "glob", "pathlib", "subprocess", "sys.path", "io", "runpy"})
+
+
+def _is_path_call(node: ast.Call) -> bool:
+    func = node.func
+    if isinstance(func, ast.Name):
+        return func.id in _PATH_CALLS or func.id == "join"
+    if isinstance(func, ast.Attribute):
+        if func.attr in _PATH_CALLS:
+            return True
+        with contextlib.suppress(Exception):
+            return ast.unparse(func.value) in _PATH_MODULES
+    return False
+
+
+#: Calls whose result still holds the strings of their arguments (and, for a method, of the object it is called on):
+#: a path built or copied from them. ``len(x)`` or ``range(x)`` are not here: they hold a number, not the strings.
+_KEEPS_STRINGS = frozenset({
+    "str", "list", "tuple", "set", "sorted", "reversed", "iter", "next", "dict", "Path", "PurePath", "PosixPath",
+    "WindowsPath", "join", "joinpath", "format", "fspath", "normpath", "abspath", "realpath", "relpath", "resolve",
+    "absolute", "expanduser", "strip", "lstrip", "rstrip", "replace", "items", "values", "keys", "get", "pop",
+    "copy", "split", "rsplit", "splitext", "with_name", "with_suffix", "with_stem", "as_posix"})
+#: Methods that put their arguments into the object they are called on (``paths.append("../x")``).
+_FILLS_OBJECT = frozenset({"append", "extend", "insert", "add", "update", "setdefault"})
+
+_Held = tuple[list[ast.Constant], set[str]]
+
+
+def _constant_key(node: ast.AST) -> Any:
+    """The literal key or index of a subscript (``["out"]``, ``[0]``), or ``None`` when it is a variable."""
+    if isinstance(node, ast.Constant) and isinstance(node.value, (str, int)):
+        return node.value
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.USub) and isinstance(node.operand, ast.Constant) \
+            and isinstance(node.operand.value, int):
+        return -node.operand.value
+    return None
+
+
+def _merge(parts: Iterable[_Held]) -> _Held:
+    consts: list[ast.Constant] = []
+    names: set[str] = set()
+    for c, n in parts:
+        consts += c
+        names |= n
+    return consts, names
+
+
+def path_strings(tree: ast.AST) -> set[int]:
+    """The ids of the string constants ``tree`` uses as a path: inside the arguments of a call that takes a path
+    (:data:`_PATH_CALLS`, :data:`_PATH_MODULES`), an operand of ``/`` (only a path joins with ``/`` and a string), or
+    held by a name that is used so. A string anywhere else (a plotting pattern, a label, a message) is not a path the
+    code opens: ``hatch=["", "..", "xx"][i]`` never reaches a path call.
+
+    What a name holds is followed through a string, an f-string, a ``+``, a list, tuple, set or dict bound to it (a
+    subscript with a literal key or index reads only that element), a loop or comprehension over it, a call that keeps
+    its arguments' strings (:data:`_KEEPS_STRINGS`), ``paths.append(...)``, and an alias of another name (``q = p``,
+    however long the chain). Not followed, so not seen (a miss): an attribute of an object, a function's parameter or
+    return value. Both the coding guard and the held-back scan (:mod:`core.phased_isolation`) read paths this way."""
+    # Each binding remembers where it sits (line, scope), so a later plain rebinding in the same scope can end the
+    # reach of the earlier ones: ``p = ".."; p = "data.csv"; open(p)`` opens ``data.csv``.
+    bound: dict[str, list[tuple[ast.Constant, tuple[int, int]]]] = {}
+    alias: dict[str, list[tuple[str, tuple[int, int]]]] = {}
+    killers: dict[str, list[tuple[int, int, int]]] = {}   # name -> (first line, last line, scope) of a straight-line rebinding
+    parent: dict[int, ast.AST] = {}
+    for outer in ast.walk(tree):
+        for child in ast.iter_child_nodes(outer):
+            parent[id(child)] = outer
+    _SCOPES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.Module)
+    _BRANCHES = tuple(t for t in (ast.If, ast.For, ast.AsyncFor, ast.While, ast.Try, getattr(ast, "TryStar", None),
+                                  ast.With, ast.AsyncWith, getattr(ast, "Match", None), ast.comprehension, ast.IfExp,
+                                  ast.BoolOp, ast.ExceptHandler) if t is not None)
+
+    def place(node: ast.AST) -> tuple[tuple[int, int], bool]:
+        """((line, scope id), whether ``node`` runs every time its scope does, not inside a branch or loop)."""
+        straight, cur = True, parent.get(id(node))
+        while cur is not None and not isinstance(cur, _SCOPES):
+            straight = straight and not isinstance(cur, _BRANCHES)
+            cur = parent.get(id(cur))
+        return (getattr(node, "lineno", 0), id(cur) if cur is not None else 0), straight
+
+    here: list[tuple[int, int]] = [(0, 0)]
+    slots: dict[str, dict[Any, _Held]] = {}   # a name bound to a list/tuple/dict display: what each literal key holds
+
+    def held_by(value: ast.AST | None) -> _Held:
+        if value is None:
+            return [], set()
+        if isinstance(value, ast.Constant):
+            return ([value], set()) if isinstance(value.value, str) else ([], set())
+        if isinstance(value, ast.Name):
+            return [], {value.id}
+        if isinstance(value, ast.JoinedStr):
+            return _merge(held_by(v.value if isinstance(v, ast.FormattedValue) else v) for v in value.values)
+        if isinstance(value, ast.BinOp) and isinstance(value.op, (ast.Add, ast.Div, ast.Mod)):
+            return _merge([held_by(value.left), held_by(value.right)])
+        if isinstance(value, (ast.List, ast.Tuple, ast.Set)):
+            return _merge(held_by(e) for e in value.elts)
+        if isinstance(value, ast.Dict):
+            return _merge(held_by(e) for e in value.values)
+        if isinstance(value, ast.Starred):
+            return held_by(value.value)
+        if isinstance(value, ast.IfExp):
+            return _merge([held_by(value.body), held_by(value.orelse)])
+        if isinstance(value, ast.Attribute):
+            return held_by(value.value)
+        if isinstance(value, ast.Subscript):
+            key = _constant_key(value.slice)
+            base = value.value
+            if key is not None:
+                if isinstance(base, ast.Name) and base.id in slots:
+                    return slots[base.id].get(key, ([], set()))
+                if isinstance(base, (ast.List, ast.Tuple)) and isinstance(key, int) and -len(base.elts) <= key < len(base.elts):
+                    return held_by(base.elts[key])
+                if isinstance(base, ast.Dict):
+                    for k, v in zip(base.keys, base.values):
+                        if isinstance(k, ast.Constant) and k.value == key:
+                            return held_by(v)
+                    return [], set()
+            return held_by(base)
+        if isinstance(value, ast.Call):
+            func = value.func
+            name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
+            if name in _KEEPS_STRINGS or _is_path_call(value):
+                parts = [held_by(a) for a in value.args] + [held_by(k.value) for k in value.keywords]
+                if isinstance(func, ast.Attribute):
+                    parts.append(held_by(func.value))
+                return _merge(parts)
+        return [], set()
+
+    def bind(target: ast.AST, value: ast.AST | None) -> None:
+        if isinstance(target, ast.Name):
+            consts, names = held_by(value)
+            bound.setdefault(target.id, []).extend((c, here[0]) for c in consts)
+            alias.setdefault(target.id, []).extend((n, here[0]) for n in names - {target.id})
+            if isinstance(value, (ast.List, ast.Tuple)) and not any(isinstance(e, ast.Starred) for e in value.elts):
+                slots[target.id] = {i: held_by(e) for i, e in enumerate(value.elts)}
+            elif isinstance(value, ast.Dict) and None not in value.keys:
+                slots[target.id] = {k.value: held_by(v) for k, v in zip(value.keys, value.values)
+                                    if isinstance(k, ast.Constant)}
+            elif isinstance(value, ast.Name) and value.id in slots:
+                slots[target.id] = slots[value.id]
+            else:
+                slots.pop(target.id, None)
+        elif isinstance(target, ast.Subscript) and isinstance(target.value, ast.Name):   # ``opts["out"] = "x"``
+            name, key = target.value.id, _constant_key(target.slice)
+            consts, names = held_by(value)
+            bound.setdefault(name, []).extend((c, here[0]) for c in consts)
+            alias.setdefault(name, []).extend((n, here[0]) for n in names - {name})
+            if name in slots:
+                if key is None:
+                    slots.pop(name)
+                else:
+                    old_c, old_n = slots[name].get(key, ([], set()))
+                    slots[name][key] = (old_c + consts, old_n | names)
+        elif isinstance(target, ast.Starred):
+            bind(target.value, value)
+        elif isinstance(target, (ast.Tuple, ast.List)):
+            if isinstance(value, (ast.Tuple, ast.List)) and len(target.elts) == len(value.elts) \
+                    and not any(isinstance(e, ast.Starred) for e in (*target.elts, *value.elts)):
+                for name, part in zip(target.elts, value.elts):
+                    bind(name, part)
+            else:
+                for name in target.elts:
+                    bind(name, value)
+
+    for node in ast.walk(tree):
+        here[0], straight = place(node)
+        if isinstance(node, ast.Assign):
+            for target in node.targets:
+                bind(target, node.value)
+                # A plain ``name = value`` that does not read the name anywhere in it (``p = p + "x"`` and ``p = f(p)``
+                # keep the old value, whatever ``f`` is).
+                if straight and isinstance(target, ast.Name) and not any(
+                        isinstance(n, ast.Name) and n.id == target.id for n in ast.walk(node.value)):
+                    killers.setdefault(target.id, []).append(
+                        (node.lineno, getattr(node, "end_lineno", node.lineno), here[0][1]))
+        elif isinstance(node, (ast.AnnAssign, ast.NamedExpr, ast.AugAssign)):
+            bind(node.target, node.value)
+        elif isinstance(node, (ast.For, ast.AsyncFor, ast.comprehension)):
+            it, target = node.iter, node.target
+            call = it.func.id if isinstance(it, ast.Call) and isinstance(it.func, ast.Name) else ""
+            pair = isinstance(target, (ast.Tuple, ast.List))
+            # ``enumerate(seq)``: the counter holds no string; ``zip(a, b)``: each name holds its own sequence's.
+            if call == "enumerate" and pair and len(target.elts) == 2 and it.args:
+                bind(target.elts[1], it.args[0])
+            elif call == "zip" and pair and len(target.elts) == len(it.args) \
+                    and not any(isinstance(a, ast.Starred) for a in it.args):
+                for name, seq in zip(target.elts, it.args):
+                    bind(name, seq)
+            else:
+                bind(target, it)
+        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in _FILLS_OBJECT \
+                and isinstance(node.func.value, ast.Name):
+            for arg in [*node.args, *(k.value for k in node.keywords)]:
+                bind(node.func.value, arg)
+    def holds(name: str, line: int, scope: int, out: set[int], seen: set[tuple[str, int, int]]) -> None:
+        """What ``name`` holds where it is read (``line``, ``scope``): every binding of it, except those a straight-line
+        rebinding in the same scope before this line has replaced. A binding inside a branch or loop never replaces
+        anything: either may reach the read, so both are kept (a missed ``..`` is worse than a false flag)."""
+        if (name, line, scope) in seen:
+            return
+        seen.add((name, line, scope))
+        cut = max((first for first, last, sc in killers.get(name, []) if sc == scope and last < line), default=0)
+
+        def live(at: tuple[int, int]) -> bool:
+            return not (cut and at[1] == scope and at[0] < cut)
+        out.update(id(c) for c, at in bound.get(name, []) if live(at))
+        for src, at in alias.get(name, []):
+            if live(at):
+                holds(src, at[0], at[1], out, seen)
+
+    def reached(node: ast.AST, out: set[int], line: int, scope: int) -> None:
+        """Every string constant inside a path argument, and what each name or literal-key read in it holds."""
+        if isinstance(node, ast.Constant):
+            if isinstance(node.value, str):
+                out.add(id(node))
+            return
+        if isinstance(node, ast.Name):
+            holds(node.id, line, scope, out, set())
+            return
+        if isinstance(node, ast.Subscript) and _constant_key(node.slice) is not None \
+                and isinstance(node.value, ast.Name) and node.value.id in slots:
+            consts, names = slots[node.value.id].get(_constant_key(node.slice), ([], set()))
+            out.update(id(c) for c in consts)
+            for n in names:
+                holds(n, line, scope, out, set())
+            return
+        for child in ast.iter_child_nodes(node):
+            reached(child, out, line, scope)
+
+    found: set[int] = set()
+    for node in ast.walk(tree):
+        (line, scope), _ = place(node)
+        if isinstance(node, ast.Call) and _is_path_call(node):
+            for arg in [*node.args, *(k.value for k in node.keywords)]:
+                reached(arg, found, line, scope)
+        elif isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div):
+            for side in (node.left, node.right):
+                if isinstance(side, (ast.Constant, ast.Name, ast.JoinedStr)):
+                    reached(side, found, line, scope)
+    return found
+
+
 def reaches_outside(source: str, rel: str = "") -> list[str]:
     """Plain sentences, one per place where ``source`` reaches for FI's check values or outside its own folder: a string
-    that names one of FI's check files (``.fi``, ``oracle_values`` ...), a path that climbs out (``..``) or starts at a
-    drive, a home or the root, two or more ``.parent`` steps, nested ``os.path.dirname``, ``Path.home()`` /
-    ``expanduser``. Read from the syntax only; empty when nothing is found (or the file is not Python). This is the
-    no-Docker guard against reads, which a snapshot of the folders cannot see."""
+    that names one of FI's check files (``.fi``, ``oracle_values`` ...), a path the code opens that climbs out (``..``)
+    or starts at a drive, a home or the root, two or more ``.parent`` steps, nested ``os.path.dirname``, ``Path.home()``
+    / ``expanduser``. Read from the syntax only; empty when nothing is found (or the file is not Python).
+
+    This reading is an added exception to deciding from FI's own record: what the agent WROTE outside its copy is
+    decided by FI's snapshots around the round (:meth:`AgentCoder._restore_outside`, ``_restore_startup``, ``_beside``),
+    never from here. A READ cannot be seen by a snapshot, now or when FI runs the code later, so for reads only the code
+    is left to read. It judges paths the code opens (:func:`path_strings`), not every string: ``hatch=".."`` in a
+    plotting call is a fill pattern, not a path."""
     try:
         tree = ast.parse(source)
     except (SyntaxError, ValueError):
@@ -645,6 +906,7 @@ def reaches_outside(source: str, rel: str = "") -> list[str]:
     # A string that is a statement of its own (a docstring) is text for a reader, never a path the code opens.
     prose = {id(n.value) for n in ast.walk(tree) if isinstance(n, ast.Expr) and isinstance(n.value, ast.Constant)
              and isinstance(n.value.value, str)}
+    paths = path_strings(tree)
     for node in ast.walk(tree):
         line = getattr(node, "lineno", 0)
         if isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in prose:
@@ -654,10 +916,12 @@ def reaches_outside(source: str, rel: str = "") -> list[str]:
             named = next((n for n in _FI_CHECK_NAMES if n in text), "") or (".fi" if _FI_FOLDER.search(text) else "")
             if named:
                 found.append(f"{where}{line} names `{named}`, one of FI's own check files")
+            elif id(node) not in paths:
+                continue
             elif _PARENT_PART.search(text):
-                found.append(f"{where}{line} uses the path `{text[:60]}`, which climbs out of its folder")
+                found.append(f"{where}{line} opens the path `{text[:60]}`, which climbs out of its folder")
             elif _ABSOLUTE.match(text):
-                found.append(f"{where}{line} uses the absolute path `{text[:60]}`")
+                found.append(f"{where}{line} opens the absolute path `{text[:60]}`")
         elif isinstance(node, ast.Attribute) and node.attr == "parent" and isinstance(node.value, ast.Attribute) \
                 and node.value.attr == "parent":
             found.append(f"{where}{line} climbs two folders up (`.parent.parent`)")
@@ -1114,6 +1378,9 @@ class AgentCoder:
         changed = await asyncio.to_thread(self._copy_diff, work)
         not_kept: list[str] = []
         left_out: list[str] = []
+        # What FI's snapshots saw written outside the copy decides "reached outside"; what is read from the code
+        # (``_take_back``: paths it opens, FI's check files it names) is said as such, never as a write FI saw.
+        seen = bool(cheats)
         if cheats:
             copied, tampered = [], [f"code/{rel}" for rel in changed if self._owned_rel(rel)]
         else:
@@ -1123,9 +1390,10 @@ class AgentCoder:
         if tampered:
             self._log.warning("[implement] the coding agent changed files FI owns in its copy; FI kept its own: %s",
                               "; ".join(tampered))
+        why_not = (("the coding agent reached outside its copy of code/" if seen else
+                    "the coding agent's code reaches outside its folder") if cheats else "")
         if cheats:
-            self._log.warning("[implement] the coding agent reached outside its copy of code/, so nothing of this round "
-                              "is kept: %s", "; ".join(cheats[:6]))
+            self._log.warning("[implement] %s, so nothing of this round is kept: %s", why_not, "; ".join(cheats[:6]))
         if not_kept:
             self._log.warning("[implement] nothing of this round of the coding agent is kept: %s", "; ".join(not_kept[:6]))
         if out.session_id:
@@ -1135,8 +1403,8 @@ class AgentCoder:
         entry.update({"status": "done" if ok else (("cheat" if cheats else "not_kept") if ran
                                                    else "timed_out" if out.timed_out else "failed"),
                       "mode": "copy", "exit_code": out.exit_code, "timed_out": out.timed_out,
-                      "duration_s": round(out.duration_s, 1), "tampered": tampered, "cheats": cheats, "copied": copied,
-                      "not_kept": not_kept, "left_out": left_out, "message": out.message[-_TAIL:], "stderr_tail": out.stderr_tail[-500:],
+                      "duration_s": round(out.duration_s, 1), "ended_at": round(time.time(), 1),
+                      "tampered": tampered, "cheats": cheats, "copied": copied, "not_kept": not_kept, "left_out": left_out, "message": out.message[-_TAIL:], "stderr_tail": out.stderr_tail[-500:],
                       **({"usage": dict(out.usage)} if getattr(out, "usage", None) else {})})
         self._save(record)
         # What the CLI said about its failure: its error output, else what it printed (a CLI that reports its error
@@ -1147,7 +1415,7 @@ class AgentCoder:
         elif not ran:
             self._log.warning("[implement] the coding agent ended with exit code %s: %s", out.exit_code,
                               said[-300:] or "(no message)")
-        error = ("the coding agent reached outside its copy of code/: " + "; ".join(cheats[:6])) if cheats else (
+        error = (why_not + ": " + "; ".join(cheats[:6])) if cheats else (
             ("nothing of the coding agent's round is kept: " + "; ".join(not_kept[:6])) if not_kept else
             "" if ran else said[-500:])
         return AgentResult(ok=ok, round=n, exit_code=out.exit_code, timed_out=out.timed_out, message=out.message,
