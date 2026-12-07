@@ -1712,13 +1712,17 @@ class ProxySupervisor:
                 spawning = asyncio.ensure_future(asyncio.to_thread(self._spawn, key))
                 try:
                     handle = await asyncio.shield(spawning)
+                    # Kept and counted in one step: an asker stopped while it waits for the lock has not stored the
+                    # proxy, and the proxy is stopped below, never left running with no holder.
+                    async with self._lock:
+                        self._handles[key] = handle
+                        handle.refcount += 1
                 except asyncio.CancelledError:
-                    # The asker was stopped (a call cut for time) while the proxy started: the thread still
-                    # finishes the start, and the proxy it started, which no one holds, is stopped then.
+                    # The asker was stopped (a call cut for time) while the proxy started or before it was kept: the
+                    # thread still finishes the start, and the proxy it started, which no one holds, is stopped then.
                     spawning.add_done_callback(self._stop_unheld)
                     raise
-                async with self._lock:
-                    self._handles[key] = handle
+                return handle
             async with self._lock:
                 handle.refcount += 1
             return handle

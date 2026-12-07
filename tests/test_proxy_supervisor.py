@@ -159,6 +159,42 @@ async def test_a_proxy_started_for_an_asker_stopped_meanwhile_is_stopped_too():
     assert held.proc is procs[1] and held.refcount == 1
 
 
+@pytest.mark.asyncio
+async def test_a_proxy_started_for_an_asker_stopped_before_it_was_kept_is_stopped_too():
+    """The start finished, but the asker was stopped while it waited to keep the proxy: the proxy is not left running
+    with no holder, and nothing is kept for it."""
+    import threading
+
+    sup = ProxySupervisor()
+    procs: list[_FakeProc] = []
+    go = threading.Event()
+
+    def spawn(key: str) -> _ProxyHandle:
+        procs.append(_FakeProc())
+        go.wait(10)
+        return _ProxyHandle(name="p", port=8, proc=procs[-1])
+
+    sup._spawn = spawn  # type: ignore[method-assign]
+    task = asyncio.ensure_future(sup.acquire("claude_code"))
+    for _ in range(100):
+        if procs:
+            break
+        await asyncio.sleep(0.02)
+    await sup._lock.acquire()  # the start is under way; the bookkeeping lock is taken before it returns
+    go.set()
+    await asyncio.sleep(0.2)  # the start has returned; the asker waits for the lock
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    sup._lock.release()
+    for _ in range(100):
+        if procs and procs[0].terminated:
+            break
+        await asyncio.sleep(0.05)
+    assert procs and procs[0].terminated, "the proxy started for no one is stopped"
+    assert "claude_code" not in sup._handles
+
+
 def test_spawn_resolves_npx_through_pathext(monkeypatch: pytest.MonkeyPatch) -> None:
     """``subprocess.Popen(["npx", ...])`` does not honor PATHEXT on Windows
     -- it raises FileNotFoundError even when npx.CMD is on PATH, reproduced
