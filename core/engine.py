@@ -2529,8 +2529,15 @@ class Engine(IdeasStageMixin, PlanStageMixin, DataStageMixin, CodeStageMixin, Im
         is offered only while one more attempt is left after it to repair that.
         Without the reserve, a redraw on the last attempt that crashed would
         turn a run with an overlapping legend into a run with no result.
+
+        A redraw runs the study again, so it is offered only when that run fits in the time left
+        (:meth:`_no_time_to_run_again`, the rule a finished run's other repairs follow): sent back with no time for it, a
+        finished run was run again unchanged, stopped for time and lost with its results. The reflect node and the
+        router after it both ask this, so they decide the same way.
         """
         if int(state.get("exec_reflect_iter", 0) or 0) + 1 >= self.config.engine.exec_reflect_max_iterations:
+            return []
+        if self._no_time_to_run_again(state):
             return []
         return _figure_overlap_findings(state)
 
