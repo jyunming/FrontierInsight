@@ -172,3 +172,41 @@ def test_a_fix_at_an_unrelated_place_is_still_not_used(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="none of the asked paths"):
         eng._keep_only_the_search(text, {"protocol": {"fixes": {"protocol.optimisation.fixed.other": 1,
                                                                  "protocol.optimisation.evaluation_budget": {"starts": 1}}}})
+
+
+def _listed_twice(tmp_path: Path) -> tuple[Any, str]:
+    """The live quest's whole shape: ``level`` scanned in ``grid`` without a held value, and listed again under
+    ``in_each_run``."""
+    from tests.test_plan_optimisation import BLOCK
+    from tests.test_search_block_asked import _with_block
+    from core import optimisation_plan as op
+
+    eng, _asked, _paused = _setup(tmp_path, [])
+    block = copy.deepcopy(BLOCK)
+    block["grid"] = {"fin_count": [10, 20], "level": [0.01, 0.05]}
+    block["in_each_run"] = {"level": [0.01, 0.05]}
+    path = plan.plan_path(eng.quest_root)
+    path.write_text(_with_block(path.read_text(encoding="utf-8"), block), encoding="utf-8")
+    text = path.read_text(encoding="utf-8")
+    raw = copy.deepcopy(plan.raw_design_block(text)["protocol"]["optimisation"])
+    faults = op.block_faults(raw)[1]
+    assert "protocol.optimisation.in_each_run.level" in [f.path for f in faults]
+    eng._keep_search_refused(raw, faults, text)
+    return eng, text
+
+
+def test_a_second_copy_of_a_setting_can_be_taken_out_and_the_setting_stays_compared(tmp_path: Path) -> None:
+    """A live plan listed a compared setting both in ``grid`` and in ``in_each_run``; the model wrote null for the second
+    copy four times and every answer was refused. A null for that copy now takes it out; the setting stays in ``grid``."""
+    eng, text = _listed_twice(tmp_path)
+    request = eng._path_only_search_request(eng._search_refused())
+    assert "Or write null to take this copy out" in request
+    out = eng._keep_only_the_search(text, {"protocol": {"fixes": {
+        "protocol.optimisation.in_each_run.level": None, "protocol.optimisation.fixed.level": 0.01}}})
+    assert out is not None
+    block = plan.raw_design_block(out)["protocol"]["optimisation"]
+    assert "level" not in (block.get("in_each_run") or {})
+    assert block["grid"]["level"] == [0.01, 0.05] and block["fixed"]["level"] == 0.01
+    from core import optimisation_plan as op
+
+    assert op.block_faults(block)[1] == [], "the block is readable"

@@ -6354,14 +6354,16 @@ def _fault_record(fault: Any) -> dict[str, Any]:
     """A fault as plain data (for a record or a refused-change item)."""
     return {"path": fault.path, "kind": fault.kind, "reason": fault.reason, "allowed": list(fault.allowed or []) or None,
             "as_written": fault.as_written, "required": bool(fault.required),
-            **({"also": list(fault.also)} if getattr(fault, "also", ()) else {})}
+            **({"also": list(fault.also)} if getattr(fault, "also", ()) else {}),
+            **({"removable": True} if getattr(fault, "removable", False) else {})}
 
 
 def _fault_from_record(record: dict[str, Any]) -> Any:
     """The :class:`~core.answer_reading.Fault` of :func:`_fault_record`."""
     return _reading.Fault(record["path"], record["kind"], record["reason"],
                           tuple(record["allowed"]) if record.get("allowed") else None, record.get("as_written"),
-                          bool(record.get("required")), tuple(record.get("also") or ()))
+                          bool(record.get("required")), tuple(record.get("also") or ()),
+                          bool(record.get("removable")))
 
 
 def _entries_as_written(protocol: Any, faults: Any, *, you: bool = False) -> str:

@@ -969,7 +969,7 @@ def block_faults(block: Any) -> tuple[dict[str, Any] | None, list[_reading.Fault
                 if str(name) in named or str(name) in held_names or str(name) in grid_names or str(name) in setting_names:
                     problems.append(_f(where, f"{_P}.in_each_run` `{name}` is also a design variable, a condition held fixed, "
                                               "a numerical setting or a setting of the scan: it is one of them", "conflict",
-                                       values))
+                                       values, removable=True))
                     inside_ok = False
                     continue
                 read[str(name)] = list(kept or [])

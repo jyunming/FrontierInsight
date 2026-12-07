@@ -2886,6 +2886,7 @@ class PlanStageMixin:
             wrapped: Any = {"protocol": {"optimisation": held_block}}
             asked = [str(f.get("path")) for f in refused.get("faults") or [] if isinstance(f, dict)]
             also = [str(a) for f in refused.get("faults") or [] if isinstance(f, dict) for a in f.get("also") or []]
+            removable = {str(f.get("path")) for f in refused.get("faults") or [] if isinstance(f, dict) and f.get("removable")}
             placed = 0
             for path, value in fixes.items():
                 # Only a path that was asked about (or a part inside one) is placed: nothing else of the block changes. A
@@ -2897,12 +2898,16 @@ class PlanStageMixin:
                 if not is_also and not any(str(path) == a or str(path).startswith((a + ".", a + "[")) for a in asked):
                     self._log.warning("[plan] the fix for `%s` was not used: it was not asked about", path)
                     continue
-                if value is None:
+                if value is None and str(path) in removable:
+                    # A second copy of a setting listed elsewhere too: taking it out loses nothing of the study.
+                    at = _reading.remove_at(wrapped, str(path))
+                elif value is None:
                     # An empty fix would take a part of the study out (a compared setting the commission may require): FI
                     # never drops a part on the model's word; the part stays as written and is asked about again.
                     self._log.warning("[plan] the fix for `%s` was not used: it gives no value", path)
                     continue
-                at = _reading.put_at(wrapped, str(path), value, make_parents=is_also)
+                else:
+                    at = _reading.put_at(wrapped, str(path), value, make_parents=is_also)
                 if at is None:
                     self._log.warning("[plan] the fix for `%s` was not used: the search block has no such place", path)
                     continue
