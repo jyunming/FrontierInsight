@@ -225,6 +225,13 @@ def test_a_listing_that_would_drop_part_of_the_comparison_is_not_removable() -> 
         block["in_each_run"] = {"level": [0.01, 0.05]}
         faults = [f for f in op.block_faults(block)[1] if f.path == "protocol.optimisation.in_each_run.level"]
         assert faults and not faults[0].removable, other
+    # the live shape: scanned in the grid, held under `fixed` (as a scan is written), and listed again inside each run
+    block = copy.deepcopy(BLOCK)
+    block["grid"] = {"fin_count": [10, 20], "level": [0.01, 0.05]}
+    block["fixed"] = {**(block.get("fixed") or {}), "level": 0.01}
+    block["in_each_run"] = {"level": [0.05, 0.01]}
+    faults = [f for f in op.block_faults(block)[1] if f.path == "protocol.optimisation.in_each_run.level"]
+    assert faults and faults[0].removable
 
 
 def test_a_fault_record_carries_its_further_places_and_removability() -> None:

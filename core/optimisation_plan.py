@@ -973,9 +973,10 @@ def block_faults(block: Any) -> tuple[dict[str, Any] | None, list[_reading.Fault
                         return json.dumps(float(v) if _number(v) else v)
 
                     scanned = grid.get(name) if isinstance(grid, dict) and str(name) in grid_names else None
+                    # (A scanned condition is also held under `fixed`, at the value the search holds it at: that pair is how
+                    # a scan is written, so a held value beside the same scan does not stop the copy being taken out.)
                     copy_only = (isinstance(scanned, list) and {_key(v) for v in scanned} == {_key(v) for v in kept or []}
-                                 and str(name) not in named and str(name) not in held_names
-                                 and str(name) not in setting_names)
+                                 and str(name) not in named and str(name) not in setting_names)
                     problems.append(_f(where, f"{_P}.in_each_run` `{name}` is also a design variable, a condition held fixed, "
                                               "a numerical setting or a setting of the scan: it is one of them", "conflict",
                                        values, removable=copy_only))
