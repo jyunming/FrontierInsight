@@ -95,3 +95,80 @@ async def test_a_search_that_was_never_completed_is_not_logged_as_completed(tmp_
     log = (eng.fi_dir / "run.log").read_text(encoding="utf-8")
     assert "the plan still has no search FI can run" in log
     assert "after its search was completed" not in log
+
+
+# --- a fix may be written at a place FI's own reason names, not only at the refused path --------------------------------
+
+def _scans_a_setting_that_is_not_held(tmp_path: Path) -> Any:
+    """A plan whose search block scans ``level``, which is neither a design variable nor held fixed: FI refuses the block
+    and keeps it whole beside its faults, as in the live quest."""
+    from tests.test_plan_optimisation import BLOCK
+    from tests.test_search_block_asked import _with_block
+
+    eng, _asked, _paused = _setup(tmp_path, [])
+    block = copy.deepcopy(BLOCK)
+    block["grid"] = {"fin_count": [10, 20], "level": [0.01, 0.05]}
+    path = plan.plan_path(eng.quest_root)
+    path.write_text(_with_block(path.read_text(encoding="utf-8"), block), encoding="utf-8")
+    return eng
+
+
+def _refused_for_level(tmp_path: Path) -> tuple[Any, str]:
+    eng = _scans_a_setting_that_is_not_held(tmp_path)
+    text = plan.plan_path(eng.quest_root).read_text(encoding="utf-8")
+    from core import optimisation_plan as op
+
+    block = copy.deepcopy(plan.raw_design_block(text)["protocol"]["optimisation"])
+    faults = op.block_faults(block)[1]
+    assert [f.path for f in faults] == ["protocol.optimisation.grid.level"]
+    assert faults[0].also == ("protocol.optimisation.fixed.level",)
+    eng._keep_search_refused(block, faults, text)
+    return eng, text
+
+
+def test_the_request_names_the_place_the_reason_tells_the_model_to_write(tmp_path: Path) -> None:
+    eng, _text_ = _refused_for_level(tmp_path)
+    request = eng._path_only_search_request(eng._search_refused())
+    assert "You may also write `protocol.optimisation.fixed.level`" in request
+
+
+def test_a_fix_at_the_held_fixed_entry_the_reason_names_is_placed(tmp_path: Path) -> None:
+    eng, text = _refused_for_level(tmp_path)
+    answer = {"protocol": {"fixes": {"protocol.optimisation.fixed.level": 0.01}}}
+    out = eng._keep_only_the_search(text, answer)
+    assert out is not None
+    block = plan.raw_design_block(out)["protocol"]["optimisation"]
+    assert block["fixed"]["level"] == 0.01 and block["fixed"]["heat_load_W"] == 40
+    assert block["grid"]["level"] == [0.01, 0.05]
+
+
+def test_the_held_fixed_entry_is_created_when_the_block_has_none(tmp_path: Path) -> None:
+    from core import optimisation_plan as op
+    from tests.test_plan_optimisation import BLOCK
+    from tests.test_search_block_asked import _with_block
+
+    eng, _asked, _paused = _setup(tmp_path, [])
+    block = {k: v for k, v in copy.deepcopy(BLOCK).items() if k != "fixed"}
+    block["grid"] = {"level": [0.01, 0.05]}
+    path = plan.plan_path(eng.quest_root)
+    text = _with_block(path.read_text(encoding="utf-8"), block)
+    path.write_text(text, encoding="utf-8")
+    eng._keep_search_refused(block, op.block_faults(block)[1], text)
+    placed = eng._keep_only_the_search(text, {"protocol": {"fixes": {"protocol.optimisation.fixed.level": 0.01}}})
+    assert placed is not None
+    assert plan.raw_design_block(placed)["protocol"]["optimisation"]["fixed"] == {"level": 0.01}
+
+
+def test_a_null_at_the_asked_grid_path_takes_the_axis_out(tmp_path: Path) -> None:
+    eng, text = _refused_for_level(tmp_path)
+    out = eng._keep_only_the_search(text, {"protocol": {"fixes": {"protocol.optimisation.grid.level": None}}})
+    assert out is not None
+    block = plan.raw_design_block(out)["protocol"]["optimisation"]
+    assert "level" not in block["grid"] and block["grid"]["fin_count"] == [10, 20]
+
+
+def test_a_fix_at_an_unrelated_place_is_still_not_used(tmp_path: Path) -> None:
+    eng, text = _refused_for_level(tmp_path)
+    with pytest.raises(ValueError, match="none of the asked paths"):
+        eng._keep_only_the_search(text, {"protocol": {"fixes": {"protocol.optimisation.fixed.other": 1,
+                                                                 "protocol.optimisation.evaluation_budget": {"starts": 1}}}})

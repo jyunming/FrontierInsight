@@ -593,9 +593,9 @@ def _grid_faults(grid: Any, variables: dict[str, dict[str, Any]], fixed: dict[st
         written = values
         values = values if isinstance(values, list) else [values]
 
-        def add(reason: str, axis: Any = axis, written: Any = written) -> None:
+        def add(reason: str, axis: Any = axis, written: Any = written, also: tuple[str, ...] = ()) -> None:
             problems.append(_reading.Fault(_reading.join(f"{BLOCK}.grid", str(axis)), "unreadable", reason,
-                                           as_written=written))
+                                           as_written=written, also=also))
 
         if str(axis) in variables:
             if is_array(variables[str(axis)]):
@@ -620,7 +620,8 @@ def _grid_faults(grid: Any, variables: dict[str, dict[str, Any]], fixed: dict[st
                 add(f"{_P}.grid` scans `{axis}`, which is neither a design variable nor a condition held "
                                 f"fixed: to compare the study across `{axis}`, also list it under "
                                 "`protocol.optimisation.fixed` with the value the search holds it at (a setting whose "
-                                "values are names needs no such entry)")
+                                "values are names needs no such entry)",
+                    also=(_reading.join(f"{BLOCK}.fixed", str(axis)),))
     return problems
 
 

@@ -2885,6 +2885,7 @@ class PlanStageMixin:
                 held_block["constraints"] = [held_block["constraints"]]
             wrapped: Any = {"protocol": {"optimisation": held_block}}
             asked = [str(f.get("path")) for f in refused.get("faults") or [] if isinstance(f, dict)]
+            also = [str(a) for f in refused.get("faults") or [] if isinstance(f, dict) for a in f.get("also") or []]
             placed = 0
             for path, value in fixes.items():
                 # Only a path that was asked about (or a part inside one) is placed: nothing else of the block changes. A
@@ -2892,10 +2893,15 @@ class PlanStageMixin:
                 if not _reading.split(str(path)):
                     self._log.warning("[plan] the fix for `%s` was not used: FI cannot read that path in full", path)
                     continue
-                if not any(str(path) == a or str(path).startswith((a + ".", a + "[")) for a in asked):
+                is_also = str(path) in also
+                if not is_also and not any(str(path) == a or str(path).startswith((a + ".", a + "[")) for a in asked):
                     self._log.warning("[plan] the fix for `%s` was not used: it was not asked about", path)
                     continue
-                at = _reading.put_at(wrapped, str(path), value)
+                if value is None and not is_also:
+                    # null at an asked place: the model's way of saying "take this out"
+                    at = _reading.remove_at(wrapped, str(path))
+                else:
+                    at = _reading.put_at(wrapped, str(path), value, make_parents=is_also)
                 if at is None:
                     self._log.warning("[plan] the fix for `%s` was not used: the search block has no such place", path)
                     continue
