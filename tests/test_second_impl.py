@@ -1528,7 +1528,8 @@ def test_a_budget_for_one_function_caps_its_run_and_leaves_the_next_unconfirmed(
 
     s.run = run
     rec = asyncio.run(s.run_all())
-    assert len(limits) == 1 and limits[0] is not None and limits[0] <= 200.0
+    # the time left is a difference of clock readings, so it may round a hair over the budget
+    assert len(limits) == 1 and limits[0] is not None and limits[0] <= 200.0 + 1e-6
     statuses = {n: rec["functions"][n]["status"] for n in ("a", "b")}
     assert sorted(statuses.values()) == ["agree", "unconfirmed"]
     cut = next(n for n, v in statuses.items() if v == "unconfirmed")
