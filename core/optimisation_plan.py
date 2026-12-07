@@ -967,9 +967,18 @@ def block_faults(block: Any) -> tuple[dict[str, Any] | None, list[_reading.Fault
                     inside_ok = False
                     continue
                 if str(name) in named or str(name) in held_names or str(name) in grid_names or str(name) in setting_names:
+                    # Taking this copy out loses nothing only when the scan compares the same setting at the same values
+                    # (and it is nothing else): a held value or a scan of other values would drop part of the comparison.
+                    def _key(v: Any) -> str:
+                        return json.dumps(float(v) if _number(v) else v)
+
+                    scanned = grid.get(name) if isinstance(grid, dict) and str(name) in grid_names else None
+                    copy_only = (isinstance(scanned, list) and {_key(v) for v in scanned} == {_key(v) for v in kept or []}
+                                 and str(name) not in named and str(name) not in held_names
+                                 and str(name) not in setting_names)
                     problems.append(_f(where, f"{_P}.in_each_run` `{name}` is also a design variable, a condition held fixed, "
                                               "a numerical setting or a setting of the scan: it is one of them", "conflict",
-                                       values, removable=True))
+                                       values, removable=copy_only))
                     inside_ok = False
                     continue
                 read[str(name)] = list(kept or [])

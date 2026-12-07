@@ -210,3 +210,27 @@ def test_a_second_copy_of_a_setting_can_be_taken_out_and_the_setting_stays_compa
     from core import optimisation_plan as op
 
     assert op.block_faults(block)[1] == [], "the block is readable"
+
+
+def test_a_listing_that_would_drop_part_of_the_comparison_is_not_removable() -> None:
+    """Review case: ``in_each_run`` compares values the other listing does not hold (a held value, or a scan of other
+    values): a null must not take it out, so the fault is not removable."""
+    from tests.test_plan_optimisation import BLOCK
+    from core import optimisation_plan as op
+
+    for other in ({"fixed": {"level": 0.01}}, {"grid": {"fin_count": [10, 20], "level": [0.01]}},
+                  {"grid": {"fin_count": [10, 20], "level": [0.01, 0.2]}}):
+        block = copy.deepcopy(BLOCK)
+        block.update(copy.deepcopy(other))
+        block["in_each_run"] = {"level": [0.01, 0.05]}
+        faults = [f for f in op.block_faults(block)[1] if f.path == "protocol.optimisation.in_each_run.level"]
+        assert faults and not faults[0].removable, other
+
+
+def test_a_fault_record_carries_its_further_places_and_removability() -> None:
+    from core.answer_reading import Fault
+    from core.engine_base import _fault_from_record, _fault_record
+
+    fault = Fault("a.b", "conflict", "r", also=("a.c",), removable=True)
+    back = _fault_from_record(_fault_record(fault))
+    assert back.also == ("a.c",) and back.removable is True
