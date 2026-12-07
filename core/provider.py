@@ -63,7 +63,7 @@ import tempfile
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Awaitable, Callable
 
 import httpx
 from tenacity import (
@@ -1709,12 +1709,32 @@ class ProxySupervisor:
                 # `_spawn` ends with a blocking poll of `/v1/models` (up to
                 # 60s). Run it in a worker thread AND outside the global lock,
                 # so only same-key acquires wait for it.
-                handle = await asyncio.to_thread(self._spawn, key)
-                async with self._lock:
-                    self._handles[key] = handle
+                spawning = asyncio.ensure_future(asyncio.to_thread(self._spawn, key))
+                try:
+                    handle = await asyncio.shield(spawning)
+                    # Kept and counted in one step: an asker stopped while it waits for the lock has not stored the
+                    # proxy, and the proxy is stopped below, never left running with no holder.
+                    async with self._lock:
+                        self._handles[key] = handle
+                        handle.refcount += 1
+                except asyncio.CancelledError:
+                    # The asker was stopped (a call cut for time) while the proxy started or before it was kept: the
+                    # thread still finishes the start, and the proxy it started, which no one holds, is stopped then.
+                    spawning.add_done_callback(self._stop_unheld)
+                    raise
+                return handle
             async with self._lock:
                 handle.refcount += 1
             return handle
+
+    def _stop_unheld(self, spawning: asyncio.Future[_ProxyHandle]) -> None:
+        """A proxy started for an asker that was stopped meanwhile: stopped too (off the event loop)."""
+        if spawning.cancelled() or spawning.exception() is not None:
+            return
+        stop = asyncio.ensure_future(asyncio.to_thread(self._terminate, spawning.result()))
+        self._stopping = getattr(self, "_stopping", set())
+        self._stopping.add(stop)  # kept until done, so the task is not collected mid-way
+        stop.add_done_callback(self._stopping.discard)
 
     async def release(self, provider_name: str) -> None:
         key = _canonical_proxy_name(provider_name)
@@ -4391,6 +4411,34 @@ class ModelAnswerFiltered(_ModelAnswerProblem):
     same provider again gives the same result, so it is not retried; the quest stops for a person."""
 
     fi_outcome = "content_filtered"
+
+
+class CallOutOfTime(TimeoutError):
+    """A model call cut at the time its caller gave it (the study's time left for that work, ``Engine._chat``'s
+    ``deadline_s``): the call is stopped, with every process it started, and is not tried again. The caller treats it as
+    a request that could not be made in time: what it was for ends unconfirmed, never confirmed. ``stage`` says, for a
+    caller that makes several kinds of call, which one was cut."""
+
+    fi_outcome = "cut_for_time"
+
+    def __init__(self, message: str = "", *, stage: str = "") -> None:
+        super().__init__(message)
+        self.stage = stage
+
+
+async def within(seconds: float, call: Callable[[], Awaitable[Any]], what: str = "the call") -> Any:
+    """``await call()`` cut after ``seconds`` (``asyncio.timeout``, not ``wait_for``: an outer cancel is never
+    swallowed). A cut raises :class:`CallOutOfTime`; a ``TimeoutError`` of the call's own (a provider's limit) is left as
+    it is."""
+    cm = asyncio.timeout(max(0.0, float(seconds)))
+    try:
+        async with cm:
+            return await call()
+    except Exception as e:
+        if cm.expired() and not isinstance(e, CallOutOfTime):
+            raise CallOutOfTime(f"{what} was cut after {max(0.0, float(seconds)):.0f} s: the study's time was kept for "
+                                "its run") from e
+        raise
 
 
 def outcome_of(exc: BaseException | None) -> str:

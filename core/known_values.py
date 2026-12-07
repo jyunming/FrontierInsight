@@ -35,8 +35,19 @@ _LOST_EQUATION = re.compile(r"^\s*\|\s*\(\d+\)\s*\|\s*$", re.M)
 _SECOND = ("Another program computed this value before yours, and FI is checking it: write yours on your own, from "
            "the definitions in the text, without guessing what the other found.")
 
-Ask = Callable[[str, bool], Awaitable[str]]  # (prompt, second program) -> the reply
-Execute = Callable[[Path], Awaitable[tuple[int, str, str]]]  # the program -> (returncode, stdout, stderr)
+Ask = Callable[..., Awaitable[str]]  # (prompt, second program[, deadline_s]) -> the reply
+Execute = Callable[..., Awaitable[tuple[int, str, str]]]  # (the program[, limit_s]) -> (returncode, stdout, stderr)
+
+# A commission's hours bound the check (core/engine_plan.py gives it SHARE of the study's time left, less what is kept
+# for the analysis and the paper): measured on stored studies with a 1 h commission, the check took 1.3 to 5.1 minutes
+# of a room of about 49 (9.2 in one with two slow programs), and one program that took a model 10 minutes to write made
+# it 12.9. SHARE keeps all of them whole, that one too (about 14.7 minutes of that room): the bound is for a request
+# that never ends, and checks are kept over minutes. Each request may take what is left of the budget, a run no more,
+# and no program is asked for with under FLOOR_S left (twice the time nine requests in ten took). A value cut or not reached
+# goes on unconfirmed, is said in the quality report, and is computed again by a later pass with the time.
+SHARE = 0.30
+FLOOR_S = 60.0
+TIME_CUT = "not computed: the study's time was kept for its run"
 
 
 def _decimal(value: float | Decimal) -> Decimal:  # a commission's value is a finite number (core/commission.py)
@@ -303,21 +314,39 @@ def _source_text(quest_root: Path, name: str) -> str:
 _ANY_NUMBER = re.compile(r"\.?\d+(?:[.,]\d+)*(?:[eE][-+]?\d+)?|[¼-¾⅐-⅞]")  # every digit run in an error line, even inside a name
 
 
+Left = Callable[[], "float | None"]  # what is left of the check's time budget, in seconds; None: no budget
+
+
+def _no_left() -> float | None:
+    return None
+
+
 async def _written(kv: dict[str, Any], shown: str, *, template: Any, ask: Ask, second: bool, value: Any,
-                   tolerance: float, given: str, note: str, tries: int = 2) -> tuple[str, str, bool]:
+                   tolerance: float, given: str, note: str, tries: int = 2,
+                   left: Left = _no_left) -> tuple[str, str, bool, bool]:
     """A usable program for one value: asked, and (with ``tries=2``) once more with the reason when the reply cannot
-    be used. Returns ``(script, why, unasked)``; ``script`` is ``""`` when none could be had."""
+    be used. Returns ``(script, why, unasked, time_cut)``; ``script`` is ``""`` when none could be had. With a time
+    budget (``left``) each request may take what is left of it, and none is sent with under :data:`FLOOR_S` left: the
+    program is then ``unasked`` and ``time_cut``."""
+    from .provider import CallOutOfTime
+
     script, why = "", ""
     for _ in range(tries):
+        room = left()
+        if room is not None and room < FLOOR_S:
+            return "", TIME_CUT, True, True
         try:
-            reply = await ask(prompt(template, kv, shown, again=note), second)
+            text = prompt(template, kv, shown, again=note)
+            reply = await (ask(text, second) if room is None else ask(text, second, room))
+        except CallOutOfTime:  # the request took the rest of the budget: it was stopped, the value goes on unconfirmed
+            return "", f"{TIME_CUT} (the request for the program was stopped at the time left)", True, True
         except Exception as e:  # noqa: BLE001 -- a program that could not be had leaves the value unconfirmed
-            return "", f"the program could not be asked for ({str(e)[:160] or type(e).__name__})", True
+            return "", f"the program could not be asked for ({str(e)[:160] or type(e).__name__})", True, False
         script, why = program(reply, value, tolerance, given)
         if script:
-            return script, "", False
+            return script, "", False, False
         note = (f"{_SECOND} " if second else "") + f"Your last reply could not be used: {why}. Write the program again."
-    return "", f"no usable program after {'two requests' if tries == 2 else 'one request'} ({why})", False
+    return "", f"no usable program after {'two requests' if tries == 2 else 'one request'} ({why})", False, False
 
 
 # FI runs each program through this wrapper of its own: the program runs unchanged (as ``__main__``), and when it ends
@@ -410,29 +439,43 @@ def _case_used(stdout: str, marker: str) -> tuple[dict[str, Any] | None, str]:
     return (data if isinstance(data, dict) else None), text[:at] + (text[end + 1:] if end >= 0 else "")
 
 
-async def _ran(path: Path, script: str, execute: Execute) -> dict[str, Any]:
+async def _ran(path: Path, script: str, execute: Execute, left: Left = _no_left) -> dict[str, Any]:
     """The program written to ``path`` and run (through FI's wrapper, :data:`_WRAPPER`): what it printed, its exit
     code, the ``CASE`` it ran with (``case_used``, when it ended without an error) and, when it stopped with an error,
-    the last line of that error."""
+    the last line of that error. With a time budget (``left``) the run is held to what is left of it, and is not started
+    with under :data:`FLOOR_S` left; a run not started, one that did not end well and used the budget up, and one that
+    ended after the budget (whatever it printed) are ``_time_cut``: never judged a match."""
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(script, encoding="utf-8")
     wrapper = path.with_name(f"{path.stem}_run{path.suffix}")
     marker = f"{_CASE_LINE}{secrets.token_hex(8)}:"
     wrapper.write_text(_WRAPPER.format(source=script, name=path.name, line=marker), encoding="utf-8")
-    code, out, err = await execute(wrapper)
+    room = left()
+    if room is not None and room < FLOOR_S:  # no time to run it: not started, run by a later pass with the time
+        return {"program": path.name, "sha256": _commission.sha256(path), "returncode": None, "stdout_tail": "",
+                "routes": [], "not_run": True, "_cannot": "", "_failed": "not run", "_time_cut": True}
+    code, out, err = await (execute(wrapper) if room is None else execute(wrapper, room))
+    after = left()
+    cut = room is not None and after is not None and (after <= 0.0 or (code != 0 and after < 1.0))
     case, out = _case_used(out, marker)
     routes, cannot = printed(out)
     failed = (err or "").strip().splitlines()[-1][:200] if (err or "").strip() else f"exit code {code}"
     return {"program": path.name, "sha256": _commission.sha256(path), "returncode": code, "stdout_tail": out[-1500:],
             "routes": routes, **({"case_used": case, "case_notes": case_notes(script)} if case is not None else {}),
             "_cannot": cannot,
-            "_failed": failed}
+            "_failed": failed, "_time_cut": cut}
 
 
 def _settled(ran: dict[str, Any], value: Any, tolerance: float, bound: str) -> dict[str, Any]:
     """The verdict on one run program; a program that stopped with an error is not judged on what it printed before."""
     ran = dict(ran)
     cannot, failed, code, routes = ran.pop("_cannot"), ran.pop("_failed"), ran["returncode"], ran["routes"]
+    if ran.pop("_time_cut", False):  # stopped at the end of the check's time: says nothing of the value or the program
+        how = ("the program was not run: too little of the check's time was left" if ran.get("not_run") else
+               "the program's run was stopped at the time left" if code != 0 else
+               "the program's run ended after the check's time")
+        return {**ran, "routes": [], "printed_before_it_stopped": routes, "verdict": "cannot_judge",
+                "why": f"{TIME_CUT} ({how})", "unasked": True, "time_cut": True}
     if code != 0 or not routes:
         why = (f"the program stopped with an error ({failed}); what it printed before is not judged" if code != 0 else
                f"the program says the text does not give what it needs: {cannot}" if cannot else
@@ -444,7 +487,7 @@ def _settled(ran: dict[str, Any], value: Any, tolerance: float, bound: str) -> d
 
 
 async def _program(kv: dict[str, Any], shown: str, path: Path, *, template: Any, ask: Ask, execute: Execute,
-                   second: bool) -> dict[str, Any]:
+                   second: bool, left: Left = _no_left) -> dict[str, Any]:
     """One program for one value: asked (once more, with the reason, when it cannot be used), run, and judged. A
     program that stops with an error is written once more (one request), told only the last line of that error with
     every number in it taken out (a number the program computed is not shown to the model that writes it again): a
@@ -452,22 +495,26 @@ async def _program(kv: dict[str, Any], shown: str, path: Path, *, template: Any,
     sound; the record of the program that stopped is kept whole under ``stopped_first``."""
     value, tolerance, bound = written(kv), float(kv["tolerance"]), _commission.bound_of(kv)
     given = " ".join(withhold(kv.get(k), value) for k in ("case", "passage")) + " " + withhold(shown, value)
-    how = dict(template=template, ask=ask, second=second, value=value, tolerance=tolerance, given=given)
-    script, why, unasked = await _written(kv, shown, note=_SECOND if second else "", **how)
+    how = dict(template=template, ask=ask, second=second, value=value, tolerance=tolerance, given=given, left=left)
+    script, why, unasked, cut = await _written(kv, shown, note=_SECOND if second else "", **how)
     if not script:
-        return {"verdict": "cannot_judge", "why": why, **({"unasked": True} if unasked else {})}
-    ran = await _ran(path, script, execute)
-    if ran["returncode"] == 0:
+        return {"verdict": "cannot_judge", "why": why, **({"unasked": True} if unasked else {}),
+                **({"time_cut": True} if cut else {})}
+    ran = await _ran(path, script, execute, left)
+    if ran["returncode"] == 0 or ran["_time_cut"]:
         return _settled(ran, value, tolerance, bound)
     stopped = _settled(ran, value, tolerance, bound)
     error = _ANY_NUMBER.sub("<number>", ran["_failed"])
     note = ((f"{_SECOND} " if second else "") + f"Your last program stopped with an error before it finished: {error}. "
             "Write the program again so that it runs to the end with the installed libraries.")
-    script, why, _ = await _written(kv, shown, note=note, tries=1, **how)
+    script, why, _, cut = await _written(kv, shown, note=note, tries=1, **how)
     if not script:
+        if cut:  # cut for time: never kept as done, so a later pass with the time writes it again
+            return {**stopped, "verdict": "cannot_judge", "why": f"{stopped['why']}; not written once more: {why}",
+                    "unasked": True, "time_cut": True}
         return {**stopped, "why": f"{stopped['why']}; written once more, the reply could not be used ({why})"}
-    again = _settled(await _ran(path.with_name(f"{path.stem}_again{path.suffix}"), script, execute), value, tolerance,
-                     bound)
+    again = _settled(await _ran(path.with_name(f"{path.stem}_again{path.suffix}"), script, execute, left), value,
+                     tolerance, bound)
     return {**again, "stopped_first": stopped}
 
 
@@ -481,13 +528,23 @@ async def _one(kv: dict[str, Any], text: str, folder: Path, **how: Any) -> dict[
     shown = excerpt(text, str(kv["passage"]))
     if len(_LOST_EQUATION.findall(shown)) >= 2:
         return {**out, "verdict": "cannot_judge", "why": "the full text lost its equations (numbered rows with no formula)"}
+    left: Left = how.get("left") or _no_left
+    room = left()
+    if room is not None and room < FLOOR_S:  # no time for a program: not started, computed by a later pass with the time
+        return {**out, "verdict": "cannot_judge", "why": TIME_CUT, "time_cut": True}
     slug = re.sub(r"[^A-Za-z0-9_]+", "_", str(kv["name"]))[:60] or "value"
     first = await _program(kv, shown, folder / f"{slug}_1.py", second=False, **how)
     out["programs"].append(first)
+    if first.get("time_cut"):  # cut for time: never a verdict on the value
+        return {**out, "verdict": "cannot_judge", "why": first["why"], "time_cut": True}
     if first["verdict"] != "no_match" and not first.get("crashed"):
         return {**out, "verdict": first["verdict"], "why": first["why"]}
     second = await _program(kv, shown, folder / f"{slug}_2.py", second=True, **how)  # never shown the first's output
     out["programs"].append(second)
+    if second.get("time_cut"):  # the second program was cut for time: the first alone confirms nothing
+        return {**out, "verdict": "cannot_judge", "time_cut": True,
+                "why": f"a first program {'gave no value' if first.get('crashed') else 'did not reproduce it'} "
+                       f"({first['why']}); a second one: {second['why']}"}
     if first.get("crashed"):  # a program that gave no value says nothing of the value: the second one decides alone
         return {**out, "verdict": "match" if second["verdict"] == "match" else "cannot_judge",
                 "why": f"a first program gave no value ({first['why']}); a second one: {second['why']}"}
@@ -506,10 +563,16 @@ async def _one(kv: dict[str, Any], text: str, folder: Path, **how: Any) -> dict[
             "why": f"a first program {missed} ({first['why']}), and a second, independent one {said}"}
 
 
-async def check(data: dict[str, Any], quest_root: Path, *, template: Any, ask: Ask, execute: Execute) -> dict[str, Any]:
+async def check(data: dict[str, Any], quest_root: Path, *, template: Any, ask: Ask, execute: Execute,
+                budget_s: float | None = None) -> dict[str, Any]:
     """Every known value of the commission ``data`` computed and judged, recorded in ``.fi/known_values.json`` as each
     one is done; a value already recorded for the same commission is read back instead (a resume asks nothing again for
-    it). A value whose program could not be asked for is not kept, so the next pass asks again."""
+    it). A value whose program could not be asked for is not kept, so the next pass asks again.
+
+    ``budget_s``: the most the whole check may take (a commission's hours, :data:`SHARE`); ``None``: no limit. Each
+    request is then given what is left of it (``ask(prompt, second, deadline_s)``) and each run too (``execute(path,
+    limit_s)``); a value whose program was cut, or not started for want of time, is ``time_cut``: unconfirmed, recorded
+    so the quality report says it was not computed, and computed again by a later pass (never read back as done)."""
     path = Path(quest_root) / ".fi" / RECORD
     sha = _commission.recorded_sha(Path(quest_root))
     try:
@@ -518,17 +581,24 @@ async def check(data: dict[str, Any], quest_root: Path, *, template: Any, ask: A
         kept = None
     done = ({str(v.get("name")): _current(v) for v in kept.get("values") or [] if isinstance(v, dict)}
             if isinstance(kept, dict) and sha and kept.get("commission_sha256") == sha else {})
+    end = None if budget_s is None else time.monotonic() + max(0.0, float(budget_s))
+
+    def left() -> float | None:
+        return None if end is None else max(0.0, end - time.monotonic())
+
     names = _commission.staged_names(data)
     texts = {raw: _source_text(Path(quest_root), name) for raw, name in names.items()}
     folder = Path(quest_root) / ".fi" / "known_values"
     values: list[dict[str, Any]] = []
     for kv in data.get("known_values") or []:
         value = done.get(str(kv["name"]))
-        if value is None:
+        if value is None or value.get("time_cut"):  # one cut for time is computed again, when there is the time
             value = await _one(kv, texts.get(str(kv["source"]["file"]), ""), folder, template=template, ask=ask,
-                               execute=execute)
+                               execute=execute, left=left)
         values.append(value)
-        if not any(p.get("unasked") for p in value["programs"]):  # kept beside every value already on disk
+        # Kept beside every value already on disk; one cut for time too (the quality report says so), though it is
+        # computed again by the next pass; one whose program could not be asked for is not.
+        if value.get("time_cut") or not any(p.get("unasked") for p in value["programs"]):
             done[str(kv["name"])] = value
             order = [str(k["name"]) for k in data.get("known_values") or []]
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -557,6 +627,21 @@ def computed_other(record: dict[str, Any] | None) -> list[str]:
         out.append(f"FI's two programs did not confirm the known value {v['name']!r} (the commission's "
                    f"{_commission.stated(value, tolerance, v.get('bound') or '')}), in the same way, so it is used "
                    f"unconfirmed: {v.get('why') or 'no reason recorded'}")
+    return out
+
+
+def not_computed_for_time(record: dict[str, Any] | None) -> list[str]:
+    """One sentence per known value FI did not finish computing because the study's time was kept for its run, for the
+    quality report: the value goes on unconfirmed, as the commission states it."""
+    out = []
+    for v in (record or {}).get("values") or []:
+        if not isinstance(v, dict) or not v.get("time_cut") or v.get("name") is None:
+            continue
+        value, tolerance = _number(v.get("value")), _number(v.get("tolerance"))
+        stated = (f" (the commission's {_commission.stated(value, tolerance, v.get('bound') or '')})"
+                  if value is not None and tolerance is not None else "")
+        out.append(f"FI did not finish computing the known value {v['name']!r}{stated} from its source before the "
+                   f"plan: the study's time was kept for its run, so it is used unconfirmed: {v.get('why') or TIME_CUT}")
     return out
 
 

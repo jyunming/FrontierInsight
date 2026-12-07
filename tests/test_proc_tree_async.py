@@ -335,3 +335,35 @@ def test_a_stand_in_popen_gets_no_job_or_group(monkeypatch: pytest.MonkeyPatch) 
     fake.kill.assert_called()
     tree.close()
     assert reached == []
+
+
+@pytest.mark.asyncio
+async def test_a_cli_call_cut_at_its_callers_deadline_is_tried_once_and_stops_with_the_helpers_it_started(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A model call given a deadline from the study's time (``Engine._chat(deadline_s=)``, through ``provider.within``)
+    is stopped there through the whole client: the CLI and every helper it started end, and the client's retries do not
+    start the call again."""
+    from core import provider
+    from core.config import ProviderConfig
+
+    spec, folder, timeout_s, late_at = _fake_cli(tmp_path, "stream_json")
+    starts: list[float] = []
+    real = provider._run_cli
+
+    async def counted(*args, **kwargs):
+        starts.append(time.monotonic())
+        return await real(*args, **kwargs)
+
+    monkeypatch.setattr(provider, "_run_cli", counted)
+    endpoint = dataclasses.replace(provider.resolve_endpoint(ProviderConfig(name="claude_cli")), cli_spec=spec)
+    client = provider.LLMClient(endpoint)
+    began = time.monotonic()
+    try:
+        with pytest.raises(provider.CallOutOfTime):
+            await provider.within(timeout_s, lambda: client.chat([{"role": "user", "content": "hi"}], node="plan"))
+    finally:
+        await client.aclose()
+    assert time.monotonic() - began < timeout_s + 15, "stopped at the deadline, not at the call's own limits"
+    assert len(starts) == 1, "a call cut for time is not tried again"
+    await _assert_nothing_left(folder, late_at)

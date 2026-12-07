@@ -223,3 +223,28 @@ def test_a_check_the_first_version_gives_no_number_for_but_the_second_meets_leav
     root, rec, sent = run_it(tmp_path, fake, main=gaps, proto=proto)
     e = rec["functions"]["spin_rate"]
     assert "second_impl.adjudicate" in fake.prompts and not e.get("known_value") and not sent
+
+
+def test_the_known_answer_runs_are_given_the_time_left_of_the_pass(tmp_path):
+    proto = protocol()
+    root = make_quest(tmp_path, RIGHT)
+    real = make_run(root)
+    limits: list = []
+
+    async def run(argv, limit_s=None):
+        if argv[0] != "-c":  # a run of the study through FI's harness, not the comparison
+            limits.append(limit_s)
+        return await real(argv)
+
+    async def passes(name):
+        return True
+
+    async def no_repair(name, problem, cases):
+        raise AssertionError("repair_main must not be called")
+
+    fake = Fake(write=[fenced(WRONG_REF)])
+    s = si.SecondImpl(quest_root=root, package="pkg", specs=[spec_for(proto)], protocol=proto, prompts=PROMPTS,
+                      chat=fake.chat, run=run, repair_main=no_repair, still_passes=passes, time_budget_s=1000.0)
+    rec = asyncio.run(s.run_all())
+    assert rec["functions"]["spin_rate"].get("known_value"), "the known-answer check was made"
+    assert limits and all(x is not None and 0 < x <= min(1000.0, si.KNOWN_VALUE_BUDGET_S) for x in limits), limits
