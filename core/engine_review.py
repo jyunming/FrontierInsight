@@ -25,6 +25,15 @@ from .engine_base import (  # noqa: F401
     node_provider_for, os, platform, resolve_endpoint_async, scrub_secrets, shutil, sys, threading, time, traceback,
     uuid, write_cost_summary,
 )
+import contextlib
+import contextvars
+from collections.abc import Iterator
+
+from .provider import within as _within
+
+#: The moment (``time.monotonic()``) by which every model call this task makes through ``Engine._chat`` must end, set by
+#: ``Engine._calls_end_by``; ``None``: no end. Task-local, so engines and calls running at once never share it.
+_CALLS_END: contextvars.ContextVar[float | None] = contextvars.ContextVar("fi_calls_end", default=None)
 
 
 class ReviewStageMixin:
@@ -640,9 +649,25 @@ class ReviewStageMixin:
 
     # ---- helpers ---------------------------------------------------------
 
+    @contextlib.contextmanager
+    def _calls_end_by(self, deadline_s: float | None) -> Iterator[None]:
+        """Every model call made through :meth:`_chat` inside this block (by code that takes no ``deadline_s`` of its own,
+        such as a function's repair) ends within ``deadline_s`` of now, or is cut as :meth:`_chat` cuts it; ``None``
+        changes nothing. An end already set that is sooner stays."""
+        if deadline_s is None:
+            yield
+            return
+        end = time.monotonic() + max(0.0, float(deadline_s))
+        before = _CALLS_END.get()
+        token = _CALLS_END.set(end if before is None else min(before, end))
+        try:
+            yield
+        finally:
+            _CALLS_END.reset(token)
+
     async def _chat(
         self, prompt: str, *, node: str | None = None,
-        temperature: float | None = None,
+        temperature: float | None = None, deadline_s: float | None = None,
     ) -> str:
         """Single-user-message chat. ``node`` is the engine node name
         (e.g. ``"plan"``, ``"review"``); when present and the YAML
@@ -651,7 +676,17 @@ class ReviewStageMixin:
 
         ``temperature`` defaults to per-node routing: gate/verdict/classifier
         nodes (evidence_gate, review, review_panel.*, claim_check, cross_check) run at 0 for reproducible decisions; generative nodes
-        use the 0.2 default. Pass an explicit value to override."""
+        use the 0.2 default. Pass an explicit value to override.
+
+        ``deadline_s``: the most this call may take (the study's time left for the work that asks it); without it, the
+        end :meth:`_calls_end_by` set for this task, if any. A call still running then is stopped with every process it
+        started, not tried again, written in the record of calls as ``cut_for_time``, and raises
+        :class:`core.provider.CallOutOfTime`."""
+        # The call's end, fixed once, from the moment it is asked: everything it waits for (the client's start, a proxy,
+        # the answer) counts against it.
+        ends = [e for e in ((time.monotonic() + float(deadline_s)) if deadline_s is not None else None,
+                            _CALLS_END.get()) if e is not None]
+        end_at = min(ends) if ends else None
         if self._repairs_go_to == "agent" and _writes_code(node):
             raise RepairForAgent(str(node))  # the code is the coding agent's: the check reports to it (core/agent_build.py)
         assert self._client is not None
@@ -662,11 +697,30 @@ class ReviewStageMixin:
             else _temperature_for_node(node)
         )
         messages = [{"role": "user", "content": prompt}]
-        client, _reports = await self._client_for(node)
-        response, served = await self._recorded_call(
-            node or "", messages,
-            lambda: client.chat(messages, temperature=temp, model=self._model_for_node(node), node=node or ""),
-        )
+        if end_at is None:
+            client, _reports = await self._client_for(node)
+
+            def call() -> Awaitable[str]:
+                return client.chat(messages, temperature=temp, model=self._model_for_node(node), node=node or "")
+        else:
+            client = None
+            got: dict[str, Any] = {}
+
+            async def ask() -> str:
+                # The client is started inside the limit: a stalled start is cut and recorded like a stalled answer.
+                got["client"], _ = await self._client_for(node)
+                return await got["client"].chat(messages, temperature=temp, model=self._model_for_node(node),
+                                                node=node or "")
+
+            self._log.info("[%s] this call may take at most %.0f s of the study's time", node or "chat",
+                           max(0.0, end_at - time.monotonic()))
+
+            def call() -> Awaitable[str]:  # type: ignore[no-redef]
+                return _within(end_at - time.monotonic(), ask, f"the call of {node or 'a step'}")
+
+        response, served = await self._recorded_call(node or "", messages, call)
+        if client is None:
+            client = got.get("client")
         # The model that answered THIS call (not the client's shared latest, which a call made meanwhile can change).
         self._log_chat_cost(node=node or "", messages=messages, response=response, model=served.get("model") or None,
                             usage=served.get("usage") if isinstance(served.get("usage"), dict) else None)

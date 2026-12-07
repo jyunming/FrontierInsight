@@ -30,6 +30,7 @@ from .engine_base import (  # noqa: F401
 from . import commission as _commission
 from . import known_values as _known_values
 from .oracle_challenge import NUMERIC_NODE, numeric_timeout
+from .run_checks import WRITING_RESERVE_S
 
 
 
@@ -123,16 +124,30 @@ class PlanStageMixin:
         if not self._commissioned() or not self._commission_data().get("known_values"):  # type: ignore[attr-defined]
             return None
         self._progress("Computing the commission's known values from their sources")
+        # A commission's hours bound the check: a share of what the study has left, less the time kept for the analysis
+        # and the paper (the study's clock, not a step's: a design step has no clock of its own).
+        study = self._study_left_s()  # type: ignore[attr-defined]
+        budget = None if study is None else _known_values.SHARE * max(0.0, study - WRITING_RESERVE_S)
+        if budget is not None:
+            self._log.info("[plan] the known values may take %.0f s of the study's time", budget)
 
-        async def ask(prompt: str, second: bool) -> str:  # the second program by the model of the numeric referee
-            return await self._chat(prompt, node=NUMERIC_NODE if second else "plan")
+        async def ask(prompt: str, second: bool, deadline_s: float | None = None) -> str:
+            # the second program by the model of the numeric referee
+            node = NUMERIC_NODE if second else "plan"
+            if deadline_s is None:
+                return await self._chat(prompt, node=node)
+            return await self._chat(prompt, node=node, deadline_s=deadline_s)
 
-        async def execute(path: Path) -> tuple[int, str, str]:
+        async def execute(path: Path, limit_s: float | None = None) -> tuple[int, str, str]:
+            timeout: float = numeric_timeout(self.config.execution.timeout_s)
+            if limit_s is not None:  # never more than the check's time left (no whole-second floor past it)
+                timeout = max(0.0, min(timeout, float(limit_s)))
             return await self._run_in_env([self._rel_to_quest(path)], apart=True,
-                                          timeout_s=numeric_timeout(self.config.execution.timeout_s))
+                                          timeout_s=timeout)  # type: ignore[arg-type]
 
         record = await _known_values.check(self._commission_data(), self.quest_root,  # type: ignore[attr-defined]
-                                           template=self._prompts["known_value_program"], ask=ask, execute=execute)
+                                           template=self._prompts["known_value_program"], ask=ask, execute=execute,
+                                           budget_s=budget)
         for v in record.get("values") or []:
             self._log.info("[plan] known value %r: %s (%s)", v["name"], v["verdict"], v["why"])
         return record

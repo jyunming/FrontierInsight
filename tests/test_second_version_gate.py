@@ -548,3 +548,99 @@ async def test_without_agent_mode_a_package_not_written_function_by_function_sti
     before = len(client.calls)
     assert await engine._second_version_gate(STATE, None, None) is False
     assert len(client.calls) == before
+
+
+# --- 4. each request of the pass is held to the pass's time budget -------------------------------------------------------
+
+
+class _SlowClient(_Client):
+    """The fake model, with the requests to ``slow`` taking ``delay`` seconds."""
+
+    def __init__(self, *, slow: str, delay: float = 60.0, **kw: Any) -> None:
+        super().__init__(**kw)
+        self.slow, self.delay = slow, delay
+
+    async def chat(self, messages, **kw):  # noqa: ANN001
+        import asyncio
+
+        if kw.get("node") == self.slow:
+            await asyncio.sleep(self.delay)
+        return await super().chat(messages, **kw)
+
+
+def _cut_calls(engine: Engine) -> list[str]:
+    path = engine.fi_dir / "model_calls.jsonl"
+    rows = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    return [r["node"] for r in rows if r.get("outcome") == "cut_for_time"]
+
+
+@pytest.mark.asyncio
+async def test_a_second_version_still_being_written_at_the_end_of_the_pass_budget_is_stopped_by_the_engine(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The pass's budget reaches the engine's own call: the request is stopped there, written in the record of calls as
+    cut for time, and the function ends unconfirmed (never agreeing)."""
+    import time
+
+    monkeypatch.setattr(second_impl, "COMPARE_BASE_S", 0.2)
+    engine, client = await _written(tmp_path)
+    slow = _SlowClient(slow="second_impl", second={k: [v] for k, v in REFERENCE.items()})
+    engine._client = slow
+    engine._time_room_s = lambda: 2.0 / second_impl.MORE_TIME_FRACTION  # a pass budget of 2 s
+    began = time.monotonic()
+    assert await engine._second_version_gate(STATE, None, None) is False
+    assert time.monotonic() - began < 30.0, "stopped at the budget, not answered after 60 s"
+    assert _cut_calls(engine) == ["second_impl"], "the stopped request has its line in the record of calls"
+    record = second_impl.load(engine.quest_root)
+    assert all(e["status"] == "unconfirmed" and e.get("time_cut") for e in record["functions"].values())
+
+
+@pytest.mark.asyncio
+async def test_a_repair_still_running_at_the_end_of_the_pass_budget_is_stopped_by_the_engine_and_undone(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A repair makes its model call itself (the function filler): the engine holds that call to the pass's budget too.
+    The repair is stopped, recorded as cut, and the first version is put back as it was."""
+    import time
+
+    monkeypatch.setattr(second_impl, "COMPARE_BASE_S", 0.2)
+    engine, client = await _written(tmp_path)
+    model = engine.quest_root / "code" / "spring" / "model.py"
+    wrong = model.read_text(encoding="utf-8").replace("return int(n)", "return int(n) + 1")
+    model.write_text(wrong, encoding="utf-8")
+    pre = {"functions": {n: {"status": "agree", "rounds": 0, "inputs_tried": 5, "disagreements": []}
+                         for n in ("frequency", "quality", "mean_quality")},
+           "calls": 0, "code_sha": second_impl._sha(model)}
+    second_impl.save(engine.quest_root, pre)
+    for name in ("frequency", "quality", "mean_quality"):
+        ref = engine.quest_root / second_impl.DIR / f"{name}.py"
+        ref.parent.mkdir(parents=True, exist_ok=True)
+        ref.write_text(REFERENCE[name], encoding="utf-8")
+    slow = _SlowClient(slow="implement", second={"count_cycles": [REFERENCE["count_cycles"]]},
+                       main={"count_cycles": ["# S3\ndef count_cycles(n):\n    return int(n)\n"]},
+                       judge=[json.dumps({"verdict": "main_wrong", "reason": "it adds one"})])
+    engine._client = slow
+    engine._time_room_s = lambda: 20.0 / second_impl.MORE_TIME_FRACTION  # a pass budget of 20 s
+    began = time.monotonic()
+    assert await engine._second_version_gate(STATE, None, None) is False
+    assert time.monotonic() - began < 50.0, "the repair was stopped at the budget, not answered after 60 s"
+    assert _cut_calls(engine) == ["implement"]
+    entry = second_impl.load(engine.quest_root)["functions"]["count_cycles"]
+    assert entry["status"] == "unresolved" and entry.get("time_cut") and not entry.get("repair_pending")
+    assert model.read_text(encoding="utf-8") == wrong, "the repair begun is undone"
+
+
+@pytest.mark.asyncio
+async def test_a_comparison_run_is_given_no_more_than_the_pass_time_left(tmp_path: Path) -> None:
+    """With 0.4 s of the pass left, the engine once gave the comparison's run a whole second; now never more than what
+    is left."""
+    engine = _engine(tmp_path)
+    limits: list[float] = []
+
+    async def run_in_env(argv: list[str], *, timeout_s: float = 180, **_kw: Any) -> tuple[int, str, str]:
+        limits.append(timeout_s)
+        return 0, "", ""
+
+    engine._run_in_env = run_in_env  # type: ignore[method-assign]
+    run = engine._run_apart_from_study(None, comparison=True)
+    await run(["-c", "pass"], limit_s=0.4)
+    await run(["-c", "pass"], extra_s=3.0, limit_s=180.1)
+    assert limits[0] <= 0.4 and limits[1] <= 180.1, limits

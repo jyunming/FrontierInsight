@@ -1559,7 +1559,8 @@ def test_no_budget_calls_run_without_a_limit(tmp_path):
 
 
 def test_a_time_cut_first_undoes_a_repair_an_earlier_pass_left_unjudged(tmp_path):
-    """A pass cut for time never leaves an untested repair of the first version in the code: it is undone first."""
+    """A pass cut for time never leaves an untested repair of the first version in the code: it is undone first. The
+    difference found in the code put back stays open (unresolved), never "not compared"."""
     fake = Fake(write=[fenced(GOOD_REF)], adjudicate=[verdict("main_wrong", "the sign of the slope is lost")])
     root = make_quest(tmp_path, MUTANT_MAIN)
     proto = protocol()
@@ -1572,7 +1573,8 @@ def test_a_time_cut_first_undoes_a_repair_an_earlier_pass_left_unjudged(tmp_path
         asyncio.run(build(root, fake, [spec_for(proto)], proto, repair_main=repair_main).run_all())
     rec = asyncio.run(build(root, Fake(), [spec_for(proto)], proto, time_budget_s=si.COMPARE_BASE_S - 1).run_all())
     e = rec["functions"]["activation_energy"]
-    assert e["status"] == "unconfirmed" and e["why"] == NOT_COMPARED and not e.get("repair_pending")
+    assert e["status"] == "unresolved" and e.get("time_cut") and e["disagreements"] and not e.get("repair_pending")
+    assert e["why"] != NOT_COMPARED and e["limitation"].startswith("Two independently written versions")
     assert (root / "code" / "pkg" / "model.py").read_text(encoding="utf-8") == MUTANT_MAIN
     assert not list((root / si.DIR).glob("*.orig.py"))
 
@@ -1608,3 +1610,186 @@ def test_a_difference_found_with_no_time_left_to_judge_stays_open_and_is_not_jud
     fake2 = Fake(write=[], adjudicate=[verdict("card_ambiguous", "units are not stated")])
     rec = asyncio.run(build(root, fake2, [spec_for(protocol())], protocol()).run_all())
     assert fake2.count("second_impl.adjudicate") == 1 and not rec["functions"]["activation_energy"].get("time_cut")
+
+
+# --- a single request held to the pass's time budget --------------------------------------------------------------------
+
+
+class SlowFake(Fake):
+    """A fake model whose requests to ``slow`` take ``delay`` seconds (it takes no deadline of its own)."""
+
+    def __init__(self, *, slow: str, delay: float = 20.0, **kw):
+        super().__init__(**kw)
+        self.slow, self.delay = slow, delay
+
+    async def chat(self, node, messages):
+        if node == self.slow:
+            self.prompts.append((node, messages[0]["content"]))
+            await asyncio.sleep(self.delay)
+            return self.replies[node].pop(0)
+        return await super().chat(node, messages)
+
+
+def _short_budget_after_the_comparison(s, root, left_s: float):
+    """A run that compares for real, then leaves ``left_s`` of the pass's budget (over the comparison base, which the
+    test sets low, so the judge is still asked)."""
+    import time
+
+    real = make_run(root)
+
+    async def run(argv, limit_s=None):
+        out = await real(argv)
+        s._budget_end = time.monotonic() + left_s
+        return out
+
+    return run
+
+
+def test_a_second_version_still_being_written_when_the_pass_time_is_spent_is_stopped_and_never_agrees(tmp_path, monkeypatch):
+    import time
+
+    monkeypatch.setattr(si, "COMPARE_BASE_S", 0.2)
+    fake = SlowFake(slow="second_impl", write=[fenced(GOOD_REF)])
+    began = time.monotonic()
+    root, s, rec = run_it(tmp_path, fake, time_budget_s=1.5)
+    assert time.monotonic() - began < 15.0, "the write was stopped at the budget, not answered after 20 s"
+    e = rec["functions"]["activation_energy"]
+    assert e["status"] == "unconfirmed" and e["why"] == NOT_COMPARED and e.get("time_cut") and "pending" not in e
+    assert rec["calls"] == 1
+    # a later pass with the time writes it and compares
+    rec = asyncio.run(build(root, Fake(write=[fenced(GOOD_REF)]), [spec_for(protocol())], protocol()).run_all())
+    assert rec["functions"]["activation_energy"]["status"] == "agree"
+
+
+def test_a_judgement_still_running_when_the_pass_time_is_spent_leaves_the_difference_open(tmp_path, monkeypatch):
+    monkeypatch.setattr(si, "COMPARE_BASE_S", 0.2)
+    fake = SlowFake(slow="second_impl.adjudicate", write=[fenced(BAD_REF)], adjudicate=[verdict("main_wrong")])
+    root = make_quest(tmp_path, GOOD_MAIN)
+    proto = protocol()
+    s = build(root, fake, [spec_for(proto)], proto, time_budget_s=10_000.0)
+    s.run = _short_budget_after_the_comparison(s, root, 1.0)
+    rec = asyncio.run(s.run_all())
+    e = rec["functions"]["activation_energy"]
+    assert e["status"] == "unresolved" and e.get("time_cut") and e["disagreements"] and "pending" not in e
+    assert "not judged" in e["why"] and "adjudication" not in e, "a stopped judgement is never read as a verdict"
+    assert fake.count("second_impl.adjudicate") == 1
+
+
+def test_a_repair_still_running_when_the_pass_time_is_spent_is_undone(tmp_path, monkeypatch):
+    monkeypatch.setattr(si, "COMPARE_BASE_S", 0.2)
+    fake = Fake(write=[fenced(GOOD_REF)], adjudicate=[verdict("main_wrong", "the sign of the slope is lost")])
+    root = make_quest(tmp_path, MUTANT_MAIN)
+    proto = protocol()
+
+    async def repair_main(name, problem, cases):
+        (root / "code" / "pkg" / "model.py").write_text(GOOD_MAIN.replace("8.314", "8.0"), encoding="utf-8")
+        await asyncio.sleep(20.0)
+        return True
+
+    s = build(root, fake, [spec_for(proto)], proto, repair_main=repair_main, time_budget_s=10_000.0)
+    s.run = _short_budget_after_the_comparison(s, root, 1.5)
+    rec = asyncio.run(s.run_all())
+    e = rec["functions"]["activation_energy"]
+    assert e["status"] == "unresolved" and e.get("time_cut") and not e.get("repair_pending") and "pending" not in e
+    assert (root / "code" / "pkg" / "model.py").read_text(encoding="utf-8") == MUTANT_MAIN, "the repair is undone"
+    assert not list((root / si.DIR).glob("*.orig.py"))
+
+
+def test_each_request_is_given_what_is_left_of_the_pass_budget_and_none_without_one(tmp_path):
+    seen = []
+
+    class Deadlined(Fake):
+        async def chat(self, node, messages, deadline_s=None):
+            seen.append(deadline_s)
+            return await super().chat(node, messages)
+
+    run_it(tmp_path / "a", Deadlined(write=[fenced(GOOD_REF)]), time_budget_s=10_000.0)
+    assert len(seen) == 1 and seen[0] is not None and 9_000.0 < seen[0] <= 10_000.0
+    seen.clear()
+    run_it(tmp_path / "b", Deadlined(write=[fenced(GOOD_REF)]))
+    assert seen == [None]
+
+
+def test_a_rewrite_of_the_second_version_stopped_for_time_keeps_the_difference_found_open(tmp_path, monkeypatch):
+    """The versions differ, the judge finds the second one wrong, and its rewrite is still running when the pass's time
+    is spent: the difference already found stays open (unresolved) and is in the limitation, never "not compared"."""
+    monkeypatch.setattr(si, "COMPARE_BASE_S", 0.2)
+
+    class SlowRewrite(Fake):
+        async def chat(self, node, messages):
+            if node == "second_impl" and self.count("second_impl") >= 1:  # the second request to write: the rewrite
+                self.prompts.append((node, messages[0]["content"]))
+                await asyncio.sleep(20.0)
+                return self.replies[node].pop(0)
+            return await super().chat(node, messages)
+
+    fake = SlowRewrite(write=[fenced(BAD_REF), fenced(GOOD_REF)],
+                       adjudicate=[verdict("reference_wrong", "the sign is missing")])
+    root = make_quest(tmp_path, GOOD_MAIN)
+    proto = protocol()
+    s = build(root, fake, [spec_for(proto)], proto, time_budget_s=10_000.0)
+    s.run = _short_budget_after_the_comparison(s, root, 3.0)
+    rec = asyncio.run(s.run_all())
+    e = rec["functions"]["activation_energy"]
+    assert fake.count("second_impl.adjudicate") == 1 and fake.count("second_impl") >= 2, "judged, then the rewrite asked"
+    assert e["status"] == "unresolved" and e.get("time_cut") and e["disagreements"] and "pending" not in e
+    assert e["why"] != NOT_COMPARED and "rewrite was stopped" in e["why"]
+    assert e["limitation"].startswith("Two independently written versions"), "the difference is in the limitation"
+
+
+def test_a_difference_left_open_for_time_stays_open_in_a_later_pass_with_no_time_either(tmp_path, monkeypatch):
+    """A pass that ended with a difference open for lack of time, followed by one with too little time to compare
+    again (the code unchanged): the difference stays as it was recorded, never turned into "not compared"."""
+    monkeypatch.setattr(si, "COMPARE_BASE_S", 0.2)
+    fake = SlowFake(slow="second_impl.adjudicate", write=[fenced(BAD_REF)], adjudicate=[verdict("main_wrong")])
+    root = make_quest(tmp_path, GOOD_MAIN)
+    proto = protocol()
+    s = build(root, fake, [spec_for(proto)], proto, time_budget_s=10_000.0)
+    s.run = _short_budget_after_the_comparison(s, root, 1.0)
+    first = asyncio.run(s.run_all())["functions"]["activation_energy"]
+    assert first["status"] == "unresolved" and first.get("time_cut") and first["disagreements"]
+    later = Fake()
+    rec = asyncio.run(build(root, later, [spec_for(proto)], proto, time_budget_s=0.1).run_all())
+    e = rec["functions"]["activation_energy"]
+    assert later.count() == 0 and e["status"] == "unresolved" and e.get("time_cut"), e
+    assert e["disagreements"] == first["disagreements"] and e["limitation"] == first["limitation"]
+
+
+def test_a_difference_found_stays_open_when_no_time_is_left_to_compare_the_rewritten_second_version(tmp_path, monkeypatch):
+    """The judge finds the second version wrong, its rewrite comes back, and no time is left to compare it: the
+    difference found stays open (unresolved, in the limitation), never "not compared"."""
+    import time
+
+    monkeypatch.setattr(si, "COMPARE_BASE_S", 0.2)
+    holder = {}
+
+    class RewriteSpendsTheTime(Fake):
+        async def chat(self, node, messages):
+            reply = await super().chat(node, messages)
+            if node == "second_impl" and self.count("second_impl") == 2:  # the rewrite: back, with the time spent
+                holder["s"]._budget_end = time.monotonic() + 0.05
+            return reply
+
+    fake = RewriteSpendsTheTime(write=[fenced(BAD_REF), fenced(GOOD_REF)],
+                                adjudicate=[verdict("reference_wrong", "the sign is missing")])
+    root = make_quest(tmp_path, GOOD_MAIN)
+    proto = protocol()
+    s = holder["s"] = build(root, fake, [spec_for(proto)], proto, time_budget_s=10_000.0)
+    s.run = _short_budget_after_the_comparison(s, root, 5.0)
+    rec = asyncio.run(s.run_all())
+    e = rec["functions"]["activation_energy"]
+    assert fake.count("second_impl") == 2 and fake.count("second_impl.adjudicate") == 1
+    assert e["status"] == "unresolved" and e.get("time_cut") and e["disagreements"], e
+    assert e["why"] != NOT_COMPARED and e["limitation"].startswith("Two independently written versions")
+
+
+def test_a_comparison_that_ends_after_the_pass_time_is_never_an_agreement(tmp_path, monkeypatch):
+    monkeypatch.setattr(si, "COMPARE_BASE_S", 0.2)
+    root = make_quest(tmp_path, GOOD_MAIN)
+    proto = protocol()
+    fake = Fake(write=[fenced(GOOD_REF)])
+    s = build(root, fake, [spec_for(proto)], proto, time_budget_s=10_000.0)
+    s.run = _short_budget_after_the_comparison(s, root, -1.0)  # the run ends after the pass's time
+    rec = asyncio.run(s.run_all())
+    e = rec["functions"]["activation_energy"]
+    assert e["status"] == "unconfirmed" and e.get("time_cut") and e["why"] == NOT_COMPARED, e

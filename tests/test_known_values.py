@@ -839,3 +839,229 @@ async def test_the_programs_notes_on_its_case_come_with_the_values(tmp_path: Pat
     block = known_values.plan_block({"values": [value]})
     assert '"cells": [[0.2, 1.0], [0.8, 0.05]]' in block and "(the program's note: cells: (volume share, inflow rate))" in block
     assert "not a note" not in block
+
+
+# ---- a commission's hours bound the check (a model call stopped at the time left) ------------------------------------
+
+
+class _Timed:
+    """A model client whose replies come after a delay: ``(seconds, reply)`` per request, in order."""
+
+    def __init__(self, replies: list[tuple[float, str]]) -> None:
+        self.replies, self.asked = list(replies), 0
+
+    async def chat(self, messages: list[dict[str, str]], **_kw: Any) -> str:
+        import asyncio
+
+        self.asked += 1
+        delay, reply = self.replies.pop(0)
+        await asyncio.sleep(delay)
+        return reply
+
+    async def aclose(self) -> None:
+        return None
+
+
+def _timed_engine(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, replies: list[tuple[float, str]],
+                  budget_s: float | None) -> tuple[Any, _Timed]:
+    """An engine on a commission whose known-value check may take ``budget_s`` (``None``: the commission's clock
+    cannot be read), the floor set low so a budget of seconds is not refused at once."""
+    from core.engine import Engine
+    from core.run_checks import WRITING_RESERVE_S
+    from tests.test_commission import _engine
+
+    monkeypatch.setattr(known_values, "FLOOR_S", 0.5, raising=False)
+    left = None if budget_s is None else WRITING_RESERVE_S + budget_s / getattr(known_values, "SHARE", 0.2)
+    monkeypatch.setattr(Engine, "_study_left_s", lambda self: left)
+    path = _commission(tmp_path / "order", 0.25, 0.01)
+    eng = _engine(tmp_path, path)
+    commission.stage(path, eng.quest_root)
+    client = _Timed(replies)
+    eng._client = client
+    return eng, client
+
+
+def _call_outcomes(eng: Any) -> list[str]:
+    path = eng.quest_root / ".fi" / "model_calls.jsonl"
+    return [json.loads(line).get("outcome") for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+
+
+@pytest.mark.asyncio
+async def test_a_request_for_a_program_still_running_when_the_checks_time_is_spent_is_stopped_and_the_value_goes_on(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A model thought for ten minutes over one known value's program in a 1 h commission, and nothing bounded it by the
+    study's time. Now the request is stopped at the check's budget, recorded as cut, and the value goes on unconfirmed:
+    said in the quality report, never a match, and computed again by a later pass."""
+    import time
+
+    eng, client = _timed_engine(tmp_path, monkeypatch, [(30.0, RIGHT)], budget_s=2.0)
+    began = time.monotonic()
+    record = await eng._known_values_first({"topic": eng.config.topic})
+    assert time.monotonic() - began < 15.0, "the request was stopped at the budget, not answered after 30 s"
+    value = record["values"][0]
+    assert value["verdict"] == "cannot_judge" and value.get("time_cut") and value["why"].startswith(known_values.TIME_CUT)
+    assert _call_outcomes(eng)[-1] == "cut_for_time", "the stopped call has its line in the record of calls"
+    kept = _record(eng)["values"][0]
+    assert kept.get("time_cut"), "kept on disk for the quality report"
+    said = known_values.not_computed_for_time(_record(eng))
+    assert len(said) == 1 and "'drain constant'" in said[0] and "the study's time was kept for its run" in said[0]
+    from core import quality_report
+
+    rows = quality_report._plan_problems(quality_report._Quest(eng.quest_root))
+    assert any("did not finish computing the known value 'drain constant'" in r["text"] for r in rows)
+    # a later pass with the time computes it again: never read back as done
+    eng._client = _Timed([(0.0, RIGHT)])
+    monkeypatch.setattr(type(eng), "_study_left_s", lambda self: None)
+    again = await eng._known_values_first({"topic": eng.config.topic})
+    assert again["values"][0]["verdict"] == "match" and not again["values"][0].get("time_cut")
+    assert not _record(eng)["values"][0].get("time_cut")
+
+
+@pytest.mark.asyncio
+async def test_a_request_answered_within_the_checks_time_still_confirms_the_value(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    eng, client = _timed_engine(tmp_path, monkeypatch, [(0.2, RIGHT)], budget_s=60.0)
+    record = await eng._known_values_first({"topic": eng.config.topic})
+    assert record["values"][0]["verdict"] == "match" and not record["values"][0].get("time_cut")
+    assert "cut_for_time" not in _call_outcomes(eng) and client.asked == 1
+
+
+@pytest.mark.asyncio
+async def test_without_a_commission_clock_no_request_is_given_a_deadline(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from core.engine import Engine
+
+    seen: list[Any] = []
+    real = Engine._chat
+
+    async def spy(self: Any, prompt: str, **kw: Any) -> str:
+        seen.append(kw.get("deadline_s"))
+        return await real(self, prompt, **kw)
+
+    monkeypatch.setattr(Engine, "_chat", spy)
+    eng, _client = _timed_engine(tmp_path, monkeypatch, [(0.0, RIGHT)], budget_s=None)
+    record = await eng._known_values_first({"topic": eng.config.topic})
+    assert record["values"][0]["verdict"] == "match" and seen == [None]
+
+
+async def _run_program(program: Path, limit_s: float | None = None) -> tuple[int, str, str]:
+    import asyncio
+    import sys
+
+    run = await asyncio.create_subprocess_exec(sys.executable, str(program), stdout=asyncio.subprocess.PIPE,
+                                               stderr=asyncio.subprocess.PIPE)
+    out, err = await run.communicate()
+    return run.returncode or 0, out.decode(), err.decode()
+
+
+@pytest.mark.asyncio
+async def test_no_program_is_asked_for_with_under_the_floor_of_the_checks_time_left(tmp_path: Path) -> None:
+    path = _commission(tmp_path / "order", 0.25, 0.01)
+    quest = tmp_path / "quest"
+    commission.stage(path, quest)
+    asked: list[str] = []
+
+    async def ask(prompt: str, second: bool, deadline_s: float | None = None) -> str:
+        asked.append(prompt)
+        return RIGHT
+
+    from core.engine_base import _load_prompts
+
+    template = _load_prompts()["known_value_program"]
+    record = await known_values.check(commission.read(path), quest, template=template, ask=ask, execute=_run_program,
+                                      budget_s=getattr(known_values, "FLOOR_S", 60.0) - 1)
+    assert asked == [] and record["values"][0].get("time_cut") and record["values"][0]["verdict"] == "cannot_judge"
+    record = await known_values.check(commission.read(path), quest, template=template, ask=ask, execute=_run_program)
+    assert len(asked) == 1 and record["values"][0]["verdict"] == "match", "a later pass with the time computes it"
+
+
+def _runs_late(eng: Any, late_s: float) -> list[float]:
+    """The engine's own runs of a program, through its ``execute`` adapter: each limit it is given is kept, and the run
+    ends ``late_s`` later having printed what the program prints (it ran to the end, after the check's time)."""
+    import asyncio
+    import subprocess
+    import sys
+
+    limits: list[float] = []
+
+    async def run_in_env(argv: list[str], *, timeout_s: float = 180, **_kw: Any) -> tuple[int, str, str]:
+        limits.append(timeout_s)
+        await asyncio.sleep(late_s)
+        ran = subprocess.run([sys.executable, str(eng.quest_root / argv[0])], capture_output=True, text=True,
+                             cwd=eng.quest_root, timeout=60)
+        return ran.returncode, ran.stdout, ran.stderr
+
+    eng._run_in_env = run_in_env
+    return limits
+
+
+@pytest.mark.asyncio
+async def test_a_programs_run_through_the_engine_gets_no_more_than_the_time_left_and_a_late_end_is_no_match(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """With under a second of the check left, the engine once gave the run a whole second, and a program that then
+    ended after the check's time with the right number was judged a match. Now its run is held to the time left and a
+    run that ends after it is a time cut, never a match; with under the floor left no program is run at all."""
+    eng, _client = _timed_engine(tmp_path / "a", monkeypatch, [(0.0, RIGHT)], budget_s=0.9)
+    monkeypatch.setattr(known_values, "FLOOR_S", 0.05)  # the setup before the run may take most of the 0.9 s
+    limits = _runs_late(eng, 1.2)
+    value = (await eng._known_values_first({"topic": eng.config.topic}))["values"][0]
+    assert len(limits) == 1 and 0.0 < limits[0] <= 0.9, f"held to the check's time left, not a whole second: {limits}"
+    assert value["verdict"] == "cannot_judge" and value.get("time_cut") and "ended after the check's time" in value["why"]
+    # under the floor left when the program is ready: it is not run
+    ran: list[float | None] = []
+
+    async def execute(program: Path, limit_s: float | None = None) -> tuple[int, str, str]:
+        ran.append(limit_s)
+        return 0, "", ""
+
+    kept = await known_values._ran(tmp_path / "b" / "p.py", "print(1)", execute, lambda: known_values.FLOOR_S / 2)
+    said = known_values._settled(kept, 1.0, 0.1, "")
+    assert ran == [] and said["verdict"] == "cannot_judge" and said.get("time_cut") and "not run" in said["why"]
+
+
+@pytest.mark.asyncio
+async def test_a_calls_time_counts_from_when_it_is_asked_the_clients_start_included(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The limit covers everything the call waits for: a client (or the proxy behind it) slow to start uses the same
+    time as the answer, and one that never starts is stopped at the limit and recorded as cut."""
+    import asyncio
+    import time
+
+    from core.provider import CallOutOfTime
+
+    eng, _client = _timed_engine(tmp_path, monkeypatch, [(0.7, "a late answer")], budget_s=None)
+    real = eng._client_for
+    stall = {"s": 0.7}
+
+    async def slow_start(node: str | None) -> Any:
+        await asyncio.sleep(stall["s"])
+        return await real(node)
+
+    eng._client_for = slow_start
+    with pytest.raises(CallOutOfTime):  # 0.7 s to start and 0.7 s to answer: past the 1 s it was given
+        await eng._chat("a request", node="implement", deadline_s=1.0)
+    assert _call_outcomes(eng)[-1] == "cut_for_time"
+    stall["s"] = 30.0  # a start that never ends, under a limit set for the task
+    began = time.monotonic()
+    with pytest.raises(CallOutOfTime):
+        with eng._calls_end_by(1.0):
+            await eng._chat("another request", node="implement")
+    assert time.monotonic() - began < 10.0 and _call_outcomes(eng)[-1] == "cut_for_time"
+    assert len(_call_outcomes(eng)) == 2, "each stopped call has its own line in the record of calls"
+
+
+@pytest.mark.asyncio
+async def test_a_call_made_inside_a_time_limit_set_for_the_task_is_stopped_there_and_recorded(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Code that makes its own model call (a function's repair) is held to the limit its caller set for the task."""
+    import time
+
+    from core.provider import CallOutOfTime
+
+    eng, _client = _timed_engine(tmp_path, monkeypatch, [(30.0, "never used"), (0.0, "an answer")], budget_s=None)
+    began = time.monotonic()
+    with pytest.raises(CallOutOfTime):
+        with eng._calls_end_by(1.0):
+            await eng._chat("repair this function", node="implement")
+    assert time.monotonic() - began < 15.0 and _call_outcomes(eng)[-1] == "cut_for_time"
+    assert await eng._chat("and now", node="implement") == "an answer", "outside the block nothing is cut"

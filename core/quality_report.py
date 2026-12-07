@@ -548,9 +548,12 @@ def _design_problems(q: _Quest) -> list[dict[str, str]]:
 def _plan_problems(q: _Quest) -> list[dict[str, str]]:
     from . import known_values as _known_values
 
-    out: list[dict[str, str]] = [  # a known value FI's two programs computed otherwise goes on: said here, not a stop
+    # A known value FI's two programs computed otherwise, or one FI did not finish computing for the study's time, goes
+    # on unconfirmed: said here, not a stop.
+    record = _dict(_json(q.root / ".fi" / _known_values.RECORD))
+    out: list[dict[str, str]] = [
         _problem("plan", said, "FI's computation of the known values", "disclosed", f".fi/{_known_values.RECORD}")
-        for said in _known_values.computed_other(_dict(_json(q.root / ".fi" / _known_values.RECORD)))]
+        for said in _known_values.computed_other(record) + _known_values.not_computed_for_time(record)]
     sb = q.search_asked
     if sb:
         out.append(_problem("plan", "the plan did not say how the search for the best design runs", "FI's plan check",

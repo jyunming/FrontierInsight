@@ -3064,12 +3064,12 @@ class CodeStageMixin:
         from .small_run import budget as _small_run_budget
 
         async def run(argv: list[str], extra_s: float = 0.0, limit_s: float | None = None) -> Any:
-            timeout_s = (max(_second_impl.COMPARE_BASE_S if comparison else 0,
+            timeout_s: float = (max(_second_impl.COMPARE_BASE_S if comparison else 0,
                              _small_run_budget(self.config.execution.timeout_s)) + int(math.ceil(max(0.0, extra_s))))
-            if limit_s is not None:  # what is left of the second versions' time: the run is held to it
-                timeout_s = min(timeout_s, max(1, int(math.ceil(limit_s))))
+            if limit_s is not None:  # what is left of the second versions' time: never more (no whole-second floor)
+                timeout_s = min(timeout_s, max(0.0, float(limit_s)))
             return await self._run_in_env(
-                argv, timeout_s=timeout_s,
+                argv, timeout_s=timeout_s,  # type: ignore[arg-type]
                 env=(None if exec_env is None and comparison else dict(exec_env or {})), apart=True)
 
         return run
@@ -3262,10 +3262,14 @@ class CodeStageMixin:
             filler.know(specs)
             by_name = {s.name: s for s in specs}
 
-            async def chat(node: str, messages: list[dict[str, str]]) -> str:
-                return await self._chat("\n\n".join(str(m.get("content") or "") for m in messages), node=node)
+            async def chat(node: str, messages: list[dict[str, str]], deadline_s: float | None = None) -> str:
+                text = "\n\n".join(str(m.get("content") or "") for m in messages)
+                if deadline_s is None:
+                    return await self._chat(text, node=node)
+                return await self._chat(text, node=node, deadline_s=deadline_s)  # what is left of the pass's budget
 
-            async def repair_main(name: str, problem: str, _cases: list[dict[str, Any]]) -> bool:
+            async def repair_main(name: str, problem: str, _cases: list[dict[str, Any]],
+                                  deadline_s: float | None = None) -> bool:
                 if agent:
                     # The code is the coding agent's: the judge's finding goes to it as what this check found (FI does
                     # not rewrite its function), in the words the judge gave, through the agent loop's report path.
@@ -3274,7 +3278,8 @@ class CodeStageMixin:
                                       "wrong: %s. Read the function's description again and correct it from that.",
                                       name, _one_line(said or "the two versions return different results", 400).rstrip("."))
                     raise RepairForAgent(SECOND_VERSION_REPAIR, about=name)
-                return await filler.repair_function(by_name[name], problem)
+                with self._calls_end_by(deadline_s):  # the repair's model call ends within the pass's budget
+                    return await filler.repair_function(by_name[name], problem)
 
             async def still_passes(name: str) -> bool:
                 return await filler.still_passes(by_name[name])

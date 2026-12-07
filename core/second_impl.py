@@ -56,6 +56,8 @@ from typing import Any, Awaitable, Callable, NamedTuple
 from . import equation_tests as _eqt
 from . import function_steps as _fs
 from . import oracle_forms as _forms
+from .provider import CallOutOfTime
+from .provider import within as _within
 
 RECORD = Path(".fi") / "second_impl.json"
 DIR = Path(".fi") / "second_impl"
@@ -472,11 +474,12 @@ async def _run_instrumented(run: Callable[[list[str]], Awaitable[Any]], root: Pa
                             in_each_run: dict[str, list[Any]] | None, thresholds: dict[str, Any] | None,
                             shift: dict[str, Any] | None = None, kind: str = "scan",
                             replace: dict[str, Any] | None = None,
-                            also: list[str] | None = None) -> dict[str, Any] | None:
+                            also: list[str] | None = None, limit_s: float | None = None) -> dict[str, Any] | None:
     """One run of the simulation at ``cell`` through FI's trial harness with ``names`` instrumented (and, with ``shift``
     ``{"name", "scale"}``, that function's result changed by that share; with ``replace`` ``{"name", "path", ...}``, that
     function of the model replaced by the one the file at ``path`` defines, see ``_fi_capture``; ``also``: files that
-    run reads, named on the command line so a run kept apart from the quest is given them):
+    run reads, named on the command line so a run kept apart from the quest is given them; ``limit_s``: the most the run
+    may take, passed to a ``run`` that takes it):
     ``{"cases", "counts", "shifted", "row"}`` (the trial's row as the harness wrote it), ``None`` when the run could not
     be made."""
     from . import trial_runner as _trials
@@ -499,7 +502,11 @@ async def _run_instrumented(run: Callable[[list[str]], Awaitable[Any]], root: Pa
                            "replace": replace}
         spec_path.write_text(json.dumps(data, default=str), encoding="utf-8")
         # The record's path is named on the command line too, so a run made from a copy of the quest gives it back.
-        await run([_trials.HARNESS_PATH.as_posix(), task["spec"], task["out"], part.as_posix(), *(also or [])])
+        argv = [_trials.HARNESS_PATH.as_posix(), task["spec"], task["out"], part.as_posix(), *(also or [])]
+        if limit_s is not None and "limit_s" in inspect.signature(run).parameters:
+            await run(argv, limit_s=limit_s)  # type: ignore[call-arg]
+        else:
+            await run(argv)
         got = json.loads((root / part).read_text(encoding="utf-8"))
     except Exception:  # noqa: BLE001 -- no record of the run
         return None
@@ -1604,6 +1611,10 @@ class SecondImpl:
 
     def _finish(self, spec: _fs.Spec, entry: dict[str, Any], status: str, why: str = "", cases: list[dict[str, Any]] | None = None,
                 recheck: bool = False, limitation: str = "", time_cut: bool = False) -> None:
+        if status == UNCONFIRMED and entry.get("disagreements"):
+            # A difference found in this code and not settled (no time to compare again, the judge not heard, the
+            # second version not rewritten, the check stopped): it stays open and is said, never "not compared".
+            status = UNRESOLVED
         entry["status"] = status
         if time_cut:  # it ended for the study's time: a later pass with the time takes it up again (:meth:`run_all`)
             entry["time_cut"] = True
@@ -1623,6 +1634,8 @@ class SecondImpl:
         if status == UNRESOLVED:
             entry["limitation"] = limitation or limitation_unresolved(spec, cases or entry.get("disagreements") or [])
             entry["why"] = why
+            if recheck:
+                entry["recheck"] = True
         elif status == UNCONFIRMED:
             entry["limitation"] = limitation_unconfirmed(spec, why)
             entry["why"] = why
@@ -1647,18 +1660,60 @@ class SecondImpl:
             self._budget_end = time.monotonic() + self.time_budget_s
         return max(0.0, self._budget_end - time.monotonic())
 
+    async def _in_time(self, stage: str, fn: Callable[..., Awaitable[Any]], *args: Any) -> Any:
+        """``await fn(*args)``, a model call (or a repair that makes one), given what is left of the pass's time budget:
+        passed as ``deadline_s`` when ``fn`` takes it, else the call is cut at it. A cut raises
+        :class:`core.provider.CallOutOfTime` with ``stage`` (``write``, ``judge`` or ``repair``), which :meth:`run_all`
+        ends as a time cut. No budget: the call is made as before."""
+        left = self._budget_left()
+        if left is None:
+            return await fn(*args)
+        try:
+            try:
+                params = inspect.signature(fn).parameters
+            except (TypeError, ValueError):
+                params = {}
+            if "deadline_s" in params:
+                return await fn(*args, deadline_s=left)
+            return await _within(left, lambda: fn(*args), f"the {stage} request")
+        except CallOutOfTime as e:
+            e.stage = stage
+            raise
+
+    def _time_cut(self, spec: _fs.Spec, entry: dict[str, Any], stage: str) -> None:
+        """A request of the pass stopped at the end of its time budget: an unjudged repair is undone, and the function
+        ends as :meth:`_out_of_time` ends one (``time_cut``, compared again by a later pass with the time), never agreeing.
+        Whatever request was cut (the judge, a repair, a rewrite of the second version), a difference already found stays
+        open (unresolved) and is said, never "not compared"."""
+        self._restore_unverified_repair(spec, entry)
+        entry.pop("adjudication", None)  # a verdict whose repair was cut is about code that is back as it was
+        self.log.info("[second_impl] the %s request for %s was stopped: the study's time is kept for its run", stage,
+                      label(spec))
+        if entry.get("disagreements"):
+            what = {"rewrite": "the second version's rewrite was stopped",
+                    "repair": "the first version's repair was stopped",
+                    "compare": "not compared again in time"}.get(stage, "not judged")
+            self._finish(spec, entry, UNRESOLVED, f"the two versions differ; {what}: the study's time was kept for its run",
+                         entry["disagreements"], time_cut=True)
+            return
+        self._finish(spec, entry, UNCONFIRMED, "not compared: the study's time was kept for its run", recheck=False,
+                     time_cut=True)
+
     def _out_of_time(self, spec: _fs.Spec, entry: dict[str, Any]) -> bool:
         """The study's time is kept for its run: with under :data:`COMPARE_BASE_S` of the pass's budget left, a function is
-        not compared further. It ends unconfirmed (never agreeing) and says so; ``True`` when it was cut. A repair of the
-        first version left unjudged by an earlier pass is undone first, as :meth:`_one` would, so a cut never leaves an
-        untested repair in the code. The entry is marked ``time_cut``: a later pass with time compares it again."""
+        not compared further. It ends unconfirmed (never agreeing) and says so, or, with a difference already found in
+        this code (a second version rewritten and not compared again), unresolved with that difference; ``True`` when it
+        was cut. A repair of the first version left unjudged by an earlier pass is undone first, as :meth:`_one` would, so
+        a cut never leaves an untested repair in the code. The entry is marked ``time_cut``: a later pass with time
+        compares it again."""
         left = self._budget_left()
         if left is None or left >= COMPARE_BASE_S:
             return False
         self._restore_unverified_repair(spec, entry)
         self.log.info("[second_impl] %s is not compared: the study's time is kept for its run", label(spec))
-        self._finish(spec, entry, UNCONFIRMED, "not compared: the study's time was kept for its run", recheck=False,
-                     time_cut=True)
+        why = ("the two versions differ; not compared again: the study's time was kept for its run"
+               if entry.get("disagreements") else "not compared: the study's time was kept for its run")
+        self._finish(spec, entry, UNCONFIRMED, why, recheck=False, time_cut=True)
         return True
 
     def _orig_path(self, name: str) -> Path:
@@ -1703,7 +1758,11 @@ class SecondImpl:
         if not self._spend(entry, kind):
             return "the limit on requests for second versions was reached"
         try:
-            reply = await self.chat(NODE_WRITE, [{"role": "user", "content": prompt}])
+            reply = await self._in_time("rewrite" if kind == "rewrite" else "write", self.chat, NODE_WRITE,
+                                        [{"role": "user", "content": prompt}])
+        except CallOutOfTime:  # spent; ended for time by run_all
+            self._done_call(entry)
+            raise
         except Exception as e:  # noqa: BLE001 -- a request that failed is spent; the function is left unconfirmed
             self._done_call(entry)
             return f"the request failed ({type(e).__name__})"
@@ -1913,6 +1972,10 @@ class SecondImpl:
             if self._out_of_time(spec, entry):
                 return
             res = await self._compare(spec, entry)
+            if res["status"] == AGREE and self.time_budget_s is not None and self._budget_left() == 0.0:
+                # The comparison ended after the pass's time: it is never taken as an agreement; a later pass with the
+                # time compares again (run_all ends it as a time cut). A difference it found is a difference still.
+                raise CallOutOfTime("the comparison ended after the second versions' time", stage="compare")
             entry["disagreements"] = res["disagreements"][:3]
             entry["compared"] = res.get("compared", 0)
             entry["excluded"] = res.get("excluded", 0)
@@ -2028,8 +2091,11 @@ class SecondImpl:
                     runs[key] = await _run_instrumented(
                         self.run, self.root, self.package, [], full, f"known{int(second)}_{len(runs)}",
                         deterministic=deterministic, in_each_run=inside, thresholds=thresholds,
-                        kind="check", replace=replace if second else None, also=also if second else None)
+                        kind="check", replace=replace if second else None, also=also if second else None,
+                        limit_s=left)  # never more than the time left for these runs
                 except Exception:  # noqa: BLE001 -- no run
+                    runs[key] = None
+                if time.monotonic() > deadline:  # it ended after the time: what it gave is not used
                     runs[key] = None
             row = (runs[key] or {}).get("row") or {}
             if not row:
@@ -2076,7 +2142,10 @@ class SecondImpl:
             step_block=_spec_block(spec, self.protocol), main_code=_function_source(self.model_path, spec.name) or spec.signature,
             reference_code=self._ref_path(spec.name).read_text(encoding="utf-8").strip(), cases_block=cases_text(entry["disagreements"]))
         try:
-            reply = await self.chat(NODE_ADJUDICATE, [{"role": "user", "content": prompt}])
+            reply = await self._in_time("judge", self.chat, NODE_ADJUDICATE, [{"role": "user", "content": prompt}])
+        except CallOutOfTime:  # spent, and no verdict: ended for time by run_all (never read as ambiguous)
+            self._done_call(entry)
+            raise
         except Exception:  # noqa: BLE001 -- spent; read as ambiguous
             reply = ""
         verdict, reason = parse_verdict(reply)
@@ -2113,8 +2182,12 @@ class SecondImpl:
                 return UNRESOLVED, "no requests left to repair the first version"
             ok = False
             try:
-                ok = bool(await self.repair_main(spec.name, repair_problem(reason, entry.get("disagreements") or []),
-                                                 list(entry.get("disagreements") or [])))
+                ok = bool(await self._in_time("repair", self.repair_main, spec.name,
+                                              repair_problem(reason, entry.get("disagreements") or []),
+                                              list(entry.get("disagreements") or [])))
+            except CallOutOfTime:  # spent; the repair begun is undone by run_all (repair_pending, the saved module)
+                self._done_call(entry)
+                raise
             except Exception as e:  # noqa: BLE001
                 self.log.info("[second_impl] repair of %s failed: %r", spec.name, e)
             self._done_call(entry)
@@ -2141,6 +2214,9 @@ class SecondImpl:
             entry.pop("repair_pending", None)
             self._orig_path(spec.name).unlink(missing_ok=True)
             adj["outcome"] = "repair accepted"
+            # The difference was in the code before the repair: kept with the verdict, not as one of this code's.
+            adj["cases"] = list(entry.get("disagreements") or [])
+            entry["disagreements"] = []
             self.record["code_sha"] = _sha(self.model_path)
             return None
         if verdict == REFERENCE_WRONG:
@@ -2191,14 +2267,22 @@ class SecondImpl:
                 again = entry.get("recheck") or cut or (stale and entry.get("status") in (AGREE, UNRESOLVED))
                 if not again or not (cut or self._ref_path(spec.name).is_file()):
                     continue  # finished: a resume reuses it and asks nothing
+                left = self._budget_left()
+                if (not stale and entry.get("status") == UNRESOLVED and entry.get("disagreements")
+                        and left is not None and left < COMPARE_BASE_S):
+                    continue  # no time to compare it again: the difference found in the same code stays open as it was
                 entry["status"] = WORKING
                 entry["rounds"] = 0
                 entry["rewrites"] = 0
                 entry.pop("adjudication", None)  # the first version changed: an earlier verdict is about other code
+                if stale:  # a difference found in other code is not one of this code's
+                    entry["disagreements"] = []
             try:
                 if self._out_of_time(spec, entry):
                     continue
                 await self._one(spec, entry)
+            except CallOutOfTime as e:  # a request stopped at the end of the pass's time budget
+                self._time_cut(spec, entry, e.stage)
             except Exception as e:  # noqa: BLE001 -- one function's trouble never stops the others
                 self.log.info("[second_impl] %s: %r", label(spec), e)
                 self._finish(spec, entry, UNCONFIRMED, f"the check failed to run ({type(e).__name__})")

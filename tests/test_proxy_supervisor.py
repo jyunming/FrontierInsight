@@ -131,6 +131,34 @@ async def test_alias_shares_canonical_handle():
     assert len(spawns) == 1
 
 
+@pytest.mark.asyncio
+async def test_a_proxy_started_for_an_asker_stopped_meanwhile_is_stopped_too():
+    """A model call cut for time while its proxy was still starting: the start finishes in its thread, and the proxy
+    no one holds is stopped, not left running; a later acquire starts a fresh one."""
+    import time
+
+    sup = ProxySupervisor()
+    procs: list[_FakeProc] = []
+
+    def slow_spawn(key: str) -> _ProxyHandle:
+        time.sleep(0.5)
+        procs.append(_FakeProc())
+        return _ProxyHandle(name="p", port=8, proc=procs[-1])
+
+    sup._spawn = slow_spawn  # type: ignore[method-assign]
+    with pytest.raises(TimeoutError):
+        async with asyncio.timeout(0.1):
+            await sup.acquire("claude_code")
+    for _ in range(100):
+        if procs and procs[0].terminated:
+            break
+        await asyncio.sleep(0.05)
+    assert procs and procs[0].terminated, "the proxy started for no one is stopped"
+    assert "claude_code" not in sup._handles
+    held = await sup.acquire("claude_code")
+    assert held.proc is procs[1] and held.refcount == 1
+
+
 def test_spawn_resolves_npx_through_pathext(monkeypatch: pytest.MonkeyPatch) -> None:
     """``subprocess.Popen(["npx", ...])`` does not honor PATHEXT on Windows
     -- it raises FileNotFoundError even when npx.CMD is on PATH, reproduced
