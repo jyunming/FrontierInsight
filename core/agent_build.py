@@ -37,6 +37,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import time
 from pathlib import Path
 from typing import Any
 
@@ -139,7 +140,8 @@ def item_results(verdict: Any) -> dict[str, bool | None]:
     when every item does, so a round that fixed two of three equations was judged no better than the one before it, and
     a real study stopped at round 2 of 5 as "no progress". An item the verdict did not judge (an equation no longer
     found in the code) is left out here, and one judged in an earlier round and missing now fails
-    (:func:`with_missing_items`); a known-answer check the trials could not decide is ``None``, not judged. Two items of
+    (:func:`with_missing_items`); a known-answer check the trials could not decide, or one the gate settled as not the
+    code's to fix, is ``None``, not judged. Two items of
     one name pass only when both do. Empty for a verdict with no items."""
     details = getattr(verdict, "details", None)
     check = str(getattr(verdict, "check", "") or "")
@@ -150,9 +152,9 @@ def item_results(verdict: Any) -> dict[str, bool | None]:
         failed = {str(r.get("id")) for r in details.get("failed") or [] if isinstance(r, dict) and r.get("id")}
         rows = [(item, item not in failed) for item in [str(i) for i in details.get("tested") or [] if i] + sorted(failed)]
     else:
-        # a check whose number could not be measured fails as the verdict counts it; one the trials could not decide
-        # is not judged
-        rows = [(str(row["name"]), None if row.get("undecided") else row.get("passed") is True)
+        # a check whose number could not be measured fails as the verdict counts it; one the trials could not decide,
+        # or one FI's known-answer gate settled as not the code's to fix, is not judged
+        rows = [(str(row["name"]), None if row.get("undecided") or row.get("settled") else row.get("passed") is True)
                 for row in details.get("checks") or [] if isinstance(row, dict) and row.get("name")]
     out: dict[str, bool | None] = {}
     for item, ok in rows:
@@ -377,20 +379,41 @@ def seconds_used(quest_root: Path) -> float:
     return sum(float(r.get("duration_s") or 0.0) for r in _record(quest_root).get("rounds") or [] if isinstance(r, dict))
 
 
+def repair_cycle_s(quest_root: Path) -> float:
+    """How long one repair of the code takes in this quest, from the coding agent's record: a repair round's seconds plus
+    the seconds FI's checks took after it (``checks_s``), taken from the most recent repair round that has both. With no
+    repair judged yet, the most recent repair round's seconds alone; with no repair at all, the first round (the one that
+    wrote the code), its checks time too when it has one. ``0.0`` when no round is recorded (a chat-written study):
+    nothing is known, so only the run itself is counted."""
+    rounds = [r for r in _record(quest_root).get("rounds") or [] if isinstance(r, dict) and float(r.get("duration_s") or 0.0) > 0]
+    fixes = [r for r in rounds if r.get("kind") == "fix"]
+    pool = fixes or rounds[:1]
+    if not pool:
+        return 0.0
+    chosen = ([r for r in pool if float(r.get("checks_s") or 0.0) > 0] or pool)[-1]
+    return float(chosen.get("duration_s") or 0.0) + float(chosen.get("checks_s") or 0.0)
+
+
 def note_judgement(quest_root: Path, *, claimed: str, found: list[str], passed: bool, after_freeze: bool = False,
                    checks: dict[str, bool | None] | None = None, compared: dict[str, Any] | None = None,
-                   fi_own: list[str] | None = None) -> None:
+                   fi_own: list[str] | None = None, checks_done: bool = False) -> None:
     """FI's judgement of the code the last round left, beside what the agent said of it (``.fi/agent_coder.json``):
     ``claimed`` is the agent's last message, ``found`` what FI's checks found; ``checks`` each check's result
     (recorded as ``checks`` and the list ``passed``), ``compared`` the comparison with the best earlier round
     (:func:`compare_rounds`: ``compared_with``, ``newly_passed``, ``newly_failed``); ``fi_own`` the findings about a
     file the agent may not change (FI's own finding, kept as ``fi_own_findings``: not sent to the agent, not counted
-    against its progress)."""
+    against its progress). ``checks_done``: the judgement is made right after all FI's checks of the round (it stamps the
+    seconds they took, ``checks_s``)."""
     data = _record(quest_root)
     rounds = [r for r in data.get("rounds") or [] if isinstance(r, dict)]
     if not rounds:
         return
     rounds[-1]["claimed"] = claimed[-600:]
+    ended = rounds[-1].get("ended_at")
+    if checks_done and "checks_s" not in rounds[-1] and isinstance(ended, (int, float)):
+        # FI's time to judge the round (its checks, second versions, known answers), from the round's end to now: stamped
+        # once, by the judgement made right after all the checks (a round judged again later, on a resume, keeps it).
+        rounds[-1]["checks_s"] = round(max(0.0, time.time() - float(ended)), 1)
     rounds[-1]["found"] = [f[:600] for f in found][:20]
     rounds[-1]["fi_passed"] = passed
     if checks is not None:
@@ -771,10 +794,15 @@ class AgentBuildMixin:
             self._log.removeHandler(lines)  # type: ignore[attr-defined]
         self._shown_findings(state, found, checks)
         try:
+            # The known-answer checks are judged once, by the gate: its own word on whose fault each failing one is (and its
+            # measurement of this very code) goes with them, so a check it settled is never sent back as the code's.
             verdicts = await _code_checks.check_code(
                 self.quest_root, self._protocol_block(state), executor=self.executor, python=py,  # type: ignore[attr-defined]
                 env=exec_env if isinstance(exec_env, dict) else None, log=self._log,  # type: ignore[attr-defined]
-                design=state.get("design") if isinstance(state.get("design"), dict) else None)
+                design=state.get("design") if isinstance(state.get("design"), dict) else None,
+                gate=self._known_answers_from_gate(seed_path),  # type: ignore[attr-defined]
+                # which function implements each equation: the outline's, as the engine's own equation test reads it
+                equation_names=self._outline_equation_names(state))  # type: ignore[attr-defined]
         except Exception as exc:  # noqa: BLE001 -- the gate's own finding is reason enough
             self._log.info("[implement] FI's list of the code's faults could not be made (%r)", exc)  # type: ignore[attr-defined]
             verdicts = []
@@ -839,7 +867,7 @@ class AgentBuildMixin:
             compared = compare_rounds(earlier, checks) if passed is None else None
             note_judgement(self.quest_root, claimed=coder.last_message, found=found, passed=passed is not None  # type: ignore[attr-defined]
                            and passed[0] is None, checks=checks if passed is None else None, compared=compared,
-                           fi_own=list(getattr(self, "_fi_own_findings", None) or []))
+                           fi_own=list(getattr(self, "_fi_own_findings", None) or []), checks_done=True)
             if passed is not None:
                 if passed[0] is None:
                     self._log.info("[implement] FI's checks pass the coding agent's code")  # type: ignore[attr-defined]
@@ -897,7 +925,8 @@ class AgentBuildMixin:
             if outside:
                 found.insert(0, "FI did not keep your last round, because its code reaches outside its folder: "
                              + "; ".join(outside[:6]) + ". FI keeps no round whose code reads or writes outside the "
-                             "folder you are given (no path into the home folder, no absolute path, no `..`): write it "
+                             "folder you are given (no path it opens into the home folder, no absolute path, no `..` "
+                             "in a path): write it "
                              "again without that.")
             else:
                 held = coder.last_not_kept()

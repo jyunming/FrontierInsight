@@ -1751,14 +1751,29 @@ class RunStageMixin:
             patch["exec_reflect_history"] = history  # the repair's own reason for giving up, kept
         return patch
 
+    def _repair_would_not_fit(self, ran_s: float) -> tuple[bool, float, float]:
+        """Whether sending a finished run back for a repair would not fit in the time left: the repair round, FI's checks
+        after it and the run again (``ran_s``, the finished run's seconds). The repair's and the checks' seconds are the
+        coding agent's own record of this quest (:func:`core.agent_build.repair_cycle_s`); a quest that has none (code not
+        written by the agent) counts the run alone. With no deadline (no commission clock, no compute step:
+        :meth:`_time_room_s` is ``None``) the repair is not counted either, only the run against ``execution.timeout_s``.
+        ``(would not fit, seconds it would take, seconds left)``."""
+        left = self._time_left_s()
+        room = self._time_room_s()
+        if room is None:
+            return left < ran_s, float(ran_s), left
+        need = float(ran_s) + _agent_build_mod.repair_cycle_s(self.quest_root)
+        return room < need or left < ran_s, need, min(left, room)
+
     def _no_time_to_run_again(self, state: QuestState) -> bool:
-        """Whether a run that finished (exit 0, with results) took longer than the time left (the rest of a compute step,
-        or of a commission's hours): a repaired run could not finish, so its values beyond a declared bound are not sent
-        back for one (the reflect node and the router after it both ask this)."""
+        """Whether a run that finished (exit 0, with results) could not be sent back for a repair in the time left (the
+        rest of a compute step, or of a commission's hours): the repair, FI's checks after it and the run again
+        (:meth:`_repair_would_not_fit`). Its values beyond a declared bound are then not sent back for one (the reflect
+        node and the router after it both ask this)."""
         exec_result = state.get("exec_result") or {}
         ran_s = float(exec_result.get("duration_s") or 0.0)
         return (exec_result.get("returncode", 0) == 0 and bool(state.get("result_json")) and ran_s > 0
-                and self._time_left_s() < ran_s)
+                and self._repair_would_not_fit(ran_s)[0])
 
     def _bounds_after_repairs(self, state: QuestState, implausible: list[Any]) -> QuestState:
         """The repairs have run out (or gave up) and the run goes on to the analysis with values still beyond a declared
@@ -2056,11 +2071,11 @@ class RunStageMixin:
                 and self._no_time_to_run_again(state)):
             from . import run_estimate as _estimate
 
+            _, need_s, left_s = self._repair_would_not_fit(float(exec_result.get("duration_s") or 0.0))
             self._log.warning(
-                "[execute_reflect] %d value(s) break the design's declared bounds; no repair: the run took %s and %s is "
-                "left, so a repaired run could not finish; going on with the run as it is", len(implausible),
-                _estimate.plain_duration(float(exec_result.get("duration_s") or 0.0)),
-                _estimate.plain_duration(self._time_left_s()))
+                "[execute_reflect] %d value(s) break the design's declared bounds; no repair: a repair and a run again "
+                "would take about %s and %s is left, so a repaired run could not finish; going on with the run as it is",
+                len(implausible), _estimate.plain_duration(need_s), _estimate.plain_duration(left_s))
             return self._bounds_after_repairs(state, implausible)
         if iters >= self.config.engine.exec_reflect_max_iterations and not manifest_turn and not numeric_turn and not gate_turn:
             # A run the run-manifest check sent back, with no repair left (earlier crashes spent them, or none are

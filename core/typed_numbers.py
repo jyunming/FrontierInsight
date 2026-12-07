@@ -44,7 +44,7 @@ _FI_V = re.compile(r"<!-- fi:v \{\{v:.*?\}\} -->.*?<!-- /fi:v -->|<!-- fi:v-span
 # FI's names hides nothing from it.
 _FI_PAIR = re.compile(r"<!-- fi:((?:fact-[\w-]+|best-design|phased|marks-note))(?::[0-9a-f]+)? -->.*?<!-- /fi:\1 -->", re.S)
 _COMMENT = re.compile(r"<!--.*?-->", re.S)
-_PLACEHOLDER = re.compile(r"\{\{[^{}\n]{1,320}\}\}")
+_PLACEHOLDER = re.compile(r"\{\{[^{}\n]+\}\}")  # no length bound: a key names every axis of the trials
 # A closed fenced block is a code listing and is left out. An unclosed fence hides only its own paragraph (up to the next blank
 # line), never the rest of the paper. Inline code is the writer's text like any other and is checked.
 _FENCE = re.compile(r"^[ \t]*(?P<f>```|~~~)[^\n]*\n.*?^[ \t]*(?P=f)[^\n]*$|^[ \t]*(?:```|~~~).*?(?=\n[ \t]*\n|\Z)",

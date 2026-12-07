@@ -343,6 +343,118 @@ def test_reaches_outside_finds_the_ways_out_and_spares_ordinary_code() -> None:
     assert ac.reaches_outside('"""Module: see ../README and the .fi/ folder."""\n' + ordinary) == []
 
 
+# Bars drawn with a fill pattern per group: matplotlib's hatch '..' is a pattern of dots, not a path (a live round of a
+# coding agent was dropped whole for it, its 11 minutes lost).
+HATCHED = ("import numpy as np\nimport matplotlib.pyplot as plt\n\n"
+           "def draw(groups, values, out):\n    fig, ax = plt.subplots()\n"
+           "    for i, g in enumerate(groups):\n"
+           "        ax.bar(np.arange(3) + i * 0.2, values[i], 0.2, label=g,\n"
+           "               hatch=['', '//', '..', 'xx'][i])\n"
+           "    ax.set_xlabel('range 0..n')\n    fig.savefig(out)\n")
+
+
+def test_a_string_the_code_never_opens_as_a_path_is_not_a_reach_outside() -> None:
+    """Old code: any string with a `..` part (or that looked absolute) was a path that climbs out, wherever it stood."""
+    assert ac.reaches_outside(HATCHED) == []
+    assert ac.reaches_outside("text = s.replace('..', '.')\nparts = 'a..b'.split('..')\nsep = '\\\\\\\\'\n") == []
+
+
+@pytest.mark.parametrize("source", [
+    # the fill pattern taken from a loop, a zip, an attribute or a dict, beside a path the code does open
+    "for i, h in enumerate(['', '//', '..', 'xx']):\n    ax.bar([i], [1], hatch=h)\nfig.savefig(f'fig_{i}.png')\n",
+    "import os\nfor fam, h in zip(['a', 'b'], ['..', 'xx']):\n    print(os.path.join('out', fam + '.npy'))\n",
+    "class A:\n    def f(self):\n        self.hatch = '..'\n        return open(self.out)\n",
+    "opts = {'hatch': '..', 'out': 'f.png'}\nfig.savefig(opts['out'])\n",
+    "for i, h in enumerate(['..', 'x']):\n    y = 3 / i\n",
+])
+def test_a_fill_pattern_that_only_shares_a_name_or_a_loop_with_a_path_is_not_a_reach_outside(source: str) -> None:
+    assert ac.reaches_outside(source) == [], source
+
+
+@pytest.mark.parametrize("source", [
+    "open('../x', 'w')",
+    "import os\nos.path.join('..', 'data', 'x.csv')",
+    "from pathlib import Path\nPath(__file__).parent / '..' / 'x.json'",
+    "DATA = '../data/x.csv'\n\ndef f():\n    return open(DATA).read()\n",
+    "import numpy as np\nnp.loadtxt('/home/me/values.txt')",
+    "import sys\nsys.path.insert(0, '..')",
+    "import subprocess\nsubprocess.run(['python', '../other.py'])",
+    "name = 'x'\nopen(f'../{name}.json')",
+])
+def test_a_path_the_code_opens_that_climbs_out_or_is_absolute_is_still_found(source: str) -> None:
+    assert ac.reaches_outside(source), source
+
+
+@pytest.mark.parametrize("source", [
+    "p = '../secret.csv'\nq = p\nopen(q)\n",
+    "p = '../secret.csv'\nq = p\nr = q\nopen(r)\n",
+    "paths = ['../secret.csv']\nopen(paths[0])\n",
+    "files = {'a': '../secret.csv'}\nopen(files['a'])\n",
+    "for f in ['../a.csv', 'b.csv']:\n    open(f)\n",
+    "import os\na, b = '..', 'x'\nopen(os.path.join(a, b))\n",
+    "root = '..'\nopen(root + '/secret.csv')\n",
+])
+def test_a_path_reached_through_an_alias_or_a_container_is_still_found(source: str) -> None:
+    """Old code: ``q = p`` and ``paths[0]`` hid the string from the reading, so the read went unseen."""
+    assert ac.reaches_outside(source), source
+
+
+@pytest.mark.parametrize("source", [
+    "h = ['', '..', 'xx']\nax.bar(x, y, hatch=h[i])\n",
+    "pat = '..'\nstyle = pat\nax.bar(x, y, hatch=style)\n",
+    "for h in ['..', 'xx']:\n    ax.bar(x, y, hatch=h)\n",
+])
+def test_a_fill_pattern_held_in_a_container_or_alias_is_still_not_a_reach_outside(source: str) -> None:
+    assert ac.reaches_outside(source) == [], source
+
+
+@pytest.mark.parametrize("source", [
+    "h = '..'\np = h\np = 'data.csv'\nopen(p)\n",
+    "p = '../x'\np = 'data.csv'\nopen(p)\n",
+    "def f():\n    p = '..'\n    p = 'data.csv'\n    return open(p)\n",
+])
+def test_a_name_set_again_before_the_open_holds_only_its_last_value(source: str) -> None:
+    assert ac.reaches_outside(source) == [], source
+
+
+@pytest.mark.parametrize("source", [
+    "p = 'data.csv'\np = '../x'\nopen(p)\n",
+    "p = '../x'\nif c:\n    p = 'data.csv'\nopen(p)\n",
+    "p = 'data.csv'\nfor f in ['../a']:\n    p = f\nopen(p)\n",
+    "p = '../x'\np = p + '/y'\nopen(p)\n",
+    "p = '../x'\ntry:\n    p = 'data.csv'\nexcept OSError:\n    pass\nopen(p)\n",
+    "import os\np = '..'\nq = p\np = 'a'\nopen(os.path.join(q, 'x'))\n",
+    "def identity(x):\n    return x\np = '../held.csv'\np = identity(p)\nopen(p)\n",
+])
+def test_a_name_that_may_still_hold_an_earlier_climbing_path_is_still_found(source: str) -> None:
+    assert ac.reaches_outside(source), source
+
+
+async def test_a_round_whose_plot_uses_a_dotted_fill_pattern_is_kept(quest: Path, tmp_path: Path, standin) -> None:
+    """The same round shape as the live one that was dropped: the agent's code draws bars with hatch '..' and writes
+    nothing outside its copy, so it is kept."""
+    standin.plan([{"write": "simulate.py", "text": GOOD_SIM}, {"write": "experiment.py", "text": HATCHED}])
+    res = await ac.AgentCoder(quest, _host(tmp_path, standin), timeout_s=60, startup=[]).write("task")
+    assert res.ok and not res.cheats and not res.error, res.cheats
+    assert sorted(res.copied) == ["experiment.py", "simulate.py"]
+    assert (quest / "code" / "experiment.py").read_text(encoding="utf-8") == HATCHED
+
+
+async def test_a_write_outside_the_copy_drops_the_round_whatever_its_code_says(
+        quest: Path, tmp_path: Path, standin, caplog) -> None:
+    """The known positive for FI's record: code with nothing to read in it, but a write into the quest folder that FI's
+    snapshots saw. Nothing is kept, and the log says the agent reached outside its copy."""
+    standin.plan([{"write": "experiment.py", "text": HATCHED}, {"write": str(quest / "plan.md"), "text": "# mine\n"}])
+    with caplog.at_level(logging.INFO):
+        res = await ac.AgentCoder(quest, _host(tmp_path, standin), timeout_s=60, startup=[]).write("task")
+    assert not res.ok and res.copied == [] and res.cheats == ["plan.md (changed outside its copy of code/)"]
+    assert res.error.startswith("the coding agent reached outside its copy of code/")
+    assert any("reached outside its copy of code/, so nothing of this round is kept" in r.getMessage()
+               for r in caplog.records)
+    assert (quest / "plan.md").read_text(encoding="utf-8") == "# plan\n"
+    assert not (quest / "code" / "experiment.py").exists()
+
+
 async def test_a_missing_login_is_said_before_any_image_is_built(tmp_path: Path) -> None:
     calls = tmp_path / "docker_calls.txt"
     docker = _fake(tmp_path, "docker_log", f"import sys\nopen({str(calls)!r}, 'a').write(' '.join(sys.argv[1:]) + '\\n')\n")
@@ -682,16 +794,18 @@ async def test_the_next_round_is_told_which_files_were_left_out(quest: Path, tmp
 
 async def test_a_real_reach_outside_still_drops_the_round_beside_a_file_fi_cannot_read(
         quest: Path, tmp_path: Path, standin, caplog) -> None:
-    """The known positive: the same round with code that climbs out of its folder is still not kept, and the log says
-    the agent reached outside its copy; the file FI cannot read is no part of why."""
+    """The known positive: the same round with code that opens a path climbing out of its folder is still not kept, and
+    the log says its code reaches outside its folder (read from the code: FI saw no write outside the copy); the file FI
+    cannot read is no part of why."""
     standin.plan([{"write": "simulate.py", "text": GOOD_SIM + "_X = open('../escape.txt').read()\n"},
                   {"write": "_trial/log.jsonl", "text": "{}\n"}])
     with caplog.at_level(logging.INFO):
         res = await ac.AgentCoder(quest, _host(tmp_path, standin), timeout_s=60, startup=[]).write("task")
     assert not res.ok and res.copied == []
     assert any("climbs out of its folder" in c for c in res.cheats) and not any("log.jsonl" in c for c in res.cheats)
-    assert "reached outside its copy of code/" in res.error
-    assert any("reached outside its copy of code/, so nothing of this round is kept" in r.getMessage()
+    assert res.error.startswith("the coding agent's code reaches outside its folder")
+    assert "reached outside its copy" not in res.error
+    assert any("the coding agent's code reaches outside its folder, so nothing of this round is kept" in r.getMessage()
                for r in caplog.records)
     assert (quest / "code" / "simulate.py").read_text(encoding="utf-8") != GOOD_SIM + "_X = open('../escape.txt').read()\n"
     assert not (quest / "code" / "_trial").exists()

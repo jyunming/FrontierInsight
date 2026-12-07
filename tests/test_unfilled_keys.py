@@ -188,3 +188,32 @@ def test_a_figure_statement_FI_could_not_check_goes_the_same_way_as_an_unfilled_
     pf.keep_check(tmp_path, [], pv.without_marks(text), dropped=taken)
     kept = json.loads((tmp_path / pf.RECORD).read_text(encoding="utf-8"))
     assert len(kept["taken_out_values"]) == 2 and kept["taken_out_values"][1]["figure"] == "1"
+
+
+def test_a_key_FI_cannot_read_reads_not_recorded_is_sent_back_and_taken_out_never_printed_raw(tmp_path: Path) -> None:
+    from tests.test_analysis_answers import PROTOCOL as NEUTRAL
+    from tests.test_analysis_answers import _cells as neutral_cells
+
+    rec = pv.from_cells(neutral_cells(), NEUTRAL)
+    paper = ("## Results\n\nThe decay rate at dose 2 was {{v:decay_rate @ dose={2}}}.\n\n"
+             "At dose 3 it was {{v:decay_rate @ dose=3}}.\n")
+    out = pf.render(paper, tmp_path, records=rec)
+    assert "{{" not in pf.without_marks(out.text)
+    hits = [v.hit for v in out.values if v.hit]
+    assert len(hits) == 1 and "cannot read this key" in hits[0].reason and "dose=(2)" in hits[0].key
+    assert pv.resolve("{{v:decay_rate @ dose=3}}", rec).text in out.text  # the key FI can read is still filled
+    # a later round reads the marker back as the same key, and it is still not filled with a guess
+    again = pf.render(pf.to_placeholders(out.text), tmp_path, records=rec)
+    assert [v.hit.key for v in again.values if v.hit] == [hits[0].key] and "{{" not in pf.without_marks(again.text)
+    text, taken = pf.take_out_unfilled(again.text)
+    assert [t["how"] for t in taken] == ["sentence removed"] and "dose 2" not in text and "At dose 3" in text
+    # a key left open ends before the next value FI filled on its line, which stays whole, and stays unfilled a round later
+    row = "| a | {{v:decay_rate @ dose=2 | {{v:decay_rate @ dose=3}} |\n"
+    out = pf.render(row, tmp_path, records=rec)
+    filled = pv.resolve("{{v:decay_rate @ dose=3}}", rec).marked
+    assert filled in out.text and pf.without_marks(out.text) == "| a | not recorded " + pv.without_marks(filled) + " |\n"
+    again = pf.render(pf.to_placeholders(out.text), tmp_path, records=rec)
+    assert [v.filled for v in again.values] == [False, True] and filled in again.text
+    # a key in code, which no reader sees as text, is left as written
+    hidden = "Inline `{{v:decay_rate @ dose={2}}}` stays.\n"
+    assert pf.render(hidden, tmp_path, records=rec).text == hidden

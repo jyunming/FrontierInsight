@@ -1274,6 +1274,11 @@ class RunChecksMixin:
         if getattr(_optimise_search.study_grid(protocol), "sub_studies", None):
             more += ("- The study has sub-studies: a `cell` holds every setting; those the sub-study does not vary are at the value "
                      "it holds.\n")
+        from . import oracle_check as _oracle
+
+        if any(_oracle.case_of(o) is not None for o in _oracle.declared(protocol)):
+            more += ("- `ctx.kind` is `\"check\"` when FI calls `trial` on the case of one of the plan's checks. "
+                     + _oracle.CHECK_READS_RULE + "\n")
         silent = _skeleton.case_less_checks(protocol)
         if silent:
             more += ("- The plan's check(s) " + ", ".join(f"`{n}`" for n in silent) + " name no case FI can run: also give the "
@@ -2130,6 +2135,37 @@ class RunChecksMixin:
             if study is not None:
                 left = min(left, max(0.0, study - WRITING_RESERVE_S))
         return left
+
+    def _time_room_s(self) -> float | None:
+        """The time the study has left for work now, before :meth:`_time_left_s` caps it at ``execution.timeout_s``: what is
+        left of a compute step's time, and, in a commissioned study, of its hours less ``WRITING_RESERVE_S``; the smaller of
+        the two. ``None`` when nothing sets a deadline (no commission clock, no compute step)."""
+        full = float(self.config.execution.timeout_s)  # type: ignore[attr-defined]
+        name = getattr(getattr(self.config, "step", None), "name", None)  # type: ignore[attr-defined]
+        started = getattr(self, "_run_started_at", None)
+        room: list[float] = []
+        if name == "compute" and isinstance(started, (int, float)):
+            room.append(max(0.0, full - max(0.0, time.time() - float(started))))
+        if name in (None, "compute"):
+            study = RunChecksMixin._study_left_s(self)  # type: ignore[arg-type]
+            if study is not None:
+                room.append(max(0.0, study - WRITING_RESERVE_S))
+        return min(room) if room else None
+
+    def _run_time_counted(self, spend_s: float = 0.0) -> bool:
+        """Whether time spent now comes out of the study's run: the run may already take less than
+        ``execution.timeout_s`` (:meth:`_time_left_s`: a commission's compute step, which is sized to what is left of it,
+        or a commission's hours that bind), or spending ``spend_s`` (the most the caller can take) would make it so: what
+        the study has left (:meth:`_time_room_s`, not capped) less ``spend_s`` is under ``execution.timeout_s``. Otherwise
+        the run gets its full time whatever came before it. No deadline at all: not counted."""
+        try:
+            full = float(self.config.execution.timeout_s)  # type: ignore[attr-defined]
+            if self._time_left_s() < full:
+                return True
+            room = RunChecksMixin._time_room_s(self) if spend_s > 0 else None  # type: ignore[arg-type]
+            return room is not None and room - float(spend_s) < full
+        except Exception:  # noqa: BLE001 -- an unreadable limit leaves the run its full time, as _time_left_s does
+            return False
 
     def _say_time_left(self, left_s: float) -> None:
         """One line when the study is sized to less than ``execution.timeout_s`` because the step spent the rest or the

@@ -1661,3 +1661,201 @@ def test_in_agent_mode_a_failing_known_answer_with_a_repair_left_is_sent_to_the_
         asyncio.run(_gate(eng, [_LIT], _FAILING_CELL))
     assert asked.value.node == "implement_oracle" and eng._oracle_failing == ("lit",)  # type: ignore[attr-defined]
     assert "asking for a repair (2 of 2)" in (eng.quest_root / ".fi" / "run.log").read_text(encoding="utf-8")
+
+
+# --- the known-answer checks are judged once: the list of the code's faults follows the gate --------------------------------
+
+_DRIFT_AND_Y_CELL = '''
+def run_cell(cell):
+    if "t_end" not in cell:
+        return {"y": 0.5}
+    dt, t_end = float(cell["dt"]), float(cell["t_end"])
+    x, v = 1.0, 0.0
+    e0 = 0.5 * (x * x + v * v)
+    worst = 0.0
+    for _ in range(int(round(t_end / dt))):
+        a = -x
+        x += v * dt + 0.5 * a * dt * dt
+        v += 0.5 * (a - x) * dt
+        worst = max(worst, abs(0.5 * (x * x + v * v) - e0))
+    return {"energy_drift": worst}
+'''
+
+
+def _set_aside_and_failing(tmp_path: Path) -> tuple[Engine, Path, dict[str, Any]]:
+    """The real gate in agent mode on two failing checks: one whose tolerance is tighter than its method's own error at its
+    step (set aside: not the code's to fix) and one the code gets wrong (sent back). It asks the agent for a repair."""
+    from tests.test_known_answer_self_checks import VERLET, _gate
+
+    class _ByCheck:
+        """Works each check's expected value out again as its plan does (no dispute), by the check's own words."""
+
+        async def chat(self, messages, **kw):  # noqa: ANN001
+            from tests.test_known_answer_self_checks import _Model
+
+            prompt = messages[-1]["content"]
+            if "Work Out a Known Answer Again" in prompt[:200]:
+                return json.dumps({"expected": 0 if "Verlet" in prompt else 1.0, "how": "as the plan works it out"})
+            return await _Model().chat(messages, **kw)
+
+        async def aclose(self) -> None:
+            return None
+
+    eng = _agent_gate_engine(tmp_path, [])
+    eng._client = _ByCheck()  # type: ignore[assignment]
+    oracles = [VERLET, _LIT]
+    with pytest.raises(RepairForAgent):
+        asyncio.run(_gate(eng, oracles, _DRIFT_AND_Y_CELL))
+    from core import plan as _plan
+
+    return eng, eng.quest_root / "code" / "simulate.py", _plan.load_design(eng.quest_root)[0]["protocol"]
+
+
+def test_a_known_answer_the_gate_set_aside_is_not_sent_back_by_the_list_of_the_codes_faults(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A real study: the gate settled a check as not the code's to fix, and the list of the code's faults ran the check
+    again on its own and sent it back to the coding agent as a fault, so a round was spent on it. The list now takes the
+    gate's word (and its measurement of this very code), and a check the gate sends back is still sent back."""
+    eng, seed, protocol = _set_aside_and_failing(tmp_path)
+    assert eng._oracle_failing == ("lit",), "the gate sends back only the check the code gets wrong"  # type: ignore[attr-defined]
+    runs: list[Any] = []
+
+    async def no_second_run(*a: Any, **k: Any) -> Any:
+        runs.append(a)
+        raise AssertionError("the known-answer checks were run a second time")
+
+    monkeypatch.setattr("core.trial_runner.measure_oracles", no_second_run)
+    got = asyncio.run(code_checks._oracle_verdict(eng.quest_root, protocol, executor=None, python=sys.executable, env={},
+                                                  log=None, timeout_s=10, gate=eng._known_answers_from_gate(seed)))
+    items = ab.item_results(got)
+    assert items["known_answers:verlet_energy_conservation_undamped"] is None, "settled by the gate: not the code's"
+    assert items["known_answers:lit"] is False, "the known positive: the check the gate sends back still fails"
+    assert got.passed is False and "'lit'" in got.says and runs == []
+    assert "1.25e-05" not in got.says and "1e-12" not in got.says, "a settled check's numbers are not shown"
+
+
+def test_a_check_the_gate_settled_on_earlier_code_stays_settled_until_the_check_changes(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A round stopped before the gate (an equation test, say): the list runs the checks itself, and the gate's last word on
+    whose fault each is still holds while the check is the one it judged."""
+    eng, seed, protocol = _set_aside_and_failing(tmp_path)
+    seed.write_text(seed.read_text(encoding="utf-8") + "\n# the next round\n", encoding="utf-8")
+    gate = eng._known_answers_from_gate(seed)
+    assert "judged" not in gate, "the gate did not measure this code"
+
+    async def measured(*a: Any, **k: Any) -> Any:
+        return [{"name": "verlet_energy_conservation_undamped", "value": 1.25e-05, "measured_by": "engine"},
+                {"name": "lit", "value": 0.5, "measured_by": "engine"}], [], False
+
+    monkeypatch.setattr("core.trial_runner.measure_oracles", measured)
+
+    async def verdict(p: dict[str, Any]) -> Any:
+        return await code_checks._oracle_verdict(eng.quest_root, p, executor=None, python=sys.executable, env={}, log=None,
+                                                 timeout_s=10, gate=gate)
+
+    items = ab.item_results(asyncio.run(verdict(protocol)))
+    assert items["known_answers:verlet_energy_conservation_undamped"] is None and items["known_answers:lit"] is False
+    changed = {**protocol, "oracles": [{**o, "tolerance": 2e-12} if o["name"] != "lit" else o for o in protocol["oracles"]]}
+    items = ab.item_results(asyncio.run(verdict(changed)))
+    assert items["known_answers:verlet_energy_conservation_undamped"] is False, "a changed check is judged afresh"
+
+
+def test_a_settled_check_that_gives_no_number_on_changed_code_is_a_fault_again(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A settlement covers the failing number the gate judged, not a crash of a later version of the code: the known
+    positive (a failing number on the changed code) stays settled, a check with no number there is the code's fault."""
+    eng, seed, protocol = _set_aside_and_failing(tmp_path)
+    seed.write_text(seed.read_text(encoding="utf-8") + "\n# the next round\n", encoding="utf-8")
+    gate = eng._known_answers_from_gate(seed)
+    assert "judged" not in gate, "the gate did not measure this code"
+
+    def measuring(verlet_value: Any) -> Any:
+        async def measured(*a: Any, **k: Any) -> Any:
+            return [{"name": "verlet_energy_conservation_undamped", "value": verlet_value, "measured_by": "engine"},
+                    {"name": "lit", "value": 1.0, "measured_by": "engine"}], [], False
+        return measured
+
+    async def verdict() -> Any:
+        return await code_checks._oracle_verdict(eng.quest_root, protocol, executor=None, python=sys.executable, env={},
+                                                 log=None, timeout_s=10, gate=gate)
+
+    monkeypatch.setattr("core.trial_runner.measure_oracles", measuring(1.25e-05))
+    items = ab.item_results(asyncio.run(verdict()))
+    assert items["known_answers:verlet_energy_conservation_undamped"] is None, "a failing number: still settled"
+    monkeypatch.setattr("core.trial_runner.measure_oracles", measuring(None))
+    got = asyncio.run(verdict())
+    assert got.passed is not True and "'verlet_energy_conservation_undamped': no number could be measured" in got.says
+
+
+def test_the_coding_agent_is_not_sent_a_known_answer_the_gate_set_aside(tmp_path: Path,
+                                                                       monkeypatch: pytest.MonkeyPatch) -> None:
+    """The whole judgement of one round: the real gate sets one failing check aside and asks for a repair of the other;
+    the agent is sent the other one only, and the set-aside check is not counted as a fault it failed to fix."""
+    from tests.test_known_answer_self_checks import VERLET, _gate
+
+    eng, seed, protocol = _set_aside_and_failing(tmp_path)
+    (eng.quest_root / "code" / "experiment.py").write_text("print('RESULT_JSON: {}')\n", encoding="utf-8")
+    design = {"hypothesis": "the method is right", "protocol": protocol}
+
+    async def gate_pass(state: Any, py: Any, exec_env: Any, seed_path: Path) -> tuple[Any, Any, bool]:
+        try:
+            await _gate(eng, [VERLET, _LIT], _DRIFT_AND_Y_CELL)  # the gate again, on the same code: it asks for the repair
+        finally:
+            # from here on, a second run of the checks (the list of the code's faults) measures what the gate did
+            monkeypatch.setattr("core.trial_runner.measure_oracles", measured)
+        raise AssertionError("the gate did not ask for a repair")
+
+    async def measured(*a: Any, **k: Any) -> Any:  # what running the checks again would measure on this code
+        return [{"name": "verlet_energy_conservation_undamped", "value": 1.25e-05, "measured_by": "engine"},
+                {"name": "lit", "value": 0.5, "measured_by": "engine"}], [], False
+
+    async def known_answers_only(root: Path, protocol: Any, **kw: Any) -> list[code_checks.Verdict]:
+        return [await code_checks._oracle_verdict(Path(root), protocol, executor=None, python=sys.executable, env={},
+                                                  log=None, timeout_s=10,
+                                                  **({"gate": kw["gate"]} if "gate" in kw else {}))]
+
+    monkeypatch.setattr(eng, "_gate_pass", gate_pass)
+    monkeypatch.setattr("core.code_checks.check_code", known_answers_only)
+    monkeypatch.setattr(eng, "_agent_protocol", lambda *a, **k: False)
+    passed, found, checks = asyncio.run(eng._agent_judge({"design": design}, sys.executable, None, seed))
+    assert passed is None
+    assert checks["implement_oracle:lit"] is False and checks["known_answers:lit"] is False, "sent back: the code's"
+    assert checks.get("known_answers:verlet_energy_conservation_undamped") is None, "set aside: not the code's to fix"
+    assert not any("check 'verlet_energy_conservation_undamped': measured" in f for f in found), found
+    assert any("check 'lit': measured 0.5, outside what the plan allows" in f for f in found), found
+
+
+def test_at_the_gates_end_a_check_its_referee_found_the_codes_stays_the_codes(tmp_path: Path) -> None:
+    """The gate's end: a check FI's referee sided with neither working on is settled; one the referee found the code's,
+    and one nothing disputed, are still the code's to fix."""
+    eng = _agent_gate_engine(tmp_path, [])
+    eng._trial_mode = True  # type: ignore[attr-defined]
+    seed = eng.quest_root / "code" / "simulate.py"
+    seed.parent.mkdir(parents=True, exist_ok=True)
+    seed.write_text(_FAILING_CELL, encoding="utf-8")
+    oracles = [{**_LIT, "name": n} for n in ("neither", "code", "plain", "aside", "ok")]
+    judged = [{"name": n, "value": 0.5, "passed_by_engine": n == "ok"} for n in ("neither", "code", "plain", "aside", "ok")]
+    attempts = [{"judged": judged, "triage": [{"kind": "referee", "check": "neither", "outcome": "unsettled"},
+                                              {"kind": "referee", "check": "code", "outcome": "code"}]}]
+    eng._oracle_hand_over(seed, oracles, attempts, settled=["aside"])  # type: ignore[attr-defined]
+    gate = eng._known_answers_from_gate(seed)  # type: ignore[attr-defined]
+    assert sorted(gate["settled"]) == ["aside", "neither"] and len(gate["judged"]) == 5
+
+
+def test_the_list_of_faults_tests_the_functions_the_outline_names(tmp_path: Path, monkeypatch) -> None:  # noqa: ANN001
+    """The list of the code's faults sent to the agent calls the function the outline names for each equation, as the
+    engine's own equation test does; without it a `# E1` comment above a helper made the helper the tested function."""
+    agent = _Agent([_write(1)])
+    eng = _engine(tmp_path, agent=agent)
+    seen: dict[str, Any] = {}
+
+    async def check(*_a: Any, **k: Any) -> list[Any]:
+        seen.update(k)
+        return []
+
+    monkeypatch.setattr("core.code_checks.check_code", check)
+    monkeypatch.setattr(eng, "_gate_pass", _gate_wanting(eng, 2))
+    monkeypatch.setattr(eng, "_outline_equation_names", lambda _state: {"E1": "frequency"})
+    _first_write(eng, agent)
+    asyncio.run(eng._agent_judge({}, "python", {}, eng.quest_root / "code" / "experiment.py"))
+    assert seen.get("equation_names") == {"E1": "frequency"}

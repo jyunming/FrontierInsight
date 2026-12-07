@@ -362,6 +362,57 @@ def test_a_repair_cannot_dispute_a_rule_s_zero_by_the_challenge_either() -> None
     assert ch.challenge_of({**rule, "kind": "special_case"}, proposal, measured=3e-6)[0] is not None
 
 
+def test_a_second_implementation_s_zero_is_the_plan_s_claim_and_the_referee_may_find_it_wrong() -> None:
+    """A second implementation expecting 0 says two computations give the same number; when they compute different
+    quantities (a limit against a finite run) correct code cannot meet it. A number computed from the definitions that
+    agrees with the simulation and not with 0 corrects it, as for any value the plan writes; one that agrees with 0 still
+    finds the code wrong; an invariant's or a symmetry's 0 stays 0 by its form."""
+    pair = {"name": "series vs finite sum", "kind": "second_implementation", "expected": 0.0, "tolerance": 0.05,
+            "tolerance_mode": "absolute", "measure": "abs(finite_sum - series_limit)"}
+    assert not ch.zero_by_form(pair)
+    corrected = ch.settle_referee(pair, 0.65, 0.0, 0.62, "a finite sum at the case's size")
+    assert corrected["outcome"] == "corrected" and corrected["expected"] == 0.62
+    assert ch.settle_referee(pair, 0.65, 0.0, 1e-9, "the same sum twice")["outcome"] == "code"
+    proposal = {"name": pair["name"], "disputed_step": "the finite sum is compared with its limit",
+                "expected_formula": "0.62", "expected": 0.62}
+    assert ch.challenge_of({**pair, "case": {"n": 4}}, proposal, measured=0.65)[1] != (
+        "the check measures how far a rule is broken, which is 0 by its form: its expected value is not disputed, the "
+        "code is what a repair changes")
+    # A referee that sides with neither does not hand the study back on it (no new stop).
+    judged = {"passed_by_engine": False, "value": 0.65, "mc": {"se": 0.001}}
+    neither = {"outcome": "unsettled", "numeric": {"value": 0.84, "error": 0.04}}
+    assert ch.settle_referee(pair, 0.65, 0.0, 0.84, "x")["outcome"] == "unsettled"
+    assert ch.three_disagree(pair, judged, neither) is None
+    assert ch.three_disagree({**pair, "kind": "special_case"}, judged, neither) is not None
+    for kind in ("invariant", "symmetry"):
+        assert ch.zero_by_form({**pair, "kind": kind})
+        assert ch.settle_referee({**pair, "kind": kind}, 0.65, 0.0, 0.62, "x")["outcome"] == "unsettled"
+
+
+@pytest.mark.asyncio
+async def test_a_second_implementation_whose_zero_the_referee_finds_wrong_is_corrected_and_then_passes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Through the gate: the simulation measures 0.5 where the plan expects its two computations to agree (0), another
+    model's number from the definitions gives 0.5 too, so the check is corrected to it and measured again passing; it
+    never counts as validated (core/evidence.py: a corrected check never does)."""
+    pair = {k: v for k, v in _CHECK.items() if k != "expected_formula"}
+    pair.update(kind="second_implementation", expected=0.0, tolerance=0.05, tolerance_mode="absolute")
+    calls: list[str] = []
+    monkeypatch.setattr("core.engine.LLMClient.chat", _referee_fake(calls, 0.5, oracle=pair))
+    engine = Engine(_referee_cfg(tmp_path, oracle_repair_attempts=1))
+    await engine.run()
+    record = _record(engine)
+    assert calls.count("Numeric") == 1
+    assert record["status"] == "ok", record.get("status")
+    triage = [t for a in record["attempts"] for t in a.get("triage") or [] if t.get("kind") == "referee"]
+    assert triage and triage[0]["outcome"] == "corrected"
+    last = {j["name"]: j for j in record["attempts"][-1]["judged"]}
+    assert last[pair["name"]]["passed_by_engine"] is True
+    log = (engine.quest_root / ".fi" / "run.log").read_text(encoding="utf-8")
+    assert "must be the worst violation" not in log, "the corrected check is not sent back to the plan for its form"
+
+
 def test_equal_values_agree_under_a_relative_tolerance_even_at_zero() -> None:
     rel = {**ORACLE, "expected": 1.0, "tolerance": 0.01, "tolerance_mode": "relative", "case": {"n": 4}}
     assert ch._within(rel, 0.0, 0.0)
@@ -462,6 +513,94 @@ async def test_a_referee_written_by_the_model_that_wrote_the_simulation_corrects
     assert triage[0]["outcome"] == "unsettled" and "not independent" in triage[0]["tried"]
 
 
+@pytest.mark.asyncio
+async def test_a_referee_whose_answer_could_only_be_said_is_not_asked_on_the_study_s_time(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A stored study (1 h for the whole study) spent 11 minutes of its run's time at the gate's last judgement on a
+    referee written by the simulation's own model, with no repair left: no answer could change what FI does, and the
+    study then had no time left to run. On a clock, it is not asked; the record says why. Off a clock, nothing changes
+    (the test above)."""
+    calls: list[str] = []
+    monkeypatch.setattr("core.engine.LLMClient.chat", _referee_fake(calls, 0.5))
+    # raising=False: on a tree without it the old behaviour shows (the referee is asked), not an AttributeError
+    monkeypatch.setattr(Engine, "_run_time_counted", lambda self, spend_s=0.0: True, raising=False)
+    engine = Engine(_referee_cfg(tmp_path, referee="model-a", oracle_repair_attempts=1, oracle_check="warn"))
+    await engine.run()
+    record = _record(engine)
+    assert calls.count("Numeric") == 0 and record["status"] != "ok"
+    triage = [t for a in record["attempts"] for t in a.get("triage") or [] if t.get("kind") == "referee"]
+    assert [t["outcome"] for t in triage] == ["not_asked"]
+    assert "no repair is left" in triage[0]["tried"] and "model that wrote the simulation" in triage[0]["tried"]
+    assert "points_to" not in triage[0], "not asked points to neither side"
+
+
+def _check_named(name: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    return [{**_WORKED, "name": name}], [{"name": name, "value": 0.5, "passed_by_engine": False}]
+
+
+@pytest.mark.asyncio
+async def test_on_the_study_s_time_the_referee_is_still_asked_when_a_repair_is_left(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A repair still left ("code" sends the code to it): asked on a clock too; a number an earlier run kept is used
+    whatever the clock, as it costs nothing."""
+    calls: list[str] = []
+    clock = [False]
+    monkeypatch.setattr("core.engine.LLMClient.chat", _referee_fake(calls, 1.0))
+    monkeypatch.setattr(Engine, "_run_time_counted", lambda self, spend_s=0.0: clock[0])
+    protocol = {**_PROTOCOL, "oracles": [_WORKED]}
+    check = _check_named
+
+    same = Engine(_referee_cfg(tmp_path / "same", referee="model-a", oracle_repair_attempts=1, oracle_check="warn"))
+    await same.run()
+    assert calls.count("Numeric") == 1, "off a clock the referee is asked as before"
+    clock[0] = True
+    oracles, judged = check("second check")
+    attempt: dict[str, Any] = {}
+    assert await same._referee_failing_checks({}, oracles, judged, protocol, attempt, repair_left=True)
+    assert calls.count("Numeric") == 2 and attempt["triage"][0]["outcome"] == "code"
+    # The same check with no repair left: the number kept from the call above is used, no new call is made.
+    same._oracle_refereed.clear()
+    attempt = {}
+    await same._referee_failing_checks({}, oracles, judged, protocol, attempt, repair_left=False)
+    assert calls.count("Numeric") == 2 and attempt["triage"][0]["outcome"] == "code"
+    oracles, judged = check("third check")
+    attempt = {}
+    assert not await same._referee_failing_checks({}, oracles, judged, protocol, attempt, repair_left=False)
+    assert calls.count("Numeric") == 2 and attempt["triage"][0]["outcome"] == "not_asked"
+
+
+@pytest.mark.asyncio
+async def test_on_the_study_s_time_another_model_s_referee_is_asked_until_the_protocol_is_frozen(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With no repair left, a script by another model may still correct the check (before the freeze): asked on a
+    clock; once the protocol is frozen no answer could change anything, and it is not."""
+    calls: list[str] = []
+    clock = [False]
+    monkeypatch.setattr("core.engine.LLMClient.chat", _referee_fake(calls, 1.0))
+    monkeypatch.setattr(Engine, "_run_time_counted", lambda self, spend_s=0.0: clock[0])
+    protocol = {**_PROTOCOL, "oracles": [_WORKED]}
+    check = _check_named
+    other = Engine(_referee_cfg(tmp_path / "other", referee="model-b", oracle_repair_attempts=1, oracle_check="warn"))
+    await other.run()
+    assert calls.count("Numeric") == 1
+    clock[0] = True
+    # The run froze the protocol: no correction can be made, so with no repair left nothing could change.
+    oracles, judged = check("fourth check")
+    attempt: dict[str, Any] = {}
+    await other._referee_failing_checks({}, oracles, judged, protocol, attempt, repair_left=False)
+    assert calls.count("Numeric") == 1 and attempt["triage"][0]["outcome"] == "not_asked"
+    assert "the protocol is frozen" in attempt["triage"][0]["tried"]
+    # Before the freeze another model's number may correct the check: asked.
+    (other.quest_root / "needs" / "FROZEN_PROTOCOL.json").unlink()
+    oracles, judged = check("fifth check")
+    attempt = {}
+    await other._referee_failing_checks({}, oracles, judged, protocol, attempt, repair_left=False)
+    assert calls.count("Numeric") == 2 and attempt["triage"][0]["outcome"] == "code"
+
+
 def test_the_referee_is_not_shown_the_check_s_expected_value_in_its_words() -> None:
     import string
 
@@ -513,3 +652,145 @@ def test_a_stated_value_is_the_plans_where_the_working_names_it_or_writes_its_ve
     for restated in ("499*0.835", "0.3*1389"):  # numbers that only round to a stated value (500, 0.5)
         refused, why = ch.challenge_of(check, {**ask, "expected_formula": restated}, 420.0, constants=constants)
         assert refused is None and "stated values" in why, restated
+
+
+# --- a referee script that crashed or was refused gets one fix ----------------------------------------------------------
+
+_GOOD = "```python\nv = 0.5\nprint('NUMERIC_JSON: {\"value\": %r, \"how\": \"a sum\"}' % v)\n```"
+_CRASHES = "```python\nimport numpy as np\nv = np.ones(3) + np.ones((3, 2))\nprint('NUMERIC_JSON: {\"value\": 1}')\n```"
+_REFUSED = "```python\nm = __import__('math')\nprint('NUMERIC_JSON: {\"value\": %r}' % m.sqrt(0.25))\n```"
+_SLOW = "```python\nimport time\ntime.sleep(60)\n```"
+
+
+def _numeric_engine(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, replies: list[str], prompts: list[str]) -> Engine:
+    """An engine whose referee model answers ``replies`` in turn and whose scripts are run by a stand-in that crashes on a
+    broadcast, runs out of time on a sleep and otherwise prints the script's line (no environment is built)."""
+    engine = Engine(_referee_cfg(tmp_path))
+
+    async def chat(prompt: str, *, node: str | None = None, **_kw: Any) -> str:
+        assert node == ch.NUMERIC_NODE, "the fix is asked of the same model as the script"
+        prompts.append(prompt)
+        return replies[len(prompts) - 1]
+
+    async def run(argv: list[str], **_kw: Any) -> tuple[int, str, str]:
+        script = (engine.quest_root / argv[0]).read_text(encoding="utf-8")
+        if "np.ones((3, 2))" in script:
+            return 1, "", ("Traceback (most recent call last):\n  File \"x.py\", line 2, in <module>\nValueError: "
+                           "operands could not be broadcast together with shapes (3,) (3,2)")
+        if "sleep" in script:
+            return 1, "", "\n(timed out)"
+        return 0, "NUMERIC_JSON: " + json.dumps({"value": 0.5, "how": "a sum"}), ""
+
+    monkeypatch.setattr(engine, "_chat", chat)
+    monkeypatch.setattr(engine, "_run_in_env", run)
+    return engine
+
+
+@pytest.mark.asyncio
+async def test_a_referee_script_that_crashed_is_fixed_once_shown_its_own_error_and_nothing_of_either_side(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Old code: a script that crashed (a stored case: arrays of shapes that do not broadcast) left the check unsettled,
+    with no second try in that run. Now the same model is shown its script and the end of the traceback, once."""
+    prompts: list[str] = []
+    engine = _numeric_engine(tmp_path, monkeypatch, [_CRASHES, _GOOD], prompts)
+    got = await engine._numeric_reference({}, _WORKED)
+    assert got["value"] == 0.5 and "could not be broadcast" in got["fixed_after"]
+    assert len(prompts) == 2 and prompts[1].startswith("# Fix Your Script That Computes a Known Answer")
+    fix = prompts[1]
+    assert "np.ones((3, 2))" in fix and "could not be broadcast together" in fix and prompts[0] in fix
+    assert "n / 4" not in fix, "never the plan's working"
+    assert fix.replace(prompts[0], "").count("0.5") == 0 and "1.0" not in fix.replace(prompts[0], ""), \
+        "nothing beyond the request, the script and its error: no expected or measured value"
+    assert got["script"].endswith("_fixed.py") and (engine.quest_root / got["script"]).is_file()
+
+
+@pytest.mark.asyncio
+async def test_a_fixed_script_that_fails_again_gives_no_value_and_is_not_fixed_twice(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    prompts: list[str] = []
+    engine = _numeric_engine(tmp_path, monkeypatch, [_CRASHES, _CRASHES, _GOOD], prompts)
+    got = await engine._numeric_reference({}, _WORKED)
+    assert got["value"] is None and len(prompts) == 2
+    assert "fixed script gave no value either" in got["how"] and "fixed_after" not in got
+    # Through the referee: unsettled, and not kept, so a resume asks again (as for any script that gave no value).
+    attempt: dict[str, Any] = {}
+    prompts.clear()
+    engine2 = _numeric_engine(tmp_path / "b", monkeypatch, [_CRASHES, _CRASHES], prompts)
+    # The gate's own state, as the gate sets it before it calls the referee (no gate runs here).
+    engine2._oracle_proposals, engine2._oracle_kept_proposals, engine2._oracle_challenges = {}, {}, {}
+    engine2._oracle_set_aside, engine2._oracle_challenge_hints = {}, {}
+    engine2._oracle_disputed, engine2._oracle_noisy, engine2._oracle_undecided, engine2._oracle_refereed = (
+        set(), set(), set(), set())
+    judged = [{"name": _WORKED["name"], "value": 0.5, "passed_by_engine": False}]
+    await engine2._referee_failing_checks({}, [_WORKED], judged, {**_PROTOCOL, "oracles": [_WORKED]}, attempt)
+    assert attempt["triage"][0]["outcome"] == "unsettled" and len(prompts) == 2
+    kept = json.loads((engine2.fi_dir / "oracle_triage.json").read_text(encoding="utf-8")) \
+        if (engine2.fi_dir / "oracle_triage.json").is_file() else {}
+    assert not (kept.get(ch.REFEREE_KEY) or {}), "a referee that gave no value is not kept"
+
+
+@pytest.mark.asyncio
+async def test_a_refused_referee_script_is_fixed_once_and_told_why_it_was_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The stored case: a script used `__import__`, which FI refuses to run; it gave no value and nothing was tried."""
+    prompts: list[str] = []
+    engine = _numeric_engine(tmp_path, monkeypatch, [_REFUSED, _GOOD], prompts)
+    got = await engine._numeric_reference({}, _WORKED)
+    assert got["value"] == 0.5 and "__import__" in got["fixed_after"]
+    assert "m = __import__('math')" in prompts[1] and "must compute the number from the definitions alone" in prompts[1]
+    # A fix that is refused again is not run and gives no value.
+    prompts.clear()
+    again = await _numeric_engine(tmp_path / "b", monkeypatch, [_REFUSED, _REFUSED], prompts)._numeric_reference(
+        {}, _WORKED)
+    assert again["value"] is None and len(prompts) == 2
+
+
+@pytest.mark.asyncio
+async def test_a_referee_script_that_ran_out_of_time_or_held_no_script_is_not_tried_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A second run of a script that ran out of time would double the time; it is said as out of time (old code: 'the
+    script failed ((timed out))')."""
+    prompts: list[str] = []
+    got = await _numeric_engine(tmp_path, monkeypatch, [_SLOW, _GOOD], prompts)._numeric_reference({}, _WORKED)
+    assert got["value"] is None and len(prompts) == 1 and got["how"] == "the script ran out of time"
+    prompts.clear()
+    got = await _numeric_engine(tmp_path / "b", monkeypatch, ["no script here", _GOOD], prompts)._numeric_reference(
+        {}, _WORKED)
+    assert got["value"] is None and len(prompts) == 1
+
+
+@pytest.mark.asyncio
+async def test_through_the_gate_a_crashed_referee_script_fixed_once_corrects_the_check(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """End to end in a real environment: the first script crashes, its one fix computes 0.5 as the simulation does, so
+    the plan's wrong working is corrected (old code: unsettled, the quest went on with the check failing)."""
+    calls: list[str] = []
+    base = _fake(calls, implement=_MEASURES_HALF, protocol={**_PROTOCOL, "oracles": [_WORKED]})
+    crash = "```python\nimport numpy as np\nprint(np.ones(3) + np.ones((3, 2)))\n```"
+
+    async def fake_chat(self, messages, **kw):  # noqa: ANN001
+        prompt = messages[-1]["content"]
+        if prompt.startswith("# Compute a Known Answer Numerically"):
+            calls.append("Numeric")
+            return crash
+        if prompt.startswith("# Fix Your Script That Computes a Known Answer"):
+            calls.append("NumericFix")
+            assert "could not be broadcast" in prompt
+            return ("```python\ns = sum(0.5 / 1000 for _ in range(1000))\n"
+                    "print('NUMERIC_JSON: {\"value\": %r, \"how\": \"a sum\"}' % s)\n```")
+        return await base(self, messages, **kw)
+
+    monkeypatch.setattr("core.engine.LLMClient.chat", fake_chat)
+    engine = Engine(_referee_cfg(tmp_path, oracle_repair_attempts=1))
+    await engine.run()
+    record = _record(engine)
+    assert calls.count("Numeric") == 1 and calls.count("NumericFix") == 1
+    triage = [t for a in record["attempts"] for t in a.get("triage") or [] if t.get("kind") == "referee"]
+    assert triage and triage[0]["outcome"] == "corrected", triage
+    assert "could not be broadcast" in triage[0]["numeric"]["fixed_after"]
+    assert record["status"] == "ok", record.get("status")

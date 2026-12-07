@@ -896,6 +896,7 @@ def _load_prompts() -> dict[str, string.Template]:
         "oracle_challenge_plan",            # the plan's model answers the code's objection to its known answer
         "oracle_challenge_judge",           # a third model judges between the two workings
         "oracle_numeric_reference",         # ... and, still unsettled, a script that computes the answer numerically
+        "oracle_numeric_fix",               # ... and its one fix when it failed or was refused, shown its own error
         "known_value_program",              # a commission's known value computed from its source (core/known_values.py)
         "implement",                      # legacy one-shot (resume fallback)
         "implement_outline",                # two-stage implement: scaffold
@@ -1938,8 +1939,8 @@ across all the values, a difference between two of them on the same data) is ret
 EACH value is returned as a mapping of each value to its number (`"power": {"bonferroni": 0.41, "bh": 0.52}`), or as a list
 of one number per value in the order the run was given them; every value is there (null where it does not exist, with
 the reason under `"why_missing"`). $key_rule
-A check of FI's against a known answer calls the same function on its own case with `FI_ORACLE=1` in the environment; the case is
-given the same lists as any cell.
+A check of FI's against a known answer calls the same function on its own case, with `FI_CELL_KIND` set to `check` (never
+`FI_ORACLE`); the case is given the same lists as any cell.
 In FI_TRIALS each setting is followed by one record per value (its `cell` and `key` name the value too, as in
 `"key": "m=20,procedure=bh"`, with `"level"`): a number per value is in the value's own record and a number per run in the
 setting's own, each once. The analysis reports each from where it is, and never counts a number per run once per value.
@@ -1963,7 +1964,7 @@ the line `# file: experiment.py`, then the `DEPS:` line, and nothing else.
   `"scan"` (a setting of the grid), `"search"` (a design a search evaluates) or `"check"` (a case of one of the plan's
   checks; also when the variable is unset). Read it, as `os.environ.get("FI_CELL_KIND", "check")`, when the function
   must treat these differently; never infer the kind from the values. A child process the function starts inherits the variable, so it sees the kind of
-  the call that started it.
+  the call that started it. """ + _oracle.CHECK_READS_RULE + """
 - For a deterministic study (no randomness): `def run_cell(cell: dict) -> dict` computes one setting, called once per
   setting. It takes no seed and reads no `FI_REPLICATE_SEED`: FI calls it once for each setting, with nothing repeated.
 - Each equation of the design's `model` whose role is `generates` carries its id in a comment (`# E1`) on or above the

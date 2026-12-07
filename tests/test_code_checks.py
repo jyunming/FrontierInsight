@@ -363,3 +363,39 @@ def test_the_small_run_refuses_a_form_the_run_contract_does_not_read_and_says_th
 def test_the_small_run_refuses_nothing_for_code_it_cannot_judge(tmp_path: Path) -> None:
     # no run_cell or run_trial: the check could not be judged (not a fault of the repair), so the study's own run decides
     assert _small_refusal(tmp_path, "def helper(cell):\n    return {'q': 1.0}\n", {"grid": {"extra": [1, 2]}}) == ""
+
+
+def test_the_equation_verdict_tests_the_function_the_outline_names_not_a_labelled_helper(tmp_path: Path) -> None:
+    """A real coding agent put a section comment `# E1` above a helper of the equation's function: the agent's list of
+    faults then said the helper "must take" the example's inputs, while FI's own equation test called the function the
+    outline names. The outline's name is the one source; the verdict reads it too."""
+    root = tmp_path / "quest"
+    helper_labelled = MODEL.replace("# E1\ndef frequency(k, m):",
+                                    "# E1\ndef _ratio(x):\n    return x\n\n\ndef frequency(k, m):")
+    for rel, text in {**CLEAN, "spring/model.py": helper_labelled}.items():
+        (root / "code" / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / "code" / rel).write_text(text, encoding="utf-8")
+
+    def verdict(names: dict[str, str] | None) -> code_checks.Verdict:
+        return asyncio.run(code_checks._equation_verdict(root, PROTOCOL, executor=SharedInterpreterExecutor(python_version="3.11"),
+                                                         python=sys.executable, env={}, log=None, equation_names=names))
+
+    outline = {"E1": "frequency", "E2": "quality"}
+    unnamed = verdict(None)
+    assert unnamed.passed is False and "`_ratio`" in unnamed.says, "the label alone names the helper"
+    got = verdict(outline)
+    assert got.passed is True and got.details["tested"] == ["E1", "E2"], got.says
+    # the known positives: the outline's function computing another equation, or not taking the example's input
+    model = root / "code" / "spring" / "model.py"
+    model.write_text(helper_labelled.replace("math.sqrt(k / m)", "math.sqrt(k * m)"), encoding="utf-8")
+    got = verdict(outline)
+    assert got.passed is False and "equation E1 (`frequency`) does not compute" in got.says
+    model.write_text(helper_labelled.replace("def frequency(k, m):", "def frequency(k, mass):")
+                     .replace("math.sqrt(k / m)", "math.sqrt(k / mass)"), encoding="utf-8")
+    got = verdict(outline)
+    assert got.passed is False and "equation E1 (`frequency`) could not be tested" in got.says
+    # an outline function the code does not have is not replaced by the labelled helper: it fails as missing
+    model.write_text(helper_labelled.replace("def frequency(", "def freq("), encoding="utf-8")
+    got = verdict(outline)
+    assert got.passed is False and "`_ratio`" not in got.says and "has no function `frequency`" in got.says
+    assert {"id": "E1", "function": "frequency", "status": "missing"} in got.details["failed"]

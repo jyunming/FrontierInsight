@@ -2072,7 +2072,11 @@ def render(markdown: str, quest_root: Path | str, *, topic: str = "", fallback_s
         return next((sp for sp in keyed_hidden if sp[0] <= pos < sp[1] and out[sp[0]] in "$\\"), None)
 
     out, values = _values.fill_values(out, records, plain=lambda pos: _inside(pos, keyed_hidden), span_of=math_span)
-    return Rendered(out, tuple(dict.fromkeys(unfilled)), tuple(values))
+    # A result key the pass above could not read is still a key and never prints: it reads "not recorded" like one FI cannot
+    # fill (sent back, listed, taken out with its sentence when no round is left), as a figure mark does above.
+    stray_hidden = _hidden_spans(out) + [m.span() for p in (_values._MARK, _values._SPAN) for m in p.finditer(out)]
+    out, strays = _values.stray_keys(out, hidden=lambda pos: _inside(pos, stray_hidden))
+    return Rendered(out, tuple(dict.fromkeys(unfilled)), tuple(values) + tuple(strays))
 
 
 def unfilled_in(markdown: str) -> list[str]:
