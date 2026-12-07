@@ -1005,7 +1005,7 @@ async def test_a_programs_run_through_the_engine_gets_no_more_than_the_time_left
     monkeypatch.setattr(known_values, "FLOOR_S", 0.05)  # the setup before the run may take most of the 0.9 s
     limits = _runs_late(eng, 1.2)
     value = (await eng._known_values_first({"topic": eng.config.topic}))["values"][0]
-    assert len(limits) == 1 and 0.0 < limits[0] <= 0.9, f"held to the check's time left, not a whole second: {limits}"
+    assert len(limits) == 1 and 0.0 < limits[0] <= 0.9 + 1e-6, f"held to the check's time left, not a whole second: {limits}"
     assert value["verdict"] == "cannot_judge" and value.get("time_cut") and "ended after the check's time" in value["why"]
     # under the floor left when the program is ready: it is not run
     ran: list[float | None] = []

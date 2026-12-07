@@ -1242,6 +1242,42 @@ def test_the_search_rehearsal_counts_every_evaluation_and_the_designs_asked_toge
     assert _search_rounds(normal, 1000, 1) == (1000, 0, 0)
 
 
+def test_the_search_rehearsal_stops_at_its_deadline_and_counts_the_rest_as_the_part_it_reached(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """A search of many evaluations of a large design took over 3 minutes to rehearse in a live run, unbounded: the
+    rehearsal stops at the end of its time, and the evaluations it did not reach wait the way those it reached did (not all one
+    at a time)."""
+    import time as _time
+
+    from core import optimisation_plan, optimise_search
+    from core.run_checks import _search_rounds
+
+    block = copy.deepcopy(_SCAN_BLOCK)
+    block["grid"] = {"axis0": [0, 1, 2]}
+    block["design_variables"] = [{"name": f"x{i}", "low": 0.0, "high": 1.0, "kind": "continuous"} for i in range(150)]
+    block["baseline"] = {"values": {f"x{i}": 0.5 for i in range(150)}, "source": "the design in use"}
+    block["evaluation_budget"] = {"starts": 6, "per_start": 5000}
+    block["constraints"] = [{"quantity": "g", "limit": "<= 3"}]
+    normal, why = optimisation_plan.normalize(block)
+    assert normal is not None, why
+    started = _time.monotonic()
+    widths = optimise_search.rehearse(normal, batch=True, within_s=0.5)
+    assert _time.monotonic() - started < 5.0, "the rehearsal ran past its deadline"
+    assert isinstance(widths, optimise_search.PartRehearsed) and widths, "a part was rehearsed"
+
+    monkeypatch.setattr(optimise_search, "rehearse",
+                        lambda block, batch, within_s=None: optimise_search.PartRehearsed([8, 8, 1, 1]))
+    assert _search_rounds(normal, 1800, 8, within_s=0.0) == (200, 200, 1600)
+    for widths, n, at_once in (([1, 2], 4, 2), ([3, 1], 7, 2), ([5], 12, 4), ([1], 9, 2), ([0], 3, 2)):
+        monkeypatch.setattr(optimise_search, "rehearse",
+                            lambda block, batch, within_s=None, w=widths: optimise_search.PartRehearsed(w))
+        alone, batches, together = _search_rounds(normal, n, at_once, within_s=0.0)
+        assert alone + together == n, (widths, n, alone, together)
+        assert together == 0 or batches >= together / at_once
+    monkeypatch.setattr(optimise_search, "rehearse", lambda block, batch, within_s=None: [8, 8, 1, 1])
+    assert _search_rounds(normal, 1800, 8) == (1784, 2, 16), "a finished rehearsal counts what it did not spend alone"
+
+
 @pytest.mark.asyncio
 async def test_a_stochastic_search_counts_each_evaluation_once_with_its_runs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """An evaluation of a search with randomness is a whole setting with its runs: 100 evaluations of 20 runs at 30 s a

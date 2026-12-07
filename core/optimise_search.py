@@ -2752,13 +2752,19 @@ def same_as_says(entry):
             f"{level_says(entry['same_as'])}'s objective and limits (its other results at those designs are its own)")
 
 
-def rehearse(block, *, batch, seed=0):
+class PartRehearsed(list):
+    """The requests a rehearsal reached in its ``within_s``: the start of the search's order, not all of it."""
+
+
+def rehearse(block, *, batch, seed=0, within_s=None):
     """How many designs the search asks for together, request by request after its coarse scan (a list of counts), from
     the search itself run on a stand-in objective with the same ``batch`` as the run: how many designs a method asks for at
     a time (its starting points side by side, a population, a simplex's corners) is how it is written, not what the
     designs give. The stand-in gives each design a fixed objective from its key, so it never looks flat, and every limited
     quantity at its limit, so no design fails; ``None`` for a library method (it runs in the quest's own Python, one step
-    at a time) or a block the search cannot run."""
+    at a time) or a block the search cannot run. ``within_s``: a search of many evaluations of a large design takes
+    minutes to rehearse, so the rehearsal stops after that many seconds and gives the requests reached, as
+    :class:`PartRehearsed`."""
     import hashlib
 
     if str(block.get("search_method") or "").startswith(("scipy:", "optuna:")):
@@ -2773,9 +2779,13 @@ def rehearse(block, *, batch, seed=0):
 
     widths = []
     try:
+        deadline = None if within_s is None else time.monotonic() + within_s
         gen = search(block, seed=seed, batch=batch, stop_flat=False, stop_stepped=False)
         request = next(gen)
         while True:
+            if deadline is not None and time.monotonic() >= deadline:
+                gen.close()
+                return PartRehearsed(widths)
             if request["kind"] == "scan":
                 rows = [{"design": cell, "values": value(cell)} for cell in grid_cells(request["grid"])]
                 request = gen.send(rows)
