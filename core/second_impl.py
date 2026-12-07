@@ -94,7 +94,8 @@ TIMED_OUT = "(timed out)"
 #: every function's earlier verdict as one about other code.
 HANDED_TO_WRITER = "handed to the code's writer"
 #: The comparison's time limit never starts below this (it was a fixed limit before it ran apart); the study's own
-#: setup trial's measured duration is added to it.
+#: setup trial's measured duration is added to it. A limit, not a cost: whether a pass on a deadline has the time to
+#: compare a function is decided by what FI measured (:meth:`SecondImpl._compare_cost_s`).
 COMPARE_BASE_S = 180
 RunFn = Callable[[list[str]], Awaitable[tuple[int, str, str]]]
 #: ``repair_main(name, problem, cases)``: try once to repair the main function in ``code/``; ``True`` when a new version
@@ -1699,15 +1700,71 @@ class SecondImpl:
         self._finish(spec, entry, UNCONFIRMED, "not compared: the study's time was kept for its run", recheck=False,
                      time_cut=True)
 
-    def _out_of_time(self, spec: _fs.Spec, entry: dict[str, Any]) -> bool:
-        """The study's time is kept for its run: with under :data:`COMPARE_BASE_S` of the pass's budget left, a function is
-        not compared further. It ends unconfirmed (never agreeing) and says so, or, with a difference already found in
-        this code (a second version rewritten and not compared again), unresolved with that difference; ``True`` when it
-        was cut. A repair of the first version left unjudged by an earlier pass is undone first, as :meth:`_one` would, so
-        a cut never leaves an untested repair in the code. The entry is marked ``time_cut``: a later pass with time
-        compares it again."""
+    def _setup_s(self) -> float:
+        """How long the study's setup trial took when FI ran it (:func:`capture_inputs`): every comparison of a study that
+        has one runs it first. 0 when the comparison runs no study or the time was not recorded."""
+        if not (self.root / "code" / "simulate.py").is_file():
+            return 0.0
+        setup = read_captured(self.root).get("setup")
+        try:
+            took = float(setup.get("duration_s") or 0.0) if isinstance(setup, dict) else 0.0
+        except (TypeError, ValueError):
+            return 0.0
+        return took if math.isfinite(took) and took > 0 else 0.0
+
+    def _compare_cost_s(self, spec: _fs.Spec, entry: dict[str, Any], *, known: bool = True) -> float:
+        """What comparing ``spec`` once costs, from what FI measured: how long its own last comparison took (``compare_s``
+        in its entry, kept from this pass or an earlier one; at least that long when a run was stopped at its limit), else
+        the study's setup trial (:meth:`_setup_s`), which the comparison runs before the function. While the entry holds a
+        difference found in this code, the known-answer runs it led to (``known_value_s``) are added: comparing the same
+        two versions again finds it again and makes them again (``known=False`` leaves them out, for what follows a
+        verdict). A function with no inputs to be called with runs nothing and costs nothing."""
+        def took(key: str) -> float:
+            v = entry.get(key)
+            return float(v) if isinstance(v, (int, float)) and math.isfinite(v) and v > 0 else 0.0
+
+        own = took("compare_s")
+        if not own:
+            if self._runs_nothing(spec):
+                return 0.0
+            own = self._setup_s()
+        return own + (took("known_value_s") if known and entry.get("disagreements") else 0.0)
+
+    def _measured(self, entry: dict[str, Any], key: str, began: float) -> None:
+        """Keep under ``key`` how long the work begun at ``began`` took. Work stopped at the end of the pass's budget is
+        only a lower bound of what it needs, so it never lowers what an earlier measurement kept: repeated cut passes
+        cannot make a slow function look cheap."""
+        took = round(time.monotonic() - began, 1)
+        if self.time_budget_s is not None and self._budget_left() == 0.0:
+            prior = entry.get(key)
+            if isinstance(prior, (int, float)) and math.isfinite(prior) and prior > took:
+                took = float(prior)
+        entry[key] = took
+
+    def _runs_nothing(self, spec: _fs.Spec) -> bool:
+        """No inputs to call the function with: it ends unconfirmed for that reason with no run (:meth:`_one` asks for no
+        second version, and :meth:`_compare` returns before running one already written)."""
+        return bool(self._inputs_problem(spec))
+
+    def _no_time_for(self, spec: _fs.Spec, entry: dict[str, Any], *, known: bool = True) -> bool:
+        """With a time budget: nothing of it is left (for a function that would run something), or less than comparing
+        ``spec`` costs (:meth:`_compare_cost_s`). ``False`` with no budget. Every request and run of the pass is held to
+        what is left in any case; this keeps for the study's run the time a function could not finish in."""
         left = self._budget_left()
-        if left is None or left >= COMPARE_BASE_S:
+        if left is None:
+            return False
+        if left <= 0.0:
+            return not self._runs_nothing(spec)
+        return left < self._compare_cost_s(spec, entry, known=known)
+
+    def _out_of_time(self, spec: _fs.Spec, entry: dict[str, Any]) -> bool:
+        """The study's time is kept for its run: with less of the pass's budget left than comparing the function costs
+        (:meth:`_no_time_for`), a function is not compared further. It ends unconfirmed (never agreeing) and says so, or,
+        with a difference already found in this code (a second version rewritten and not compared again), unresolved with
+        that difference; ``True`` when it was cut. A repair of the first version left unjudged by an earlier pass is undone
+        first, as :meth:`_one` would, so a cut never leaves an untested repair in the code. The entry is marked
+        ``time_cut``: a later pass with time compares it again."""
+        if not self._no_time_for(spec, entry):
             return False
         self._restore_unverified_repair(spec, entry)
         self.log.info("[second_impl] %s is not compared: the study's time is kept for its run", label(spec))
@@ -1844,7 +1901,7 @@ class SecondImpl:
         err = text = ""
         for _try in range(2):  # a harness that printed nothing is run once more: it says nothing about the function
             try:
-                rc, text, err = await self._run_script(script, named, float((setup or {}).get("duration_s") or 0.0))
+                rc, text, err = await self._run_script(script, named, self._setup_s() if setup else 0.0)
             except Exception as e:  # noqa: BLE001
                 rc, text, err = -1, "", repr(e)
             out = parse_output(text)
@@ -1902,7 +1959,7 @@ class SecondImpl:
         of both runs, in order; ``partial`` as it was when it does not fit or the speed is not known."""
         done = len(partial["rows"])
         slowest = slowest_row_s(partial.get("t") or [])
-        setup_s = float((setup or {}).get("duration_s") or 0.0)
+        setup_s = self._setup_s() if setup else 0.0  # read as the estimate and the first run read it
         if slowest is None:
             return partial
         need = setup_s + slowest * (planned - done) * RETRY_MARGIN
@@ -1971,7 +2028,11 @@ class SecondImpl:
                 continue
             if self._out_of_time(spec, entry):
                 return
+            began = time.monotonic()
             res = await self._compare(spec, entry)
+            # What comparing this function took, kept with its entry: what a later start of it is weighed against on a
+            # deadline (:meth:`_compare_cost_s`); at least this long when a run was stopped at its limit.
+            self._measured(entry, "compare_s", began)
             if res["status"] == AGREE and self.time_budget_s is not None and self._budget_left() == 0.0:
                 # The comparison ended after the pass's time: it is never taken as an agreement; a later pass with the
                 # time compares again (run_all ends it as a time cut). A difference it found is a difference still.
@@ -1996,18 +2057,26 @@ class SecondImpl:
                              + (f"; {entry['setup_note']}" if entry.get("setup_note") else ""))
                 return
             if res["status"] == UNCONFIRMED:
-                self._finish(spec, entry, UNCONFIRMED, res.get("why", ""), recheck=bool(res.get("retry")))
+                # A run stopped at its limit with the pass's time spent: a time cut, compared again by a later pass with
+                # the time, whatever the reference file. A comparison that ran nothing (no inputs) ends for its reason.
+                cut = bool(res.get("retry")) and self.time_budget_s is not None and self._budget_left() == 0.0
+                self._finish(spec, entry, UNCONFIRMED, res.get("why", ""), recheck=bool(res.get("retry")) or cut,
+                             time_cut=cut)
                 return
             if int(entry.get("rounds") or 0) >= MAX_ROUNDS:
                 self._finish(spec, entry, UNRESOLVED, "still different after the rounds allowed", entry["disagreements"])
                 return
+            began = time.monotonic()
             kept = await self._known_value(spec, entry)
+            # The known-answer runs made because the versions differ: a later comparison of the same two versions
+            # differs again and makes them again (:meth:`_compare_cost_s`).
+            self._measured(entry, "known_value_s", began)
             if kept:
                 self._finish(spec, entry, UNRESOLVED, kept["why"], entry["disagreements"], limitation=kept["limitation"])
                 return
-            left = self._budget_left()
-            if left is not None and left < COMPARE_BASE_S:
-                # The two versions differ and no time is left to judge which is right: the difference stays open and is said.
+            if self._no_time_for(spec, entry, known=False):
+                # The two versions differ and no time is left to judge which is right and compare again what the verdict
+                # changes (a repaired or rewritten version that is right agrees): the difference stays open and is said.
                 self._finish(spec, entry, UNRESOLVED, "the two versions differ; not judged: the study's time was kept for its run",
                              entry["disagreements"], time_cut=True)
                 return
@@ -2194,12 +2263,16 @@ class SecondImpl:
             accepted, why_not = False, "the repair did not pass the function's own tests"
             if ok:
                 try:
-                    accepted = bool(await self.still_passes(spec.name))
+                    accepted = bool(await self._in_time("repair", self.still_passes, spec.name))
+                except CallOutOfTime:  # the repair is undone by run_all (repair_pending, the saved module)
+                    raise
                 except Exception:  # noqa: BLE001
                     accepted = False
             if accepted and self.verify_package is not None:
                 try:
-                    broke = await self.verify_package()
+                    broke = await self._in_time("repair", self.verify_package)
+                except CallOutOfTime:  # the repair is undone by run_all (repair_pending, the saved module)
+                    raise
                 except Exception:  # noqa: BLE001 -- a check that cannot be made does not accept the repair
                     broke = "the model's other tests could not be run"
                 if broke:
@@ -2237,8 +2310,8 @@ class SecondImpl:
 
     async def run_all(self) -> dict[str, Any]:
         """Check the key functions and return (and save) the record. With a time budget (:attr:`time_budget_s`) the whole
-        pass stays inside it: a function started or compared again with under :data:`COMPARE_BASE_S` of it left ends
-        unconfirmed, never agreeing."""
+        pass stays inside it: a function whose comparison costs more than is left of it (:meth:`_no_time_for`, from what
+        FI measured) is not started or compared again and ends unconfirmed, never agreeing."""
         self.record = load(self.root)
         self.record["package"] = self.package  # where the model module compared is (:func:`agree_now`)
         self.more_time_s = max(0.0, self.more_time_s - float(self.record.get("more_time_spent_s") or 0.0))
@@ -2267,9 +2340,8 @@ class SecondImpl:
                 again = entry.get("recheck") or cut or (stale and entry.get("status") in (AGREE, UNRESOLVED))
                 if not again or not (cut or self._ref_path(spec.name).is_file()):
                     continue  # finished: a resume reuses it and asks nothing
-                left = self._budget_left()
                 if (not stale and entry.get("status") == UNRESOLVED and entry.get("disagreements")
-                        and left is not None and left < COMPARE_BASE_S):
+                        and self._no_time_for(spec, entry)):
                     continue  # no time to compare it again: the difference found in the same code stays open as it was
                 entry["status"] = WORKING
                 entry["rounds"] = 0
