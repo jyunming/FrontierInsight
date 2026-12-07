@@ -235,6 +235,40 @@ def test_the_search_does_not_start_when_the_check_s_reserve_leaves_it_no_time(tm
     assert called == [] and result.timed_out and "search was not started" in result.stderr
 
 
+
+def test_a_check_reserve_sized_for_a_longer_limit_leaves_the_search_half_of_the_limit_it_has_now(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The check's reserve was sized against an earlier limit (about 600 s, half kept for the check); FI's timing then
+    spent some of it and the run has 279 s. The reserve is held to half of 279 s, so the search starts with the rest
+    (before, the stale reserve took all 279 s and the search was not started)."""
+    root = tmp_path / "quest"
+    (root / "code").mkdir(parents=True)
+    (root / "code" / "simulate.py").write_text("def run_cell(cell):\n    return {'f': 1.0}\n", encoding="utf-8")
+    (root / "code" / "experiment.py").write_text("print('RESULT_JSON: {}')\n", encoding="utf-8")
+    called: list[int] = []
+
+    async def fake_search(*a: Any, timeout_s: int, **k: Any) -> Any:
+        called.append(timeout_s)
+        raise RuntimeError("stop here: the search was started")
+
+    monkeypatch.setattr(optimise, "run_search", fake_search)
+    runner = optimise.OptimisationRunner(
+        SharedInterpreterExecutor(python_version="3.11"), quest_root=root, protocol=lambda: {"optimisation": {"design_variables": []}},
+        simulate=root / "code" / "simulate.py", analysis=root / "code" / "experiment.py")
+    runner.check_reserve_s = 300.0
+    with pytest.raises(RuntimeError, match="the search was started"):
+        asyncio.run(runner.execute([sys.executable, str(root / "code" / "experiment.py")], cwd=root, timeout_s=279, env={}))
+    assert called == [139], called
+    runner.search_deadline_s = 200.0  # the deadline the sizing gave the search: the shorter of the two holds
+    with pytest.raises(RuntimeError, match="the search was started"):
+        asyncio.run(runner.execute([sys.executable, str(root / "code" / "experiment.py")], cwd=root, timeout_s=279, env={}))
+    assert called == [139, 139], called
+    runner.search_deadline_s = 100.0
+    with pytest.raises(RuntimeError, match="the search was started"):
+        asyncio.run(runner.execute([sys.executable, str(root / "code" / "experiment.py")], cwd=root, timeout_s=279, env={}))
+    assert called == [139, 139, 100], called
+
 BIG_SIM = '''
 import time
 

@@ -2216,7 +2216,10 @@ class OptimisationRunner:
                                     stop_unchanged=self._unchanged_repair_left(), run_id=self.run_id,
                                     design=self._design_now())
 
-        search_s = int(timeout_s - self.check_reserve_s)
+        # The check never keeps more than half the run's limit, the rule the sizing follows (core/cost_model.py): a reserve
+        # sized against an earlier, longer limit (FI's timing or a speed-up attempt ran in between and spent some of it)
+        # is held to half of the limit the run has now, so the search is never left with nothing by a stale number.
+        search_s = int(timeout_s - min(float(self.check_reserve_s), float(timeout_s) / 2.0))
         if self.search_deadline_s is not None:
             search_s = min(search_s, int(self.search_deadline_s))
         if search_s < 1:
