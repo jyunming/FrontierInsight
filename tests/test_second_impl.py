@@ -1741,6 +1741,45 @@ def test_a_function_with_no_inputs_says_so_on_a_pass_with_no_time_left(tmp_path)
     assert not e.get("time_cut")
 
 
+def test_a_function_with_no_inputs_and_a_second_version_already_written_says_so_with_no_time_left(tmp_path):
+    """A second version an earlier pass wrote does not change it: with no inputs the comparison runs nothing, so a pass
+    with no time left ends it for that reason, not as one cut for time."""
+    root = make_quest(tmp_path, GOOD_MAIN)
+    proto = protocol()
+    spec = spec_for(proto)
+    (root / si.DIR).mkdir(parents=True, exist_ok=True)
+    (root / si.DIR / "activation_energy.py").write_text(GOOD_REF, encoding="utf-8")
+    s = build(root, Fake(), [spec], proto, time_budget_s=0.0)
+    s._inputs_problem = lambda _spec: "the plan gives no example inputs to call it with"
+    rec = asyncio.run(s.run_all())
+    e = rec["functions"]["activation_energy"]
+    assert e["status"] == "unconfirmed" and e["why"] == "the plan gives no example inputs to call it with"
+    assert not e.get("time_cut")
+
+
+def test_the_rest_of_a_stopped_comparison_reads_a_setup_time_that_is_not_a_number_as_none(tmp_path):
+    """A comparison stopped after some inputs is run once more for the rest; a recorded setup time that is not a number
+    adds nothing to that run's limit (as the first run reads it), instead of failing the retry."""
+    proto = protocol()
+    root = make_quest(tmp_path, GOOD_MAIN)
+    (root / "code" / "simulate.py").write_text("def run_trial(cell, trial_id, seed):\n    return {}\n", encoding="utf-8")
+    (root / ".fi" / "second_impl").mkdir(parents=True)
+    setup = {"entry": "run_trial", "cell": {}, "kind": "scan", "thresholds": {}, "seed": 1, "duration_s": "unknown"}
+    (root / si.CAPTURED).write_text(json.dumps({"cases": {}, "ran": [0], "setup": setup}), encoding="utf-8")
+    s = build(root, Fake(), [spec_for(proto)], proto, more_time_s=10_000.0)
+    extra = []
+
+    async def run(argv, extra_s=0.0):
+        extra.append(extra_s)
+        return 0, "", ""
+
+    s.run = run
+    partial = {"rows": [{"i": 0}], "t": [2.0], "setup": "ok"}
+    got = asyncio.run(s._compare_the_rest(spec_for(proto), {}, partial, 3, [], [], {}, "code/simulate.py", setup,
+                                          root / ".fi" / "second_impl" / "in.json"))
+    assert got == partial and len(extra) == 1 and extra[0] == pytest.approx(2.0 * 2 * si.RETRY_MARGIN)
+
+
 def test_an_ample_budget_still_sends_a_wrong_first_version_to_the_judge(tmp_path):
     fake = Fake(write=[fenced(BAD_REF)], adjudicate=[verdict("card_ambiguous", "units are not stated")])
     root, s, rec = run_it(tmp_path, fake, time_budget_s=10_000.0)

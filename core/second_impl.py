@@ -1742,9 +1742,9 @@ class SecondImpl:
         entry[key] = took
 
     def _runs_nothing(self, spec: _fs.Spec) -> bool:
-        """No second version yet and no inputs to call the function with: :meth:`_one` ends it unconfirmed for that
-        reason, with no request and no run."""
-        return not self._ref_path(spec.name).is_file() and bool(self._inputs_problem(spec))
+        """No inputs to call the function with: it ends unconfirmed for that reason with no run (:meth:`_one` asks for no
+        second version, and :meth:`_compare` returns before running one already written)."""
+        return bool(self._inputs_problem(spec))
 
     def _no_time_for(self, spec: _fs.Spec, entry: dict[str, Any], *, known: bool = True) -> bool:
         """With a time budget: nothing of it is left (for a function that would run something), or less than comparing
@@ -1959,7 +1959,7 @@ class SecondImpl:
         of both runs, in order; ``partial`` as it was when it does not fit or the speed is not known."""
         done = len(partial["rows"])
         slowest = slowest_row_s(partial.get("t") or [])
-        setup_s = float((setup or {}).get("duration_s") or 0.0)
+        setup_s = self._setup_s() if setup else 0.0  # read as the estimate and the first run read it
         if slowest is None:
             return partial
         need = setup_s + slowest * (planned - done) * RETRY_MARGIN
@@ -2057,9 +2057,9 @@ class SecondImpl:
                              + (f"; {entry['setup_note']}" if entry.get("setup_note") else ""))
                 return
             if res["status"] == UNCONFIRMED:
-                # Ended with the pass's time spent (a run stopped at its limit): a time cut, compared again by a later
-                # pass with the time, whatever the reference file.
-                cut = self.time_budget_s is not None and self._budget_left() == 0.0
+                # A run stopped at its limit with the pass's time spent: a time cut, compared again by a later pass with
+                # the time, whatever the reference file. A comparison that ran nothing (no inputs) ends for its reason.
+                cut = bool(res.get("retry")) and self.time_budget_s is not None and self._budget_left() == 0.0
                 self._finish(spec, entry, UNCONFIRMED, res.get("why", ""), recheck=bool(res.get("retry")) or cut,
                              time_cut=cut)
                 return
