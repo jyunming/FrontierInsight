@@ -413,14 +413,6 @@ def test_put_at_creates_a_missing_mapping_parent_only_when_asked() -> None:
     assert ar.put_at({"a": []}, "a[1].x", 2, make_parents=True) is None  # a list entry is never created
 
 
-def test_remove_at_takes_a_mapping_entry_out_and_none_for_an_unreachable_path() -> None:
-    value = {"a": {"b": 1, "c": 2}, "l": [{"x": 1}]}
-    assert ar.remove_at(value, "a.b") == {"a": {"c": 2}, "l": [{"x": 1}]}
-    assert ar.remove_at(value, "l[1].x") == {"a": {"b": 1, "c": 2}, "l": [{}]}
-    assert ar.remove_at(value, "a.zzz") is None and ar.remove_at(value, "q.b") is None and ar.remove_at(value, "l[1]") is None
-    assert value["a"] == {"b": 1, "c": 2}
-
-
 def test_a_fault_names_further_places_in_its_request_line_and_survives_the_record() -> None:
     fault = ar.Fault("a.b", "unreadable", "reason", also=("a.c",))
     assert "You may also write `a.c`." in ar.ask_line(fault)

@@ -2897,11 +2897,12 @@ class PlanStageMixin:
                 if not is_also and not any(str(path) == a or str(path).startswith((a + ".", a + "[")) for a in asked):
                     self._log.warning("[plan] the fix for `%s` was not used: it was not asked about", path)
                     continue
-                if value is None and not is_also:
-                    # null at an asked place: the model's way of saying "take this out"
-                    at = _reading.remove_at(wrapped, str(path))
-                else:
-                    at = _reading.put_at(wrapped, str(path), value, make_parents=is_also)
+                if value is None:
+                    # An empty fix would take a part of the study out (a compared setting the commission may require): FI
+                    # never drops a part on the model's word; the part stays as written and is asked about again.
+                    self._log.warning("[plan] the fix for `%s` was not used: it gives no value", path)
+                    continue
+                at = _reading.put_at(wrapped, str(path), value, make_parents=is_also)
                 if at is None:
                     self._log.warning("[plan] the fix for `%s` was not used: the search block has no such place", path)
                     continue

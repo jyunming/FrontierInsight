@@ -197,36 +197,6 @@ def put_at(value: Any, path: str, new: Any, root: str = "", make_parents: bool =
     return None if out is _ABSENT else out
 
 
-def remove_at(value: Any, path: str, root: str = "") -> Any:
-    """``value`` with the mapping entry at ``path`` taken out, as a copy (``root`` as for :func:`put_at`); ``None`` when
-    ``path`` cannot be reached or does not end at a mapping key."""
-    steps = split(path)
-    if root:
-        if not steps or steps[0] != root:
-            return None
-        steps = steps[1:]
-    if not steps:
-        return None
-
-    def go(here: Any, rest: list[Any]) -> Any:
-        step, more = rest[0], rest[1:]
-        if isinstance(step, int) and not isinstance(step, bool) and isinstance(here, list) and 0 < step <= len(here) and more:
-            inner = go(here[step - 1], more)
-            return _ABSENT if inner is _ABSENT else here[:step - 1] + [inner] + here[step:]
-        if isinstance(step, str) and isinstance(here, dict):
-            key = next((k for k in here if str(k) == step), _ABSENT)
-            if key is _ABSENT:
-                return _ABSENT
-            if not more:
-                return {k: v for k, v in here.items() if k != key}
-            inner = go(here[key], more)
-            return _ABSENT if inner is _ABSENT else {**here, key: inner}
-        return _ABSENT
-
-    out = go(value, steps)
-    return None if out is _ABSENT else out
-
-
 # --- reading -----------------------------------------------------------------------------------------------------------
 
 Schema = Callable[[dict[str, Any], Any], Reading]

@@ -159,12 +159,12 @@ def test_the_held_fixed_entry_is_created_when_the_block_has_none(tmp_path: Path)
     assert plan.raw_design_block(placed)["protocol"]["optimisation"]["fixed"] == {"level": 0.01}
 
 
-def test_a_null_at_the_asked_grid_path_takes_the_axis_out(tmp_path: Path) -> None:
+def test_a_fix_with_no_value_never_takes_a_compared_setting_out(tmp_path: Path) -> None:
+    """A model answered a refused scan with null at its path (meaning "take it out"): that would drop a compared setting
+    the commission may require, so it is not used and the setting is asked about again."""
     eng, text = _refused_for_level(tmp_path)
-    out = eng._keep_only_the_search(text, {"protocol": {"fixes": {"protocol.optimisation.grid.level": None}}})
-    assert out is not None
-    block = plan.raw_design_block(out)["protocol"]["optimisation"]
-    assert "level" not in block["grid"] and block["grid"]["fin_count"] == [10, 20]
+    with pytest.raises(ValueError, match="none of the asked paths"):
+        eng._keep_only_the_search(text, {"protocol": {"fixes": {"protocol.optimisation.grid.level": None}}})
 
 
 def test_a_fix_at_an_unrelated_place_is_still_not_used(tmp_path: Path) -> None:
