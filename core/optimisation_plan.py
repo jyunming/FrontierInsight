@@ -783,11 +783,11 @@ def block_faults(block: Any) -> tuple[dict[str, Any] | None, list[_reading.Fault
                     continue
 
                 def _key(v: Any) -> str:
-                    return json.dumps(float(v) if _number(v) else v)
+                    return json.dumps(float(v) if _number(v) else v, default=str)
 
                 if isinstance(held, (list, dict)) or _key(held) not in {_key(v) for v in scanned}:
-                    problems.append(_f(_at("fixed", str(name)), f"{_P}.fixed` holds `{name}` at {json.dumps(held)}, but the "
-                                                               f"scan compares `{name}` at {json.dumps(scanned)}: hold it at "
+                    problems.append(_f(_at("fixed", str(name)), f"{_P}.fixed` holds `{name}` at {json.dumps(held, default=str)}, but the "
+                                                               f"scan compares `{name}` at {json.dumps(scanned, default=str)}: hold it at "
                                                                "one of those values (the one the search keeps)",
                                        as_written=held))
 
@@ -974,7 +974,7 @@ def block_faults(block: Any) -> tuple[dict[str, Any] | None, list[_reading.Fault
                     problems.append(_f(where, why, as_written=values))
                     inside_ok = False
                     continue
-                if len({json.dumps(float(v) if _number(v) else v) for v in kept or []}) < len(kept or []):
+                if len({json.dumps(float(v) if _number(v) else v, default=str) for v in kept or []}) < len(kept or []):
                     problems.append(_f(where, f"{_P}.in_each_run` `{name}` lists the same value twice: list every value one "
                                               "time", "duplicate", values))
                     inside_ok = False
@@ -988,7 +988,7 @@ def block_faults(block: Any) -> tuple[dict[str, Any] | None, list[_reading.Fault
                     # Taking this copy out loses nothing only when the scan compares the same setting at the same values
                     # (and it is nothing else): a held value or a scan of other values would drop part of the comparison.
                     def _key(v: Any) -> str:
-                        return json.dumps(float(v) if _number(v) else v)
+                        return json.dumps(float(v) if _number(v) else v, default=str)
 
                     scanned = grid.get(name) if isinstance(grid, dict) and str(name) in grid_names else None
                     # (A scanned condition is also held under `fixed`, at the value the search holds it at: that pair is how

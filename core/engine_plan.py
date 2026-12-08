@@ -2902,8 +2902,10 @@ class PlanStageMixin:
                 if value is None and str(path) in removable:
                     # A second copy of a setting the scan also compares: the plan's model chooses to compare it in the scan
                     # only. Checked again on the final block below (the same answer may change the scan too).
-                    removed_copies[str(path)] = _reading.value_at(wrapped, str(path))
+                    copy = _reading.value_at(wrapped, str(path))
                     at = _reading.remove_at(wrapped, str(path))
+                    if at is not None:  # recorded only once it was really taken out
+                        removed_copies[str(path)] = copy
                 elif value is None:
                     # An empty fix would take a part of the study out (a compared setting the commission may require): FI
                     # never drops a part on the model's word; the part stays as written and is asked about again.

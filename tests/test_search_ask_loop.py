@@ -267,3 +267,33 @@ def test_a_scanned_setting_is_held_at_one_of_its_scanned_values() -> None:
         block["fixed"] = {**(block.get("fixed") or {}), "level": held}
         faults = [f for f in op.block_faults(block)[1] if f.path == "protocol.optimisation.fixed.level"]
         assert (not faults) == ok, (held, faults)
+
+
+def test_a_copy_that_could_not_be_taken_out_is_not_checked_as_removed(tmp_path: Path, monkeypatch: Any) -> None:
+    """PR review case: a null for a removable copy whose place cannot be reached takes nothing out, so it is not recorded
+    as removed (the check of removed copies must not refuse the answer for a removal that never happened)."""
+    from core import answer_reading
+
+    eng, text = _listed_twice(tmp_path)
+    monkeypatch.setattr(answer_reading, "remove_at", lambda *a, **k: None)
+    try:
+        eng._keep_only_the_search(text, {"protocol": {"fixes": {
+            "protocol.optimisation.in_each_run.level": None, "protocol.optimisation.grid.level": [0.01],
+            "protocol.optimisation.fixed.level": 0.01}}})
+    except ValueError as exc:
+        assert "no longer compares every value" not in str(exc)
+
+
+def test_a_held_value_that_is_not_plain_json_gives_a_fault_not_a_crash() -> None:
+    """PR review case: YAML reads a date as a date object; a held value of a scanned setting that is one must give a fault,
+    not a TypeError from writing the reason."""
+    import datetime
+
+    from tests.test_plan_optimisation import BLOCK
+    from core import optimisation_plan as op
+
+    block = copy.deepcopy(BLOCK)
+    block["grid"] = {"fin_count": [10, 20], "level": [0.01, 0.05]}
+    block["fixed"] = {**(block.get("fixed") or {}), "level": datetime.date(2026, 1, 1)}
+    faults = [f for f in op.block_faults(block)[1] if f.path == "protocol.optimisation.fixed.level"]
+    assert faults and "2026-01-01" in faults[0].reason
