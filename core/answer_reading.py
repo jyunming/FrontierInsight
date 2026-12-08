@@ -268,7 +268,8 @@ def ask_line(fault: Fault) -> str:
     if fault.also:
         line += " You may also write " + ", ".join(f"`{a}`" for a in fault.also) + "."
     if fault.removable:
-        line += " Or write null to take this copy out (the setting stays where it is also listed)."
+        line += (" Or write null to take this copy out, if the study should compare it only in the scan (each value in a "
+                 "separate setting) and not inside each evaluation.")
     return line
 
 

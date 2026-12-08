@@ -772,6 +772,24 @@ def block_faults(block: Any) -> tuple[dict[str, Any] | None, list[_reading.Fault
                 problems.append(_f(_at("fixed", clash[0]), f"{_P}.fixed` holds `{clash[0]}` fixed, but it is also a design "
                                                            "variable the search may change", "conflict",
                                    {f"{BLOCK}.fixed": {clash[0]: held}, f"{BLOCK}.design_variables": variable}))
+            # A condition the scan compares is held by the search at ONE of the values the scan compares: a list, or a value
+            # the scan does not hold, is passed whole to every evaluation (a live plan held a scanned setting at its whole
+            # list of values, and no scan row matched the search's held setting).
+            scan = out.get("grid") if isinstance(out.get("grid"), dict) else {}
+            for name, held in fixed.items():
+                scanned = next((v for k, v in scan.items() if str(k) == str(name)), None)
+                if not isinstance(scanned, list) or not scanned or not all(
+                        isinstance(v, (str, int, float)) and not isinstance(v, bool) for v in scanned):
+                    continue
+
+                def _key(v: Any) -> str:
+                    return json.dumps(float(v) if _number(v) else v)
+
+                if isinstance(held, (list, dict)) or _key(held) not in {_key(v) for v in scanned}:
+                    problems.append(_f(_at("fixed", str(name)), f"{_P}.fixed` holds `{name}` at {json.dumps(held)}, but the "
+                                                               f"scan compares `{name}` at {json.dumps(scanned)}: hold it at "
+                                                               "one of those values (the one the search keeps)",
+                                       as_written=held))
 
     baseline = out.get("baseline")
     if not isinstance(baseline, dict) or not isinstance(baseline.get("values"), dict):

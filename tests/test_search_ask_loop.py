@@ -241,3 +241,29 @@ def test_a_fault_record_carries_its_further_places_and_removability() -> None:
     fault = Fault("a.b", "conflict", "r", also=("a.c",), removable=True)
     back = _fault_from_record(_fault_record(fault))
     assert back.also == ("a.c",) and back.removable is True
+
+
+def test_a_copy_is_not_taken_out_when_the_same_answer_narrows_the_scan(tmp_path: Path) -> None:
+    """Second-review case: the answer takes the in-run copy out and, in the same answer, scans fewer values: a value of the
+    study would be lost, so the answer is not used (in either order of the fixes)."""
+    eng, text = _listed_twice(tmp_path)
+    for fixes in ({"protocol.optimisation.in_each_run.level": None, "protocol.optimisation.grid.level": [0.01],
+                   "protocol.optimisation.fixed.level": 0.01},
+                  {"protocol.optimisation.fixed.level": 0.01, "protocol.optimisation.grid.level": [0.01],
+                   "protocol.optimisation.in_each_run.level": None}):
+        with pytest.raises(ValueError, match="no longer compares every value"):
+            eng._keep_only_the_search(text, {"protocol": {"fixes": fixes}})
+
+
+def test_a_scanned_setting_is_held_at_one_of_its_scanned_values() -> None:
+    """A live answer held a scanned setting at its whole list of values; it was read as usable and the list would reach
+    every evaluation as one value. A held value of a scanned setting must be one of the values the scan compares."""
+    from tests.test_plan_optimisation import BLOCK
+    from core import optimisation_plan as op
+
+    for held, ok in (([0.01, 0.05], False), (0.2, False), (0.05, True)):
+        block = copy.deepcopy(BLOCK)
+        block["grid"] = {"fin_count": [10, 20], "level": [0.01, 0.05]}
+        block["fixed"] = {**(block.get("fixed") or {}), "level": held}
+        faults = [f for f in op.block_faults(block)[1] if f.path == "protocol.optimisation.fixed.level"]
+        assert (not faults) == ok, (held, faults)

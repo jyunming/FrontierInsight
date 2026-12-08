@@ -2887,6 +2887,7 @@ class PlanStageMixin:
             asked = [str(f.get("path")) for f in refused.get("faults") or [] if isinstance(f, dict)]
             also = [str(a) for f in refused.get("faults") or [] if isinstance(f, dict) for a in f.get("also") or []]
             removable = {str(f.get("path")) for f in refused.get("faults") or [] if isinstance(f, dict) and f.get("removable")}
+            removed_copies: dict[str, Any] = {}
             placed = 0
             for path, value in fixes.items():
                 # Only a path that was asked about (or a part inside one) is placed: nothing else of the block changes. A
@@ -2899,7 +2900,9 @@ class PlanStageMixin:
                     self._log.warning("[plan] the fix for `%s` was not used: it was not asked about", path)
                     continue
                 if value is None and str(path) in removable:
-                    # A second copy of a setting listed elsewhere too: taking it out loses nothing of the study.
+                    # A second copy of a setting the scan also compares: the plan's model chooses to compare it in the scan
+                    # only. Checked again on the final block below (the same answer may change the scan too).
+                    removed_copies[str(path)] = _reading.value_at(wrapped, str(path))
                     at = _reading.remove_at(wrapped, str(path))
                 elif value is None:
                     # An empty fix would take a part of the study out (a compared setting the commission may require): FI
@@ -2916,6 +2919,17 @@ class PlanStageMixin:
                 raise ValueError("none of the asked paths was written: give each as `{\"fixes\": {\"<path>\": <the part>}}` "
                                  "under `protocol`, with the path exactly as named")
             block = wrapped["protocol"]["optimisation"]
+            for path, values in removed_copies.items():
+                # The copy was taken out because the scan compares the same values: the scan as this answer leaves it must
+                # still compare every one of them, or a value of the study would be lost.
+                name = str(_reading.split(path)[-1])
+                scan = block.get("grid") if isinstance(block.get("grid"), dict) else {}
+                kept = next((v for k, v in scan.items() if str(k) == name), None)
+                key = lambda v: json.dumps(float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else v,
+                                           default=str)
+                if not isinstance(kept, list) or not isinstance(values, list) or                         {key(v) for v in values} - {key(v) for v in kept}:
+                    raise ValueError(f"`{path}` was taken out, but the scan no longer compares every value it listed: keep "
+                                     f"the copy, or keep all of {json.dumps(values, default=str)} in `protocol.optimisation.grid.{name}`")
         self._answer_block = block  # kept as written, so a refusal sends it back as the base of the next request
         old_protocol = old.get("protocol") if isinstance(old.get("protocol"), dict) else {}
         old_block = old_protocol.get("optimisation")
