@@ -403,3 +403,17 @@ def test_many_bad_numerical_settings_never_cost_the_whole_protocol():
     settings["mesh_mm"] = {"search": 0.2}
     kept, notes = plan.repair_protocol({"grid": {"width_mm": [1, 2]}, "numerical_settings": settings})
     assert kept is not None and set(kept["numerical_settings"]) == {"mesh_mm"} and len(notes) == 80
+
+
+def test_put_at_creates_a_missing_mapping_parent_only_when_asked() -> None:
+    value = {"a": {"b": 1}}
+    assert ar.put_at(value, "a.c.d", 2) is None
+    assert ar.put_at(value, "a.c.d", 2, make_parents=True) == {"a": {"b": 1, "c": {"d": 2}}}
+    assert value == {"a": {"b": 1}}
+    assert ar.put_at({"a": []}, "a[1].x", 2, make_parents=True) is None  # a list entry is never created
+
+
+def test_a_fault_names_further_places_in_its_request_line_and_survives_the_record() -> None:
+    fault = ar.Fault("a.b", "unreadable", "reason", also=("a.c",))
+    assert "You may also write `a.c`." in ar.ask_line(fault)
+    assert "also" not in ar.record_entry(ar.Reading(kept=None, faults=[ar.Fault("a.b", "unreadable", "r")]), step="s")["faults"][0]

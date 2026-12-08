@@ -593,9 +593,9 @@ def _grid_faults(grid: Any, variables: dict[str, dict[str, Any]], fixed: dict[st
         written = values
         values = values if isinstance(values, list) else [values]
 
-        def add(reason: str, axis: Any = axis, written: Any = written) -> None:
+        def add(reason: str, axis: Any = axis, written: Any = written, also: tuple[str, ...] = ()) -> None:
             problems.append(_reading.Fault(_reading.join(f"{BLOCK}.grid", str(axis)), "unreadable", reason,
-                                           as_written=written))
+                                           as_written=written, also=also))
 
         if str(axis) in variables:
             if is_array(variables[str(axis)]):
@@ -620,7 +620,8 @@ def _grid_faults(grid: Any, variables: dict[str, dict[str, Any]], fixed: dict[st
                 add(f"{_P}.grid` scans `{axis}`, which is neither a design variable nor a condition held "
                                 f"fixed: to compare the study across `{axis}`, also list it under "
                                 "`protocol.optimisation.fixed` with the value the search holds it at (a setting whose "
-                                "values are names needs no such entry)")
+                                "values are names needs no such entry)",
+                    also=(_reading.join(f"{BLOCK}.fixed", str(axis)),))
     return problems
 
 
@@ -771,6 +772,24 @@ def block_faults(block: Any) -> tuple[dict[str, Any] | None, list[_reading.Fault
                 problems.append(_f(_at("fixed", clash[0]), f"{_P}.fixed` holds `{clash[0]}` fixed, but it is also a design "
                                                            "variable the search may change", "conflict",
                                    {f"{BLOCK}.fixed": {clash[0]: held}, f"{BLOCK}.design_variables": variable}))
+            # A condition the scan compares is held by the search at ONE of the values the scan compares: a list, or a value
+            # the scan does not hold, is passed whole to every evaluation (a live plan held a scanned setting at its whole
+            # list of values, and no scan row matched the search's held setting).
+            scan = out.get("grid") if isinstance(out.get("grid"), dict) else {}
+            for name, held in fixed.items():
+                scanned = next((v for k, v in scan.items() if str(k) == str(name)), None)
+                if not isinstance(scanned, list) or not scanned or not all(
+                        isinstance(v, (str, int, float)) and not isinstance(v, bool) for v in scanned):
+                    continue
+
+                def _key(v: Any) -> str:
+                    return json.dumps(float(v) if _number(v) else v, default=str)
+
+                if isinstance(held, (list, dict)) or _key(held) not in {_key(v) for v in scanned}:
+                    problems.append(_f(_at("fixed", str(name)), f"{_P}.fixed` holds `{name}` at {json.dumps(held, default=str)}, but the "
+                                                               f"scan compares `{name}` at {json.dumps(scanned, default=str)}: hold it at "
+                                                               "one of those values (the one the search keeps)",
+                                       as_written=held))
 
     baseline = out.get("baseline")
     if not isinstance(baseline, dict) or not isinstance(baseline.get("values"), dict):
@@ -955,7 +974,7 @@ def block_faults(block: Any) -> tuple[dict[str, Any] | None, list[_reading.Fault
                     problems.append(_f(where, why, as_written=values))
                     inside_ok = False
                     continue
-                if len({json.dumps(float(v) if _number(v) else v) for v in kept or []}) < len(kept or []):
+                if len({json.dumps(float(v) if _number(v) else v, default=str) for v in kept or []}) < len(kept or []):
                     problems.append(_f(where, f"{_P}.in_each_run` `{name}` lists the same value twice: list every value one "
                                               "time", "duplicate", values))
                     inside_ok = False
@@ -966,9 +985,19 @@ def block_faults(block: Any) -> tuple[dict[str, Any] | None, list[_reading.Fault
                     inside_ok = False
                     continue
                 if str(name) in named or str(name) in held_names or str(name) in grid_names or str(name) in setting_names:
+                    # Taking this copy out loses nothing only when the scan compares the same setting at the same values
+                    # (and it is nothing else): a held value or a scan of other values would drop part of the comparison.
+                    def _key(v: Any) -> str:
+                        return json.dumps(float(v) if _number(v) else v, default=str)
+
+                    scanned = grid.get(name) if isinstance(grid, dict) and str(name) in grid_names else None
+                    # (A scanned condition is also held under `fixed`, at the value the search holds it at: that pair is how
+                    # a scan is written, so a held value beside the same scan does not stop the copy being taken out.)
+                    copy_only = (isinstance(scanned, list) and {_key(v) for v in scanned} == {_key(v) for v in kept or []}
+                                 and str(name) not in named and str(name) not in setting_names)
                     problems.append(_f(where, f"{_P}.in_each_run` `{name}` is also a design variable, a condition held fixed, "
                                               "a numerical setting or a setting of the scan: it is one of them", "conflict",
-                                       values))
+                                       values, removable=copy_only))
                     inside_ok = False
                     continue
                 read[str(name)] = list(kept or [])
