@@ -2293,8 +2293,9 @@ def _is_number(value: Any) -> bool:
 
 #: The fewest points a swept number keeps when a commissioned study is made smaller (``min(its values, SWEEP_FLOOR)``):
 #: with its two ends, enough points to bracket where a result changes along the sweep. Chosen by replaying stored studies:
-#: at four, one that did not fit was made to fit by one ask; at five it still did not fit after two.
-SWEEP_FLOOR = 4
+#: at four the kept points bracketed a known change only between points three units apart; at five the answer kept the
+#: point itself, and the re-sized study needed about two and a half hours, which a run of several hours holds.
+SWEEP_FLOOR = 5
 
 
 def _resize_values_problem(where: str, was: Any, now: Any) -> str:
@@ -2379,10 +2380,24 @@ def _resize_problems(before: Any, after: Any) -> list[str]:
         def varied(sub: dict[str, Any]) -> frozenset[str]:
             return frozenset(str(a) for a in sub.get("vary") or [] if isinstance(sub.get("vary"), list))
 
-        left = [varied(s) for s in subs_now]
+        def held(sub: dict[str, Any]) -> dict[str, str]:
+            hold = sub.get("hold")
+            hold = hold if isinstance(hold, dict) else {}
+            return {str(k): json.dumps(v, sort_keys=True, default=str) for k, v in hold.items()}
+
+        left = list(subs_now)
         for sub in subs_was:
-            if varied(sub) in left:
-                left.remove(varied(sub))
+            same = [s for s in left if varied(s) == varied(sub)]
+            # A sub-study keeps the values it holds the other settings at: a known value or a comparison the study makes
+            # may be stated at that value, so moving it changes what the sub-study answers.
+            kept = [s for s in same if all(held(s).get(k) == v for k, v in held(sub).items())]
+            if kept:
+                left.remove(kept[0])
+            elif same:
+                left.remove(same[0])
+                moved = [k for k, v in held(sub).items() if held(same[0]).get(k) != v]
+                out.append(f"the sub-study `{sub.get('name') or '?'}` holds " + ", ".join(f"`{k}`" for k in moved)
+                           + " at other values than it did: a sub-study keeps the values it holds the other settings at")
             else:
                 out.append(f"the sub-study `{sub.get('name') or '?'}`, which varies "
                            + ", ".join(f"`{a}`" for a in sorted(varied(sub))) + ", is left out or varies other settings: "

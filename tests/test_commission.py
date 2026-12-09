@@ -557,7 +557,7 @@ async def test_a_commissioned_grid_that_does_not_fit_is_made_smaller_by_its_plan
     ask = asked[0]
     assert "60 settings" in ask and "fewer than one in ten" in ask
     assert "to start a setting" in ask and "for each run of it" in ask, "FI's cost per setting start and per run"
-    assert "keeps both its ends and at least 4" in ask and "What the commission fixes" in ask
+    assert "keeps both its ends and at least 5" in ask and "What the commission fixes" in ask
     protocol = plan.load_design(eng.quest_root)[0]["protocol"]
     assert protocol["grid"] == FITS and protocol["runs_per_setting"] == 2
     entry = protocol["simplifications"][-1]
@@ -641,7 +641,7 @@ async def test_a_plan_written_by_the_resize_is_always_timed_again(tmp_path: Path
 @pytest.mark.parametrize("answer,why", [
     (_smaller({"n": [1, 2]}), "`k` is in the plan now and missing from your answer"),
     (_smaller({"n": [1, 2], "k": [0, 5, 10, 15, 19]}, 2), "leaves out 4, an end of the range it sweeps"),
-    (_smaller({"n": [1, 2, 4], "k": [0, 19]}, 2), "keeps 2 of its 20 values: a swept number keeps at least 4"),
+    (_smaller({"n": [1, 2, 4], "k": [0, 19]}, 2), "keeps 2 of its 20 values: a swept number keeps at least 5"),
     (_smaller({"n": [1, 2, 4], "k": [0, 5, 10, 15, 40]}, 2), "takes 40, which it did not have"),
     (_smaller({"n": [1, 2, 4], "k": [0, 5, 10, 15, 19]}, 80), "more than the plan's 40"),
     ({"protocol": {**_smaller(FITS)["protocol"], "in_each_run": {"k": list(range(20))}}},
@@ -709,15 +709,20 @@ def test_fi_s_reading_of_a_resize_keeps_every_comparison() -> None:
                _resize_problems(before, grid(rate=[1, 3, 4, 6, 8]))), "a comparison's value"
     # a swept number keeps both its ends, at least SWEEP_FLOOR of its values, and only values it had
     assert any("leaves out 8, an end of the range it sweeps" in p for p in _resize_problems(before, grid(rate=[1, 3, 5, 6, 7])))
-    assert any("keeps 3 of its 8 values: a swept number keeps at least 4" in p
+    assert any("keeps 3 of its 8 values: a swept number keeps at least 5" in p
                for p in _resize_problems(before, grid(rate=[1, 5, 8])))
-    assert not any("a swept number keeps at least" in p for p in _resize_problems(before, grid(rate=[1, 3, 5, 8]))), \
-        "both ends and four of its own values is enough"
+    assert any("keeps 4 of its 8 values: a swept number keeps at least 5" in p
+               for p in _resize_problems(before, grid(rate=[1, 3, 5, 8])))
+    assert not any("a swept number keeps at least" in p for p in _resize_problems(before, grid(rate=[1, 3, 5, 6, 8]))), \
+        "both ends and five of its own values is enough"
     assert any("takes 4.5, which it did not have" in p for p in _resize_problems(before, grid(rate=[1, 3, 4.5, 5, 8])))
     # the same for each list a run goes through
     assert any("`protocol.in_each_run` `level` keeps 3 of its 6 values" in p
                for p in _resize_problems(before, {**good, "in_each_run": {"level": [0.1, 0.3, 0.6]}}))
     assert _resize_problems(before, {**good, "sub_studies": before["sub_studies"][:1]}), "a sub-study left out"
+    moved = [before["sub_studies"][0], {**before["sub_studies"][1], "hold": {"rate": 8}}]
+    assert any("the sub-study `methods` holds `rate` at other values" in p
+               for p in _resize_problems(before, {**good, "sub_studies": moved})), "a sub-study's held value moved"
     assert _resize_problems(before, {**good, "sub_studies": [{**s, "levels": {"rate": [1]}} for s in before["sub_studies"]]})
     assert _resize_problems(before, {**good, "in_each_run": {"level": [*before["in_each_run"]["level"], 0.7]}}), \
         "more points in a run"
