@@ -458,8 +458,9 @@ async def test_an_accepted_smaller_grid_is_recorded_with_its_entry(tmp_path: Pat
     assert [e["id"] for e in _simplifications(after)] == ["S9"]
     why = _simplifications(after)[0]["because"]
     assert "FI's count: 12 settings -> 6, 4 runs each -> 4, 48 trials -> 24" in why, why
-    assert "made smaller to fit the time FI measured" not in why.replace("so it was made smaller to fit it", ""), \
-        "the model's own reason is dropped"
+    assert "its own claim" not in why, "the model's own reason is dropped"
+    entry = _simplifications(after)[0]
+    assert entry["replaces"] == "the study as planned: 12 settings, 4 runs each, 48 trials", entry["replaces"]
 
 
 @pytest.mark.asyncio
@@ -491,7 +492,8 @@ def test_what_counts_as_a_study_made_smaller_is_fi_own_count_of_settings_and_eva
     assert _fit_made_smaller({"grid": grid}, {"grid": {"x": [1, 4], "y": [10, 20]}})
     assert not _fit_made_smaller({"grid": grid}, {"grid": grid})
     assert _fit_made_smaller({"grid": grid, "runs_per_setting": 8}, {"grid": grid, "runs_per_setting": 2}), "fewer trials"
-    assert not _fit_made_smaller({"grid": grid, "runs_per_setting": 2}, {"grid": {"x": [1], "y": [10]}, "runs_per_setting": 5})
+    assert _fit_made_smaller({"grid": grid, "runs_per_setting": 2}, {"grid": {"x": [1], "y": [10]}, "runs_per_setting": 5}), "fewer trials"
+    assert not _fit_made_smaller({"grid": grid, "runs_per_setting": 2}, {"grid": {"x": [1, 2, 3, 4], "y": [10]}, "runs_per_setting": 6})
     big = {"optimisation": {"evaluation_budget": {"starts": 4, "per_start": 60}}}
     small = {"optimisation": {"evaluation_budget": SMALLER}}
     assert _fit_made_smaller(big, small) and not _fit_made_smaller(small, big) and not _fit_made_smaller(big, big)

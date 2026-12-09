@@ -2199,14 +2199,13 @@ def _fit_size(protocol: Any) -> dict[str, float]:
 
 def _fit_made_smaller(before: Any, after: Any) -> bool:
     """True when ``after`` (the protocol FI keeps after merging an answer) is lower than ``before`` in at least one of FI's
-    own counts (:func:`_fit_size`: settings, runs of each setting, trials, a search's evaluations and scan) and higher in
-    none. A protocol FI cannot count at all is not judged here (True): it is asked as it was."""
+    own counts (:func:`_fit_size`: settings, trials = settings x runs of each setting, a search's evaluations and scan)
+    and higher in none. A protocol FI cannot count at all is not judged here (True): it is asked as it was."""
     was, now = _fit_size(before), _fit_size(after)
     if not was:
         return True
-    lower = [k for k in was if k in now and now[k] < was[k]]
-    higher = [k for k in was if k in now and now[k] > was[k]]
-    return bool(lower) and not higher
+    counted = [k for k in was if k != "runs" and k in now]  # the runs of each setting are in the trials
+    return any(now[k] < was[k] for k in counted) and not any(now[k] > was[k] for k in counted)
 
 
 _FIT_COUNT_WORDS = (("settings", "settings"), ("runs", "runs each"), ("trials", "trials"),
@@ -2221,14 +2220,22 @@ def _fit_count_sentence(before: Any, after: Any) -> str:
     return "FI's count: " + ", ".join(parts) if parts else ""
 
 
+def _fit_planned_sentence(before: Any) -> str:
+    """FI's own count of the study as it was planned, for the ``replaces`` of the entry: ``"the study as planned: 336
+    settings, 80 runs each, 26,880 trials"``."""
+    was = _fit_size(before)
+    parts = [f"{was[k]:,.0f} {word}" for k, word in _FIT_COUNT_WORDS if k in was]
+    return "the study as planned: " + ", ".join(parts) if parts else ""
+
+
 def _fit_answer_taken(before: Any, kept: str, refused: Any = ()) -> str:
     """The plan text ``kept`` (``before`` is the plan's protocol as it was) once an answer to :func:`_fit_request` is merged,
     or ``ValueError``. The answer is taken only when FI's own count of the kept plan is lower than it was
     (:func:`_fit_made_smaller`); otherwise (the readers refused the size parts and the old study stayed) it is refused with
     the readers' reasons (``refused``) and the plan's model is asked once more. In a plan that is taken, the ``because`` of
-    each new entry of the simplifications is written by FI from its counts (:func:`_fit_count_sentence`), the model's own
-    reason (which states sizes it counted itself) is dropped, so the size the plan, the paper and the quality report state
-    is always FI's count."""
+    each new entry of the simplifications gets its ``replaces`` and ``because`` written by FI from its counts
+    (:func:`_fit_planned_sentence`, :func:`_fit_count_sentence`); the model's own text for those two, which states sizes it
+    counted itself, is dropped. Its ``effect`` and ``probe`` stay the model's words (what is lost and how to look at it)."""
     now = (_plan.raw_design_block(kept) or {}).get("protocol")
     if not _fit_made_smaller(before, now):
         counted = ", ".join(f"{k} {v:g}" for k, v in _fit_size(now).items())
@@ -2245,7 +2252,8 @@ def _fit_answer_taken(before: Any, kept: str, refused: Any = ()) -> str:
     def fixed(design: dict[str, Any]) -> dict[str, Any]:
         protocol = dict(design.get("protocol") or {})
         protocol["simplifications"] = [
-            {**e, "because": "the study did not fit the time FI measured, so it was made smaller to fit it. " + sentence}
+            {**e, "replaces": _fit_planned_sentence(before) or e.get("replaces"),
+             "because": "the study did not fit the time FI measured, so it was made smaller to fit it. " + sentence}
             if isinstance(e, dict) and str(e.get("id")) not in old_ids else e for e in protocol.get("simplifications") or []]
         return {**design, "protocol": protocol}
 
