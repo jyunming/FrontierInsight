@@ -514,6 +514,15 @@ def _resize_answers(eng: Any, answers: list[Any]) -> list[str]:
     return asked
 
 
+#: A smaller study that keeps every value of `n` (three values: all stay) and both ends of the swept `k` with five of its
+#: values: 15 settings, which fit the time at 2 runs each.
+FITS = {"n": [1, 2, 4], "k": [0, 5, 10, 15, 19]}
+#: A smaller study by the same rules that does not fit the time even at 10 runs each (18 settings).
+TOO_BIG = {"n": [1, 2, 4], "k": [0, 4, 8, 12, 16, 19]}
+#: The second answer, made smaller again from TOO_BIG (only values it has): 15 settings.
+AGAIN = {"n": [1, 2, 4], "k": [0, 4, 8, 16, 19]}
+
+
 def _smaller(grid: dict[str, list[Any]], runs: int | None = None, sid: str = "S90") -> dict[str, Any]:
     """A re-size answer: the grid (and runs per setting) it keeps, with its entry (a new id) in the simplifications."""
     protocol: dict[str, Any] = {"grid": grid, "simplifications": [
@@ -541,22 +550,22 @@ async def test_a_commissioned_grid_that_does_not_fit_is_made_smaller_by_its_plan
         shared.append(1)
 
     eng._group_settings = sharing  # type: ignore[method-assign]
-    asked = _resize_answers(eng, [_smaller({"n": [1, 2], "k": [0, 19]}, runs=10)])
+    asked = _resize_answers(eng, [_smaller(FITS, runs=2)])
     state = {"iteration": 0}
     assert await eng._size_the_run(state, runner, sys.executable, None) is None, "the smaller study goes on to its run"
     assert len(asked) == 1 and not shared, "asked once, before the shared-process check"
     ask = asked[0]
     assert "60 settings" in ask and "fewer than one in ten" in ask
     assert "to start a setting" in ask and "for each run of it" in ask, "FI's cost per setting start and per run"
-    assert "keeps at least two" in ask and "What the commission fixes" in ask
+    assert "keeps both its ends and at least 4" in ask and "What the commission fixes" in ask
     protocol = plan.load_design(eng.quest_root)[0]["protocol"]
-    assert protocol["grid"] == {"n": [1, 2], "k": [0, 19]} and protocol["runs_per_setting"] == 10
+    assert protocol["grid"] == FITS and protocol["runs_per_setting"] == 2
     entry = protocol["simplifications"][-1]
-    assert "FI's count: 60 settings -> 4" in entry["because"], "FI writes the size of the cut from its own count"
+    assert "FI's count: 60 settings -> 15" in entry["because"], "FI writes the size of the cut from its own count"
     assert any(r.get("note") == RESIZE_NOTE for r in plan.history(eng.quest_root))
     record = run_estimate.read_record(eng.quest_root)
-    assert record["fits"] is True and record["cells"] == 4, "the smaller study was timed again and fits"
-    assert eng._design_after_sizing(state)["protocol"]["grid"] == {"n": [1, 2], "k": [0, 19]}
+    assert record["fits"] is True and record["cells"] == 15, "the smaller study was timed again and fits"
+    assert eng._design_after_sizing(state)["protocol"]["grid"] == FITS
     assert not (eng.quest_root / "needs" / "STUCK.json").exists()
 
 
@@ -567,12 +576,11 @@ async def test_a_smaller_study_that_still_does_not_fit_is_asked_once_more_with_f
 
     eng, runner = await _too_long(tmp_path)
     eng.config.commission = _commission(tmp_path / "order")
-    asked = _resize_answers(eng, [_smaller({"n": [1, 4], "k": [0, 6, 12, 19]}),
-                                 _smaller({"n": [1, 2], "k": [0, 19]}, 10, sid="S91")])
+    asked = _resize_answers(eng, [_smaller(TOO_BIG, 10), _smaller(AGAIN, 2, sid="S91")])
     assert await eng._size_the_run({"iteration": 0}, runner, sys.executable, None) is None
     assert len(asked) == 2
-    assert "FI timed the smaller study you gave before: the experiment's 8 settings" in asked[1]
-    assert plan.load_design(eng.quest_root)[0]["protocol"]["grid"] == {"n": [1, 2], "k": [0, 19]}
+    assert "FI timed the smaller study you gave before: the experiment's 18 settings" in asked[1]
+    assert plan.load_design(eng.quest_root)[0]["protocol"]["grid"] == AGAIN
 
 
 @pytest.mark.asyncio
@@ -581,21 +589,62 @@ async def test_a_commissioned_study_still_too_long_after_two_asks_is_handed_back
 
     eng, runner = await _too_long(tmp_path)
     eng.config.commission = _commission(tmp_path / "order")
-    asked = _resize_answers(eng, [_smaller({"n": [1, 4], "k": [0, 6, 12, 19]}),
-                                 _smaller({"n": [2, 4], "k": [0, 9, 19]}, sid="S91")])
+    asked = _resize_answers(eng, [_smaller(TOO_BIG, 10), _smaller(AGAIN, 8, sid="S91")])
     record = await _handed_back(eng, await eng._size_the_run({"iteration": 0}, runner, sys.executable, None))
     assert len(asked) == 2, "two asks at most"
-    assert record["return_reason"] == "scope_exceeds_cap" and record["evidence"]["settings"] == 6
-    assert plan.load_design(eng.quest_root)[0]["protocol"]["grid"] == {"n": [2, 4], "k": [0, 9, 19]}
+    assert record["return_reason"] == "scope_exceeds_cap" and record["evidence"]["settings"] == 15
+    assert plan.load_design(eng.quest_root)[0]["protocol"]["grid"] == AGAIN
     # a resume does not ask a third time
     assert (await eng._size_the_run({"iteration": 0}, runner, sys.executable, None)) is not None and len(asked) == 2
 
 
+@pytest.mark.asyncio
+async def test_the_resizes_of_a_study_make_three_model_calls_at_most_also_across_a_resume(tmp_path: Path,
+                                                                                         _timing: None) -> None:
+    """Review finding: two re-sizes with the ask's built-in retry could make four calls. The first ask may be asked once
+    more with FI's reason, the second has no retry, and the calls are counted in the quest's record."""
+    from core import run_checks
+
+    eng, runner = await _too_long(tmp_path)
+    eng.config.commission = _commission(tmp_path / "order")
+    asked = _resize_answers(eng, [{"protocol": {}}, _smaller(TOO_BIG, 10), {"protocol": {}}, _smaller(FITS, 2, "S92")])
+    record = await _handed_back(eng, await eng._size_the_run({"iteration": 0}, runner, sys.executable, None))
+    assert len(asked) == 3, "the refused first answer, its retry, and the second ask with no retry"
+    assert record["return_reason"] == "scope_exceeds_cap"
+    assert json.loads((eng.quest_root / ".fi" / run_checks.RESIZE_CALLS_FILE).read_text(encoding="utf-8")) == {"calls": 3}
+    # a resume (a new session, the same quest) asks no more
+    assert await eng._size_the_run({"iteration": 0}, runner, sys.executable, None) is not None and len(asked) == 3
+
+
+@pytest.mark.asyncio
+async def test_a_plan_written_by_the_resize_is_always_timed_again(tmp_path: Path, _timing: None) -> None:
+    """Review finding: an error after plan.md was written handed the study back with the old timing. Now the plan as
+    written is timed again."""
+    from core import plan, run_estimate
+
+    eng, runner = await _too_long(tmp_path)
+    eng.config.commission = _commission(tmp_path / "order")
+    _resize_answers(eng, [_smaller(FITS, 2)])
+    real = eng._revise_plan_parts
+
+    async def written_then_failed(*a: Any, **k: Any) -> Any:
+        await real(*a, **k)
+        raise OSError("the plan's record could not be written just now")
+
+    eng._revise_plan_parts = written_then_failed  # type: ignore[method-assign]
+    assert await eng._size_the_run({"iteration": 0}, runner, sys.executable, None) is None
+    assert plan.load_design(eng.quest_root)[0]["protocol"]["grid"] == FITS
+    record = run_estimate.read_record(eng.quest_root)
+    assert record["fits"] is True and record["cells"] == 15, "the plan as written was timed again"
+
+
 @pytest.mark.parametrize("answer,why", [
     (_smaller({"n": [1, 2]}), "`k` is in the plan now and missing from your answer"),
-    (_smaller({"n": [1, 2], "k": [0]}, 10), "keeps 1: a setting the study varies keeps at least two values"),
-    (_smaller({"n": [1, 2], "k": [0, 40]}, 10), "outside the range it had"),
-    ({"protocol": {**_smaller({"n": [1, 2], "k": [0, 19]})["protocol"], "in_each_run": {"k": list(range(20))}}},
+    (_smaller({"n": [1, 2], "k": [0, 5, 10, 15, 19]}, 2), "leaves out 4, an end of the range it sweeps"),
+    (_smaller({"n": [1, 2, 4], "k": [0, 19]}, 2), "keeps 2 of its 20 values: a swept number keeps at least 4"),
+    (_smaller({"n": [1, 2, 4], "k": [0, 5, 10, 15, 40]}, 2), "takes 40, which it did not have"),
+    (_smaller({"n": [1, 2, 4], "k": [0, 5, 10, 15, 19]}, 80), "more than the plan's 40"),
+    ({"protocol": {**_smaller(FITS)["protocol"], "in_each_run": {"k": list(range(20))}}},
      "which this request does not concern"),
 ])
 @pytest.mark.asyncio
@@ -636,29 +685,68 @@ async def test_a_commissioned_study_not_one_of_whose_settings_fits_is_handed_bac
 def test_fi_s_reading_of_a_resize_keeps_every_comparison() -> None:
     from core.engine_base import _resize_problems
 
-    before = {"grid": {"form": ["A", "B", "C"], "rate": [1, 2, 3, 4, 5, 6], "size": [10]},
-              "sub_studies": [{"name": "rates", "vary": ["form", "rate"], "hold": {}},
-                              {"name": "forms", "vary": ["form"], "hold": {"rate": 1}}],
-              "controls": [{"name": "at rest", "setting": {"form": "A", "rate": 3, "size": 10}}],
-              "comparisons": [{"id": "ends", "result": "level", "across": "rate", "values": [1, 5], "how": "difference"}],
-              "in_each_run": {"level": [0.1, 0.2, 0.3]}, "runs_per_setting": 50, "min_runs_per_setting": 20}
-    good = {**before, "grid": {"form": ["A", "B", "C"], "rate": [1, 3, 5, 6], "size": [10]},
-            "in_each_run": {"level": [0.1, 0.3]}, "runs_per_setting": 20}
+    rate = [1, 2, 3, 4, 5, 6, 7, 8]
+    before = {"grid": {"method": ["A", "B", "C"], "rate": rate, "size": [10]},
+              "sub_studies": [{"name": "rates", "vary": ["method", "rate"], "hold": {}},
+                              {"name": "methods", "vary": ["method"], "hold": {"rate": 1}}],
+              "controls": [{"name": "at rest", "setting": {"method": "A", "rate": 3, "size": 10}}],
+              "comparisons": [{"id": "pair", "result": "level", "across": "rate", "values": [1, 5], "how": "difference"}],
+              "in_each_run": {"level": [0.1, 0.2, 0.3, 0.4, 0.5, 0.6]}, "runs_per_setting": 50, "min_runs_per_setting": 20}
+    good = {**before, "grid": {"method": ["A", "B", "C"], "rate": [1, 3, 5, 6, 8], "size": [10]},
+            "in_each_run": {"level": [0.1, 0.2, 0.4, 0.5, 0.6]}, "runs_per_setting": 20}
     assert _resize_problems(before, good) == []
-    assert _resize_problems(before, {**good, "grid": {**good["grid"], "form": ["A", "B", "C", "D"]}})
-    dropped = _resize_problems(before, {**good, "grid": {**good["grid"], "form": ["A", "C"]}})
+
+    def grid(**axes: Any) -> dict[str, Any]:
+        return {**good, "grid": {**good["grid"], **axes}}
+
+    assert _resize_problems(before, grid(method=["A", "B", "C", "D"]))
+    dropped = _resize_problems(before, grid(method=["A", "C"]))
     assert dropped and "leaves out B: a named value is one side of a comparison" in dropped[0], \
         "a named value is a comparison: it is never thinned"
     assert any("leaves out 3, which the plan's controls or comparisons run at" in p for p in
-               _resize_problems(before, {**good, "grid": {**good["grid"], "rate": [1, 5, 6]}})), "a control's value"
+               _resize_problems(before, grid(rate=[1, 4, 5, 6, 8]))), "a control's value"
     assert any("leaves out 5, which the plan's controls or comparisons run at" in p for p in
-               _resize_problems(before, {**good, "grid": {**good["grid"], "rate": [1, 3, 6]}})), "a comparison's value"
+               _resize_problems(before, grid(rate=[1, 3, 4, 6, 8]))), "a comparison's value"
+    # a swept number keeps both its ends, at least SWEEP_FLOOR of its values, and only values it had
+    assert any("leaves out 8, an end of the range it sweeps" in p for p in _resize_problems(before, grid(rate=[1, 3, 5, 6, 7])))
+    assert any("keeps 3 of its 8 values: a swept number keeps at least 4" in p
+               for p in _resize_problems(before, grid(rate=[1, 5, 8])))
+    assert not any("a swept number keeps at least" in p for p in _resize_problems(before, grid(rate=[1, 3, 5, 8]))), \
+        "both ends and four of its own values is enough"
+    assert any("takes 4.5, which it did not have" in p for p in _resize_problems(before, grid(rate=[1, 3, 4.5, 5, 8])))
+    # the same for each list a run goes through
+    assert any("`protocol.in_each_run` `level` keeps 3 of its 6 values" in p
+               for p in _resize_problems(before, {**good, "in_each_run": {"level": [0.1, 0.3, 0.6]}}))
     assert _resize_problems(before, {**good, "sub_studies": before["sub_studies"][:1]}), "a sub-study left out"
     assert _resize_problems(before, {**good, "sub_studies": [{**s, "levels": {"rate": [1]}} for s in before["sub_studies"]]})
-    assert _resize_problems(before, {**good, "in_each_run": {"level": [0.1, 0.2, 0.25, 0.3]}}), "more points in a run"
+    assert _resize_problems(before, {**good, "in_each_run": {"level": [*before["in_each_run"]["level"], 0.7]}}), \
+        "more points in a run"
     assert _resize_problems(before, {**good, "in_each_run": {"level": [0.1], "rate": [1, 2]}}), "a setting moved inside"
     assert _resize_problems(before, {**good, "runs_per_setting": 10}), "below the plan's minimum"
-    assert _resize_problems(before, {**good, "grid": {**good["grid"], "extra": [1, 2]}}), "a new setting"
+    assert _resize_problems(before, grid(extra=[1, 2])), "a new setting"
+
+
+def test_a_resize_keeps_the_numbered_cases_of_a_setting_and_its_range() -> None:
+    """Review finding: an all-number setting is not only a sweep. `case: [10, 20, 30, 40]` -> `[20, 30]` dropped two of
+    its cases and shrank its range, and FI's reading took it."""
+    from core.engine_base import _resize_problems
+
+    before = {"grid": {"case": [10, 20, 30, 40]}, "runs_per_setting": 10}
+    problems = _resize_problems(before, {"grid": {"case": [20, 30]}, "runs_per_setting": 10})
+    assert problems and "leaves out 10, 40, an end of the range it sweeps" in problems[0]
+    assert _resize_problems(before, {"grid": {"case": [10, 20, 40]}, "runs_per_setting": 10}), \
+        "four values, fewer than the floor: all stay"
+    assert _resize_problems(before, {"grid": {"case": [10, 20, 30, 40]}, "runs_per_setting": 5}) == []
+
+
+def test_a_resize_never_gives_a_setting_more_runs() -> None:
+    """Review finding: 100 settings x 10 runs -> 2 settings x 40 runs was counted smaller and taken."""
+    from core.engine_base import _resize_problems
+
+    before = {"grid": {"a": [f"m{i}" for i in range(10)], "x": list(range(10))}, "runs_per_setting": 10}
+    after = {"grid": {"a": [f"m{i}" for i in range(10)], "x": [0, 2, 4, 6, 9]}, "runs_per_setting": 40}
+    assert any("`protocol.runs_per_setting` is 40, more than the plan's 10" in p for p in _resize_problems(before, after))
+    assert _resize_problems(before, {**after, "runs_per_setting": 10}) == []
 
 
 @pytest.mark.asyncio

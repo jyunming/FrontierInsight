@@ -2291,35 +2291,59 @@ def _is_number(value: Any) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool)
 
 
+#: The fewest points a swept number keeps when a commissioned study is made smaller (``min(its values, SWEEP_FLOOR)``):
+#: with its two ends, enough points to bracket where a result changes along the sweep. Chosen by replaying stored studies:
+#: at four, one that did not fit was made to fit by one ask; at five it still did not fit after two.
+SWEEP_FLOOR = 4
+
+
 def _resize_values_problem(where: str, was: Any, now: Any) -> str:
-    """Why the values ``now`` of one setting are not a smaller set of its values ``was``, or ``""``: no more values than
-    it had, at least two when it had two or more, numbers within the range it had, and every named value it had (a named
-    value is one side of a comparison the study makes; only a number swept over a range takes fewer values)."""
+    """Why the values ``now`` of one setting are not a smaller set of its values ``was``, or ``""``: no more values than it
+    had and only values it had; every named value it had (a named value is one side of a comparison the study makes); a
+    number swept over three or more values keeps both its ends and at least ``min(its values, SWEEP_FLOOR)`` of them, so a
+    point along the sweep can still be placed; one with two values keeps both."""
     was = list(was) if isinstance(was, (list, tuple)) else [was]
     now = list(now) if isinstance(now, (list, tuple)) else [now]
+
+    def key(v: Any) -> str:
+        return json.dumps(v, sort_keys=True, default=str)
+
     if len(now) > len(was):
         return f"{where} has {len(now)} values, more than the {len(was)} it had"
-    if not all(_is_number(v) for v in was):
-        kept = {json.dumps(v, sort_keys=True, default=str) for v in now}
-        lost = [v for v in was if json.dumps(v, sort_keys=True, default=str) not in kept]
+    numbers = all(_is_number(v) for v in was)
+    tol = 1e-9 * max([1.0, *(abs(float(v)) for v in was)]) if numbers else 0.0
+    if numbers and all(_is_number(v) for v in now):
+        def had(v: Any) -> bool:
+            return any(abs(float(v) - float(w)) <= tol for w in was)
+    else:
+        known = {key(v) for v in was}
+
+        def had(v: Any) -> bool:
+            return key(v) in known
+    new = [v for v in now if not had(v)]
+    if new:
+        return (f"{where} takes {', '.join(str(v) for v in new)}, which it did not have: it keeps only values it had"
+                + (" (no new point between them)" if numbers else ""))
+    if not numbers:
+        kept = {key(v) for v in now}
+        lost = [v for v in was if key(v) not in kept]
         if lost:
             return (f"{where} leaves out {', '.join(str(v) for v in lost)}: a named value is one side of a comparison the "
                     "study makes, so every named value stays; only a number swept over a range takes fewer values")
-    if len(was) >= 2 and len({json.dumps(v, sort_keys=True, default=str) for v in now}) < 2:
-        return (f"{where} had {len(was)} values and keeps {len(now)}: a setting the study varies keeps at least two values, "
-                "so the comparison along it is still made")
-    if all(_is_number(v) for v in was) and all(_is_number(v) for v in now):
-        lo, hi = min(was), max(was)
-        tol = 1e-9 * max(1.0, abs(lo), abs(hi))
-        outside = [v for v in now if v < lo - tol or v > hi + tol]
-        if outside:
-            return (f"{where} takes {', '.join(f'{v:g}' for v in outside)}, outside the range it had ({lo:g} to {hi:g}): "
-                    "fewer values are spread over the same range")
         return ""
-    known = {json.dumps(v, sort_keys=True, default=str) for v in was}
-    new = [v for v in now if json.dumps(v, sort_keys=True, default=str) not in known]
-    if new:
-        return f"{where} takes {', '.join(str(v) for v in new)}, which it did not have: it keeps only values it had"
+    distinct = {float(v) for v in now}
+    if len(was) == 2 and len(distinct) < 2:
+        return (f"{where} had 2 values and keeps {len(distinct)}: a setting the study varies keeps both, so the comparison "
+                "along it is still made")
+    if len(was) >= 3:
+        ends = [v for v in (min(was), max(was)) if not any(abs(float(v) - n) <= tol for n in distinct)]
+        if ends:
+            return (f"{where} leaves out {', '.join(f'{v:g}' for v in ends)}, an end of the range it sweeps "
+                    f"({min(was):g} to {max(was):g}): both ends stay, so the sweep covers what it covered")
+        least = min(len({float(v) for v in was}), SWEEP_FLOOR)
+        if len(distinct) < least:
+            return (f"{where} keeps {len(distinct)} of its {len(was)} values: a swept number keeps at least {least} "
+                    "(both ends and points between them it had), so a point along the sweep can still be placed")
     return ""
 
 
@@ -2380,6 +2404,10 @@ def _resize_problems(before: Any, after: Any) -> list[str]:
     runs = after.get("runs_per_setting")
     if _is_number(least) and _is_number(runs) and runs < least:
         out.append(f"`protocol.runs_per_setting` is {runs:g}, below the plan's minimum of {least:g}")
+    had_runs = before.get("runs_per_setting")
+    if _is_number(had_runs) and _is_number(runs) and runs > had_runs:
+        out.append(f"`protocol.runs_per_setting` is {runs:g}, more than the plan's {had_runs:g}: a smaller study does not "
+                   "give a setting more runs")
     return out
 
 
@@ -2457,12 +2485,14 @@ def _resize_request(why: str, fit: dict[str, Any], protocol: Any, *, base: Any =
     if inside:
         lines.append("Each run goes through every value of " + ", ".join(
             f"`{k}` ({len(v) if isinstance(v, list) else 1} values)" for k, v in inside.items())
-            + ", so a run's time grows with them: give them fewer values, or keep them; never more, and no setting of the "
-            "grid moves into them (FI times the new study again, so a cost moved inside a run is counted).")
-    rules = ["Keep every setting of `protocol.grid` and every named value it has: a named value (a form, a direction, a "
-             "case) is one side of a comparison the study makes. Only a number swept over a range takes fewer values, "
-             "spread over the same range: a numbered setting with two or more values keeps at least two, and takes no "
-             "value outside its range. Add no setting."]
+            + ", so a run's time grows with them: give them fewer values by the same rules as the settings below, or keep "
+            "them; never more, and no setting of the grid moves into them (FI times the new study again, so a cost moved "
+            "inside a run is counted).")
+    rules = ["Keep every setting of `protocol.grid` and every named value it has: a named value (a method, a material, a "
+             "boundary condition) is one side of a comparison the study makes. Only a number swept over a range takes "
+             f"fewer values, and only values it has: one swept over three or more values keeps both its ends and at least "
+             f"{SWEEP_FLOOR} of them (all of them when it has {SWEEP_FLOOR} or fewer), so a point along the sweep can still "
+             "be placed; one with two values keeps both. Add no setting."]
     if protocol.get("sub_studies"):
         rules.append("Keep every sub-study and the settings it varies (`vary`). Each sub-study holds every other setting of "
                      "the grid that has several values at one value the grid keeps (`hold`), and every value the grid "
@@ -2474,8 +2504,8 @@ def _resize_request(why: str, fit: dict[str, Any], protocol: Any, *, base: Any =
                      + "; ".join(f"`{k}` = {', '.join(str(v) for v in vs)}" for k, vs in kept_values.items()) + ".")
     if _is_number(runs):
         least = protocol.get("min_runs_per_setting")
-        rules.append("`runs_per_setting` may go down" + (f", not below the plan's minimum of {least:g}"
-                                                         if _is_number(least) else "") + ".")
+        rules.append("`runs_per_setting` may go down, never up" + (f", and not below the plan's minimum of {least:g}"
+                                                                   if _is_number(least) else "") + ".")
     rules.append("Do not change the constants or the numerical settings: the code was written and checked with them.")
     text = _fit_request(why, fit)
     if again:

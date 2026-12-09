@@ -214,6 +214,12 @@ WRITING_RESERVE_S = 600.0
 #: How many times a commissioned study that does not fit is given back to the plan to be made smaller
 #: (:meth:`RunChecksMixin._resize_commissioned`): once, and once more with FI's timing of the first answer.
 MAX_RESIZES = 2
+#: The most model calls all the re-sizes of one commissioned study make (the first ask and its one retry with FI's reason,
+#: the second ask with none), counted in :data:`RESIZE_CALLS_FILE` so that a resume does not ask again.
+MAX_RESIZE_CALLS = 3
+#: The record of those calls, in the quest's ``.fi``: ``{"calls": n}``, written before each ask as if every call it may
+#: make were made, then set to the calls made.
+RESIZE_CALLS_FILE = "resize_asks.json"
 #: The least time the rehearsal of a search's order of requests gets when the timing has spent its share: well under a
 #: second for most searches; one stopped early is scaled from the part it reached (:func:`_search_rounds`).
 REHEARSAL_AT_LEAST_S = 5.0
@@ -2935,6 +2941,22 @@ class RunChecksMixin:
         return sum(1 for row in _plan.history(self.quest_root)  # type: ignore[attr-defined]
                    if str(row.get("by")) == "engine" and str(row.get("note") or "") == RESIZE_NOTE)
 
+    def _resize_calls_used(self) -> int:
+        """The model calls the re-sizes of this study have made so far, from its record (:data:`RESIZE_CALLS_FILE`); a
+        record that cannot be read counts as every call made, so a re-size is never asked past the cap."""
+        path = self.quest_root / ".fi" / RESIZE_CALLS_FILE  # type: ignore[attr-defined]
+        if not path.is_file():
+            return 0
+        try:
+            return int(json.loads(path.read_text(encoding="utf-8")).get("calls") or 0)
+        except (OSError, ValueError, TypeError, AttributeError):
+            return MAX_RESIZE_CALLS
+
+    def _resize_calls_record(self, calls: int) -> None:
+        path = self.quest_root / ".fi" / RESIZE_CALLS_FILE  # type: ignore[attr-defined]
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"calls": int(calls)}), encoding="utf-8")
+
     async def _resize_commissioned(self, state: Any, est: _estimate.Estimate, limit_s: float,
                                    probes: list[Any]) -> bool | None:
         """A commissioned grid FI's timing says does not fit ``limit_s``: FI does not leave any of its settings out on its own
@@ -2976,18 +2998,47 @@ class RunChecksMixin:
         def finish(text: str) -> str:
             return _resize_answer_taken(before, text, getattr(self, "_answer_refused", None))
 
+        # The calls of every re-size together stay within MAX_RESIZE_CALLS, counted in the quest's record: the first ask
+        # may be asked once more with FI's reason, the second has no retry.
+        used = self._resize_calls_used()
+        allowed = min(2 if done == 0 else 1, MAX_RESIZE_CALLS - used)
+        if allowed <= 0:
+            return None
         self._log.warning("[execute] %s; FI asks the plan to make the commissioned study smaller to the time it measured "  # type: ignore[attr-defined]
                           "(%d of %d)", why, done + 1, MAX_RESIZES)
         print("[FI] The study does not fit the time it has; FI asks the plan to make it smaller to the time it measured, "
               "and times the smaller study before it runs.")
+        self._resize_calls_record(used + allowed)  # as if every allowed call were made: a session cut short asks no more
+        calls_before = int(getattr(self, "_plan_chat_calls", 0) or 0)
+        text_before = path.read_text(encoding="utf-8")
+        written: dict[str, Any] | None = None
         try:
             written = await self._revise_plan_parts(request, path, by="engine", scope=_resize_scope(before),  # type: ignore[attr-defined]
-                                                    finish=finish, note=RESIZE_NOTE)
-            after = (_plan.raw_design_block(path.read_text(encoding="utf-8")) or {}).get("protocol")
-        except Exception as exc:  # noqa: BLE001 -- the study stays as it was and is handed back
+                                                    finish=finish, note=RESIZE_NOTE, max_calls=allowed)
+        except ValueError as exc:  # no answer could be used: plan.md is as it was, and the study is handed back
             self._log.warning("[execute] the plan's answer to make the study smaller could not be used (%s)",  # type: ignore[attr-defined]
                               " ".join(str(exc).split())[:600])
             return False
+        except Exception as exc:
+            try:
+                unchanged = path.read_text(encoding="utf-8") == text_before
+            except OSError:
+                unchanged = False
+            if unchanged:
+                raise  # nothing was written: the error is the sizing's, as any other
+            self._log.warning("[execute] the ask to make the study smaller stopped with plan.md changed (%s); FI times "  # type: ignore[attr-defined]
+                              "the plan as it is now", " ".join(str(exc).split())[:300])
+        finally:
+            self._resize_calls_record(used + min(allowed, int(getattr(self, "_plan_chat_calls", 0) or 0) - calls_before))
+        # plan.md was written: the study is timed again whatever happens next. Its protocol is read from plan.md, or from
+        # the version FI kept of it when plan.md cannot be read just now.
+        after: Any = None
+        for source in (path, self.quest_root / ".fi" / "plan_versions" / f"plan.v{(written or {}).get('version')}.md"):  # type: ignore[attr-defined]
+            try:
+                after = (_plan.raw_design_block(source.read_text(encoding="utf-8")) or {}).get("protocol")
+                break
+            except OSError:
+                continue
         after = after if isinstance(after, dict) else {}
         # The smaller study is the design the run, its freeze and the step's record hold (_design_after_sizing).
         self._sized_protocol = {**(getattr(self, "_sized_protocol", None) or {}),
