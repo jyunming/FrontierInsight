@@ -513,6 +513,22 @@ async def test_the_planners_own_model_finding_a_conflict_among_the_equations_get
 
 
 @pytest.mark.asyncio
+async def test_a_conflict_put_right_by_adding_the_missing_equation_is_said_in_the_plan(tmp_path: Path) -> None:
+    def add_equation(block: dict[str, Any]) -> dict[str, Any]:
+        model = block["protocol"]["model"]
+        extra = {"id": "E3", "formula": "tau_2 = 2 / k", "role": "generates", "source": "derivation",
+                 "derivation": "the second time constant", "example": {"inputs": {"k": 1.0}, "expected_formula": "2 / k"}}
+        return {**block, "protocol": {**block["protocol"], "model": {**model, "equations": [*model["equations"], extra]}}}
+
+    engine = Engine(_config(tmp_path, research=True))
+    model = _Model(CUP_PROTOCOL, _conflict_review(both=False), revise=add_equation)
+    engine._client = model
+    await engine._node_plan({"topic": engine.config.topic, "literature": []})
+    assert len(_asked_about_checks(model)) == 1
+    assert "Equation E3 was added: `tau_2 = 2 / k`" in _section(engine)
+
+
+@pytest.mark.asyncio
 async def test_the_planners_own_model_with_no_conflict_makes_no_equation_request(tmp_path: Path) -> None:
     quiet = {**_cup_review(), "equations": [{"id": "E1", "standard": "yes", "consistent": "yes"},
                                             {"id": "E2", "standard": "no", "consistent": "yes", "correct": "tau = 1 / k"}]}

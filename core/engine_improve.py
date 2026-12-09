@@ -1262,6 +1262,13 @@ class ImproveStageMixin:
         return {str(e["id"]).strip(): " ".join(str(e.get("formula") or "").split())
                 for e in _review.equations_of(protocol if isinstance(protocol, dict) else None)}
 
+    def _planned_equation_reasons(self) -> dict[str, str]:
+        """The source and derivation text of the model's equations in ``plan.md``, by id."""
+        planned, _why = _plan.load_design(self.quest_root)
+        protocol = planned.get("protocol") if isinstance(planned, dict) else None
+        return {str(e["id"]).strip(): " ".join(f"{e.get('source') or ''} {e.get('derivation') or ''}".split())
+                for e in _review.equations_of(protocol if isinstance(protocol, dict) else None)}
+
     def _oracles_added_path(self) -> Path:
         return self.fi_dir / "oracles_added.json"
 
@@ -1801,6 +1808,7 @@ class ImproveStageMixin:
             self._oracle_review_write({**progress, "asked": True, **({"precision_asked": too_tight} if too_tight else {})})
             before = self._planned_oracles()
             equations_before = self._planned_equations()
+            reasons_before = self._planned_equation_reasons()
             for r in example_asks:
                 self._log.info("[plan] asking the plan for a worked example of equation %s (%s)", r["id"], r["why"])
             must = [p for p in (_forms.request(requests, last=not (findings or formula_asks or example_asks)) if requests else "",
@@ -1825,6 +1833,17 @@ class ImproveStageMixin:
             equation_changes = [f"equation {eid} was changed: it was `{was}`, it is now `{equations_after[eid]}`"
                                 for eid, was in equations_before.items()
                                 if eid in equations_after and equations_after[eid] != was]
+            if review.get("equation_objections"):
+                # An equation that disagreed with the rest of the plan may be put right by stating the missing part as a
+                # new equation or by correcting what an equation says it derives from: both are said, not only a
+                # changed formula.
+                reasons_after = self._planned_equation_reasons()
+                equation_changes += [f"equation {eid} was added: `{f}`" for eid, f in equations_after.items()
+                                     if eid not in equations_before]
+                equation_changes += [f"the source or derivation of equation {eid} was changed"
+                                     for eid, was in reasons_before.items()
+                                     if reasons_after.get(eid, was) != was
+                                     and equations_after.get(eid) == equations_before.get(eid)]
             for line in equation_changes:
                 self._log.warning("[oracle] after the reader's objection, the plan's %s", line)
             still_untested: list[str] = []
