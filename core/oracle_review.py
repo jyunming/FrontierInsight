@@ -246,7 +246,8 @@ def consistency_groups(verdicts: list[dict[str, Any]]) -> list[tuple[list[str], 
     ``(equation ids, the verdicts that flagged it)``. A reader that names E4 beside E3 and E3 beside E4 has found one
     thing; an equation named as the conflict of a flagged one belongs to it even when it was not flagged itself; two
     flagged equations that share an equation are one conflict. A verdict without ``consistent`` (a review stored
-    before the question was asked) is not a conflict."""
+    before the question was asked) is not a conflict. Known limits: a chain (E1 against E2, E2 against E3) is merged into
+    one finding; an equation id that is also a check's name is read as the equation."""
     flagged = [v for v in verdicts if isinstance(v, dict) and v.get("consistent") is False and v.get("id")]
     order = [str(v["id"]) for v in verdicts if isinstance(v, dict) and v.get("id")]
     every = {i.upper(): i for i in order}
@@ -438,14 +439,25 @@ ISOLATION_REQUEST = (
     "tolerance, and do not write an `expected` by hand: FI computes it from the formula.")
 
 
-def request(found: list[str], *, equations: bool = False, isolation: bool = False) -> str:
+def request(found: list[str], *, equations: bool = False, isolation: bool = False,
+            conflicts: list[str] | None = None) -> str:
     """The part of the one request to the plan that carries the reviewer's findings. The reviewer is a second reader,
     not the person: its findings are applied only when they are right. ``equations``: some finding is about an
-    equation of the model (the plan may then rewrite that equation too)."""
+    equation of the model (the plan may then rewrite that equation too). ``conflicts``: findings that the plan's own
+    equations and checks disagree (:func:`consistency_findings`); they are said as a fact about the plan found by a
+    reading of it, never as another model's opinion, because the reader may be the model that wrote the plan."""
+    conflicts = conflicts or []
+    head = ""
+    if found:
+        head = ("A second model read the plan's checks against known answers as a referee would (it is not the person; "
+                "apply what it found only where it is right) and found:\n"
+                + "\n".join(f"- {f[0].upper()}{f[1:]}." for f in found) + "\n")
+    if conflicts:
+        head += ("A reading of the plan found that the plan's own equations and checks disagree with each other (it is "
+                 "not the person, and it may be the model that wrote the plan; apply it only where it is right):\n"
+                 + "\n".join(f"- {f[0].upper()}{f[1:]}." for f in conflicts) + "\n")
     return (
-        "A second model read the plan's checks against known answers as a referee would (it is not the person; apply "
-        "what it found only where it is right) and found:\n"
-        + "\n".join(f"- {f[0].upper()}{f[1:]}." for f in found)
+        head.rstrip("\n")
         + "\nFor each finding that is right, change the check: a better case, how its number is computed, its expected "
         "value worked out at the step it is compared at, a reachable tolerance, or one more check for an equation no "
         "check tests, with a `reference` saying how its expected value follows. Replace a check found trivial with a "

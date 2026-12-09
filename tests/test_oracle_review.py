@@ -398,7 +398,8 @@ def _cup_review(*, e2_standard: str = "no") -> dict[str, Any]:
 
 def _asked_about_checks(model: "_Model") -> list[str]:
     """The requests to the plan that came from the second reading of the checks (the plan is asked other things too)."""
-    return [r for r in model.revisions if "A second model read the plan's checks" in r]
+    return [r for r in model.revisions
+            if "A second model read the plan's checks" in r or "A reading of the plan found that the plan's own" in r]
 
 
 def _correct_e2(block: dict[str, Any]) -> dict[str, Any]:
@@ -501,6 +502,8 @@ async def test_the_planners_own_model_finding_a_conflict_among_the_equations_get
     asked = _asked_about_checks(model)
     assert len(model.reviews) == 1 and len(asked) == 1, "the conflict rides in the one request to the plan"
     assert "E1 and E2 are not consistent with the rest of the plan" in asked[0]
+    assert "second model" not in asked[0], "a same-model finding is not presented as another model's opinion"
+    assert "the plan's own equations and checks disagree" in asked[0]
     assert "Never change a tolerance" in asked[0] and "never remove an equation" in asked[0]
     design = plan.load_design(engine.quest_root)[0]
     assert {e["id"]: e["formula"] for e in design["protocol"]["model"]["equations"]}["E2"] == "tau = 1 / k"
@@ -510,6 +513,14 @@ async def test_the_planners_own_model_finding_a_conflict_among_the_equations_get
     record = json.loads((engine.fi_dir / "oracle_review.json").read_text(encoding="utf-8"))
     assert record["equations"]["read_by_other_model"] is False, "a same-model reading still is not a second opinion"
     assert len(record["equation_objections"]) == 1
+
+
+def test_a_request_with_both_kinds_of_finding_names_each_source_truthfully() -> None:
+    both = orv.request(["the check 'x' may not test the model: why"], conflicts=["E1 and E2 are not consistent"],
+                       equations=True)
+    assert both.count("A second model read") == 1 and "the plan's own equations and checks disagree" in both
+    assert "A second model read" not in orv.request([], conflicts=["E1 and E2 are not consistent"], equations=True)
+    assert "the plan's own equations" not in orv.request(["a finding"])
 
 
 @pytest.mark.asyncio

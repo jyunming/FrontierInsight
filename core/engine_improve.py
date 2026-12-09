@@ -1719,6 +1719,7 @@ class ImproveStageMixin:
             **({"isolation_objections": iso_found} if iso_found else {}),
             **({"equations": eq_record} if eq_record is not None else {}),
             **({"equation_objections": eq_found} if eq_found else {}),
+            **({"equation_conflicts": eq_conflicts} if eq_conflicts else {}),
             **({"verdicts": review.checks, "add": review.add, "summary": review.summary} if review is not None else {}),
             **({"error": error} if error else {}),
         }
@@ -1814,7 +1815,9 @@ class ImproveStageMixin:
             must = [p for p in (_forms.request(requests, last=not (findings or formula_asks or example_asks)) if requests else "",
                                 _forms.formula_request(formula_asks, last=not (findings or example_asks), fixed=fixed_now),
                                 _equation_tests.request(example_asks, last=not findings)) if p]
-            parts = [*must, _review.request(findings, equations=bool(review.get("equation_objections")),
+            conflicts = [str(c) for c in review.get("equation_conflicts") or []]
+            parts = [*must, _review.request([f for f in findings if f not in conflicts], conflicts=conflicts,
+                                            equations=bool(review.get("equation_objections")),
                                             isolation=bool(review.get("isolation_objections")))
                      if findings else ""]
             if len(must) + bool(findings) > 1:
