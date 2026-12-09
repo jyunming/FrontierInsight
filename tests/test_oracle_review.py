@@ -459,6 +459,70 @@ async def test_the_model_that_wrote_the_plan_does_not_count_as_a_reader_of_its_e
     assert any("equations" in g and "not read by another model" in g for g in gaps)
 
 
+def _conflict_review(*, both: bool = True, e1_names: str = "E2") -> dict[str, Any]:
+    """A reader that finds the model stated two ways: E1 and E2 disagree about one factor."""
+    eqs = [{"id": "E1", "standard": "yes", "consistent": "no" if both else "yes", "conflicts_with": e1_names,
+            "why": "E1 puts the factor on both terms"},
+           {"id": "E2", "standard": "yes", "consistent": "no", "conflicts_with": "E1",
+            "why": "E2 puts the factor on one term only"}]
+    return {**_cup_review(), "equations": eqs, "summary": "E1 and E2 say different things."}
+
+
+def test_a_conflict_flagged_on_two_equations_is_one_finding_naming_both() -> None:
+    review = orv.parse(_conflict_review(), CUP_PROTOCOL)
+    assert [e["consistent"] for e in review.equations] == [False, False]
+    found = orv.consistency_findings(review)
+    assert len(found) == 1 and "E1 and E2" in found[0]
+    assert orv.equation_findings(review) == [], "the conflict is not a 'not the standard definition' objection"
+    # One side only: still one finding, and a conflict with a check's name is kept as written.
+    one = orv.parse(_conflict_review(both=False), CUP_PROTOCOL)
+    assert len(orv.consistency_findings(one)) == 1
+    check_side = _conflict_review(both=False, e1_names="the check half_way")
+    assert len(orv.consistency_findings(orv.parse(check_side, CUP_PROTOCOL))) == 1
+    assert orv.consistency_findings(None) == []
+
+
+def test_a_review_stored_before_the_question_was_asked_has_no_conflict() -> None:
+    review = orv.parse(_cup_review(e2_standard="yes"), CUP_PROTOCOL)
+    assert [e["consistent"] for e in review.equations] == [None, None]
+    assert orv.consistency_findings(review) == []
+    assert orv.consistency_groups([{"id": "E1", "standard": True}, {"id": "E2", "standard": None, "why": ""}]) == []
+    record = orv.equation_record(review, CUP_PROTOCOL, same_model=True, reviewer="r", planner="p")
+    assert "disagree" not in "".join(orv.equation_lines(record, reviewer="r", research=False))
+
+
+@pytest.mark.asyncio
+async def test_the_planners_own_model_finding_a_conflict_among_the_equations_gets_it_rewritten(tmp_path: Path) -> None:
+    # Fails on the old code: the reader is the planner's own model (no other named), so its objections never counted.
+    engine = Engine(_config(tmp_path, research=True))
+    model = _Model(CUP_PROTOCOL, _conflict_review(both=False), revise=_correct_e2)
+    engine._client = model
+    await engine._node_plan({"topic": engine.config.topic, "literature": []})
+    asked = _asked_about_checks(model)
+    assert len(model.reviews) == 1 and len(asked) == 1, "the conflict rides in the one request to the plan"
+    assert "E1 and E2 are not consistent with the rest of the plan" in asked[0]
+    assert "Never change a tolerance" in asked[0] and "never remove an equation" in asked[0]
+    design = plan.load_design(engine.quest_root)[0]
+    assert {e["id"]: e["formula"] for e in design["protocol"]["model"]["equations"]}["E2"] == "tau = 1 / k"
+    assert design["protocol"]["oracles"][0]["tolerance"] == 1e-3, "a rewrite never loosens a check"
+    section = _section(engine)
+    assert "Equation E2 was changed" in section and "**E1 and E2** disagree with the rest of the plan" in section
+    record = json.loads((engine.fi_dir / "oracle_review.json").read_text(encoding="utf-8"))
+    assert record["equations"]["read_by_other_model"] is False, "a same-model reading still is not a second opinion"
+    assert len(record["equation_objections"]) == 1
+
+
+@pytest.mark.asyncio
+async def test_the_planners_own_model_with_no_conflict_makes_no_equation_request(tmp_path: Path) -> None:
+    quiet = {**_cup_review(), "equations": [{"id": "E1", "standard": "yes", "consistent": "yes"},
+                                            {"id": "E2", "standard": "no", "consistent": "yes", "correct": "tau = 1 / k"}]}
+    engine = Engine(_config(tmp_path, research=True))
+    model = _Model(CUP_PROTOCOL, quiet, revise=_correct_e2)
+    engine._client = model
+    await engine._node_plan({"topic": engine.config.topic, "literature": []})
+    assert _asked_about_checks(model) == [], "the same-model rule still holds for 'not the standard definition'"
+
+
 @pytest.mark.asyncio
 async def test_a_reader_with_no_objection_to_any_equation_makes_no_request(tmp_path: Path) -> None:
     engine = Engine(_config(tmp_path, research=True, node_models={"oracle_review": "reviewer-model"}))

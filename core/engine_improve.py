@@ -1662,15 +1662,22 @@ class ImproveStageMixin:
         # counted as a second reading of them, and the record says so.
         eq_record = _review.equation_record(review, protocol, same_model=same, reviewer=reviewer or "the reviewer",
                                             planner=planner or "the planner")
-        eq_found = _review.equation_findings(review) if review is not None and same is False else []
+        eq_standard = _review.equation_findings(review) if review is not None and same is False else []
+        # An equation that disagrees with the plan's other equations or with a check's expected value is a fact about the
+        # plan against itself: it needs no other model to confirm it, so it counts whoever the reader was.
+        eq_conflicts = _review.consistency_findings(review)
+        eq_found = [*eq_standard, *eq_conflicts]
         if eq_record is not None and not error:
             if eq_record["read_by_other_model"]:
                 self._log.info("[oracle] the model's %d equation(s) were read by another model than the one that wrote "
                                "the plan; %s", eq_record["total"],
-                               f"it objects to {len(eq_found)}" if eq_found else "it has no objection")
+                               f"it objects to {len(eq_standard)}" if eq_standard else "it has no objection")
             else:
                 self._log.info("[oracle] the model's %d equation(s) were not read by another model (%s)",
                                eq_record["total"], eq_record["why"])
+            if eq_conflicts:
+                self._log.info("[oracle] the reader found %d conflict(s) among the plan's equations and checks; the plan "
+                               "is asked to make them agree (this counts whoever the reader was)", len(eq_conflicts))
         # The checks' cases, judged in the same call: objections count only from another model than the planner.
         iso_record = _review.isolation_record(review, same_model=same, reviewer=reviewer or "the reviewer",
                                               planner=planner or "the planner") if review is not None else None

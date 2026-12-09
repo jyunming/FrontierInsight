@@ -83,8 +83,10 @@ class Review:
     #: The reviewer was shown only part of the plan's checks (so what it says no check tests is not read).
     partial: bool = False
     #: What the reviewer said about each equation of the model (``protocol.model.equations``): ``{"id", "formula",
-    #: "standard" (True / False / None), "correct", "why"}``, only for equations the plan lists. Whether these count is
-    #: decided by who the reviewer was (:func:`equation_findings` is used only when it was another model).
+    #: "standard" (True / False / None), "correct", "why", "consistent" (True / False / None), "conflicts_with"}``, only
+    #: for equations the plan lists. Whether ``standard`` counts is decided by who the reviewer was
+    #: (:func:`equation_findings` is used only when it was another model); ``consistent`` always counts
+    #: (:func:`consistency_findings`).
     equations: list[dict[str, Any]] = field(default_factory=list)
     #: The problems the reviewer found, each ``{where, what, why, fix, severity}`` (core/review_pairs.py), and the items it
     #: says it checked and found no problem with.
@@ -185,7 +187,8 @@ def parse(reply: Any, protocol: dict[str, Any] | None, *, partial: bool = False)
     out.found = _pairs.findings(reply.get("findings"))
     out.checked = _pairs.checked(reply.get("checked"))
     problem = (any(c[k] is False for c in out.checks for k in ("appropriate", "discriminating", "well_defined", "isolates"))
-               or bool(out.untested) or bool(out.add) or any(e["standard"] is False for e in out.equations))
+               or bool(out.untested) or bool(out.add)
+               or any(e["standard"] is False or e["consistent"] is False for e in out.equations))
     # A reason beside a check, an equation said to be the standard one ("yes" only when it was checked) or a case said to
     # isolate what it measures (only when traced) each show what the reviewer looked at.
     evidence = (any(c["why"] or c["bug"] or c["isolates"] for c in out.checks) or any(e["standard"] for e in out.equations))
@@ -202,7 +205,10 @@ def equations_of(protocol: dict[str, Any] | None) -> list[dict[str, Any]]:
 
 
 def _equation_verdicts(value: Any, model: Any) -> list[dict[str, Any]]:
-    """The reviewer's per-equation verdicts, only for equations the plan lists (one verdict each, the first)."""
+    """The reviewer's per-equation verdicts, only for equations the plan lists (one verdict each, the first).
+    ``consistent``: the equation agrees with the plan's other equations and with the checks' expected values (``None``
+    when the reviewer gave no answer, as a reply from before the question was asked); ``conflicts_with``: what it
+    disagrees with, only when ``consistent`` is no."""
     view = _oracle.model_view(model)
     known = {str(e.get("id")).strip().upper(): e for e in (view["equations"] if view else [])
              if isinstance(e, dict) and str(e.get("id") or "").strip()}
@@ -214,9 +220,11 @@ def _equation_verdicts(value: Any, model: Any) -> list[dict[str, Any]]:
         if eq is None or any(v["id"] == str(eq["id"]).strip() for v in out):
             continue
         standard = _yes(item.get("standard"))
+        consistent = _yes(item.get("consistent"))
         out.append({"id": str(eq["id"]).strip(), "formula": _text(eq.get("formula"), 300), "standard": standard,
                     "correct": _text(item.get("correct"), 400) if standard is False else "",
-                    "why": _text(item.get("why"), 300)})
+                    "why": _text(item.get("why"), 300), "consistent": consistent,
+                    "conflicts_with": _text(item.get("conflicts_with"), 200) if consistent is False else ""})
     return out
 
 
@@ -230,6 +238,52 @@ def equation_findings(review: Review) -> list[str]:
             out.append(f"the equation {e['id']} ({e['formula']}) is not the standard definition of the quantity it "
                        f"names, or a correct derivation: the reader gives {e['correct'] or 'no replacement'} "
                        f"({e['why'] or 'no reason given'})")
+    return out
+
+
+def consistency_groups(verdicts: list[dict[str, Any]]) -> list[tuple[list[str], list[dict[str, Any]]]]:
+    """The conflicts the reader found among the plan's equations and the checks' expected values, one per conflict:
+    ``(equation ids, the verdicts that flagged it)``. A reader that names E4 beside E3 and E3 beside E4 has found one
+    thing; an equation named as the conflict of a flagged one belongs to it even when it was not flagged itself; two
+    flagged equations that share an equation are one conflict. A verdict without ``consistent`` (a review stored
+    before the question was asked) is not a conflict."""
+    flagged = [v for v in verdicts if isinstance(v, dict) and v.get("consistent") is False and v.get("id")]
+    order = [str(v["id"]) for v in verdicts if isinstance(v, dict) and v.get("id")]
+    every = {i.upper(): i for i in order}
+    parent = {str(v["id"]): str(v["id"]) for v in flagged}
+
+    def root(i: str) -> str:
+        parent.setdefault(i, i)
+        while parent[i] != i:
+            i = parent[i]
+        return i
+
+    for v in flagged:
+        for token in re.findall(r"[A-Za-z0-9_.]+", str(v.get("conflicts_with") or "")):
+            other = every.get(token.upper())
+            if other is not None and other != str(v["id"]):
+                parent[root(other)] = root(str(v["id"]))
+    ids: dict[str, set[str]] = {}
+    flags: dict[str, list[dict[str, Any]]] = {}
+    for key in list(parent):
+        ids.setdefault(root(key), set()).add(key)
+    for v in flagged:
+        flags.setdefault(root(str(v["id"])), []).append(v)
+    return [([i for i in order if i in ids[r]], flags[r]) for r in flags]
+
+
+def consistency_findings(review: Review | None) -> list[str]:
+    """One plain sentence per conflict among the plan's equations (:func:`consistency_groups`), naming every equation
+    in it. Unlike :func:`equation_findings` it is used whoever the reader was: that two statements of one model
+    disagree is a fact about the plan against itself, which needs no other model to confirm it."""
+    out: list[str] = []
+    for names, group in consistency_groups(review.equations if review is not None else []):
+        what = "; ".join(
+            f"{v['id']} ({v['formula']}) disagrees with {v['conflicts_with'] or 'the rest of the plan'}"
+            f"{' (' + v['why'] + ')' if v['why'] else ''}" for v in group)
+        out.append(f"{' and '.join(names)} {'are' if len(names) > 1 else 'is'} not consistent with the rest of the plan "
+                   f"(its other equations or its checks' expected values), so the plan states one model more than one "
+                   f"way: {what}")
     return out
 
 
@@ -436,11 +490,15 @@ def equation_lines(record: dict[str, Any] | None, *, reviewer: str, research: bo
         return []
     n = record["total"]
     plural = "equation" if n == 1 else "equations"
+    # A conflict among the equations counts whoever read them, so it is said in both cases.
+    conflicts = [f"  - **{' and '.join(names)}** {'disagree' if len(names) > 1 else 'disagrees'} with the rest of the plan "
+                 "(its other equations or its checks' expected values), and the plan was asked to make them agree."
+                 for names, _g in consistency_groups(record["verdicts"])]
     if not record["read_by_other_model"]:
         below = (" Under research this keeps the result below *independently validated*." if research else "")
         return [f"- The model's {n} {plural} {'was' if n == 1 else 'were'} not read by another model "
                 f"({record['why']}): nobody but the model that wrote them has checked that each is the standard "
-                f"definition of its quantity.{below}"]
+                f"definition of its quantity.{below}", *conflicts]
     rows = [f"- The model's {n} {plural} {'was' if n == 1 else 'were'} read by {reviewer}, not the model that wrote "
             "them:"]
     for v in record["verdicts"]:
@@ -449,7 +507,7 @@ def equation_lines(record: dict[str, Any] | None, *, reviewer: str, research: bo
                         f"{' (' + v['why'] + ')' if v['why'] else ''}.")
         elif v["standard"]:
             rows.append(f"  - **{v['id']}** is the standard definition or a correct derivation.")
-    return rows
+    return [*rows, *conflicts]
 
 
 def plan_lines(review: Review | None, *, reviewer: str, planner: str, same_model: bool | None, research: bool,

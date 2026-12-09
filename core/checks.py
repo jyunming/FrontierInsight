@@ -455,6 +455,10 @@ CHECKS: tuple[Check, ...] = (
           'plan', 'model_judge', 'repair',
           "Equations of the plan's model that another model than the planner says are not the standard "
           "definition go into the one request to the plan; the planner's own reading does not count."),
+    Check('oracle_equation_consistency', 'core.oracle_review', 'consistency_findings',
+          'plan', 'model_judge', 'repair',
+          "Equations the reader says disagree with the plan's other equations or a check's expected value go into the "
+          'one request to the plan as one finding per conflict; counted whoever the reader was.'),
     Check('oracle_isolation_reader', 'core.oracle_review', 'isolation_findings',
           'plan', 'model_judge', 'repair',
           'Checks whose case another model says does not isolate what the measure claims go back to the plan; '

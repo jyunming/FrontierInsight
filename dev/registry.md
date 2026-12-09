@@ -180,7 +180,10 @@ same PR that adds, splits or renames one.
   also judges each check's case (`isolation_findings`, `isolation_record`, `ISOLATION_REQUEST`; objections used only from another model);
   the same call
   also reads the model's equations (`equations_of`, `equation_findings`, `equation_record`, `equation_lines`, used only
-  when the reader is another model; `never_looser` / `keep_every_equation` guard the plan's rewrite). Called by
+  when the reader is another model; `never_looser` / `keep_every_equation` guard the plan's rewrite); its per-equation
+  `consistent` verdict (`consistency_groups`, `consistency_findings`: a conflict between equations, or between an
+  equation and a check's expected value, is ONE finding with every equation id) counts whoever the reader was and goes
+  the same equation-rewrite path. Called by
   `Engine._review_oracles` from `_hold_oracle_forms` (one call; its findings share the one `plan_revise` request with
   the form requests; `.fi/oracle_review.json` keeps the answer and how far the look got, so a resume asks nothing
   again, and `core/rerun_from.py` moves it aside with the plan). The reviewer model is `provider.node_models.oracle_review`. Under `rigor_profile: research`,
