@@ -397,7 +397,7 @@ async def test_the_sections_shown_from_the_block_follow_a_change_without_a_finis
 GRID_FIT = {"seconds_per_setting": 2.0, "at_least": False, "settings": 12, "settings_that_fit": 6, "limit_s": 36.0,
             "search": False}
 GRID_STATE = {**FIT_STATE, "exec_result": {**FIT_STATE["exec_result"], "too_long_fit": GRID_FIT}}
-SMALLER_NOTE = {"id": "S9", "replaces": "every value of x", "because": "made smaller to fit the time FI measured",
+SMALLER_NOTE = {"id": "S9", "replaces": "every value of x", "because": "made smaller to fit the time; its own claim: 3 settings",
                 "effect": "the curve in x is coarser", "probe": "rerun at the dropped values of x and compare"}
 
 
@@ -405,7 +405,7 @@ def _grid_design() -> dict[str, Any]:
     design = _design()
     design["study_type"] = "measure"
     design["protocol"].pop("optimisation")
-    design["protocol"].update({"grid": {"x": [1, 2, 3, 4], "y": [10, 20, 30]}, "runs_per_setting": 1})
+    design["protocol"].update({"grid": {"x": [1, 2, 3, 4], "y": [10, 20, 30]}, "runs_per_setting": 4})
     return design
 
 
@@ -456,6 +456,22 @@ async def test_an_accepted_smaller_grid_is_recorded_with_its_entry(tmp_path: Pat
     after = path.read_text(encoding="utf-8")
     assert plan.raw_design_block(after)["protocol"]["grid"]["x"] == [1, 4]
     assert [e["id"] for e in _simplifications(after)] == ["S9"]
+    why = _simplifications(after)[0]["because"]
+    assert "FI's count: 12 settings -> 6, 4 runs each -> 4, 48 trials -> 24" in why, why
+    assert "made smaller to fit the time FI measured" not in why.replace("so it was made smaller to fit it", ""), \
+        "the model's own reason is dropped"
+
+
+@pytest.mark.asyncio
+async def test_a_runs_only_answer_is_taken_and_the_entry_states_fis_counts(tmp_path: Path) -> None:
+    eng, path, before = _grid_planned(tmp_path)
+    model = Scripted(eng, [{"protocol": {"runs_per_setting": 1, "simplifications": [SMALLER_NOTE]}}])
+    patch = await eng._node_evidence_gate(dict(GRID_STATE))
+    assert len(model.prompts) == 1 and patch["evidence_assessment"]["route"] == "redesign"
+    after = path.read_text(encoding="utf-8")
+    assert plan.raw_design_block(after)["protocol"]["runs_per_setting"] == 1
+    why = _simplifications(after)[0]["because"]
+    assert "FI's count: 12 settings -> 12, 4 runs each -> 1, 48 trials -> 12" in why, why
 
 
 @pytest.mark.asyncio
@@ -474,7 +490,8 @@ def test_what_counts_as_a_study_made_smaller_is_fi_own_count_of_settings_and_eva
     grid = {"x": [1, 2, 3, 4], "y": [10, 20]}
     assert _fit_made_smaller({"grid": grid}, {"grid": {"x": [1, 4], "y": [10, 20]}})
     assert not _fit_made_smaller({"grid": grid}, {"grid": grid})
-    assert not _fit_made_smaller({"grid": grid, "runs_per_setting": 8}, {"grid": grid, "runs_per_setting": 2}), "runs are not settings"
+    assert _fit_made_smaller({"grid": grid, "runs_per_setting": 8}, {"grid": grid, "runs_per_setting": 2}), "fewer trials"
+    assert not _fit_made_smaller({"grid": grid, "runs_per_setting": 2}, {"grid": {"x": [1], "y": [10]}, "runs_per_setting": 5})
     big = {"optimisation": {"evaluation_budget": {"starts": 4, "per_start": 60}}}
     small = {"optimisation": {"evaluation_budget": SMALLER}}
     assert _fit_made_smaller(big, small) and not _fit_made_smaller(small, big) and not _fit_made_smaller(big, big)

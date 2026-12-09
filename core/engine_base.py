@@ -2168,11 +2168,11 @@ def _fit_scope(fit: dict[str, Any], protocol: Any) -> _plan_scope.PartScope:
 
 
 def _fit_size(protocol: Any) -> dict[str, float]:
-    """What sets the number of settings of the study ``protocol`` as FI itself counts it, for telling whether an answer to
+    """What sets the size of the study ``protocol`` as FI itself counts it, for telling whether an answer to
     :func:`_fit_request` made the study smaller: ``settings`` = the settings of its grid (with its sub-studies, counted by
-    the reader the run uses); for a search, ``evaluations`` = the evaluations of the search
-    (:func:`core.optimisation_plan.evaluations`) and ``scan`` = those of its coarse scan. A part that is not there, or
-    cannot be counted, is left out."""
+    the reader the run uses), ``runs`` = the runs of each setting, ``trials`` = settings times runs; for a search,
+    ``evaluations`` = the evaluations of the search (:func:`core.optimisation_plan.evaluations`) and ``scan`` = those of
+    its coarse scan. A part that is not there, or cannot be counted, is left out."""
     protocol = protocol if isinstance(protocol, dict) else {}
     out: dict[str, float] = {}
     grid = _optimise_search.study_grid(protocol)
@@ -2181,7 +2181,9 @@ def _fit_size(protocol: Any) -> dict[str, float]:
     except (TypeError, ValueError):
         settings = 0.0
     if settings:
-        out["settings"] = settings
+        runs = protocol.get("runs_per_setting")
+        runs = float(runs) if isinstance(runs, (int, float)) and not isinstance(runs, bool) and runs > 0 else 1.0
+        out.update({"settings": settings, "runs": runs, "trials": settings * runs})
     block = protocol.get("optimisation")
     if isinstance(block, dict):
         try:  # the same count the run and its time estimate use
@@ -2196,10 +2198,9 @@ def _fit_size(protocol: Any) -> dict[str, float]:
 
 
 def _fit_made_smaller(before: Any, after: Any) -> bool:
-    """True when ``after`` (the protocol FI keeps after merging an answer) has fewer settings, or a search with fewer
-    evaluations, than ``before`` by FI's own count (:func:`_fit_size`), and none of those is higher. The entry that says
-    the study was made smaller is a claim about the settings, so a lower number of runs alone does not make it true. A
-    protocol FI cannot count at all is not judged here (True): it is asked as it was."""
+    """True when ``after`` (the protocol FI keeps after merging an answer) is lower than ``before`` in at least one of FI's
+    own counts (:func:`_fit_size`: settings, runs of each setting, trials, a search's evaluations and scan) and higher in
+    none. A protocol FI cannot count at all is not judged here (True): it is asked as it was."""
     was, now = _fit_size(before), _fit_size(after)
     if not was:
         return True
@@ -2208,18 +2209,48 @@ def _fit_made_smaller(before: Any, after: Any) -> bool:
     return bool(lower) and not higher
 
 
+_FIT_COUNT_WORDS = (("settings", "settings"), ("runs", "runs each"), ("trials", "trials"),
+                    ("evaluations", "search evaluations"), ("scan", "scan evaluations"))
+
+
+def _fit_count_sentence(before: Any, after: Any) -> str:
+    """FI's own count of what the plan's study was and is, as the size part of the entry that says it was made smaller:
+    ``"FI's count: 336 settings -> 336, 10 runs each -> 3, 3,360 trials -> 1,008"``. Nothing the plan's model wrote."""
+    was, now = _fit_size(before), _fit_size(after)
+    parts = [f"{was[k]:,.0f} {word} -> {now[k]:,.0f}" for k, word in _FIT_COUNT_WORDS if k in was and k in now]
+    return "FI's count: " + ", ".join(parts) if parts else ""
+
+
 def _fit_answer_taken(before: Any, kept: str, refused: Any = ()) -> str:
     """The plan text ``kept`` (``before`` is the plan's protocol as it was) once an answer to :func:`_fit_request` is merged,
-    or ``ValueError``: the entry that says the study was made smaller is written only for a plan whose study FI counts
-    smaller than it was (:func:`_fit_made_smaller`). An answer whose size parts FI's readers refused left the old study, so
-    it is refused with the readers' reasons (``refused``) and the plan's model is asked once more."""
+    or ``ValueError``. The answer is taken only when FI's own count of the kept plan is lower than it was
+    (:func:`_fit_made_smaller`); otherwise (the readers refused the size parts and the old study stayed) it is refused with
+    the readers' reasons (``refused``) and the plan's model is asked once more. In a plan that is taken, the ``because`` of
+    each new entry of the simplifications is written by FI from its counts (:func:`_fit_count_sentence`), the model's own
+    reason (which states sizes it counted itself) is dropped, so the size the plan, the paper and the quality report state
+    is always FI's count."""
     now = (_plan.raw_design_block(kept) or {}).get("protocol")
-    if _fit_made_smaller(before, now):
+    if not _fit_made_smaller(before, now):
+        counted = ", ".join(f"{k} {v:g}" for k, v in _fit_size(now).items())
+        why = " ".join(str(r) for r in refused or ())
+        raise ValueError("the study is not smaller than before in what FI counts of it" + (f" ({counted})" if counted else "")
+                         + (f"; what could not be read: {why}" if why else ""))
+    sentence = _fit_count_sentence(before, now)
+    old = (before.get("simplifications") if isinstance(before, dict) else None) or []
+    old_ids = {str(e.get("id")) for e in old if isinstance(e, dict)}
+    if not sentence or not any(isinstance(e, dict) and str(e.get("id")) not in old_ids
+                               for e in (now or {}).get("simplifications") or []):
         return kept
-    counted = ", ".join(f"{k} {v:g}" for k, v in _fit_size(now).items())
-    why = " ".join(str(r) for r in refused or ())
-    raise ValueError("the study is not smaller than before in what FI counts of it" + (f" ({counted})" if counted else "")
-                     + (f"; what could not be read: {why}" if why else ""))
+
+    def fixed(design: dict[str, Any]) -> dict[str, Any]:
+        protocol = dict(design.get("protocol") or {})
+        protocol["simplifications"] = [
+            {**e, "because": "the study did not fit the time FI measured, so it was made smaller to fit it. " + sentence}
+            if isinstance(e, dict) and str(e.get("id")) not in old_ids else e for e in protocol.get("simplifications") or []]
+        return {**design, "protocol": protocol}
+
+    edited = _plan.edit_design_block(kept, fixed)
+    return _plan.refresh_optimisation_section(_plan.refresh_model_section(edited)) if edited else kept
 
 
 #: The source and the approver of the change FI makes to a frozen protocol whose search's objective did not move.
