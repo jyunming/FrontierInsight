@@ -2167,6 +2167,61 @@ def _fit_scope(fit: dict[str, Any], protocol: Any) -> _plan_scope.PartScope:
                                  entries={"simplifications": _plan_scope.EntryScope("id", frozenset(), True)})
 
 
+def _fit_size(protocol: Any) -> dict[str, float]:
+    """What sets the number of settings of the study ``protocol`` as FI itself counts it, for telling whether an answer to
+    :func:`_fit_request` made the study smaller: ``settings`` = the settings of its grid (with its sub-studies, counted by
+    the reader the run uses); for a search, ``evaluations`` = the evaluations of the search
+    (:func:`core.optimisation_plan.evaluations`) and ``scan`` = those of its coarse scan. A part that is not there, or
+    cannot be counted, is left out."""
+    protocol = protocol if isinstance(protocol, dict) else {}
+    out: dict[str, float] = {}
+    grid = _optimise_search.study_grid(protocol)
+    try:
+        settings = float(_optimise_search.grid_size(grid)) if grid else 0.0
+    except (TypeError, ValueError):
+        settings = 0.0
+    if settings:
+        out["settings"] = settings
+    block = protocol.get("optimisation")
+    if isinstance(block, dict):
+        try:  # the same count the run and its time estimate use
+            search, scan = _optim.evaluations(block)
+        except (TypeError, ValueError, KeyError):
+            search, scan = None, 0
+        if search is not None:
+            out["evaluations"] = float(search)
+        if scan:
+            out["scan"] = float(scan)
+    return out
+
+
+def _fit_made_smaller(before: Any, after: Any) -> bool:
+    """True when ``after`` (the protocol FI keeps after merging an answer) has fewer settings, or a search with fewer
+    evaluations, than ``before`` by FI's own count (:func:`_fit_size`), and none of those is higher. The entry that says
+    the study was made smaller is a claim about the settings, so a lower number of runs alone does not make it true. A
+    protocol FI cannot count at all is not judged here (True): it is asked as it was."""
+    was, now = _fit_size(before), _fit_size(after)
+    if not was:
+        return True
+    lower = [k for k in was if k in now and now[k] < was[k]]
+    higher = [k for k in was if k in now and now[k] > was[k]]
+    return bool(lower) and not higher
+
+
+def _fit_answer_taken(before: Any, kept: str, refused: Any = ()) -> str:
+    """The plan text ``kept`` (``before`` is the plan's protocol as it was) once an answer to :func:`_fit_request` is merged,
+    or ``ValueError``: the entry that says the study was made smaller is written only for a plan whose study FI counts
+    smaller than it was (:func:`_fit_made_smaller`). An answer whose size parts FI's readers refused left the old study, so
+    it is refused with the readers' reasons (``refused``) and the plan's model is asked once more."""
+    now = (_plan.raw_design_block(kept) or {}).get("protocol")
+    if _fit_made_smaller(before, now):
+        return kept
+    counted = ", ".join(f"{k} {v:g}" for k, v in _fit_size(now).items())
+    why = " ".join(str(r) for r in refused or ())
+    raise ValueError("the study is not smaller than before in what FI counts of it" + (f" ({counted})" if counted else "")
+                     + (f"; what could not be read: {why}" if why else ""))
+
+
 #: The source and the approver of the change FI makes to a frozen protocol whose search's objective did not move.
 #: The source and the approver of the change FI makes to a frozen protocol when the study did not fit the time allowed.
 _FIT_SOURCE = "FI: the study did not fit the time allowed"

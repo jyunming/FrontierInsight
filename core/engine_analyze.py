@@ -11,7 +11,8 @@ from .engine_base import (  # noqa: F401
     _STOPPED_BEFORE_THE_STUDY, _UNPLACED_FINDING, _aggregate_result_json_replicates,
     _analysis_frame, _code_findings, _code_project, _code_reach, _code_review, _compact_result_json_block, _controls,
     _cross_check_items, _elide_value_lists, _evidence_gate_rule, _figure_list_for_prompt, _finding_repair,
-    _fit_request, _fit_scope, _flat_fact_sentence, _flat_moved, _flat_request, _format_clarify, _format_lit, _frozen,
+    _fit_answer_taken, _fit_request, _fit_scope, _flat_fact_sentence, _flat_moved, _flat_request, _format_clarify,
+    _format_lit, _frozen,
     _function_steps, _gate_inputs, _is_degenerate_result, _is_preliminary_memory, _load_persona_prefix,
     _numeric, _one_line, _oracle, _pairs, _parse_json_lenient, _pick_up_user_dropped_datasets, _plan, _receipts,
     _replicate_assertions, _replicate_metric_kinds, _rerun_check, _rerun_from, _run_manifest,
@@ -846,10 +847,14 @@ class AnalyzeStageMixin:
             try:
                 plan_file = _plan.plan_path(self.quest_root)
                 fit = (state.get("exec_result") or {}).get("too_long_fit")
+                before = (_plan.raw_design_block(plan_file.read_text(encoding="utf-8")) or {}).get("protocol")
+
+                def made_smaller(text: str, before: Any = before) -> str:
+                    return _fit_answer_taken(before, text, getattr(self, "_answer_refused", None))
+
                 done = await self._revise_plan_parts(
                     str(parsed["fit_request"]), plan_file, by="engine",
-                    scope=_fit_scope(fit if isinstance(fit, dict) else {},
-                                     (_plan.raw_design_block(plan_file.read_text(encoding="utf-8")) or {}).get("protocol")),
+                    scope=_fit_scope(fit if isinstance(fit, dict) else {}, before), finish=made_smaller,
                     note="a study that fits the time FI measured, asked by FI")
                 fitted = f"plan.md was rewritten (version {(done or {}).get('version')}) to fit the time FI measured"
                 self._log.warning("[evidence_gate] %s; the new design is timed again before it runs", _one_line(fitted, 300))
