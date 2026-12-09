@@ -1830,7 +1830,8 @@ class RunChecksMixin:
             grouping_done = False
             return True
 
-        for _round in range(3 + MAX_RESIZES):
+        # A study without a commission keeps its three rounds; each re-size of a commissioned one adds the round that times it.
+        for _round in range(3 + (MAX_RESIZES if commissioned else 0)):
             if _round:
                 hard_s = self._time_left_s()
                 by_topic = topic_s is not None and topic_s < hard_s
