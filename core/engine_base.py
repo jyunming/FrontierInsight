@@ -2271,6 +2271,221 @@ def _fit_answer_taken(before: Any, kept: str, refused: Any = ()) -> str:
     return _plan.refresh_optimisation_section(_plan.refresh_model_section(edited)) if edited else kept
 
 
+#: The parts of a commissioned study's plan its re-size may change (core/run_checks.py ``_resize_commissioned``): what sets
+#: the number of settings and of runs. The constants and the numerical settings are not among them: the code was written
+#: and checked with them before the study was timed.
+_RESIZE_PARTS = ("grid", "sub_studies", "in_each_run", "runs_per_setting")
+#: The note of the plan version a re-size writes; FI counts the re-sizes of a study from these versions.
+RESIZE_NOTE = "a commissioned study made smaller to the time FI measured, asked by FI"
+
+
+def _resize_scope(protocol: Any) -> _plan_scope.PartScope:
+    """The parts the re-size of a commissioned study may change (:data:`_RESIZE_PARTS` the protocol has) and a new entry of
+    the simplifications saying what was made smaller."""
+    protocol = protocol if isinstance(protocol, dict) else {}
+    return _plan_scope.PartScope(parts=tuple(k for k in _RESIZE_PARTS if k in protocol),
+                                 entries={"simplifications": _plan_scope.EntryScope("id", frozenset(), True)})
+
+
+def _is_number(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _resize_values_problem(where: str, was: Any, now: Any) -> str:
+    """Why the values ``now`` of one setting are not a smaller set of its values ``was``, or ``""``: no more values than
+    it had, at least two when it had two or more, numbers within the range it had, and every named value it had (a named
+    value is one side of a comparison the study makes; only a number swept over a range takes fewer values)."""
+    was = list(was) if isinstance(was, (list, tuple)) else [was]
+    now = list(now) if isinstance(now, (list, tuple)) else [now]
+    if len(now) > len(was):
+        return f"{where} has {len(now)} values, more than the {len(was)} it had"
+    if not all(_is_number(v) for v in was):
+        kept = {json.dumps(v, sort_keys=True, default=str) for v in now}
+        lost = [v for v in was if json.dumps(v, sort_keys=True, default=str) not in kept]
+        if lost:
+            return (f"{where} leaves out {', '.join(str(v) for v in lost)}: a named value is one side of a comparison the "
+                    "study makes, so every named value stays; only a number swept over a range takes fewer values")
+    if len(was) >= 2 and len({json.dumps(v, sort_keys=True, default=str) for v in now}) < 2:
+        return (f"{where} had {len(was)} values and keeps {len(now)}: a setting the study varies keeps at least two values, "
+                "so the comparison along it is still made")
+    if all(_is_number(v) for v in was) and all(_is_number(v) for v in now):
+        lo, hi = min(was), max(was)
+        tol = 1e-9 * max(1.0, abs(lo), abs(hi))
+        outside = [v for v in now if v < lo - tol or v > hi + tol]
+        if outside:
+            return (f"{where} takes {', '.join(f'{v:g}' for v in outside)}, outside the range it had ({lo:g} to {hi:g}): "
+                    "fewer values are spread over the same range")
+        return ""
+    known = {json.dumps(v, sort_keys=True, default=str) for v in was}
+    new = [v for v in now if json.dumps(v, sort_keys=True, default=str) not in known]
+    if new:
+        return f"{where} takes {', '.join(str(v) for v in new)}, which it did not have: it keeps only values it had"
+    return ""
+
+
+def _resize_problems(before: Any, after: Any) -> list[str]:
+    """What the re-size ``after`` (the protocol FI keeps once the answer is merged) loses of what the study ``before``
+    compares, by FI's own reading: a setting of the grid left out or added, a varied setting cut to one value or given
+    values it did not have, a sub-study left out or varying different settings, a sub-study given a ``levels`` key (FI does
+    not read one), a list of values each run goes through renamed or longer, runs per setting below the plan's minimum.
+    Empty when the re-size keeps every comparison (fewer values per setting, never fewer settings)."""
+    before = before if isinstance(before, dict) else {}
+    after = after if isinstance(after, dict) else {}
+    out: list[str] = []
+    was, now = before.get("grid"), after.get("grid")
+    if isinstance(was, dict) and isinstance(now, dict):
+        gone = [k for k in was if k not in now]
+        added = [k for k in now if k not in was]
+        if gone:
+            out.append("`protocol.grid` leaves out " + ", ".join(f"`{k}`" for k in gone)
+                       + ": every setting of the grid stays, with fewer values")
+        if added:
+            out.append("`protocol.grid` adds " + ", ".join(f"`{k}`" for k in added) + ", which the study did not have")
+        flagged = {k: p for k in was if k in now if (p := _resize_values_problem(f"`protocol.grid` `{k}`", was[k], now[k]))}
+        out += list(flagged.values())
+        for k, values in _kept_values(before).items():
+            listed = now.get(k) if isinstance(now.get(k), list) else [now.get(k)]
+            lost = [v for v in values if k in now and v not in listed]
+            if lost and k not in flagged:
+                out.append(f"`protocol.grid` `{k}` leaves out {', '.join(str(v) for v in lost)}, which the plan's controls "
+                           "or comparisons run at: it stays")
+    subs_was = [s for s in before.get("sub_studies") or [] if isinstance(s, dict)]
+    subs_now = [s for s in after.get("sub_studies") or [] if isinstance(s, dict)]
+    if subs_was:
+        def varied(sub: dict[str, Any]) -> frozenset[str]:
+            return frozenset(str(a) for a in sub.get("vary") or [] if isinstance(sub.get("vary"), list))
+
+        left = [varied(s) for s in subs_now]
+        for sub in subs_was:
+            if varied(sub) in left:
+                left.remove(varied(sub))
+            else:
+                out.append(f"the sub-study `{sub.get('name') or '?'}`, which varies "
+                           + ", ".join(f"`{a}`" for a in sorted(varied(sub))) + ", is left out or varies other settings: "
+                           "every sub-study stays and varies what it varied")
+    if any("levels" in s for s in subs_now):
+        out.append("a sub-study has a `levels` key, which FI does not read: a sub-study's values are the grid's values")
+    inside_was, inside_now = before.get("in_each_run"), after.get("in_each_run")
+    if isinstance(inside_was, dict) and inside_was:
+        inside_now = inside_now if isinstance(inside_now, dict) else {}
+        if set(inside_now) != set(inside_was):
+            out.append("`protocol.in_each_run` names " + ", ".join(f"`{k}`" for k in sorted(inside_now) or ["nothing"])
+                       + " where the plan has " + ", ".join(f"`{k}`" for k in sorted(inside_was))
+                       + ": each list keeps its name and gets no longer")
+        out += [p for k in inside_was if k in inside_now
+                if (p := _resize_values_problem(f"`protocol.in_each_run` `{k}`", inside_was[k], inside_now[k]))]
+    elif isinstance(inside_now, dict) and inside_now:
+        out.append("`protocol.in_each_run` is new: nothing of the grid moves inside a run")
+    least = before.get("min_runs_per_setting")
+    runs = after.get("runs_per_setting")
+    if _is_number(least) and _is_number(runs) and runs < least:
+        out.append(f"`protocol.runs_per_setting` is {runs:g}, below the plan's minimum of {least:g}")
+    return out
+
+
+def _resize_answer_taken(before: Any, kept: str, refused: Any = ()) -> str:
+    """The plan text ``kept`` once the re-size of a commissioned study is merged (``before``: its protocol as it was), or
+    ``ValueError`` with FI's reasons: the re-size must keep every comparison (:func:`_resize_problems`) and be smaller in
+    FI's own count (:func:`_fit_answer_taken`, which also writes the entry that records the cut)."""
+    now = (_plan.raw_design_block(kept) or {}).get("protocol")
+    problems = _resize_problems(before, now)
+    if problems:
+        why = " ".join(str(r) for r in refused or ())
+        raise ValueError("the re-sized study does not keep what the study compares: " + "; ".join(problems)
+                         + (f"; what could not be read: {why}" if why else ""))
+    return _fit_answer_taken(before, kept, refused)
+
+
+def _kept_values(protocol: Any) -> dict[str, list[Any]]:
+    """``{setting of the grid: the values the plan's own records run it at}``: the values of a setting the plan's controls
+    run at (``setting``) and the values a declared comparison compares (``comparisons``: ``across`` a setting of the grid,
+    its ``values``). A re-size keeps them in the grid (:func:`_resize_problems`)."""
+    protocol = protocol if isinstance(protocol, dict) else {}
+    grid = protocol.get("grid") if isinstance(protocol.get("grid"), dict) else {}
+    out: dict[str, list[Any]] = {}
+
+    def keep(axis: Any, value: Any) -> None:
+        values = grid.get(axis) if isinstance(grid.get(axis), list) else [grid.get(axis)]
+        if axis in grid and value in values and value not in out.setdefault(axis, []):
+            out[axis].append(value)
+
+    for control in protocol.get("controls") or []:
+        setting = control.get("setting") if isinstance(control, dict) else None
+        for k, v in (setting or {}).items() if isinstance(setting, dict) else ():
+            keep(k, v)
+    for comparison in protocol.get("comparisons") or []:
+        if isinstance(comparison, dict) and isinstance(comparison.get("values"), list):
+            for v in comparison["values"]:
+                keep(comparison.get("across"), v)
+    return {k: v for k, v in out.items() if v}
+
+
+def _resize_request(why: str, fit: dict[str, Any], protocol: Any, *, base: Any = None, ratios: Any = None,
+                    at_once: int = 1, slowdown: float = 1.0, commission: str = "", again: str = "") -> str:
+    """The request to the plan's model to re-size a commissioned study that does not fit the time FI measured
+    (core/run_checks.py ``_resize_commissioned``): :func:`_fit_request`, then FI's cost in units a re-size cannot move
+    (the start of a setting and one run of it, from FI's timing of the base setting ``base``, a
+    :class:`core.run_estimate.Probe`), the values FI measured to be dearest (``ratios``, ``Estimate.ratios``), the rules
+    FI's readers hold the answer to (:func:`_resize_problems`: every setting and every named value stays, the sub-studies,
+    the values the controls and comparisons run at), and the commission's block. The topic's list of what stays varied
+    (``kept`` of :func:`_fit_request`, at least two values each) is not given: the rules keep more. ``again``: FI's timing
+    of the re-sized study, when it is asked a second time."""
+    protocol = protocol if isinstance(protocol, dict) else {}
+    runs = protocol.get("runs_per_setting")
+    lines = ["This study is commissioned, so FI does not leave any of its settings out on its own: you make it smaller "
+             "once, by the rules below, and FI counts what you send and times the new study again before it runs. A study "
+             "that still does not fit is handed back."]
+    fixed = getattr(base, "fixed_s", None)
+    per = getattr(base, "per_trial_s", None)
+    if _is_number(per) and per > 0:
+        cell = ", ".join(f"{k}={v}" for k, v in (getattr(base, "cell", None) or {}).items())
+        cost = (f"FI's timing at the setting {cell}: about {max(0.0, float(fixed or 0.0)):.3g} s to start a setting, and about "
+                f"{float(per):.3g} s for each run of it (one trial, with every value it goes through inside the run)")
+        if _is_number(runs):
+            cost += (f"; with {int(runs)} runs a setting there takes about "
+                     f"{max(0.0, float(fixed or 0.0)) + int(runs) * float(per):.3g} s on its own")
+        if at_once > 1:
+            cost += f". {at_once} settings run at the same time, each about {slowdown:.1f} times slower than alone"
+        lines.append(cost + ". The study takes about its settings times (the start plus its runs times one run), shared "
+                     "over the settings that run at the same time: fewer runs per setting leave room for more settings.")
+    dear = sorted(((float(r), str(axis), str(value)) for axis, values in (ratios or {}).items() if isinstance(values, dict)
+                   for value, r in values.items() if _is_number(r) and float(r) >= 1.5), reverse=True)[:6]
+    if dear:
+        lines.append("The values FI measured to cost the most, as times the cost of that setting: "
+                     + "; ".join(f"`{axis}` = {value}: {r:.3g} times" for r, axis, value in dear) + ".")
+    inside = protocol.get("in_each_run") if isinstance(protocol.get("in_each_run"), dict) else {}
+    if inside:
+        lines.append("Each run goes through every value of " + ", ".join(
+            f"`{k}` ({len(v) if isinstance(v, list) else 1} values)" for k, v in inside.items())
+            + ", so a run's time grows with them: give them fewer values, or keep them; never more, and no setting of the "
+            "grid moves into them (FI times the new study again, so a cost moved inside a run is counted).")
+    rules = ["Keep every setting of `protocol.grid` and every named value it has: a named value (a form, a direction, a "
+             "case) is one side of a comparison the study makes. Only a number swept over a range takes fewer values, "
+             "spread over the same range: a numbered setting with two or more values keeps at least two, and takes no "
+             "value outside its range. Add no setting."]
+    if protocol.get("sub_studies"):
+        rules.append("Keep every sub-study and the settings it varies (`vary`). Each sub-study holds every other setting of "
+                     "the grid that has several values at one value the grid keeps (`hold`), and every value the grid "
+                     "keeps is run by some sub-study. A sub-study has no `levels` key (FI does not read one): its values "
+                     "are the grid's.")
+    kept_values = _kept_values(protocol)
+    if kept_values:
+        rules.append("Keep in the grid the values the plan's controls and comparisons run at: "
+                     + "; ".join(f"`{k}` = {', '.join(str(v) for v in vs)}" for k, vs in kept_values.items()) + ".")
+    if _is_number(runs):
+        least = protocol.get("min_runs_per_setting")
+        rules.append("`runs_per_setting` may go down" + (f", not below the plan's minimum of {least:g}"
+                                                         if _is_number(least) else "") + ".")
+    rules.append("Do not change the constants or the numerical settings: the code was written and checked with them.")
+    text = _fit_request(why, fit)
+    if again:
+        text = again.rstrip() + "\n\n" + text
+    return (text + "\n\n" + "\n".join(lines) + "\n\nRules FI holds the new study to (an answer that breaks one is not "
+            "used):\n" + "\n".join(f"- {r}" for r in rules)
+            + (f"\n\nWhat the commission fixes (every comparison it asks for stays in the study):\n{commission.strip()}"
+               if commission.strip() else ""))
+
+
 #: The source and the approver of the change FI makes to a frozen protocol whose search's objective did not move.
 #: The source and the approver of the change FI makes to a frozen protocol when the study did not fit the time allowed.
 _FIT_SOURCE = "FI: the study did not fit the time allowed"
@@ -2575,7 +2790,7 @@ Also add a design key `protocol` (a sibling of `hypothesis`, NOT inside `plan`).
   "in_each_run": {"<what ONE run goes through all of together: the conditions one fit spans (every dose of one dose-response fit, say), or alternative methods applied to the same simulated data (two estimators of one quantity)>": [<all its values; a quantity the run returns is a `metrics` entry, never a value here>]},
   "numerical_settings": {"<each numerical resolution of the simulation, named as the code names it: a sampling density, a step, a mesh size, a number of points>": {"search": <the one value the study runs at>, "check": [<finer values FI runs the headline results again at>], "finer": "<smaller | larger>", "unit": "<its unit, e.g. nm or s; leave out for a count>"}},
   "runs_per_setting": <a whole number: stochastic runs or samples per setting; leave out for a deterministic study>,
-  "min_runs_per_setting": <the fewest runs per setting that still answer the question; when the study would not finish in time FI lowers the runs toward it and keeps every setting; only the topic's own time limit may take them below it (down to 10), and the paper then says so; leave out for a deterministic study>,
+  "min_runs_per_setting": <the fewest runs per setting that still answer the question; when the study would not finish in time FI lowers the runs toward it and keeps every setting (a commissioned study is instead made smaller once by you, told the time FI measured); only the topic's own time limit may take them below it (down to 10), and the paper then says so; leave out for a deterministic study>,
   "thresholds": {"<name>": <value>},
   "constants": {"<name>": <value>},
   "seed_policy": "<how randomness is seeded: one independent stream per setting and run, or say why streams are shared>",

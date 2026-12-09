@@ -211,6 +211,9 @@ SEARCH_SAMPLE_DESIGNS = 3
 #: commissioned studies in 2026-12: the analysis 1-2 min, the paper's own work 6-8 min, apart from its clean try of
 #: code/, which is held to the time still left: ``Engine._check_code_project``).
 WRITING_RESERVE_S = 600.0
+#: How many times a commissioned study that does not fit is given back to the plan to be made smaller
+#: (:meth:`RunChecksMixin._resize_commissioned`): once, and once more with FI's timing of the first answer.
+MAX_RESIZES = 2
 #: The least time the rehearsal of a search's order of requests gets when the timing has spent its share: well under a
 #: second for most searches; one stopped early is scaled from the part it reached (:func:`_search_rounds`).
 REHEARSAL_AT_LEAST_S = 5.0
@@ -1715,7 +1718,10 @@ class RunChecksMixin:
         """Before the protocol is frozen and the study starts: time a few real trials, add them up, and compare the total with
         ``execution.timeout_s``. Fits (or cannot be timed): go on, saying so in one line. Does not fit: FI lowers the runs per
         setting itself (no model is asked, every setting is kept, never below the fewest runs the plan states), times the
-        shorter run again, and when it still would not fit returns the quest's stop (no paper). ``None`` to go on.
+        shorter run again, and when it still would not fit returns the quest's stop (no paper). ``None`` to go on. A
+        commissioned grid is not made smaller by FI: its plan is asked to make it smaller (:meth:`_resize_commissioned`,
+        before the speed-up when fewer than one in ten settings fit) and the answer is timed again; one that still does not
+        fit is handed back.
 
         Only the trial contract is timed, and only before the first freeze: a frozen protocol cannot be changed, a search for
         the best design or a cluster job has its own limits, and a resume of a run that already fits is not timed again."""
@@ -1801,7 +1807,30 @@ class RunChecksMixin:
         if float(prior.get("once_s") or 0.0) > 0:  # a resume times on the cache the earlier session filled
             once_seen = _estimate.Estimate(seconds=0.0, at_least=False, complete=True, cells=0, trials=0,
                                            once_s=float(prior["once_s"]), once_axes=list(prior.get("once_axes") or []))
-        for _round in range(3):
+        # A commissioned grid is never cut by FI: when it does not fit, the plan is asked to make it smaller instead
+        # (_resize_commissioned), and the answer is timed again in the next round, as a first design is.
+        commissioned = (getattr(self.config, "commission", None) is not None  # type: ignore[attr-defined]
+                        and isinstance(runner, _trial_runner.TrialsRunner))
+
+        resize_refused = False  # an ask whose answer could not be used is not asked again: the study is handed back
+
+        async def resized(est: _estimate.Estimate, limit_s: float, probes: list[Any], inside: Any) -> bool:
+            nonlocal grouping_done, resize_refused
+            if not commissioned or resize_refused:
+                return False
+            taken = await self._resize_commissioned(state, est, limit_s, probes)
+            if not taken:
+                resize_refused = taken is False
+                return False
+            # The new study is timed as a new one: what each run goes through may have changed (a cached timing of a
+            # setting holds only for the same runs), and it gets the timing's own allowance again.
+            if _in_run.of(self._protocol_block(state) or {}) != inside:  # type: ignore[attr-defined]
+                cached.clear()
+            self._pilot_spent = 0.0
+            grouping_done = False
+            return True
+
+        for _round in range(3 + MAX_RESIZES):
             if _round:
                 hard_s = self._time_left_s()
                 by_topic = topic_s is not None and topic_s < hard_s
@@ -1865,6 +1894,14 @@ class RunChecksMixin:
                                                                  slowdown=slowdown), once_seen)
             # The timings are kept term by term (core/cost_model.py), not only their total; nothing reads them back yet.
             _cost_model.keep_measured(self.quest_root, probes=probes, est=est, slowdown=slowdown, limit_s=limit_s, key=key)  # type: ignore[attr-defined]
+            if commissioned and _estimate.known_too_long(est, limit_s):
+                # Fewer than one in ten settings fit: the plan has to make the study smaller whatever a speed-up or settings
+                # sharing processes would save, so it is asked first (on the time left now, after the timing), and those
+                # run on the smaller study if it needs them.
+                now_s = self._time_left_s()
+                now_s = min(float(topic_s), now_s) if topic_s is not None else now_s
+                if _estimate.few_fit(self._what_fits(est, now_s)) and await resized(est, now_s, probes, inside):
+                    continue
             if not speed_done and not cut_done and isinstance(runner, _trial_runner.TrialsRunner):
                 # After the correctness checks and before the study is sized: a study that does not fit is sped up before it
                 # is cut, and one that fits only when it is long (core/improve_speed.py); a kept speed-up is timed again.
@@ -1931,6 +1968,8 @@ class RunChecksMixin:
                     _estimate.write_record(self.quest_root, {**base, "fits": False, "reduced": reduced})  # type: ignore[attr-defined]
                     await self._settle_plan_sources(state, protocol=self._draft_protocol(state))  # type: ignore[attr-defined]
                     continue  # the fewer runs are timed again, then the study is cut at what FI lists
+            if oversized and await resized(est, hard_s, probes, inside):
+                continue
             if oversized:
                 fits_in = self._what_fits(est, hard_s)
                 reach = int(fits_in["settings_that_fit"]) if fits_in else _optimise_search.MAX_LISTED_SETTINGS
@@ -2014,11 +2053,15 @@ class RunChecksMixin:
                         _estimate.write_record(self.quest_root, {**base, "fits": False, "over_topic_limit": {"note": note}})  # type: ignore[attr-defined]
                         return None
             if fit is None:
+                if await resized(est, hard_s, probes, inside):
+                    continue
                 text = self._too_long_text(est, hard_s)
                 return self._cut_grid(state, runner, est, hard_s, probes, base=base, detail=text, stop_text=text)
             note = self._lower_the_runs(state, runs, fit, est, limit_s, grid, protocol, topic=by_topic, over_topic=over_topic,
                                         unconfirmed=unconfirmed)
             if note is None:
+                if await resized(est, hard_s, probes, inside):
+                    continue
                 text = self._too_long_text(est, hard_s)
                 return self._cut_grid(state, runner, est, hard_s, probes, base=base, detail=text, stop_text=text)
             cut_done = True
@@ -2824,7 +2867,8 @@ class RunChecksMixin:
         (no request to the plan's model). The record of it (the plain note the paper states, the precision those runs give,
         and whether they are fewer than the plan's minimum), or ``None`` when plan.md could not be changed. ``topic``: the
         limit is the one the topic states; ``over_topic``: why that limit cannot be met even so (the run then has the plan's
-        minimum and is over it). ``None`` for a commissioned study, whose runs FI never lowers (it is handed back)."""
+        minimum and is over it). ``None`` for a commissioned study, whose runs FI never lowers on its own: its plan is asked
+        to make the study smaller instead (:meth:`_resize_commissioned`)."""
         if getattr(self.config, "commission", None) is not None:  # type: ignore[attr-defined]
             return None
         fewer = int(fit.runs)
@@ -2881,6 +2925,75 @@ class RunChecksMixin:
                 # why the run is over the topic's limit: sized to the plan's minimum (no fewer runs meet it), or, set when the
                 # cut is timed again, still over it after the cut (_size_the_run)
                 "over_topic_limit": "at_plan_minimum" if over_topic else False}
+
+    def _resizes_done(self) -> int:
+        """How many times the plan of this commissioned study was made smaller by :meth:`_resize_commissioned`, from
+        plan.md's own versions (so a resume counts what an earlier session asked)."""
+        from .engine_base import RESIZE_NOTE
+
+        return sum(1 for row in _plan.history(self.quest_root)  # type: ignore[attr-defined]
+                   if str(row.get("by")) == "engine" and str(row.get("note") or "") == RESIZE_NOTE)
+
+    async def _resize_commissioned(self, state: Any, est: _estimate.Estimate, limit_s: float,
+                                   probes: list[Any]) -> bool | None:
+        """A commissioned grid FI's timing says does not fit ``limit_s``: FI does not leave any of its settings out on its own
+        (a commission's study is not FI's to cut), so the plan's model is asked to make it smaller, told what FI measured
+        (:func:`core.engine_base._resize_request`: the settings that fit, the cost of starting a setting and of one run of
+        it, the dearest values, the rules its answer is held to, the commission's block). The answer is merged into plan.md
+        only when FI's own reading keeps every comparison and counts it smaller (:func:`core.engine_base._resize_answer_taken`;
+        a refused answer is asked once more with FI's reason), and the caller times the new study again before anything runs.
+        At most :data:`MAX_RESIZES` times (the second told FI's timing of the first answer), on the first design, before the
+        freeze, and only when at least one setting fits. ``True`` when plan.md was rewritten, ``False`` when the plan was
+        asked and no answer could be used (it is not asked again), ``None`` when it was not asked."""
+        from .engine_base import (_RESIZE_PARTS, RESIZE_NOTE, _fit_count_sentence, _resize_answer_taken, _resize_request,
+                                  _resize_scope)
+
+        done = self._resizes_done()
+        path = _plan.plan_path(self.quest_root)  # type: ignore[attr-defined]
+        fit = self._what_fits(est, limit_s)
+        if (getattr(self.config, "commission", None) is None or done >= MAX_RESIZES or not fit  # type: ignore[attr-defined]
+                or int((state or {}).get("iteration", 0) or 0) > 0 or _frozen.load(self.quest_root) is not None  # type: ignore[attr-defined]
+                or not path.is_file() or not _estimate.one_fits(_estimate.cheapest_setting_s(probes), limit_s)):
+            return None
+        try:
+            before = (_plan.raw_design_block(path.read_text(encoding="utf-8")) or {}).get("protocol")
+        except OSError:
+            return None
+        if not isinstance(before, dict):
+            return None
+        why = self._over_text(est, limit_s, fit)
+        try:
+            block = self._commission_block(state)  # type: ignore[attr-defined]
+        except Exception:  # noqa: BLE001 -- the request goes without the commission's block
+            block = ""
+        again = (f"FI timed the smaller study you gave before: {why}. Make it smaller again, by the same rules."
+                 if done else "")
+        request = _resize_request(why, fit, before, base=next((p for p in probes if p.axis is None), None),
+                                  ratios=est.ratios, at_once=est.at_once, slowdown=est.slowdown,
+                                  commission=block, again=again)
+
+        def finish(text: str) -> str:
+            return _resize_answer_taken(before, text, getattr(self, "_answer_refused", None))
+
+        self._log.warning("[execute] %s; FI asks the plan to make the commissioned study smaller to the time it measured "  # type: ignore[attr-defined]
+                          "(%d of %d)", why, done + 1, MAX_RESIZES)
+        print("[FI] The study does not fit the time it has; FI asks the plan to make it smaller to the time it measured, "
+              "and times the smaller study before it runs.")
+        try:
+            written = await self._revise_plan_parts(request, path, by="engine", scope=_resize_scope(before),  # type: ignore[attr-defined]
+                                                    finish=finish, note=RESIZE_NOTE)
+            after = (_plan.raw_design_block(path.read_text(encoding="utf-8")) or {}).get("protocol")
+        except Exception as exc:  # noqa: BLE001 -- the study stays as it was and is handed back
+            self._log.warning("[execute] the plan's answer to make the study smaller could not be used (%s)",  # type: ignore[attr-defined]
+                              " ".join(str(exc).split())[:600])
+            return False
+        after = after if isinstance(after, dict) else {}
+        # The smaller study is the design the run, its freeze and the step's record hold (_design_after_sizing).
+        self._sized_protocol = {**(getattr(self, "_sized_protocol", None) or {}),
+                                **{k: after[k] for k in (*_RESIZE_PARTS, "simplifications") if k in after}}
+        self._log.warning("[execute] plan.md was made smaller (version %s): %s; FI times the smaller study again",  # type: ignore[attr-defined]
+                          (written or {}).get("version"), _fit_count_sentence(before, after))
+        return True
 
     async def _time_finer_check(self, block: dict[str, Any], state: Any, runner: Any, python: Any, env: Any, *,
                                 deterministic: bool, thresholds: Any, inside: Any, left_s: float,
@@ -4418,17 +4531,20 @@ class RunChecksMixin:
         """A grid study FI's timing says does not fit, after every speed-up: ``None`` to go on, cut at the time limit
         (:meth:`_run_up_to_the_limit`), else the quest's stop. When fewer than :data:`core.run_estimate.FEW_FIT_SHARE` of its
         settings fit and the plan has not been asked yet (:meth:`_asks_plan_before_cut`), FI stops with what it measured
-        instead, so the evidence gate asks the plan once for a study that fits; after that ask the study is cut. Not even one
-        setting fitting stops as before."""
+        instead, so the evidence gate asks the plan once for a study that fits; after that ask the study is cut. A
+        commissioned grid reaches this only after its plan was asked to make it smaller (:meth:`_resize_commissioned`) and
+        it still does not fit: it is handed back, never cut. Not even one setting fitting stops as before."""
         fits_in = self._what_fits(est, limit_s)
         one_s = _estimate.cheapest_setting_s(probes)
-        if _estimate.one_fits(one_s, limit_s) and self._asks_plan_before_cut(state, self.quest_root, fits_in):  # type: ignore[attr-defined]
-            text = self._few_fit_text(est, limit_s, fits_in or {},
-                                      asks=getattr(self.config, "commission", None) is None)  # type: ignore[attr-defined]
+        commissioned = getattr(self.config, "commission", None) is not None  # type: ignore[attr-defined]
+        if _estimate.one_fits(one_s, limit_s) and (
+                commissioned or self._asks_plan_before_cut(state, self.quest_root, fits_in)):  # type: ignore[attr-defined]
+            text = self._few_fit_text(est, limit_s, fits_in or {}, asks=not commissioned)
             self._log.warning("[execute] %s", text)  # type: ignore[attr-defined]
             print(f"[FI] {text[:1].upper()}{text[1:]}.")
+            # A commissioned study's stop stands on a resume (no ``fit_ask``): its plan was already asked here.
             _estimate.write_record(self.quest_root, {**base, "fits": False, "stopped": text, "fit": fits_in,  # type: ignore[attr-defined]
-                                                     "fit_ask": True})
+                                                     **({} if commissioned else {"fit_ask": True})})
             return self._stop_too_long(text, fit=fits_in)
         if self._run_up_to_the_limit(runner, est, limit_s, one_s, kind="grid", base=base, detail=detail, fit=fits_in,
                                      first_cells=first_cells):
@@ -4449,14 +4565,21 @@ class RunChecksMixin:
     @staticmethod
     def _few_fit_text(est: _estimate.Estimate, limit_s: float, fit: dict[str, Any], *, asks: bool = True) -> str:
         """The stop's sentence when fewer than one in ten of a study's settings fit (:meth:`_cut_grid`). ``asks=False``: a
-        commissioned study, which is handed back instead of being asked for again."""
+        commissioned study whose plan was asked to make it smaller, which still does not fit and is handed back (a share of
+        one in ten or more is then said as it is)."""
+        tail = ("FI asks the plan once for a study that fits before it runs only a part of this one" if asks else
+                "the plan was asked to make the commissioned study smaller and it still does not fit, so it is handed back")
+        return f"{RunChecksMixin._over_text(est, limit_s, fit)}; {tail}"
+
+    @staticmethod
+    def _over_text(est: _estimate.Estimate, limit_s: float, fit: dict[str, Any]) -> str:
+        """What FI's timing says of a study that does not fit: its settings, their time, the limit, and how many fit."""
         at_once = f" with {est.at_once} running at the same time" if est.at_once > 1 else ""
         n, total = int(fit.get("settings_that_fit") or 1), int(fit.get("settings") or est.cells)
         return (f"the experiment's {total:,} settings would take {'at least ' if est.at_least else 'about '}"
                 f"{_estimate.plain_duration(est.seconds * _estimate.SAFETY)}{at_once}, more than the "
-                f"{_estimate.plain_duration(limit_s)} allowed, and only {n:,} of them fit, fewer than one in ten; "
-                + ("FI asks the plan once for a study that fits before it runs only a part of this one" if asks else
-                   "a commissioned grid of settings is not made smaller, so it is handed back"))
+                f"{_estimate.plain_duration(limit_s)} allowed, and only {n:,} of them fit"
+                + (", fewer than one in ten" if not fit or _estimate.few_fit(fit) else ""))
 
     def _run_up_to_the_limit(self, runner: Any, est: _estimate.Estimate, limit_s: float, one_s: float | None, *, kind: str,
                              base: dict[str, Any] | None = None, planned: dict[str, Any] | None = None,
@@ -4469,8 +4592,8 @@ class RunChecksMixin:
         search runs its baseline, its coarse scan, its search and then FI's check, as it always does; the check keeps the
         time it needs (``reserve_s``, never more than half the limit) so the scan and the search cannot take all of it. The
         cut is kept in ``.fi/run_estimate.json`` (``truncated``); the paper and the quality report say what ran from FI's
-        records (:func:`core.disclosure.cut_short_text`). What a commission fixes is never cut: a commissioned grid stops and
-        is handed back. A search's size (its starting points and evaluations) is never one of them: a commission has no key
+        records (:func:`core.disclosure.cut_short_text`). A commissioned grid is never cut: its plan is asked to make it
+        smaller (:meth:`_resize_commissioned`), and one that still does not fit is handed back. A search's size (its starting points and evaluations) is never one of them: a commission has no key
         for it, so it is the plan's own choice and runs up to the limit, as it does without a commission."""
         if not _estimate.one_fits(one_s, limit_s):
             return False
