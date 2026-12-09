@@ -151,7 +151,7 @@ async def test_the_sizing_fit_asks_for_the_parts_that_set_the_size_and_changes_o
     assert "about 400 settings fit" in model.prompts[0] and "`thresholds`" not in model.prompts[0].split("Change only")[1]
     after = path.read_text(encoding="utf-8")
     assert plan.raw_design_block(after)["protocol"]["optimisation"]["evaluation_budget"] == SMALLER
-    _only_these_changed(before, after, "optimisation")
+    _only_these_changed(before, after, "optimisation", "simplifications")
     assert (eng.fi_dir / "plan_answers" / "001.txt").is_file(), "the raw reply is kept"
     assert plan.history(eng.quest_root)[-1]["by"] == "engine"
 
@@ -167,7 +167,7 @@ async def test_a_sizing_reply_that_names_a_part_outside_the_size_is_refused_and_
     assert "Your last answer was not used" in model.prompts[1] and "protocol.thresholds" in model.prompts[1]
     after = path.read_text(encoding="utf-8")
     assert plan.raw_design_block(after)["protocol"]["thresholds"] == {"max_error": 0.05}, "the threshold is the plan's own"
-    _only_these_changed(before, after, "optimisation")
+    _only_these_changed(before, after, "optimisation", "simplifications")
     assert len(list((eng.fi_dir / "plan_answers").glob("*.txt"))) == 2, "both raw replies are kept"
 
 
@@ -498,3 +498,15 @@ def test_what_counts_as_a_study_made_smaller_is_fi_own_count_of_settings_and_eva
     small = {"optimisation": {"evaluation_budget": SMALLER}}
     assert _fit_made_smaller(big, small) and not _fit_made_smaller(small, big) and not _fit_made_smaller(big, big)
     assert _fit_made_smaller({}, {"grid": grid}), "a protocol FI cannot count is not judged"
+
+
+@pytest.mark.asyncio
+async def test_an_answer_taken_with_no_entry_of_its_own_gets_one_written_by_fi(tmp_path: Path) -> None:
+    eng, path, before = _grid_planned(tmp_path)
+    Scripted(eng, [{"protocol": {"runs_per_setting": 1}}])
+    patch = await eng._node_evidence_gate(dict(GRID_STATE))
+    assert patch["evidence_assessment"]["route"] == "redesign"
+    entry, = _simplifications(path.read_text(encoding="utf-8"))
+    assert entry["id"] == "FIT1" and entry["replaces"] == "the study as planned: 12 settings, 4 runs each, 48 trials"
+    assert "FI's count: 12 settings -> 12, 4 runs each -> 1, 48 trials -> 12" in entry["because"], entry["because"]
+    assert entry["effect"] and entry["probe"]

@@ -2235,7 +2235,9 @@ def _fit_answer_taken(before: Any, kept: str, refused: Any = ()) -> str:
     the readers' reasons (``refused``) and the plan's model is asked once more. In a plan that is taken, the ``because`` of
     each new entry of the simplifications gets its ``replaces`` and ``because`` written by FI from its counts
     (:func:`_fit_planned_sentence`, :func:`_fit_count_sentence`); the model's own text for those two, which states sizes it
-    counted itself, is dropped. Its ``effect`` and ``probe`` stay the model's words (what is lost and how to look at it)."""
+    counted itself, is dropped. Its ``effect`` and ``probe`` stay the model's words (what is lost and how to look at it). An
+    answer taken with no new entry gets one written by FI (id ``FIT1``...), so plan.md always records the cut. Known limit: a
+    plan FI cannot count at all (no grid, no search) is taken as it was, with whatever entry the model wrote."""
     now = (_plan.raw_design_block(kept) or {}).get("protocol")
     if not _fit_made_smaller(before, now):
         counted = ", ".join(f"{k} {v:g}" for k, v in _fit_size(now).items())
@@ -2243,19 +2245,27 @@ def _fit_answer_taken(before: Any, kept: str, refused: Any = ()) -> str:
         raise ValueError("the study is not smaller than before in what FI counts of it" + (f" ({counted})" if counted else "")
                          + (f"; what could not be read: {why}" if why else ""))
     sentence = _fit_count_sentence(before, now)
+    if not sentence:
+        return kept  # known limit: a plan FI cannot count at all is taken as it was, with whatever entry the model wrote
     old = (before.get("simplifications") if isinstance(before, dict) else None) or []
     old_ids = {str(e.get("id")) for e in old if isinstance(e, dict)}
-    if not sentence or not any(isinstance(e, dict) and str(e.get("id")) not in old_ids
-                               for e in (now or {}).get("simplifications") or []):
-        return kept
+    because = "the study did not fit the time FI measured, so it was made smaller to fit it. " + sentence
 
     def fixed(design: dict[str, Any]) -> dict[str, Any]:
         protocol = dict(design.get("protocol") or {})
-        protocol["simplifications"] = [
-            {**e, "replaces": _fit_planned_sentence(before) or e.get("replaces"),
-             "because": "the study did not fit the time FI measured, so it was made smaller to fit it. " + sentence}
-            if isinstance(e, dict) and str(e.get("id")) not in old_ids else e for e in protocol.get("simplifications") or []]
-        return {**design, "protocol": protocol}
+        entries = [e for e in protocol.get("simplifications") or []]
+        if any(isinstance(e, dict) and str(e.get("id")) not in old_ids for e in entries):
+            entries = [{**e, "replaces": _fit_planned_sentence(before) or e.get("replaces"), "because": because}
+                       if isinstance(e, dict) and str(e.get("id")) not in old_ids else e for e in entries]
+        else:  # the answer brought no entry (or none that reads): FI records the cut itself
+            taken = {str(e.get("id")) for e in entries if isinstance(e, dict)}
+            n = 1
+            while f"FIT{n}" in taken:
+                n += 1
+            entries.append({"id": f"FIT{n}", "replaces": _fit_planned_sentence(before), "because": because,
+                            "effect": "The study is smaller than planned: what FI counts of it went down as stated here.",
+                            "probe": "Compare with the study as planned, which was not run."})
+        return {**design, "protocol": {**protocol, "simplifications": entries}}
 
     edited = _plan.edit_design_block(kept, fixed)
     return _plan.refresh_optimisation_section(_plan.refresh_model_section(edited)) if edited else kept
