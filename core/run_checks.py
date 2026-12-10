@@ -2314,6 +2314,16 @@ class RunChecksMixin:
         if est is None:
             return None
         scan_alone = est.seconds  # the coarse scan's own seconds, before the search and the check are added to it
+        # After the search and its check, every setting of the scan runs again at the best design found (core/optimise.py
+        # ``run_at_best``), with at least two runs each for a simulation with randomness: its time, as a share of the scan's.
+        # A scan that maps the design itself is not run again (its rows are already at the designs it scanned).
+        try:
+            maps = any(len(v) > 1 for k, v in dict(_optimise_search.scan_grid(block)).items()
+                       if k in {str(d.get("name")) for d in block.get("design_variables") or [] if isinstance(d, dict)})
+        except (KeyError, TypeError, ValueError):
+            maps = False
+        again = 0.0 if maps else 1.0 if deterministic else max(2, int(runs)) / max(1, int(runs))
+        passed_s = 0.0  # that run's seconds, once they are in the study's estimate (``whole_study``)
         searched = 0
         sized: Any = None  # FI's size for the search (core/cost_model.py::search_plan), once the study was found too long
         size_args: tuple[int, str, int] | None = None  # what it is sized from, once the search was priced
@@ -2435,7 +2445,8 @@ class RunChecksMixin:
 
                 def whole_study(a: int, b: int, t: int, n: int) -> _estimate.Estimate:
                     search_s = per_eval * (a + (b * slowdown if slowdown is not None else t))
-                    return _estimate.Estimate(seconds=est.seconds + search_s, at_least=est.at_least or lower,
+                    return _estimate.Estimate(seconds=est.seconds + search_s + scan_alone * again,
+                                              at_least=est.at_least or lower,
                                               complete=est.complete, cells=scan + n, trials=(scan + n) * runs,
                                               once_s=est.once_s, once_axes=list(est.once_axes))
 
@@ -2467,6 +2478,7 @@ class RunChecksMixin:
                             "compares; the others give the first one's results, so the search is counted for %d of "
                             "them, not %d", _optimise_search.PROBE_DESIGNS, alternatives, searching, alternatives)
                 whole = together
+                passed_s = scan_alone * again
                 if _estimate.known_too_long(together, limit_s):
                     est, searched = together, search_n
             # FI's check of the best design at finer settings runs after the search and is held to the same time limit
@@ -2569,7 +2581,8 @@ class RunChecksMixin:
         # record of the cut are sized to what is left now (a search sized to the 593 s left before them got a 279 s run).
         limit_s = min(limit_s, self._time_left_s())
         if size_args is not None:
-            sized = self._size_the_search(block, limit_s, size_args[0], scan_alone, size_args[1], size_args[2])
+            sized = self._size_the_search(block, limit_s, size_args[0], scan_alone, size_args[1], size_args[2],
+                                          after_s=scan_alone * again)
         text = self._too_long_text(est, limit_s, cut=False)
         if searched or checked:
             text = (f"the coarse scan's {scan:,} settings and the search's {searched:,} evaluations{alternatives_note}"
@@ -2580,8 +2593,15 @@ class RunChecksMixin:
                     f"{'at least ' if lower else ''}{_estimate.plain_duration(per_eval or 0.0)}); FI does not run a smaller "
                     "study than the plan's")
         # The check's time comes out of the room for settings first: it is not a cost of each setting.
-        fits_in = (self._what_fits(core_est, limit_s, kept_s=check_s * _estimate.SAFETY, search=True)
-                   if checked and core_est is not None else self._what_fits(est, limit_s, search=True))
+        # So is the run of every setting again at the best design: what is kept after the settings, not a cost of each.
+        def no_pass(e: Any, has: bool) -> Any:
+            return _replace(e, seconds=e.seconds - passed_s) if has and passed_s and e.seconds > passed_s else e
+
+        fits_in = (self._what_fits(no_pass(core_est, True), limit_s, kept_s=(check_s + passed_s) * _estimate.SAFETY,
+                                   search=True)
+                   if checked and core_est is not None else
+                   self._what_fits(no_pass(est, bool(searched)), limit_s,
+                                   kept_s=passed_s * _estimate.SAFETY if searched else 0.0, search=True))
         if fits_in is not None:
             # FI's own check of the best design at finer settings runs after the search and is not in its budget: the plan
             # is told what it costs, so the scan and the search are sized to the time left.
@@ -2982,7 +3002,7 @@ class RunChecksMixin:
                 getattr(probe, "peak_mb", None))
 
     def _size_the_search(self, block: dict[str, Any], limit_s: float, check_runs: int, scan_s: float, design: str,
-                         cut: Any) -> Any:
+                         cut: Any, after_s: float = 0.0) -> Any:
         """How many evaluations the search may use, from FI's own cost model (:func:`core.cost_model.search_plan`) and not from
         the plan's count: what the time allowed leaves after the coarse scan, FI's check of the best design (its runs times
         one measured run at the finest settings, at most half the limit) and the analysis, over what one evaluation was
@@ -2999,7 +3019,8 @@ class RunChecksMixin:
             planned = int(_optimisation_plan.evaluations(block)[0] or 0) or None
         except (KeyError, TypeError, ValueError):
             planned = None
-        plan = _cost_model.search_plan(model, limit_s, planned_evaluations=planned, check_runs=check_runs, scan_s=scan_s, design=design,
+        plan = _cost_model.search_plan(model, limit_s, planned_evaluations=planned, check_runs=check_runs, scan_s=scan_s,
+                                         after_s=after_s, design=design,
                                          margin=_estimate.SAFETY)
         if plan.evaluations is None:
             line = (f"FI could not work out how many evaluations the search can use ({plan.why or 'nothing was measured'}), "

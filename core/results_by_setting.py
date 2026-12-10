@@ -42,6 +42,7 @@ from pathlib import Path
 from typing import Any
 
 from . import grid_keys as _grid_keys
+from . import optimise_search as _optimise_search
 from . import metric_spec as _metric_spec
 from . import oracle_forms as _forms
 from . import reference_values as _refs
@@ -487,6 +488,9 @@ class Built:
     #: The plan's sub-studies (name, vary, hold) when it runs the study as parts rather than as one full cross; the slice
     #: of a long table is then cut part by part (:func:`_slice`).
     sub_studies: list[dict[str, Any]] = field(default_factory=list)
+    #: In a search study: which design the rows are at (:func:`core.optimise_search.at_best_says`); also first in
+    #: ``notes`` (and ``paper_notes``), so every table that carries the notes says it.
+    design_note: str = ""
 
 
 def _quantities(protocol: dict[str, Any] | None, values: list[str]) -> tuple[list[tuple[str, str]], list[str]]:
@@ -851,7 +855,8 @@ def writer_note(trial_rows: list[dict[str, Any]], built: Built | None, cap: int 
     the first, middle and last value of each setting, naming the file with every row; otherwise only the file."""
     cap = _trial_table.WRITER_MAX_ROWS if cap is None else cap
     if trial_rows and len(trial_rows) <= cap:
-        return _trial_table.write_note(trial_rows)
+        lead = built.design_note + "\n\n" if built is not None and built.design_note else ""
+        return lead + _trial_table.write_note(trial_rows)
     if built is None or not built.tables:
         return ""
     head = (f"FI's tables of every setting the study computed ({built.distinct.n_settings} distinct settings; "
@@ -960,7 +965,27 @@ def from_quest(quest_root: Path, protocol: dict[str, Any] | None,
     summarised = _trial_table.summaries(cells, _metric_spec.proportion_ids(protocol), _trial_table.declared_results(protocol))
     protocol = _without_left_out(protocol, Path(quest_root))
     built = build(summarised, protocol, _grid_keys.code_files(Path(quest_root) / "code"), judged, labels)
+    if built is not None:
+        note = design_note(Path(quest_root))
+        if note:
+            built.design_note = note
+            built.notes.insert(0, note)
+            if built.paper_notes:
+                built.paper_notes.insert(0, note)
     return _trial_table.rows_of(summarised, _diagnostics(protocol)), built
+
+
+def design_note(quest_root: Path) -> str:
+    """In a search study (FI's ``results/best_design.json`` is there), which design every setting's row is at: the best
+    design found for its alternative, or the starting design and why (FI's record, ``AT_BEST_RECORD``); ``""`` for any
+    other study."""
+    if not (Path(quest_root) / "results" / "best_design.json").is_file():
+        return ""
+    try:
+        rec = json.loads((Path(quest_root) / _optimise_search.AT_BEST_RECORD).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        rec = None
+    return _optimise_search.at_best_says(rec)
 
 
 def write(quest_root: Path, protocol: dict[str, Any] | None, judged: list[dict[str, Any]] | None = None,
