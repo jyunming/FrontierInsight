@@ -65,3 +65,47 @@ def test_a_sub_study_that_varies_both_conditions_brings_every_combination_back()
     both = SUB_STUDIES + [{"name": "all_of_them", "vary": ["shape", "coating"], "hold": {"x": 0.0}}]
     block = _block(sub_studies=both)
     assert osearch.level_count(block) == 12
+
+
+def test_a_condition_held_at_a_number_and_scanned_at_several_is_compared_at_each_number() -> None:
+    # The study asks for the best design at each wall thickness; a search held at one thickness says nothing of the others.
+    block = _block(fixed={"shape": "cup", "coating": "plain", "thickness": 2.0},
+                   grid={"shape": ["cup", "mug"], "thickness": [1.0, 2.0, 3.0], "x": [-4.0, 0.0, 4.0]},
+                   sub_studies=[{"name": "walls", "vary": ["shape", "thickness", "x"], "hold": {}}])
+    levels = osearch.compared_levels(block)
+    assert len(levels) == 6 == osearch.level_count(block)
+    assert levels[0] == {"shape": "cup", "thickness": 2.0}, "the held combination comes first"
+    assert {lv["thickness"] for lv in levels} == {1.0, 2.0, 3.0}
+
+
+def test_a_number_only_scanned_stays_held_by_the_search() -> None:
+    # no sub-study varies the thickness: it is measured by the scan at the starting design, not searched at each value
+    block = _block(fixed={"shape": "cup", "coating": "plain", "thickness": 2.0},
+                   grid={"thickness": [1.0, 2.0, 3.0], "x": [-4.0, 0.0, 4.0]})
+    assert osearch.compared_levels(block) == []
+
+
+def test_a_scanned_design_variable_is_not_an_alternative() -> None:
+    # x is searched, not compared: its values on the scan only give the search starting designs.
+    assert osearch.compared_levels(_block(fixed={"shape": "cup"}, grid={"x": [-4.0, 0.0, 4.0]})) == []
+
+
+def test_billions_of_compared_alternatives_are_counted_never_listed(monkeypatch) -> None:
+    # 13 conditions held at numbers and scanned: billions of combinations. Listing them filled the memory.
+    sizes = (5, 33, 10, 5, 6, 6, 3, 4, 5, 3, 18, 10, 2)
+    block = _block(fixed={f"axis{i}": 0 for i in range(13)},
+                   grid={f"axis{i}": list(range(n)) for i, n in enumerate(sizes)},
+                   sub_studies=[{"name": "all", "vary": [f"axis{i}" for i in range(13)], "hold": {}}])
+
+    def boom(*a, **k):
+        raise AssertionError("the alternatives were listed")
+
+    monkeypatch.setattr(osearch.itertools, "product", boom)
+    assert osearch.level_count(block) == 19_245_600_000
+    assert osearch.axis_names(block)["axis1"] == 33
+    try:
+        osearch.compared_levels(block)
+    except osearch.TooManyAlternatives as e:
+        assert "19,245,600,000" in str(e)
+    else:
+        raise AssertionError("an unlistable comparison was listed")
