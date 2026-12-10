@@ -2041,8 +2041,9 @@ the record. The rules above still hold, with these differences:
   names holds one JSON object per line; those with `"event": "evaluation"` are the evaluations in order (`n`, `stage`,
   `start`, `design`, `objective`, `constraints`, `feasible`, `status`). Draw the best objective found so far against
   the evaluation number (one line per starting point, `start`), and a table of the baseline against the best design.
-  When the plan has a coarse scan (`optimisation.grid`), `FI_TRIALS` names its per-setting results as described above:
-  draw them as a map (a condition held fixed that the scan compares is one of its axes: report the study across it). Its `RESULT_JSON` reports the best design, its objective, the baseline's and the improvement,
+  When the plan has a coarse scan (`optimisation.grid`), `FI_TRIALS` names its per-setting results as described above,
+  each setting run again by FI at the best design found for its alternative where it could (FI's own tables say which
+  rows stay at the starting design): draw them as a map (a condition held fixed that the scan compares is one of its axes: report the study across it). Its `RESULT_JSON` reports the best design, its objective, the baseline's and the improvement,
   read from that file; a best of null means no design met every limit, and it says so. It never writes either file.
 - Before the analysis runs, FI checks the best design at finer numerical settings: `best["check"]` holds `"says"`
   (one plain sentence: report THIS, in its words, never the internal `"verdict"` code, which is only for branching),

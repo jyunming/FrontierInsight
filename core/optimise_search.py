@@ -3625,3 +3625,106 @@ def _main(argv):
 
 if __name__ == "__main__":
     sys.exit(_main(sys.argv))
+
+
+# --- every setting at the best design found ---------------------------------------------------------------------------
+
+#: FI's record of the settings of the coarse scan run again at the best design found (:func:`at_best_plan`): which design
+#: each row of the trial record is at, and why a row is at the starting design. Written by FI, read by its tables.
+AT_BEST_RECORD = ".fi/optimisation/at_best.json"
+AT_BEST_SCHEMA = "fi.at_best/v1"
+#: Added to the study's seed for that run: the settings are run on seeds the search did not choose its best design on.
+AT_BEST_SEED_OFFSET = 1
+
+
+def _alike(a, b):
+    """Two values of a cell are the same number, list or text (numbers to a relative 1e-9)."""
+    if isinstance(a, (list, tuple)) and isinstance(b, (list, tuple)):
+        return len(a) == len(b) and all(_alike(x, y) for x, y in zip(a, b))
+    if isinstance(a, dict) and isinstance(b, dict):
+        return set(a) == set(b) and all(_alike(a[k], b[k]) for k in a)
+    return _same(a, b)
+
+
+def at_best_plan(summary, record, block):
+    """``(cells, rows, why)``: the settings of the coarse scan (``summary``, a ``fi.trials/v1`` record) to run again, each
+    at the best design the search found for its alternative (``record``: the search's ``best_design.json``). ``rows``
+    says for each cell its alternative, the design and ``at``: ``"best"``, or ``"start"`` with why (an alternative that
+    was not searched, or one with no design that meets every limit, keeps the starting design, the baseline). ``why`` is
+    not empty when nothing is run again: the scan maps the design itself (its rows are already at the designs it scanned),
+    or there is no scan."""
+    names = [str(v["name"]) for v in block["design_variables"]]
+    base = dict(block["baseline"]["values"])
+    top = [c for c in (summary or {}).get("cells") or [] if c.get("level") is None and isinstance(c.get("cell"), dict)]
+    if not top:
+        return [], [], "the study has no coarse scan"
+    if any(not _alike(c["cell"].get(n), base.get(n)) for c in top for n in names):
+        return [], [], "the coarse scan maps the design itself, so its rows stay at the designs it scanned"
+    record = record if isinstance(record, dict) else {}
+    best = record.get("best") if isinstance(record.get("best"), dict) else None
+    levels = [p for p in ((record.get("compared") or {}).get("levels") or [])
+              if isinstance(p, dict) and isinstance(p.get("level"), dict)]
+
+    def entry_of(level):
+        return next((p for p in levels if set(p["level"]) == set(level)
+                     and all(_alike(p["level"][k], level[k]) for k in level)), None)
+
+    def design_for(cell):
+        if not levels:
+            if best is not None:
+                return {}, dict(best["design"]), "best", ""
+            return {}, base, "start", "the search found no design that meets every limit"
+        entry = next((p for p in levels if all(_alike(cell.get(k), v) for k, v in p["level"].items())), None)
+        if entry is None:
+            return {}, base, "start", "the search compared no alternative with this setting's conditions"
+        level = dict(entry["level"])
+        if entry.get("same_as"):
+            agreed = entry_of(entry["same_as"])
+            entry = agreed if agreed is not None else entry
+        if entry.get("status") == NOT_SEARCHED:
+            return level, base, "start", ("it was not searched: "
+                                          + str(entry.get("not_searched_because") or NOT_SEARCHED_BECAUSE))
+        top_design = entry.get("best") if isinstance(entry.get("best"), dict) else None
+        if top_design is None and not int(entry.get("evaluations") or 0):
+            return level, base, "start", ("it was not searched: no evaluation of it ran"
+                                          + (" before the time limit" if entry.get("stopped_because") == "time" else ""))
+        if top_design is None:
+            return level, base, "start", "its search found no design that meets every limit"
+        return level, dict(top_design["design"]), "best", ""
+
+    cells, rows, seen = [], [], set()
+    for c in top:
+        level, design, at, why = design_for(c["cell"])
+        cell = {**c["cell"], **{n: design[n] for n in names if n in design}}
+        key = json.dumps(cell, sort_keys=True, default=str)
+        if key in seen:
+            continue
+        seen.add(key)
+        cells.append(cell)
+        rows.append({"cell": cell, "alternative": level, "design": {n: cell.get(n) for n in names}, "at": at,
+                     **({"why": why} if why else {})})
+    return cells, rows, ""
+
+
+def at_best_says(rec):
+    """The sentence FI's tables of every setting open with in a search study: which design the rows are at. ``rec``: the
+    record (:data:`AT_BEST_RECORD`), or ``None`` when there is none (an older run): the rows are then the coarse scan's,
+    at the starting design."""
+    if not isinstance(rec, dict):
+        return ("Each setting is at the starting design (the baseline), as the coarse scan ran it, not at the best design "
+                "the search found.")
+    if not rec.get("done"):
+        return ("Each setting is at the starting design (the baseline), as the coarse scan ran it, not at the best design "
+                f"the search found: {rec.get('why') or 'it was not run again'}.")
+    rows = [r for r in rec.get("rows") or [] if isinstance(r, dict)]
+    runs = int(rec.get("runs") or 1)
+    says = (f"Each setting was run again at the best design the search found for its alternative ({runs} run"
+            f"{'' if runs == 1 else 's'} each, on seeds the search did not use)")
+    starts = {}
+    for r in rows:
+        if r.get("at") == "start":
+            starts.setdefault(level_says(r.get("alternative") or {}) or "every setting", str(r.get("why") or ""))
+    if starts:
+        says += "; these are at the starting design (the baseline) instead: " + "; ".join(
+            f"{name} ({why})" if why else name for name, why in starts.items())
+    return says + "."

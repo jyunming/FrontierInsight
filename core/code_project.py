@@ -122,7 +122,7 @@ def run_cell_child(study, index, out_path):
     os.environ[KIND_ENV] = "scan"  # a row of the scan or the comparison grid, as FI tells the code
     entry = study["entry"]
     fn = getattr(module, entry)
-    cell = cells(study.get("grid") or {}, study.get("sub_studies"))[index]
+    cell = study_cells(study)[index]
     key = cell_key(cell)
     inside = study.get("in_each_run") or {}
     levels = level_cells(inside)
@@ -146,11 +146,19 @@ def run_cell_child(study, index, out_path):
     Path(out_path).write_text(json.dumps(rows), encoding="utf-8")
 
 
+def study_cells(study):
+    """The settings a run of the trials runs: the ones it lists (``cell_list``, as FI ran every setting again at the best
+    design found), or every cell of its grid."""
+    if isinstance(study.get("cell_list"), list):
+        return [dict(c) for c in study["cell_list"]]
+    return cells(study.get("grid") or {}, study.get("sub_studies"))
+
+
 def run_trials(study):
     out = []
     planned = 1 if study["entry"] == "run_cell" else int(study.get("runs_per_setting") or 1)
     levels = level_cells(study.get("in_each_run") or {})
-    for index, cell in enumerate(cells(study.get("grid") or {}, study.get("sub_studies"))):
+    for index, cell in enumerate(study_cells(study)):
         key = cell_key(cell)
         with tempfile.TemporaryDirectory() as tmp:
             result = Path(tmp) / "rows.json"
@@ -246,6 +254,17 @@ def search(study):
     os.environ["FI_OPTIMISATION"] = "raw/optimisation_ledger.jsonl"
     os.environ["FI_BEST_DESIGN"] = "results/best_design.json"
     print(f"[run] {record['says']}", file=sys.stderr)
+    again = study.get("at_best")
+    if isinstance(again, dict) and scanned:
+        # Every setting of the scan run again at the best design found for its alternative, as FI did, with its seed.
+        cell_list, _rows, why = fi_search.at_best_plan(next(iter(scanned.values())), record, block)
+        if not why:
+            summary = run_trials({"entry": entry, "cell_list": cell_list, "runs_per_setting": int(again["runs"]),
+                                  "base_seed": int(again["seed"]), "paired": True,
+                                  "thresholds": study.get("thresholds") or {},
+                                  "in_each_run": block.get("in_each_run") or {}})
+            (WORK / "raw" / "trials.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
+            print(f"[run] {fi_search.at_best_says(dict(again, done=True, rows=_rows))}", file=sys.stderr)
     if not any(r["status"] == "ok" for r in outcome["rows"]):
         sys.exit("[run] no design produced a result: see the errors above")
 
@@ -557,6 +576,14 @@ def study_of(code_dir: Path, protocol: dict[str, Any] | None, *, split: bool = T
         if evaluations.get("stopped_because") == "time" and isinstance(evaluations.get("search"), int):
             study["max_evaluations"] = evaluations["search"]
         # The searches FI's time fitted, when it compared more alternatives than that: run.py searches the same ones.
+        # Every setting run again at the best design found (core/optimise.py ``run_at_best``): run.py does the same,
+        # with the same seed and runs, when FI's record says it was done.
+        try:
+            again = json.loads((code_dir.parent / _search.AT_BEST_RECORD).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            again = None
+        if isinstance(again, dict) and again.get("done"):
+            study["at_best"] = {"seed": int(again["seed"]), "runs": int(again["runs"])}
         compared = done.get("compared") if isinstance(done.get("compared"), dict) else {}
         if isinstance(compared.get("searches_that_fit"), int):
             study["searches_that_fit"] = compared["searches_that_fit"]
