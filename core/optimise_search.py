@@ -2065,36 +2065,101 @@ def _combinations_in_the_study(block, axes):
     return found
 
 
-def compared_levels(block):
-    """The alternatives a study compares while it also searches for the best design: the combinations of the names
-    listed on the scan (``grid``) for a condition the plan holds fixed (``fixed``). When the plan has ``sub_studies`` the
-    study has only the combinations its sub-studies have (an axis one sub-study varies is held by the others), as the
-    coarse scan has; the plan's own held combination is always one. Each is a dict ``{condition: name}``;
-    the first is the one the plan holds. ``[]`` when the study compares no named condition (a condition compared across
-    numbers stays what it was: measured by the scan, held at one value by the search). FI searches each alternative on
-    its own (:func:`compare`): the comparison is made between their best designs, not by searching only the first."""
+#: The most alternatives FI lists for a comparison. A plan that compares more (each value of many conditions held on the
+#: scan) is counted without listing them, and is sent back by the time check: so many searches never fit (a plan that
+#: held 13 conditions at numbers and scanned each had 19 billion combinations, and listing them filled the memory).
+MAX_LISTED_ALTERNATIVES = 10_000
+
+
+class TooManyAlternatives(ValueError):
+    """A comparison with more alternatives than FI lists (:data:`MAX_LISTED_ALTERNATIVES`)."""
+
+
+def compared_axes(block):
+    """``{condition: its values, the held one first}`` for the conditions a study compares (:func:`compared_levels`)."""
     grid = block.get("grid") if isinstance(block.get("grid"), dict) else {}
     fixed = block.get("fixed") if isinstance(block.get("fixed"), dict) else {}
+    varied = {str(a) for sub in (block.get("sub_studies") if isinstance(block.get("sub_studies"), list) else [])
+              if isinstance(sub, dict) for a in (sub.get("vary") or [])}
     axes = {}
     for axis, values in grid.items():
         names = [v for v in (values if isinstance(values, list) else [values])]
-        if str(axis) in fixed and names and all(isinstance(v, str) and v.strip() for v in names):
-            held = fixed[str(axis)] if isinstance(fixed[str(axis)], str) else None
-            ordered = ([held] if held else []) + [v for v in dict.fromkeys(names) if v != held]
+        named = names and all(isinstance(v, str) and v.strip() for v in names)
+        # A condition the plan holds at one number is compared too when one of its sub-studies varies it: the study then
+        # asks for the best design at each of its values, and a search held at one of them says nothing of the others (a
+        # recorded study varied a level over three values, searched at one, and its paper gave the starting design's
+        # values as the best found at the other two). A number only scanned (no sub-study varies it) stays what it was:
+        # measured by the scan at the starting design, held at one value by the search.
+        numbered = (names and all(_number(v) for v in names) and _number(fixed.get(str(axis)))
+                    and str(axis) in varied)
+        if str(axis) in fixed and (named or numbered):
+            held = fixed[str(axis)] if (isinstance(fixed[str(axis)], str) or numbered) else None
+            ordered = ([held] if held is not None and held != "" else []) + [v for v in dict.fromkeys(names) if v != held]
             if len(ordered) > 1:
                 axes[str(axis)] = ordered
+    return axes
+
+
+def _most_alternatives(block, axes):
+    """An upper bound on the alternatives (:func:`compared_levels`), counted without listing them: every combination of
+    the compared conditions' values, or, with sub-studies that read, at most the combinations each one has."""
+    full = math.prod(len(v) for v in axes.values())
+    grid = block.get("grid") if isinstance(block.get("grid"), dict) else {}
+    subs = block.get("sub_studies")
+    if (isinstance(subs, list) and subs and all(isinstance(s, dict) for s in subs)
+            and getattr(study_grid({"grid": grid, "sub_studies": subs}), "sub_studies", None)):
+        each = sum(math.prod(len(axes[a]) if a in sub["vary"] else 1 for a in axes) for sub in subs)
+        return min(full, each + 1)  # (+1: the plan's own held combination)
+    return full
+
+
+def compared_count(block):
+    """How many alternatives the study compares (``0`` for none), counted without listing more than
+    :data:`MAX_LISTED_ALTERNATIVES`: beyond that, an upper bound."""
+    axes = compared_axes(block)
+    if not axes:
+        return 0
+    most = _most_alternatives(block, axes)
+    return len(compared_levels(block)) if most <= MAX_LISTED_ALTERNATIVES else most
+
+
+def compared_levels(block):
+    """The alternatives a study compares while it also searches for the best design: the combinations of the values
+    listed on the scan (``grid``) for a condition the plan holds fixed (``fixed``). When the plan has ``sub_studies`` the
+    study has only the combinations its sub-studies have (an axis one sub-study varies is held by the others), as the
+    coarse scan has; the plan's own held combination is always one. Each is a dict ``{condition: name}``;
+    the first is the one the plan holds. A condition held at a number that a sub-study varies over several numbers is
+    compared the same way, one alternative for each number. ``[]`` when the study compares no condition. FI searches
+    each alternative on its own (:func:`compare`): the comparison is made between their best designs, not by searching
+    only the first. More than :data:`MAX_LISTED_ALTERNATIVES` raises :class:`TooManyAlternatives` (never listed)."""
+    grid = block.get("grid") if isinstance(block.get("grid"), dict) else {}
+    axes = compared_axes(block)
     if not axes:
         return []
+    most = _most_alternatives(block, axes)
+    if most > MAX_LISTED_ALTERNATIVES:
+        raise TooManyAlternatives(f"the plan compares up to {most:,} alternatives, more than the "
+                                  f"{MAX_LISTED_ALTERNATIVES:,} FI lists")
     combos = list(itertools.product(*axes.values()))
     in_study = _combinations_in_the_study(block, {a: grid[a] for a in axes})
     if in_study is not None:
-        combos = combos[:1] + [c for c in combos[1:] if c in in_study]
+        kept = set(in_study)
+        combos = combos[:1] + [c for c in combos[1:] if c in kept]
     return [dict(zip(axes, combo)) for combo in combos]
 
 
 def level_count(block):
     """How many searches the plan's block runs: one for each alternative it compares, else one."""
-    return max(1, len(compared_levels(block)))
+    return max(1, compared_count(block))
+
+
+def axis_names(block):
+    """``{condition: number of its names}`` of the alternatives a study compares (:func:`level_names`), or of the values
+    of each compared condition when there are too many alternatives to list."""
+    try:
+        return level_names(compared_levels(block))
+    except TooManyAlternatives:
+        return {k: len(v) for k, v in compared_axes(block).items()}
 
 
 def level_names(levels):
@@ -2137,7 +2202,7 @@ def level_says(level):
 
 
 def compare(block, *, seed, method=None, rounds=None, results=None, batch=False, stop_flat=True, stop_stepped=True,
-            stream=False):
+            stream=False, most=None, each=None):
     """:func:`search`, once for each alternative the plan compares (:func:`compared_levels`), one after another, each with
     the plan's own design variables, ranges, budget and seed; the comparison is made between the best design of each.
     Every request it yields says its alternative (``"level"``), and a scan request the alternative's block (``"block"``)
@@ -2146,11 +2211,17 @@ def compare(block, *, seed, method=None, rounds=None, results=None, batch=False,
     of the alternatives (it names its ``level``), the baseline is the one of that alternative, and ``levels`` has the best
     design, the baseline and the evaluations of each. An alternative after the first is first asked for a few designs the
     first one evaluated (:func:`_probe_alternative`); when it gives exactly the same results for every one, it is not
-    searched (``same_as`` in its entry of ``levels``)."""
+    searched (``same_as`` in its entry of ``levels``). ``most``: the searches the time allowed fits (a commissioned study
+    whose time does not fit one search of every alternative, :func:`least_evaluations`); the alternatives after the
+    ``most``-th searched one are neither asked nor searched, and their entries say so (``not_searched``). ``each``: the
+    evaluations each of those searches fits; fewer than :func:`least_evaluations` is kept on the outcome
+    (``search_too_small``), and the record says the best design found may be far from the best."""
     levels = compared_levels(block)
+    small = _too_small(block, each)
     if not levels:
-        return (yield from search(block, seed=seed, method=method, rounds=rounds, results=results, batch=batch,
-                                  stop_flat=stop_flat, stop_stepped=stop_stepped, stream=stream))
+        alone = yield from search(block, seed=seed, method=method, rounds=rounds, results=results, batch=batch,
+                                  stop_flat=stop_flat, stop_stepped=stop_stepped, stream=stream)
+        return dict(alone, search_too_small=small) if small else alone
     outcomes = []
     seen = {}  # the first alternative's answers, by design: what the probe of each later alternative is compared with
     names = compared_names(block, results)
@@ -2162,9 +2233,13 @@ def compare(block, *, seed, method=None, rounds=None, results=None, batch=False,
     # hypercube, the same one for each).
     shared: list[dict[str, Any]] = []
     spread_asked = False
+    searches = 0  # the alternatives searched so far (one that gives the first one's results is not)
     for number, level in enumerate(levels):
         sub = level_block(block, level)
         baseline_reply = None
+        if number > 0 and most is not None and searches >= max(1, int(most)):
+            outcomes.append(_left_out(sub, outcomes[0], int(most), small))
+            continue
         if number > 0 and check_first:
             lone, baseline_reply = yield from _first_evaluation(sub, level, outcomes[0])
             if lone is not None:
@@ -2184,6 +2259,7 @@ def compare(block, *, seed, method=None, rounds=None, results=None, batch=False,
             if same is not None:
                 outcomes.append(_same_outcome(outcomes[0], levels[0], same))
                 continue
+        searches += 1
         gen = search(sub, seed=seed, method=method, rounds=rounds, results=results, batch=batch, stop_flat=stop_flat,
                      stop_stepped=stop_stepped, stream=stream, first_reply=baseline_reply,
                      shared=shared if len(levels) > 1 else None)
@@ -2217,7 +2293,21 @@ def compare(block, *, seed, method=None, rounds=None, results=None, batch=False,
             # :data:`NO_OBJECTIVE`). Whether it has one can depend on the alternative, so each later one is first asked
             # for its baseline alone (:func:`_first_evaluation`): it is searched when that answer has the objective.
             check_first = True
-    return merge_outcomes(outcomes, levels, block)
+    merged = merge_outcomes(outcomes, levels, block)
+    if most is not None and any(o["stopped_because"] == NOT_SEARCHED_TIME for o in outcomes):
+        merged["searches_that_fit"] = max(1, int(most))  # kept in the record, so code/run.py searches the same ones
+    if small:
+        merged["search_too_small"] = small
+    return merged
+
+
+def _too_small(block, each):
+    """``{"evaluations": each, "least": ...}`` when ``each`` (the evaluations one search fits) is fewer than
+    :func:`least_evaluations`; ``None`` otherwise."""
+    if each is None:
+        return None
+    least = least_evaluations(block)
+    return {"evaluations": max(0, int(each)), "least": least} if int(each) < least else None
 
 
 def _ask_spread(sub, level, seen, names):
@@ -2264,7 +2354,43 @@ def _first_evaluation(sub, level, first):
     }, reply)
 
 
+#: An alternative the time allowed had no search for (``compare``'s ``most``): its ``stopped_because``.
+NOT_SEARCHED_TIME = "not_searched_time"
+
+
+def _left_out(sub, first, most, small=None):
+    """The outcome of an alternative the time allowed had no search for: nothing evaluated, and why (``not_searched``).
+    ``small``: the one search that fits is itself too small (:func:`_too_small`), and the sentence says so."""
+    design = Space(sub["design_variables"]).canonical(sub["baseline"]["values"])
+    if small:
+        why = (f"the time allowed fits one search, of about {small['evaluations']:,} evaluations (fewer than the "
+               f"{small['least']:,} a search of this design needs to find a good one), and it went to the alternative "
+               "before it")
+    else:
+        why = (f"the time allowed fits {most} search{'' if most == 1 else 'es'} of at least {least_evaluations(sub):,} "
+               f"evaluations, and {'it went' if most == 1 else 'they went'} to the alternatives before it")
+    return {
+        "rows": [], "evaluations": 0, "scan_evaluations": 0, "budget": 0, "starts": first["starts"],
+        "per_start": first["per_start"], "stopped_because": NOT_SEARCHED_TIME, "not_searched": why,
+        "budget_ran_out": False, "method_requested": first["method_requested"], "method_used": first["method_used"],
+        "method_why": first["method_why"], "notes": [],
+        "baseline": {"design": dict(design), "status": "not_evaluated", "objective": None, "constraints": {},
+                     "feasible": False, "reason": why},
+        "start_log": [], "seed": first["seed"], "failed": 0, "infeasible": 0, "best": None, "rounds": [],
+    }
+
+
 PROBE_DESIGNS = 8  # the designs an alternative is asked for before it is searched (see :func:`_probe_alternative`)
+#: The fewest evaluations one search is given, per number of the design it moves: a search cut below it finds little. On
+#: analytic test functions with a known best (a smooth bowl and a multimodal one, 14 and 19 numbers, 3 seeds; the bench
+#: in the maintainer's records), this search covered 86-99% of the way from the baseline to the best at about 30
+#: evaluations per number (560), 64-89% at about 16 per number (300) and nothing at 4 per number (80).
+EVALUATIONS_PER_NUMBER = 30
+
+
+def least_evaluations(block):
+    """The fewest evaluations one search of ``block`` is given (:data:`EVALUATIONS_PER_NUMBER` per number it moves)."""
+    return EVALUATIONS_PER_NUMBER * max(1, Space(block["design_variables"]).dims)
 
 
 def _design_key(design):
@@ -2477,7 +2603,7 @@ def alternatives_budget_says(levels, say):
     for reason, mine in groups.items():
         used, allowed = sum(int(p.get("evaluations") or 0) for p in mine), sum(int(p.get("budget") or 0) for p in mine)
         many = f"{len(mine)} alternative{'' if len(mine) == 1 else 's'}"
-        if reason in (NOT_SEARCHED, "same_as_first"):
+        if reason in (NOT_SEARCHED, NOT_SEARCHED_TIME, "same_as_first"):
             parts.append(f"{many} not searched ({used} evaluation(s) to tell): {say(reason)}")
         elif reason == "failures" and len(groups) > 1:
             parts.append(f"{many} used {used} of the {allowed} allowed and gave no result")
@@ -2512,7 +2638,8 @@ def merge_outcomes(outcomes, levels, block):
     best = dict(win["best"], level=dict(win["level"])) if win["best"] else None
     # The search's own end is that of the alternatives that were searched and gave results: one that failed every
     # evaluation, or was not searched, is reported by its own entry (``levels``) and does not name the search's end.
-    stops = [o["stopped_because"] for o in outcomes if o["stopped_because"] not in ("failures", NOT_SEARCHED)]
+    stops = [o["stopped_because"] for o in outcomes
+             if o["stopped_because"] not in ("failures", NOT_SEARCHED, NOT_SEARCHED_TIME)]
     stops = stops or [o["stopped_because"] for o in outcomes]
     stopped = next((s for s in ("time", "the simulation could not be loaded", "failures", "scan_unchanged") if s in stops),
                    "budget" if "budget" in stops else
@@ -3118,13 +3245,13 @@ def grid_cells(grid):
 
 
 def run_sync(block, evaluate, *, seed, method=None, scan_step=None, drive_step=None, deadline=None,
-             max_evaluations=None, rounds=None, results=None):
+             max_evaluations=None, rounds=None, results=None, most=None, each=None):
     """Run the search here, calling ``evaluate(cell) -> dict`` for each design (an exception is a failed evaluation),
     ``scan_step(grid) -> rows`` for the coarse scan (default: ``evaluate`` on each of its cells) and
     ``drive_step(spec)`` (default: :func:`drive` in this process) for a library's method. ``deadline`` is a
     ``time.monotonic()`` time after which no evaluation starts; ``max_evaluations`` stops the search where an earlier
     one was stopped by its time limit (so ``code/run.py`` repeats that search, not a longer one)."""
-    gen = compare(block, seed=seed, method=method, rounds=rounds, results=results)
+    gen = compare(block, seed=seed, method=method, rounds=rounds, results=results, most=most, each=each)
     done = 0
     names = [str(v["name"]) for v in block["design_variables"]]
     scanned = {}
@@ -3269,6 +3396,11 @@ def best_design(outcome, block, *, seed, check=None, extra=None):
                "budget ran out)")
         says += (f" The search was continued {len(rounds)} time(s) {who} "
                  f"({sum(int(r.get('added') or 0) for r in rounds)} more evaluation(s) allowed).")
+    small = outcome.get("search_too_small")
+    if isinstance(small, dict):
+        says += (f" The time allowed fitted about {small['evaluations']:,} evaluations for the search, fewer than the "
+                 f"{small['least']:,} a search over a design of {Space(block['design_variables']).dims} numbers needs to "
+                 "find a good one, so the best design found may be far from the best there is.")
     says += (" Found and scored at the search's own numerical settings only; it has not been recomputed at finer "
              "settings.")
     record = {
@@ -3288,11 +3420,14 @@ def best_design(outcome, block, *, seed, check=None, extra=None):
         "checked_at_finer_settings": False,
         "notes": outcome["notes"],
         "says": says,
+        **({"search_too_small": dict(small)} if isinstance(small, dict) else {}),
     }
     if outcome.get("levels"):
         record["compared"] = {"conditions": sorted({k for p in outcome["levels"] for k in p["level"]}),
                               "levels": outcome["levels"],
-                              **({"comparison": outcome["comparison"]} if outcome.get("comparison") else {})}
+                              **({"comparison": outcome["comparison"]} if outcome.get("comparison") else {}),
+                              **({"searches_that_fit": outcome["searches_that_fit"]}
+                                 if outcome.get("searches_that_fit") else {})}
     facts = list(outcome["build"]) if outcome.get("levels") else build_facts([outcome], [{}])
     if facts:
         record["first_round"] = facts

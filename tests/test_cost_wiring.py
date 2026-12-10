@@ -24,9 +24,12 @@ def _plan_budget(eng: Any) -> tuple[int, int]:
     return int(block["starts"]), int(block["per_start"])
 
 
-async def _engine(tmp_path: Path, per_start: int = 2500) -> tuple[Any, Any, dict[str, Any]]:
+async def _engine(tmp_path: Path, per_start: int = 2500, grid: dict[str, Any] | None = None,
+                  sub_studies: list[dict[str, Any]] | None = None) -> tuple[Any, Any, dict[str, Any]]:
     block = copy.deepcopy(_SCAN_BLOCK)
-    block["grid"] = {"axis0": [0, 1, 2]}
+    if sub_studies:
+        block["sub_studies"] = sub_studies
+    block["grid"] = grid or {"axis0": [0, 1, 2]}
     block["evaluation_budget"] = {"starts": 8, "per_start": per_start, "seconds_per_evaluation": 0.3}
     eng, runner = await _search_engine(tmp_path, block)
     design = {**HEAT_SINK, "protocol": {"optimisation": block, "thresholds": {}}}
@@ -235,3 +238,66 @@ async def test_a_person_who_approved_after_fis_edit_stays_human_and_a_lowered_gr
     eng2, _r, _b = await _engine(grid)
     plan.record_version(eng2.quest_root, "x", by="engine", note="fewer runs per setting, so the experiment fits the time allowed, set by FI")
     assert not eng2._size_edit_after_read()
+
+
+@pytest.mark.asyncio
+async def test_a_comparison_whose_searches_would_be_too_small_sends_the_plan_back_with_the_numbers(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Cut to the time, each of the comparison's searches would get fewer evaluations than a search needs to find
+    anything: the plan is sent back with FI's numbers instead of running searches that only return their starting design."""
+    # the condition held at 0 is compared at 12 values: 12 searches
+    eng, runner, block = await _engine(tmp_path, grid={"axis0": list(range(12))},
+                                       sub_studies=[{"name": "by axis0", "vary": ["axis0"], "hold": {}}])
+    # each value of the condition gives other results, so every alternative is searched
+    (eng.quest_root / "code" / "simulate.py").write_text(
+        "def run_cell(cell):\n    return {'f': (cell['x'] - cell['axis0']) ** 2}\n", encoding="utf-8")
+    cut, result = await _size(eng, runner, block, monkeypatch)
+    assert cut is None and result is not None, "the too-small searches ran"
+    fit = result["exec_result"]["too_long_fit"]
+    assert fit["alternatives"] == 12 and fit["least_evaluations_per_search"] == 30
+    assert fit["evaluations_per_search_that_fit"] < 30
+    assert _plan_budget(eng) == (8, 2500), "a plan sent back is not made smaller"
+    assert "fewer than the 30 a search over a design of 1 numbers needs" in _log(eng)
+
+
+@pytest.mark.asyncio
+async def test_a_commissioned_comparison_too_big_for_its_time_searches_what_fits_and_is_not_handed_back(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A commission's question cannot be sent back: the same too-big comparison searches as many alternatives as its time
+    fits, each with at least the evaluations a search needs, and the rest are left unsearched (and said so)."""
+    from tests.test_commission import _commission
+
+    eng, runner, block = await _engine(tmp_path, grid={"axis0": list(range(12))},
+                                       sub_studies=[{"name": "by axis0", "vary": ["axis0"], "hold": {}}])
+    (eng.quest_root / "code" / "simulate.py").write_text(
+        "def run_cell(cell):\n    return {'f': (cell['x'] - cell['axis0']) ** 2}\n", encoding="utf-8")
+    eng.config.commission = _commission(tmp_path / "commission")
+    cut, result = await _size(eng, runner, block, monkeypatch)
+    assert result is None and cut is not None, "the commissioned comparison stopped instead of searching what fits"
+    fits = cut["searches_that_fit"]
+    assert 1 <= fits < 12 and runner.searches_that_fit == fits
+    starts, per = _plan_budget(eng)
+    assert starts * per >= 30, "each search the run makes keeps at least the evaluations a search needs"
+    assert "the alternatives after it are not searched" in _log(eng)
+    assert not (eng.quest_root / "needs" / "STUCK.json").exists()
+
+
+@pytest.mark.asyncio
+async def test_a_commissioned_study_whose_time_fits_no_search_big_enough_runs_one_and_says_it_is_too_small(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Not even one search of the size a search needs fits: the first alternative is searched with what fits, and the
+    runner carries that count so the record says the search was too small (it is never passed off as a good search)."""
+    from tests.test_commission import _commission
+
+    eng, runner, block = await _engine(tmp_path, grid={"axis0": list(range(12))},
+                                       sub_studies=[{"name": "by axis0", "vary": ["axis0"], "hold": {}}])
+    (eng.quest_root / "code" / "simulate.py").write_text(
+        "def run_cell(cell):\n    return {'f': (cell['x'] - cell['axis0']) ** 2}\n", encoding="utf-8")
+    eng.config.commission = _commission(tmp_path / "commission")
+    cut, result = await _size(eng, runner, block, monkeypatch, per_eval=100.0)
+    assert result is None and cut is not None, "the commissioned study stopped instead of running what fits"
+    assert cut["searches_that_fit"] == 1 and cut["evaluations_per_search"] < 30
+    assert runner.searches_that_fit == 1 and runner.evaluations_each == cut["evaluations_per_search"]
+    assert "fewer than the 30 a search of this design needs" in _log(eng)
+    assert "for each of 1 of the 12 alternatives; the others are not searched" in _log(eng)
+
