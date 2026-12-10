@@ -72,8 +72,10 @@ async def test_the_search_is_given_the_evaluations_the_cost_model_says_fit(tmp_p
     eng, runner, cut, _ = await _sized(tmp_path, monkeypatch)
     model = cost_model.read(eng.quest_root)
     assert model is not None
+    # after the search and its check, every scan setting runs again at the best design (one run each: the simulation
+    # has no randomness), so the scan's time is kept a second time
     want = cost_model.search_plan(model, 3600.0, planned_evaluations=20000, check_runs=10, scan_s=model.seconds("scan"),
-                                  design=model.search_key, margin=run_estimate.SAFETY)
+                                  design=model.search_key, margin=run_estimate.SAFETY, after_s=model.seconds("scan"))
     assert want.evaluations is not None and 0 < want.evaluations < 20000 / 10
     starts, per = _plan_budget(eng)
     assert cut["evaluations_lowered_to"] == starts * per <= want.evaluations  # the count in the paper is the count in plan.md
@@ -102,7 +104,9 @@ async def test_the_check_reserve_is_the_finer_run_times_the_safety_factor_not_th
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     eng, runner, cut, _ = await _sized(tmp_path, monkeypatch, per_eval=15.0, finer=45.0)
     assert runner.check_reserve_s == pytest.approx(10 * 45.0 * run_estimate.SAFETY)  # 675 s; the design's own 15 s would give 225
-    assert runner.search_deadline_s == pytest.approx(3600 - runner.check_reserve_s - cost_model.ANALYSIS_RESERVE_S)
+    # less the run of every scan setting again at the best design (the scan's own time)
+    assert runner.search_deadline_s == pytest.approx(3600 - runner.check_reserve_s - cost_model.ANALYSIS_RESERVE_S
+                                                     - cost_model.read(eng.quest_root).seconds("scan"))
     model = cost_model.read(eng.quest_root)
     assert "includes the start" in model.term("finer_check_unit").basis  # the probe did not separate the start from the run
     search_s = min(3600 - runner.check_reserve_s, runner.search_deadline_s)  # as OptimisationRunner.run gives the search its time

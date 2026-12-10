@@ -1124,8 +1124,14 @@ def _same_study(record: dict[str, Any], study: Any) -> list[str] | None:
 def _adopt(quest_root: Path, record: dict[str, Any], files: dict[str, str], log: Any) -> dict[str, str]:
     """A frozen study's search record of an older FI is kept by the rule it was written with; from now on the search's own
     copy of its scan file is bound into the record, so a later change to the scan file is seen. FI cannot show that the
-    scan file in ``raw/`` is the one that search wrote (the record never said), which run.log says."""
-    keep_scan_copy(quest_root)
+    scan file in ``raw/`` is the one that search wrote (the record never said), which run.log says. Once FI has run every
+    setting again at the best design (:func:`run_at_best`), ``raw/`` holds that run, not the scan: nothing is copied."""
+    try:
+        again = json.loads((Path(quest_root) / _search.AT_BEST_RECORD).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        again = None
+    if not (isinstance(again, dict) and again.get("done")):
+        keep_scan_copy(quest_root)
     if record.get("scan") and not scan_hashes(quest_root):
         return files  # the copy could not be made: the record stays as it was, read by its own rule again next time
     try:
@@ -2103,6 +2109,66 @@ def watched_results(protocol: dict[str, Any], design: dict[str, Any] | None = No
     return [str(s["id"]) for s in _metric_spec.declared(protocol) if s.get("id") and str(s["id"]) not in constant]
 
 
+async def run_at_best(executor: Any, python: Any, quest_root: Path, module: str, protocol: dict[str, Any], *,
+                      base_seed: int, timeout_s: int, env: dict[str, str] | None = None, log: Any = None,
+                      at_once: int = 1, run_id: str = "") -> dict[str, Any]:
+    """Every setting of the coarse scan run again at the best design the search found for its alternative
+    (:func:`core.optimise_search.at_best_plan`), on seeds the search did not choose it on, with at least two runs each for
+    a simulation with randomness. It writes the trial record (``raw/trials.json``, ``raw/ledger.jsonl``) that the analysis,
+    FI's tables and the paper's numbers read, and FI's record of which design each row is at
+    (:data:`core.optimise_search.AT_BEST_RECORD`). When it does not finish in ``timeout_s`` the scan's own record (the
+    search's copy) is put back, and the record says the rows are at the starting design and why. Returns the record."""
+    quest_root = Path(quest_root)
+    block = _plan.normalize(block_of(protocol))[0] or block_of(protocol) or {}
+    entry = _trials.study_entry(_trials.entries(quest_root / module))
+    thresholds = protocol.get("thresholds") if isinstance(protocol.get("thresholds"), dict) else None
+    seed = int(base_seed) + _search.AT_BEST_SEED_OFFSET
+    runs = max(2, int(block.get("runs_per_evaluation") or 1)) if entry == "run_trial" else 1
+    rec: dict[str, Any] = {"schema": _search.AT_BEST_SCHEMA, "done": False, "seed": seed, "runs": runs}
+
+    def put_scan_back() -> None:
+        for name in _scan_names():
+            source = quest_root / SCAN_DIR / name
+            if source.is_file():
+                shutil.copyfile(source, quest_root / _trials.RAW_DIRNAME / name)
+
+    def write(out: dict[str, Any]) -> dict[str, Any]:
+        path = quest_root / _search.AT_BEST_RECORD
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(out, indent=1, default=str), encoding="utf-8")
+        if log is not None:
+            log.info("[optimise] %s", _search.at_best_says(out))
+        return out
+
+    try:
+        summary = json.loads((quest_root / SCAN_DIR / _trials.SUMMARY_NAME).read_text(encoding="utf-8"))
+        best = json.loads((quest_root / BEST_PATH).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return write({**rec, "why": "the search's record of its coarse scan or of its best design could not be read"})
+    if not entry:
+        return write({**rec, "why": "the simulation defines neither run_cell nor run_trial"})
+    cells, rows, why = _search.at_best_plan(summary, best, block)
+    if why:
+        return write({**rec, "why": why})
+    if timeout_s < 1:
+        put_scan_back()
+        return write({**rec, "why": "no time was left after the search and its check"})
+    try:
+        trial_run = await _trials.run_trials(
+            executor, python, quest_root, module, {}, runs_per_setting=runs, base_seed=seed,
+            deterministic=entry == "run_cell", timeout_s=int(timeout_s), env=env, thresholds=thresholds, paired=True,
+            in_each_run=_search.in_each_run(block) or None, at_once=at_once, run_id=run_id, cell_list=cells,
+            kind="scan")
+    except Exception as exc:  # noqa: BLE001 -- the tables then show the scan, and say so
+        put_scan_back()
+        return write({**rec, "why": f"the run of the settings at the best design stopped ({type(exc).__name__})"})
+    ran = [c for c in trial_run.cells if getattr(c, "rows", None)]
+    if len(ran) < len(cells) or any(getattr(c, "timed_out", False) for c in trial_run.cells):
+        put_scan_back()
+        return write({**rec, "why": f"the time left ran out after {len(ran)} of the {len(cells)} settings ran again"})
+    return write({**rec, "done": True, "rows": rows, "settings": len(cells)})
+
+
 class OptimisationRunner:
     """Stands in for the executor when the plan is a search for the best design, as ``trial_runner.TrialsRunner`` does
     for a measurement: running ``experiment.py`` first runs the search (:func:`run_search`), then the analysis, with
@@ -2371,6 +2437,17 @@ class OptimisationRunner:
                                        expected=_degenerate.expected_constants(protocol, self._design_now()))
         if flat is not None:
             return self._flat_result(flat, run, started)
+        if run.scan:
+            from .cost_model import ANALYSIS_RESERVE_S
+
+            # Every setting the scan ran, run again at the best design found for its alternative: the per-setting
+            # tables, the figures and the paper's numbers then show the design the study found, not the one it started
+            # from (core/optimise_search.py ``at_best_plan``). What it could not do, it says, and the scan stays.
+            await run_at_best(self.executor, cmd[0], self.quest_root, self.simulate.relative_to(self.quest_root).as_posix(),
+                              protocol, base_seed=base, env=env, log=self.log, at_once=self.at_once, run_id=self.run_id,
+                              timeout_s=max(0, int(timeout_s) - int(time.monotonic() - started) - int(ANALYSIS_RESERVE_S)))
+        else:  # no scan: no setting was run again, and an earlier run's record of it does not stand for this one
+            (self.quest_root / _search.AT_BEST_RECORD).unlink(missing_ok=True)
         analysis_env = {**(env or {}), LEDGER_ENV: LEDGER_PATH.as_posix(), BEST_ENV: BEST_PATH.as_posix(),
                         "FI_RAW_DIR": _trials.RAW_DIRNAME}
         if check_text is not None:
