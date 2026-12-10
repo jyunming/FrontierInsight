@@ -2490,10 +2490,13 @@ class RunChecksMixin:
                                               once_s=est.once_s, once_axes=list(est.once_axes))
 
                 together = whole_study(alone, batches, together_n, search_n)
-                if alternatives > 1 and _estimate.known_too_long(together, limit_s):
+                if (alternatives > 1 and _estimate.known_too_long(together, limit_s)
+                        and not _estimate.known_too_long(whole_study(*priced(1)), limit_s)):
                     # Too long when every alternative is searched: the run searches only those that give results
                     # different from the first one's (compare), so FI asks the simulation, as the run will, before it
-                    # says the study does not fit.
+                    # says the study does not fit. Only when searching the first alone (with the others' probes) would
+                    # fit: asking costs a few designs at every alternative, and a comparison of thousands of
+                    # alternatives spent the whole sizing asking, for an answer that could not make it fit.
                     left = budget_s - (time.monotonic() - timing_started)
                     searching = await self._alternatives_that_differ(
                         state, block, runner, python, env, deterministic=deterministic, at_once=at_once,
@@ -2503,7 +2506,7 @@ class RunChecksMixin:
                         together = whole_study(alone, batches, together_n, search_n)
                 if alternatives > 1:
                     alternatives_note = (
-                        f" ({_optimise_search.compared_says(alternatives, _optimise_search.level_names(_optimise_search.compared_levels(block)))}"
+                        f" ({_optimise_search.compared_says(alternatives, _optimise_search.axis_names(block))}"
                         + (f", {searching} of them searched (the others give the first one's results)"
                            if searching < alternatives else ", each searched")
                         + f" with {per_alternative:,} evaluations, and {probe_n:,} evaluations that tell whether an "
@@ -2642,11 +2645,10 @@ class RunChecksMixin:
             if alternatives > 1:
                 # Where the search's evaluations come from, in FI's own numbers: the plan lowers them by comparing fewer
                 # alternatives or by giving each a smaller budget.
-                first_level = _optimise_search.compared_levels(block)[0]
                 fits_in["alternatives"] = alternatives
                 fits_in["alternatives_searched"] = searching
-                fits_in["alternative_conditions"] = [str(k) for k in first_level]
-                fits_in["alternative_names"] = _optimise_search.level_names(_optimise_search.compared_levels(block))
+                fits_in["alternative_conditions"] = [str(k) for k in _optimise_search.compared_axes(block)]
+                fits_in["alternative_names"] = _optimise_search.axis_names(block)
                 fits_in["per_alternative"] = per_alternative
                 fits_in["probes"] = probe_n
         # Not stopped while at least one design fits: the scan runs in the plan's order, then the search, then FI's check (the
@@ -2668,14 +2670,61 @@ class RunChecksMixin:
         if (_whole_number(earlier.get("evaluations_lowered_to")) and _whole_number(earlier.get("evaluations"))
                 and planned_search == int(earlier["evaluations_lowered_to"])):
             asked, kept_to = int(earlier["evaluations"]), int(earlier["evaluations_lowered_to"])
+        fit_searches = None  # a commissioned study: the searches its time fits, when fewer than it compares
+        if timed and searched:
+            # Cut to the time, each search the run makes (one for each alternative it compares) would be too small to find
+            # a good design: the plan is sent back, with these numbers, to compare fewer conditions or make one evaluation
+            # cheaper. FI does not run a search too small to find anything and call its starting design the best found.
+            # A commission's question cannot be sent back to be asked again: it searches as many alternatives as fit,
+            # each with at least that many evaluations (the first alone when not even that fits), and says which were not.
+            least = _optimise_search.least_evaluations(block)
+            each = int(sized.evaluations) // max(1, searching)
+            if each < least and getattr(self.config, "commission", None) is not None:  # type: ignore[attr-defined]
+                fit_searches = max(1, int(sized.evaluations) // least)
+                fit_each = int(sized.evaluations) // fit_searches
+                if fit_each < least:
+                    # Not even one search of that size fits: the first runs with what fits, and the record says it is
+                    # too small to be sure of its best design.
+                    self._log.warning(  # type: ignore[attr-defined]
+                        "[execute] the search: cut to the %s allowed, the commissioned study fits one search of about %s "
+                        "evaluations, fewer than the %s a search of this design needs; it runs%s, and the paper says the "
+                        "best design found may be far from the best", _estimate.plain_duration(limit_s), f"{fit_each:,}",
+                        f"{least:,}", f" for the first of the {searching:,} alternatives only" if searching > 1 else "")
+                elif searching > 1:
+                    self._log.warning(  # type: ignore[attr-defined]
+                        "[execute] the search: cut to the %s allowed, the commissioned study fits %s search(es) of at "
+                        "least %s evaluations, not one for each of the %s it compares; the alternatives after it are not "
+                        "searched and the paper says so", _estimate.plain_duration(limit_s), f"{fit_searches:,}",
+                        f"{least:,}", f"{searching:,}")
+                if fits_in is not None:
+                    fits_in["least_evaluations_per_search"] = least
+                    fits_in["searches_that_fit"] = fit_searches
+                    fits_in["evaluations_per_search_that_fit"] = fit_each
+            elif each < least:
+                text = (f"cut to the {_estimate.plain_duration(limit_s)} allowed, the search would have about {each:,} "
+                        f"evaluations for each of the {searching:,} searches it makes"
+                        + (f" ({_optimise_search.compared_says(alternatives, _optimise_search.axis_names(block))})"
+                           if alternatives > 1 else "")
+                        + f", fewer than the {least:,} a search over a design of "
+                        f"{_optimise_search.Space(block['design_variables']).dims} numbers needs to find a good one (one new "
+                        f"design takes about {_estimate.plain_duration(per_eval or 0.0)}); compare fewer conditions, put a "
+                        "condition every run goes through in `in_each_run`, or make one evaluation cheaper")
+                if fits_in is not None:
+                    fits_in["least_evaluations_per_search"] = least
+                    fits_in["evaluations_per_search_that_fit"] = each
+                self._log.warning("[execute] the search: %s", text)  # type: ignore[attr-defined]
+                return self._stop_too_long(text, fit=fits_in)
         if self._run_up_to_the_limit(
                 runner, est, limit_s, one_s, kind="search",
                 reserve_s=max(check_s * _estimate.SAFETY, sized.check_reserve_s) if timed else check_s * _estimate.SAFETY,
                 planned={"scan": scan, "evaluations": asked, "check_runs": planned_check,
-                         **({"evaluations_lowered_to": kept_to} if kept_to else {})},
+                         **({"evaluations_lowered_to": kept_to} if kept_to else {}),
+                         **({"searches_that_fit": fit_searches,
+                             "evaluations_per_search": int(sized.evaluations) // fit_searches} if fit_searches else {})},
                 detail=text, fit=fits_in, deadline_s=sized.deadline_s if timed else None):
             # Only a study that goes on is made smaller in plan.md: one that stops as too long leaves the plan as it was.
-            lowered = self._lower_the_evaluations(state, block, sized, planned_search, alternatives, limit_s) if timed else 0
+            lowered = (self._lower_the_evaluations(state, block, sized, planned_search, alternatives, limit_s,
+                                                   searches=fit_searches) if timed else 0)
             if lowered:
                 record = _estimate.read_record(self.quest_root)  # type: ignore[attr-defined]
                 if isinstance(record.get("truncated"), dict):
@@ -2698,7 +2747,10 @@ class RunChecksMixin:
 
         if left_s < 15:
             return None
-        levels = _optimise_search.compared_levels(block)
+        try:
+            levels = _optimise_search.compared_levels(block)
+        except _optimise_search.TooManyAlternatives:
+            return None  # far too many to ask: every alternative is counted as searched, and the time check says so
         try:
             designs = _optimise_search.sizing_designs(block)
             names = _optimise_search.compared_names(block, _optimise.watched_results(self._protocol_block(state) or {}, state.get("design")))  # type: ignore[attr-defined]
@@ -3124,13 +3176,16 @@ class RunChecksMixin:
         return plan
 
     def _lower_the_evaluations(self, state: Any, block: dict[str, Any], plan: Any, planned: int, alternatives: int,
-                               limit_s: float) -> int:
+                               limit_s: float, searches: int | None = None) -> int:
         """The search's evaluations FI's cost model gives, written into plan.md as a version of the engine (only
         ``evaluation_budget``; no request to the plan's model), when that is fewer than the plan's. The evaluations
         now in plan.md when it was written; ``0`` when it was not (the plan's own count fits, or plan.md cannot be changed: a frozen
         protocol, a redesign, an unreadable plan): the search is then stopped by its deadline alone."""
         count = int(plan.evaluations or 0)
-        if not planned or count <= 0 or count >= planned:
+        # ``searches``: a commissioned study that searches only that many of its alternatives (the time fits no more);
+        # the evaluations are shared among those, so the plan's are compared for those searches alone.
+        base = planned * searches // max(1, alternatives) if searches else planned
+        if not base or count <= 0 or count >= base:
             return 0
         if _frozen.load(self.quest_root) is not None or int(state.get("iteration", 0) or 0) > 0:  # type: ignore[attr-defined]
             self._log.info("[execute] the protocol is frozen: the search keeps its %s evaluations and stops at the time "  # type: ignore[attr-defined]
@@ -3140,7 +3195,7 @@ class RunChecksMixin:
         if budget is None:
             return 0
         starts, per_start = int(budget["starts"]), int(budget["per_start"])
-        factor = count / planned
+        factor = count / base
         new_per = max(1, int(per_start * factor))
         new_starts = starts
         if per_start * factor < 1:
@@ -3166,11 +3221,14 @@ class RunChecksMixin:
         except OSError as e:
             self._log.warning("[execute] FI could not lower the search's evaluations in plan.md: %r", e)  # type: ignore[attr-defined]
             return 0
-        new_total = new_starts * new_per * max(1, alternatives)
+        new_total = new_starts * new_per * max(1, searches or alternatives)
         line = (f"FI made the search smaller so that it fits the time allowed ({_estimate.plain_duration(limit_s)}): the plan "
                 f"asked for {planned:,} evaluations; one takes {'under a second' if (plan.wall_per_evaluation_s or 0.0) < 1.0 else 'about ' + _estimate.plain_duration(plan.wall_per_evaluation_s or 0.0)}, "
                 f"and the coarse scan, FI's check of the best design and the analysis need the rest, so the search is given "
-                f"{new_total:,} ({new_starts:,} starting points of {new_per:,}). The checks, thresholds and tolerances are unchanged.")
+                f"{new_total:,} ({new_starts:,} starting points of {new_per:,}"
+                + (f" for each of {searches:,} of the {alternatives:,} alternatives; the others are not searched"
+                   if searches and searches < alternatives else "")
+                + "). The checks, thresholds and tolerances are unchanged.")
         self._log.warning("[execute] %s", line)  # type: ignore[attr-defined]
         print(f"[FI] {line}")
         sized_block = {**block, "evaluation_budget": {**budget, "starts": new_starts, "per_start": new_per}}
@@ -4559,6 +4617,11 @@ class RunChecksMixin:
             deadline = float(ran_for) if deadline is None else min(deadline, float(ran_for))
         runner.check_reserve_s = reserve
         runner.search_deadline_s = deadline
+        if hasattr(runner, "searches_that_fit"):
+            runner.searches_that_fit = int(cut["searches_that_fit"]) if (cut or {}).get("searches_that_fit") else None
+            runner.evaluations_each = (int(cut["evaluations_per_search"])
+                                       if (cut or {}).get("searches_that_fit") and cut.get("evaluations_per_search") is not None
+                                       else None)
         runner.run_id = str((cut or {}).get("run_id") or "")
         if hasattr(runner, "first_cells"):
             runner.first_cells = int(cut["planned_settings"]) if cut and cut.get("planned_settings") else None
@@ -4571,6 +4634,9 @@ class RunChecksMixin:
         taken away first, so a study that now fits is never described as cut."""
         runner.check_reserve_s = 0.0
         runner.search_deadline_s = None
+        if hasattr(runner, "searches_that_fit"):
+            runner.searches_that_fit = None
+            runner.evaluations_each = None
         runner.run_id = ""
         if hasattr(runner, "first_cells"):
             runner.first_cells = None
@@ -4681,6 +4747,11 @@ class RunChecksMixin:
             runner.check_reserve_s = reserve
             # The search stops at the time FI's cost model gives it, so the check and the analysis keep theirs.
             runner.search_deadline_s = deadline_s
+            if hasattr(runner, "searches_that_fit"):
+                runner.searches_that_fit = int(cut["searches_that_fit"]) if cut.get("searches_that_fit") else None
+                runner.evaluations_each = (int(cut["evaluations_per_search"])
+                                           if cut.get("searches_that_fit") and cut.get("evaluations_per_search") is not None
+                                           else None)
             if deadline_s is not None:
                 cut["search_deadline_s"] = round(float(deadline_s), 1)
         record = {k: v for k, v in (base or {}).items() if k not in ("stopped", "fit")}

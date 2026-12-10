@@ -236,7 +236,8 @@ def search(study):
     # A search FI stopped at its time limit is repeated to the same point, not further.
     outcome = fi_search.run_sync(block, evaluate, seed=base, method=study.get("method"), scan_step=scan,
                                  max_evaluations=study.get("max_evaluations"), rounds=study.get("rounds"),
-                                 results=study.get("results"))
+                                 results=study.get("results"), most=study.get("searches_that_fit"),
+                                 each=(study.get("search_too_small") or {}).get("evaluations"))
     record = fi_search.best_design(outcome, block, seed=base, check=study.get("check_settings"))
     (WORK / "raw" / "optimisation_ledger.jsonl").write_bytes(
         ("\n".join(fi_search.ledger_lines(outcome, block)) + "\n").encode("utf-8"))
@@ -555,6 +556,12 @@ def study_of(code_dir: Path, protocol: dict[str, Any] | None, *, split: bool = T
         study["results"] = _optimise.watched_results(protocol, design)
         if evaluations.get("stopped_because") == "time" and isinstance(evaluations.get("search"), int):
             study["max_evaluations"] = evaluations["search"]
+        # The searches FI's time fitted, when it compared more alternatives than that: run.py searches the same ones.
+        compared = done.get("compared") if isinstance(done.get("compared"), dict) else {}
+        if isinstance(compared.get("searches_that_fit"), int):
+            study["searches_that_fit"] = compared["searches_that_fit"]
+        if isinstance(done.get("search_too_small"), dict):
+            study["search_too_small"] = dict(done["search_too_small"])
         # The rounds the search was continued with (a person's, core/optimise_refine.py, or FI's own while it was still
         # improving, core/optimise.py): run.py continues it the same.
         rounds = _optimise.read_rounds(code_dir.parent, block)

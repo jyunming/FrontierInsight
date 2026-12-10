@@ -1175,7 +1175,8 @@ async def run_search(executor: Any, python: Any, quest_root: Path, module: str, 
                      base_seed: int, timeout_s: int, env: dict[str, str] | None = None, log: Any = None,
                      frozen: bool = False, at_once: int = 1, stop_flat: bool = True,
                      stop_stepped: bool = True, stop_unchanged: bool = True, run_id: str = "",
-                     design: dict[str, Any] | None = None) -> SearchRun:
+                     design: dict[str, Any] | None = None, most: int | None = None,
+                     each: int | None = None) -> SearchRun:
     """Run the search for the best design (see the module docstring) and write its record. ``module`` is the simulation
     file relative to ``quest_root``; ``timeout_s`` bounds the whole search, the coarse scan included.
 
@@ -1530,7 +1531,7 @@ async def run_search(executor: Any, python: Any, quest_root: Path, module: str, 
 
     results = watched_results(protocol, design)
     gen = _search.compare(block, seed=int(base_seed), method=method, rounds=rounds, results=results, batch=at_once > 1,
-                          stop_flat=stop_flat, stop_stepped=stop_stepped, stream=at_once > 1)
+                          stop_flat=stop_flat, stop_stepped=stop_stepped, stream=at_once > 1, most=most, each=each)
     replay_space = _search.Space(block["design_variables"]) if replay else None
     load_error = ""
     done_outcome: dict[str, Any] | None = None
@@ -1542,7 +1543,8 @@ async def run_search(executor: Any, python: Any, quest_root: Path, module: str, 
     streamed: dict[Any, dict[str, Any]] = {}  # the request of each design in the pool, by its id
     # Each alternative of a comparison searches in its own even share of the time left (LevelClock); the scan, which
     # measures every alternative together, keeps the whole limit.
-    clock = LevelClock(deadline, _search.level_count(block))
+    # A commissioned study whose time fits fewer searches than it compares (``most``) shares it among those it searches.
+    clock = LevelClock(deadline, min(_search.level_count(block), max(1, int(most))) if most else _search.level_count(block))
 
     def finished_streamed(ident: Any, answer: dict[str, Any], loaded: str) -> None:
         nonlocal evaluated, last_note
@@ -1834,6 +1836,7 @@ _STOPPED = {
     "time": "the time limit (execution.timeout_s) was reached",
     "failures": "the first evaluations all failed",
     "not_searched": "its first evaluation returned no objective, as the alternative searched before it did",
+    "not_searched_time": "the time allowed fitted no search of it after the alternatives before it",
     "same_as_first": "it gave the first alternative's objective and limits at every design tried at both, so it was not "
                      "searched on its own",
     "library_error": "the library's method stopped with an error",
@@ -2123,6 +2126,11 @@ class OptimisationRunner:
         #: Seconds from the start of the run at which the search must stop, from FI's cost model (core/cost_model.py): the
         #: time left for the check and for the analysis is kept. ``None``: only ``check_reserve_s`` is kept.
         self.search_deadline_s: float | None = None
+        #: The searches the time allowed fits, when a commissioned study compares more alternatives than that
+        #: (core/run_checks.py); the others are not searched and the record says so. ``None``: every one is searched.
+        self.searches_that_fit: int | None = None
+        #: The evaluations each of those searches fits, when fewer than a search needs (the record then says so).
+        self.evaluations_each: int | None = None
         #: The id of a cut study (set by the run's sizing): written into the scan's ledger and the search's record, so the
         #: disclosure reads only this run's files.
         self.run_id = ""
@@ -2259,7 +2267,8 @@ class OptimisationRunner:
                                     stop_flat=bool(self._stop_flat() if callable(self._stop_flat) else self._stop_flat),
                                     stop_stepped=self._stepped_repair_left(),
                                     stop_unchanged=self._unchanged_repair_left(), run_id=self.run_id,
-                                    design=self._design_now())
+                                    design=self._design_now(), most=self.searches_that_fit,
+                                    each=self.evaluations_each)
 
         # The check never keeps more than half the run's limit, the rule the sizing follows (core/cost_model.py): a reserve
         # sized against an earlier, longer limit (FI's timing or a speed-up attempt ran in between and spent some of it)
