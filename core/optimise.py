@@ -679,6 +679,46 @@ def _leaves(value: Any, path: str = "") -> dict[str, float]:
     return out
 
 
+
+class LevelClock:
+    """The time each alternative of a comparison may search (core/optimise_search.py ``compare``): the alternatives run
+    one after another, and each is given an even share of the time left when it starts, so the first one never takes the
+    whole limit and leaves the others none. Time an alternative does not use (it ended on its budget, or was found the
+    same as the first) goes to the ones after it. Without a compared condition the one search has the whole limit."""
+
+    def __init__(self, deadline: float, levels: int) -> None:
+        self.deadline, self.levels = deadline, max(1, int(levels))
+        self.ends: dict[str, float] = {}
+        self.current = ""
+        self.pending: float | None = None
+
+    def until(self, level: Any, now: float | None = None, probe: bool = False) -> float:
+        """The time (``time.monotonic``) by which a design of the alternative ``level`` stops being evaluated. A
+        ``probe`` (a design of an earlier alternative the comparison asks for before it searches the next one) is in the
+        time of the alternative it is asked for: the next one's share, opened here and kept for it."""
+        key = json.dumps(level or {}, sort_keys=True, default=str)
+        now = time.monotonic() if now is None else now
+        if key not in self.ends:
+            end = self.pending if self.pending is not None else self._share(now)
+            self.pending = None
+            self.ends[key], self.current = end, key
+            return min(self.deadline, end)
+        end = self.ends[self.current]
+        if probe and now >= end and len(self.ends) < self.levels:
+            if self.pending is None:
+                self.pending = self._share(now)
+            end = self.pending
+        return min(self.deadline, end)
+
+    def _share(self, now: float) -> float:
+        return now + max(0.0, self.deadline - now) / max(1, self.levels - len(self.ends))
+
+
+def _probe(requests: list[Any]) -> bool:
+    """Whether ``requests`` are a comparison's probes (designs asked for to compare alternatives, not to search one)."""
+    return bool(requests) and all(isinstance(r, dict) and r.get("stage") == "probe" for r in requests)
+
+
 class EvaluationPool:
     """Designs that do not depend on each other's answers, up to ``at_once`` at the same time, each in a process of its
     own exactly as :func:`_evaluate` runs one (the same seeds, so the answers are those of one after another). A design
@@ -1500,6 +1540,9 @@ async def run_search(executor: Any, python: Any, quest_root: Path, module: str, 
     # One memory gate for the whole search: every batch and pool of it shares the size of a setting measured so far.
     gate = _execution.SettingsGate(max(1, at_once), log=log)
     streamed: dict[Any, dict[str, Any]] = {}  # the request of each design in the pool, by its id
+    # Each alternative of a comparison searches in its own even share of the time left (LevelClock); the scan, which
+    # measures every alternative together, keeps the whole limit.
+    clock = LevelClock(deadline, _search.level_count(block))
 
     def finished_streamed(ident: Any, answer: dict[str, Any], loaded: str) -> None:
         nonlocal evaluated, last_note
@@ -1553,7 +1596,8 @@ async def run_search(executor: Any, python: Any, quest_root: Path, module: str, 
                                  at_once)
 
                 got = await evaluate_many(executor, python, quest_root, module, entry, [asked[k]["cell"] for k in fresh],
-                                          at_once=at_once, runs=runs, base_seed=int(base_seed), deadline=deadline,
+                                          at_once=at_once, runs=runs, base_seed=int(base_seed),
+                                          deadline=clock.until(request.get("level"), probe=_probe(asked)),
                                           env=env, thresholds=thresholds, on_done=finished, log=log, gate=gate,
                                           in_each_run=_search.in_each_run(block) or None)
                 for k, (answer, err, loaded) in zip(fresh, got):
@@ -1575,6 +1619,7 @@ async def run_search(executor: Any, python: Any, quest_root: Path, module: str, 
                                           base_seed=int(base_seed), deadline=deadline, env=env, thresholds=thresholds,
                                           on_done=finished_streamed, log=log, gate=gate,
                                           in_each_run=_search.in_each_run(block) or None)
+                pool.deadline = clock.until(request.get("level"), probe=_probe(request["requests"]))
                 ready: list[Any] = []
                 for one in request["requests"]:
                     replayed = _answered(replay, replay_space, one)
@@ -1597,7 +1642,7 @@ async def run_search(executor: Any, python: Any, quest_root: Path, module: str, 
                         streamed.pop(ident, None)
                 reply = ready  # type: ignore[assignment]
             elif request["kind"] == "evaluate":
-                left = deadline - time.monotonic()
+                left = clock.until(request.get("level"), probe=_probe([request])) - time.monotonic()
                 # A design asked again to see what varies between calls (``repeat``) is never taken from the journal or
                 # put in it: it would be the very answer it is compared with.
                 again = bool(request.get("repeat"))
