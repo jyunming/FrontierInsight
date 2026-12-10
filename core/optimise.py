@@ -2150,6 +2150,20 @@ async def run_at_best(executor: Any, python: Any, quest_root: Path, module: str,
     cells, rows, why = _search.at_best_plan(summary, best, block)
     if why:
         return write({**rec, "why": why})
+    # Already done for these settings, these designs, this seed and these runs, and the trial record is still the one it
+    # wrote (the analysis is run again on a kept search, or repaired): kept, not run again.
+    inputs = _sha(json.dumps({"cells": cells, "seed": seed, "runs": runs}, sort_keys=True, default=str).encode("utf-8"))
+    try:
+        old = json.loads((quest_root / _search.AT_BEST_RECORD).read_text(encoding="utf-8"))
+        written = _sha((quest_root / _trials.RAW_DIRNAME / _trials.SUMMARY_NAME).read_bytes())
+    except (OSError, ValueError):
+        old, written = None, ""
+    if (isinstance(old, dict) and old.get("done") and old.get("inputs") == inputs
+            and old.get("trials_sha256") == written):
+        if log is not None:
+            log.info("[optimise] every setting was already run again at the best design found, for these designs and "
+                     "seeds: kept")
+        return old
     if timeout_s < 1:
         put_scan_back()
         return write({**rec, "why": "no time was left after the search and its check"})
@@ -2166,7 +2180,12 @@ async def run_at_best(executor: Any, python: Any, quest_root: Path, module: str,
     if len(ran) < len(cells) or any(getattr(c, "timed_out", False) for c in trial_run.cells):
         put_scan_back()
         return write({**rec, "why": f"the time left ran out after {len(ran)} of the {len(cells)} settings ran again"})
-    return write({**rec, "done": True, "rows": rows, "settings": len(cells)})
+    try:
+        written = _sha((quest_root / _trials.RAW_DIRNAME / _trials.SUMMARY_NAME).read_bytes())
+    except OSError:
+        written = ""
+    return write({**rec, "done": True, "rows": rows, "settings": len(cells), "inputs": inputs,
+                  "trials_sha256": written})
 
 
 class OptimisationRunner:

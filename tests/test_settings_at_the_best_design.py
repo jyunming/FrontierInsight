@@ -105,3 +105,22 @@ async def test_code_run_py_runs_the_settings_again_at_the_best_design_as_fi_did(
     ours = {c["key"]: c["metrics"]["f"]["values"] for c in _top(root / "raw" / "trials.json")}
     theirs = {c["key"]: c["metrics"]["f"]["values"] for c in _top(root / "run_output" / "raw" / "trials.json")}
     assert theirs == ours, "the same settings at the same design, with the same numbers"
+
+
+@pytest.mark.asyncio
+async def test_a_pass_already_done_for_the_same_designs_is_kept_not_run_again(tmp_path: Path) -> None:
+    """The analysis runs again on a kept search (a later step, a repair): the settings are not run again when FI's record
+    of the pass matches these designs and seeds and the trial record is the one it wrote; a changed trial record is run
+    again (known positive)."""
+    from tests.test_optimise_runner import _count
+
+    root, rec = await _execute(tmp_path, grid={"scale": [1.0, 2.0]})
+    protocol = {"optimisation": _block(evaluation_budget={"starts": 2, "per_start": 20}, grid={"scale": [1.0, 2.0]})}
+    before = _count(root)
+    again = await optimise.run_at_best(LocalExecutor(), sys.executable, root, "code/simulate.py", protocol,
+                                       base_seed=0, timeout_s=300)
+    assert again == rec and _count(root) == before, "kept: no setting ran again"
+    (root / "raw" / "trials.json").write_text(json.dumps({"cells": []}), encoding="utf-8")
+    redone = await optimise.run_at_best(LocalExecutor(), sys.executable, root, "code/simulate.py", protocol,
+                                        base_seed=0, timeout_s=300)
+    assert redone["done"] is True and _count(root) > before
