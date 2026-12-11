@@ -101,6 +101,7 @@ _CHECK_WORDS = {
     "pilot_run": "FI's trial run of the study before it starts",
     "small_run_crash": "FI's small run of the simulation (it failed)",
     "small_run_plan": "FI's small run of the simulation compared with the plan",
+    "small_run_analysis": "FI's run of the study's analysis on the trials of its small run",
     "analysis_gate": "the run of the analysis on the recorded results",
     "two_scripts": "the check that the simulation is in simulate.py, as the function FI calls for each setting",
     "protocol": "the check that the code runs the plan's settings, runs and results as the plan gives them",
