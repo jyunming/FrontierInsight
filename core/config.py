@@ -301,6 +301,9 @@ class ProviderConfig(BaseModel):
             # finish well before the ceiling.
             "implement": 1800.0,
             "execute_reflect": 900.0,
+            # The speed-up (core/improve.py) returns a changed simulation too; at 300 s it was cut off while still
+            # writing, four times over, and the study lost that time with no speed-up.
+            "improve": 900.0,
             # Returns the whole script again, like execute_reflect does.
             "implement_seed": 900.0,
             # So do these two repairs; the plan step and its rewrite return the design and its prose (see the HTTP
