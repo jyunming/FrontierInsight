@@ -433,3 +433,21 @@ def test_parallel_quests_draw_one_at_a_time_and_both_get_their_figure(tmp_path: 
         t.join(60)
     assert inside["most"] == 1, "two drawings ran at the same time"
     assert all(setup_flow.shown(r) for r in roots), "every quest has its set-up figure"
+
+
+def test_a_search_that_also_scans_settings_draws_them_and_does_not_call_them_held_fixed(tmp_path: Path) -> None:
+    """A search whose plan also scans settings (``optimisation.grid``) and computes over others in each run
+    (``optimisation.in_each_run``): the figure drew only the design variables and listed the scanned setting's one value
+    from ``optimisation.fixed`` as held fixed. The scanned settings are drawn as varied, and a value held fixed only for
+    the design search is not called the study's."""
+    search = {**SEARCH_PLAN["optimisation"], "fixed": {"ambient_C": 25},
+              "grid": {"ambient_C": [15, 25, 35], "air_speed": [2]}, "in_each_run": {"fin_shape": ["pin", "plate"]}}
+    plan = {**SEARCH_PLAN, "optimisation": search,
+            "labels": {**SEARCH_PLAN["labels"], "fin_shape": "Fin shape"}}
+    record = setup_flow.draw(_quest(tmp_path, plan), [])
+    text = _texts(record)
+    assert "Ambient temperature (C): 15, 25, 35" in text and "Fin shape: pin, plate" in text
+    assert "Ambient temperature (C): 25" not in text.replace("Ambient temperature (C): 15, 25, 35", "")
+    assert "the settings it varies" in record["caption"]
+    plain = setup_flow.draw(_quest(tmp_path / "plain", SEARCH_PLAN), [])
+    assert "Ambient temperature (C): 25" in _texts(plain) and "the settings it varies" not in plain["caption"]
