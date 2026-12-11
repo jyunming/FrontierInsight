@@ -137,6 +137,9 @@ async def test_a_decision_quest_goes_on_by_itself_and_never_asks_a_person(
     assert level not in ("independently_validated", "publication_ready"), "nothing about the check is relaxed"
     assert any("These known-answer checks FAILED and the run went on anyway" in p for p in prompts), \
         "the paper is told to say so"
+    # every judged check reaches the writer with its number (old code: only the failed ones, so a writer called the
+    # checks that ran "planned"); FI's Run paragraph states them
+    assert any("- final size closed form: measured" in p and "do not describe them as planned" in p for p in prompts)
 
 
 @pytest.mark.asyncio

@@ -238,3 +238,46 @@ def test_a_stale_or_writer_typed_run_line_is_replaced_by_fis_current_paragraph(t
     out = pf.render(_at(stale, root), root, topic=TOPIC).text
     assert out.count("**Run.**") == 1
     assert "3.0 s" not in out and "611.1 s" in out
+
+
+# ---- the known-answer checks FI judged before the main run --------------------------------------------------------------
+
+#: FI's record of three checks of the made-up sensor study: one met, one bound check met on part of its trials (its
+#: measure names a returned value), one not met.
+ORACLE = {"status": "warned", "judged_by": "engine", "attempts": [{
+    "attempt": 0,
+    "checks": [{"name": "filter gain at rest", "value": 0.5, "measured_by": "engine"},
+               {"name": "settling time stays under its limit", "value": 0.0, "measured_by": "engine",
+                "computed_as": "max(settle_s - 2.5, 0)", "returned": {"settle_s": 2.41, "gain": 0.5}},
+               {"name": "noise floor", "value": 0.031, "measured_by": "engine"}],
+    "judged": [{"name": "filter gain at rest", "value": 0.5, "expected": 0.5, "limit": 0.001, "passed_by_engine": True,
+                "measured_by": "engine"},
+               {"name": "settling time stays under its limit", "value": 0.0, "expected": 0.0, "limit": 1e-6,
+                "passed_by_engine": True, "measured_by": "engine", "partial": {"judged": 12, "planned": 40}},
+               {"name": "noise floor", "value": 0.031, "expected": 0.02, "limit": 0.005, "passed_by_engine": False,
+                "measured_by": "engine"}]}]}
+
+
+def test_the_run_paragraph_states_each_known_answer_check_with_its_measured_number(tmp_path: Path) -> None:
+    """Old code: the paragraph said nothing of the checks, and the writer (told only of failed ones) called checks that ran
+    and passed "planned" and printed the plan's values. FI's own record now states each one."""
+    q = _quest(tmp_path, None, settings=2, per=3)
+    (q / "needs").mkdir()
+    (q / "needs" / "ORACLE_CHECK.json").write_text(json.dumps(ORACLE), encoding="utf-8")
+    text = pf.run_facts_text(q)
+    assert "FI checked the code against 3 known answers the plan gives: 2 met (1 of them on part of their planned " \
+           "trials), 1 not met." in text
+    assert "filter gain at rest: 0.5 against 0.5 ± 0.001, met" in text
+    assert ("settling time stays under its limit: max(settle_s - 2.5, 0) = 0 against 0 ± 1e-06 (settle_s = 2.41), met on "
+            "12 of 40 trials") in text
+    assert "noise floor: 0.031 against 0.02 ± 0.005, not met" in text
+    assert "gain = 0.5" not in text, "a returned value the measure does not name is not listed"
+
+
+def test_no_judged_checks_adds_nothing(tmp_path: Path) -> None:
+    q = _quest(tmp_path, None, settings=2, per=3)
+    assert pf.checks_sentences(q) == []
+    (q / "needs").mkdir()
+    (q / "needs" / "ORACLE_CHECK.json").write_text(json.dumps({**ORACLE, "status": "failed"}), encoding="utf-8")
+    assert pf.checks_sentences(q) == [], "a record that did not let the run go on is not the run's"
+    assert "known answer" not in pf.run_facts_text(q)
