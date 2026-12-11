@@ -256,3 +256,21 @@ def test_the_outcome_line_opens_the_section_once_when_no_design_meets_every_limi
     assert head[2].startswith(line), head[:4]
     assert "no design that meets every limit" in head[2]
     assert section.lower().count("meets every limit") == 1, section  # the outcome is stated once
+
+
+UNFINISHED = {"verdict": "not_local_optimum", "says": "a nearby design is better at finer numerical settings",
+              "checks": {"improvement": {"status": "passed"}, "neighbourhood": {"status": "failed"}}}
+
+
+def test_a_search_that_beat_the_baseline_but_had_not_finished_is_said_better_not_unbeaten() -> None:
+    """A best design better than the baseline at finer settings, with a nearby design better still, is said to be
+    better than the baseline and not the best nearby; it was said 'not shown to be better' beside 'Better than the
+    baseline: passed'. Without the check's per-check record the line is the old one (the known positive)."""
+    line = bdr.search_outcome(BETTER, UNFINISHED)
+    assert "is better than the baseline" in line and "not the best design nearby" in line
+    assert "did not find" not in line
+    assert bdr.not_better_why(BETTER, UNFINISHED) == ""
+    assert not rc.unchecked(OVERCLAIM, best_design=BETTER, optimum_check=UNFINISHED)
+    not_shown = {**UNFINISHED, "checks": {"improvement": {"status": "failed"}}}
+    assert "did not find a design shown to be better" in bdr.search_outcome(BETTER, not_shown)
+    assert bdr.not_better_why(BETTER, not_shown)
