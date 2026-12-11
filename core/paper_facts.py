@@ -1558,11 +1558,75 @@ def other_candidates(quest_root: Path | str) -> list[dict[str, str]]:
     return out
 
 
+def _check_number(value: Any) -> str:
+    return f"{value:.6g}" if isinstance(value, (int, float)) and not isinstance(value, bool) else str(value)
+
+
+def checks_sentences(quest_root: Path | str) -> list[str]:
+    """What FI's record of the known-answer checks it judged before the main run says (``needs/ORACLE_CHECK.json``, the
+    last attempt that let the run go on): how many were met, and each check with the number FI measured, what it was
+    checked against, and its verdict, in the words the analysis is given (:func:`core.oracle_check.analysis_note`: met on
+    part of its trials, not shown when a second model flagged the code that computes it). ``[]`` when FI judged none.
+
+    A paper whose writer copied the plan's list called checks that ran and passed "planned" and printed the plan's
+    values in place of the measured ones: the outcome is FI's own record, so FI writes it."""
+    from . import code_review as _code_review
+    from . import oracle_check as _oracle
+
+    root = Path(quest_root)
+    judged = _oracle.last_judged(_read(root, "needs/ORACLE_CHECK.json"))
+    if not judged:
+        return []
+    try:
+        flagged = _code_review.flagged_checks(root, root / "code", [str(j.get("name")) for j in judged])
+    except Exception:  # noqa: BLE001 - a record that cannot be read marks nothing; it never loosens a check
+        flagged = {}
+    judged = _oracle.with_reader_flags(judged, flagged)
+    checks = {str(c.get("name")): c for c in ((_read(root, "needs/ORACLE_CHECK.json") or {}).get("attempts") or [{}])[-1]
+              .get("checks") or [] if isinstance(c, dict)}
+    met = part = failed = shown_not = 0
+    items: list[str] = []
+    for j in judged:
+        name = " ".join(str(j.get("name") or "").split())
+        if not name:
+            continue
+        value, expected, limit = j.get("value"), j.get("expected"), j.get("limit")
+        check = checks.get(str(j.get("name"))) or {}
+        how = str(check.get("computed_as") or "").strip()
+        got = f"{how} = {_check_number(value)}" if how else _check_number(value)
+        against = f"{_check_number(expected)}" + (f" ± {_check_number(limit)}" if limit is not None else "")
+        returned = check.get("returned") if isinstance(check.get("returned"), dict) else {}
+        named = [k for k in returned if how and re.search(rf"(?<![\w.]){re.escape(str(k))}(?![\w(])", how)]
+        inputs = ", ".join(f"{k} = {_check_number(returned[k])}" for k in named)
+        if j.get("flagged_by_reader"):
+            verdict, shown_not = "not shown (a second model flagged the code that computes it)", shown_not + 1
+        elif j.get("passed_by_engine") is True and isinstance(j.get("partial"), dict):
+            p = j["partial"]
+            verdict = f"met on {int(p.get('judged') or 0)} of {int(p.get('planned') or 0)} trials"
+            met, part = met + 1, part + 1
+        elif j.get("passed_by_engine") is True:
+            verdict, met = "met", met + 1
+        elif j.get("passed_by_engine") is False:
+            verdict, failed = "not met", failed + 1
+        else:
+            verdict = "not judged"
+        items.append(f"{name}: {got} against {against}" + (f" ({inputs})" if inputs else "") + f", {verdict}")
+    if not items:
+        return []
+    counts = [f"{met} met" + (f" ({part} of them on part of their planned trials)" if part else "")]
+    counts += [f"{failed} not met"] if failed else []
+    counts += [f"{shown_not} not shown"] if shown_not else []
+    lead = (f"Before the main run, FI checked the code against {_plural(str(len(items)), 'known answer')} the plan gives: "
+            + ", ".join(counts) + ".")
+    return [lead, "; ".join(items) + "."]
+
+
 def run_facts_text(quest_root: Path | str, *, fallback_s: Any = None) -> str:
     """The paragraph ``{{run_facts}}`` stands for, composed from FI's records: how many settings and trials, and the
-    measured run time, each only when FI holds it. ``""`` when it holds none."""
+    measured run time, each only when FI holds it, and the known-answer checks FI judged before the main run
+    (:func:`checks_sentences`). ``""`` when it holds none."""
     root = Path(quest_root)
-    parts = _counts_sentences(root)
+    parts = _counts_sentences(root) + checks_sentences(root)
     wall, least = measured_run_time(root, fallback_s)
     _each, settings, _failed = _trial_counts(root)
     parts += _run_time_sentences(root, wall, least, _run_facts.reader_run(root), settings)
