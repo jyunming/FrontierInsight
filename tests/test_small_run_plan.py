@@ -485,3 +485,91 @@ def test_with_no_trial_value_the_analysis_on_every_planned_setting_is_still_run(
     assert small_run.no_trial_values(raw)
     asyncio.run(eng._small_run_checks({}, rec))
     assert len(seen) == 2 and seen[1], "the second run holds every planned setting"
+
+
+# --- the study's own analysis (the coding agent's experiment.py) on the small run's trials ----------------------------------
+
+#: The study's own analysis, not FI's frame: it reads FI's record of the trials and draws one point per setting, and
+#: indexes the first of a list that is empty on any record (the shape that stopped a real study after its long run).
+OWN_ANALYSIS = textwrap.dedent('''
+    import json, os
+    cells = json.load(open(os.environ["FI_TRIALS"], encoding="utf-8"))["cells"]
+    sizes = [c["cell"]["size"] for c in cells if c.get("per_size")]
+    print("first size", sizes[0])
+    print("RESULT_JSON: " + json.dumps({"n": len(cells)}))
+''')
+
+
+def _own_quest(tmp_path: Path, analysis: str) -> None:
+    code = tmp_path / "code"
+    code.mkdir(parents=True, exist_ok=True)
+    (code / "simulate.py").write_text("def run_trial(cell, trial_id, seed):\n    return {'y': 1.0}\n", encoding="utf-8")
+    (code / "experiment.py").write_text(analysis, encoding="utf-8")
+    raw = tmp_path / small_run.TRIALS_PATH
+    raw.parent.mkdir(parents=True, exist_ok=True)
+    raw.write_text(json.dumps({"schema": 1, "cells": [{"cell": {"size": 2}, "key": "size=2", "planned": 1, "ok": 1,
+                                                       "failed": 0, "metrics": {"y": {"mean": 1.0}}}]}),
+                   encoding="utf-8")
+
+
+def test_the_studys_own_analysis_that_stops_on_the_small_runs_trials_is_sent_back_to_it(tmp_path: Path) -> None:
+    """Old code: the small run's analysis ran only for FI's frame (derive.py), so the coding agent's experiment.py was first
+    run after the study's long part, and its stop there ended the study with no paper. It is run on the small run's
+    trials now, and a stop goes back to experiment.py with its own check name."""
+    eng = _stand(tmp_path)
+    _own_quest(tmp_path, OWN_ANALYSIS)
+    faults = asyncio.run(eng._small_run_analysis({}, {"metrics": []}, {"key": "k"}, search=False))
+    sent = [f for f in faults if f.send]
+    assert len(sent) == 1 and sent[0].script == "experiment.py", faults
+    assert "IndexError" in sent[0].why and "the study's analysis (experiment.py)" in sent[0].why
+    rec = _write(tmp_path, {"yield_rate": [1.0], "solve_error": [1.0], "pressure": [1.0], "stress": [1.0]},
+                 {"yield_rate": 1.0, "pressure": 1.0, "stress": 1.0})
+
+    async def analysis(state: Any, protocol: Any, record: Any, *, search: bool) -> list[Any]:
+        return sent
+
+    eng._small_run_analysis = analysis
+    back = asyncio.run(eng._small_run_checks({}, rec))
+    assert back is not None and back["exec_result"]["failed_script"] == "experiment.py"
+    assert back["exec_result"]["check"] == "small_run_analysis"
+    assert "Repair experiment.py" in back["exec_result"]["stderr_tail"]
+
+
+def test_the_studys_own_analysis_that_runs_gives_no_fault(tmp_path: Path) -> None:
+    eng = _stand(tmp_path)
+    _own_quest(tmp_path, OWN_ANALYSIS.replace("sizes[0]", "sizes[:1]"))
+    assert asyncio.run(eng._small_run_analysis({}, {"metrics": []}, {"key": "k"}, search=False)) == []
+
+
+def test_the_simulation_is_sent_before_the_studys_own_analysis(tmp_path: Path) -> None:
+    eng = _stand(tmp_path)
+    rec = _write(tmp_path, {"yield_rate": [PER_VALUE], "solve_error": [PER_VALUE], "pressure": [1.0], "stress": [1.0]},
+                 {"yield_rate": PER_VALUE, "pressure": 1.0, "stress": 1.0})
+    own = small_run.analysis_split(gate.GateResult(False, "derive", gate.SMALL_DATA, "code/experiment.py", "x",
+                                                   "IndexError"), script="experiment.py")
+
+    async def analysis(state: Any, protocol: Any, record: Any, *, search: bool) -> list[Any]:
+        return [own]
+
+    eng._small_run_analysis = analysis
+    back = asyncio.run(eng._small_run_checks({}, rec))
+    assert back is not None and back["exec_result"]["failed_script"] == "simulate.py"
+    assert back["exec_result"]["check"] == "small_run_plan"
+
+
+def test_the_studys_own_analysis_split() -> None:
+    """Every stop of the study's own script is sent (FI has no function of it to name and no record to split by); one that
+    did not finish in time, or was not run, is a line."""
+    stop = gate.GateResult(False, "derive", gate.SMALL_DATA, "code/experiment.py", "x", "IndexError")
+    got = small_run.analysis_split(stop, script="experiment.py")
+    assert got.send and got.script == "experiment.py" and got.quantity == "analysis_run"
+    late = small_run.analysis_split(gate.GateResult(False, "derive", gate.TIME, "", "slow"), script="experiment.py")
+    assert not late.send and late.script == "experiment.py"
+    # it ran to the end and the gate found no figure in its scratch folder (a study whose analysis worked): a line
+    drawn = gate.GateResult(False, "figures", gate.SMALL_DATA, "", "the code draws figures and none was written")
+    assert not small_run.analysis_split(drawn, script="experiment.py").send
+    docker = small_run.analysis_split(gate.GateResult(False, "static", gate.NOT_CHECKED, "", "d"), docker=True,
+                                      script="experiment.py")
+    assert not docker.send and "the study's analysis (experiment.py)" in docker.why
+    # FI's own analysis keeps its split by evidence
+    assert not small_run.analysis_split(stop).send
