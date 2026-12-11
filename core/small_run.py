@@ -727,25 +727,47 @@ def judge_baseline(block: dict[str, Any] | None, record: dict[str, Any]) -> list
     return out
 
 
-def analysis_split(gate: Any, *, docker: bool = False) -> Fault | None:
+def analysis_split(gate: Any, *, docker: bool = False, script: str = "derive.py") -> Fault | None:
     """FI's analysis run on the small run's trials (:func:`core.pipeline_gate.analysis_gate`), split by evidence: a fault
     of derive.py whatever the data (FI's stub, a return FI refused, an exception that says the code is wrong) is sent back
     to that function; anything a small sample can explain (a fit with too few trials, a value missing at every small
     setting, a ``TypeError`` three trials can cause) is a line for the code's reader, and the study's own record decides;
-    a gate that could not run says so. ``None`` when the analysis ran from start to end."""
+    a gate that could not run says so. ``None`` when the analysis ran from start to end.
+
+    ``script`` other than ``derive.py``: the analysis is the study's own script (the coding agent wrote
+    ``experiment.py``), with no function of FI's frame to name and no record of its own to split the evidence by. A run
+    of it that stopped is sent back once, whatever the exception: the study's own run calls the same script on the same
+    kind of record, after the long part of the run (an index into an empty list stopped a search study's analysis after
+    an hour of search; the same script stopped on its small run's trials). Measured on 34 stored studies whose analysis
+    ran: none stopped on its small run's trials. Not finished in time, not run, or run to the end with the
+    gate's later reading unmet (no figure in its scratch folder, a headline with no value) is a line only."""
     from . import pipeline_gate as _gate
 
     if gate is None or getattr(gate, "ok", False):
         return None
     kind = getattr(gate, "kind", "")
+    own = script != "derive.py"
+    whose = f"the study's analysis ({script})" if own else "FI's analysis"
     if kind == _gate.NOT_CHECKED:
-        why = ("FI's small run: FI's analysis was not checked on the small run's trials in Docker (the container cannot "
+        why = (f"FI's small run: {whose} was not checked on the small run's trials in Docker (the container cannot "
                "see FI's scratch copy)" if docker else
-               f"FI's small run: FI's analysis was not checked on the small run's trials ({getattr(gate, 'detail', '')})")
-        return Fault(ANALYSIS, "not_checked", why + ".", send=False, script="derive.py")
+               f"FI's small run: {whose} was not checked on the small run's trials ({getattr(gate, 'detail', '')})")
+        return Fault(ANALYSIS, "not_checked", why + ".", send=False, script=script)
     body = str(getattr(gate, "body", "") or "")
     said = " ".join(str(gate.says()).split())
     said = said if len(said) <= 400 else said[:397] + "..."
+    if own:
+        if kind == _gate.TIME or getattr(gate, "stage", "") not in ("static", "derive"):
+            # not finished in time, or it ran to the end and the gate's later reading (no figure in FI's scratch folder,
+            # a headline with no value) is what a few trials can explain: a line
+            return Fault(ANALYSIS, "analysis_" + (getattr(gate, "stage", "") or "time"),
+                         f"FI's small run: FI ran {whose} on the small run's trials, and {said}.", send=False,
+                         script=script)
+        where = str(getattr(gate, "where", "") or "")
+        what = " ".join(str(getattr(gate, "detail", "") or "").split())[:300] or said
+        return Fault(ANALYSIS, "analysis_run", f"FI's small run: FI ran {whose} on the small run's trials, as the study's "
+                     f"own run will run it after its long part, and it stopped" + (f" at {where}" if where else "")
+                     + f": {what}.", script=script)
     if kind == _gate.FAULT and getattr(gate, "exception", "") not in _gate._MAYBE_FAULTS:
         return Fault(ANALYSIS, body or str(getattr(gate, "where", "") or "derive.py"),
                      f"FI's small run: FI ran its analysis on the small run's trials, and {said}.", script="derive.py",

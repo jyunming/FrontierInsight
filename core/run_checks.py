@@ -47,6 +47,7 @@ from . import run_estimate as _estimate
 from .result_checks import TYPED_RECORD
 from . import skeleton as _skeleton
 from . import split_run as _split_run
+from .split_run import ANALYSIS_NAME as _ANALYSIS_FILE
 from . import stop_power as _stop_power
 from . import trial_runner as _trial_runner
 from . import typed_results as _typed
@@ -3438,7 +3439,8 @@ class RunChecksMixin:
         cap = int(self.config.engine.exec_reflect_max_iterations)  # type: ignore[attr-defined]
         new = [f for f in faults if f.send and f.key not in ledger["faults"]]
         # the simulation first: an analysis that cannot read what the simulation does not return is not the analysis' fault
-        to_send = [f for f in new if f.script != "derive.py"] or [f for f in new if f.script == "derive.py"][:1]
+        analysis = {"derive.py", _ANALYSIS_FILE}
+        to_send = [f for f in new if f.script not in analysis] or [f for f in new if f.script in analysis][:1]
         if to_send and ledger["count"] < cap:
             # what the trials returned when a result that can never get a value went to the simulation: its function is
             # sent next only when they return something new (small_run.never_value)
@@ -3454,11 +3456,23 @@ class RunChecksMixin:
             self._log.warning("[execute] %s Sending %s back to be repaired (%d of at most %d send-back(s) of the small "  # type: ignore[attr-defined]
                               "run).", " ".join(f.why for f in to_send), script, ledger["count"] + 1, cap)
             print(f"[FI] the small run gives something other than the plan declares; sending {script} back to be repaired")
-            message = ("FI ran the simulation on a small case before the study and compared what it gave with the frozen "
-                       "plan:\n" + "\n".join(f"- {f.why}" for f in to_send)
-                       + "\n\nRepair the code so that it gives what the plan declares, in the form the plan declares. Do "
-                       "not change the plan's quantities or the values it gives each run. Keep everything else as it is.")
-            failed = self._code_review_failed_run(message, script=script, check="small_run_plan")  # type: ignore[attr-defined]
+            if script == _ANALYSIS_FILE:
+                # the study's own analysis stopped on the small run's trials (small_run.analysis_split)
+                message = ("FI ran the simulation on a small case before the study, then ran the study's analysis "
+                           f"({script}) on the trials it recorded, as the study's own run will:\n"
+                           + "\n".join(f"- {f.why}" for f in to_send)
+                           + f"\n\nRepair {script} so that it runs to the end on any record the study can give (a setting "
+                           "or a result may have few values, or none). Do not change the simulation, the plan's "
+                           "quantities or the values it gives each run. Keep everything else as it is.")
+                check = "small_run_analysis"
+            else:
+                message = ("FI ran the simulation on a small case before the study and compared what it gave with the "
+                           "frozen plan:\n" + "\n".join(f"- {f.why}" for f in to_send)
+                           + "\n\nRepair the code so that it gives what the plan declares, in the form the plan declares. "
+                           "Do not change the plan's quantities or the values it gives each run. Keep everything else as "
+                           "it is.")
+                check = "small_run_plan"
+            failed = self._code_review_failed_run(message, script=script, check=check)  # type: ignore[attr-defined]
             if script == "derive.py":
                 failed["exec_result"]["failed_body"] = to_send[0].body
             # its own counter (in .fi/small_run.json): ``execute_reflect`` spends no crash repair on it and needs none left
@@ -3484,7 +3498,9 @@ class RunChecksMixin:
         """FI's analysis (derive.py) run on the small run's trials (core/pipeline_gate.py ``analysis_gate`` on
         ``.fi/small_run/raw``), whatever ``engine.pipeline_gate`` says, and split by evidence (core/small_run.py
         ``analysis_split``, ``no_value``): the :class:`core.small_run.Fault` s it gives. Only when FI writes the analysis
-        and the small run recorded its trials. The result is kept in the small run's record for the same code."""
+        and the small run recorded its trials, or when the analysis is the study's own ``experiment.py`` (the coding agent
+        wrote it): that script is run the same way, and a run of it that stopped is sent back to it (``analysis_split``).
+        The result is kept in the small run's record for the same code."""
         import shutil
 
         from . import analysis_frame as _analysis
@@ -3493,8 +3509,10 @@ class RunChecksMixin:
 
         raw = self.quest_root / _small.TRIALS_PATH  # type: ignore[attr-defined]
         code = self.quest_root / "code"  # type: ignore[attr-defined]
-        if state.get("no_simulation_resolved") or not self._analysis_on() or not raw.is_file() \
-                or not (code / "derive.py").is_file():
+        fis = self._analysis_on()
+        own = not fis and (code / _analysis.EXPERIMENT_FILE).is_file() and (code / _split_run.SIMULATE_NAME).is_file()
+        if state.get("no_simulation_resolved") or not raw.is_file() \
+                or not ((fis and (code / "derive.py").is_file()) or own):
             return []
         docker = self.config.execution.sandbox == "docker"  # type: ignore[attr-defined]
         h = hashlib.sha256(str(record.get("key") or "").encode())
@@ -3529,11 +3547,13 @@ class RunChecksMixin:
             # run then had nothing to analyse, and a function that reads nothing is still told apart on the planned settings).
             trusted = isinstance(first.get("derived"), dict) and not first.get("from_earlier_run")
             usable = got.kind != _gate.TIME and (_small.no_trial_values(raw) or (got.kind != _gate.NOT_CHECKED and trusted))
-            calls = await self._small_run_reach(protocol, code, raw, search=search) if usable and not docker else []
+            # (FI's record of each call of a study's function is made by FI's analysis only)
+            calls = await self._small_run_reach(protocol, code, raw, search=search) if usable and fis and not docker else []
             _small.update_record(self.quest_root, analysis={"key": key, **got.record(), "no_value": missing,  # type: ignore[attr-defined]
                                                             "calls": calls})
-            self._log.info("[execute] FI's analysis on the small run's trials: %s", got.says())  # type: ignore[attr-defined]
-        split = _small.analysis_split(got, docker=docker)
+            self._log.info("[execute] %s on the small run's trials: %s",  # type: ignore[attr-defined]
+                           "FI's analysis" if fis else f"the study's analysis ({_analysis.EXPERIMENT_FILE})", got.says())
+        split = _small.analysis_split(got, docker=docker, script="derive.py" if fis else _analysis.EXPERIMENT_FILE)
         reach = _small.never_value(calls, record, _small.sent(_small.read_record(self.quest_root)))  # type: ignore[attr-defined]
         # a result whose function can never give it a value is said by that fault, not again as "no value at the small settings"
         unreachable = {f.quantity for f in reach}

@@ -749,6 +749,11 @@ CHECKS: tuple[Check, ...] = (
           "FI's small run of simulate.py (few settings, few trials) before the code is read: a load error or "
           "most trials of a setting failing sends it to repair with the traceback; no repair left, the study's "
           'own checks decide.'),
+    Check('small_run_own_analysis', 'core.small_run', 'analysis_split',
+          'implement', 'measured', 'repair',
+          "The study's own experiment.py (the coding agent's, not FI's frame) run on the trials of FI's small run, "
+          "as the study's run will run it after its long part: a run that stops is sent back to experiment.py once; "
+          'not finished in time is a note.'),
     Check('split_run_raw_stale', 'core.split_run', 'stale_reason',
           'execute', 'own_record', 'repair',
           'Raw files from another version of the simulation, seed or manifest are not reused and the simulation '
