@@ -801,6 +801,34 @@ def fill_checks(design: dict[str, Any], data: dict[str, Any], source_labels: dic
     return {**design, "protocol": {**protocol, "oracles": oracles}}
 
 
+_WRITTEN_LABEL = re.compile(r"^\[(W?\d+)\], where it states")
+
+
+def kept(design: Any, quest_root: Path) -> Any:
+    """``design`` with the commission's part of each known value's check (kind, expected value, tolerance, direction,
+    source: :func:`fill_checks`) written again from the quest's own copy of the commission. A revision of the plan by a
+    model rewrites its checks and would otherwise keep what it wrote over the commission's numbers (a limit read as a
+    value to equal); the plan as every step reads it (core/plan.py ``load_design``) always carries the commission's.
+    Unchanged without a commission or a design. The source label FI wrote before (``[1], where it states``) is kept."""
+    staged = _commission.staged_path(quest_root)
+    if not isinstance(design, dict) or not isinstance(design.get("protocol"), dict) or not staged.is_file():
+        return design
+    try:
+        data = _commission.read(staged)
+    except _commission.CommissionRefused:
+        return design
+    if not data.get("known_values"):
+        return design
+    names = {_fold(k.get("name")): str((k.get("source") or {}).get("file")) for k in data["known_values"]
+             if isinstance(k, dict)}
+    labels: dict[str, str] = {}
+    for o in design["protocol"].get("oracles") if isinstance(design["protocol"].get("oracles"), list) else []:
+        if isinstance(o, dict) and _fold(o.get("name")) in names:
+            if found := _WRITTEN_LABEL.match(str(o.get("reference") or "")):
+                labels[names[_fold(o.get("name"))]] = found.group(1)
+    return fill_checks(design, data, labels)
+
+
 def limit_criteria(criteria: list[Any], data: dict[str, Any]) -> tuple[list[Any], list[str]]:
     """``(the criteria, the names of those left out)``: the check of a commission's limit measures how far the quantity
     falls beyond it, so a criterion on the check's value would read that shortfall as the quantity. One that says the
