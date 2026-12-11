@@ -1096,3 +1096,24 @@ def test_a_revision_that_wrote_a_limit_as_a_value_is_read_with_the_commissions_d
         assert (abs(value - expected) <= limit) is ok, k
     assert known_values.kept(design, root) == design, "applying it again changes nothing"
     assert known_values.kept(revised, tmp_path / "no_commission") == revised
+
+
+def test_a_plan_that_wrote_the_shortfall_itself_is_not_wrapped_a_second_time() -> None:
+    """The plan's model wrote a floor's check as the shortfall itself (``max(0.25 - k, 0)``,
+    ``(abs(0.25 - k) + (0.25 - k)) / 2``) though it is asked for the quantity; FI wrapped it again and a correct result
+    could never pass. FI evaluates the measure on both sides of the limit: a shortfall is kept as it is, the quantity
+    itself is wrapped (the known positive), and a measure of two names is wrapped as before."""
+    for written in ("max(0.25 - k, 0)", "(abs(0.25 - k) + (0.25 - k)) / 2", "max(0, 0.25 - k)"):
+        assert known_values.already_beyond(written, 0.25, "at_least"), written
+        assert not known_values.already_beyond(written, 0.25, "at_most"), written
+    assert known_values.already_beyond("max(k - 0.25, 0)", 0.25, "at_most")
+    for quantity in ("k", "2 * k", "k + j", "__import__('os')", "k.real"):
+        assert not known_values.already_beyond(quantity, 0.25, "at_least"), quantity
+    kv = {"name": "drain constant", "value": 0.25, "tolerance": 0.01, "bound": "at_least", "case": CASE,
+          "passage": "p", "source": {"title": TITLE, "file": "tank_note.md"}}
+    for written, expect in (("max(0.25 - k, 0)", "max(0.25 - k, 0)"), ("k", known_values.wrap("k", 0.25, "at_least"))):
+        design = {"protocol": {"oracles": [{"name": "drain constant", "measure": written, "case": {"outlet": "open"}}]}}
+        filled = known_values.fill_checks(design, {"known_values": [kv]}, {})["protocol"]["oracles"][0]
+        assert filled["measure"] == expect and filled["expected"] == 0.0
+        assert known_values.fill_checks({"protocol": {"oracles": [filled]}}, {"known_values": [kv]}, {})[
+            "protocol"]["oracles"][0]["measure"] == expect, "applying it again changes nothing"
