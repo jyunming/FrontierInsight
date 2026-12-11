@@ -1065,3 +1065,34 @@ async def test_a_call_made_inside_a_time_limit_set_for_the_task_is_stopped_there
             await eng._chat("repair this function", node="implement")
     assert time.monotonic() - began < 15.0 and _call_outcomes(eng)[-1] == "cut_for_time"
     assert await eng._chat("and now", node="implement") == "an answer", "outside the block nothing is cut"
+
+
+def test_a_revision_that_wrote_a_limit_as_a_value_is_read_with_the_commissions_direction_again(tmp_path: Path) -> None:
+    """A revision of the plan rewrote the check of a commission's floor as a value to equal (measure the quantity,
+    expected the floor, no wrap), and a correct result above the floor was judged failed. Every read of the plan
+    (core/plan.py ``load_design``) writes the commission's part again: a result above the floor passes, one below it
+    fails (the known positive), and the label FI wrote for the source is kept."""
+    from core import oracle_check, plan
+
+    path = _commission(tmp_path / "c", 0.25, 0.01)
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data["known_values"][0]["bound"] = "at_least"
+    root = tmp_path / "quest"
+    (root / "inputs").mkdir(parents=True)
+    commission.staged_path(root).write_text(json.dumps(data), encoding="utf-8")
+    revised = {"hypothesis": "The tank drains faster with a wider outlet.", "method": "Integrate the level equation.",
+               "expected_outcome": "the drain time falls", "protocol": {"oracles": [{"name": "drain constant", "kind": "published_value", "check": "the floor",
+                                         "case": {"outlet": "open"}, "measure": "k", "expected": 0.25, "tolerance": 0.01,
+                                         "reference": "[1], where it states: \"the floor\""}]}}
+    (root / "plan.md").write_text(plan.render("A made-up tank", {}, revised), encoding="utf-8")
+    design, why = plan.load_design(root)
+    assert why is None
+    check = design["protocol"]["oracles"][0]
+    assert check["measure"] == known_values.wrap("k", 0.25, "at_least") and check["expected"] == 0.0
+    assert check["reference"].startswith("[1], where it states")
+    expected, limit, _ = oracle_check.limit_of(check)
+    for k, ok in ((0.31, True), (0.20, False)):
+        value = eval(check["measure"], {"max": max}, {"k": k})  # noqa: S307 -- FI's own form of a number
+        assert (abs(value - expected) <= limit) is ok, k
+    assert known_values.kept(design, root) == design, "applying it again changes nothing"
+    assert known_values.kept(revised, tmp_path / "no_commission") == revised
