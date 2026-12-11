@@ -723,6 +723,48 @@ def unwrap(measure: Any, value: float, bound: str) -> str | None:
     return _unclip(text, value)
 
 
+_SAFE_CALLS = {"abs": abs, "max": max, "min": min}
+
+
+def already_beyond(measure: str, value: float, bound: str) -> bool:
+    """Whether ``measure`` already gives how far its one quantity falls beyond the limit ``value`` (0 on the right side,
+    more on the wrong one), however the plan wrote it (``max(0.25 - k, 0)``, ``(abs(0.25 - k) + (0.25 - k)) / 2``): FI
+    evaluates it on both sides of the limit instead of reading its form. A measure of more than one name, or with
+    anything but arithmetic, ``abs``, ``max`` and ``min`` in it, is not judged so (``False``: it is wrapped)."""
+    try:
+        tree = ast.parse(measure, mode="eval")
+    except (SyntaxError, ValueError):
+        return False
+    names = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            if not (isinstance(node.func, ast.Name) and node.func.id in _SAFE_CALLS) or node.keywords:
+                return False
+        elif isinstance(node, ast.Name):
+            if node.id not in _SAFE_CALLS:
+                names.add(node.id)
+        elif not isinstance(node, (ast.Expression, ast.BinOp, ast.UnaryOp, ast.Constant, ast.operator, ast.unaryop,
+                                   ast.Load)):
+            return False
+    if len(names) != 1:
+        return False
+    name = names.pop()
+    step = max(abs(value) * 0.5, 1e-6)
+    code = compile(tree, "<measure>", "eval")
+
+    def at(x: float) -> float | None:
+        try:
+            out = eval(code, {"__builtins__": {}, **_SAFE_CALLS}, {name: x})  # noqa: S307 -- arithmetic only, checked above
+        except (ArithmeticError, TypeError, ValueError):
+            return None
+        return float(out) if isinstance(out, (int, float)) and math.isfinite(float(out)) else None
+
+    right, wrong = (value + step, value - step) if bound == "at_least" else (value - step, value + step)
+    on_right, on_wrong = at(right), at(wrong)
+    return (on_right is not None and on_wrong is not None and abs(on_right) <= 1e-12 * max(1.0, abs(value))
+            and math.isclose(on_wrong, step, rel_tol=1e-6))
+
+
 def _same(node: ast.AST, value: float) -> bool:
     """Whether ``node`` is the number ``value`` written as a constant (a negative one is a minus sign before it)."""
     sign = 1.0
@@ -778,6 +820,8 @@ def fill_checks(design: dict[str, Any], data: dict[str, Any], source_labels: dic
         if inner is None:  # nothing to measure the quantity by: the check names no number FI can judge
             del part["expected"]
             return part
+        if already_beyond(inner, float(kv["value"]), bound):  # the plan wrote how far it falls beyond: not wrapped twice
+            return {**part, "measure": inner, "expected": 0.0}
         return {**part, "measure": wrap(inner, float(kv["value"]), bound), "expected": 0.0}
 
     oracles, named = [], set()
@@ -799,6 +843,34 @@ def fill_checks(design: dict[str, Any], data: dict[str, Any], source_labels: dic
         kept, _left_out = limit_criteria(criteria, data)
         return {**design, "protocol": {**protocol, "oracles": oracles, "criteria": kept}}
     return {**design, "protocol": {**protocol, "oracles": oracles}}
+
+
+_WRITTEN_LABEL = re.compile(r"^\[(W?\d+)\], where it states")
+
+
+def kept(design: Any, quest_root: Path) -> Any:
+    """``design`` with the commission's part of each known value's check (kind, expected value, tolerance, direction,
+    source: :func:`fill_checks`) written again from the quest's own copy of the commission. A revision of the plan by a
+    model rewrites its checks and would otherwise keep what it wrote over the commission's numbers (a limit read as a
+    value to equal); the plan as every step reads it (core/plan.py ``load_design``) always carries the commission's.
+    Unchanged without a commission or a design. The source label FI wrote before (``[1], where it states``) is kept."""
+    staged = _commission.staged_path(quest_root)
+    if not isinstance(design, dict) or not isinstance(design.get("protocol"), dict) or not staged.is_file():
+        return design
+    try:
+        data = _commission.read(staged)
+    except _commission.CommissionRefused:
+        return design
+    if not data.get("known_values"):
+        return design
+    names = {_fold(k.get("name")): str((k.get("source") or {}).get("file")) for k in data["known_values"]
+             if isinstance(k, dict)}
+    labels: dict[str, str] = {}
+    for o in design["protocol"].get("oracles") if isinstance(design["protocol"].get("oracles"), list) else []:
+        if isinstance(o, dict) and _fold(o.get("name")) in names:
+            if found := _WRITTEN_LABEL.match(str(o.get("reference") or "")):
+                labels[names[_fold(o.get("name"))]] = found.group(1)
+    return fill_checks(design, data, labels)
 
 
 def limit_criteria(criteria: list[Any], data: dict[str, Any]) -> tuple[list[Any], list[str]]:
