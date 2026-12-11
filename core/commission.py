@@ -200,6 +200,10 @@ def form_problems(data: dict[str, Any]) -> list[str]:
         out += [f"the source of {who} has no `{k}`" for k in ("title", "file") if not _text(src.get(k))]
         if "doi" in src and not isinstance(src["doi"], str):
             out.append(f"the `doi` of the source of {who} is not text")
+        if "authors" in src and not (isinstance(src["authors"], list) and all(_text(a) for a in src["authors"])):
+            out.append(f"the `authors` of the source of {who} is not a list of names")
+        if "year" in src and not re.fullmatch(r"\d{4}", str(src["year"]).strip()):
+            out.append(f"the `year` of the source of {who} is not a year")
     for key in ("success", "failure"):
         items = data.get(key)
         if not isinstance(items, list) or not items:
@@ -452,9 +456,26 @@ def given_sources(literature: list[Any], data: dict[str, Any]) -> list[Any]:
         meta = entry.get("metadata") if isinstance(entry, dict) else None
         src = by_name.get(Path(str(meta.get("path") or "")).name) if meta else None
         if src and meta.get("source") == "user_supplied":
-            doi = {"doi": str(src["doi"])} if str(src.get("doi") or "").strip() else {}
-            entry = {**entry, "metadata": {**{k: v for k, v in meta.items() if k != "title_from_file"}, "title": str(src["title"]), **doi}}
+            entry = {**entry, "metadata": {**{k: v for k, v in meta.items() if k != "title_from_file"},
+                                           "title": str(src["title"]), **_cited_as(src)}}
         out.append(entry)
+    return out
+
+
+def _cited_as(src: dict[str, Any]) -> dict[str, Any]:
+    """What the References print of a commission's source besides its title: its authors and year when the commission
+    gives them, and its identifier: an arXiv id given as the ``doi`` (``arXiv:2607.01234``) is printed as an arXiv id,
+    not as a DOI."""
+    out: dict[str, Any] = {}
+    ident = str(src.get("doi") or "").strip()
+    if arxiv := re.fullmatch(r"(?i)arxiv:\s*(\S+)", ident):
+        out["arxiv_id"] = arxiv.group(1)
+    elif ident:
+        out["doi"] = ident
+    if isinstance(src.get("authors"), list) and src["authors"]:
+        out["authors"] = [str(a).strip() for a in src["authors"] if str(a).strip()]
+    if re.fullmatch(r"\d{4}", str(src.get("year") or "").strip()):
+        out["year"] = str(src["year"]).strip()
     return out
 
 
@@ -599,7 +620,9 @@ limits:
 #   source:
 #     title: ""       # the source's title
 #     file: ""        # its full text (.pdf, .md or .txt), relative to this file
-#     doi: ""         # its DOI, when it has one
+#     doi: ""         # its DOI, when it has one (an arXiv paper: arXiv:<id>)
+#     authors: []     # its authors, as the paper's References should print them
+#     year: ""        # the year it appeared
 known_values: []
 
 # true when no value is known yet (the results then have no outside value to agree with).

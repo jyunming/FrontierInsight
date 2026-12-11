@@ -74,3 +74,33 @@ def test_a_pinned_paper_with_no_title_is_marked_so(tmp_path: Path) -> None:
     (tmp_path / "draft_v2.txt").write_text(TEXT, encoding="utf-8")
     doc = _load_local_paper(tmp_path / "draft_v2.txt")
     assert doc is not None and doc.metadata["title_from_file"] is True and _is_citable(doc.metadata)
+
+
+def test_a_commission_source_with_authors_and_a_year_is_cited_with_them_and_an_arxiv_id_as_arxiv(tmp_path: Path) -> None:
+    """A commission's source was printed in the References as its title only, its arXiv id labelled 'DOI'. The
+    commission's authors and year are carried to the reference, and an id written ``arXiv:<id>`` is printed as one."""
+    from core.engine_base import _ref_citation_text, build_references
+
+    lit = _dropped(tmp_path)
+    src = {"title": "A made-up tank note", "file": "tank_note.txt", "doi": "arXiv:2601.00001",
+           "authors": ["A. Writer", "B. Reader"], "year": 2026}
+    lit = commission.given_sources(lit, {"known_values": [{"name": "dead share", "source": src}]})
+    ref = build_references(lit)[0]
+    assert ref["authors"] == ["A. Writer", "B. Reader"] and ref["year"] == "2026"
+    assert ref["arxiv_id"] == "2601.00001" and ref["doi"] == ""
+    line = _ref_citation_text(ref)
+    assert line.startswith("A. Writer, B. Reader (2026). A made-up tank note") and "arXiv:2601.00001" in line
+    assert "DOI" not in line
+    asked = _ref_citation_text({**ref, "title": "Does a tank drain?"})
+    assert "Does a tank drain? arXiv:2601.00001" in asked
+    plain = commission.given_sources(_dropped(tmp_path / "plain"),
+                                     {"known_values": [{"name": "d", "source": {"title": "T", "file": "tank_note.txt",
+                                                                                 "doi": "10.1000/xyz"}}]})
+    assert build_references(plain)[0]["doi"] == "10.1000/xyz"
+
+
+def test_a_commission_s_authors_or_year_of_the_wrong_kind_is_refused() -> None:
+    data = {"known_values": [{"name": "d", "value": 1, "tolerance": 0.1, "case": "c", "passage": "p",
+                              "source": {"title": "T", "file": "f.txt", "authors": "A. Writer", "year": "recent"}}]}
+    found = " ".join(commission.form_problems(data))
+    assert "`authors` of the source" in found and "`year` of the source" in found
