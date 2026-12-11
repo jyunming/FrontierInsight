@@ -327,6 +327,23 @@ def test_the_checks_of_the_runs_figures_never_count_it(tmp_path: Path) -> None:
     assert setup_flow.without(root, [RESULT, setup_flow.FILE]) == [RESULT]
 
 
+def test_a_redraw_never_takes_the_placed_setup_figure_for_a_file_its_script_added(tmp_path: Path) -> None:
+    """The redraw leaves FI's set-up figure out of the run's figures; the figure the write stage placed was then taken
+    for one the redraw's script added and deleted, so the paper shipped with Figure 1's caption and no image."""
+    from tests.test_fi_places_figures import _engine
+
+    root = _quest(tmp_path, GRID_PLAN)
+    setup_flow.draw(root, [RESULT])
+    setup_flow.place_quietly(root)
+    fig_dir = root / "figures"
+    figures = setup_flow.without(root, sorted(p.name for p in fig_dir.iterdir()))
+    assert figures == [RESULT]
+    eng = _engine(root)
+    assert eng._files_added_since(figures, [], fig_dir) == []
+    (fig_dir / "extra.png").write_bytes(b"\x89PNG new")  # a file the script did add is still found
+    assert eng._files_added_since(figures, [], fig_dir) == ["figures/extra.png"]
+
+
 # ---- a copy that fails, a label of any length, the drawing off the event loop ---------------------------------------
 
 def test_a_copy_into_figures_that_fails_leaves_no_figure_1_anywhere(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
