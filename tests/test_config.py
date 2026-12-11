@@ -555,3 +555,12 @@ def test_the_two_papers_pause_keys_load_and_say_they_do_nothing(tmp_path: Path, 
         Config.from_yaml(_write(tmp_path, text))
     for key in ("pauses.papers", "knowledge.pause_for_user_papers"):
         assert caplog.text.count(f"config: {key} no longer does anything; the line can be removed.") == 1, key
+
+
+def test_the_speed_up_call_has_the_time_of_a_call_that_returns_a_changed_simulation() -> None:
+    """The speed-up's model call (node ``improve``) returns a changed simulation, like ``execute_reflect``; at the 300 s
+    default it was cut off while still writing, four times over, and the study lost that time. A config that names
+    other steps only keeps it."""
+    assert ProviderConfig(name="claude_cli").node_cli_timeout_s["improve"] == 900.0
+    named = ProviderConfig(name="claude_cli", node_cli_timeout_s={"plan": 1800.0, "implement": 1800.0})
+    assert named.node_cli_timeout_s["improve"] == 900.0 and named.node_cli_timeout_s["plan"] == 1800.0
