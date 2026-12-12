@@ -124,3 +124,37 @@ async def test_a_pass_already_done_for_the_same_designs_is_kept_not_run_again(tm
     redone = await optimise.run_at_best(LocalExecutor(), sys.executable, root, "code/simulate.py", protocol,
                                         base_seed=0, timeout_s=300)
     assert redone["done"] is True and _count(root) > before
+
+
+def _entry(key: str, cell: dict, values: list[float], se: float | None = None, level=None) -> dict:
+    metrics = {"f": {"values": values}}
+    if se is not None:
+        metrics["f_se"] = {"values": [se] * len(values)}
+    return {"key": key, "cell": cell, "level": level, "metrics": metrics}
+
+
+def test_a_setting_where_the_best_design_measures_worse_than_the_start_keeps_the_start() -> None:
+    """A search chose its best on noisy values; at every setting the fresh runs at that design gave less than the
+    starting design's exact value, and the tables called those values the best found. Such a setting keeps the scan's
+    rows at the starting design; a setting where the best is better, or worse only within the error, keeps the best."""
+    block = _block(grid={"scale": [1.0, 2.0, 3.0]}, objective={"quantity": "f", "direction": "maximise", "unit": "J"})
+    start = {n: block["baseline"]["values"][n] for n in ("x", "y")}
+    best = {"x": 1.5, "y": -0.5}
+    scan = {"cells": [c for s in (1.0, 2.0, 3.0) for c in (
+        _entry(f"s{s}", {"scale": s, **start}, [1.0]), _entry(f"s{s},K=3", {"scale": s, **start, "K": 3}, [1.0], level={"K": 3}))]}
+    again = {"cells": [
+        _entry("b1", {"scale": 1.0, **best}, [0.80, 0.80002], se=1e-4),     # worse by far: back to the start
+        _entry("b1,K=3", {"scale": 1.0, **best, "K": 3}, [0.8, 0.8], level={"K": 3}),
+        _entry("b2", {"scale": 2.0, **best}, [1.2, 1.21], se=1e-3),         # better: kept
+        _entry("b3", {"scale": 3.0, **best}, [0.999, 0.997], se=0.002),     # worse within 3 errors: kept
+    ]}
+    rows = [{"cell": c["cell"], "alternative": {}, "design": best, "at": "best"} for c in again["cells"] if c["level"] is None]
+    kept, new_rows, reverted = osearch.keep_start_where_worse(again, scan, rows, block)
+    assert reverted == [("b1", "s1.0")]
+    assert [c["key"] for c in kept["cells"]] == ["s1.0", "s1.0,K=3", "b2", "b3"], "the setting's own entries swapped in place"
+    assert [r["at"] for r in new_rows] == ["start", "best", "best"] and new_rows[0]["design"] == start
+    assert "worse value than the starting design" in osearch.at_best_says({"done": True, "runs": 2, "rows": new_rows})
+    # a search that minimises: a lower fresh value is better, so the same numbers send setting 2 back instead
+    low = _block(grid={"scale": [1.0, 2.0, 3.0]})  # the toy's own objective is minimised
+    _kept, _rows, back = osearch.keep_start_where_worse(again, scan, rows, low)
+    assert [k for k, _ in back] == ["b2"]
