@@ -55,4 +55,6 @@ One entry per part:
   are expected to differ, and by roughly how much.
 - When the whole scope does not fit the time limit, rank the parts by priority, give each a share, and say what is
   dropped first.
+- Say what a source states only in its own words: never add a condition (a range of a parameter, a size, a regime)
+  the source does not state for that result.
 - Write in plain words. Do not add a number that is not shown above.
