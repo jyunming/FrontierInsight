@@ -446,6 +446,16 @@ def _saved_checks(r: dict[str, Any]) -> dict[str, bool | None] | None:
     return {**checks, CODE_WRITTEN: True}
 
 
+def note_gate_end(quest_root: Path, outcome: str) -> None:
+    """What the known-answer gate's own end did after the last round made no progress (``gate_end`` in that round's record,
+    beside the round's judgement, which it does not replace)."""
+    data = _record(quest_root)
+    rounds = [r for r in data.get("rounds") or [] if isinstance(r, dict)]
+    if rounds:
+        rounds[-1]["gate_end"] = outcome
+        _save_record(quest_root, data)
+
+
 def _gate_check(name: str) -> bool:
     """``name`` is one of the known-answer gate's checks: the gate as a whole, or one of its checks (``implement_oracle:<check>``,
     ``known_answers:<check>``)."""
@@ -713,6 +723,37 @@ class AgentBuildMixin:
                 text += "\nHow it failed: " + scrub(str(issue["failure"]))[:800]
             found.append(text)
 
+    async def _gate_end_without_a_round(self, state: Any, py: Any, exec_env: Any, seed_path: Path, used: int,
+                                        failing: list[str]) -> tuple[Any, str | None, bool] | None:
+        """The known-answer gate run again on the code the agent's last round left, with no repair left to ask for: its own
+        end decides the checks still failing (FI's referee, then on with each marked unconfirmed, or a commissioned study
+        handed back). ``(the stop or None, the script as the gate left it, whether the gate rewrote it)``; None when the
+        gate still asked for a repair (the caller stops as before). The round's own judgement stays in the record; what
+        the gate's end did is added to it (``gate_end``)."""
+        self._log.warning(  # type: ignore[attr-defined]
+            "[implement] the coding agent's last round fixed none of the plan's known-answer checks still failing (%s), "
+            "and nothing else fails: FI runs those checks once more without asking the agent again, so they end as the "
+            "plan's checks do (FI's referee, then on with each marked unconfirmed)",
+            "; ".join(check_words(c) for c in failing if c not in (ORACLE_NODE, "known_answers")) or "the gate")
+        before = seed_path.read_text(encoding="utf-8") if seed_path.is_file() else ""
+        self._pending_return = None  # a hand-back of this run of the gate only (:meth:`_returned_stop`)
+        try:
+            self._oracle_repairs_used, self._no_agent_round_after = used, True  # type: ignore[attr-defined]
+            oracle_code = await self._oracle_gate(state, py, exec_env, seed_path)  # type: ignore[attr-defined]
+        except RepairForAgent:
+            note_gate_end(self.quest_root, "asked for a repair")  # type: ignore[attr-defined]
+            return None
+        finally:
+            self._oracle_repairs_used = None  # type: ignore[attr-defined]
+            self._no_agent_round_after = False  # type: ignore[attr-defined]
+        back = self._returned_stop()  # type: ignore[attr-defined]
+        if back is not None:
+            note_gate_end(self.quest_root, "handed back")  # type: ignore[attr-defined]
+            return back, None, False
+        note_gate_end(self.quest_root, "went on")  # type: ignore[attr-defined]
+        rewrote = oracle_code is not None or (seed_path.is_file() and seed_path.read_text(encoding="utf-8") != before)
+        return None, oracle_code, rewrote
+
     async def _agent_judge(self, state: Any, py: Any, exec_env: Any, seed_path: Path) -> tuple[
             tuple[Any, str | None, bool] | None, list[str], dict[str, bool | None]]:
         """FI's checks of the code the agent left, every repair turned into a report. ``(the gate's result when the code
@@ -847,10 +888,6 @@ class AgentBuildMixin:
         layout, and the checks made on them judged code FI would not run that way."""
         coder = await self._code_agent()
         self._repairs_go_to = "agent"
-        # The rounds made no progress and the only checks still failing are the known-answer gate's: the gate is judged once
-        # more with no round after it, so it takes its own end (FI's referee, then on with each check marked unconfirmed)
-        # rather than the study stopping one round before that end.
-        gate_ends = False
         while True:
             if layout is not None and self._script_layout(state) != layout:  # type: ignore[attr-defined]
                 return LAYOUT_CHANGED, None, False
@@ -860,7 +897,7 @@ class AgentBuildMixin:
             # for now could only end the study, so the gate takes its own end instead (a real study's last fix round was
             # spent while the gate still had a repair to ask for, and the study stopped on a check the plan worked out).
             last = (coder.fixes_left() <= 0 or fixes_before_the_run(self.quest_root) >= FIX_ROUNDS  # type: ignore[attr-defined]
-                    or seconds_used(self.quest_root) >= TOTAL_S or gate_ends)  # type: ignore[attr-defined]
+                    or seconds_used(self.quest_root) >= TOTAL_S)  # type: ignore[attr-defined]
             try:
                 self._oracle_repairs_used, self._no_agent_round_after = used, last  # type: ignore[attr-defined]
                 passed, found, checks = await self._agent_judge(state, py, exec_env, seed_path)
@@ -911,13 +948,13 @@ class AgentBuildMixin:
                 why += f" (its last round was stopped at its limit of {round_limit_words(coder.timeout_s)})"
             failing = [c for c, v in checks.items() if v is False]
             if why and not last and failing and all(_gate_check(c) for c in failing):
-                self._log.warning(  # type: ignore[attr-defined]
-                    "[implement] the coding agent's last round fixed none of the plan's known-answer checks still failing "
-                    "(%s), and nothing else fails: FI judges them once more without asking the agent again, so they end "
-                    "as the plan's checks do (FI's referee, then on with each marked unconfirmed)",
-                    "; ".join(check_words(c) for c in failing if c != ORACLE_NODE and c != "known_answers") or "the gate")
-                gate_ends = True
-                continue
+                # The rounds made no progress and the only checks still failing are the known-answer gate's: the gate is
+                # run once more with no round after it, so those checks end as the gate's own do (FI's referee, then on
+                # with each marked unconfirmed) rather than the study stopping one round before that end. Only the gate
+                # runs again: every other check passed on this very code.
+                ended = await self._gate_end_without_a_round(state, py, exec_env, seed_path, used, failing)
+                if ended is not None:
+                    return ended
             if why:
                 still = [check_words(c) for c in compared["still_broken"]]
                 if still:
