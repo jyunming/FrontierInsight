@@ -1584,7 +1584,7 @@ def checks_sentences(quest_root: Path | str) -> list[str]:
     judged = _oracle.with_reader_flags(judged, flagged)
     checks = {str(c.get("name")): c for c in ((_read(root, "needs/ORACLE_CHECK.json") or {}).get("attempts") or [{}])[-1]
               .get("checks") or [] if isinstance(c, dict)}
-    met = part = failed = shown_not = 0
+    met = part = failed = shown_not = undecided = 0
     items: list[str] = []
     for j in judged:
         name = " ".join(str(j.get("name") or "").split())
@@ -1608,6 +1608,8 @@ def checks_sentences(quest_root: Path | str) -> list[str]:
             verdict, met = "met", met + 1
         elif j.get("passed_by_engine") is False:
             verdict, failed = "not met", failed + 1
+        elif j.get("undecided"):
+            verdict, undecided = "not decided at its tolerance, so the result is not confirmed against it", undecided + 1
         else:
             verdict = "not judged"
         items.append(f"{name}: {got} against {against}" + (f" ({inputs})" if inputs else "") + f", {verdict}")
@@ -1616,6 +1618,7 @@ def checks_sentences(quest_root: Path | str) -> list[str]:
     counts = [f"{met} met" + (f" ({part} of them on part of their planned trials)" if part else "")]
     counts += [f"{failed} not met"] if failed else []
     counts += [f"{shown_not} not shown"] if shown_not else []
+    counts += [f"{undecided} not decided"] if undecided else []
     lead = (f"Before the main run, FI checked the code against {_plural(str(len(items)), 'known answer')} the plan gives: "
             + ", ".join(counts) + ".")
     return [lead, "; ".join(items) + "."]

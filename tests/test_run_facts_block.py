@@ -274,6 +274,23 @@ def test_the_run_paragraph_states_each_known_answer_check_with_its_measured_numb
     assert "gain = 0.5" not in text, "a returned value the measure does not name is not listed"
 
 
+def test_a_check_the_run_went_on_without_deciding_is_said_not_confirmed(tmp_path: Path) -> None:
+    """A check its trials could not decide at its tolerance, which the run went on without, was called "not judged":
+    the paragraph did not say the result is not confirmed against it."""
+    q = _quest(tmp_path, None, settings=2, per=3)
+    (q / "needs").mkdir()
+    attempt = {**ORACLE["attempts"][0], "judged": ORACLE["attempts"][0]["judged"][:1] + [
+        {"name": "noise floor", "value": 0.021, "expected": 0.02, "limit": 0.005, "passed_by_engine": None,
+         "undecided": True, "measured_by": "engine"}]}
+    (q / "needs" / "ORACLE_CHECK.json").write_text(
+        json.dumps({**ORACLE, "status": "went_on_failing", "attempts": [attempt]}), encoding="utf-8")
+    text = pf.run_facts_text(q)
+    assert "2 known answers the plan gives: 1 met, 1 not decided." in text
+    assert ("noise floor: 0.021 against 0.02 ± 0.005, not decided at its tolerance, so the result is not confirmed "
+            "against it") in text
+    assert "not judged" not in text
+
+
 def test_no_judged_checks_adds_nothing(tmp_path: Path) -> None:
     q = _quest(tmp_path, None, settings=2, per=3)
     assert pf.checks_sentences(q) == []
