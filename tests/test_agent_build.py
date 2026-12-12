@@ -1559,6 +1559,49 @@ def test_a_round_that_fixes_no_failing_known_answer_still_stops(tmp_path: Path, 
     assert "made no check of FI's pass that failed before" in stop["exec_result"]["cannot_repair"]
 
 
+def test_a_round_that_leaves_only_known_answers_failing_hands_them_to_the_gates_own_end(tmp_path: Path,
+                                                                                       monkeypatch) -> None:  # noqa: ANN001
+    """A real study stopped as "no progress" while its only failing check was a known answer the gate still had a repair
+    for: the agent said twice the plan's tolerance was wrong and left the code as it was. The gate is judged once more
+    with no round after it, and takes its own end (here: on with the check unconfirmed) instead of the study stopping."""
+    agent = _Agent([_write(1), _write(1)])
+    eng = _engine(tmp_path, agent=agent)
+    _no_code_checks(monkeypatch)
+    failing = _gate_failing(eng, {1: ("limit",)})
+    no_round_after: list[bool] = []
+
+    async def gate(state: Any, py: Any, exec_env: Any, seed_path: Path) -> tuple[Any, Any, bool]:
+        no_round_after.append(bool(getattr(eng, "_no_agent_round_after", False)))
+        if no_round_after[-1]:
+            return None, None, False  # the gate's end: no repair left to ask for, the check goes on unconfirmed
+        return await failing(state, py, exec_env, seed_path)
+
+    monkeypatch.setattr(eng, "_gate_pass", gate)
+    _first_write(eng, agent)
+    out = asyncio.run(eng._agent_build({}, "python", {}, eng.quest_root / "code" / "experiment.py"))
+    assert out == (None, None, False), "the gate's own end decided, not the no-progress stop"
+    assert no_round_after == [False, False, True]
+    assert len(agent.prompts) == 2, "no third round was asked of the agent"
+
+
+def test_a_check_besides_the_known_answers_failing_still_stops_without_judging_again(tmp_path: Path,
+                                                                                     monkeypatch) -> None:  # noqa: ANN001
+    agent = _Agent([_write(1), _write(1)])
+    eng = _engine(tmp_path, agent=agent)
+    calls: list[bool] = []
+
+    async def gate(state: Any, py: Any, exec_env: Any, seed_path: Path) -> tuple[Any, Any, bool]:
+        calls.append(bool(getattr(eng, "_no_agent_round_after", False)))
+        return {"exec_result": {"directive": True, "check": "small_run", "stderr_tail": "the small run crashed"}}, None, False
+
+    _no_code_checks(monkeypatch)
+    monkeypatch.setattr(eng, "_gate_pass", gate)
+    _first_write(eng, agent)
+    stop, _code, _r = asyncio.run(eng._agent_build({}, "python", {}, eng.quest_root / "code" / "experiment.py"))
+    assert "made no check of FI's pass that failed before" in stop["exec_result"]["cannot_repair"]
+    assert calls == [False, False]
+
+
 def test_the_known_answer_repairs_are_counted_over_the_agents_rounds() -> None:
     with tempfile.TemporaryDirectory() as d:
         root = Path(d)
