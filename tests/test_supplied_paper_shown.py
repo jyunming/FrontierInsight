@@ -99,6 +99,21 @@ def test_a_commission_source_with_authors_and_a_year_is_cited_with_them_and_an_a
     assert build_references(plain)[0]["doi"] == "10.1000/xyz"
 
 
+def test_the_commissions_arxiv_id_replaces_a_doi_the_supplied_files_own_reading_found(tmp_path: Path) -> None:
+    """The supplied file's own reading had found a DOI; the commission gave an arXiv id. Both were kept and the
+    References printed the stale DOI over the arXiv id the commission gives."""
+    from core.engine_base import _ref_citation_text, build_references
+
+    lit = _dropped(tmp_path)
+    lit[0]["metadata"]["doi"] = "10.9999/stale"
+    src = {"title": "A made-up tank note", "file": "tank_note.txt", "doi": "arXiv:2601.00001"}
+    lit = commission.given_sources(lit, {"known_values": [{"name": "dead share", "source": src}]})
+    ref = build_references(lit)[0]
+    assert ref["arxiv_id"] == "2601.00001" and ref["doi"] == ""
+    line = _ref_citation_text(ref)
+    assert "arXiv:2601.00001" in line and "10.9999/stale" not in line
+
+
 def test_a_commission_s_authors_or_year_of_the_wrong_kind_is_refused() -> None:
     data = {"known_values": [{"name": "d", "value": 1, "tolerance": 0.1, "case": "c", "passage": "p",
                               "source": {"title": "T", "file": "f.txt", "authors": "A. Writer", "year": "recent"}}]}

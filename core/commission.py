@@ -456,8 +456,12 @@ def given_sources(literature: list[Any], data: dict[str, Any]) -> list[Any]:
         meta = entry.get("metadata") if isinstance(entry, dict) else None
         src = by_name.get(Path(str(meta.get("path") or "")).name) if meta else None
         if src and meta.get("source") == "user_supplied":
-            entry = {**entry, "metadata": {**{k: v for k, v in meta.items() if k != "title_from_file"},
-                                           "title": str(src["title"]), **_cited_as(src)}}
+            cited = _cited_as(src)
+            # the commission's identifier replaces whatever one the supplied file's own reading found (both kept, the
+            # References would print the DOI over the arXiv id the commission gives)
+            dropped = {"title_from_file"} | ({"doi", "arxiv_id"} if {"doi", "arxiv_id"} & cited.keys() else set())
+            entry = {**entry, "metadata": {**{k: v for k, v in meta.items() if k not in dropped},
+                                           "title": str(src["title"]), **cited}}
         out.append(entry)
     return out
 
