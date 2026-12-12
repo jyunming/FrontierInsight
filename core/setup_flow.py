@@ -323,7 +323,9 @@ def _settings_held(protocol: dict[str, Any]) -> tuple[list[str], int]:
     search = protocol.get("optimisation")
     fixed = search.get("fixed") if isinstance(search, dict) else None
     if isinstance(fixed, dict):
-        held += list(fixed.items())
+        # a value the search holds for its own design search, which the study's scan or each run varies, is not held
+        varied = _varied_ids(protocol)
+        held += [(k, v) for k, v in fixed.items() if str(k) not in varied]
     constants = protocol.get("constants")
     if isinstance(constants, dict):
         held += [(k, v) for k, v in constants.items() if _is_num(v)]
@@ -342,7 +344,19 @@ def _varied_ids(protocol: dict[str, Any]) -> set[str]:
     for sub in protocol.get("sub_studies") or []:
         if isinstance(sub, dict):
             varied |= {str(v) for v in sub.get("vary") or [] if str(v) in grid}
-    return varied
+    return varied | set(_search_varied(protocol))
+
+
+def _search_varied(protocol: dict[str, Any]) -> dict[str, Any]:
+    """``{setting: values}`` a search study varies besides its design variables: its coarse scan's settings of more than
+    one value (``optimisation.grid``) and what each run computes over (``optimisation.in_each_run``)."""
+    search = protocol.get("optimisation") if isinstance(protocol.get("optimisation"), dict) else {}
+    out: dict[str, Any] = {}
+    for part in ("grid", "in_each_run"):
+        block = search.get(part)
+        if isinstance(block, dict):
+            out.update({str(k): v for k, v in block.items() if isinstance(v, list) and len(v) > 1})
+    return out
 
 
 def _inputs(protocol: dict[str, Any]) -> tuple[list[Box], str, bool]:
@@ -368,6 +382,12 @@ def _inputs(protocol: dict[str, Any]) -> tuple[list[Box], str, bool]:
             lines.append(f"{label}: {span}")
         lines, cut = _cut(lines, "design variables", hidden=len(variables) - len(lines))
         boxes.append(Box("Design search over", lines, source="optimisation.design_variables"))
+        scanned = _search_varied(protocol)
+        named = [f"{_label(protocol, k)}: {_values(v)}" for k, v in scanned.items() if _label(protocol, k)]
+        if scanned:
+            more, c = _cut(named, "settings", hidden=len(scanned) - len(named))
+            cut = cut or c
+            boxes.append(Box("Settings varied", more, source="optimisation.grid, optimisation.in_each_run"))
     elif subs:
         shape = "sub_studies"
         for i, sub in enumerate(subs):
@@ -521,7 +541,9 @@ def _short(text: str) -> str:
 
 def caption_of(flow: Flow) -> str:
     """FI's caption for the flow, from what the figure shows (no number is in it: the figure itself holds the plan's)."""
-    left = {"search": "the design variables it searches over and the values it holds fixed",
+    scans = any(b.title == "Settings varied" for b in flow.columns.get("inputs", []))
+    left = {"search": "the design variables it searches over" + (", the settings it varies" if scans else "")
+                      + " and the values it holds fixed",
             "sub_studies": "its sub-studies with the settings each one varies, and the values it holds fixed",
             "grid": "the settings it varies and the values it holds fixed"}.get(flow.shape, "its inputs")
     parts = [f"How the study is set up, drawn by FI from the study's frozen plan (not a result of the run): {left} (left)"]
