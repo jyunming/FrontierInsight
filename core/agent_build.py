@@ -736,6 +736,7 @@ class AgentBuildMixin:
             "plan's checks do (FI's referee, then on with each marked unconfirmed)",
             "; ".join(check_words(c) for c in failing if c not in (ORACLE_NODE, "known_answers")) or "the gate")
         before = seed_path.read_text(encoding="utf-8") if seed_path.is_file() else ""
+        package_before = self._package_snapshot()  # type: ignore[attr-defined]
         self._pending_return = None  # a hand-back of this run of the gate only (:meth:`_returned_stop`)
         try:
             self._oracle_repairs_used, self._no_agent_round_after = used, True  # type: ignore[attr-defined]
@@ -750,8 +751,21 @@ class AgentBuildMixin:
         if back is not None:
             note_gate_end(self.quest_root, "handed back")  # type: ignore[attr-defined]
             return back, None, False
+        rewrote = oracle_code is not None or (seed_path.is_file() and seed_path.read_text(encoding="utf-8") != before) or (
+            self._package_snapshot() != package_before)  # type: ignore[attr-defined]
+        if rewrote:
+            # The code changed while the gate ran: read again as the gate pass reads a rewrite of its own
+            # (Engine._gate_pass), before anything runs it.
+            oracle_code, unchecked = await self._typed_results_stable(  # type: ignore[attr-defined]
+                state, py, exec_env, seed_path, oracle_code)
+            if unchecked is not None:
+                note_gate_end(self.quest_root, "stopped on the changed code")  # type: ignore[attr-defined]
+                return unchecked, None, False
+            stop = self._code_problems_stop(state)  # type: ignore[attr-defined]
+            if stop is not None:
+                note_gate_end(self.quest_root, "stopped on the changed code")  # type: ignore[attr-defined]
+                return stop, None, False
         note_gate_end(self.quest_root, "went on")  # type: ignore[attr-defined]
-        rewrote = oracle_code is not None or (seed_path.is_file() and seed_path.read_text(encoding="utf-8") != before)
         return None, oracle_code, rewrote
 
     async def _agent_judge(self, state: Any, py: Any, exec_env: Any, seed_path: Path) -> tuple[
