@@ -105,3 +105,56 @@ async def test_code_run_py_runs_the_settings_again_at_the_best_design_as_fi_did(
     ours = {c["key"]: c["metrics"]["f"]["values"] for c in _top(root / "raw" / "trials.json")}
     theirs = {c["key"]: c["metrics"]["f"]["values"] for c in _top(root / "run_output" / "raw" / "trials.json")}
     assert theirs == ours, "the same settings at the same design, with the same numbers"
+
+
+@pytest.mark.asyncio
+async def test_a_pass_already_done_for_the_same_designs_is_kept_not_run_again(tmp_path: Path) -> None:
+    """The analysis runs again on a kept search (a later step, a repair): the settings are not run again when FI's record
+    of the pass matches these designs and seeds and the trial record is the one it wrote; a changed trial record is run
+    again (known positive)."""
+    from tests.test_optimise_runner import _count
+
+    root, rec = await _execute(tmp_path, grid={"scale": [1.0, 2.0]})
+    protocol = {"optimisation": _block(evaluation_budget={"starts": 2, "per_start": 20}, grid={"scale": [1.0, 2.0]})}
+    before = _count(root)
+    again = await optimise.run_at_best(LocalExecutor(), sys.executable, root, "code/simulate.py", protocol,
+                                       base_seed=0, timeout_s=300)
+    assert again == rec and _count(root) == before, "kept: no setting ran again"
+    (root / "raw" / "trials.json").write_text(json.dumps({"cells": []}), encoding="utf-8")
+    redone = await optimise.run_at_best(LocalExecutor(), sys.executable, root, "code/simulate.py", protocol,
+                                        base_seed=0, timeout_s=300)
+    assert redone["done"] is True and _count(root) > before
+
+
+def _entry(key: str, cell: dict, values: list[float], se: float | None = None, level=None) -> dict:
+    metrics = {"f": {"values": values}}
+    if se is not None:
+        metrics["f_se"] = {"values": [se] * len(values)}
+    return {"key": key, "cell": cell, "level": level, "metrics": metrics}
+
+
+def test_a_setting_where_the_best_design_measures_worse_than_the_start_keeps_the_start() -> None:
+    """A search chose its best on noisy values; at every setting the fresh runs at that design gave less than the
+    starting design's exact value, and the tables called those values the best found. Such a setting keeps the scan's
+    rows at the starting design; a setting where the best is better, or worse only within the error, keeps the best."""
+    block = _block(grid={"scale": [1.0, 2.0, 3.0]}, objective={"quantity": "f", "direction": "maximise", "unit": "J"})
+    start = {n: block["baseline"]["values"][n] for n in ("x", "y")}
+    best = {"x": 1.5, "y": -0.5}
+    scan = {"cells": [c for s in (1.0, 2.0, 3.0) for c in (
+        _entry(f"s{s}", {"scale": s, **start}, [1.0]), _entry(f"s{s},K=3", {"scale": s, **start, "K": 3}, [1.0], level={"K": 3}))]}
+    again = {"cells": [
+        _entry("b1", {"scale": 1.0, **best}, [0.80, 0.80002], se=1e-4),     # worse by far: back to the start
+        _entry("b1,K=3", {"scale": 1.0, **best, "K": 3}, [0.8, 0.8], level={"K": 3}),
+        _entry("b2", {"scale": 2.0, **best}, [1.2, 1.21], se=1e-3),         # better: kept
+        _entry("b3", {"scale": 3.0, **best}, [0.999, 0.997], se=0.002),     # worse within 3 errors: kept
+    ]}
+    rows = [{"cell": c["cell"], "alternative": {}, "design": best, "at": "best"} for c in again["cells"] if c["level"] is None]
+    kept, new_rows, reverted = osearch.keep_start_where_worse(again, scan, rows, block)
+    assert reverted == [("b1", "s1.0")]
+    assert [c["key"] for c in kept["cells"]] == ["s1.0", "s1.0,K=3", "b2", "b3"], "the setting's own entries swapped in place"
+    assert [r["at"] for r in new_rows] == ["start", "best", "best"] and new_rows[0]["design"] == start
+    assert "worse value than the starting design" in osearch.at_best_says({"done": True, "runs": 2, "rows": new_rows})
+    # a search that minimises: a lower fresh value is better, so the same numbers send setting 2 back instead
+    low = _block(grid={"scale": [1.0, 2.0, 3.0]})  # the toy's own objective is minimised
+    _kept, _rows, back = osearch.keep_start_where_worse(again, scan, rows, low)
+    assert [k for k, _ in back] == ["b2"]

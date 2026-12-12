@@ -2109,6 +2109,47 @@ def watched_results(protocol: dict[str, Any], design: dict[str, Any] | None = No
     return [str(s["id"]) for s in _metric_spec.declared(protocol) if s.get("id") and str(s["id"]) not in constant]
 
 
+def _keep_start_where_worse(quest_root: Path, rows: list[dict[str, Any]], block: dict[str, Any], log: Any) -> list[dict[str, Any]]:
+    """After the settings ran again at the best design: a setting where that design measured worse than the starting design
+    did in the coarse scan (:func:`core.optimise_search.keep_start_where_worse`) gets the scan's rows back, in the trial
+    record and its ledger; ``rows`` then say so. Never raises: on any fault the record stays as it ran."""
+    raw = quest_root / _trials.RAW_DIRNAME
+    try:
+        again = json.loads((raw / _trials.SUMMARY_NAME).read_text(encoding="utf-8"))
+        scan = json.loads((quest_root / SCAN_DIR / _trials.SUMMARY_NAME).read_text(encoding="utf-8"))
+        kept, new_rows, reverted = _search.keep_start_where_worse(again, scan, rows, block)
+        if not reverted:
+            return rows
+        taken = {old for old, _ in reverted}
+        put = {start for _, start in reverted}
+
+        def ours(key: Any, keys: set[str]) -> bool:
+            return isinstance(key, str) and any(key == k or key.startswith(k + ",") for k in keys)
+
+        def lines(path: Path) -> list[str]:
+            return path.read_text(encoding="utf-8").splitlines() if path.is_file() else []
+
+        def cell_of(line: str) -> Any:
+            try:
+                return json.loads(line).get("cell")
+            except (ValueError, AttributeError):
+                return None
+
+        ledger = [line for line in lines(raw / _trials.LEDGER_NAME) if not ours(cell_of(line), taken)]
+        ledger += [line for line in lines(quest_root / SCAN_DIR / _trials.LEDGER_NAME) if ours(cell_of(line), put)]
+        (raw / _trials.SUMMARY_NAME).write_text(json.dumps(kept, indent=2), encoding="utf-8")
+        (raw / _trials.LEDGER_NAME).write_text("\n".join(ledger) + "\n", encoding="utf-8")
+        if log is not None:
+            log.warning("[optimise] at %d of the settings the best design found measured worse than the starting design "
+                        "on the fresh runs; those settings keep the starting design's rows", len(reverted))
+        return new_rows
+    except Exception as exc:  # noqa: BLE001 -- the record stays as it ran; the tables still say which design it is at
+        if log is not None:
+            log.warning("[optimise] could not compare the settings at the best design with the starting design (%s)",
+                        type(exc).__name__)
+        return rows
+
+
 async def run_at_best(executor: Any, python: Any, quest_root: Path, module: str, protocol: dict[str, Any], *,
                       base_seed: int, timeout_s: int, env: dict[str, str] | None = None, log: Any = None,
                       at_once: int = 1, run_id: str = "") -> dict[str, Any]:
@@ -2150,6 +2191,20 @@ async def run_at_best(executor: Any, python: Any, quest_root: Path, module: str,
     cells, rows, why = _search.at_best_plan(summary, best, block)
     if why:
         return write({**rec, "why": why})
+    # Already done for these settings, these designs, this seed and these runs, and the trial record is still the one it
+    # wrote (the analysis is run again on a kept search, or repaired): kept, not run again.
+    inputs = _sha(json.dumps({"cells": cells, "seed": seed, "runs": runs}, sort_keys=True, default=str).encode("utf-8"))
+    try:
+        old = json.loads((quest_root / _search.AT_BEST_RECORD).read_text(encoding="utf-8"))
+        written = _sha((quest_root / _trials.RAW_DIRNAME / _trials.SUMMARY_NAME).read_bytes())
+    except (OSError, ValueError):
+        old, written = None, ""
+    if (isinstance(old, dict) and old.get("done") and old.get("inputs") == inputs
+            and old.get("trials_sha256") == written):
+        if log is not None:
+            log.info("[optimise] every setting was already run again at the best design found, for these designs and "
+                     "seeds: kept")
+        return old
     if timeout_s < 1:
         put_scan_back()
         return write({**rec, "why": "no time was left after the search and its check"})
@@ -2166,7 +2221,13 @@ async def run_at_best(executor: Any, python: Any, quest_root: Path, module: str,
     if len(ran) < len(cells) or any(getattr(c, "timed_out", False) for c in trial_run.cells):
         put_scan_back()
         return write({**rec, "why": f"the time left ran out after {len(ran)} of the {len(cells)} settings ran again"})
-    return write({**rec, "done": True, "rows": rows, "settings": len(cells)})
+    rows = _keep_start_where_worse(quest_root, rows, block, log)
+    try:
+        written = _sha((quest_root / _trials.RAW_DIRNAME / _trials.SUMMARY_NAME).read_bytes())
+    except OSError:
+        written = ""
+    return write({**rec, "done": True, "rows": rows, "settings": len(cells), "inputs": inputs,
+                  "trials_sha256": written})
 
 
 class OptimisationRunner:
