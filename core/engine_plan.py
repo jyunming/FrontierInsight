@@ -27,6 +27,7 @@ from .engine_base import (  # noqa: F401
     claude_cli_account_line, copy, hashlib, inspect, interrupt, json, missing_step_api_keys, model_for_node,
     node_provider_for, os, re, resolve_endpoint_async, step_provider_config, step_provider_lines,
 )
+from . import breakdown as _breakdown
 from . import commission as _commission
 from . import known_values as _known_values
 from .oracle_challenge import NUMERIC_NODE, numeric_timeout
@@ -152,6 +153,71 @@ class PlanStageMixin:
             self._log.info("[plan] known value %r: %s (%s)", v["name"], v["verdict"], v["why"])
         return record
 
+    def _study_hours(self) -> float | None:
+        """The commission's ``limits.hours`` (None without a commission or a usable number)."""
+        if not self._commissioned():  # type: ignore[attr-defined]
+            return None
+        hours = (self._commission_data().get("limits") or {}).get("hours")  # type: ignore[attr-defined]
+        return float(hours) if _commission.hours_ok(hours) else None
+
+    async def _breakdown_before_the_prompt(self, state: QuestState) -> str:
+        """The block that shows the plan's model how the study is split into parts (core/breakdown.py): the commission's
+        own ``breakdown`` when it gives one, else one call (node ``breakdown``) that writes it; kept in
+        ``.fi/breakdown.json`` as soon as it is had, so a resume never asks again. Only for a commissioned study that runs
+        code of its own and whose protocol is not frozen. A call that fails, or a reply that cannot be read, is kept as
+        an error and leaves the plan's prompt as it was: never a stop."""
+        if not self._commissioned() or not self._runs_code(state):  # type: ignore[attr-defined]
+            return ""
+        if _frozen.load(self.quest_root) is not None:
+            return ""
+        try:
+            record = _breakdown.load(self.quest_root)
+            if record is None:
+                record = await self._write_breakdown(state)
+            return _breakdown.plan_block(record, self._study_hours())
+        except Exception as e:  # noqa: BLE001 -- the plan goes on without the block
+            self._log.warning("[plan] the study could not be split into parts before the plan: %r", e)
+            return ""
+
+    async def _write_breakdown(self, state: QuestState) -> dict[str, Any] | None:
+        data = self._commission_data()  # type: ignore[attr-defined]
+        given = _breakdown.from_commission(data)
+        error = ""
+        if given is not None:
+            source, (items, notes) = "commission", given
+        elif self._client is None:
+            return None
+        else:
+            source, items, notes = "model", [], []
+            prompt = self._prompts["breakdown"].substitute(
+                topic=str(state.get("topic") or self.config.topic or "").strip()[:8000],
+                commission=self._commission_block(state))  # type: ignore[attr-defined]
+            try:
+                reply = await self._chat(prompt, node=_breakdown.NODE)
+                items, notes = _breakdown.from_reply(_parse_json_lenient(reply, node=_breakdown.NODE))
+                if not items:
+                    error = "the reply named no part that could be used"
+            except _ModelAnswerProblem as e:
+                error = f"the provider withheld or cut off its answer ({str(e)[:160] or type(e).__name__})"
+            except Exception as e:  # noqa: BLE001 -- a breakdown that could not be had never stops a quest
+                error = f"the call failed ({str(e)[:160] or type(e).__name__})"
+        ids = {it["id"] for it in items}
+        items = _breakdown.check_passages(items, _breakdown.text_finder(self.quest_root, data, ids))
+        if error:
+            self._log.warning("[plan] the study could not be split into parts before the plan: %s", error)
+        else:
+            self._log.info("[plan] the study is split into %d part(s), %s", len(items),
+                           "as the commission gives them" if source == "commission" else "written by FI")
+        for note in notes:
+            self._log.info("[plan] breakdown: %s", note)
+        for pid, one in _breakdown.not_found(items):
+            self._log.warning("[plan] the passage of %s's input %r is not in %s", pid, one["what"], one["from"])
+        try:
+            return _breakdown.write(self.quest_root, items, source, notes, error)
+        except OSError as e:
+            self._log.warning("[plan] couldn't record how the study is split: %r", e)
+            return {"source": source, "items": items, "notes": notes}
+
     async def _node_plan(self, state: QuestState) -> QuestState:
         """Review the literature and write the plan (``plan.md``) before the experiment is designed.
 
@@ -207,9 +273,10 @@ class PlanStageMixin:
         # The rules for a search for the best design only when the topic or the person's answer points that way: a
         # topic with no word of looking for the best is planned as a measurement, as before, without their cost.
         await self._read_topic_before_the_prompt(state)
+        split = await self._breakdown_before_the_prompt(state)
         seek = self._seeks_best_design(state)
         prompt = (self._design_prompt(state) + _PLAN_DIRECTIVE + self._study_type_part(state, seek=seek)
-                  + _known_values.plan_block(known))
+                  + _known_values.plan_block(known) + split)
         obj = await self._design_reply(prompt, node="plan")
         extra = obj.pop("plan", None)
         design = obj
@@ -357,7 +424,8 @@ class PlanStageMixin:
                             normalized, audit,
                             sources=self._retrieved_sources(state) if self._runs_code(state) else None,
                             code_layout=self._plan_code_layout({**state, "design": normalized}),
-                            confirm=self._plan_confirm_lines(state), held_back=self._audit_changes_held_back())
+                            confirm=self._plan_confirm_lines(state), held_back=self._audit_changes_held_back(),
+                            breakdown=_breakdown.plan_lines(_breakdown.load(self.quest_root), self._study_hours()))
         path.write_text(body, encoding="utf-8")
         _plan.record_version(self.quest_root, body, by="model", note="written from the topic and the literature")
         self._log.info("[plan] wrote %s (%d sources named, %d checks)", path,

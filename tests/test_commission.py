@@ -106,6 +106,7 @@ REFUSALS: list[tuple[str, dict[str, Any], str]] = [
      "passage of the known value 'drain constant' is not in its source file"),
     ("passage too short to find", {"known_values": _known(passage="0.25 per hour")},
      "give the sentence of the source that states it, at least 15 characters"),
+    ("breakdown not a list", {"breakdown": "two parts: run and report"}, "`breakdown` is not a list"),
 ]
 
 
@@ -436,6 +437,8 @@ async def test_the_plan_is_shown_what_the_commission_fixes_and_plan_md_names_a_k
     async def chat(messages: list[dict[str, str]], **_kw: Any) -> str:
         if messages[-1]["content"].startswith("# Compute a Known Value"):
             return "(no program)"  # the known value is left unconfirmed (tests/test_known_values.py)
+        if messages[-1]["content"].startswith("# Break the Study Into Parts"):
+            return '{"breakdown": []}'  # the study split into parts before the plan (tests/test_breakdown.py)
         prompts.append(messages[-1]["content"])
         return json.dumps({**_draft({"n": [1, 2, 4]}, 4), "plan": EXTRA}) if len(prompts) == 1 else _NO_OBJECTIONS
 

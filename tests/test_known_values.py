@@ -79,6 +79,8 @@ class Model:
         if prompt.startswith(FIRST):
             self.asked.append(prompt)
             return self.programs.pop(0)
+        if prompt.startswith("# Break the Study Into Parts"):
+            return '{"breakdown": []}'  # the study split into parts before the plan (tests/test_breakdown.py)
         self.other.append(prompt)
         return self.draft if len(self.other) == 1 else self.no_objections
 

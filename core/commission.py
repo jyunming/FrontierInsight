@@ -213,6 +213,9 @@ def form_problems(data: dict[str, Any]) -> list[str]:
                 if not (isinstance(item, dict) and _text(item.get("condition")) and _text(item.get("verify")))]
     if not isinstance(data.get("doubts"), list) or not all(isinstance(d, str) for d in data["doubts"]):
         out.append("the commission has no `doubts` (a list of sentences; `[]` when there are none)")
+    # How the study is split into parts (core/breakdown.py): optional; a part FI cannot use is left out with a note there.
+    if data.get("breakdown") is not None and not isinstance(data["breakdown"], list):
+        out.append("`breakdown` is not a list of the study's parts (leave it out and FI splits the study itself)")
     return out
 
 
