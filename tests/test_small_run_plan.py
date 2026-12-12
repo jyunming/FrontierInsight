@@ -541,6 +541,18 @@ def test_the_studys_own_analysis_that_runs_gives_no_fault(tmp_path: Path) -> Non
     assert asyncio.run(eng._small_run_analysis({}, {"metrics": []}, {"key": "k"}, search=False)) == []
 
 
+def test_a_search_studys_own_analysis_is_not_run_on_the_small_runs_trials(tmp_path: Path) -> None:
+    """A search study's experiment.py reads FI's record of the search (its best design), which the small run does not make:
+    run on the small run's trials it stopped on a missing file and a right script was sent back to be repaired."""
+    eng = _stand(tmp_path)
+    _own_quest(tmp_path, 'import json, os\nbest = json.load(open(os.environ.get("FI_BEST_DESIGN", "results/best_design.json")))\n'
+                         'print("RESULT_JSON: " + json.dumps({"best": best["best"]["objective"]}))\n')
+    assert asyncio.run(eng._small_run_analysis({}, {"metrics": []}, {"key": "k"}, search=True)) == []
+    # the same script in a study with no search is still run, and its stop is still sent back
+    sent = [f for f in asyncio.run(eng._small_run_analysis({}, {"metrics": []}, {"key": "k2"}, search=False)) if f.send]
+    assert len(sent) == 1 and sent[0].script == "experiment.py" and "FileNotFoundError" in sent[0].why, sent
+
+
 def test_the_simulation_is_sent_before_the_studys_own_analysis(tmp_path: Path) -> None:
     eng = _stand(tmp_path)
     rec = _write(tmp_path, {"yield_rate": [PER_VALUE], "solve_error": [PER_VALUE], "pressure": [1.0], "stress": [1.0]},

@@ -3266,7 +3266,10 @@ class RunChecksMixin:
         raw = self.quest_root / _small.TRIALS_PATH  # type: ignore[attr-defined]
         code = self.quest_root / "code"  # type: ignore[attr-defined]
         fis = self._analysis_on()
-        own = not fis and (code / _analysis.EXPERIMENT_FILE).is_file() and (code / _split_run.SIMULATE_NAME).is_file()
+        # a search study's own analysis reads FI's record of the search (its best design, its evaluations), which the small
+        # run does not make: run on the small run's trials it would stop on a script that is right
+        own = not fis and not search and (code / _analysis.EXPERIMENT_FILE).is_file() \
+            and (code / _split_run.SIMULATE_NAME).is_file()
         if state.get("no_simulation_resolved") or not raw.is_file() \
                 or not ((fis and (code / "derive.py").is_file()) or own):
             return []

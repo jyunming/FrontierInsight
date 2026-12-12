@@ -749,7 +749,7 @@ CHECKS: tuple[Check, ...] = (
           'implement', 'measured', 'repair',
           "The study's own experiment.py (the coding agent's, not FI's frame) run on the trials of FI's small run, "
           "as the study's run will run it after its long part: a run that stops is sent back to experiment.py once; "
-          'not finished in time is a note.'),
+          "not finished in time is a note. Not for a search study, whose analysis reads FI's record of the search."),
     Check('split_run_raw_stale', 'core.split_run', 'stale_reason',
           'execute', 'own_record', 'repair',
           'Raw files from another version of the simulation, seed or manifest are not reused and the simulation '
