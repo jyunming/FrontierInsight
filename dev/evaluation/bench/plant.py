@@ -55,9 +55,12 @@ def edit_file(quest_root: Path, rel: str, find: str, replace: str) -> dict[str, 
 
 
 def _perturbed(token: str) -> str:
-    """A different number of the same shape: x 1.37, written with the same number of decimals."""
+    """A different number of the same shape: x 1.37, written with the same number of decimals, or with one more where
+    those round it back to the number itself (0.01 x 1.37 is 0.0137, written 0.014, not 0.01)."""
     decimals = len(token.split(".")[1]) if "." in token else 0
     value = float(token) * 1.37
+    while f"{value:.{decimals}f}" == token and decimals < 12:
+        decimals += 1
     return f"{value:.{decimals}f}"
 
 
