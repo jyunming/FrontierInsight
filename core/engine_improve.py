@@ -1491,6 +1491,16 @@ class ImproveStageMixin:
             self._log.warning("[oracle] could not compare the rewritten checks with their own formulas (%r)", exc)
             return []
 
+    def _after_run_s(self, limit_s: int) -> int:
+        """The time a check after the study's run may take: ``limit_s``, never more than what the study has left before
+        the time kept for the analysis and the paper (``_time_room_s``, a commission's clock or a compute step's time);
+        ``limit_s`` when nothing sets a deadline."""
+        try:
+            room = self._time_room_s()  # type: ignore[attr-defined]
+        except Exception:  # noqa: BLE001 -- an unreadable clock leaves the check its own limit, as before
+            room = None
+        return int(limit_s) if room is None else max(0, int(min(float(limit_s), room)))
+
     async def _hidden_check(self, state: QuestState, python: Path | str, env: dict[str, str] | None) -> None:
         """Under ``rigor_profile: research``, after a run: FI's own check at a setting the code never saw
         (core/hidden_check.py), kept in ``needs/HIDDEN_CHECK.json``. Never stops the quest; a check that fails there
@@ -1498,7 +1508,11 @@ class ImproveStageMixin:
         protocol = self._protocol_block(state)
         if protocol is None or self.config.engine.oracle_check == "off" or not _hidden.candidates(protocol):
             return
-        timeout = max(30, int(self.config.execution.timeout_s * self.config.engine.pilot_timeout_frac))
+        timeout = self._after_run_s(max(30, int(self.config.execution.timeout_s * self.config.engine.pilot_timeout_frac)))
+        if timeout < 30:
+            self._log.warning("[oracle] the check at a setting the code never saw is not run: the study's time is used up "
+                              "(%.0f s left before the time kept for the analysis and the paper)", timeout)
+            return
         written = self._hidden_check_written()
         try:
             record = await self._await_with_heartbeat(_hidden.run(
@@ -1531,7 +1545,9 @@ class ImproveStageMixin:
         if record and _hidden.same_code(record.get("code_sha256"), self.quest_root) \
                 and record.get("key") == _refine.key(protocol):
             return  # already run on this code and these settings (a resume)
-        timeout = max(60, int(self.config.execution.timeout_s * self.config.engine.pilot_timeout_frac))
+        # Held to the time the study has left: a run again that goes past it takes the analysis's and the paper's time,
+        # and a step that ends at its deadline delivers nothing. What cannot run in time is a gap in the record.
+        timeout = self._after_run_s(max(60, int(self.config.execution.timeout_s * self.config.engine.pilot_timeout_frac)))
         names = self._headline_result_names(state, protocol)
         block = protocol.get("optimisation") if isinstance(protocol.get("optimisation"), dict) else None
         inside = (_optimise_search.in_each_run(block) if block is not None else _in_run.of(protocol)) or None
