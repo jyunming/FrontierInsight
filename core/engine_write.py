@@ -19,7 +19,7 @@ from .engine_base import (  # noqa: F401
     _claim_faults_from_sources, _claim_keys, _claim_method_block, _claim_results_block, _claim_source_block,
     _code_project, _code_review, _cs, _disclosure, _discover_skill_names, _equation_tests, _experiment_deps,
     _extension_values, _figure_facts, _figure_label_findings, _figure_list_for_prompt, _figure_plan, _figures_drawn,
-    _finalize_paper_sources, _finalize_with_numbering, _format_clarify, _format_cross_check, _format_evidence_note,
+    _finalize_paper_sources, _finalize_with_numbering, _oracle, _oracle_with_reader_flags, _format_clarify, _format_cross_check, _format_evidence_note,
     _format_lit_excerpt, _format_lit_from_state, cited_numbers, _format_review_for_writer,
     _frozen, _further_reading_block, _grounding_after_trim, _has_full_text, _hit_name,
     _improve, _is_not_a_paper, _item_content, _labelled_sources, _literature_key, _mark_preliminary, _metric_spec,
@@ -123,6 +123,15 @@ class WriteStageMixin:
         went_on_note = _accepted.failing_disclosure(self._oracle_record_read())
         if went_on_note:
             evidence_note = f"{evidence_note}\n\n{went_on_note}".strip()
+        # Every known-answer check FI judged, the ones that passed too (the claim check is given the same words): a writer
+        # told only of the failed ones copied the plan's list and called checks that ran and passed "planned". FI's Run
+        # paragraph states each outcome (core/paper_facts.py ``checks_sentences``).
+        judged_note = _oracle.analysis_note(_oracle_with_reader_flags(
+            self.quest_root, _oracle.last_judged(self._oracle_record_read()))).strip()
+        if judged_note:
+            evidence_note = (f"{evidence_note}\n\n{judged_note.replace('[FI NOTE] ', '', 1)}\nFI's Run paragraph (the "
+                             "{{run_facts}} block) states each of these checks with its measured number; do not describe "
+                             "them as planned.").strip()
         # An expected value FI corrected in the plan (from the plan's own arithmetic or another model's, never from the
         # measurement): the paper says so where the checks are described.
         corrected = self._corrections_read()
