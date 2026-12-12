@@ -446,6 +446,12 @@ def _saved_checks(r: dict[str, Any]) -> dict[str, bool | None] | None:
     return {**checks, CODE_WRITTEN: True}
 
 
+def _gate_check(name: str) -> bool:
+    """``name`` is one of the known-answer gate's checks: the gate as a whole, or one of its checks (``implement_oracle:<check>``,
+    ``known_answers:<check>``)."""
+    return name in (ORACLE_NODE, "known_answers") or name.startswith((f"{ORACLE_NODE}:", "known_answers:"))
+
+
 def judged_rounds(quest_root: Path) -> list[tuple[int, dict[str, bool | None]]]:
     """``(round, checks)`` of every round of the record FI's checks judged before the run, in order (a round saved by an
     older FI whose checks cannot be read as this code names them is left out, :func:`_saved_checks`)."""
@@ -841,6 +847,10 @@ class AgentBuildMixin:
         layout, and the checks made on them judged code FI would not run that way."""
         coder = await self._code_agent()
         self._repairs_go_to = "agent"
+        # The rounds made no progress and the only checks still failing are the known-answer gate's: the gate is judged once
+        # more with no round after it, so it takes its own end (FI's referee, then on with each check marked unconfirmed)
+        # rather than the study stopping one round before that end.
+        gate_ends = False
         while True:
             if layout is not None and self._script_layout(state) != layout:  # type: ignore[attr-defined]
                 return LAYOUT_CHANGED, None, False
@@ -850,7 +860,7 @@ class AgentBuildMixin:
             # for now could only end the study, so the gate takes its own end instead (a real study's last fix round was
             # spent while the gate still had a repair to ask for, and the study stopped on a check the plan worked out).
             last = (coder.fixes_left() <= 0 or fixes_before_the_run(self.quest_root) >= FIX_ROUNDS  # type: ignore[attr-defined]
-                    or seconds_used(self.quest_root) >= TOTAL_S)  # type: ignore[attr-defined]
+                    or seconds_used(self.quest_root) >= TOTAL_S or gate_ends)  # type: ignore[attr-defined]
             try:
                 self._oracle_repairs_used, self._no_agent_round_after = used, last  # type: ignore[attr-defined]
                 passed, found, checks = await self._agent_judge(state, py, exec_env, seed_path)
@@ -899,6 +909,15 @@ class AgentBuildMixin:
                 why = f"its {TOTAL_S // 60} minutes for the code are used"
             if why and capped:
                 why += f" (its last round was stopped at its limit of {round_limit_words(coder.timeout_s)})"
+            failing = [c for c, v in checks.items() if v is False]
+            if why and not last and failing and all(_gate_check(c) for c in failing):
+                self._log.warning(  # type: ignore[attr-defined]
+                    "[implement] the coding agent's last round fixed none of the plan's known-answer checks still failing "
+                    "(%s), and nothing else fails: FI judges them once more without asking the agent again, so they end "
+                    "as the plan's checks do (FI's referee, then on with each marked unconfirmed)",
+                    "; ".join(check_words(c) for c in failing if c != ORACLE_NODE and c != "known_answers") or "the gate")
+                gate_ends = True
+                continue
             if why:
                 still = [check_words(c) for c in compared["still_broken"]]
                 if still:
