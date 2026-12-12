@@ -3706,6 +3706,79 @@ def at_best_plan(summary, record, block):
     return cells, rows, ""
 
 
+#: How many times the two designs' combined error the best design's fresh value must fall short of the starting design's,
+#: at a setting, before that setting's rows go back to the starting design (:func:`keep_start_where_worse`).
+WORSE_BY_ERRORS = 3.0
+#: Why a setting's rows are at the starting design after all (:func:`keep_start_where_worse`).
+WORSE_THAN_START = ("the best design found gave a worse value than the starting design on the fresh runs at this "
+                    "setting")
+
+
+def _finite(values):
+    return [float(v) for v in values or [] if isinstance(v, (int, float)) and not isinstance(v, bool)
+            and math.isfinite(v)]
+
+
+def _mean_and_error(entry, name):
+    """The mean of ``name`` over an entry's trials and its error: the spread of the trials plus the largest standard
+    error the code returned for it (``<name>_se``); ``None`` when the entry has no value of it."""
+    metrics = (entry or {}).get("metrics") or {}
+    values = _finite((metrics.get(name) or {}).get("values"))
+    if not values:
+        return None
+    mean = sum(values) / len(values)
+    spread = math.sqrt(sum((v - mean) ** 2 for v in values) / len(values)) if len(values) > 1 else 0.0
+    se = _finite((metrics.get(f"{name}_se") or {}).get("values"))
+    return mean, spread + (max(abs(s) for s in se) if se else 0.0)
+
+
+def keep_start_where_worse(again, scan, rows, block):
+    """``(again, rows, reverted)``: the trial record of the settings run again at the best design (``again``, a
+    ``fi.trials/v1`` record) with each setting whose objective there is worse than the starting design's value at the same
+    setting in the coarse scan (``scan``), by more than :data:`WORSE_BY_ERRORS` times their combined error, put back to the
+    scan's entries (the setting's rows at the starting design); ``rows`` (from :func:`at_best_plan`) say so. The search
+    chose its best on the search's own noisy values; a design that measures worse than the start on fresh runs is not the
+    worst (or best) case found at that setting, the start is. ``reverted``: the keys of the entries taken out, each with
+    the key of the scan's entry put in its place."""
+    objective = block.get("objective") or {}
+    name = str(objective.get("quantity") or "")
+    sign = -1.0 if str(objective.get("direction") or "").startswith("min") else 1.0
+    names = {str(v["name"]) for v in block.get("design_variables") or []}
+    cells = list((again or {}).get("cells") or [])
+    scan_cells = list((scan or {}).get("cells") or [])
+    if not name or not cells or not scan_cells:
+        return again, rows, []
+
+    def top(entries):
+        return [c for c in entries if c.get("level") is None and isinstance(c.get("cell"), dict)
+                and isinstance(c.get("key"), str)]
+
+    def own(entries, key):
+        return [c for c in entries if c.get("key") == key or str(c.get("key") or "").startswith(key + ",")]
+
+    reverted, rows = [], [dict(r) for r in rows]
+    for entry in top(cells):
+        row = next((r for r in rows if r.get("at") == "best" and _alike(r.get("cell"), entry["cell"])), None)
+        if row is None:
+            continue
+        start = next((s for s in top(scan_cells) if set(s["cell"]) == set(entry["cell"]) and all(
+            _alike(s["cell"][k], entry["cell"][k]) for k in entry["cell"] if k not in names)), None)
+        best_value, start_value = _mean_and_error(entry, name), _mean_and_error(start, name)
+        if start is None or best_value is None or start_value is None:
+            continue
+        error = max(best_value[1] + start_value[1], 1e-9 * max(1.0, abs(start_value[0])))
+        if sign * (best_value[0] - start_value[0]) >= -WORSE_BY_ERRORS * error:
+            continue
+        taken = own(cells, entry["key"])
+        at = cells.index(taken[0])
+        cells = [c for c in cells if c not in taken]
+        cells[at:at] = own(scan_cells, start["key"])
+        row.update({"cell": dict(start["cell"]), "design": {n: start["cell"].get(n) for n in names},
+                    "at": "start", "why": WORSE_THAN_START})
+        reverted.append((entry["key"], start["key"]))
+    return ({**again, "cells": cells} if reverted else again), rows, reverted
+
+
 def at_best_says(rec):
     """The sentence FI's tables of every setting open with in a search study: which design the rows are at. ``rec``: the
     record (:data:`AT_BEST_RECORD`), or ``None`` when there is none (an older run): the rows are then the coarse scan's,

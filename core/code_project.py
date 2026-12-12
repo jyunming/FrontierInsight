@@ -263,6 +263,8 @@ def search(study):
                                   "base_seed": int(again["seed"]), "paired": True,
                                   "thresholds": study.get("thresholds") or {},
                                   "in_each_run": block.get("in_each_run") or {}})
+            # A setting where the best design measured worse than the start keeps the scan's rows, as FI did.
+            summary, _rows, _ = fi_search.keep_start_where_worse(summary, next(iter(scanned.values())), _rows, block)
             (WORK / "raw" / "trials.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
             print(f"[run] {fi_search.at_best_says(dict(again, done=True, rows=_rows))}", file=sys.stderr)
     if not any(r["status"] == "ok" for r in outcome["rows"]):
