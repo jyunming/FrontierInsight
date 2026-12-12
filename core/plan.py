@@ -2088,7 +2088,10 @@ def load_design(quest_root: Path) -> tuple[dict[str, Any] | None, str | None]:
         parsed = parse(path.read_text(encoding="utf-8"))
     except OSError as e:
         return None, f"plan.md could not be read: {e}"
-    return parsed.design, parsed.error
+    from . import known_values as _known_values
+
+    # a commission's known values are checked by its own numbers, whatever a revision of the plan wrote over them
+    return _known_values.kept(parsed.design, quest_root), parsed.error
 
 
 def raw_design_block(text: str, *, as_written: bool = False) -> dict[str, Any] | None:
