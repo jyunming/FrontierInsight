@@ -1630,6 +1630,31 @@ def test_a_gate_end_that_still_asks_for_a_repair_or_hands_back_stops(tmp_path: P
     assert len(calls) == 1 and len(agent.prompts) == 2
 
 
+def test_code_changed_while_the_gate_ended_is_read_again_before_it_runs(tmp_path: Path, monkeypatch) -> None:  # noqa: ANN001
+    agent = _Agent([_write(1), _write(1)])
+    eng = _engine(tmp_path, agent=agent)
+    _no_code_checks(monkeypatch)
+    monkeypatch.setattr(eng, "_gate_pass", _gate_failing(eng, {1: ("limit",)}))
+    seed = eng.quest_root / "code" / "experiment.py"
+
+    async def gate(state: Any, py: Any, exec_env: Any, path: Path) -> str | None:
+        path.write_text(path.read_text(encoding="utf-8") + "\n# changed\n", encoding="utf-8")
+        return None
+
+    eng._oracle_gate = gate  # type: ignore[method-assign]
+    read_again: list[bool] = []
+
+    async def stable(state: Any, py: Any, env: Any, path: Path, code: Any) -> tuple[Any, Any]:
+        read_again.append(True)
+        return code, {"exec_give_up_reason": "a typed-in result in the changed code", "exec_result": {}}
+
+    monkeypatch.setattr(eng, "_typed_results_stable", stable)
+    _first_write(eng, agent)
+    stop, _code, _r = asyncio.run(eng._agent_build({}, "python", {}, seed))
+    assert read_again == [True] and stop["exec_give_up_reason"] == "a typed-in result in the changed code"
+    assert ac.AgentCoder(eng.quest_root, agent).load()["rounds"][-1]["gate_end"] == "stopped on the changed code"
+
+
 def test_a_check_besides_the_known_answers_failing_still_stops_without_the_gate_end(tmp_path: Path,
                                                                                     monkeypatch) -> None:  # noqa: ANN001
     agent = _Agent([_write(1), _write(1)])
