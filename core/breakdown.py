@@ -195,17 +195,31 @@ def _strings(obj: Any) -> list[str]:
     return []
 
 
-def text_finder(quest_root: Path, data: dict[str, Any], ids: set[str]) -> Callable[[str], tuple[str | None, str]]:
+def text_finder(quest_root: Path, data: dict[str, Any], ids: set[str],
+                labels: dict[str, str] | None = None) -> Callable[[str], tuple[str | None, str]]:
     """``find(from)`` -> ``(text, "")`` for the text an input names that FI holds (a commission field, or a source file
-    copied into ``inputs/papers/``), else ``(None, why it is not checked)``."""
+    copied into ``inputs/papers/``, named by its file name, its title or its label ``[n]``, as the plan's request shows
+    it; ``labels``: source file -> label), else ``(None, why it is not checked)``. The commission's own ``breakdown`` is
+    never a text a passage is found in (it would find itself)."""
     from . import commission as _commission
     from . import known_values as _known_values
 
+    data = {k: v for k, v in data.items() if k != "breakdown"}
     papers = Path(quest_root) / "inputs" / "papers"
     names: dict[str, str] = {}
-    for raw, staged in _commission.staged_names(data).items():
+    staged_of = _commission.staged_names(data)
+    for raw, staged in staged_of.items():
         for key in (raw, Path(raw).name, staged):
             names.setdefault(key.lower(), staged)
+    for kv in data.get("known_values") or []:
+        src = kv.get("source") if isinstance(kv, dict) and isinstance(kv.get("source"), dict) else {}
+        staged = staged_of.get(str(src.get("file") or ""))
+        if staged and _text(src.get("title")):
+            names.setdefault(_text(src["title"]).lower(), staged)
+    for raw, label in (labels or {}).items():
+        if raw in staged_of:
+            for key in (str(label), f"[{label}]"):
+                names.setdefault(key.lower(), staged_of[raw])
     if papers.is_dir():
         for p in papers.iterdir():
             if p.is_file():
@@ -223,7 +237,7 @@ def text_finder(quest_root: Path, data: dict[str, Any], ids: set[str]) -> Callab
             return "\n".join(_strings(obj)), ""
         if said in ids:
             return None, "it is another part's output"
-        staged = names.get(low) or names.get(Path(said).name.lower())
+        staged = names.get(low) or names.get(" ".join(low.split())) or names.get(Path(said).name.lower())
         if staged is None:
             return None, f"FI holds no text of {said!r}" if said else "it does not say where it is written"
         text = _known_values._source_text(Path(quest_root), staged)
@@ -330,10 +344,11 @@ def plan_block(record: dict[str, Any] | None, hours: float | None = None) -> str
     fixed = [(it["id"], one) for it in items if it["kind"] == "reference" for one in it.get("inputs") or []
              if one.get("passage_found") is True]
     lines.append("What the plan does with this:")
-    if fixed:
+    if any(it["kind"] == "reference" for it in items):
         lines.append("- Each number a reference part takes from its source is fixed in the plan exactly as the source "
-                     "gives it, never fitted or tuned: " + "; ".join(
-                         f"{pid}: {one['what']} (\"{one['passage']}\", {one['from']})" for pid, one in fixed))
+                     "gives it, never fitted or tuned" + (", among them (FI found each passage in its source): " + "; ".join(
+                         f"{pid}: {one['what']} (\"{one['passage']}\", {one['from']})" for pid, one in fixed)
+                         if fixed else "."))
     missed = not_found(items)
     if missed:
         lines.append("- FI did not find these passages in the text they are said to come from, so their numbers are not "

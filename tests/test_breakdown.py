@@ -189,7 +189,7 @@ async def test_a_reference_passage_not_in_its_source_is_marked_and_named_in_plan
     found, missed = _kept(eng)["items"][0]["inputs"]
     assert found["passage_found"] is True and missed["passage_found"] is False
     assert "not confirmed: s1: half-closed drain constant (from tank_note.md)" in model.plan[0]
-    assert "half-closed drain constant" not in model.plan[0].split("never fitted or tuned:")[1].split("\n")[0]
+    assert "half-closed drain constant" not in model.plan[0].split("never fitted or tuned")[1].split("\n")[0]
     assert f"input 'half-closed drain constant' was not found in tank_note.md, so it is not confirmed: \"{unsaid}\"" in (
         _plan_md(eng))
 
@@ -212,3 +212,26 @@ def test_a_passage_from_a_commission_field_is_looked_for_in_that_field(tmp_path:
     checked = breakdown.check_passages(items, breakdown.text_finder(tmp_path, data, {"s1", "s3"}))
     assert checked[0]["inputs"][0]["passage_found"] is True
     assert checked[1]["inputs"][0].get("passage_found") is None and "task brief" in checked[1]["inputs"][0]["passage_unchecked"]
+
+
+@pytest.mark.asyncio
+async def test_a_reply_that_names_the_source_as_the_request_shows_it_is_checked_there(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    by_label = _part(inputs=[{"what": "drain constant", "from": "[1]", "passage": SOURCE_WORDS}])
+    by_title = _part(id="s3", inputs=[{"what": "drain constant", "from": "A made-up tank note", "passage": SOURCE_WORDS}])
+    reply = json.dumps({"breakdown": [by_label, by_title]})
+    eng, model = await _plan(tmp_path, monkeypatch, reply)
+    assert "stated in [1]" in model.asked[0][0], "the request shows the source by its label"
+    assert [it["inputs"][0]["passage_found"] for it in _kept(eng)["items"]] == [True, True]
+    assert "among them (FI found each passage in its source): s1: drain constant" in model.plan[0]
+
+
+def test_a_passage_said_to_be_in_the_commission_is_not_found_in_the_breakdown_itself(tmp_path: Path) -> None:
+    only_here = "the outlet is closed for the first ten minutes of every run"
+    given = [_part(inputs=[{"what": "closing time", "from": "commission", "passage": only_here}])]
+    data = {"scope": "three outlet diameters, one fill level", "known_values": [], "breakdown": given}
+    items, _ = breakdown.from_commission(data)
+    checked = breakdown.check_passages(items, breakdown.text_finder(tmp_path, data, {"s1"}))
+    assert checked[0]["inputs"][0]["passage_found"] is False
+    shown = breakdown.plan_block({"source": "commission", "items": checked})
+    assert "never fitted or tuned." in shown and "not confirmed: s1: closing time (from commission)" in shown

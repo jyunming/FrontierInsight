@@ -30,8 +30,8 @@ One entry per part:
   a limit: large size, long time, an asymptotic form), `finite` (a computation at a finite size), `report` (the
   analysis and the paper).
 - `inputs`: what the part needs. `from` names the exact place each one is written: a field of the commission
-  (`commission.scope`, `commission.known_values`, `commission.limits`, ...), a source file by its name, or another
-  part's `id`. `passage`: the words at that place, copied exactly; it is required for every input of a `reference`
+  (`commission.scope`, `commission.known_values`, `commission.limits`, ...), a source as it is named above (its label
+  such as [1], its title or its file name), or another part's `id`. `passage`: the words at that place, copied exactly; it is required for every input of a `reference`
   part. Copy a passage only from words shown above; when the words are not shown to you, leave `passage` empty. Never
   credit a fact to the commission that the commission does not write.
 - `output`: what the part produces.

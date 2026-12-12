@@ -202,7 +202,8 @@ class PlanStageMixin:
             except Exception as e:  # noqa: BLE001 -- a breakdown that could not be had never stops a quest
                 error = f"the call failed ({str(e)[:160] or type(e).__name__})"
         ids = {it["id"] for it in items}
-        items = _breakdown.check_passages(items, _breakdown.text_finder(self.quest_root, data, ids))
+        labels = _known_values.labels(state.get("literature") or [], data)
+        items = _breakdown.check_passages(items, _breakdown.text_finder(self.quest_root, data, ids, labels))
         if error:
             self._log.warning("[plan] the study could not be split into parts before the plan: %s", error)
         else:
