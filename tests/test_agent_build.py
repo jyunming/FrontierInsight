@@ -202,6 +202,8 @@ def test_fi_overrules_an_agent_that_says_it_is_done_and_stops_when_a_round_chang
     _no_code_checks(monkeypatch)
     monkeypatch.setattr(eng, "_gate_pass", _gate_wanting(eng, 2))
     _first_write(eng, agent)
+    # the gate at its own end still asks for a repair here, so the no-progress stop this test is about decides
+    _gate_end_stub(eng, "repair")
     stop, code, repaired = asyncio.run(eng._agent_build({}, "python", {}, eng.quest_root / "code" / "experiment.py"))
     assert code is None and repaired is False
     said = stop["exec_result"]["cannot_repair"]
@@ -1383,6 +1385,8 @@ def test_writing_the_code_is_progress_once_and_a_round_that_then_changes_nothing
     monkeypatch.setattr(eng, "_gate_pass", _gate_always_asks(eng))
     coder = asyncio.run(eng._code_agent())
     asyncio.run(coder.write("write the study"))
+    # the gate at its own end still asks for a repair here, so the no-progress stop this test is about decides
+    _gate_end_stub(eng, "repair")
     stop, _code, _r = asyncio.run(eng._agent_build({}, "python", {}, eng.quest_root / "code" / "experiment.py"))
     assert "made no check of FI's pass that failed before" in stop["exec_result"]["cannot_repair"]
     assert len(agent.prompts) == 3
@@ -1545,6 +1549,8 @@ def test_a_known_answer_not_measured_passing_is_not_taken_for_fixed(tmp_path: Pa
     _no_code_checks(monkeypatch)
     monkeypatch.setattr(eng, "_gate_pass", _gate_failing(eng, {1: ("lit", "limit"), 2: ("limit",)}))
     _first_write(eng, agent)
+    # the gate at its own end still asks for a repair here, so the no-progress stop this test is about decides
+    _gate_end_stub(eng, "repair")
     stop, _code, _r = asyncio.run(eng._agent_build({}, "python", {}, eng.quest_root / "code" / "experiment.py"))
     assert "made no check of FI's pass that failed before" in stop["exec_result"]["cannot_repair"]
 
@@ -1555,8 +1561,115 @@ def test_a_round_that_fixes_no_failing_known_answer_still_stops(tmp_path: Path, 
     _no_code_checks(monkeypatch)
     monkeypatch.setattr(eng, "_gate_pass", _gate_failing(eng, {1: ("lit", "limit"), 2: ("lit", "limit")}))
     _first_write(eng, agent)
+    # the gate at its own end still asks for a repair here, so the no-progress stop this test is about decides
+    _gate_end_stub(eng, "repair")
     stop, _code, _r = asyncio.run(eng._agent_build({}, "python", {}, eng.quest_root / "code" / "experiment.py"))
     assert "made no check of FI's pass that failed before" in stop["exec_result"]["cannot_repair"]
+
+
+def _gate_end_stub(eng: Engine, outcome: str) -> list[tuple[int | None, bool]]:
+    """A stand-in for the known-answer gate run alone at its end: ``outcome`` "on" (the checks go on unconfirmed),
+    "repair" (it still asks for a repair) or "back" (a commissioned study handed back). Records (repairs used, no round
+    after) for each call."""
+    calls: list[tuple[int | None, bool]] = []
+
+    async def gate(state: Any, py: Any, exec_env: Any, seed_path: Path) -> str | None:
+        calls.append((getattr(eng, "_oracle_repairs_used", None), bool(getattr(eng, "_no_agent_round_after", False))))
+        if outcome == "repair":
+            raise ab.RepairForAgent("implement_oracle")
+        if outcome == "back":
+            eng._pending_return = {"problem": "handed back: three numbers disagree", "tried": [], "reason": "r",  # type: ignore[attr-defined]
+                                   "evidence": []}
+        return None
+
+    eng._oracle_gate = gate  # type: ignore[method-assign]
+    return calls
+
+
+def test_a_round_that_leaves_only_known_answers_failing_hands_them_to_the_gates_own_end(tmp_path: Path,
+                                                                                       monkeypatch) -> None:  # noqa: ANN001
+    """A real study stopped as "no progress" while its only failing check was a known answer the gate still had a repair
+    for: the agent said twice the plan's tolerance was wrong and left the code as it was. The gate alone runs once more
+    with no round after it and takes its own end (here: on with the check unconfirmed) instead of the study stopping."""
+    agent = _Agent([_write(1), _write(1)])
+    eng = _engine(tmp_path, agent=agent)
+    _no_code_checks(monkeypatch)
+    judged: list[int] = []
+    failing = _gate_failing(eng, {1: ("limit",)})
+
+    async def gate_pass(*a: Any) -> Any:
+        judged.append(1)
+        return await failing(*a)
+
+    monkeypatch.setattr(eng, "_gate_pass", gate_pass)
+    calls = _gate_end_stub(eng, "on")
+    _first_write(eng, agent)
+    out = asyncio.run(eng._agent_build({}, "python", {}, eng.quest_root / "code" / "experiment.py"))
+    assert out == (None, None, False), "the gate's own end decided, not the no-progress stop"
+    assert len(judged) == 2, "the other checks are not run again on the same code"
+    assert calls == [(1, True)], "the gate ran once, with no round after it and the repairs the rounds used"
+    assert len(agent.prompts) == 2, "no third round was asked of the agent"
+    last = ac.AgentCoder(eng.quest_root, agent).load()["rounds"][-1]
+    assert last["fi_passed"] is False and last["checks"]["implement_oracle:limit"] is False, "the round's judgement stays"
+    assert last["gate_end"] == "went on"
+    assert eng._no_agent_round_after is False and eng._oracle_repairs_used is None
+
+
+@pytest.mark.parametrize("outcome, stops_as", [("repair", "made no check of FI's pass that failed before"),
+                                              ("back", "handed back")])
+def test_a_gate_end_that_still_asks_for_a_repair_or_hands_back_stops(tmp_path: Path, monkeypatch, outcome: str,
+                                                                     stops_as: str) -> None:  # noqa: ANN001
+    agent = _Agent([_write(1), _write(1)])
+    eng = _engine(tmp_path, agent=agent)
+    _no_code_checks(monkeypatch)
+    monkeypatch.setattr(eng, "_gate_pass", _gate_failing(eng, {1: ("limit",)}))
+    calls = _gate_end_stub(eng, outcome)
+    _first_write(eng, agent)
+    stop, _code, _r = asyncio.run(eng._agent_build({}, "python", {}, eng.quest_root / "code" / "experiment.py"))
+    assert stops_as in str(stop.get("exec_give_up_reason"))
+    assert len(calls) == 1 and len(agent.prompts) == 2
+
+
+def test_code_changed_while_the_gate_ended_is_read_again_before_it_runs(tmp_path: Path, monkeypatch) -> None:  # noqa: ANN001
+    agent = _Agent([_write(1), _write(1)])
+    eng = _engine(tmp_path, agent=agent)
+    _no_code_checks(monkeypatch)
+    monkeypatch.setattr(eng, "_gate_pass", _gate_failing(eng, {1: ("limit",)}))
+    seed = eng.quest_root / "code" / "experiment.py"
+
+    async def gate(state: Any, py: Any, exec_env: Any, path: Path) -> str | None:
+        path.write_text(path.read_text(encoding="utf-8") + "\n# changed\n", encoding="utf-8")
+        return None
+
+    eng._oracle_gate = gate  # type: ignore[method-assign]
+    read_again: list[bool] = []
+
+    async def stable(state: Any, py: Any, env: Any, path: Path, code: Any) -> tuple[Any, Any]:
+        read_again.append(True)
+        return code, {"exec_give_up_reason": "a typed-in result in the changed code", "exec_result": {}}
+
+    monkeypatch.setattr(eng, "_typed_results_stable", stable)
+    _first_write(eng, agent)
+    stop, _code, _r = asyncio.run(eng._agent_build({}, "python", {}, seed))
+    assert read_again == [True] and stop["exec_give_up_reason"] == "a typed-in result in the changed code"
+    assert ac.AgentCoder(eng.quest_root, agent).load()["rounds"][-1]["gate_end"] == "stopped on the changed code"
+
+
+def test_a_check_besides_the_known_answers_failing_still_stops_without_the_gate_end(tmp_path: Path,
+                                                                                    monkeypatch) -> None:  # noqa: ANN001
+    agent = _Agent([_write(1), _write(1)])
+    eng = _engine(tmp_path, agent=agent)
+
+    async def gate(state: Any, py: Any, exec_env: Any, seed_path: Path) -> tuple[Any, Any, bool]:
+        return {"exec_result": {"directive": True, "check": "small_run", "stderr_tail": "the small run crashed"}}, None, False
+
+    _no_code_checks(monkeypatch)
+    monkeypatch.setattr(eng, "_gate_pass", gate)
+    calls = _gate_end_stub(eng, "on")
+    _first_write(eng, agent)
+    stop, _code, _r = asyncio.run(eng._agent_build({}, "python", {}, eng.quest_root / "code" / "experiment.py"))
+    assert "made no check of FI's pass that failed before" in stop["exec_result"]["cannot_repair"]
+    assert calls == []
 
 
 def test_the_known_answer_repairs_are_counted_over_the_agents_rounds() -> None:
