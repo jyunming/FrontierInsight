@@ -383,6 +383,11 @@ def gap(entry: dict[str, Any]) -> str:
         why = f": {entry['undecided_words']}" if entry.get("undecided_words") else ""
         return (f"{who} although the known-answer check '{name}' was not decided ({how}){why}; the result is not "
                 f"validated against it, and it is marked {UNCONFIRMED}")
+    if entry.get("source_construction") and entry.get("by") == AUTOMATIC:
+        # FI's check of its own computation of a commission's limit at the source's construction (core/known_values.py)
+        return (f"FI went on by itself although the code did not reproduce FI's own computation of the source's "
+                f"construction of the known value '{entry['source_construction']}' (the check '{name}': {how}), so the "
+                f"study's model may not be the source's; it is marked {UNCONFIRMED}")
     if entry.get("by") == AUTOMATIC:
         return (f"FI went on by itself although the known-answer check '{name}' failed ({how}); "
                 f"it is marked {UNCONFIRMED}")

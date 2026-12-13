@@ -273,6 +273,22 @@ def formula_entry(oracle: dict[str, Any], computed: float, value: float | None) 
                       "evidence": f"FI's value {_fmt(computed)}, the check's {_fmt(expected)}; formula: {formula}."}}
 
 
+def own_value_entry(oracle: dict[str, Any], value: float | None) -> dict[str, Any]:
+    """The triage record of a failing check whose expected value is FI's own computation of a commission's source
+    construction (core/known_values.py ``construction_checks``): it holds up, so the simulation is the likely cause; no
+    model is asked to work it out again."""
+    name = str(oracle.get("name") or "").strip()
+    expected, _limit, _mode = _oracle.limit_of(oracle)
+    tried = (f"The expected value of `{name}` is FI's own computation of the source's construction ({_fmt(expected)}; "
+             f"measured {_fmt(value)}). No model was asked to work it out again.")
+    return {"check": name, "kind": "own_value", "verdict": "agrees", "points_to": "script", "recomputed": expected,
+            "expected": expected, "measured": value, "how": "a program FI ran before the plan, at the source's parameters",
+            "model": "FI's own program", "same_model": False, "tried": tried,
+            "cause": {"text": f"The expected value of `{name}` holds up, so the simulation is the likely cause: FI computed "
+                              "it from the source's own construction.",
+                      "evidence": f"FI's value {_fmt(expected)}; measured {_fmt(value)}."}}
+
+
 def recompute_proposal(oracle: dict[str, Any], entry: dict[str, Any]) -> dict[str, Any]:
     """A disputed expected value as a proposal, in the shape :func:`core.oracle_check.proposals` gives (the card's
     one-step "accept" reads it): the recomputed value with the check's own tolerance. Never the measured value."""

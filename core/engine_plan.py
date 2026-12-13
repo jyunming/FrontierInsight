@@ -392,7 +392,8 @@ class PlanStageMixin:
         if known is not None:  # the checks of the known values: their numbers and sources are FI's, from the commission
             data = self._commission_data()  # type: ignore[attr-defined]
             unchecked = _commission.oracle_gaps(data, normalized.get("protocol"))
-            normalized = _known_values.fill_checks(normalized, data, _known_values.labels(state.get("literature") or [], data))
+            normalized = _known_values.fill_checks(normalized, data, _known_values.labels(state.get("literature") or [], data),
+                                                   known)
         audit = [str(item) if not isinstance(item, dict) else "; ".join(str(v) for v in item.values() if v)
                  for item in (objections if isinstance(objections, list) else [])]
         audit += repaired_notes

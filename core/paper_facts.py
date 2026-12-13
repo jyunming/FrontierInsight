@@ -674,6 +674,14 @@ def known_answer_items(root: Path) -> list[tuple[str, str, str]]:
         elif e.get("undecided"):
             kinds.append("could not be decided with the trials the study ran")
             said = f"{lead} could not be decided with the trials the study ran ({gave})"
+        elif e.get("source_construction") and e.get("measured") is not None:
+            # FI's check of its own computation of a commission's limit at the source's construction (known_values.py)
+            kinds.append("did not pass")
+            said = (f"The code did not reproduce FI's own computation of the source's construction of the known value "
+                    f'"{e["source_construction"]}" (the run gave {_number_said(e.get("measured"))}, FI\'s value is '
+                    f"{_number_said(e.get('expected'))}"
+                    + (f" within {_number_said(tol)}" if tol is not None else "") + "), so the study's model may not be "
+                    "the source's")
         elif e.get("measured") is None:
             kinds.append("could not be run on its case")
             said = f"{lead} could not be run on its case"

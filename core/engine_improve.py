@@ -742,7 +742,12 @@ class ImproveStageMixin:
             # With a slip in the plan's working, the recheck never sees that working (it could repeat the misread step).
             shown = _oracle_triage.blind(oracle) if slip is not None else oracle
             computed = _oracle_triage.formula_value(oracle, protocol) if slip is None else None
-            if computed is not None:
+            own = (getattr(self, "_oracle_fi_computed", {}) or {}).get(name)
+            if own is not None:
+                # FI's own computation of the source's construction, by a program FI ran: no model is asked to work it
+                # out again (a model's recheck is no evidence against it), so the code gets its one repair.
+                entry, called = _oracle_triage.own_value_entry(oracle, value), False
+            elif computed is not None:
                 # FI computed the expected value itself from the plan's formula: a model's arithmetic cannot dispute it.
                 entry, called = _oracle_triage.formula_entry(oracle, computed, value), False
                 self._log.info("[oracle] the expected value of %r is FI's own computation from the plan's formula (%s); no "
