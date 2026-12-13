@@ -122,7 +122,7 @@ def run_cell_child(study, index, out_path):
     os.environ[KIND_ENV] = "scan"  # a row of the scan or the comparison grid, as FI tells the code
     entry = study["entry"]
     fn = getattr(module, entry)
-    cell = cells(study.get("grid") or {}, study.get("sub_studies"))[index]
+    cell = study_cells(study)[index]
     key = cell_key(cell)
     inside = study.get("in_each_run") or {}
     levels = level_cells(inside)
@@ -146,11 +146,19 @@ def run_cell_child(study, index, out_path):
     Path(out_path).write_text(json.dumps(rows), encoding="utf-8")
 
 
+def study_cells(study):
+    """The settings a run of the trials runs: the ones it lists (``cell_list``, as FI ran every setting again at the best
+    design found), or every cell of its grid."""
+    if isinstance(study.get("cell_list"), list):
+        return [dict(c) for c in study["cell_list"]]
+    return cells(study.get("grid") or {}, study.get("sub_studies"))
+
+
 def run_trials(study):
     out = []
     planned = 1 if study["entry"] == "run_cell" else int(study.get("runs_per_setting") or 1)
     levels = level_cells(study.get("in_each_run") or {})
-    for index, cell in enumerate(cells(study.get("grid") or {}, study.get("sub_studies"))):
+    for index, cell in enumerate(study_cells(study)):
         key = cell_key(cell)
         with tempfile.TemporaryDirectory() as tmp:
             result = Path(tmp) / "rows.json"
@@ -236,7 +244,8 @@ def search(study):
     # A search FI stopped at its time limit is repeated to the same point, not further.
     outcome = fi_search.run_sync(block, evaluate, seed=base, method=study.get("method"), scan_step=scan,
                                  max_evaluations=study.get("max_evaluations"), rounds=study.get("rounds"),
-                                 results=study.get("results"))
+                                 results=study.get("results"), most=study.get("searches_that_fit"),
+                                 each=(study.get("search_too_small") or {}).get("evaluations"))
     record = fi_search.best_design(outcome, block, seed=base, check=study.get("check_settings"))
     (WORK / "raw" / "optimisation_ledger.jsonl").write_bytes(
         ("\n".join(fi_search.ledger_lines(outcome, block)) + "\n").encode("utf-8"))
@@ -245,6 +254,19 @@ def search(study):
     os.environ["FI_OPTIMISATION"] = "raw/optimisation_ledger.jsonl"
     os.environ["FI_BEST_DESIGN"] = "results/best_design.json"
     print(f"[run] {record['says']}", file=sys.stderr)
+    again = study.get("at_best")
+    if isinstance(again, dict) and scanned:
+        # Every setting of the scan run again at the best design found for its alternative, as FI did, with its seed.
+        cell_list, _rows, why = fi_search.at_best_plan(next(iter(scanned.values())), record, block)
+        if not why:
+            summary = run_trials({"entry": entry, "cell_list": cell_list, "runs_per_setting": int(again["runs"]),
+                                  "base_seed": int(again["seed"]), "paired": True,
+                                  "thresholds": study.get("thresholds") or {},
+                                  "in_each_run": block.get("in_each_run") or {}})
+            # A setting where the best design measured worse than the start keeps the scan's rows, as FI did.
+            summary, _rows, _ = fi_search.keep_start_where_worse(summary, next(iter(scanned.values())), _rows, block)
+            (WORK / "raw" / "trials.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
+            print(f"[run] {fi_search.at_best_says(dict(again, done=True, rows=_rows))}", file=sys.stderr)
     if not any(r["status"] == "ok" for r in outcome["rows"]):
         sys.exit("[run] no design produced a result: see the errors above")
 
@@ -555,6 +577,20 @@ def study_of(code_dir: Path, protocol: dict[str, Any] | None, *, split: bool = T
         study["results"] = _optimise.watched_results(protocol, design)
         if evaluations.get("stopped_because") == "time" and isinstance(evaluations.get("search"), int):
             study["max_evaluations"] = evaluations["search"]
+        # The searches FI's time fitted, when it compared more alternatives than that: run.py searches the same ones.
+        # Every setting run again at the best design found (core/optimise.py ``run_at_best``): run.py does the same,
+        # with the same seed and runs, when FI's record says it was done.
+        try:
+            again = json.loads((code_dir.parent / _search.AT_BEST_RECORD).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            again = None
+        if isinstance(again, dict) and again.get("done"):
+            study["at_best"] = {"seed": int(again["seed"]), "runs": int(again["runs"])}
+        compared = done.get("compared") if isinstance(done.get("compared"), dict) else {}
+        if isinstance(compared.get("searches_that_fit"), int):
+            study["searches_that_fit"] = compared["searches_that_fit"]
+        if isinstance(done.get("search_too_small"), dict):
+            study["search_too_small"] = dict(done["search_too_small"])
         # The rounds the search was continued with (a person's, core/optimise_refine.py, or FI's own while it was still
         # improving, core/optimise.py): run.py continues it the same.
         rounds = _optimise.read_rounds(code_dir.parent, block)
