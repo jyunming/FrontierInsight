@@ -18,7 +18,8 @@ import pytest
 from core import accepted_checks, commission, known_values, oracle_challenge, oracle_check, plan
 from core.engine import Engine
 
-FLOOR = {"name": "drain constant", "value": 0.25, "tolerance": 0.01, "bound": "at_least", "case": "the reference tank",
+TOL = 0.001  # the commission's tolerance of the known value
+FLOOR = {"name": "drain constant", "value": 0.25, "tolerance": TOL, "bound": "at_least", "case": "the reference tank",
          "passage": "The drain constant exceeds 0.25 per hour", "source": {"title": "A made-up tank note",
                                                                           "file": "tank_note.md"}}
 CASE_USED = {"diameter": 0.1, "height": 2.0, "outlets": [1, 2, 3]}
@@ -31,7 +32,7 @@ def _program(*routes: tuple[str, float, float], verdict: str = "match", case: An
 
 
 def _record(*programs: dict[str, Any], **value: Any) -> dict[str, Any]:
-    return {"values": [{"name": "drain constant", "value": 0.25, "tolerance": 0.01, "bound": "at_least",
+    return {"values": [{"name": "drain constant", "value": 0.25, "tolerance": TOL, "bound": "at_least",
                         "verdict": programs[0]["verdict"] if programs else "cannot_judge", "why": "",
                         "programs": list(programs), **value}]}
 
@@ -48,22 +49,26 @@ def _fill(record: dict[str, Any] | None, check: dict[str, Any] | None = None, da
 
 
 def test_a_limit_with_fis_own_value_of_the_source_construction_gets_a_second_check_and_the_limits_check_is_unchanged():
-    """The precise route gives the value (an imprecise one beside it is no evidence against it); the tolerance is the
-    larger of 1e-4 of the value and three of the route's error; the plan's floor check is as without the record."""
+    """The precise route gives the value (an imprecise one beside it is not held against it); the tolerance is the
+    larger of 1e-4 of the value, three of the route's error and the commission's own tolerance; the plan's floor check
+    is as without the record."""
     record = _record(_program(("formula", 0.2817, 2e-9), ("definition", 0.262, 1.4e-3), verdict="cannot_judge"))
     floor, own = _fill(record)
     assert floor == _fill(None)[0], "the plan's own check of the limit is unchanged"
     assert floor["measure"] == known_values.wrap("k", 0.25, "at_least") and floor["expected"] == 0.0
     assert own["name"] == OWN and own["kind"] == "published_value" and own["measure"] == "k"
     assert own["case"] == {"outlet": "open"} and own["per_trial"] is True and "bound" not in own
-    assert own["expected"] == 0.2817 and own["tolerance"] == pytest.approx(1e-4 * 0.2817)
+    assert own["expected"] == 0.2817 and own["tolerance"] == TOL, "never tighter than the commission's own tolerance"
     assert own["tolerance_mode"] == "absolute"
     assert own["reference"].startswith("[2]") and "not a value the source prints" in own["reference"]
-    # three of a larger route error widen it
-    wide = _fill(_record(_program(("formula", 0.2817, 2e-5))))[1]
-    assert wide["tolerance"] == pytest.approx(6e-5)
+    # with a tighter commission, 1e-4 of the value or three of a larger route error set it
+    tight = {"tolerance": 1e-6}
+    assert known_values.construction_value({**_record(_program(("formula", 0.2817, 2e-9)))["values"][0], **tight})[
+        "tolerance"] == pytest.approx(1e-4 * 0.2817)
+    assert known_values.construction_value({**_record(_program(("formula", 0.2817, 2e-5)))["values"][0], **tight})[
+        "tolerance"] == pytest.approx(6e-5)
     # the measured quantity of a fitted model fails it; the source's own passes it, the floor passes both
-    for k, ok in ((0.2817 + 1e-6, True), (0.27, False)):
+    for k, ok in ((0.2817 + 1e-4, True), (0.27, False)):
         judged = oracle_check.judged([own], {"checks": [{"name": OWN, "value": k}]})[0]
         assert judged["passed_by_engine"] is ok, k
 
@@ -75,6 +80,10 @@ def test_the_second_check_is_written_afresh_on_every_fill_and_never_as_a_plan_wr
     again = known_values.fill_checks({"protocol": {"oracles": [once[0], forged]}}, {"known_values": [FLOOR]},
                                      {"tank_note.md": "2"}, record)["protocol"]["oracles"]
     assert again == once
+    # a plan that lists FI's check by its name alone does not keep a second, empty one
+    bare = known_values.fill_checks({"protocol": {"oracles": [once[0], OWN]}}, {"known_values": [FLOOR]},
+                                    {"tank_note.md": "2"}, record)["protocol"]["oracles"]
+    assert bare == once
     # the plan's check written as the shortfall itself: the quantity is still the name it measures
     shortfall = _fill(record, {**_plans_check(), "measure": "max(0.25 - k, 0)"})[1]
     assert shortfall["measure"] == "k"
@@ -92,6 +101,13 @@ def test_the_second_check_is_written_afresh_on_every_fill_and_never_as_a_plan_wr
                                                           verdict="cannot_judge")), None, None),
     ("two programs that computed another number", _record(_program(("definition", 0.2817, 1e-9)), computed_other=True),
      None, None),
+    ("a precise route of another program disputes it (one that missed the limit included)",
+     _record(_program(("definition", 0.2, 1e-9), verdict="no_match"), _program(("definition", 0.2817, 1e-9)),
+             verdict="cannot_judge"), None, None),
+    ("a precise route of the same program beyond the limit disputes it",
+     _record(_program(("formula", 0.2817, 1e-9), ("definition", 0.2, 1e-9), verdict="cannot_judge")), None, None),
+    ("a precise route of a program that ran without its case disputes it",
+     _record(_program(("definition", 0.2817, 1e-9)), _program(("definition", 0.2950, 1e-9), case=None)), None, None),
     ("a value cut for time", _record(_program(("definition", 0.2817, 1e-9)), time_cut=True), None, None),
     ("the plan's check has no case", _record(_program(("definition", 0.2817, 1e-9))), None,
      {"name": "drain constant", "measure": "k"}),
@@ -157,24 +173,34 @@ def test_the_unconfirmed_check_is_said_as_fis_computation_the_code_did_not_repro
     assert oracle_challenge.three_disagree(own, judged, referee) is None, "FI's own value never hands a study back"
 
 
-def test_one_repair_then_the_check_is_set_aside_in_the_chat_gate_and_after_an_agent_round(tmp_path: Path) -> None:
-    own = {OWN: {"known_value": "drain constant", "value": 0.2817, "tolerance": 2.8e-5, "case_used": CASE_USED}}
-    fake = SimpleNamespace(_oracle_fi_computed=own, _repairs_go_to="chat", quest_root=tmp_path)
-    failing = {OWN}
-    assert Engine._construction_repaired(fake, [{"sent_back": [OWN]}], failing) == {}, "the attempt now is not counted"
-    aside = Engine._construction_repaired(fake, [{"sent_back": [OWN]}, {}], failing)
+def test_one_repair_that_landed_then_the_check_goes_on_in_the_chat_gate_and_after_an_agent_round(tmp_path: Path) -> None:
+    own = {OWN: {"known_value": "drain constant", "value": 0.2817, "tolerance": TOL, "case_used": CASE_USED}}
+    fake = SimpleNamespace(_oracle_fi_computed=own, _repairs_go_to="chat", quest_root=tmp_path,
+                           _oracle_construction_carried={})
+    fake._construction_spent = lambda a, p: Engine._construction_spent(fake, a, p)
+    failing, prints = {OWN}, {OWN: "v1"}
+    landed = {"repair": "applied", "sent_back": [OWN]}
+    assert Engine._construction_repaired(fake, [landed], failing, prints) == {}, "the attempt now is not counted"
+    aside = Engine._construction_repaired(fake, [landed, {}], failing, prints)
     assert list(aside) == [OWN] and "still fails after its one repair" in aside[OWN]
-    assert Engine._construction_repaired(fake, [{"sent_back": [OWN]}, {}], set()) == {}, "a passing check is not set aside"
-    assert Engine._construction_repaired(fake, [{"repair": "no_code"}, {}], failing) == {}, "no repair landed"
+    assert Engine._construction_repaired(fake, [landed, {}], set(), prints) == {}, "a passing check goes on as it is"
+    assert Engine._construction_repaired(fake, [{"repair": "no_code"}, {}], failing, prints) == {}, "no repair landed"
+    reverted = {"repair": "reverted_disputed_changed", "sent_back": [OWN]}
+    assert Engine._construction_repaired(fake, [reverted, {}], failing, prints) == {}, "a repair put back did not land"
+    # an earlier run of the gate's repair counts while the check is the same version
+    fake._oracle_construction_carried = {OWN: "v1"}
+    assert list(Engine._construction_repaired(fake, [{}], failing, prints)) == [OWN]
+    assert Engine._construction_repaired(fake, [{}], failing, {OWN: "v2"}) == {}, "a changed check starts afresh"
+    fake._oracle_construction_carried = {}
     fake._repairs_go_to = "agent"
     (tmp_path / ".fi").mkdir()
     (tmp_path / ".fi" / "agent_coder.json").write_text(json.dumps({"rounds": [
         {"n": 1, "checks": {f"implement_oracle:{OWN}": False}}]}), encoding="utf-8")
-    assert list(Engine._construction_repaired(fake, [{}], failing)) == [OWN]
+    assert list(Engine._construction_repaired(fake, [{}], failing, prints)) == [OWN]
     fake._oracle_round_now = 2
-    assert list(Engine._construction_repaired(fake, [{}], failing)) == [OWN], "the round before this one"
+    assert list(Engine._construction_repaired(fake, [{}], failing, prints)) == [OWN], "the round before this one"
     fake._oracle_round_now = 1
-    assert Engine._construction_repaired(fake, [{}], failing) == {}, "a round judged again on a resume is not its repair"
+    assert Engine._construction_repaired(fake, [{}], failing, prints) == {}, "a round judged again on a resume is not its repair"
 
 
 def test_the_coding_agent_is_told_the_source_parameters_never_the_checks_numbers(tmp_path: Path,
@@ -188,8 +214,8 @@ def test_the_coding_agent_is_told_the_source_parameters_never_the_checks_numbers
     agent = _Agent([_write(1), _write(1)], says=["done", "done"])
     eng = _engine(tmp_path, agent=agent)
     _no_code_checks(monkeypatch)
-    own = {OWN: {"known_value": "drain constant", "value": 0.2817, "tolerance": 2.8e-5, "case_used": CASE_USED}}
-    eng._oracle_fi_computed = own
+    own = {OWN: {"known_value": "drain constant", "value": 0.2817, "tolerance": TOL, "case_used": CASE_USED}}
+    eng._oracle_fi_computed, eng._oracle_construction_carried = own, {}
 
     async def gate(state: Any, py: Any, exec_env: Any, seed_path: Path) -> tuple[Any, Any, bool]:
         eng._oracle_failing = (OWN,)
@@ -206,7 +232,7 @@ def test_the_coding_agent_is_told_the_source_parameters_never_the_checks_numbers
     rounds = ac.AgentCoder(eng.quest_root, agent).load()["rounds"]
     assert rounds[0]["checks"].get(f"implement_oracle:{OWN}") is False
     eng._repairs_go_to, eng._oracle_round_now = "agent", 2
-    assert list(eng._construction_repaired([{}], {OWN})) == [OWN]
+    assert list(eng._construction_repaired([{}], {OWN}, {OWN: "v1"})) == [OWN]
 
 
 REPAIRED = "def run_cell(cell):\n    return {'k': 0.27}  # still the code's own constant\n"
@@ -226,7 +252,7 @@ class _Model:
         prompt = messages[-1]["content"]
         if "Work Out a Known Answer Again" in prompt[:200]:
             self.rechecks.append(prompt)
-            return json.dumps({"expected": 0.27, "how": "a guess"})
+            return json.dumps({"expected": getattr(self, "recheck_value", 0.27), "how": "a guess"})
         if "has NOT run its experiment yet" in prompt:
             self.repairs.append(prompt)
             return json.dumps(self.replies[min(len(self.repairs), len(self.replies)) - 1])
@@ -236,12 +262,13 @@ class _Model:
         return None
 
 
-async def _gate(tmp_path: Path, source: str, model: _Model | None = None) -> tuple[Engine, _Model, dict[str, Any]]:
+async def _gate(tmp_path: Path, source: str, model: _Model | None = None,
+                more: list[dict[str, Any]] | None = None) -> tuple[Engine, _Model, dict[str, Any]]:
     from tests.test_known_answer_self_checks import _config
     from tests.test_known_values import _commission
     from core.execution import SharedInterpreterExecutor
 
-    path = _commission(tmp_path / "c", 0.25, 0.01)
+    path = _commission(tmp_path / "c", 0.25, TOL)
     data = json.loads(path.read_text(encoding="utf-8"))
     data["known_values"][0]["bound"] = "at_least"
     path.write_text(json.dumps(data), encoding="utf-8")
@@ -251,7 +278,8 @@ async def _gate(tmp_path: Path, source: str, model: _Model | None = None) -> tup
     record = {**_record(_program(("definition", 0.2817, 1e-9))), "commission_sha256": commission.recorded_sha(engine.quest_root)}
     engine.fi_dir.mkdir(parents=True, exist_ok=True)
     (engine.fi_dir / known_values.RECORD).write_text(json.dumps(record), encoding="utf-8")
-    design = {"hypothesis": "the tank drains", "protocol": {"grid": {"outlet": ["open"]}, "oracles": [_plans_check()]}}
+    design = {"hypothesis": "the tank drains",
+              "protocol": {"grid": {"outlet": ["open"]}, "oracles": [_plans_check(), *(more or [])]}}
     text = plan.render(engine.config.topic, {}, design)
     plan.plan_path(engine.quest_root).write_text(text, encoding="utf-8")
     plan.record_version(engine.quest_root, text, by="user")
@@ -262,8 +290,16 @@ async def _gate(tmp_path: Path, source: str, model: _Model | None = None) -> tup
     engine._client = model
     engine.executor = SharedInterpreterExecutor(python_version="3.11")
     engine._trial_mode = True
-    await engine._oracle_gate({"topic": engine.config.topic, "iteration": 0, "design": design}, sys.executable, None, seed)
-    return engine, model, json.loads((engine.quest_root / "needs" / "ORACLE_CHECK.json").read_text(encoding="utf-8"))
+    engine._gate_design = design  # type: ignore[attr-defined]
+    return engine, model, await _again(engine)
+
+
+async def _again(engine: Engine) -> dict[str, Any]:
+    """One more run of the gate on the same quest (a resume, or a later pass of the implement step)."""
+    seed = engine.quest_root / "code" / "simulate.py"
+    await engine._oracle_gate({"topic": engine.config.topic, "iteration": 0, "design": engine._gate_design},
+                              sys.executable, None, seed)
+    return json.loads((engine.quest_root / "needs" / "ORACLE_CHECK.json").read_text(encoding="utf-8"))
 
 
 @pytest.mark.asyncio
@@ -278,7 +314,7 @@ async def test_the_gate_sends_a_fitted_model_to_one_repair_then_goes_on_with_the
     (went_on,) = record["went_on"]
     assert went_on["name"] == OWN and went_on["source_construction"] == "drain constant"
     assert "did not reproduce FI's own computation of the source's construction" in record["summary"]
-    assert OWN in record["set_aside"]
+    assert record["construction_repaired"] == {OWN: known_values_print(record, OWN)} and "set_aside" not in record
     floor = next(j for j in record["attempts"][-1]["judged"] if j["name"] == "drain constant")
     assert floor["passed_by_engine"] is True, "the limit itself is met"
 
@@ -317,3 +353,49 @@ def test_the_paper_says_the_code_did_not_reproduce_fis_computation_of_the_source
     ((_key, _name, said),) = paper_facts.known_answer_items(tmp_path)
     assert "did not reproduce FI's own computation of the source's construction of the known value" in said
     assert '"drain constant"' in said and "0.27" in said and "0.2817" in said
+
+
+def known_values_print(record: dict[str, Any], name: str) -> str:
+    return record["fingerprints"][name]
+
+
+def _code(k: float, m: float = 2.0) -> str:
+    return f"def run_cell(cell):\n    return {{'k': {k}, 'm': {m}}}\n"
+
+
+@pytest.mark.asyncio
+async def test_a_later_repair_that_fixes_the_construction_check_with_another_is_kept(tmp_path: Path) -> None:
+    """The floor and FI's check both fail; the first repair fixes neither, the second fixes both. FI's check is past its
+    one repair, but it is not a check found wrong: the second repair is kept and the checks pass (it was put back as a
+    repair bent to a disputed check, and the floor failed again)."""
+    model = _Model([{"code": _code(0.2), "patch_summary": "first"}, {"code": _code(0.2817), "patch_summary": "second"}])
+    engine, model, record = await _gate(tmp_path, _code(0.2), model)
+    assert len(model.repairs) == 2
+    assert record["status"] == "ok", record.get("summary")
+    assert "0.2817" in (engine.quest_root / "code" / "simulate.py").read_text(encoding="utf-8")
+
+
+@pytest.mark.asyncio
+async def test_the_one_repair_is_kept_across_runs_of_the_gate_while_the_check_is_the_same(tmp_path: Path) -> None:
+    engine, model, record = await _gate(tmp_path, _code(0.27))
+    assert len(model.repairs) == 1 and OWN in record["construction_repaired"]
+    for _ in range(2):  # a resume, then a later pass: no second repair for the same check
+        record = await _again(engine)
+        assert len(model.repairs) == 1, "an earlier run's repair is its one repair"
+        assert record["went_on"][0]["source_construction"] == "drain constant"
+        assert OWN in record["construction_repaired"]
+
+
+@pytest.mark.asyncio
+async def test_a_repair_put_back_for_a_disputed_check_is_not_the_construction_checks_one_repair(tmp_path: Path) -> None:
+    """Another check D is disputed (a recheck sides with the code); the first repair for FI's check also makes D pass,
+    so FI puts it back. That repair did not land: FI's check gets its repair."""
+    d = {"name": "outflow at rest", "kind": "special_case", "check": "the outflow of a closed tank", "expected": 1.0,
+         "tolerance": 0.01, "case": {"outlet": "open"}, "measure": "m",
+         "reference": "derivation: a closed tank loses one unit"}
+    model = _Model([{"code": _code(0.27, 1.0), "patch_summary": "bent"}, {"code": _code(0.27, 2.0), "patch_summary": "x"}])
+    model.recheck_value = 2.0
+    _engine, model, record = await _gate(tmp_path, _code(0.27, 2.0), model, more=[d])
+    assert record["attempts"][0].get("repair") == "reverted_disputed_changed" or any(
+        a.get("repair") == "reverted_disputed_changed" for a in record["attempts"]), record["attempts"]
+    assert len(model.repairs) == 2, "the put-back repair was not FI's check's one repair"

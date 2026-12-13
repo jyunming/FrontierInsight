@@ -658,17 +658,42 @@ def _matched(v: dict[str, Any]) -> dict[str, Any] | None:
 # route, when its error is small (three of them at most PRECISE of the value) and every other route as precise agrees.
 SOURCE_CONSTRUCTION = " (the source's construction)"
 PRECISE = 1e-3
-RELATIVE = 1e-4  # the check's least tolerance, relative to FI's value
+RELATIVE = 1e-4  # the check's least tolerance, relative to FI's value (and never under the commission's own)
+
+
+def _route(r: Any) -> tuple[float, float] | None:
+    """``(value, error)`` of a recorded route, or ``None`` when it gave no finite, non-zero value."""
+    x = _number(r.get("value")) if isinstance(r, dict) else None
+    if x is None or not math.isfinite(x) or x == 0:
+        return None
+    err = _number(r.get("error"))
+    return x, (abs(err) if err is not None and math.isfinite(err) else 0.0)
+
+
+def _precise(x: float, err: float) -> bool:
+    """Three of the route's own errors at most :data:`PRECISE` of its value."""
+    return 3 * err <= PRECISE * abs(x)
+
+
+def _disputes(r: tuple[float, float], x: float, tol: float) -> bool:
+    """Whether FI's route ``r`` (of any program that ran, ``no_match`` and beyond the limit included) disputes the value
+    ``x``: further from it than the larger of the tolerance and three of its own errors. Only a precise route counts: a
+    route whose own error is beyond :data:`PRECISE` (a finite-size or truncated estimate beside a precise one, measured
+    on the stored studies) is not held against a precise value. Counting it too (drop the first line) would remove the
+    value wherever a program's two routes disagree."""
+    if not _precise(*r):
+        return False
+    return abs(r[0] - x) > max(tol, 3 * r[1])
 
 
 def construction_value(v: Any) -> dict[str, Any] | None:
     """FI's own computation of the source's construction for the recorded known value ``v`` given as a limit:
     ``{"value", "error", "tolerance", "route", "case_used"}``, else ``None`` (a value the result should equal, one cut for
-    time or computed as another number by two programs, or no program of FI's that ran at the source's case with a precise
-    route). A route counts when its program was not ``no_match``, it ran with a ``case_used``, it is not beyond the limit
-    and three of its own errors are at most :data:`PRECISE` of its value; the most precise route gives the value, and two
-    such routes further apart than the tolerance give none (FI's own computations disagree). The tolerance is the larger
-    of :data:`RELATIVE` of the value and three of the largest error of those routes."""
+    time or computed as another number by two programs, no program of FI's that ran at the source's case with a precise
+    route, or FI's own routes disputing it). A route can give the value when its program was not ``no_match``, it ran
+    with a ``case_used``, it is not beyond the limit and it is :func:`_precise`; the most precise gives it. Any route of
+    any program that ran that :func:`_disputes` it gives none. The tolerance is the larger of :data:`RELATIVE` of the
+    value, three of the largest error of the routes that could give it, and the commission's own tolerance."""
     if not isinstance(v, dict):
         return None
     v = _current(v)
@@ -677,23 +702,24 @@ def construction_value(v: Any) -> dict[str, Any] | None:
     if not bound or value is None or tolerance is None or v.get("time_cut") or v.get("computed_other"):
         return None
     found: list[tuple[float, float, str, dict[str, Any]]] = []
+    every: list[tuple[float, float]] = []
     for p in v.get("programs") or []:
-        case = p.get("case_used") if isinstance(p, dict) else None
-        if not isinstance(case, dict) or not case or p.get("verdict") == "no_match":
+        if not isinstance(p, dict):
             continue
+        case = p.get("case_used")
         for r in p.get("routes") or []:
-            x, err = _number(r.get("value")) if isinstance(r, dict) else None, _number(r.get("error")) if isinstance(r, dict) else None
-            if x is None or not math.isfinite(x) or x == 0:
+            got = _route(r)
+            if got is None:
                 continue
-            err = abs(err) if err is not None and math.isfinite(err) else 0.0
-            if 3 * err > PRECISE * abs(x) or _beyond({"value": x, "error": err}, value, tolerance, bound):
-                continue
-            found.append((x, err, str(r.get("route") or ""), case))
+            every.append(got)
+            if (isinstance(case, dict) and case and p.get("verdict") != "no_match" and _precise(*got)
+                    and not _beyond({"value": got[0], "error": got[1]}, value, tolerance, bound)):
+                found.append((*got, str(r.get("route") or ""), case))
     if not found:
         return None
     x, err, route, case = min(found, key=lambda f: f[1])
-    tol = max(RELATIVE * abs(x), 3 * max(f[1] for f in found))
-    if any(abs(f[0] - x) > tol for f in found):
+    tol = max(RELATIVE * abs(x), 3 * max(f[1] for f in found), abs(tolerance))
+    if any(_disputes(r, x, tol) for r in every):
         return None
     return {"value": x, "error": err, "tolerance": tol, "route": route, "case_used": case}
 
@@ -970,7 +996,7 @@ def fill_checks(design: dict[str, Any], data: dict[str, Any], source_labels: dic
     for o in protocol.get("oracles") if isinstance(protocol.get("oracles"), list) else []:
         if isinstance(o, str) and _fold(o) in by:  # a check written as its name alone (oracle_check.declared)
             o = {"name": o.strip(), "check": o.strip()}
-        if isinstance(o, dict) and _fold(o.get("name")) in own_names:
+        if _fold(o.get("name") if isinstance(o, dict) else o) in own_names:
             continue  # FI's check of its own computation, written again below from the record (never as a plan wrote it)
         kv = by.get(_fold(o.get("name"))) if isinstance(o, dict) else None
         if kv is not None:
