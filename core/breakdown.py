@@ -311,7 +311,20 @@ def load(quest_root: Path, key: str | None = None) -> dict[str, Any] | None:
         return None
     if key is not None and record.get("commission_key") != key:
         return None
-    return {**record, "items": [it for it in record["items"] if read([it])[0]]}
+    # read again, so a part or a field not in the shape is left out or put right as when it was first read; the marks FI
+    # set on each input after it (:func:`check_passages`) are kept
+    items, _ = read(record["items"])
+    marks = {(str(it.get("id")), one.get("what"), one.get("from"), one.get("passage")): one
+             for it in record["items"] if isinstance(it, dict) and isinstance(it.get("inputs"), list)
+             for one in it["inputs"] if isinstance(one, dict)}
+    for it in items:
+        for one in it["inputs"]:
+            was = marks.get((it["id"], one["what"], one["from"], one["passage"])) or {}
+            if isinstance(was.get("passage_found"), bool):
+                one["passage_found"] = was["passage_found"]
+            if isinstance(was.get("passage_unchecked"), str):
+                one["passage_unchecked"] = was["passage_unchecked"]
+    return {**record, "items": items}
 
 
 # -- what the plan's model and plan.md are shown ----------------------------------------------------------------------

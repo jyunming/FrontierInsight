@@ -254,8 +254,18 @@ async def test_a_kept_breakdown_made_for_another_commission_is_not_used(
 async def test_a_kept_part_not_in_the_shape_is_left_out_and_the_plan_goes_on(
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A kept record with a part that lacks its fields ({}) once made the plan step fail when plan.md was written."""
-    kept = {"source": "model", "items": [{}, *breakdown.read([SEARCH])[0]], "notes": []}
+    good = breakdown.read([SEARCH])[0]
+    bent = {**good[0], "id": "s3", "inputs": [{}], "share": "bad"}  # an input with no fields, a share that is no number
+    kept = {"source": "model", "items": [{}, *good, bent], "notes": []}
     eng, model = await _plan(tmp_path, monkeypatch, None, kept=kept)
     assert model.asked == []
-    assert "**s2** [search]" in _plan_md(eng)
+    assert "**s2** [search]" in _plan_md(eng) and "**s3** [search]" in _plan_md(eng)
+
+
+def test_a_kept_input_keeps_its_passage_mark_when_read_again(tmp_path: Path) -> None:
+    items = breakdown.read([_part()])[0]
+    items[0]["inputs"][0]["passage_found"] = False
+    breakdown.write(tmp_path, items, "model", key="k")
+    assert breakdown.load(tmp_path, "k")["items"][0]["inputs"][0]["passage_found"] is False
+    assert breakdown.load(tmp_path, "other") is None
 
