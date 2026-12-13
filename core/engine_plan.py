@@ -428,8 +428,8 @@ class PlanStageMixin:
                             code_layout=self._plan_code_layout({**state, "design": normalized}),
                             confirm=self._plan_confirm_lines(state), held_back=self._audit_changes_held_back(),
                             breakdown=_breakdown.plan_lines(_breakdown.load(
-                                self.quest_root, _breakdown.commission_key(self._commission_data())),  # type: ignore[attr-defined]
-                                self._study_hours()))
+                                self.quest_root, _breakdown.commission_key(self._commission_data()))  # type: ignore[attr-defined]
+                                if self._commissioned() else None, self._study_hours()))
         path.write_text(body, encoding="utf-8")
         _plan.record_version(self.quest_root, body, by="model", note="written from the topic and the literature")
         self._log.info("[plan] wrote %s (%d sources named, %d checks)", path,
