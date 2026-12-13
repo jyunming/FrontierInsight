@@ -327,6 +327,23 @@ def test_the_checks_of_the_runs_figures_never_count_it(tmp_path: Path) -> None:
     assert setup_flow.without(root, [RESULT, setup_flow.FILE]) == [RESULT]
 
 
+def test_a_redraw_never_takes_the_placed_setup_figure_for_a_file_its_script_added(tmp_path: Path) -> None:
+    """The redraw leaves FI's set-up figure out of the run's figures; the figure the write stage placed was then taken
+    for one the redraw's script added and deleted, so the paper shipped with Figure 1's caption and no image."""
+    from tests.test_fi_places_figures import _engine
+
+    root = _quest(tmp_path, GRID_PLAN)
+    setup_flow.draw(root, [RESULT])
+    setup_flow.place_quietly(root)
+    fig_dir = root / "figures"
+    figures = setup_flow.without(root, sorted(p.name for p in fig_dir.iterdir()))
+    assert figures == [RESULT]
+    eng = _engine(root)
+    assert eng._files_added_since(figures, [], fig_dir) == []
+    (fig_dir / "extra.png").write_bytes(b"\x89PNG new")  # a file the script did add is still found
+    assert eng._files_added_since(figures, [], fig_dir) == ["figures/extra.png"]
+
+
 # ---- a copy that fails, a label of any length, the drawing off the event loop ---------------------------------------
 
 def test_a_copy_into_figures_that_fails_leaves_no_figure_1_anywhere(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -433,3 +450,21 @@ def test_parallel_quests_draw_one_at_a_time_and_both_get_their_figure(tmp_path: 
         t.join(60)
     assert inside["most"] == 1, "two drawings ran at the same time"
     assert all(setup_flow.shown(r) for r in roots), "every quest has its set-up figure"
+
+
+def test_a_search_that_also_scans_settings_draws_them_and_does_not_call_them_held_fixed(tmp_path: Path) -> None:
+    """A search whose plan also scans settings (``optimisation.grid``) and computes over others in each run
+    (``optimisation.in_each_run``): the figure drew only the design variables and listed the scanned setting's one value
+    from ``optimisation.fixed`` as held fixed. The scanned settings are drawn as varied, and a value held fixed only for
+    the design search is not called the study's."""
+    search = {**SEARCH_PLAN["optimisation"], "fixed": {"ambient_C": 25},
+              "grid": {"ambient_C": [15, 25, 35], "air_speed": [2]}, "in_each_run": {"fin_shape": ["pin", "plate"]}}
+    plan = {**SEARCH_PLAN, "optimisation": search,
+            "labels": {**SEARCH_PLAN["labels"], "fin_shape": "Fin shape"}}
+    record = setup_flow.draw(_quest(tmp_path, plan), [])
+    text = _texts(record)
+    assert "Ambient temperature (C): 15, 25, 35" in text and "Fin shape: pin, plate" in text
+    assert "Ambient temperature (C): 25" not in text.replace("Ambient temperature (C): 15, 25, 35", "")
+    assert "the settings it varies" in record["caption"]
+    plain = setup_flow.draw(_quest(tmp_path / "plain", SEARCH_PLAN), [])
+    assert "Ambient temperature (C): 25" in _texts(plain) and "the settings it varies" not in plain["caption"]

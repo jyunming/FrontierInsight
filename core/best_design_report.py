@@ -77,6 +77,17 @@ _STOPPED = {
 _NOT_BETTER_VERDICTS = frozenset({"improvement_not_shown", "infeasible", "not_local_optimum"})
 
 
+def _better_shown(check: Any) -> bool:
+    """The check's own record shows the best design better than the baseline at finer settings although its verdict is
+    ``not_local_optimum``: a nearby design is better still (the search had not finished), which says the design is not
+    the best nearby, not that it is no better than the baseline. Read from the check's ``improvement`` entry, so a
+    summary without the per-check record is read as before."""
+    if not isinstance(check, dict) or check.get("verdict") != "not_local_optimum":
+        return False
+    entry = (check.get("checks") or {}).get("improvement") if isinstance(check.get("checks"), dict) else None
+    return isinstance(entry, dict) and entry.get("status") == _check.PASSED
+
+
 def not_better_why(best_design: Any, optimum_check: Any) -> str:
     """Why FI's record says the search did not find a better design than the baseline, in plain words; ``""`` when it
     says nothing of the kind (no search, a better design, or a check that could not decide)."""
@@ -84,7 +95,7 @@ def not_better_why(best_design: Any, optimum_check: Any) -> str:
         return ""
     improvement = best_design.get("improvement")
     verdict = str((optimum_check or {}).get("verdict") or (best_design.get("check") or {}).get("verdict") or "")
-    if verdict in _NOT_BETTER_VERDICTS:
+    if verdict in _NOT_BETTER_VERDICTS and not _better_shown(optimum_check):
         says = str((optimum_check or {}).get("says") or (best_design.get("check") or {}).get("says") or "").strip()
         return f"FI's check of the best design at finer settings ended '{verdict.replace('_', ' ')}'" + (
             f" ({says[:160]})" if says else "")
@@ -107,6 +118,9 @@ def search_outcome(best_design: Any, optimum_check: Any) -> str:
     check = optimum_check if isinstance(optimum_check, dict) else (
         best_design.get("check") if isinstance(best_design.get("check"), dict) else {})
     verdict = str(check.get("verdict") or "")
+    if _better_shown(check):
+        return ("The best design the search found is better than the baseline at finer numerical settings, but it is not "
+                "the best design nearby: " + _VERDICT_SHORT["not_local_optimum"] + ".")
     if verdict in _NOT_BETTER_VERDICTS:
         return ("The search did not find a design shown to be better than the baseline"
                 f" ({_VERDICT_SHORT.get(verdict, verdict)}).")

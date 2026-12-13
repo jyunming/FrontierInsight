@@ -1509,7 +1509,8 @@ def _ref_citation_text(r: dict[str, Any]) -> str:
     elif r.get("url"):
         tail.append(r["url"])
     if tail:
-        line = f"{line}. {'. '.join(tail)}" if line else ". ".join(tail)
+        # a title that ends in its own mark ("...?") takes no full stop after it
+        line = f"{line}{'' if line.endswith(('.', '?', '!')) else '.'} {'. '.join(tail)}" if line else ". ".join(tail)
     return line.strip()
 
 

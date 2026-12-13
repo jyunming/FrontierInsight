@@ -492,3 +492,11 @@ def test_math_is_finite_in_the_answer_files() -> None:
     for path in answers.files():
         for a in answers.load(path).get("answers") or []:
             assert math.isfinite(a["expected"]) and a["tolerance"] > 0
+
+
+def test_a_planted_number_always_differs_from_the_one_it_replaces() -> None:
+    """0.01 x 1.37 written with two decimals is 0.01 again: R1 planted no change at all and the bench counted the
+    unchanged paper as an error let through."""
+    assert plant._perturbed("0.01") == "0.014"
+    assert plant._perturbed("100.488") == "137.669"
+    assert all(plant._perturbed(t) != t for t in ("0.01", "0.10", "1.00", "0.001", "12.50"))

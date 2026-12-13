@@ -1609,6 +1609,12 @@ class RunStageMixin:
             and "literature" not in f.parts
         ]
         known = {f"figures/{f}" for f in figures} | set(data)
+        # FI's set-up figures are left out of the run's own figure list but were not added by any script: the write
+        # stage placed them from FI's record (core/setup_flow.py), so they are never taken for a script's addition.
+        from . import setup_flow as _setup_flow
+
+        names = [f.split("/", 1)[1] for f in now_figures]
+        known |= {f"figures/{n}" for n in names if n not in _setup_flow.without(self.quest_root, names)}
         return sorted(f for f in dict.fromkeys(now_figures + now_data) if f not in known)
 
     def _restore_layout_backup(self) -> None:
