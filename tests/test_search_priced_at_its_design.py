@@ -20,13 +20,13 @@ from tests.test_cost_wiring import _engine
 HELD, SLOW = 2.0, 30.0
 
 
-def _timing(fresh_s: float, baseline_s: float = HELD, calls: list[dict[str, Any]] | None = None):
+def _timing(fresh_s: float, baseline_s: float = HELD, calls: list[dict[str, Any]] | None = None, slow_s: float = SLOW):
     async def timed(*a: Any, name: str = "pilot", **k: Any) -> Any:
         cell = a[4] if len(a) > 4 else k.get("cell") or {}
         if calls is not None:
             calls.append({**cell, "_kind": k.get("kind", "scan"), "_name": name})
         if cell.get("axis0", 0) != 0:
-            return run_estimate.Probe(None, None, dict(cell), SLOW), ""
+            return run_estimate.Probe(None, None, dict(cell), slow_s), ""
         seconds = baseline_s if cell.get("x", 0.0) == 0.0 else fresh_s
         return run_estimate.Probe(None, None, dict(cell), seconds), ""
     return timed
@@ -152,7 +152,9 @@ async def test_the_study_is_sized_to_the_time_left_after_the_speed_up(
         spent["speed"] = True
         return None
 
-    monkeypatch.setattr(run_estimate, "_time_one", _timing(fresh_s=2.5))
+    # the scan's other settings take 3 s, so the search cut to the time left still has the evaluations a search needs (a
+    # search cut below them is sent back to the plan, not cut)
+    monkeypatch.setattr(run_estimate, "_time_one", _timing(fresh_s=2.5, slow_s=3.0))
     monkeypatch.setattr(eng, "_speed_up_if_long", speed_up)
     monkeypatch.setattr(eng, "_time_left_s", lambda: 280.0 if spent["speed"] else 600.0)
     await eng._size_the_run({"iteration": 0}, runner, sys.executable, None)

@@ -468,8 +468,10 @@ PINS_AT_811719AF = {
     # as ``factor=value`` (core/in_run.py _level_of: a text value may hold an equals sign itself); it was "bb9434d6181daa8e"
     # and again when a part of a recorded key is a setting only when the run has that setting (axes_of_key(known=),
     # parse_level_key(levels=): a text value may hold a comma and an equals sign); it was "fd2a920a77e4f94a"
-    "run_none": "d1dd11182dcce162",
-    "run_plain": "d1dd11182dcce162",
+    # and again when run.py runs the coarse scan's settings again at the best design found, as FI does (an intended text
+    # change); it was "d1dd11182dcce162"
+    "run_none": "20bb365994b5e106",
+    "run_plain": "20bb365994b5e106",
     # the frame's own text (written only with the frame on): its RESULTS comment, its trial docstring and the refusal message
     # changed with the one list of names a trial may return (core/skeleton.py returnable_names); it was "ad084c60d61b9dde"
     # and again when the seeds of a setting moved from an environment variable to a file (FI_TRIAL_SEEDS_FILE); it was "5b45d638db4dcd2c"
@@ -502,7 +504,8 @@ PINS_AT_811719AF = {
     # (Table.asked, Table.looked: what FI's small run tells a function that can never give a value by); it was "cbc38ff1512770ae"
     # and again when the table began to note which settings a function took the value of (Table.axes, Table.axes_all: what FI's analysis
     # keeps a result worked out along a setting no trial read by; an intended text change); it was "ce4f391e26994f9a"
-    "run_framed": "ffbcb2cf661914cc",
+    # and again when run.py runs the scan's settings again at the best design found; it was "ffbcb2cf661914cc"
+    "run_framed": "1b1fb6f5df4c10c1",
 }
 
 

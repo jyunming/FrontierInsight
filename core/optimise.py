@@ -679,6 +679,46 @@ def _leaves(value: Any, path: str = "") -> dict[str, float]:
     return out
 
 
+
+class LevelClock:
+    """The time each alternative of a comparison may search (core/optimise_search.py ``compare``): the alternatives run
+    one after another, and each is given an even share of the time left when it starts, so the first one never takes the
+    whole limit and leaves the others none. Time an alternative does not use (it ended on its budget, or was found the
+    same as the first) goes to the ones after it. Without a compared condition the one search has the whole limit."""
+
+    def __init__(self, deadline: float, levels: int) -> None:
+        self.deadline, self.levels = deadline, max(1, int(levels))
+        self.ends: dict[str, float] = {}
+        self.current = ""
+        self.pending: float | None = None
+
+    def until(self, level: Any, now: float | None = None, probe: bool = False) -> float:
+        """The time (``time.monotonic``) by which a design of the alternative ``level`` stops being evaluated. A
+        ``probe`` (a design of an earlier alternative the comparison asks for before it searches the next one) is in the
+        time of the alternative it is asked for: the next one's share, opened here and kept for it."""
+        key = json.dumps(level or {}, sort_keys=True, default=str)
+        now = time.monotonic() if now is None else now
+        if key not in self.ends:
+            end = self.pending if self.pending is not None else self._share(now)
+            self.pending = None
+            self.ends[key], self.current = end, key
+            return min(self.deadline, end)
+        end = self.ends[self.current]
+        if probe and now >= end and len(self.ends) < self.levels:
+            if self.pending is None:
+                self.pending = self._share(now)
+            end = self.pending
+        return min(self.deadline, end)
+
+    def _share(self, now: float) -> float:
+        return now + max(0.0, self.deadline - now) / max(1, self.levels - len(self.ends))
+
+
+def _probe(requests: list[Any]) -> bool:
+    """Whether ``requests`` are a comparison's probes (designs asked for to compare alternatives, not to search one)."""
+    return bool(requests) and all(isinstance(r, dict) and r.get("stage") == "probe" for r in requests)
+
+
 class EvaluationPool:
     """Designs that do not depend on each other's answers, up to ``at_once`` at the same time, each in a process of its
     own exactly as :func:`_evaluate` runs one (the same seeds, so the answers are those of one after another). A design
@@ -1084,8 +1124,14 @@ def _same_study(record: dict[str, Any], study: Any) -> list[str] | None:
 def _adopt(quest_root: Path, record: dict[str, Any], files: dict[str, str], log: Any) -> dict[str, str]:
     """A frozen study's search record of an older FI is kept by the rule it was written with; from now on the search's own
     copy of its scan file is bound into the record, so a later change to the scan file is seen. FI cannot show that the
-    scan file in ``raw/`` is the one that search wrote (the record never said), which run.log says."""
-    keep_scan_copy(quest_root)
+    scan file in ``raw/`` is the one that search wrote (the record never said), which run.log says. Once FI has run every
+    setting again at the best design (:func:`run_at_best`), ``raw/`` holds that run, not the scan: nothing is copied."""
+    try:
+        again = json.loads((Path(quest_root) / _search.AT_BEST_RECORD).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        again = None
+    if not (isinstance(again, dict) and again.get("done")):
+        keep_scan_copy(quest_root)
     if record.get("scan") and not scan_hashes(quest_root):
         return files  # the copy could not be made: the record stays as it was, read by its own rule again next time
     try:
@@ -1135,7 +1181,8 @@ async def run_search(executor: Any, python: Any, quest_root: Path, module: str, 
                      base_seed: int, timeout_s: int, env: dict[str, str] | None = None, log: Any = None,
                      frozen: bool = False, at_once: int = 1, stop_flat: bool = True,
                      stop_stepped: bool = True, stop_unchanged: bool = True, run_id: str = "",
-                     design: dict[str, Any] | None = None) -> SearchRun:
+                     design: dict[str, Any] | None = None, most: int | None = None,
+                     each: int | None = None) -> SearchRun:
     """Run the search for the best design (see the module docstring) and write its record. ``module`` is the simulation
     file relative to ``quest_root``; ``timeout_s`` bounds the whole search, the coarse scan included.
 
@@ -1490,7 +1537,7 @@ async def run_search(executor: Any, python: Any, quest_root: Path, module: str, 
 
     results = watched_results(protocol, design)
     gen = _search.compare(block, seed=int(base_seed), method=method, rounds=rounds, results=results, batch=at_once > 1,
-                          stop_flat=stop_flat, stop_stepped=stop_stepped, stream=at_once > 1)
+                          stop_flat=stop_flat, stop_stepped=stop_stepped, stream=at_once > 1, most=most, each=each)
     replay_space = _search.Space(block["design_variables"]) if replay else None
     load_error = ""
     done_outcome: dict[str, Any] | None = None
@@ -1500,6 +1547,10 @@ async def run_search(executor: Any, python: Any, quest_root: Path, module: str, 
     # One memory gate for the whole search: every batch and pool of it shares the size of a setting measured so far.
     gate = _execution.SettingsGate(max(1, at_once), log=log)
     streamed: dict[Any, dict[str, Any]] = {}  # the request of each design in the pool, by its id
+    # Each alternative of a comparison searches in its own even share of the time left (LevelClock); the scan, which
+    # measures every alternative together, keeps the whole limit.
+    # A commissioned study whose time fits fewer searches than it compares (``most``) shares it among those it searches.
+    clock = LevelClock(deadline, min(_search.level_count(block), max(1, int(most))) if most else _search.level_count(block))
 
     def finished_streamed(ident: Any, answer: dict[str, Any], loaded: str) -> None:
         nonlocal evaluated, last_note
@@ -1553,7 +1604,8 @@ async def run_search(executor: Any, python: Any, quest_root: Path, module: str, 
                                  at_once)
 
                 got = await evaluate_many(executor, python, quest_root, module, entry, [asked[k]["cell"] for k in fresh],
-                                          at_once=at_once, runs=runs, base_seed=int(base_seed), deadline=deadline,
+                                          at_once=at_once, runs=runs, base_seed=int(base_seed),
+                                          deadline=clock.until(request.get("level"), probe=_probe(asked)),
                                           env=env, thresholds=thresholds, on_done=finished, log=log, gate=gate,
                                           in_each_run=_search.in_each_run(block) or None)
                 for k, (answer, err, loaded) in zip(fresh, got):
@@ -1575,6 +1627,7 @@ async def run_search(executor: Any, python: Any, quest_root: Path, module: str, 
                                           base_seed=int(base_seed), deadline=deadline, env=env, thresholds=thresholds,
                                           on_done=finished_streamed, log=log, gate=gate,
                                           in_each_run=_search.in_each_run(block) or None)
+                pool.deadline = clock.until(request.get("level"), probe=_probe(request["requests"]))
                 ready: list[Any] = []
                 for one in request["requests"]:
                     replayed = _answered(replay, replay_space, one)
@@ -1597,7 +1650,7 @@ async def run_search(executor: Any, python: Any, quest_root: Path, module: str, 
                         streamed.pop(ident, None)
                 reply = ready  # type: ignore[assignment]
             elif request["kind"] == "evaluate":
-                left = deadline - time.monotonic()
+                left = clock.until(request.get("level"), probe=_probe([request])) - time.monotonic()
                 # A design asked again to see what varies between calls (``repeat``) is never taken from the journal or
                 # put in it: it would be the very answer it is compared with.
                 again = bool(request.get("repeat"))
@@ -1789,6 +1842,7 @@ _STOPPED = {
     "time": "the time limit (execution.timeout_s) was reached",
     "failures": "the first evaluations all failed",
     "not_searched": "its first evaluation returned no objective, as the alternative searched before it did",
+    "not_searched_time": "the time allowed fitted no search of it after the alternatives before it",
     "same_as_first": "it gave the first alternative's objective and limits at every design tried at both, so it was not "
                      "searched on its own",
     "library_error": "the library's method stopped with an error",
@@ -2055,6 +2109,127 @@ def watched_results(protocol: dict[str, Any], design: dict[str, Any] | None = No
     return [str(s["id"]) for s in _metric_spec.declared(protocol) if s.get("id") and str(s["id"]) not in constant]
 
 
+def _keep_start_where_worse(quest_root: Path, rows: list[dict[str, Any]], block: dict[str, Any], log: Any) -> list[dict[str, Any]]:
+    """After the settings ran again at the best design: a setting where that design measured worse than the starting design
+    did in the coarse scan (:func:`core.optimise_search.keep_start_where_worse`) gets the scan's rows back, in the trial
+    record and its ledger; ``rows`` then say so. Never raises: on any fault the record stays as it ran."""
+    raw = quest_root / _trials.RAW_DIRNAME
+    try:
+        again = json.loads((raw / _trials.SUMMARY_NAME).read_text(encoding="utf-8"))
+        scan = json.loads((quest_root / SCAN_DIR / _trials.SUMMARY_NAME).read_text(encoding="utf-8"))
+        kept, new_rows, reverted = _search.keep_start_where_worse(again, scan, rows, block)
+        if not reverted:
+            return rows
+        taken = {old for old, _ in reverted}
+        put = {start for _, start in reverted}
+
+        def ours(key: Any, keys: set[str]) -> bool:
+            return isinstance(key, str) and any(key == k or key.startswith(k + ",") for k in keys)
+
+        def lines(path: Path) -> list[str]:
+            return path.read_text(encoding="utf-8").splitlines() if path.is_file() else []
+
+        def cell_of(line: str) -> Any:
+            try:
+                return json.loads(line).get("cell")
+            except (ValueError, AttributeError):
+                return None
+
+        ledger = [line for line in lines(raw / _trials.LEDGER_NAME) if not ours(cell_of(line), taken)]
+        ledger += [line for line in lines(quest_root / SCAN_DIR / _trials.LEDGER_NAME) if ours(cell_of(line), put)]
+        (raw / _trials.SUMMARY_NAME).write_text(json.dumps(kept, indent=2), encoding="utf-8")
+        (raw / _trials.LEDGER_NAME).write_text("\n".join(ledger) + "\n", encoding="utf-8")
+        if log is not None:
+            log.warning("[optimise] at %d of the settings the best design found measured worse than the starting design "
+                        "on the fresh runs; those settings keep the starting design's rows", len(reverted))
+        return new_rows
+    except Exception as exc:  # noqa: BLE001 -- the record stays as it ran; the tables still say which design it is at
+        if log is not None:
+            log.warning("[optimise] could not compare the settings at the best design with the starting design (%s)",
+                        type(exc).__name__)
+        return rows
+
+
+async def run_at_best(executor: Any, python: Any, quest_root: Path, module: str, protocol: dict[str, Any], *,
+                      base_seed: int, timeout_s: int, env: dict[str, str] | None = None, log: Any = None,
+                      at_once: int = 1, run_id: str = "") -> dict[str, Any]:
+    """Every setting of the coarse scan run again at the best design the search found for its alternative
+    (:func:`core.optimise_search.at_best_plan`), on seeds the search did not choose it on, with at least two runs each for
+    a simulation with randomness. It writes the trial record (``raw/trials.json``, ``raw/ledger.jsonl``) that the analysis,
+    FI's tables and the paper's numbers read, and FI's record of which design each row is at
+    (:data:`core.optimise_search.AT_BEST_RECORD`). When it does not finish in ``timeout_s`` the scan's own record (the
+    search's copy) is put back, and the record says the rows are at the starting design and why. Returns the record."""
+    quest_root = Path(quest_root)
+    block = _plan.normalize(block_of(protocol))[0] or block_of(protocol) or {}
+    entry = _trials.study_entry(_trials.entries(quest_root / module))
+    thresholds = protocol.get("thresholds") if isinstance(protocol.get("thresholds"), dict) else None
+    seed = int(base_seed) + _search.AT_BEST_SEED_OFFSET
+    runs = max(2, int(block.get("runs_per_evaluation") or 1)) if entry == "run_trial" else 1
+    rec: dict[str, Any] = {"schema": _search.AT_BEST_SCHEMA, "done": False, "seed": seed, "runs": runs}
+
+    def put_scan_back() -> None:
+        for name in _scan_names():
+            source = quest_root / SCAN_DIR / name
+            if source.is_file():
+                shutil.copyfile(source, quest_root / _trials.RAW_DIRNAME / name)
+
+    def write(out: dict[str, Any]) -> dict[str, Any]:
+        path = quest_root / _search.AT_BEST_RECORD
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(out, indent=1, default=str), encoding="utf-8")
+        if log is not None:
+            log.info("[optimise] %s", _search.at_best_says(out))
+        return out
+
+    try:
+        summary = json.loads((quest_root / SCAN_DIR / _trials.SUMMARY_NAME).read_text(encoding="utf-8"))
+        best = json.loads((quest_root / BEST_PATH).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return write({**rec, "why": "the search's record of its coarse scan or of its best design could not be read"})
+    if not entry:
+        return write({**rec, "why": "the simulation defines neither run_cell nor run_trial"})
+    cells, rows, why = _search.at_best_plan(summary, best, block)
+    if why:
+        return write({**rec, "why": why})
+    # Already done for these settings, these designs, this seed and these runs, and the trial record is still the one it
+    # wrote (the analysis is run again on a kept search, or repaired): kept, not run again.
+    inputs = _sha(json.dumps({"cells": cells, "seed": seed, "runs": runs}, sort_keys=True, default=str).encode("utf-8"))
+    try:
+        old = json.loads((quest_root / _search.AT_BEST_RECORD).read_text(encoding="utf-8"))
+        written = _sha((quest_root / _trials.RAW_DIRNAME / _trials.SUMMARY_NAME).read_bytes())
+    except (OSError, ValueError):
+        old, written = None, ""
+    if (isinstance(old, dict) and old.get("done") and old.get("inputs") == inputs
+            and old.get("trials_sha256") == written):
+        if log is not None:
+            log.info("[optimise] every setting was already run again at the best design found, for these designs and "
+                     "seeds: kept")
+        return old
+    if timeout_s < 1:
+        put_scan_back()
+        return write({**rec, "why": "no time was left after the search and its check"})
+    try:
+        trial_run = await _trials.run_trials(
+            executor, python, quest_root, module, {}, runs_per_setting=runs, base_seed=seed,
+            deterministic=entry == "run_cell", timeout_s=int(timeout_s), env=env, thresholds=thresholds, paired=True,
+            in_each_run=_search.in_each_run(block) or None, at_once=at_once, run_id=run_id, cell_list=cells,
+            kind="scan")
+    except Exception as exc:  # noqa: BLE001 -- the tables then show the scan, and say so
+        put_scan_back()
+        return write({**rec, "why": f"the run of the settings at the best design stopped ({type(exc).__name__})"})
+    ran = [c for c in trial_run.cells if getattr(c, "rows", None)]
+    if len(ran) < len(cells) or any(getattr(c, "timed_out", False) for c in trial_run.cells):
+        put_scan_back()
+        return write({**rec, "why": f"the time left ran out after {len(ran)} of the {len(cells)} settings ran again"})
+    rows = _keep_start_where_worse(quest_root, rows, block, log)
+    try:
+        written = _sha((quest_root / _trials.RAW_DIRNAME / _trials.SUMMARY_NAME).read_bytes())
+    except OSError:
+        written = ""
+    return write({**rec, "done": True, "rows": rows, "settings": len(cells), "inputs": inputs,
+                  "trials_sha256": written})
+
+
 class OptimisationRunner:
     """Stands in for the executor when the plan is a search for the best design, as ``trial_runner.TrialsRunner`` does
     for a measurement: running ``experiment.py`` first runs the search (:func:`run_search`), then the analysis, with
@@ -2078,6 +2253,11 @@ class OptimisationRunner:
         #: Seconds from the start of the run at which the search must stop, from FI's cost model (core/cost_model.py): the
         #: time left for the check and for the analysis is kept. ``None``: only ``check_reserve_s`` is kept.
         self.search_deadline_s: float | None = None
+        #: The searches the time allowed fits, when a commissioned study compares more alternatives than that
+        #: (core/run_checks.py); the others are not searched and the record says so. ``None``: every one is searched.
+        self.searches_that_fit: int | None = None
+        #: The evaluations each of those searches fits, when fewer than a search needs (the record then says so).
+        self.evaluations_each: int | None = None
         #: The id of a cut study (set by the run's sizing): written into the scan's ledger and the search's record, so the
         #: disclosure reads only this run's files.
         self.run_id = ""
@@ -2214,7 +2394,8 @@ class OptimisationRunner:
                                     stop_flat=bool(self._stop_flat() if callable(self._stop_flat) else self._stop_flat),
                                     stop_stepped=self._stepped_repair_left(),
                                     stop_unchanged=self._unchanged_repair_left(), run_id=self.run_id,
-                                    design=self._design_now())
+                                    design=self._design_now(), most=self.searches_that_fit,
+                                    each=self.evaluations_each)
 
         # The check never keeps more than half the run's limit, the rule the sizing follows (core/cost_model.py): a reserve
         # sized against an earlier, longer limit (FI's timing or a speed-up attempt ran in between and spent some of it)
@@ -2317,6 +2498,17 @@ class OptimisationRunner:
                                        expected=_degenerate.expected_constants(protocol, self._design_now()))
         if flat is not None:
             return self._flat_result(flat, run, started)
+        if run.scan:
+            from .cost_model import ANALYSIS_RESERVE_S
+
+            # Every setting the scan ran, run again at the best design found for its alternative: the per-setting
+            # tables, the figures and the paper's numbers then show the design the study found, not the one it started
+            # from (core/optimise_search.py ``at_best_plan``). What it could not do, it says, and the scan stays.
+            await run_at_best(self.executor, cmd[0], self.quest_root, self.simulate.relative_to(self.quest_root).as_posix(),
+                              protocol, base_seed=base, env=env, log=self.log, at_once=self.at_once, run_id=self.run_id,
+                              timeout_s=max(0, int(timeout_s) - int(time.monotonic() - started) - int(ANALYSIS_RESERVE_S)))
+        else:  # no scan: no setting was run again, and an earlier run's record of it does not stand for this one
+            (self.quest_root / _search.AT_BEST_RECORD).unlink(missing_ok=True)
         analysis_env = {**(env or {}), LEDGER_ENV: LEDGER_PATH.as_posix(), BEST_ENV: BEST_PATH.as_posix(),
                         "FI_RAW_DIR": _trials.RAW_DIRNAME}
         if check_text is not None:
