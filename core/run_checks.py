@@ -4172,14 +4172,19 @@ class RunChecksMixin:
                 break
             # In a commission's compute step the rounds spend the study's own time: a study that fits what is left is not
             # pushed out of it by one more round (the last round's time, or at least the runs of the sample a kept round
-            # makes). One that does not fit goes on: a faster simulation is its only way in.
+            # makes). One that does not fit is cut to the time left; a round goes on only while it costs under a third of
+            # that time (improve_speed.round_leaves_no_room).
             left_s = self._time_left_s()
             round_s = _speed.next_round_s(last_wall_s, best["sample"].seconds)
-            if left_s < float(self.config.execution.timeout_s) and _speed.round_leaves_no_room(study_now, round_s, left_s):  # type: ignore[attr-defined]
+            if self._run_time_counted(round_s) and _speed.round_leaves_no_room(study_now, round_s, left_s):
                 record["stopped"] = (
                     f"another round would take about {_estimate.plain_duration(round_s)}, and the study, which takes "
                     f"about {_estimate.plain_duration(study_now)}, would then not fit the "
-                    f"{_estimate.plain_duration(left_s)} left of the time allowed")
+                    f"{_estimate.plain_duration(left_s)} left of the time allowed") if study_now <= left_s else (
+                    f"another round would take about {_estimate.plain_duration(round_s)}, more than a third of the "
+                    f"{_estimate.plain_duration(left_s)} left; the study, which takes about "
+                    f"{_estimate.plain_duration(study_now)}, is cut to the time left, and a round costing more than "
+                    "that gives it less than it takes")
                 break
             used += 1
             round_started = time.monotonic()

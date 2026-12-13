@@ -2084,6 +2084,23 @@ class RunStageMixin:
                 "would take about %s and %s is left, so a repaired run could not finish; going on with the run as it is",
                 len(implausible), _estimate.plain_duration(need_s), _estimate.plain_duration(left_s))
             return self._bounds_after_repairs(state, implausible)
+        # A run that failed is not sent to a repair that could not finish with the run again in the time left (the rest of
+        # a compute step, or of a commission's hours): the failure stands now, while the study still has time to end on
+        # its own and say why, not be cut off in the middle of the repair.
+        ran_s = float(exec_result.get("duration_s") or 0.0)
+        if (rc != 0 and not manifest_turn and not numeric_turn and not gate_turn
+                and self._time_room_s() is not None and self._repair_would_not_fit(ran_s)[0]):
+            from . import run_estimate as _estimate
+
+            stop = self._manifest_repair_gave_up(state) or self._result_check_gave_up(state)
+            if stop is not None:
+                return stop
+            _, need_s, left_s = self._repair_would_not_fit(ran_s)
+            why = (f"no repair: a repair and a run again would take about {_estimate.plain_duration(need_s)} and "
+                   f"{_estimate.plain_duration(left_s)} is left, so a repaired run could not finish; the run's failure "
+                   f"stands (exit code {rc})")
+            self._log.warning("[execute_reflect] %s", why)
+            return {"exec_give_up_reason": why}
         if iters >= self.config.engine.exec_reflect_max_iterations and not manifest_turn and not numeric_turn and not gate_turn:
             # A run the run-manifest check sent back, with no repair left (earlier crashes spent them, or none are
             # allowed): the difference stands, and the quest stops and names it, never going on with no results.
