@@ -519,6 +519,14 @@ same PR that adds, splits or renames one.
   with no error at all by the check's tolerance) read by `Engine._three_numbers_disagree` at the end of `_oracle_gate`,
   which keeps `_pending_return`; `_gate_pass` / `_typed_results_stable` turn it into the `returned` stop
   (`_returned_stop`, `_STOPPED_BEFORE_THE_STUDY`), written by `_node_stuck_no_findings` with `known_answer_problem`.
+- `core/breakdown.py` — the study split into parts before the plan (`Engine._breakdown_before_the_prompt` /
+  `_write_breakdown` in `_node_plan`, after the topic reading, only for a commissioned study that runs code). `read` (the
+  lenient shape check: a part that cannot be used is left out with a note, shares scaled to add up to at most 1),
+  `from_commission` (the commission's top-level `breakdown`, used as given), `from_reply` (one call, `agents/breakdown.md`,
+  node `breakdown`), `text_finder` / `check_passages` (each input's passage looked for in the text its `from` names with
+  `engine_base._quote_in_source`, as a known value's passage is), `write` / `load` (`.fi/breakdown.json`, moved aside by
+  `core/rerun_from.py` with the plan), `plan_block` (the plan request's block) and `plan_lines` (plan.md's *How the study
+  is split*, through `plan.render(breakdown=...)`).
 - `core/known_values.py` — a commissioned study's known values computed from their sources before the plan
   (`Engine._known_values_first`, first in `_node_plan`, only under a commission). Per value (a value too common to hide, 0, 1 or one digit by `decisive`, is not computed): `excerpt` of the staged
   full text (a little before the passage and what follows it; a text whose equations were lost is not judged), `withhold` (the value withheld from the request in every form, its digits as the passage writes them: `written`), one program

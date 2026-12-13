@@ -898,6 +898,7 @@ def _load_prompts() -> dict[str, string.Template]:
         "oracle_numeric_reference",         # ... and, still unsettled, a script that computes the answer numerically
         "oracle_numeric_fix",               # ... and its one fix when it failed or was refused, shown its own error
         "known_value_program",              # a commission's known value computed from its source (core/known_values.py)
+        "breakdown",                        # the study split into parts before the plan (core/breakdown.py)
         "implement",                      # legacy one-shot (resume fallback)
         "implement_outline",                # two-stage implement: scaffold
         "select_skills",        # pick which skills this quest carries
