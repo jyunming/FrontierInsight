@@ -123,6 +123,7 @@ async def _plan(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, split: str | Ex
     commission.stage(path, eng.quest_root)
     if kept is not None:
         (eng.quest_root / ".fi").mkdir(parents=True, exist_ok=True)
+        kept = {"commission_key": breakdown.commission_key(eng._commission_data()), **kept}  # made for this commission
         (eng.quest_root / ".fi" / breakdown.FILE).write_text(json.dumps(kept), encoding="utf-8")
     lit = await eng._node_literature({"topic": eng.config.topic})
     model = Model(eng, split)
@@ -235,3 +236,26 @@ def test_a_passage_said_to_be_in_the_commission_is_not_found_in_the_breakdown_it
     assert checked[0]["inputs"][0]["passage_found"] is False
     shown = breakdown.plan_block({"source": "commission", "items": checked})
     assert "never fitted or tuned." in shown and "not confirmed: s1: closing time (from commission)" in shown
+
+
+@pytest.mark.asyncio
+async def test_a_kept_breakdown_made_for_another_commission_is_not_used(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A quest folder holding the breakdown of another commission (copied with the folder, or a commission changed since):
+    the commission's own breakdown is used, not the kept one."""
+    other = {"source": "model", "items": breakdown.read([SEARCH])[0], "notes": [], "commission_key": "another"}
+    eng, model = await _plan(tmp_path, monkeypatch, None, given=[_part()], kept=other)
+    assert model.asked == []
+    assert [it["id"] for it in _kept(eng)["items"]] == ["s1"] and _kept(eng)["source"] == "commission"
+    assert "s2 [search]" not in model.plan[0]
+
+
+@pytest.mark.asyncio
+async def test_a_kept_part_not_in_the_shape_is_left_out_and_the_plan_goes_on(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A kept record with a part that lacks its fields ({}) once made the plan step fail when plan.md was written."""
+    kept = {"source": "model", "items": [{}, *breakdown.read([SEARCH])[0]], "notes": []}
+    eng, model = await _plan(tmp_path, monkeypatch, None, kept=kept)
+    assert model.asked == []
+    assert "**s2** [search]" in _plan_md(eng)
+

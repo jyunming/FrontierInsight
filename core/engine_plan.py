@@ -171,7 +171,7 @@ class PlanStageMixin:
         if _frozen.load(self.quest_root) is not None:
             return ""
         try:
-            record = _breakdown.load(self.quest_root)
+            record = _breakdown.load(self.quest_root, _breakdown.commission_key(self._commission_data()))  # type: ignore[attr-defined]
             if record is None:
                 record = await self._write_breakdown(state)
             return _breakdown.plan_block(record, self._study_hours())
@@ -214,7 +214,8 @@ class PlanStageMixin:
         for pid, one in _breakdown.not_found(items):
             self._log.warning("[plan] the passage of %s's input %r is not in %s", pid, one["what"], one["from"])
         try:
-            return _breakdown.write(self.quest_root, items, source, notes, error)
+            return _breakdown.write(self.quest_root, items, source, notes, error,
+                                    key=_breakdown.commission_key(data))
         except OSError as e:
             self._log.warning("[plan] couldn't record how the study is split: %r", e)
             return {"source": source, "items": items, "notes": notes}
@@ -426,7 +427,9 @@ class PlanStageMixin:
                             sources=self._retrieved_sources(state) if self._runs_code(state) else None,
                             code_layout=self._plan_code_layout({**state, "design": normalized}),
                             confirm=self._plan_confirm_lines(state), held_back=self._audit_changes_held_back(),
-                            breakdown=_breakdown.plan_lines(_breakdown.load(self.quest_root), self._study_hours()))
+                            breakdown=_breakdown.plan_lines(_breakdown.load(
+                                self.quest_root, _breakdown.commission_key(self._commission_data())),  # type: ignore[attr-defined]
+                                self._study_hours()))
         path.write_text(body, encoding="utf-8")
         _plan.record_version(self.quest_root, body, by="model", note="written from the topic and the literature")
         self._log.info("[plan] wrote %s (%d sources named, %d checks)", path,

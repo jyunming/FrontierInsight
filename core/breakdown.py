@@ -23,6 +23,7 @@ looked for in the text it names with the quote check a commission's known value 
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 from pathlib import Path
@@ -278,26 +279,39 @@ def not_found(items: list[dict[str, Any]]) -> list[tuple[str, dict[str, Any]]]:
 
 # -- the record ---------------------------------------------------------------------------------------------------------
 
+def commission_key(data: dict[str, Any]) -> str:
+    """The commission a breakdown was made for: a hash of the commission as FI read it, so a breakdown kept in a quest
+    folder is never used for another commission (one copied with the folder, or a commission changed since)."""
+    return hashlib.sha256(json.dumps(data, sort_keys=True, default=str).encode("utf-8")).hexdigest()[:16]
+
+
 def write(quest_root: Path, items: list[dict[str, Any]], source: str, notes: list[str] | None = None,
-          error: str = "") -> dict[str, Any]:
-    """Keep the breakdown in ``.fi/breakdown.json``; ``source`` is ``commission`` or ``model``. Returns the record."""
+          error: str = "", key: str = "") -> dict[str, Any]:
+    """Keep the breakdown in ``.fi/breakdown.json``; ``source`` is ``commission`` or ``model``; ``key`` is
+    :func:`commission_key` of the commission it was made for. Returns the record."""
     from .frozen_protocol import now
 
     record: dict[str, Any] = {"source": source, "items": items, "notes": list(notes or []), "at": now(),
-                              **({"error": error} if error else {})}
+                              "commission_key": key, **({"error": error} if error else {})}
     fi = Path(quest_root) / ".fi"
     fi.mkdir(parents=True, exist_ok=True)
     (fi / FILE).write_text(json.dumps(record, indent=2, ensure_ascii=False, default=str) + "\n", encoding="utf-8")
     return record
 
 
-def load(quest_root: Path) -> dict[str, Any] | None:
-    """The kept breakdown, or ``None`` when there is none (or it cannot be read)."""
+def load(quest_root: Path, key: str | None = None) -> dict[str, Any] | None:
+    """The kept breakdown, or ``None`` when there is none, it cannot be read, or (``key`` given) it was made for another
+    commission (:func:`commission_key`). A part that is not in the shape :func:`read` gives is left out, so what is shown
+    never reads a field a part lacks."""
     try:
         record = json.loads((Path(quest_root) / ".fi" / FILE).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
-    return record if isinstance(record, dict) and isinstance(record.get("items"), list) else None
+    if not isinstance(record, dict) or not isinstance(record.get("items"), list):
+        return None
+    if key is not None and record.get("commission_key") != key:
+        return None
+    return {**record, "items": [it for it in record["items"] if read([it])[0]]}
 
 
 # -- what the plan's model and plan.md are shown ----------------------------------------------------------------------
