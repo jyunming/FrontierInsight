@@ -386,3 +386,46 @@ async def test_a_value_beyond_a_bound_is_not_sent_back_when_the_repair_and_the_r
     state["exec_result"]["duration_s"] = 196.5
     await roomy._node_execute_reflect(state)
     assert roomy._client.chat.await_count >= 1
+
+
+@pytest.mark.asyncio
+async def test_a_failed_run_is_not_sent_to_a_repair_that_could_not_finish_with_the_run_again(tmp_path: Path) -> None:
+    """A run that failed after 107 s, with repairs left, the coding agent's last repair taking 506 s with its checks, and
+    491 s of the step left (none of the study's hours past the time kept for the paper): the repair would have been cut
+    off before the run again ended. No repair is started; the failure stands and says why. With the time, it is asked."""
+    def record(eng: Engine) -> None:
+        path = eng.quest_root / ".fi" / "agent_coder.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"rounds": [{"n": 1, "kind": "write", "duration_s": 1163.5, "checks_s": 276.8},
+                                               {"n": 2, "kind": "fix", "duration_s": 86.6, "checks_s": 419.1}]}),
+                        encoding="utf-8")
+
+    def failed(design: dict) -> dict:
+        state = _state(design, {}, iters=0)
+        state["exec_result"] = {"returncode": 1, "duration_s": 106.7, "stdout_tail": "",
+                                "stderr_tail": "Traceback (most recent call last):\nValueError: bad baseline"}
+        return state
+
+    eng = _engine(tmp_path)
+    record(eng)
+    eng._time_left_s = lambda: 0.0  # type: ignore[method-assign]
+    eng._time_room_s = lambda: 0.0  # type: ignore[method-assign]
+    state = failed(_design(physical=False))
+    patch = await eng._node_execute_reflect(state)
+    assert eng._client.chat.await_count == 0  # no repair asked of the model
+    assert "a repaired run could not finish" in patch["exec_give_up_reason"]
+    assert eng._route_after_execute_reflect({**state, **patch}) == "proceed"
+
+    roomy = _engine(tmp_path / "roomy")
+    record(roomy)
+    roomy._time_left_s = lambda: 3 * 3600.0  # type: ignore[method-assign]
+    roomy._time_room_s = lambda: 3 * 3600.0  # type: ignore[method-assign]
+    await roomy._node_execute_reflect(failed(_design(physical=False)))
+    assert roomy._client.chat.await_count >= 1  # the repair is still asked for
+
+    # no deadline at all (no commission clock, no compute step): the repair is asked for as before
+    free = _engine(tmp_path / "free")
+    record(free)
+    free._time_room_s = lambda: None  # type: ignore[method-assign]
+    await free._node_execute_reflect(failed(_design(physical=False)))
+    assert free._client.chat.await_count >= 1
