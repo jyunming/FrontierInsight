@@ -5049,7 +5049,8 @@ class CodeStageMixin:
                 continue
             # FI's check of its own computation of the source's construction gets one repair: once it was sent back,
             # still failing it is set aside and goes on unconfirmed, said as that (never a stop).
-            for name, why in self._construction_repaired(attempts).items():
+            failing_now = {str(j.get("name")) for j in attempts[-1].get("judged") or [] if j.get("passed_by_engine") is not True}
+            for name, why in self._construction_repaired(attempts, failing_now).items():
                 if name not in self._oracle_set_aside:
                     self._oracle_set_aside[name] = why
                     self._log.warning("[oracle] %s", why)
@@ -5108,7 +5109,6 @@ class CodeStageMixin:
                                                  and str(j.get("name")) not in disputed + aside}))
             self._oracle_passing = tuple(sorted({str(j.get("name")) for j in judged_now
                                                  if j.get("name") and j.get("passed_by_engine") is True}))
-            attempts[-1]["sent_back"] = list(self._oracle_failing)
             self._oracle_hand_over(seed_path, oracles, attempts, self._oracle_failing)
             code_before, new_code_before = seed_path.read_text(encoding="utf-8"), new_code
             package_before = self._package_snapshot()
@@ -5129,6 +5129,8 @@ class CodeStageMixin:
                 passing=[str(j["name"]) for j in judged_now if j.get("passed_by_engine") is True],
             )
             attempts[-1]["repair"] = outcome
+            if outcome == "applied":  # the checks this repair was for (FI's own value of a source's construction gets one)
+                attempts[-1]["sent_back"] = list(self._oracle_failing)
             if getattr(self, "_oracle_patch_summary", ""):
                 # What the repair said it changed: the card's "what FI already tried" reads it from the record.
                 attempts[-1]["patch_summary"] = self._oracle_patch_summary
@@ -5292,20 +5294,23 @@ class CodeStageMixin:
         # Reached with the checks on only by a commissioned study handed back (``_three_numbers_disagree``).
         return new_code
 
-    def _construction_repaired(self, attempts: list[dict[str, Any]]) -> dict[str, str]:
-        """FI's checks of its own computation of the source's construction (``_oracle_fi_computed``) already sent back
-        to one repair, in this run of the gate (``sent_back`` of its attempts) or, for the coding agent, in an earlier
-        round (``implement_oracle:<check>`` failed in a judged round): name -> why it now goes on unconfirmed."""
+    def _construction_repaired(self, attempts: list[dict[str, Any]], failing: set[str]) -> dict[str, str]:
+        """FI's checks of its own computation of the source's construction (``_oracle_fi_computed``) still ``failing``
+        after their one repair, in this run of the gate (``sent_back`` of an attempt whose repair was applied) or, for
+        the coding agent, in an earlier round (``implement_oracle:<check>`` failed in a round judged before this one, as
+        :func:`core.agent_build.oracle_rounds` counts them): name -> why it now goes on unconfirmed."""
         own = getattr(self, "_oracle_fi_computed", {}) or {}
         if not own:
             return {}
         sent = {str(n) for a in attempts[:-1] for n in a.get("sent_back") or []}
         if self._repairs_go_to == "agent":
-            sent |= {c.partition(":")[2] for _n, checks in judged_rounds(self.quest_root) for c, v in checks.items()
+            before = getattr(self, "_oracle_round_now", None)
+            sent |= {c.partition(":")[2] for n, checks in judged_rounds(self.quest_root)
+                     if before is None or n < before for c, v in checks.items()
                      if v is False and c.partition(":")[0] == ORACLE_NODE}
         return {name: (f"the check {name!r} (FI's own computation of the source's construction of the known value "
                        f"{own[name]['known_value']!r}) still fails after its one repair, so it goes on unconfirmed")
-                for name in own if name in sent}
+                for name in own if name in sent and name in failing}
 
     def _construction_notes(self, measured: list[dict[str, Any]]) -> list[str]:
         """What a repair is told about each failing check of FI's own computation of the source's construction

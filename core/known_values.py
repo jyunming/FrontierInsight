@@ -679,7 +679,7 @@ def construction_value(v: Any) -> dict[str, Any] | None:
     found: list[tuple[float, float, str, dict[str, Any]]] = []
     for p in v.get("programs") or []:
         case = p.get("case_used") if isinstance(p, dict) else None
-        if p.get("verdict") == "no_match" or not isinstance(case, dict) or not case:
+        if not isinstance(case, dict) or not case or p.get("verdict") == "no_match":
             continue
         for r in p.get("routes") or []:
             x, err = _number(r.get("value")) if isinstance(r, dict) else None, _number(r.get("error")) if isinstance(r, dict) else None

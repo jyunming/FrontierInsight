@@ -548,8 +548,9 @@ same PR that adds, splits or renames one.
   that ran with a `case_used`, `PRECISE`, `RELATIVE`), `fill_checks(record=)` adds `construction_name(...)` on the plan's
   check's case and quantity (`_construction_check`), written afresh on every read (`kept` reads `record_of`);
   `construction_checks(quest_root)` gives them to the known-answer gate (`Engine._oracle_fi_computed`): no model recheck
-  (`oracle_triage.own_value_entry`), one repair (`Engine._construction_repaired`, from the gate's `sent_back` and the
-  agent's judged rounds) told `repair_note` (`Engine._construction_notes`; the coding agent's `_oracle_agent_notes` carry
+  (`oracle_triage.own_value_entry`), a repair's `oracle_change` against it not taken, one repair
+  (`Engine._construction_repaired`, from the gate's `sent_back` of an applied repair and the agent's rounds judged before
+  `_oracle_round_now`) told `repair_note` (`Engine._construction_notes`; the coding agent's `_oracle_agent_notes` carry
   the parameters, no numbers of the check), then set aside and gone on with `source_construction` in `went_on`
   (`accepted_checks.gap`, `paper_facts.known_answer_items`, `disclosure._failed_checks_sentence`).
   Under a commission's hours the check has a budget (`SHARE` of `_study_left_s()` less `WRITING_RESERVE_S`, `check(budget_s=)`):

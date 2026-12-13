@@ -6,6 +6,7 @@ and is said as that. The topic is a made-up draining tank; no real model is call
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import sys
 from pathlib import Path
@@ -159,21 +160,63 @@ def test_the_unconfirmed_check_is_said_as_fis_computation_the_code_did_not_repro
 def test_one_repair_then_the_check_is_set_aside_in_the_chat_gate_and_after_an_agent_round(tmp_path: Path) -> None:
     own = {OWN: {"known_value": "drain constant", "value": 0.2817, "tolerance": 2.8e-5, "case_used": CASE_USED}}
     fake = SimpleNamespace(_oracle_fi_computed=own, _repairs_go_to="chat", quest_root=tmp_path)
-    assert Engine._construction_repaired(fake, [{"sent_back": [OWN]}]) == {}, "the attempt measured now is not counted"
-    aside = Engine._construction_repaired(fake, [{"sent_back": [OWN]}, {}])
+    failing = {OWN}
+    assert Engine._construction_repaired(fake, [{"sent_back": [OWN]}], failing) == {}, "the attempt now is not counted"
+    aside = Engine._construction_repaired(fake, [{"sent_back": [OWN]}, {}], failing)
     assert list(aside) == [OWN] and "still fails after its one repair" in aside[OWN]
+    assert Engine._construction_repaired(fake, [{"sent_back": [OWN]}, {}], set()) == {}, "a passing check is not set aside"
+    assert Engine._construction_repaired(fake, [{"repair": "no_code"}, {}], failing) == {}, "no repair landed"
     fake._repairs_go_to = "agent"
     (tmp_path / ".fi").mkdir()
     (tmp_path / ".fi" / "agent_coder.json").write_text(json.dumps({"rounds": [
         {"n": 1, "checks": {f"implement_oracle:{OWN}": False}}]}), encoding="utf-8")
-    assert list(Engine._construction_repaired(fake, [{}])) == [OWN]
+    assert list(Engine._construction_repaired(fake, [{}], failing)) == [OWN]
+    fake._oracle_round_now = 2
+    assert list(Engine._construction_repaired(fake, [{}], failing)) == [OWN], "the round before this one"
+    fake._oracle_round_now = 1
+    assert Engine._construction_repaired(fake, [{}], failing) == {}, "a round judged again on a resume is not its repair"
+
+
+def test_the_coding_agent_is_told_the_source_parameters_never_the_checks_numbers(tmp_path: Path,
+                                                                               monkeypatch: pytest.MonkeyPatch) -> None:
+    """The gate sends FI's check back to the coding agent (a stand-in for the gate that does what the real one does
+    before it asks for the repair): the agent's next task carries the parameters and not FI's value or the code's
+    number, and the round is recorded as this check sent back, which is its one repair."""
+    from core import agent_coder as ac
+    from tests.test_agent_build import _Agent, _engine, _first_write, _no_code_checks, _write
+
+    agent = _Agent([_write(1), _write(1)], says=["done", "done"])
+    eng = _engine(tmp_path, agent=agent)
+    _no_code_checks(monkeypatch)
+    own = {OWN: {"known_value": "drain constant", "value": 0.2817, "tolerance": 2.8e-5, "case_used": CASE_USED}}
+    eng._oracle_fi_computed = own
+
+    async def gate(state: Any, py: Any, exec_env: Any, seed_path: Path) -> tuple[Any, Any, bool]:
+        eng._oracle_failing = (OWN,)
+        eng._construction_notes([{"name": OWN, "value": 0.27, "passed_by_engine": False}])
+        await eng._chat("repair it", node="implement_oracle")
+        raise AssertionError("the chat model was asked to repair the agent's code")
+
+    monkeypatch.setattr(eng, "_gate_pass", gate)
+    _first_write(eng, agent)
+    asyncio.run(eng._agent_build({}, "python", {}, eng.quest_root / "code" / "experiment.py"))
+    sent = agent.prompts[1]
+    assert json.dumps(CASE_USED) in sent and "never fitted" in sent
+    assert "0.2817" not in sent and "0.27" not in sent
+    rounds = ac.AgentCoder(eng.quest_root, agent).load()["rounds"]
+    assert rounds[0]["checks"].get(f"implement_oracle:{OWN}") is False
+    eng._repairs_go_to, eng._oracle_round_now = "agent", 2
+    assert list(eng._construction_repaired([{}], {OWN})) == [OWN]
 
 
 REPAIRED = "def run_cell(cell):\n    return {'k': 0.27}  # still the code's own constant\n"
 
 
 class _Model:
-    def __init__(self) -> None:
+    """Answers a repair with each of ``replies`` in turn (the last one again after them)."""
+
+    def __init__(self, replies: list[dict[str, Any]] | None = None) -> None:
+        self.replies = replies or [{"code": REPAIRED, "patch_summary": "kept the constant"}]
         self.repairs: list[str] = []
         self.rechecks: list[str] = []
 
@@ -186,14 +229,14 @@ class _Model:
             return json.dumps({"expected": 0.27, "how": "a guess"})
         if "has NOT run its experiment yet" in prompt:
             self.repairs.append(prompt)
-            return json.dumps({"code": REPAIRED, "patch_summary": "kept the constant"})
+            return json.dumps(self.replies[min(len(self.repairs), len(self.replies)) - 1])
         return _fake_response_for(prompt)
 
     async def aclose(self) -> None:
         return None
 
 
-async def _gate(tmp_path: Path, source: str) -> tuple[Engine, _Model, dict[str, Any]]:
+async def _gate(tmp_path: Path, source: str, model: _Model | None = None) -> tuple[Engine, _Model, dict[str, Any]]:
     from tests.test_known_answer_self_checks import _config
     from tests.test_known_values import _commission
     from core.execution import SharedInterpreterExecutor
@@ -215,7 +258,7 @@ async def _gate(tmp_path: Path, source: str) -> tuple[Engine, _Model, dict[str, 
     seed = engine.quest_root / "code" / "simulate.py"
     seed.parent.mkdir(parents=True, exist_ok=True)
     seed.write_text(source, encoding="utf-8")
-    model = _Model()
+    model = model or _Model()
     engine._client = model
     engine.executor = SharedInterpreterExecutor(python_version="3.11")
     engine._trial_mode = True
@@ -245,3 +288,32 @@ async def test_the_gate_passes_the_sources_own_model_without_a_repair(tmp_path: 
     _engine, model, record = await _gate(tmp_path, "def run_cell(cell):\n    return {'k': 0.2817}  # the source's\n")
     assert model.repairs == [] and record["status"] == "ok"
     assert {j["name"] for j in record["attempts"][-1]["judged"]} == {"drain constant", OWN}
+
+
+@pytest.mark.asyncio
+async def test_a_repair_that_calls_fis_value_wrong_is_not_taken_and_one_that_brought_no_code_is_not_its_repair(
+        tmp_path: Path) -> None:
+    change = {"oracle_change": [{"name": OWN, "expected": 0.27, "tolerance": 0.001, "tolerance_mode": "absolute",
+                                 "reason": "the fitted model is better"}], "code": REPAIRED, "patch_summary": "kept it"}
+    _engine, model, record = await _gate(tmp_path / "a", "def run_cell(cell):\n    return {'k': 0.27}\n", _Model([change]))
+    assert len(model.repairs) == 1 and "disputed" not in record and "proposed_changes" not in record
+    assert record["went_on"][0]["source_construction"] == "drain constant"
+    nothing = {"code": "", "patch_summary": "nothing to change"}
+    _engine, model, record = await _gate(tmp_path / "b", "def run_cell(cell):\n    return {'k': 0.27}\n",
+                                         _Model([nothing, {"code": REPAIRED, "patch_summary": "kept it"}]))
+    assert len(model.repairs) == 2, "a reply with no code was not the check's one repair"
+    assert record["went_on"][0]["source_construction"] == "drain constant"
+
+
+def test_the_paper_says_the_code_did_not_reproduce_fis_computation_of_the_source_construction(tmp_path: Path) -> None:
+    from core import paper_facts
+
+    entry = {"name": OWN, "expected": 0.2817, "limit": 2.8e-5, "tolerance": 2.8e-5, "tolerance_mode": "absolute",
+             "case": {"outlet": "open"}, "measured": 0.27, "by": accepted_checks.AUTOMATIC,
+             "source_construction": "drain constant"}
+    (tmp_path / "needs").mkdir()
+    (tmp_path / "needs" / accepted_checks.ORACLE_RECORD).write_text(
+        json.dumps({"status": accepted_checks.WENT_ON, "went_on": [entry]}), encoding="utf-8")
+    ((_key, _name, said),) = paper_facts.known_answer_items(tmp_path)
+    assert "did not reproduce FI's own computation of the source's construction of the known value" in said
+    assert '"drain constant"' in said and "0.27" in said and "0.2817" in said

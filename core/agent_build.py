@@ -919,10 +919,12 @@ class AgentBuildMixin:
                     or seconds_used(self.quest_root) >= TOTAL_S)  # type: ignore[attr-defined]
             try:
                 self._oracle_repairs_used, self._no_agent_round_after = used, last  # type: ignore[attr-defined]
+                self._oracle_round_now = coder.rounds_made()  # type: ignore[attr-defined]
                 passed, found, checks = await self._agent_judge(state, py, exec_env, seed_path)
             finally:
                 # this judgement's only: a gate run after the loop (a check run again later) counts from the record
                 self._oracle_repairs_used = None  # type: ignore[attr-defined]
+                self._oracle_round_now = None  # type: ignore[attr-defined]
                 self._no_agent_round_after = False  # type: ignore[attr-defined]
             if passed is None:
                 checks = {**second_versions_agreed(self.quest_root), **checks}  # type: ignore[attr-defined]
