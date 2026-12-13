@@ -497,3 +497,30 @@ async def test_the_first_runs_get_the_share_of_the_runs_beside_them_and_the_shar
     assert allowed[0] >= int(600 * 4 / runs) - 1 > int(600 / runs)
     assert settled == [True], "what a stopped run left in the shared folder is settled once the runs are done"
     assert step["settings_run"] == step["settings_chosen"], "a progress line that fails does not stop the check"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("share", [None, 0.5, 0.0])
+async def test_the_run_again_is_held_to_the_time_the_study_has_left(monkeypatch, tmp_path: Path, share) -> None:
+    """A study whose run ended at its time: the run again at finer settings took 11 more minutes and the step was
+    stopped at its deadline with no analysis and no paper. It may take only what the study has left."""
+    from core import engine_improve
+    from core.engine import Engine
+    from tests.test_oracle_gate import _cfg
+
+    eng = Engine(_cfg(tmp_path))
+    protocol, _why = plan.normalize_protocol(dict(PROTOCOL))
+    monkeypatch.setattr(eng, "_protocol_block", lambda state: protocol)
+    own = max(60, int(eng.config.execution.timeout_s * eng.config.engine.pilot_timeout_frac))
+    monkeypatch.setattr(eng, "_time_room_s", lambda: None if share is None else own * share)
+    monkeypatch.setattr(eng, "_headline_result_names", lambda state, protocol: {"width"})
+    given: list[int] = []
+
+    async def fake_run(*args, timeout_s, **kw):  # noqa: ANN001
+        given.append(timeout_s)
+        return {"status": "gaps", "settings": {}}
+
+    monkeypatch.setattr(engine_improve._refine, "run", fake_run)
+    monkeypatch.setattr(engine_improve._refine, "write", lambda root, record: None)
+    await eng._refinement_check({}, "python", None)
+    assert given == [own if share is None else int(own * share)]

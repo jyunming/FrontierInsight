@@ -939,7 +939,8 @@ async def test_a_scan_run_several_settings_at_once_is_counted_at_once(tmp_path: 
     block = copy.deepcopy(_SCAN_BLOCK)
     block["grid"] = dict(_MID_GRID)
     eng, runner = await _search_engine(tmp_path, block)
-    eng.config.execution.timeout_s = 7200
+    # 4 h: the scan, then (after the search) every scan setting run again at the best design, each about 1.5 h at once
+    eng.config.execution.timeout_s = 14400
 
     async def timed(*a: Any, **k: Any) -> Any:
         return run_estimate.Probe(None, None, {}, 3.0), ""
@@ -950,11 +951,12 @@ async def test_a_scan_run_several_settings_at_once_is_counted_at_once(tmp_path: 
 
     monkeypatch.setattr(run_estimate, "_time_one", timed)
     monkeypatch.setattr(run_estimate, "slowdown_at_once", slower)
-    # 8,250 settings x 3 s one after another: about 10 h with FI's margin, more than the 2 h allowed.
+    # 8,250 settings x 3 s one after another: about 10 h with FI's margin, more than the 4 h allowed.
     assert await eng._size_the_run({"iteration": 0}, runner, sys.executable, None) is None
     assert "8,250 settings" in _cut(eng)["detail"]
     runner.at_once = 8  # execution.settings_at_once
-    # 8 at a time, 1.2 times slower: 8,250 x 3 x 1.2 / 8 = 3,713 s, about 1.5 h with the margin.
+    # 8 at a time, 1.2 times slower: 8,250 x 3 x 1.2 / 8 = 3,713 s, about 1.5 h with the margin, twice (the scan and the
+    # run at the best design): about 3 h.
     assert await eng._size_the_run({"iteration": 0}, runner, sys.executable, None) is None
     assert "truncated" not in run_estimate.read_record(eng.quest_root), "a study that now fits is not described as cut"
     assert runner.check_reserve_s == 0.0
@@ -1173,7 +1175,8 @@ async def test_a_search_whose_evaluations_do_not_fit_the_time_left_after_its_sca
     fit = cut["fit"]
     assert fit["search"] is True and fit["settings"] == 20003
     # FI's check of the best design (10 runs, at least 15 s each) takes its share of the time out of the room for settings
-    assert fit["settings_that_fit"] == int((3600 - 1.5 * 10 * 15.0) / (1.5 * 15.0))
+    # and so does the run of the 3 scan settings again at the best design (15 s each, with the margin)
+    assert fit["settings_that_fit"] == int((3600 - 1.5 * 10 * 15.0 - 1.5 * 3 * 15.0) / (1.5 * 15.0))
     block["evaluation_budget"]["per_start"] = 10  # 80 evaluations: 83 x 15 s = 21 min, 31 min with the margin
     assert await eng._size_the_run({"iteration": 0}, runner, sys.executable, None) is None
     assert "truncated" not in run_estimate.read_record(eng.quest_root) and runner.check_reserve_s == 0.0

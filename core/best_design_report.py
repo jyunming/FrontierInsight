@@ -62,6 +62,7 @@ _STOPPED = {
     "not_run": "it did not run: the search before it had stopped (its time limit, or every evaluation failed)",
     "failures": "the first evaluations all failed",
     "not_searched": "its first evaluation returned no objective, as the alternative searched before it did",
+    "not_searched_time": "the time allowed fitted no search of it after the alternatives before it",
     "library_error": "the library's method stopped with an error",
     "target": "a design reached the target asked for",
     "no_effect": "its first designs, which between them changed every number of the design, all gave the baseline's results",
