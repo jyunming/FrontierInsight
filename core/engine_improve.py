@@ -742,7 +742,12 @@ class ImproveStageMixin:
             # With a slip in the plan's working, the recheck never sees that working (it could repeat the misread step).
             shown = _oracle_triage.blind(oracle) if slip is not None else oracle
             computed = _oracle_triage.formula_value(oracle, protocol) if slip is None else None
-            if computed is not None:
+            own = (getattr(self, "_oracle_fi_computed", {}) or {}).get(name)
+            if own is not None:
+                # FI's own computation of the source's construction, by a program FI ran: no model is asked to work it
+                # out again (a model's recheck is no evidence against it), so the code gets its one repair.
+                entry, called = _oracle_triage.own_value_entry(oracle, value), False
+            elif computed is not None:
                 # FI computed the expected value itself from the plan's formula: a model's arithmetic cannot dispute it.
                 entry, called = _oracle_triage.formula_entry(oracle, computed, value), False
                 self._log.info("[oracle] the expected value of %r is FI's own computation from the plan's formula (%s); no "
@@ -2136,6 +2141,13 @@ class ImproveStageMixin:
         protocol_now = self._protocol_block(state)
         for proposal in _oracle.proposals(parsed.get("oracle_change"), oracles):
             own = next((o for o in oracles if str(o.get("name") or "").strip() == proposal["name"]), None)
+            if proposal["name"] in (getattr(self, "_oracle_fi_computed", {}) or {}):
+                # FI's own computation of the source's construction, from a program FI ran: a repair's word against it
+                # is not taken (the check is FI's, and the code was told the source's parameters to use).
+                self._log.warning("[oracle] the repair proposes expected %s for '%s', FI's own computation of the "
+                                  "source's construction; the proposal is not taken", proposal["expected"],
+                                  proposal["name"])
+                continue
             if own is not None and _oracle_triage.formula_value(own, protocol_now if isinstance(protocol_now, dict) else None) is not None:
                 # FI computed this check's expected value from the plan's own formula: still only the plan's working. The
                 # repair may question it -- naming the step and giving a formula FI computes -- and the plan's model must

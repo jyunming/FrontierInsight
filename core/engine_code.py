@@ -30,7 +30,7 @@ from .engine_base import (  # noqa: F401
 
 from dataclasses import replace as _dc_replace
 
-from .agent_build import SECOND_VERSION_REPAIR, RepairForAgent, oracle_rounds
+from .agent_build import ORACLE_NODE, SECOND_VERSION_REPAIR, RepairForAgent, judged_rounds, oracle_rounds
 
 
 def _defined_functions(module: Path) -> dict[str, str]:
@@ -4836,6 +4836,22 @@ class CodeStageMixin:
         # The failing checks FI asked the numerical referee about itself (:meth:`_referee_failing_checks`), once each.
         self._oracle_refereed: set[str] = set()
         self._oracle_kept_proposals: dict[str, dict[str, Any]] = {}
+        # FI's checks of its own computation of a commission's limit at the source's construction (core/known_values.py
+        # ``construction_checks``), read from the commission and FI's record, never from the plan's words: each is sent
+        # to ONE repair, told the source's parameters, and then goes on unconfirmed; the coding agent is told the
+        # parameters (never the expected value) in ``_oracle_agent_notes``.
+        from . import known_values as _known_values
+
+        self._oracle_fi_computed: dict[str, dict[str, Any]] = (
+            _known_values.construction_checks(self.quest_root) if self._commissioned() else {})
+        self._oracle_agent_notes: tuple[str, ...] = ()
+        # Those whose one repair is spent (name -> why): kept out of the repairs, never treated as a check found wrong;
+        # and those an earlier run of this gate already repaired once (name -> the check's version then).
+        self._oracle_construction_done: dict[str, str] = {}
+        prior = (self._oracle_record_read() or {}) if self._oracle_fi_computed else {}
+        self._oracle_construction_carried: dict[str, str] = {
+            str(n): str(fp) for n, fp in (prior.get("construction_repaired") or {}).items()
+            if str(n) in self._oracle_fi_computed} if isinstance(prior.get("construction_repaired"), dict) else {}
         # A dispute outlives a stop: the checks the last run of this gate found disputed, while they are as they were then
         # (a person who changed one, or accepted its proposal, starts it afresh).
         self._restore_oracle_disputes(_oracle.declared(protocol))
@@ -4989,6 +5005,7 @@ class CodeStageMixin:
                     self._restore_package(prev_package)  # a change to the model's package goes back with it
                     new_code = prev_new_code
                     attempts[-2]["repair"] = "reverted_disputed_changed"
+                    attempts[-2].pop("sent_back", None)  # a repair put back did not land
                     self._log.warning(
                         "[oracle] put %s back as it was: the repair made the disputed check(s) %s pass, and the script may "
                         "not be changed for them (FI found the check, not the script, to be wrong)", seed_path.name,
@@ -5038,10 +5055,19 @@ class CodeStageMixin:
                 looked.difference_update(corrected)
                 attempts[-1]["corrected"] = corrected
                 continue
+            # FI's check of its own computation of the source's construction gets one repair: once one landed, still
+            # failing it is kept out of the repairs and goes on unconfirmed, said as that (never a stop). It is not a
+            # check found wrong: a later repair for another check that makes it pass is kept.
+            failing_now = {str(j.get("name")) for j in attempts[-1].get("judged") or [] if j.get("passed_by_engine") is not True}
+            for name, why in self._construction_repaired(attempts, failing_now, self._oracle_prints(oracles)).items():
+                if name not in self._oracle_construction_done:
+                    self._oracle_construction_done[name] = why
+                    self._log.warning("[oracle] %s", why)
+            done = [n for n in self._oracle_construction_done if n in failing_now]
             disputed = [n for n in self._oracle_proposals if n in self._oracle_disputed]
             # Not the script's to fix either: a check whose tolerance FI found tighter than its method's error or noise.
             aside = [n for n in self._oracle_set_aside if n not in disputed]
-            to_fix = _oracle.undisputed(found, disputed + aside)
+            to_fix = _oracle.undisputed(found, disputed + aside + done)
             judged_now = attempts[-1]["judged"]
             if ((not to_fix or repairs_left == 0)
                     and await self._referee_failing_checks(state, oracles, judged_now, protocol, attempts[-1],
@@ -5061,7 +5087,7 @@ class CodeStageMixin:
                     continue
                 disputed = [n for n in self._oracle_proposals if n in self._oracle_disputed]
                 aside = [n for n in self._oracle_set_aside if n not in disputed]
-                to_fix = _oracle.undisputed(found, disputed + aside)
+                to_fix = _oracle.undisputed(found, disputed + aside + done)
             if not to_fix:
                 self._log.warning(
                     "[oracle] the script is kept as it is: %s; FI corrects the check only where two independent workings agree, or "
@@ -5069,13 +5095,14 @@ class CodeStageMixin:
                     "; ".join(
                         [f"the check {n!r} is disputed ({'FI worked its expected value out again' if (self._oracle_proposals.get(n) or {}).get('source') == 'recompute' else 'the repair says it is wrong'})"
                          for n in _oracle.disputed_failing(judged_now, disputed)]
-                        + [f"the check {n!r}: {self._oracle_set_aside[n]}" for n in aside]),
+                        + [f"the check {n!r}: {self._oracle_set_aside[n]}" for n in aside]
+                        + [self._oracle_construction_done[n] for n in done]),
                 )
                 break
             if repairs_left == 0:
                 break
             measured_to_fix = [j for j in judged_now if j.get("passed_by_engine") is False
-                               and str(j.get("name")) not in disputed + aside]
+                               and str(j.get("name")) not in disputed + aside + done]
             again = "" if measured_to_fix else _oracle_triage.same_exception(attempts)
             if again:
                 # The repair changed the script and the same error came back: another rewrite of the same kind would not
@@ -5090,7 +5117,7 @@ class CodeStageMixin:
             )
             self._oracle_failing = tuple(sorted({str(j.get("name")) for j in judged_now if j.get("name")
                                                  and j.get("passed_by_engine") is not True
-                                                 and str(j.get("name")) not in disputed + aside}))
+                                                 and str(j.get("name")) not in disputed + aside + done}))
             self._oracle_passing = tuple(sorted({str(j.get("name")) for j in judged_now
                                                  if j.get("name") and j.get("passed_by_engine") is True}))
             self._oracle_hand_over(seed_path, oracles, attempts, self._oracle_failing)
@@ -5099,6 +5126,7 @@ class CodeStageMixin:
             hints = self._multiple_hints(oracles, measured_to_fix, attempts[-1], hinted)
             hints += [self._oracle_challenge_hints.pop(n) for n in list(self._oracle_challenge_hints)
                       if n in {str(j.get('name')) for j in measured_to_fix}]
+            hints += self._construction_notes(measured_to_fix)
             self._oracle_measured = {str(j.get("name") or "").strip(): float(j["value"]) for j in judged_now
                                      if isinstance(j.get("value"), (int, float)) and not isinstance(j.get("value"), bool)}
             text, call_failed, outcome = await self._repair_script_for_oracle(
@@ -5112,6 +5140,8 @@ class CodeStageMixin:
                 passing=[str(j["name"]) for j in judged_now if j.get("passed_by_engine") is True],
             )
             attempts[-1]["repair"] = outcome
+            if outcome == "applied":  # the checks this repair was for (FI's own value of a source's construction gets one)
+                attempts[-1]["sent_back"] = list(self._oracle_failing)
             if getattr(self, "_oracle_patch_summary", ""):
                 # What the repair said it changed: the card's "what FI already tried" reads it from the record.
                 attempts[-1]["patch_summary"] = self._oracle_patch_summary
@@ -5162,8 +5192,11 @@ class CodeStageMixin:
                        for c in (go_on_checks or _accepted.went_on_entries(found, run_oracles,
                                                                            attempts[-1].get("judged") or []))]
         # A check the code and the plan's own working still disagree on (core/oracle_challenge.py) is said as that, with
-        # every side's reason: not as a failure of the code.
+        # every side's reason: not as a failure of the code. FI's check of its own computation of the source's
+        # construction is said as that.
         for c in went_on or []:
+            if str(c.get("name") or "") in self._oracle_fi_computed:
+                c["source_construction"] = self._oracle_fi_computed[str(c["name"])]["known_value"]
             settled = (self._oracle_challenges.get(str(c.get("name") or "")) or {}).get("outcome") or {}
             if settled.get("outcome") == "unsettled":
                 c["disagreement"] = settled["text"]
@@ -5194,7 +5227,11 @@ class CodeStageMixin:
             for j in attempts[-1].get("judged") or [])]
         for duplicate in _oracle.duplicate_names(oracles, {"checks": attempts[-1].get("checks") or []}):
             self._log.warning("[oracle] %s", duplicate)
-        self._oracle_hand_over(seed_path, oracles, attempts, settled=[*disputed_failing, *aside_failing])
+        # FI's checks of the source's construction past their one repair, still failing: settled too (not the code's)
+        construction_failing = [n for n in self._oracle_construction_done if found and any(
+            j.get("name") == n and j.get("passed_by_engine") is not True for j in attempts[-1].get("judged") or [])]
+        self._oracle_hand_over(seed_path, oracles, attempts,
+                               settled=[*disputed_failing, *aside_failing, *construction_failing])
         # Which side FI's own look points to, and why, in a scientist's words (core/oracle_card.py): recorded with the
         # automatic decision and said in the console; the numbers stay in the record and run.log.
         explained: dict[str, str] = {}
@@ -5222,6 +5259,9 @@ class CodeStageMixin:
             **({"proposed_changes": proposed} if proposed else {}),
             **({"disputed": disputed_failing} if disputed_failing else {}),
             **({"set_aside": {n: self._oracle_set_aside[n] for n in aside_failing}} if aside_failing else {}),
+            # FI's checks of the source's construction already given their one repair, by the check's version
+            **({"construction_repaired": repaired}
+               if (repaired := self._construction_spent(attempts, self._oracle_prints(oracles))) else {}),
             # Each check's version, so the next run keeps a dispute only while the check is as it was.
             "fingerprints": {str(o["name"]).strip(): _oracle_triage.fingerprint(o) for o in oracles},
             **({"self_checks": {"model_calls": self_check_calls, "extra_runs": self_check_runs}}
@@ -5271,6 +5311,51 @@ class CodeStageMixin:
             return new_code
         # Reached with the checks on only by a commissioned study handed back (``_three_numbers_disagree``).
         return new_code
+
+    @staticmethod
+    def _oracle_prints(oracles: list[dict[str, Any]]) -> dict[str, str]:
+        return {str(o.get("name") or "").strip(): _oracle_triage.fingerprint(o) for o in oracles}
+
+    def _construction_spent(self, attempts: list[dict[str, Any]], prints: dict[str, str]) -> dict[str, str]:
+        """FI's checks of its own computation of the source's construction whose one repair is spent, name -> the
+        check's version: a repair that landed in this run of the gate (``sent_back`` of an applied repair, a reverted one
+        excluded), an earlier run's while the check is the same version (``construction_repaired`` of the gate's record,
+        as :meth:`_restore_oracle_disputes` keeps a dispute), or, for the coding agent, a round judged before this one
+        (``implement_oracle:<check>`` failed, as :func:`core.agent_build.oracle_rounds` counts them)."""
+        own = getattr(self, "_oracle_fi_computed", {}) or {}
+        if not own:
+            return {}
+        sent = {str(n) for a in attempts[:-1] if a.get("repair") == "applied" for n in a.get("sent_back") or []}
+        sent |= {n for n, fp in (getattr(self, "_oracle_construction_carried", {}) or {}).items() if prints.get(n) == fp}
+        if self._repairs_go_to == "agent":
+            before = getattr(self, "_oracle_round_now", None)
+            sent |= {c.partition(":")[2] for n, checks in judged_rounds(self.quest_root)
+                     if before is None or n < before for c, v in checks.items()
+                     if v is False and c.partition(":")[0] == ORACLE_NODE}
+        return {name: prints[name] for name in own if name in sent and name in prints}
+
+    def _construction_repaired(self, attempts: list[dict[str, Any]], failing: set[str],
+                               prints: dict[str, str]) -> dict[str, str]:
+        """Those of :meth:`_construction_spent` still ``failing``: name -> why it now goes on unconfirmed."""
+        own = getattr(self, "_oracle_fi_computed", {}) or {}
+        return {name: (f"the check {name!r} (FI's own computation of the source's construction of the known value "
+                       f"{own[name]['known_value']!r}) still fails after its one repair, so it goes on unconfirmed")
+                for name in self._construction_spent(attempts, prints) if name in failing}
+
+    def _construction_notes(self, measured: list[dict[str, Any]]) -> list[str]:
+        """What a repair is told about each failing check of FI's own computation of the source's construction
+        (core/known_values.py ``repair_note``): with the numbers for the chat repair; for the coding agent, which never
+        sees a check's expected value, the source's parameters only (``_oracle_agent_notes``)."""
+        from . import known_values as _known_values
+
+        own = getattr(self, "_oracle_fi_computed", {}) or {}
+        failing = [j for j in measured if str(j.get("name") or "") in own]
+        self._oracle_agent_notes = tuple(
+            _known_values.repair_note(str(j["name"]), j.get("value"), own[str(j["name"])], numbers=False) for j in failing)
+        notes = [_known_values.repair_note(str(j["name"]), j.get("value"), own[str(j["name"])]) for j in failing]
+        for note in notes:
+            self._log.info("[oracle] %s", note)
+        return notes
 
     def _multiple_hints(self, oracles: list[dict[str, Any]], measured: list[dict[str, Any]],
                         attempt: dict[str, Any], hinted: set[str]) -> list[str]:

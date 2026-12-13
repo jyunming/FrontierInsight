@@ -833,6 +833,10 @@ class AgentBuildMixin:
                     checks.setdefault(f"{ORACLE_NODE}:{name}", True)
             found.append(f"{asked.what} did not pass.")
             found.extend(without_numbers(line) for line in lines.lines[-6:])
+            if asked.node == ORACLE_NODE:
+                # FI's check of its own computation of the source's construction: the source's parameters, whole (they
+                # are the source's, not the check's expected value, which the agent never sees)
+                found.extend(getattr(self, "_oracle_agent_notes", ()))
             stop = None
         else:
             if stop is None:
@@ -915,10 +919,12 @@ class AgentBuildMixin:
                     or seconds_used(self.quest_root) >= TOTAL_S)  # type: ignore[attr-defined]
             try:
                 self._oracle_repairs_used, self._no_agent_round_after = used, last  # type: ignore[attr-defined]
+                self._oracle_round_now = coder.rounds_made()  # type: ignore[attr-defined]
                 passed, found, checks = await self._agent_judge(state, py, exec_env, seed_path)
             finally:
                 # this judgement's only: a gate run after the loop (a check run again later) counts from the record
                 self._oracle_repairs_used = None  # type: ignore[attr-defined]
+                self._oracle_round_now = None  # type: ignore[attr-defined]
                 self._no_agent_round_after = False  # type: ignore[attr-defined]
             if passed is None:
                 checks = {**second_versions_agreed(self.quest_root), **checks}  # type: ignore[attr-defined]

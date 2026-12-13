@@ -857,6 +857,9 @@ def _failed_checks_sentence(quest_root: Path) -> str:
             what = "disagreed with the plan's own working of the expected value"
         elif e.get("undecided"):
             what = "was not decided at the precision its tolerance needs"
+        elif e.get("source_construction"):
+            what = (f"did not reproduce FI's own computation of the source's construction "
+                    f"({_accepted.conditions_text({k: v for k, v in e.items() if k != 'measure'})})")
         else:
             what = f"failed ({_accepted.conditions_text({k: v for k, v in e.items() if k != 'measure'})})"
         shown = [labels.get(i, i) for i in ids]

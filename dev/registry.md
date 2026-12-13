@@ -543,7 +543,19 @@ same PR that adds, splits or renames one.
   again for a value done); `plan_block` tells the plan (for a confirmed value also the `CASE` the program ran with, `case_used`, which FI's
   own wrapper `_WRAPPER` prints after the program ends without an error, and how); `fill_checks` writes each named check's kind (`published_value`), expected value,
   tolerance and source from the commission, and adds a check for a known value the plan has none for (said in plan.md by
-  `commission.oracle_gaps`; the plan's prompt no longer offers the model a published value of its own).
+  `commission.oracle_gaps`; the plan's prompt no longer offers the model a published value of its own). For a limit with
+  FI's own value of the source's construction (`construction_value`: the most precise route of a program not `no_match`
+  that ran with a `case_used`, `PRECISE`, none when a precise route of any program that ran `_disputes` it, tolerance
+  floored at `RELATIVE` and the commission's own), `fill_checks(record=)` adds `construction_name(...)` on the plan's
+  check's case and quantity (`_construction_check`), written afresh on every read (`kept` reads `record_of`);
+  `construction_checks(quest_root)` gives them to the known-answer gate (`Engine._oracle_fi_computed`): no model recheck
+  (`oracle_triage.own_value_entry`), a repair's `oracle_change` against it not taken, one repair
+  (`Engine._construction_spent` / `_construction_repaired`: the gate's `sent_back` of an applied repair, not one put back,
+  the record's `construction_repaired` by fingerprint across runs, the agent's rounds judged before `_oracle_round_now`)
+  told `repair_note` (`Engine._construction_notes`; the coding agent's `_oracle_agent_notes` carry
+  the parameters, no numbers of the check), then kept out of the repairs (`_oracle_construction_done`, never a disputed
+  or set-aside check, so a later repair that fixes it is kept) and gone on with `source_construction` in `went_on`
+  (`accepted_checks.gap`, `paper_facts.known_answer_items`, `disclosure._failed_checks_sentence`).
   Under a commission's hours the check has a budget (`SHARE` of `_study_left_s()` less `WRITING_RESERVE_S`, `check(budget_s=)`):
   each request gets what is left (`Engine._chat(deadline_s=)`), each run no more and none starts under `FLOOR_S` (`_ran`; a
   run that ends after the budget is cut, never a match); a value cut

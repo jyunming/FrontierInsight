@@ -652,6 +652,165 @@ def _matched(v: dict[str, Any]) -> dict[str, Any] | None:
     return next((p for p in reversed(v.get("programs") or []) if p.get("verdict") == "match"), None)
 
 
+# A limit (``at_least`` / ``at_most``) is met by any number on its right side, so a code that changed the source's
+# construction (its own fitted parameters, a cut-off sum) passes the limit's check as easily as the source's own does. FI
+# then also checks the code against its own computation of the source's construction: the value of FI's most precise
+# route, when its error is small (three of them at most PRECISE of the value) and every other route as precise agrees.
+SOURCE_CONSTRUCTION = " (the source's construction)"
+PRECISE = 1e-3
+RELATIVE = 1e-4  # the check's least tolerance, relative to FI's value (and never under the commission's own)
+
+
+def _route(r: Any) -> tuple[float, float] | None:
+    """``(value, error)`` of a recorded route, or ``None`` when it gave no finite, non-zero value."""
+    x = _number(r.get("value")) if isinstance(r, dict) else None
+    if x is None or not math.isfinite(x) or x == 0:
+        return None
+    err = _number(r.get("error"))
+    return x, (abs(err) if err is not None and math.isfinite(err) else 0.0)
+
+
+def _precise(x: float, err: float) -> bool:
+    """Three of the route's own errors at most :data:`PRECISE` of its value."""
+    return 3 * err <= PRECISE * abs(x)
+
+
+def _disputes(r: tuple[float, float], x: float, tol: float) -> bool:
+    """Whether FI's route ``r`` (of any program that ran, ``no_match`` and beyond the limit included) disputes the value
+    ``x``: further from it than the larger of the tolerance and three of its own errors. Only a precise route counts: a
+    route whose own error is beyond :data:`PRECISE` (a finite-size or truncated estimate beside a precise one, measured
+    on the stored studies) is not held against a precise value. Counting it too (drop the first line) would remove the
+    value wherever a program's two routes disagree."""
+    if not _precise(*r):
+        return False
+    return abs(r[0] - x) > max(tol, 3 * r[1])
+
+
+def construction_value(v: Any) -> dict[str, Any] | None:
+    """FI's own computation of the source's construction for the recorded known value ``v`` given as a limit:
+    ``{"value", "error", "tolerance", "route", "case_used"}``, else ``None`` (a value the result should equal, one cut for
+    time or computed as another number by two programs, no program of FI's that ran at the source's case with a precise
+    route, or FI's own routes disputing it). A route can give the value when its program was not ``no_match``, it ran
+    with a ``case_used``, it is not beyond the limit and it is :func:`_precise`; the most precise gives it. Any route of
+    any program that ran that :func:`_disputes` it gives none. The tolerance is the larger of :data:`RELATIVE` of the
+    value, three of the largest error of the routes that could give it, and the commission's own tolerance."""
+    if not isinstance(v, dict):
+        return None
+    v = _current(v)
+    bound = _commission.bound_of(v)
+    value, tolerance = _number(v.get("value")), _number(v.get("tolerance"))
+    if not bound or value is None or tolerance is None or v.get("time_cut") or v.get("computed_other"):
+        return None
+    found: list[tuple[float, float, str, dict[str, Any]]] = []
+    every: list[tuple[float, float]] = []
+    for p in v.get("programs") or []:
+        if not isinstance(p, dict):
+            continue
+        case = p.get("case_used")
+        for r in p.get("routes") or []:
+            got = _route(r)
+            if got is None:
+                continue
+            every.append(got)
+            if (isinstance(case, dict) and case and p.get("verdict") != "no_match" and _precise(*got)
+                    and not _beyond({"value": got[0], "error": got[1]}, value, tolerance, bound)):
+                found.append((*got, str(r.get("route") or ""), case))
+    if not found:
+        return None
+    x, err, route, case = min(found, key=lambda f: f[1])
+    tol = max(RELATIVE * abs(x), 3 * max(f[1] for f in found), abs(tolerance))
+    if any(_disputes(r, x, tol) for r in every):
+        return None
+    return {"value": x, "error": err, "tolerance": tol, "route": route, "case_used": case}
+
+
+def construction_name(name: Any) -> str:
+    """The name of FI's check of a known value against its own computation of the source's construction."""
+    return f"{str(name).strip()}{SOURCE_CONSTRUCTION}"
+
+
+def _quantity(measure: Any, value: float, bound: str) -> str | None:
+    """The quantity a limit's check measures (its measure without FI's wrap or a shortfall the plan wrote itself)."""
+    inner = unwrap(measure, value, bound)
+    if inner is None or not already_beyond(inner, value, bound):
+        return inner
+    names = {n.id for n in ast.walk(ast.parse(inner, mode="eval")) if isinstance(n, ast.Name) and n.id not in _SAFE_CALLS}
+    return names.pop() if len(names) == 1 else None
+
+
+def _construction_check(kv: dict[str, Any], plan_check: dict[str, Any], found: dict[str, Any], where: str) -> dict[str, Any] | None:
+    """FI's check of the plan's check of the limit ``kv`` against FI's own value ``found`` (:func:`construction_value`):
+    the plan's case and quantity, FI's number and tolerance; ``None`` when the plan's check has no case or no measure."""
+    case = plan_check.get("case")
+    quantity = _quantity(plan_check.get("measure"), float(kv["value"]), _commission.bound_of(kv))
+    if not isinstance(case, dict) or not case or not quantity:
+        return None
+    from .oracle_check import _KIND_KEYS, _REFERENCE_KEYS
+
+    kept_keys = {k: v for k, v in plan_check.items()
+                 if k not in (*_KIND_KEYS, *_REFERENCE_KEYS, "name", "check", "expected", "expected_formula", "tolerance",
+                              "tolerance_mode", "measure", "bound", "case")}
+    return {"name": construction_name(kv["name"]),
+            "check": f"the quantity of the check {str(plan_check.get('name') or kv['name'])!r}, at the same case, "
+                     "compared with FI's own computation of the source's construction",
+            **kept_keys, "case": dict(case), "measure": quantity, "kind": "published_value",
+            "expected": float(found["value"]), "tolerance": float(found["tolerance"]), "tolerance_mode": "absolute",
+            "reference": f"{where}: FI's own computation of the source's construction (a program FI ran before the plan, "
+                         "with the source's parameters as the source gives them), not a value the source prints"}
+
+
+def record_of(quest_root: Path) -> dict[str, Any] | None:
+    """The quest's ``.fi/known_values.json`` when it was made for the quest's own commission, else ``None``."""
+    path = Path(quest_root) / ".fi" / RECORD
+    try:
+        record = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else None
+    except (OSError, ValueError):
+        return None
+    sha = _commission.recorded_sha(Path(quest_root))
+    return record if isinstance(record, dict) and sha and record.get("commission_sha256") == sha else None
+
+
+def construction_checks(quest_root: Path) -> dict[str, dict[str, Any]]:
+    """``{check name: {"known_value", "value", "tolerance", "case_used"}}``: the checks :func:`fill_checks` adds for the
+    quest's commission and known-value record, as the known-answer gate reads them (from those two, never from a word of
+    the plan)."""
+    staged = _commission.staged_path(Path(quest_root))
+    record = record_of(quest_root)
+    if record is None or not staged.is_file():
+        return {}
+    try:
+        data = _commission.read(staged)
+    except _commission.CommissionRefused:
+        return {}
+    by = {_fold(v.get("name")): v for v in record.get("values") or [] if isinstance(v, dict)}
+    out: dict[str, dict[str, Any]] = {}
+    for kv in data.get("known_values") or []:
+        found = construction_value(by.get(_fold(kv.get("name")))) if _commission.bound_of(kv) else None
+        if found is not None:
+            out[construction_name(kv["name"])] = {"known_value": str(kv["name"]), **found}
+    return out
+
+
+def repair_note(name: str, measured: Any, own: dict[str, Any], *, numbers: bool = True) -> str:
+    """What a repair of the code is told about a failing check of FI's own computation of the source's construction
+    (``own``: an entry of :func:`construction_checks`): at the check's case the code gives Y, FI's program computed X with
+    the source's parameters, and the model must take those parameters as the source gives them and compute the value
+    whole. ``numbers`` False (the coding agent, which never sees a check's expected value): without Y and X, with the
+    parameters."""
+    case = json.dumps(own.get("case_used") or {}, default=str)
+    if numbers:
+        y = _number(measured)
+        said = (f"At the case of the check {name!r} the code gives {_g(y) if y is not None else 'no number'}; FI's "
+                f"program computed {_g(float(own['value']))} for the source's own construction, with the parameters "
+                f"{case}.")
+    else:
+        said = (f"The check {name!r} compares the code, at its case, with FI's own computation of the source's "
+                f"construction, which FI's program made with the parameters {case}, and the code does not reproduce it.")
+    return (said + " The model must use the source's parameters as the source gives them (never fitted, searched or "
+            "chosen by the code) and compute the value without cutting off any part of it (no sum, integral, tail or "
+            "range stopped early).")
+
+
 def plan_block(record: dict[str, Any] | None) -> str:
     """What FI's own computation of each known value found, for the plan's model: for a confirmed value, also the case
     the program ran with (``case_used``: the source's parameters, as values) and how, so that the plan's model can
@@ -791,11 +950,18 @@ def _unclip(text: str, value: float) -> str:
     return text
 
 
-def fill_checks(design: dict[str, Any], data: dict[str, Any], source_labels: dict[str, str]) -> dict[str, Any]:
+def fill_checks(design: dict[str, Any], data: dict[str, Any], source_labels: dict[str, str],
+                record: dict[str, Any] | None = None) -> dict[str, Any]:
     """The plan's checks named for a known value, with FI writing their kind, expected value, tolerance and source
     from the commission: the plan's model gives only the case and the measure. A known value the plan has no check
     for gets one from FI (its name, the commission's case in words, and the same four parts), so every known value
-    is checked; plan.md says which (``commission.oracle_gaps``, read before this)."""
+    is checked; plan.md says which (``commission.oracle_gaps``, read before this).
+
+    ``record``: FI's own computation of the known values (``.fi/known_values.json``). For a limit with a value of FI's
+    own computation of the source's construction (:func:`construction_value`), the plan's check of it is followed by
+    one more, :func:`construction_name`, at its case and on its quantity, expecting FI's value: any number past a limit
+    passes the limit's check, a model other than the source's too. Written afresh on every call (one written before is
+    replaced), so it is always FI's."""
     from .oracle_check import _KIND_KEYS, _REFERENCE_KEYS
 
     protocol = design.get("protocol") if isinstance(design, dict) else None
@@ -824,10 +990,14 @@ def fill_checks(design: dict[str, Any], data: dict[str, Any], source_labels: dic
             return {**part, "measure": inner, "expected": 0.0}
         return {**part, "measure": wrap(inner, float(kv["value"]), bound), "expected": 0.0}
 
-    oracles, named = [], set()
+    computed = {_fold(v.get("name")): v for v in (record or {}).get("values") or [] if isinstance(v, dict)}
+    own_names = {_fold(construction_name(kv.get("name"))) for kv in by.values()}
+    oracles, named, added = [], set(), set()  # (one check of FI's own computation per known value)
     for o in protocol.get("oracles") if isinstance(protocol.get("oracles"), list) else []:
         if isinstance(o, str) and _fold(o) in by:  # a check written as its name alone (oracle_check.declared)
             o = {"name": o.strip(), "check": o.strip()}
+        if _fold(o.get("name") if isinstance(o, dict) else o) in own_names:
+            continue  # FI's check of its own computation, written again below from the record (never as a plan wrote it)
         kv = by.get(_fold(o.get("name"))) if isinstance(o, dict) else None
         if kv is not None:
             named.add(_fold(kv.get("name")))
@@ -836,6 +1006,16 @@ def fill_checks(design: dict[str, Any], data: dict[str, Any], source_labels: dic
             o = {**{k: v for k, v in o.items()
                     if k not in (*_KIND_KEYS, *_REFERENCE_KEYS, "expected_formula", "bound", *gone)}, **part}
         oracles.append(o)
+        found = (construction_value(computed.get(_fold(kv.get("name"))))
+                 if kv is not None and _commission.bound_of(kv) and _fold(construction_name(kv["name"])) not in added
+                 else None)
+        if found is not None and "expected" in o:
+            label = source_labels.get(str(kv["source"]["file"]))
+            where = f"[{label}]" if label else f"the supplied full text {Path(str(kv['source']['file'])).name}"
+            own = _construction_check(kv, o, found, where)
+            if own is not None:
+                oracles.append(own)
+                added.add(_fold(own["name"]))
     oracles += [{"name": kv["name"], "check": f"the commission's known value for {kv['case']}", **fi_part(kv)}
                 for key, kv in by.items() if key not in named]
     criteria = protocol.get("criteria")
@@ -850,7 +1030,8 @@ _WRITTEN_LABEL = re.compile(r"^\[(W?\d+)\], where it states")
 
 def kept(design: Any, quest_root: Path) -> Any:
     """``design`` with the commission's part of each known value's check (kind, expected value, tolerance, direction,
-    source: :func:`fill_checks`) written again from the quest's own copy of the commission. A revision of the plan by a
+    source: :func:`fill_checks`) written again from the quest's own copy of the commission (and FI's check of its own
+    computation of a limit's source construction from the quest's ``.fi/known_values.json``). A revision of the plan by a
     model rewrites its checks and would otherwise keep what it wrote over the commission's numbers (a limit read as a
     value to equal); the plan as every step reads it (core/plan.py ``load_design``) always carries the commission's.
     Unchanged without a commission or a design. The source label FI wrote before (``[1], where it states``) is kept."""
@@ -870,7 +1051,7 @@ def kept(design: Any, quest_root: Path) -> Any:
         if isinstance(o, dict) and _fold(o.get("name")) in names:
             if found := _WRITTEN_LABEL.match(str(o.get("reference") or "")):
                 labels[names[_fold(o.get("name"))]] = found.group(1)
-    return fill_checks(design, data, labels)
+    return fill_checks(design, data, labels, record_of(quest_root))
 
 
 def limit_criteria(criteria: list[Any], data: dict[str, Any]) -> tuple[list[Any], list[str]]:
