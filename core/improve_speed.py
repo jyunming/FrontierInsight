@@ -266,10 +266,20 @@ def next_round_s(last_round_s: float, sample_s: float) -> float:
     return max(max(0.0, float(last_round_s)), (1 + 2 * CONFIRM_PAIRS) * max(0.0, float(sample_s)))
 
 
+#: A study that does not fit the time left starts a speed-up round only while the round costs less than this share of
+#: that time. Measured on the stored studies that did not fit (D:/fi_runs/replays/2026-12-13_speedup_survey_NOTE.md, 40
+#: studies): the rounds reached the speed needed in 1 and left the cut study more work done than no rounds in 4, and a
+#: kept round gains about 1.5x, so a round pays back only when it costs under 1 - 1/1.5 = a third of the time left.
+NOT_FITTING_ROUND_SHARE = 1.0 / 3.0
+
+
 def round_leaves_no_room(study_s: float, round_s: float, left_s: float) -> bool:
-    """Whether one more speed-up round would push a study that fits the time left out of it. A study that does not fit
-    (``study_s > left_s``) is never stopped here: a faster simulation is its only way in."""
-    return study_s <= left_s < study_s + round_s
+    """Whether one more speed-up round should not start: it would push a study that fits the time left out of it, or,
+    for a study that does not fit (``study_s > left_s``, which is then cut to the time), it would cost more than
+    :data:`NOT_FITTING_ROUND_SHARE` of the time left, more than a faster simulation gives back to the cut study."""
+    if study_s > left_s:
+        return round_s > NOT_FITTING_ROUND_SHARE * left_s
+    return left_s < study_s + round_s
 
 
 def own_budget_s(budget_s: float, padded_s: float, limit_s: float, frac: float) -> float:
