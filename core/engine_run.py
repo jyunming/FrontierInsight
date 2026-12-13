@@ -2088,7 +2088,7 @@ class RunStageMixin:
         # a compute step, or of a commission's hours): the failure stands now, while the study still has time to end on
         # its own and say why, not be cut off in the middle of the repair.
         ran_s = float(exec_result.get("duration_s") or 0.0)
-        if (rc != 0 and ran_s > 0 and not manifest_turn and not numeric_turn and not gate_turn
+        if (rc != 0 and not manifest_turn and not numeric_turn and not gate_turn
                 and self._time_room_s() is not None and self._repair_would_not_fit(ran_s)[0]):
             from . import run_estimate as _estimate
 

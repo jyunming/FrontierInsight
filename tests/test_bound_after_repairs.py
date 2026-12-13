@@ -415,6 +415,15 @@ async def test_a_failed_run_is_not_sent_to_a_repair_that_could_not_finish_with_t
     assert eng._client.chat.await_count == 0  # no repair asked of the model
     assert "a repaired run could not finish" in patch["exec_give_up_reason"]
     assert eng._route_after_execute_reflect({**state, **patch}) == "proceed"
+    # a run that failed before its time was counted (no duration): the repair alone does not fit either
+    early = _engine(tmp_path / "early")
+    record(early)
+    early._time_left_s = lambda: 0.0  # type: ignore[method-assign]
+    early._time_room_s = lambda: 0.0  # type: ignore[method-assign]
+    state = failed(_design(physical=False))
+    state["exec_result"]["duration_s"] = 0
+    patch = await early._node_execute_reflect(state)
+    assert early._client.chat.await_count == 0 and "could not finish" in patch["exec_give_up_reason"]
 
     roomy = _engine(tmp_path / "roomy")
     record(roomy)
