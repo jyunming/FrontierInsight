@@ -278,7 +278,7 @@ def round_leaves_no_room(study_s: float, round_s: float, left_s: float) -> bool:
     for a study that does not fit (``study_s > left_s``, which is then cut to the time), it would cost more than
     :data:`NOT_FITTING_ROUND_SHARE` of the time left, more than a faster simulation gives back to the cut study."""
     if study_s > left_s:
-        return round_s > NOT_FITTING_ROUND_SHARE * left_s
+        return round_s >= NOT_FITTING_ROUND_SHARE * left_s
     return left_s < study_s + round_s
 
 

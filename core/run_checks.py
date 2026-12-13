@@ -4097,7 +4097,7 @@ class RunChecksMixin:
             # that time (improve_speed.round_leaves_no_room).
             left_s = self._time_left_s()
             round_s = _speed.next_round_s(last_wall_s, best["sample"].seconds)
-            if left_s < float(self.config.execution.timeout_s) and _speed.round_leaves_no_room(study_now, round_s, left_s):  # type: ignore[attr-defined]
+            if self._run_time_counted(round_s) and _speed.round_leaves_no_room(study_now, round_s, left_s):
                 record["stopped"] = (
                     f"another round would take about {_estimate.plain_duration(round_s)}, and the study, which takes "
                     f"about {_estimate.plain_duration(study_now)}, would then not fit the "

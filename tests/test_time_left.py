@@ -62,6 +62,7 @@ def test_the_next_round_is_at_least_its_sample_runs_and_only_a_study_that_fits_i
     # second round: 1670 s with 4185 s left, the study 4 days long; its first round, timed at 9 runs of a 74 s sample, did)
     assert sp.round_leaves_no_room(395719.0, 1670.0, 4185.0)
     assert not sp.round_leaves_no_room(395719.0, 9 * 74.0, 5855.0)
+    assert sp.round_leaves_no_room(100.0, 30.0, 90.0)  # exactly a third is not under a third
 
 
 # ---- the size of the study ------------------------------------------------------------------------------------------------
