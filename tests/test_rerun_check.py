@@ -290,6 +290,28 @@ def test_only_the_analysis_is_run_again_when_only_the_analysis_changed(tmp_path:
     assert got.mode == "analysis only" and got.status == "changed" and got.metrics == ["est"]
 
 
+def test_an_analysis_only_rerun_gets_fis_value_of_a_declared_largest_from_its_own_trials(tmp_path: Path) -> None:
+    root = tmp_path / "quest"
+    _delivered(root, 1.0)
+    trials = json.loads((root / "raw" / "trials.json").read_text(encoding="utf-8"))
+    trials["cells"][0]["metrics"]["est_error"] = {"values": [0.01] * 10}
+    (root / "raw" / "trials.json").write_text(json.dumps(trials), encoding="utf-8")
+    # the delivered run's file is stale on purpose: the rerun must write its own from the trials it reads
+    (root / "raw" / "extremes.json").write_text(json.dumps({"metrics": {"est": {"groups": {}}}}), encoding="utf-8")
+    (root / "code" / "experiment.py").write_text(
+        "import json, os\nfrom pathlib import Path\n"
+        "e = json.load(open(os.environ['FI_EXTREMES']))['metrics']['est']['groups']\n"
+        "Path('data/results').mkdir(parents=True, exist_ok=True)\n"
+        "Path('data/results/derived.json').write_text(json.dumps({'derived': {'est': {'by_setting': "
+        "{'s': e['the one setting']['value']}}}}))\n", encoding="utf-8")
+    copy = rerun_check.copy_code(root, tmp_path / "w")
+    (copy / "experiment.py").write_text((copy / "experiment.py").read_text(encoding="utf-8") + "# changed\n",
+                                        encoding="utf-8")
+    largest = {"metrics": [{"id": "est", "kind": "largest", "over": ["run"], "role": "result"}]}
+    got = asyncio.run(rerun_check.judge(_Local(), sys.executable, root, copy, largest, 60, None))
+    assert got.mode == "analysis only" and got.status == "changed", got.why  # 9.0, the largest run, not the delivered 4.5
+
+
 # ---- an older study names its own result file (not derived.json) -----------------------------------------------------------------------------
 def _delivered_as(root: Path, name: str) -> None:
     """A delivered study whose results are in ``data/results/<name>`` (no ``derived.json``), as older studies left them."""

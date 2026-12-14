@@ -151,7 +151,8 @@ print({mark!r} + json.dumps(out))
 #: relative to the quest folder) and what a stand-in holds until the run has written the real one.
 _RUN_FILES = (("FI_TRIALS", Path(_trials.RAW_DIRNAME) / _trials.SUMMARY_NAME, '{"cells": []}'),
               ("FI_OPTIMISATION", _optimise.LEDGER_PATH, ""),
-              ("FI_BEST_DESIGN", _optimise.BEST_PATH, "{}"))
+              ("FI_BEST_DESIGN", _optimise.BEST_PATH, "{}"),
+              ("FI_EXTREMES", Path(_trials.RAW_DIRNAME) / "extremes.json", '{"metrics": {}}'))
 STAND_IN_DIR = TEST_DIR / "_env"
 
 

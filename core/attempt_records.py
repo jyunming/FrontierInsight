@@ -236,7 +236,7 @@ def _generated_project_files(quest_root: Path) -> set[str]:
     if not isinstance(record, dict):
         return set()
     out: set[str] = set()
-    for name in ("README.md", "requirements.txt", "run.py", "fi_search.py", "METHODS.md", "tests/test_oracles.py"):
+    for name in ("README.md", "requirements.txt", "run.py", "fi_search.py", "fi_extremes.py", "METHODS.md", "tests/test_oracles.py"):
         try:
             text = (quest_root / "code" / name).read_bytes().decode("utf-8")
         except (OSError, UnicodeDecodeError):

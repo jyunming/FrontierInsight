@@ -958,3 +958,39 @@ def test_a_clean_run_is_whole_only_with_the_studys_own_trials(tmp_path):
     (root / "raw" / "trials.json").unlink()
     assert whole(None), "no trials either side: taken as it ran"
     assert not whole([{"key": "a=1", "ok": 9, "failed": 1}]), "no record of the study's own: none may fail"
+
+
+TOP_SIMULATE = '''
+def run_trial(cell, trial_id, seed):
+    # each run tries a design of its own and returns its best value, its error and the design it was found at
+    return {"peak_yield": float(cell["n"]) + trial_id, "peak_yield_error": 0.01, "peak_yield_design": float(trial_id)}
+'''
+TOP_ANALYSIS = '''
+import json, os
+import fi_extremes
+data = fi_extremes.read()
+groups = {k: [g["how"], g["value"], g["m"]] for k, g in data["peak_yield"]["groups"].items()}
+print("RESULT_JSON: " + json.dumps({"env": os.environ["FI_EXTREMES"], "groups": groups}))
+'''
+TOP_PROTOCOL = {"grid": {"n": [1, 2]}, "runs_per_setting": 2, "thresholds": {},
+                "metrics": [{"id": "peak_yield", "kind": "largest", "over": ["run"], "estimand": "e", "unit": "u"}]}
+
+
+def test_run_py_writes_fis_value_of_a_declared_largest_before_the_analysis(tmp_path):
+    root = _quest(tmp_path)
+    (root / "code" / "simulate.py").write_text(TOP_SIMULATE, encoding="utf-8")
+    (root / "code" / "experiment.py").write_text(TOP_ANALYSIS, encoding="utf-8")
+    written = code_project.refresh(root, deps=[], protocol=TOP_PROTOCOL)
+    assert "fi_extremes.py" in written
+    study = json.loads((root / "code" / "study.json").read_text(encoding="utf-8"))
+    assert [m["id"] for m in study["extremes_plan"]["metrics"]] == ["peak_yield"]
+    assert "fi_extremes" not in (root / "code" / "requirements.txt").read_text(encoding="utf-8")
+    done = _run(root)
+    assert done.returncode == 0, done.stderr
+    line = [ln for ln in done.stdout.splitlines() if ln.startswith("RESULT_JSON: ")][-1]
+    result = json.loads(line[len("RESULT_JSON: "):])
+    assert result["env"] == "raw/extremes.json"
+    assert result["groups"] == {"n=1": ["at_least", 2.0, 2], "n=2": ["at_least", 3.0, 2]}
+    # a plan without a largest gets no copy, and an old one FI wrote is removed
+    code_project.refresh(root, deps=[], protocol=PROTOCOL)
+    assert not (root / "code" / "fi_extremes.py").exists()

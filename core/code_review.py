@@ -326,7 +326,7 @@ def _code_files(code_dir: Path) -> dict[str, str]:
     code_dir = Path(code_dir)
     files: dict[str, str] = {}
     first = ("simulate.py", "experiment.py")
-    last = ("fi_search.py",)  # FI's own search: the study's own files come first and fill the first requests
+    last = ("fi_search.py", "fi_extremes.py")  # FI's own code: the study's own files come first and fill the first requests
     rest: list[str] = []
     if code_dir.is_dir():
         rest = sorted(p.name for p in code_dir.glob("*.py")

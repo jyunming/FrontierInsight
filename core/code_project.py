@@ -38,6 +38,9 @@ RUN = "run.py"
 STUDY = "study.json"
 #: The search for the best design, copied beside run.py so it repeats FI's search without FI (core/optimise_search.py).
 SEARCH = "fi_search.py"
+#: FI's value of a result the plan declares largest or smallest, copied beside run.py so it writes the same file without FI
+#: (core/extremes.py), and the analysis draws it from there.
+EXTREMES = "fi_extremes.py"
 
 RUN_SOURCE = r'''"""Runs this study: the simulation (when there is one), then the analysis. Written by Frontier Insight.
 
@@ -281,6 +284,20 @@ def search(study):
         sys.exit("[run] no design produced a result: see the errors above")
 
 
+def write_extremes(study):
+    """FI's value of each result the plan declares largest or smallest, from the trials just written, beside them (as FI
+    did: fi_extremes.py is FI's own code); the analysis reads it through FI_EXTREMES."""
+    plan = study.get("extremes_plan")
+    trials = WORK / "raw" / "trials.json"
+    if not plan or not trials.is_file() or not (HERE / "fi_extremes.py").is_file():
+        return
+    sys.path.insert(0, str(HERE))
+    import fi_extremes
+
+    if fi_extremes.write(trials, plan) is not None:
+        os.environ["FI_EXTREMES"] = "raw/" + fi_extremes.FILE_NAME
+
+
 def stage_inputs():
     """The quest's own data/ and example inputs, for a script that reads them by their relative path."""
     if QUEST is None:
@@ -337,6 +354,7 @@ def main():
         code = subprocess.call([sys.executable, str(simulate)])
         if code:
             sys.exit(code)
+    write_extremes(study)
     sys.exit(subprocess.call([sys.executable, str(HERE / "experiment.py")]))
 
 
@@ -507,7 +525,8 @@ def fi_module_names() -> frozenset[str]:
     from . import skeleton as _skeleton
     from . import analysis_frame as _analysis
 
-    files = (_skeleton.RUNTIME_FILE, _skeleton.TABLE_FILE, _skeleton.FIGURE_CALLS_FILE, SEARCH, f"{_analysis.FIGURES_MODULE}.py")
+    files = (_skeleton.RUNTIME_FILE, _skeleton.TABLE_FILE, _skeleton.FIGURE_CALLS_FILE, SEARCH, EXTREMES,
+             f"{_analysis.FIGURES_MODULE}.py")
     return frozenset({Path(f).stem for f in files} | {_analysis.CORE_DIR})
 
 
@@ -542,8 +561,36 @@ def simulation_left_out(code_dir: Path, split: bool) -> bool:
     return not split and (code_dir / _split_run.SIMULATE_NAME).is_file()
 
 
+def extremes_plan(protocol: dict[str, Any] | None) -> dict[str, Any] | None:
+    """What ``run.py`` needs to write FI's value of each result the plan declares largest or smallest
+    (:func:`core.extremes.compute` reads no more of the plan): those metrics, the grid and what each run compares, and of a
+    search its grid, what each evaluation compares and its design variables. ``None`` when the plan declares none."""
+    from . import extremes as _extremes
+
+    if not isinstance(protocol, dict) or not _extremes.declared(protocol):
+        return None
+    out: dict[str, Any] = {"metrics": [m for m in protocol.get("metrics") or [] if isinstance(m, dict)
+                                       and str(m.get("id") or "").strip() in _extremes.declared_ids(protocol)]}
+    for key in ("grid", "in_each_run"):
+        if isinstance(protocol.get(key), dict):
+            out[key] = protocol[key]
+    block = protocol.get("optimisation")
+    if isinstance(block, dict):
+        out["optimisation"] = {k: block[k] for k in ("grid", "in_each_run", "design_variables") if k in block}
+    return out
+
+
 def study_of(code_dir: Path, protocol: dict[str, Any] | None, *, split: bool = True,
              design: dict[str, Any] | None = None) -> dict[str, Any] | None:
+    """:func:`_study_of`, with the part of the plan ``run.py`` needs for FI's value of a declared largest or smallest
+    (:func:`extremes_plan`) when the plan has one."""
+    study = _study_of(code_dir, protocol, split=split, design=design)
+    plan = extremes_plan(protocol) if study is not None else None
+    return {**study, "extremes_plan": plan} if plan and study is not None else study
+
+
+def _study_of(code_dir: Path, protocol: dict[str, Any] | None, *, split: bool = True,
+              design: dict[str, Any] | None = None) -> dict[str, Any] | None:
     """The settings ``run.py`` needs to run FI's trial contract, or None when the simulation is not on that contract
     (or the two-script split is off, so FI itself does not run the simulation)."""
     simulate = code_dir / _split_run.SIMULATE_NAME
@@ -799,6 +846,10 @@ def refresh(quest_root: Path, *, deps: list[str] | None = None, protocol: dict[s
         from . import optimise_search as _optimise_search
 
         wanted[SEARCH] = Path(_optimise_search.__file__).read_text(encoding="utf-8")
+    if study and study.get("extremes_plan"):
+        from . import extremes as _extremes
+
+        wanted[EXTREMES] = _extremes.helper_text()
     record = _read_record(quest_root)
     written: list[str] = []
     conflicts: dict[str, str] = {}
@@ -821,7 +872,7 @@ def refresh(quest_root: Path, *, deps: list[str] | None = None, protocol: dict[s
         except (OSError, UnicodeDecodeError) as exc:
             if log is not None:
                 log.warning("[code] could not write code/%s: %s", name, exc)
-    for name in (STUDY, SEARCH):
+    for name in (STUDY, SEARCH, EXTREMES):
         stale = code_dir / name
         try:
             if name not in wanted and stale.is_file() and record.get(name) == _sha(stale.read_bytes().decode("utf-8")):

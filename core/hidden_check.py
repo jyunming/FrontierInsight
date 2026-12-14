@@ -154,7 +154,7 @@ def derive(oracle: dict[str, Any], protocol: dict[str, Any] | None,
 
 
 _FI_WRITTEN = ("analysis.py", "experiment.py", "web_plots.py", "replot_figures.py", "replot_figures.json", "replot_layout.py",
-               "run.py", "submit.py", "fi_search.py", "README.md", "requirements.txt", "study.json")
+               "run.py", "submit.py", "fi_search.py", "fi_extremes.py", "README.md", "requirements.txt", "study.json")
 
 
 def code_sha(quest_root: Path) -> str:

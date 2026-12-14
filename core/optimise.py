@@ -177,8 +177,8 @@ def _sha(data: bytes) -> str:
 # limit, a repaired helper module): such a search is never reused.
 # (A search the time limit stopped is kept for a limit no longer than the one it had.)
 _NOT_REUSED = {"failures", "the simulation could not be loaded"}
-_NOT_THE_SIMULATION = {"experiment.py", "run.py", "fi_search.py", "submit.py", "replot_figures.py", "replot_layout.py",
-                       "web_plots.py"}
+_NOT_THE_SIMULATION = {"experiment.py", "run.py", "fi_search.py", "fi_extremes.py", "submit.py", "replot_figures.py",
+                       "replot_layout.py", "web_plots.py"}
 
 
 def block_sha(block: dict[str, Any]) -> str:

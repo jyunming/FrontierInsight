@@ -876,7 +876,7 @@ def _design_versions(quest_root: Path) -> int:
 #: unchanged study pass for a new version with a fresh confirm run.
 _NOT_THE_STUDY = frozenset({"replot_figures.py", "replot_figures.json", "replot_layout.py", "web_plots.py",
                             # what FI writes beside the code to describe or repeat a run (core/code_project.py)
-                            "run.py", "fi_search.py", "requirements.txt", "test_oracles.py", "CHANGELOG.md",
+                            "run.py", "fi_search.py", "fi_extremes.py", "requirements.txt", "test_oracles.py", "CHANGELOG.md",
                             # derived from the protocol, which is compared on its own
                             "study.json"})
 

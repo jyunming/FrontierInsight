@@ -386,14 +386,16 @@ def document(summary, protocol):
 def write(summary_path, protocol, out_path=None):
     """Write FI's values of the declared extremes of ``protocol``, from the record at ``summary_path``, to ``out_path``
     (``extremes.json`` beside the record by default); returns the path written, or None when the plan declares none or
-    the record cannot be read (an older file there is removed, so the analysis never reads a stale one)."""
+    the record cannot be read (an older file there is then removed, so the analysis never reads a stale one)."""
     summary_path = Path(summary_path)
     target = Path(out_path) if out_path is not None else summary_path.with_name(FILE_NAME)
-    if not declared(protocol):
-        return None
-    try:
-        summary = json.loads(summary_path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    summary = None
+    if declared(protocol):
+        try:
+            summary = json.loads(summary_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            summary = None
+    if summary is None:
         try:
             target.unlink()
         except OSError:
@@ -404,6 +406,36 @@ def write(summary_path, protocol, out_path=None):
     tmp.write_text(json.dumps(document(summary, protocol), indent=1, allow_nan=False, default=str), encoding="utf-8")
     os.replace(tmp, target)
     return target
+
+
+def helper_text():
+    """The text of this file, as FI copies it beside the study's code (:data:`HELPER_FILE`)."""
+    return Path(__file__).read_text(encoding="utf-8")
+
+
+def ensure_helper(code_dir, protocol):
+    """Write :data:`HELPER_FILE` into ``code_dir`` when the plan declares a largest or smallest and the file there is not
+    this one; returns whether it was written. The analysis imports it to draw FI's value (:func:`draw`)."""
+    if not declared(protocol):
+        return False
+    path = Path(code_dir) / HELPER_FILE
+    text = helper_text()
+    try:
+        if path.read_text(encoding="utf-8").replace("\r\n", "\n") == text.replace("\r\n", "\n"):
+            return False
+    except (OSError, UnicodeDecodeError):
+        pass
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+    return True
+
+
+def is_helper(text):
+    """Whether ``text`` is this file as FI writes it (a study's own module of the same name is not)."""
+    try:
+        return str(text).replace("\r\n", "\n") == helper_text().replace("\r\n", "\n")
+    except OSError:
+        return False
 
 
 def read(path=None):

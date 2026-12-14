@@ -160,6 +160,39 @@ def test_the_runner_runs_every_trial_then_the_analysis_on_fis_summary(tmp_path: 
     assert runner.last is not None and runner.last.failed_trials == 1 and runner.failed_script is None
 
 
+TOP_SIM = '''
+def run_trial(cell, trial_id, seed):
+    return {"peak_yield": cell["rate_a"] + trial_id, "peak_yield_error": 0.01}
+'''
+
+TOP_ANALYSIS = '''
+import json, os
+import fi_extremes
+groups = fi_extremes.read()["peak_yield"]["groups"]
+print("RESULT_JSON: " + json.dumps({"env": os.environ["FI_EXTREMES"], "values": {k: g["value"] for k, g in groups.items()}}))
+'''
+
+
+def test_the_analysis_finds_fis_value_of_a_declared_largest_beside_the_trials(tmp_path: Path) -> None:
+    root = tmp_path / "quest"
+    (root / "code").mkdir(parents=True)
+    (root / "code" / "simulate.py").write_text(TOP_SIM, encoding="utf-8")
+    (root / "code" / "experiment.py").write_text(TOP_ANALYSIS, encoding="utf-8")
+    protocol = {"grid": {"rate_a": [1.5, 2.0]}, "runs_per_setting": 2,
+                "metrics": [{"id": "peak_yield", "kind": "largest", "over": ["run"], "estimand": "e", "unit": "u"}]}
+    runner = trial_runner.TrialsRunner(
+        SharedInterpreterExecutor(python_version="3.11"), quest_root=root, protocol=protocol, deterministic=False,
+        simulate=root / "code" / "simulate.py", analysis=root / "code" / "experiment.py",
+    )
+    result = asyncio.run(runner.execute([sys.executable, str(root / "code" / "experiment.py")], cwd=root, timeout_s=60,
+                                        env={"FI_REPLICATE_SEED": "0"}))
+    assert result.returncode == 0, result.stderr
+    line = [ln for ln in result.stdout.splitlines() if ln.startswith("RESULT_JSON: ")][-1]
+    got = json.loads(line[len("RESULT_JSON: "):])
+    assert got["env"] == "raw/extremes.json" and got["values"] == {"rate_a=1.5": 2.5, "rate_a=2.0": 3.0}
+    assert (root / "raw" / "extremes.json").is_file() and (root / "code" / "fi_extremes.py").is_file()
+
+
 def test_the_oracle_is_its_own_function(tmp_path: Path) -> None:
     root = tmp_path / "quest"
     (root / "code").mkdir(parents=True)
