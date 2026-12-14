@@ -199,8 +199,11 @@ def interval(s: dict[str, Any]) -> tuple[float | None, float | None, str]:
 
 
 def _extreme_precision(entry: dict[str, Any], metric: str, target: float) -> dict[str, Any] | None:
-    """:func:`per_setting_precision` of a declared largest or smallest: each group's reported candidate's own error
-    (1.96 x its error, pooled over its runs) against the target; a group with no value is never counted as met."""
+    """:func:`per_setting_precision` of a declared largest or smallest: each group's reported candidate's own error (pooled
+    over its runs) times the distance FI reports at, against the target: 1.96 for a candidate picked on a separate sample
+    (its two-sided 95% interval), and for "at least" / "at most" the one-sided quantile that holds over the group's m
+    candidates at once (:func:`core.extremes.z_simultaneous`: the bound is that far from its point). A group with no value is
+    never counted as met."""
     met = settings = without = 0
     no_value: list[str] = []
     widest, widest_at = -1.0, ""
@@ -210,7 +213,8 @@ def _extreme_precision(entry: dict[str, Any], metric: str, target: float) -> dic
         if g.get("how") is None or not isinstance(se, (int, float)):
             no_value.append(key)
             continue
-        half = _stats._Z95 * float(se)
+        z = _stats._Z95 if g.get("how") == "split" else _extremes.z_simultaneous(int(g.get("m") or 1))
+        half = z * float(se)
         met += half <= target
         if half > widest:
             widest, widest_at = half, key
@@ -317,16 +321,19 @@ def _reserved(extremes: dict[str, Any], name: str) -> bool:
 
 
 def how_words(entry: dict[str, Any]) -> str:
-    """What a declared extreme's value is, in a few words (the table's method column)."""
+    """What a declared extreme's value is, in a few words (the table's method column), with the candidates left out for an
+    error not recorded (:func:`core.extremes.unrecorded_words`)."""
+    left = _extremes.unrecorded_words(entry)
+    tail = f"; {left}" if left else ""
     if entry.get("how") == "split":
         return (f"the candidate picked on a separate sample (`{entry.get('select_by')}`), 95% interval of its own value; "
-                f"{entry.get('m')} candidates")
+                f"{entry.get('m')} candidates" + tail)
     if entry.get("how") in ("at_least", "at_most"):
         word = "at least" if entry["how"] == "at_least" else "at most"
         if entry.get("m") == 1:
-            return f"{word}: one-sided 95% bound of one candidate, no selection"
+            return f"{word}: one-sided 95% bound of one candidate" + (" judged" if left else "") + ", no selection" + tail
         return (f"{word}: one-sided bound over {entry.get('m')} candidates judged together (95%); its point was picked "
-                "on the same data")
+                "on the same data" + tail)
     return ""
 
 

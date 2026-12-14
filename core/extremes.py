@@ -27,7 +27,8 @@ candidates at once lies past the winner's interval ("higher, among the designs f
 **Without it.** The value is "at least L" (``how: at_least``; ``at_most`` for a smallest): L is the largest of the
 candidates' one-sided lower bounds v - z_m x error that hold over all of them at once, z_m the normal quantile at
 1 - 0.05/m. The candidate it comes from is the point, picked on the same data ("one candidate, no selection" when m = 1); the candidates whose upper
-bound reaches L are "not separated" from it.
+bound reaches L are "not separated" from it. Candidates left out for an error not recorded are always said beside the value
+(:func:`unrecorded_words`): one of them may be the highest, or hold the best selection value.
 
 No candidate with a recorded error gives no value, with the reason: never a number.
 
@@ -286,6 +287,17 @@ def place(candidate):
         str(r) for r in runs) + ")"
 
 
+def unrecorded_words(entry):
+    """The candidates left out of the judging because their error is not recorded, in words ("2 of 3 candidates had no
+    recorded error and were not judged"); ``""`` when there are none. Said wherever FI's value is, so "one candidate" or a
+    split pick never reads as the study's whole choice: a candidate left out may hold the best selection value."""
+    n = len(entry.get("unrecorded") or [])
+    if not n:
+        return ""
+    total = n + int(entry.get("m") or 0)
+    return f"{n} of {total} candidates had no recorded error and were not judged"
+
+
 def says(entry, ident="", digits=4):
     """One plain sentence of an entry (for the table, the figure and the paper's notes)."""
     def f(x):
@@ -300,16 +312,20 @@ def says(entry, ident="", digits=4):
         if entry["beyond"]:
             text += f"; {word}, among the designs found: " + ", ".join(
                 f"{f(c['value'])} at {place(c)}" for c in entry["beyond"][:4])
+        if unrecorded_words(entry):
+            text += "; " + unrecorded_words(entry)
         return text
     bound = entry.get("bound")
     bound_word = "at least" if entry["how"] == "at_least" else "at most"
     if entry["m"] == 1:
-        how = "one candidate, no selection"
+        how = "one candidate judged, no selection" if entry.get("unrecorded") else "one candidate, no selection"
     else:
         how = (f"the {entry['kind']} of {entry['m']} candidates judged together; its point {f(entry['value'])} was picked "
                f"on the same data")
         if entry["not_separated"]:
             how += f", not separated from {len(entry['not_separated'])} other(s)"
+    if unrecorded_words(entry):
+        how += "; " + unrecorded_words(entry)
     return f"{name}{bound_word} {f(bound)} ({how})"
 
 
@@ -357,6 +373,20 @@ def union(metric_entry, keys=None):
     pooled = [c for g in chosen for c in g.get("candidates") or []]
     entry = judge(pooled, metric_entry.get("kind") or "largest", None, metric_entry.get("exact", False))
     return {"where": {}, "groups": len(chosen), **entry}
+
+
+def within(metric_entry, keys, fixed, select=True):
+    """One entry over the candidates of the groups ``keys`` that ran at the settings ``fixed`` (``{setting: value}``, settings
+    in ``over``: "the largest at one method" is the largest of that method's candidates, never a mean of its runs). Inside
+    one group (and ``select``) the plan's ``select_by`` still picks; otherwise it is the at-least (at-most) rule, as
+    :func:`union`."""
+    groups = metric_entry.get("groups") or {}
+    chosen = [groups[k] for k in keys if k in groups]
+    pooled = [c for g in chosen for c in g.get("candidates") or []
+              if all(a in (c.get("at") or {}) and _same(c["at"][a], v) for a, v in fixed.items())]
+    select_by = metric_entry.get("select_by") if select and len(chosen) == 1 else None
+    entry = judge(pooled, metric_entry.get("kind") or "largest", select_by, metric_entry.get("exact", False))
+    return {"where": dict(chosen[0].get("where") or {}) if len(chosen) == 1 else {}, "groups": len(chosen), **entry}
 
 
 def matching(metric_entry, picks):

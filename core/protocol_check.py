@@ -619,9 +619,11 @@ def precision_notes(protocol: dict[str, Any] | None, seeds: int) -> list[str]:
     if kind in ("largest", "smallest"):
         # The precision of a largest or smallest is the reported candidate's own error (core/extremes.py), not a count.
         return [
-            f"The protocol targets a 95% half-width of ±{target:g} on the {kind} `{on}`: the target is met when 1.96 x "
-            f"the reported candidate's `{on}_error` (pooled over its runs) is within it, which no number of runs "
-            f"decides in advance; FI says so after the run."
+            f"The protocol targets a 95% half-width of ±{target:g} on the {kind} `{on}`: the target is met when the "
+            f"reported candidate's `{on}_error` (pooled over its runs) times 1.96 (picked on a separate sample) or, for "
+            f"\"at least\" / \"at most\", the one-sided quantile over all its candidates at once (1.64 for one "
+            f"candidate, 1.96 for 2, 2.58 for 10) is within it, which no number of runs decides in advance; FI says so "
+            f"after the run."
         ]
     if kind == "mean":
         # A mean's half-width follows from the spread of one trial's value, not from the count a probability near 0.5

@@ -886,19 +886,54 @@ def test_reducers_on_a_declared_largest_read_fis_values() -> None:
     assert pv.resolve("{{v:peak_yield:n @ temperature=300}}", rec).text == "2"
 
 
-def test_a_key_naming_one_value_of_the_axis_a_largest_is_over_reads_that_setting_as_before() -> None:
-    cells = [{"cell": {"temperature": 300, "method": m}, "key": f"temperature=300,method={m}",
-              "metrics": {"peak_yield": {"values": [v, v + 0.2], "trials": [0, 1]},
-                          "peak_yield_error": {"values": [0.01, 0.01], "trials": [0, 1]}}}
-             for m, v in (("plain", 1.0), ("tuned", 2.0))]
-    grid = {"temperature": [300], "method": ["plain", "tuned"]}
+def _two_methods(select_by: bool = False) -> pv.Records:
+    # Each method ran two designs (design records 3 and 7): the mean of a method's two runs is the value of neither design.
+    cells = []
+    for m, v in (("plain", 1.0), ("tuned", 2.0)):
+        metrics = {"peak_yield": {"values": [v, v + 0.4], "trials": [0, 1]},
+                   "peak_yield_error": {"values": [0.01, 0.01], "trials": [0, 1]},
+                   "peak_yield_design_steps": {"values": [3.0, 7.0], "trials": [0, 1]}}
+        if select_by:
+            metrics["pick_value"] = {"values": [9.0, 1.0], "trials": [0, 1]}
+        cells.append({"cell": {"temperature": 300, "method": m}, "key": f"temperature=300,method={m}", "metrics": metrics})
     spec = {"id": "peak_yield", "kind": "largest", "over": ["method"], "estimand": "e", "unit": "u"}
-    declared = pv.from_cells(cells, {"grid": grid, "metrics": [spec]})
-    plain = pv.from_cells(cells, {"grid": grid})
-    one = "{{v:peak_yield:mean_ci @ temperature=300, method=plain}}"
-    assert pv.resolve(one, declared).text == pv.resolve(one, plain).text, "one method's own value, as for any result"
-    top = pv.resolve("{{v:peak_yield @ temperature=300, method=all}}", declared)
-    assert top.text.startswith("at least 2.1") and "of 4 candidates" in top.text, "over the methods: FI's value"
+    if select_by:
+        spec["select_by"] = "pick_value"
+    return pv.from_cells(cells, {"grid": {"temperature": [300], "method": ["plain", "tuned"]}, "metrics": [spec]})
+
+
+def test_a_key_naming_one_value_of_the_axis_a_largest_is_over_reads_fis_value_over_that_values_candidates() -> None:
+    rec = _two_methods()
+    one = pv.resolve("{{v:peak_yield @ temperature=300, method=plain}}", rec)
+    # the largest of that method's two designs (1.0 and 1.4), never their mean 1.2
+    assert one.text.startswith("at least 1.38") and "of 2 candidates" in one.text, one.text
+    assert one.numbers[0] == pytest.approx(1.4 - 1.95996 * 0.01, abs=1e-4)
+    assert pv.resolve("{{v:peak_yield:mean_ci @ temperature=300, method=plain}}", rec).text == one.text
+    top = pv.resolve("{{v:peak_yield @ temperature=300, method=all}}", rec)
+    assert top.text.startswith("at least 2.3") and "of 4 candidates" in top.text, "over the methods: FI's value"
+    # with the plan's selection sample, the pick among that method's candidates is made on it
+    split = pv.resolve("{{v:peak_yield @ temperature=300, method=plain}}", _two_methods(select_by=True))
+    assert split.text == "1.000 (95% CI 0.980 to 1.020)", split.text
+    # | max and | range over the other settings read the same candidates
+    assert pv.resolve("{{v:peak_yield @ temperature=each, method=plain | max}}", rec).text.startswith("at least 1.38")
+    # the record's n still counts that method's runs
+    assert pv.resolve("{{v:peak_yield:n @ temperature=300, method=plain}}", rec).text == "2"
+
+
+def test_a_declared_largest_says_the_candidates_left_out_for_no_recorded_error() -> None:
+    cells = [{"cell": {"temperature": 300}, "key": "temperature=300",
+              "metrics": {"peak_yield": {"values": [1.0, 1.4], "trials": [0, 1]},
+                          "peak_yield_error": {"values": [0.01, 0.0], "trials": [0, 1]},
+                          "peak_yield_design_steps": {"values": [3.0, 7.0], "trials": [0, 1]}}}]
+    spec = {"id": "peak_yield", "kind": "largest", "over": ["run"], "estimand": "e", "unit": "u"}
+    got = pv.resolve("{{v:peak_yield @ temperature=300}}", pv.from_cells(cells, {"grid": {"temperature": [300]}, "metrics": [spec]}))
+    assert got.text.startswith("at least 0.98"), got.text
+    assert "one candidate judged" in got.text and "1 of 2 candidates had no recorded error" in got.text, got.text
+
+
+def test_max_abs_on_a_declared_largest_is_refused_not_a_mean() -> None:
+    got = pv.resolve("{{v:peak_yield @ temperature=each, method=each | max_abs}}", _two_methods())
+    assert not got.filled, got.text
 
 
 def test_undeclared_keys_keep_their_values_beside_a_declared_largest() -> None:

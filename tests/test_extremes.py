@@ -63,6 +63,16 @@ def test_split_winner_keeps_its_value_and_names_a_separated_higher_candidate():
     assert (e["low"], e["high"]) == (pytest.approx(5.00 - Z975 * 0.05), pytest.approx(5.00 + Z975 * 0.05))
     assert [c["value"] for c in e["beyond"]] == [pytest.approx(5.60)]
     assert "higher, among the designs found" in extremes.says(e)
+    assert "not judged" not in extremes.says(e)
+
+
+def test_a_split_pick_says_the_candidates_left_out_for_no_recorded_error():
+    # the candidate with no recorded error may hold the best selection value: the pick is among the others, and said so
+    metrics = {"peak_yield": _metric([5.00, 5.60, 5.40]), "peak_yield_error": _metric([0.05, 0.01, 0.0]),
+               "pick_value": _metric([6.0, 5.5, 9.0])}
+    e = _one_group(_protocol(select_by="pick_value"), [_cell({"temperature": 300}, metrics)])
+    assert e["how"] == "split" and e["value"] == pytest.approx(5.00)
+    assert "1 of 3 candidates had no recorded error and were not judged" in extremes.says(e)
 
 
 def test_split_names_none_when_no_candidate_is_separated():
@@ -101,8 +111,12 @@ def test_a_returned_error_of_zero_counts_only_when_the_metric_is_exact():
     e = _one_group(_protocol(), cells)
     assert e["m"] == 1 and e["bound"] == pytest.approx(2.9 - NormalDist().inv_cdf(0.95) * 0.05)
     assert len(e["unrecorded"]) == 2
-    assert "one candidate, no selection" in extremes.says(e)
+    # the two left out are said, so "one candidate" never reads as the study's only one
+    assert "one candidate judged, no selection" in extremes.says(e)
+    assert extremes.unrecorded_words(e) == "2 of 3 candidates had no recorded error and were not judged"
+    assert extremes.unrecorded_words(e) in extremes.says(e)
     exact = _one_group(_protocol(exact=True), cells)
+    assert extremes.unrecorded_words(exact) == "" and "not judged" not in extremes.says(exact)
     assert exact["bound"] == pytest.approx(3.3) and exact["m"] == 3
 
 

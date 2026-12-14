@@ -1516,14 +1516,16 @@ def _extreme_measured(entry: dict[str, Any], kind: str, many: bool, percent: boo
     "at least" / "at most" its bound."""
     if entry.get("how") is None:
         raise _Unfilled(f"FI has no value of it there: {entry.get('why') or 'no candidate'}")
+    left = _extremes.unrecorded_words(entry)
     if entry["how"] == "split":
         return Measured(entry["value"], "interval", entry["low"], entry["high"],
-                        "95% interval of the candidate picked on a separate sample")
+                        "95% interval of the candidate picked on a separate sample", note=f" ({left})" if left else "")
     word = "at least" if entry["how"] == "at_least" else "at most"
     if entry.get("m") == 1:
-        how = "one candidate"
+        how = "one candidate judged" if left else "one candidate"
     else:
         how = f"the {kind} of {entry.get('m')} candidates judged together" + (" over the settings" if many else "")
+    how += f"; {left}" if left else ""
     shown = sig(entry["bound"] * (100.0 if percent else 1.0), 4) + ("%" if percent else "")
     return Measured(entry["bound"], "words", words=f"{word} {shown}", note=f" ({how})")
 
@@ -1532,16 +1534,20 @@ def _extreme_value(rec: Records, key: Key) -> Measured | None:
     """A key on a result the plan declares largest or smallest, from FI's own value (core/extremes.py): a plain key reads
     the group its settings name (several groups: one value over all their candidates, always "at least" / "at most");
     ``| max`` (``| min`` for a smallest) is that value over the settings marked =each; ``| range`` the range of FI's
-    values of those settings; ``| argmax`` (``| argmin``) where the candidate FI reports over them is. ``None`` for a form
-    read as for any result (:data:`_EXTREME_AS_BEFORE`), for ``| max_abs`` (unchanged) and for a key that names one value
-    of an axis the result is the largest over (that setting's own value, as for any result)."""
+    values of those settings; ``| argmax`` (``| argmin``) where the candidate FI reports over them is. A key that names one
+    value of an axis the result is the largest over reads the candidates at that value only (:func:`core.extremes.within`):
+    "the largest at one method" is the largest of that method's candidates, never the mean of its runs, which for runs at
+    different designs is the value of no design. ``None`` for a form read as for any result (:data:`_EXTREME_AS_BEFORE`);
+    ``| max_abs`` is refused (the largest absolute value of a largest or a smallest is not FI's value of either)."""
     entry = rec.extremes().get(key.metric) or {}
     kind = str(entry.get("kind") or "largest")
-    if key.form in _EXTREME_AS_BEFORE or key.reducer == "max_abs":
+    if key.form in _EXTREME_AS_BEFORE:
         return None
+    if key.reducer == "max_abs":
+        raise _Unfilled(f"{key.metric} is the {kind} of several candidates: FI gives its {kind} (| "
+                        f"{'max' if kind == 'largest' else 'min'}), not the largest absolute value")
     over = set(entry.get("over") or []) & set(entry.get("axes") or [])
-    if any(p.kind == "value" and a in over for a, p in key.where.items()):
-        return None  # one value of an axis it is the largest over: that setting's own value, read as for any result
+    fixed = {a: p.value for a, p in key.where.items() if p.kind == "value" and a in over}
     if key.form not in _EXTREME_FORMS:
         raise _Unfilled(f"{key.metric} is the {kind} of several candidates: FI gives its value ({', '.join(_EXTREME_FORMS)}),"
                         f" not a {key.form}")
@@ -1552,9 +1558,18 @@ def _extreme_value(rec: Records, key: Key) -> Measured | None:
     keys = _extremes.matching(entry, picks)
     if not keys:
         raise _NoNumbers(f"FI has no value of {key.metric} at that setting")
+
+    def one_of(group_keys: list[str]) -> dict[str, Any]:
+        """FI's value over the candidates of ``group_keys`` (at the named values of ``over`` only, when the key names any)."""
+        if fixed:
+            got = _extremes.within(entry, group_keys, fixed)
+            if not got.get("candidates"):
+                raise _NoNumbers(f"FI has no candidate of {key.metric} at {_setting_words(fixed)}")
+            return got
+        return entry["groups"][group_keys[0]] if len(group_keys) == 1 else _extremes.union(entry, group_keys)
+
     if not key.reducer:
-        one = entry["groups"][keys[0]] if len(keys) == 1 else _extremes.union(entry, keys)
-        return _extreme_measured(one, kind, len(keys) > 1, key.percent)
+        return _extreme_measured(one_of(keys), kind, len(keys) > 1, key.percent)
     top = "max" if kind == "largest" else "min"
     if key.reducer == "count_where":
         raise _Unfilled(f"{key.metric} is the {kind} of several candidates: FI does not count settings by it against a "
@@ -1563,18 +1578,19 @@ def _extreme_value(rec: Records, key: Key) -> Measured | None:
         if key.reducer != top:
             raise _Unfilled(f"{key.metric} is a {kind}; FI gives its {kind} over settings (| {top}), not its "
                             f"{'smallest' if top == 'max' else 'largest'}")
-        return _extreme_measured(_extremes.union(entry, keys), kind, len(keys) > 1, key.percent)
+        return _extreme_measured(_extremes.within(entry, keys, fixed, select=False) if fixed else _extremes.union(entry, keys),
+                                 kind, len(keys) > 1, key.percent)
     if key.reducer in ("argmax", "argmin"):
         if key.reducer != "arg" + top:
             raise _Unfilled(f"{key.metric} is a {kind}; FI says where its {kind} is (| arg{top})")
-        one = _extremes.union(entry, keys)
+        one = _extremes.within(entry, keys, fixed, select=False) if fixed else _extremes.union(entry, keys)
         if one.get("how") is None:
             raise _Unfilled(f"FI has no value of it there: {one.get('why') or 'no candidate'}")
         at = dict((one.get("winner") or {}).get("at") or {})
         return Measured(one["value"], "words", words=f"at {_setting_words(at)}",
                         note=" (picked on the same data)" if one.get("same_data") else "")
     if key.reducer == "range":
-        groups = [entry["groups"][k] for k in keys]
+        groups = [one_of([k]) for k in keys]
         if any(g.get("how") is None for g in groups):
             empty = [k for k, g in zip(keys, groups) if g.get("how") is None]
             raise _Unfilled(f"FI has no value of {key.metric} at {'; '.join(empty)}")

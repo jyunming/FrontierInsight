@@ -252,5 +252,26 @@ def test_a_precision_target_on_a_declared_largest_is_held_to_its_reported_candid
     root = _write_cells(tmp_path, _top_cells())
     got = trial_table.per_setting_precision(root, "peak_yield", 0.05, protocol=_TOP_PLAN)
     assert got is not None and got["settings"] == 2 and got["met"] == 2
-    assert got["widest"] == pytest.approx(1.96 * 0.01)
+    assert got["widest"] == pytest.approx(NormalDist().inv_cdf(1 - 0.05 / 2) * 0.01)  # z over its 2 candidates
     assert trial_table.per_setting_precision(root, "peak_yield", 0.001, protocol=_TOP_PLAN)["met"] == 0
+
+
+def test_a_precision_target_on_an_at_least_bound_uses_the_distance_the_bound_is_reported_at(tmp_path: Path) -> None:
+    # Ten candidates judged together: the reported bound sits z_m x se below its point (z_10 = 2.576), not 1.96 x se, so a
+    # target between the two is not met.
+    cells = [{"cell": {"temperature": 300}, "key": "temperature=300", "planned": 10, "ok": 10, "failed": 0,
+              "metrics": {"peak_yield": {"values": [1.0 + 0.001 * i for i in range(10)], "trials": list(range(10))},
+                          "peak_yield_error": {"values": [0.012] * 10, "trials": list(range(10))},
+                          "peak_yield_design_steps": {"values": [float(i) for i in range(10)], "trials": list(range(10))}}}]
+    plan = {"grid": {"temperature": [300]}, "metrics": [{"id": "peak_yield", "kind": "largest", "over": ["run"],
+                                                         "estimand": "e", "unit": "u"}]}
+    root = _write_cells(tmp_path, cells)
+    got = trial_table.per_setting_precision(root, "peak_yield", 0.025, protocol=plan)
+    z10 = NormalDist().inv_cdf(1 - 0.05 / 10)
+    assert got["widest"] == pytest.approx(z10 * 0.012) and got["met"] == 0
+
+
+def test_the_method_words_of_a_declared_largest_say_the_candidates_left_out_for_no_recorded_error() -> None:
+    entry = {"how": "at_least", "m": 1, "unrecorded": [{"runs": [1]}]}
+    assert "1 of 2 candidates had no recorded error and were not judged" in trial_table.how_words(entry)
+    assert "not judged" not in trial_table.how_words({"how": "at_least", "m": 1, "unrecorded": []})
