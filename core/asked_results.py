@@ -78,6 +78,8 @@ def table(rec: Any, asked: list[dict[str, str]], protocol: dict[str, Any] | None
         axes = [(rec.real(k), p.value) for k, p in where if p.kind == "value" and rec.real(k) in varied
                 and len(rec.values_of(a["metric"], rec.real(k))) > 1]
         label = _rbs.plain_label(protocol, a["metric"], _plain(a["name"]))
+        said = _values.design_label(rec, got.key)  # which design its rows ran at, from FI's record (``design_from``)
+        label += f", {said}" if said else ""
         setting = ", ".join(f"{_plain(rec.label(axis))} = {value}" for axis, value in axes)
         rows.append((_cell(label), _values.placeholder(got.key), _cell(setting)))
     if not rows:

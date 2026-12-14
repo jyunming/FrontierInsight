@@ -2043,9 +2043,13 @@ the record. The rules above still hold, with these differences:
   names holds one JSON object per line; those with `"event": "evaluation"` are the evaluations in order (`n`, `stage`,
   `start`, `design`, `objective`, `constraints`, `feasible`, `status`). Draw the best objective found so far against
   the evaluation number (one line per starting point, `start`), and a table of the baseline against the best design.
-  When the plan has a coarse scan (`optimisation.grid`), `FI_TRIALS` names its per-setting results as described above,
-  each setting run again by FI at the best design found for its alternative where it could (FI's own tables say which
-  rows stay at the starting design): draw them as a map (a condition held fixed that the scan compares is one of its axes: report the study across it). Its `RESULT_JSON` reports the best design, its objective, the baseline's and the improvement,
+  When the plan has a coarse scan (`optimisation.grid`), `FI_TRIALS` names its per-setting results as described above.
+  Each setting's entry of the search's record says which design it ran at, in `design_from` (FI's small run has none:
+  read it with `.get("design_from") or {}`): `"at"` is `"start"` (the starting design, with
+  `"why"`), `"best"` (the best design found for `"alternative"`), `"scanned"` or `"code"`, and `"says"` is FI's words
+  for it. A series drawn from those entries carries their `design_from["says"]` word for word in its legend or axis
+  label when it is not empty. Each `"event": "evaluation"` line of the ledger carries `level`: the compared
+  alternative that evaluation searched. Draw the per-setting results as a map (a condition held fixed that the scan compares is one of its axes: report the study across it). Its `RESULT_JSON` reports the best design, its objective, the baseline's and the improvement,
   read from that file; a best of null means no design met every limit, and it says so. It never writes either file.
 - Before the analysis runs, FI checks the best design at finer numerical settings: `best["check"]` holds `"says"`
   (one plain sentence: report THIS, in its words, never the internal `"verdict"` code, which is only for branching),
@@ -6856,6 +6860,11 @@ def _place_figures(markdown: str, state: QuestState, *,
     records = state.get("figure_records") or {}
     credits = {Path(str(c.get("file") or "")).name: c for c in state.get("figure_credits") or [] if isinstance(c, dict)}
     n_seeds = _replicate_seed_count(state)
+    from . import analysis_figures as _analysis_figures
+    from . import results_by_setting as _rbs
+
+    # FI's sentence of which design the rows are at, for the figures the analysis drew (not FI's own search figures).
+    design = _rbs.figure_design_note(Path(state["quest_root"])) if state.get("quest_root") else ""
     lines = text.split("\n")
     setups = [name for name in _setup_flow.figures(state.get("quest_root")) if name in numbers]
     by_number = sorted(numbers.items(), key=lambda kv: kv[1])
@@ -6867,7 +6876,8 @@ def _place_figures(markdown: str, state: QuestState, *,
         caption = (_caption_safe(_setup_flow.caption_for(state.get("quest_root"), name)) if name in setups else
                    _figure_caption_text(name, records.get(name), n_seeds=n_seeds, facts=facts, credit=credits.get(name),
                                         calls=(_figure_claims.load_calls(state["quest_root"], Path(name).stem)
-                                               if state.get("quest_root") else None)))
+                                               if state.get("quest_root") else None),
+                                        design="" if _analysis_figures.is_search_figure(name) else design))
         at = _figure_insertion_line(lines, number, stems[number])
         said = _figure_minimum_sentence(lines, number, name, state)
         plan.append((at, number, f"![**Figure {number}.** {caption}](figures/{name})", said))
@@ -7265,7 +7275,7 @@ def _note_from_calls(calls: dict[str, Any]) -> list[str]:
 
 def _figure_caption_text(
     name: str, record: dict[str, Any] | None, *, n_seeds: int | None, facts: dict[str, str] | None = None,
-    credit: dict[str, Any] | None = None, calls: dict[str, Any] | None = None,
+    credit: dict[str, Any] | None = None, calls: dict[str, Any] | None = None, design: str = "",
 ) -> str:
     """The caption FI writes for a figure, from its own records only: what each panel that draws data is (its axes: what
     it plots against what, as the saved figure's axis labels say), the series it draws when there are at most five (one
@@ -7273,7 +7283,9 @@ def _figure_caption_text(
     title, quoted, else by its axis labels) and the line styles (``facts``, :func:`core.figure_facts.facts`), and whether
     a line is a mean over seeds. A script's title is free text and is quoted only in the layout sentence, as the figure
     shows it. A sourced figure (``credit``) says where it is from. Never empty: with no record at all, the file's own name
-    describes it."""
+    describes it. ``design``: in a search study whose rows are not all at the best design found, FI's sentence of which
+    design they are at (:func:`core.results_by_setting.figure_design_note`); the caption of a figure the analysis drew
+    itself ends with it, since which rows it drew cannot be told from its record."""
     stem = " ".join(Path(name).stem.replace("_", " ").replace("-", " ").split()) or "the figure"
     if credit:
         what = _caption_words(credit.get("caption"), 200) or stem
@@ -7367,6 +7379,8 @@ def _figure_caption_text(
         parts.append(f"Each line is the mean of {mean_of} seeds, shaded with its 95% confidence interval.")
     elif single_seed is not None:
         parts.append(f"Shows {_single_seed_note(single_seed, n_seeds)}.")
+    if design:
+        parts.append(design.strip())
     return _caption_safe(" ".join(parts))
 
 

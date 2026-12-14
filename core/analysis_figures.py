@@ -24,8 +24,9 @@ What the writer of ``experiment.py`` (``core/analysis_frame.py``) calls, all of 
 
 Standard library only, with matplotlib read when a figure is drawn and nothing of FI's imported, so this file's text can be
 carried into the quest's code folder the way ``core/frame_table.py`` is; the house style (``core/plot_style.py``) is already
-on matplotlib in the quest's interpreter, so every figure here is drawn in it without naming a colour or a font. The two small
-rules copied from ``core/optimise_search.py`` (``level_key``, ``level_says``) are held equal to it by the tests."""
+on matplotlib in the quest's interpreter, so every figure here is drawn in it without naming a colour or a font. The three small
+rules copied from ``core/optimise_search.py`` (``level_key``, ``level_says``, ``design_says``), and ``_short`` from
+``core/frame_figure.py``, are held equal to them by the tests."""
 
 from __future__ import annotations
 
@@ -45,6 +46,13 @@ LEDGER_FILE = os.path.join("raw", "optimisation_ledger.jsonl")
 PROGRESS_FILE = "search_progress.png"
 BEST_VS_BASELINE_FILE = "search_best_vs_baseline.png"
 SCAN_FILE = "search_scan_map.png"
+
+
+def is_search_figure(name: str) -> bool:
+    """Whether the figure file ``name`` is one of FI's own figures of a search (:func:`search_figures`), the scan map's
+    further figures (``search_scan_map_2.png``, ...) included."""
+    stem = os.path.splitext(os.path.basename(str(name)))[0]
+    return stem in (PROGRESS_FILE[:-4], BEST_VS_BASELINE_FILE[:-4]) or stem.startswith(SCAN_FILE[:-4])
 
 
 # ---- the runtime guard ------------------------------------------------------------------------------------------------------
@@ -321,12 +329,61 @@ def _declared_record(spec: dict[str, Any], table: Any, out_dir: str, file: str, 
     return got
 
 
+class _BodyReads:
+    """The table as a figure is given it (the body's argument and ``fig.table``): every attribute and call is the table's
+    own, and each read of a result at a setting by the body is kept (``_fi_read_at``: result id -> the setting keys it
+    read it at), so FI words the figure from the rows its body read, not from every row of the study, nor from the rows
+    FI's own check of the drawn values looked at (a read from the drawing calls' file, :data:`_FRAME_FILES`, is not kept)."""
+
+    #: The reads of one result at one setting (``name, key``), of two results at one setting (``name_a, name_b, key``) and
+    #: of the levels of a factor of one result at one setting (``name, factor, key``).
+    ONE = frozenset({"values", "trials", "sd", "quantile", "n", "mean", "interval", "coverage", "bias", "bias_dropped",
+                     "level_means", "level_rows", "per_level", "undefined", "levels"})
+    TWO = frozenset({"paired", "correlation"})
+    _NAMES = ("name", "name_a", "name_b")
+
+    def __init__(self, table: Any) -> None:
+        object.__setattr__(self, "_fi_table", table)
+        object.__setattr__(self, "_fi_read_at", {})
+
+    def __getattr__(self, name: str) -> Any:
+        got = getattr(self._fi_table, name)
+        if not callable(got) or name not in self.ONE | self.TWO:
+            return got
+        at = self._fi_read_at
+        two = name in self.TWO
+        params = ("name_a", "name_b", "key") if two else ("name", "factor", "key") if name == "levels" else ("name", "key")
+
+        def read(*args: Any, **kwargs: Any) -> Any:
+            caller = os.path.basename(sys._getframe(1).f_code.co_filename)
+            # A read by keyword is a read like a positional one. The table's reads are wrapped (``*args``), so the signature
+            # cannot name the arguments: they are named here, in the order the table's reads take them.
+            bound = dict(zip(params, args))
+            bound.update(kwargs)
+            names, key = [bound[n] for n in self._NAMES if n in bound], bound.get("key")
+            if key is not None and caller not in _FRAME_FILES:
+                for one in names:
+                    at.setdefault(str(one), set()).add(str(key))
+            return got(*args, **kwargs)
+
+        return read
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        setattr(self._fi_table, name, value)
+
+
+#: The files of FI's drawing calls (``core/frame_figure.py``, carried as ``code/fi_figure_calls.py``): their reads of the
+#: table check the drawn values, and are no read of the figure's.
+_FRAME_FILES = frozenset({"frame_figure.py", "fi_figure_calls.py"})
+
+
 def _draw_one(spec: dict[str, Any], body: Any, table: Any, out_dir: str, plan: dict[str, Any] | None = None,
               derived: Any = None) -> dict[str, Any]:
     """Draw one declared figure. A fault of the model's body is ``failed`` / ``refused`` (its repair); a fault of FI's own lines
     (making the figure, handing it over, the folder) is ``fi_fault`` and is never sent to the model."""
     fid, file = str(spec.get("id")), str(spec.get("file") or "%s.png" % spec.get("id"))
     plt = fig = None
+    reads = _BodyReads(table) if table is not None else None  # the rows the body reads: the words of which design they are at
     try:
         _remove(out_dir, file)
         _remove_calls(file)  # the call record of an earlier run goes with its figure
@@ -334,7 +391,7 @@ def _draw_one(spec: dict[str, Any], body: Any, table: Any, out_dir: str, plan: d
             return _outcome(fid, file, "not_written")
         name = getattr(body, "__name__", "figure_%s" % fid)
         plt, fig, axes = _new_figure(spec.get("panels") or 1)
-        handle = _figure_handle(axes, spec, file, plan, table)
+        handle = _figure_handle(axes, spec, file, plan, reads if reads is not None else table)
         if _has_calls(handle):
             handle.fig = fig  # the drawing calls clear a title the body put over the figure
         reset = getattr(table, "reset_reads", None)
@@ -351,7 +408,7 @@ def _draw_one(spec: dict[str, Any], body: Any, table: Any, out_dir: str, plan: d
     try:
         try:
             with _guard(name, plt) as did:
-                body(handle, table)
+                body(handle, reads if reads is not None else table)
         except FigureMisuse as err:
             return _outcome(fid, file, "refused", str(err))
         except Exception as err:
@@ -395,7 +452,8 @@ def _draw_one(spec: dict[str, Any], body: Any, table: Any, out_dir: str, plan: d
             add_references = getattr(handle, "add_plan_references", None)  # the plan's reference lines the body left out
             if callable(add_references):
                 add_references()
-            handle.finish((plan or {}).get("labels") or {}, (plan or {}).get("result_info") or {},
+            labels = _design_labels(plan or {}, reads._fi_read_at if reads is not None else None)
+            handle.finish(labels, (plan or {}).get("result_info") or {},
                           {k: (plan or {}).get(k + "_scale") for k in ("x", "y")})
         panel_record = _set_panel_titles(handle, axes, spec.get("labels") or {})
         try:
@@ -633,14 +691,60 @@ def _plan_for(spec: dict[str, Any], namespace: Any, table: Any) -> dict[str, Any
             continue
         references["%s_nominal" % ident] = {"value": float(level), "fixed": True,
                                             "label": "Nominal level of %s = %s" % (labels.get(str(ident), str(ident)), _number_text(level))}
+    # Which design the rows ran at (FI's record of the trials, ``design_from``), for each result the search watches: the
+    # words go after its axis and legend label when the figure is finished (:func:`_design_labels`), from the rows the
+    # figure read, so they are never worked out from rows it did not draw.
+    key_of = getattr(table, "_key_of", None)
+    design: dict[str, list[Any]] = {}
+    for c in (getattr(table, "_cells", None) or []):
+        entry = c.get("design_from") if isinstance(c, dict) and c.get("level") is None else None
+        if isinstance(entry, dict):
+            key = key_of(c) if callable(key_of) else c.get("key")
+            for name in entry.get("results") or ():
+                design.setdefault(str(name), []).append((str(key), entry))
     derived = _from(namespace, "DERIVED", {})
     declared_refs = _from(namespace, "REFERENCES", {})
     kinds = {str(k): str(v["kind"]) for k, v in (declared_refs.items() if isinstance(declared_refs, dict) else [])
              if isinstance(v, dict) and v.get("kind")}  # the plan's kind of each reference: names FI's line for it
     return {"settings": settings, "series_ids": series_ids, "references": references, "labels": labels,
-            "result_info": info, "reference_kinds": kinds,
+            "result_info": info, "reference_kinds": kinds, "design": design,
             **{k: spec[k] for k in ("x_scale", "y_scale") if spec.get(k) in ("linear", "log")},
             "fallback": bool(spec.get("fallback")), "derived_ids": [str(k) for k in derived] if isinstance(derived, dict) else []}
+
+
+def _design_labels(plan: dict[str, Any], read: dict[str, Any] | None = None) -> dict[str, Any]:
+    """The plan's labels with FI's words of which design the rows ran at after the label of each result the search watches
+    (``plan["design"]``, :func:`design_says`): from the rows the figure's body read of it (``read``: result id -> setting
+    keys, :class:`_BodyReads`), else, when it read none of them, every row of the study. The label is the plan's, else the
+    short form of its description, else "value", with its unit, as the frame names an axis; the id is never a label."""
+    labels = dict(plan.get("labels") or {})
+    info = plan.get("result_info") or {}
+    for ident, rows in (plan.get("design") or {}).items():
+        seen = (read or {}).get(ident)
+        drawn = [entry for key, entry in rows if key in seen] if seen else []
+        drawn = drawn or [entry for _key, entry in rows]  # read at no row of the record: every row of the study
+        said = design_says(drawn)
+        if not said:
+            continue
+        about = info.get(ident) if isinstance(info.get(ident), dict) else {}
+        plain = str(labels.get(ident) or _short(about.get("description")) or "value")
+        unit = about.get("unit")
+        if unit and str(unit) not in plain:
+            plain = "%s (%s)" % (plain, unit)
+        labels[ident] = "%s, %s" % (plain, said)
+    return labels
+
+
+def _short(description: Any) -> str:
+    """A short form of a plan description, as the frame names an axis (``core/frame_figure.py`` ``_short``, held equal to it
+    by the tests): up to its first stop, colon, semicolon or bracket, at most 48 characters."""
+    text = str(description or "").strip()
+    for stop in (".", ";", ":", "(", "\n"):
+        text = text.split(stop)[0]
+    text = text.strip(" ,")
+    if len(text) > 48:
+        text = text[:48].rsplit(" ", 1)[0].rstrip(" ,")
+    return text[:1].upper() + text[1:]
 
 
 def _has_calls(handle: Any) -> bool:
@@ -868,6 +972,30 @@ def level_key(level: Any) -> str:
 def level_says(level: Any) -> str:
     """The alternative in words (the rule of ``optimise_search.level_says``): empty for no alternative."""
     return ", ".join("%s = %s" % (k, v) for k, v in level.items()) if isinstance(level, dict) else ""
+
+
+def design_says(entries):
+    """The words FI puts after the label of a result whose rows ran at the designs ``entries`` say (``design_from`` of
+    each row): ``""`` when no row is at the starting design or at a best design found (a scan that maps the design, or
+    code that read none of the design variables: the plan's label stands)."""
+    got = [e for e in entries if isinstance(e, dict) and e.get("at") in ("start", "best")]
+    start = [e for e in got if e["at"] == "start"]
+    best = [e for e in got if e["at"] == "best"]
+    if start and best:
+        return (f"best design found at {len(best)} setting{'' if len(best) == 1 else 's'}, starting design at "
+                f"{len(start)}")
+    if best:
+        named = {json.dumps(e.get("alternative") or {}, sort_keys=True) for e in best}
+        if len(named) > 1:
+            return "at the best design found for each setting's alternative"
+        name = level_says(best[0].get("alternative") or {}) if isinstance(best[0].get("alternative"), dict) else ""
+        return f"at the best design found for {name}" if name else "at the best design found"
+    if start:
+        whys = {str(e.get("why") or "") for e in start}
+        if len(whys) > 1:
+            return "at the starting design"
+        return f"at the starting design ({whys.pop() or 'as the coarse scan ran it'})"
+    return ""
 
 
 def _read_record(root: str) -> dict[str, Any]:

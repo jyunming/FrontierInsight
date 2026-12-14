@@ -56,6 +56,7 @@ from typing import Any
 
 from . import in_run as _in_run
 from . import metric_spec as _metric_spec
+from . import optimise_search as _optimise_search
 from . import reference_values as _refs
 from . import results_by_setting as _rbs
 from . import stats as _stats
@@ -1758,6 +1759,9 @@ def _series_value(shown: str, rec: Records | None, prose: bool = False, typed_st
             text, numbers, inputs = _trend.trend_text(rec, body, True) if prose else _trend.trend_text(rec, body)
         else:
             text, numbers, inputs = _trend.comparison_text(rec, body)
+        tail = _series_design_tail(rec, shown, body)
+        if tail:  # which design the rows ran at, before the sentence's own stop
+            text = text[:-1] + tail + "." if text.endswith(".") else text + tail
         if prose:
             if typed_stop:
                 text = text[:-1] if text.endswith(".") else text
@@ -1768,6 +1772,63 @@ def _series_value(shown: str, rec: Records | None, prose: bool = False, typed_st
         return Value(shown, NOT_RECORDED, Hit(shown, str(why)))
     except Exception as why:  # noqa: BLE001 -- a statistic that cannot be worked out is a value FI does not hold, never a broken write
         return Value(shown, NOT_RECORDED, Hit(shown, f"the series could not be worked out ({type(why).__name__}: {why})"))
+
+
+def _design_entries(rec: Records, key: Key) -> list[dict[str, Any]]:
+    """Which design each row a key reads ran at (``design_from`` of FI's record, :func:`core.optimise_search.design_from`),
+    for a key that prints a value of a result the search watches; ``[]`` for any other key (a count, the plan's
+    reference, a setting picked by a reducer) or a record without it."""
+    if FORM_STATISTIC.get(key.form) in ("count", "reference") or key.reducer in ("argmin", "argmax", "count_where"):
+        return []
+    try:
+        cells = _matching(rec, key.where, key.metric)
+    except Exception:  # noqa: BLE001 -- a key whose rows cannot be listed says nothing of their design
+        return []
+    entries = [c.get(_optimise_search.DESIGN_FROM) for c in cells]
+    return [e for e in entries if isinstance(e, dict) and key.metric in (e.get("results") or ())]
+
+
+def _design_tail(rec: Records, key: Key) -> str:
+    """The words after a value whose rows ran at the starting design (:func:`core.optimise_search.design_tail`). A key
+    that compares (``| vs``, ``| ratio``, ``| diff``) reads the rows of its operand too: another quantity at the same
+    settings, or the same quantity at other settings."""
+    entries = _design_entries(rec, key)
+    if key.operand == "metric" and key.operand_metric:
+        entries += _design_entries(rec, replace(key, metric=key.operand_metric, op="", operand=""))
+    elif key.operand == "where" and key.operand_where:
+        entries += _design_entries(rec, replace(key, where=key.operand_where, op="", operand=""))
+    return _optimise_search.design_tail(entries)
+
+
+def _series_design_tail(rec: Records, shown: str, body: str) -> str:
+    """The words after a ``trend:`` or ``comparison:`` key's sentence: which design the rows of the quantities it reads
+    (:func:`metrics_read`) at the settings it names ran at (:func:`core.optimise_search.design_tail`)."""
+    where_text = body.split("|")[0].partition("@")[2]
+    try:
+        where = {rec.real(a): p for a, p in _where(where_text).items()}
+    except Exception:  # noqa: BLE001 -- a key FI cannot read names no rows
+        return ""
+    entries: list[dict[str, Any]] = []
+    for metric in sorted(metrics_read(shown)):
+        try:
+            cells = _matching(rec, where, metric)
+        except Exception:  # noqa: BLE001 -- not a quantity of the record, or no rows there
+            continue
+        entries += [e for e in (c.get(_optimise_search.DESIGN_FROM) for c in cells)
+                    if isinstance(e, dict) and metric in (e.get("results") or ())]
+    return _optimise_search.design_tail(entries)
+
+
+def design_label(rec: Records | None, text: str) -> str:
+    """The words FI puts after the label of the quantity the key ``text`` fills, saying which design its rows ran at
+    (:func:`core.optimise_search.design_says`); ``""`` when they say nothing or the key cannot be read."""
+    if rec is None:
+        return ""
+    try:
+        key = _in_axis_names(rec, parse(text[2:-2] if text.startswith("{{") else text))
+    except Exception:  # noqa: BLE001 -- a key FI cannot read names no rows
+        return ""
+    return _optimise_search.design_says(_design_entries(rec, key))
 
 
 def resolve(text: str, rec: Records | None, prose: bool = False, typed_stop: bool = False) -> Value:
@@ -1826,7 +1887,7 @@ def _resolve(text: str, rec: Records | None, prose: bool = False, typed_stop: bo
             raise _Unfilled("=each keeps settings apart for a reducer (min, max, range, ...); this key has none")
         if key.op == VS:
             words, nums = _versus(rec, key)
-            return Value(shown, words, numbers=nums, inputs=_inputs(rec, key))
+            return Value(shown, words + _design_tail(rec, key), numbers=nums, inputs=_inputs(rec, key))
         if key.reducer:
             measured, how = _reduce(rec, key)
             tail = "%" if key.percent else ""
@@ -1841,14 +1902,16 @@ def _resolve(text: str, rec: Records | None, prose: bool = False, typed_stop: bo
             else:
                 out = fmt(measured, key.form, key.percent and measured.kind != "words")
             out += measured.note
+            # the bare form (inside math) is the number alone: the design words go after it in the text only
             bare = out if how == "range" and measured.parts else fmt(measured, key.form, key.percent and measured.kind != "words", bare=True)
+            out += _design_tail(rec, key)
             return Value(shown, out, numbers=measured.parts or [measured.value], inputs=_inputs(rec, key), bare=bare)
         measured = _one(rec, key, key.where)
         if not key.op and not key.reducer and key.form in ("mean", "mean_ci", "ci", "pm"):
             _refuse_mean_over_changing_axis(rec, key)  # after the value, so a refusal that names the cause comes first
         if key.form == "sd" and not key.op:  # a spread is written with its own interval, as a mean's is
             measured = _measure(rec, key.metric, "sd_ci", key.form_arg, key.where)
-        out = fmt(measured, key.form, key.percent)
+        out = fmt(measured, key.form, key.percent) + _design_tail(rec, key)
         return Value(shown, out, numbers=[measured.value] + ([measured.lower, measured.upper] if measured.lower is not None else []),
                      inputs=_inputs(rec, key), bare=fmt(measured, key.form, key.percent, bare=True))
     except _Unfilled as why:

@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Any
 
 from core import in_run as _in_run
+from core import optimise_search as _optimise_search
 from core import stats as _stats
 from core.result_checks import left_out_by_record as _left_out_by_record
 
@@ -150,8 +151,9 @@ def summaries(cells: list[dict[str, Any]], proportions: Any = (), results: Any =
     """Each record of ``raw/trials.json`` as ``{"cell", "key", "level", "metrics": {name: summary}}`` (see
     :func:`summary`; ``proportions``: the ids the plan declares proportions, :func:`core.metric_spec.proportion_ids`;
     ``results``: the names the plan declares results, :func:`declared_results`, never a trial index), in the record's order, with the record's counts of runs (``planned``, ``ok``, ``failed``) when it
-    has them. A record with no metrics (the per-value records a study that compares values inside each run writes with
-    nothing in them) is kept, with an empty ``metrics``."""
+    has them, and which design it ran at in a search study (``design_from``, :func:`core.optimise_search.design_from`). A
+    record with no metrics (the per-value records a study that compares values inside each run writes with nothing in them)
+    is kept, with an empty ``metrics``."""
     out: list[dict[str, Any]] = []
     declared = {str(p) for p in proportions or ()}
     named = {str(r) for r in results or ()}
@@ -164,6 +166,8 @@ def summaries(cells: list[dict[str, Any]], proportions: Any = (), results: Any =
             "metrics": {}}
         entry.update({k: c[k] for k in ("planned", "ok", "failed")
                       if isinstance(c.get(k), int) and not isinstance(c.get(k), bool)})
+        if isinstance(c.get(_optimise_search.DESIGN_FROM), dict):  # which design a search study's row ran at
+            entry[_optimise_search.DESIGN_FROM] = dict(c[_optimise_search.DESIGN_FROM])
         for name, metric in c["metrics"].items():
             one = {**summary(_values(metric), str(name) in declared, str(name) not in named and _is_index(metric)),
                    **missing(metric)}

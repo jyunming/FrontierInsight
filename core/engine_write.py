@@ -717,6 +717,9 @@ class WriteStageMixin:
 
         _setup_schematic.place_quietly(self.quest_root, self._log)
         _setup_flow.place_quietly(self.quest_root, self._log)
+        # A search study whose trial record an earlier FI wrote (stored, or resumed after its run) gets which design each
+        # row ran at now, from FI's record of the pass at the best design, before the tables, values and captions read it.
+        _optimise.stamp_stored(self.quest_root, self._protocol_block(state), state.get("design"), self._log)
         await self._check_code_project()
         # A rewrite reads the paper on disk: what the page check moved to the supplement comes back first, so the writer
         # is given its own Limitations paragraphs and FI's parts as they were, and the next review decides again.
