@@ -14,7 +14,9 @@ The plan's protocol therefore declares ``metrics``. Each is a **MetricSpec**::
 ``id`` is the name the script uses for the number in ``RESULT_JSON``, at any depth. ``estimand`` and ``unit`` are required text:
 what the number actually estimates, and what one independent observation is -- a spec that only names an estimator (``kind``)
 without saying what it is an estimator *of* is refused, the same as a protocol missing any other thing a gate needs. ``kind`` is
-``proportion`` (a probability from trials that succeed or fail) or ``mean``. ``cluster`` names a list in ``RESULT_JSON`` aligned
+``proportion`` (a probability from trials that succeed or fail) or ``mean``; ``largest`` / ``smallest`` (the extreme of several
+candidates, with ``over`` naming what they are and an optional ``select_by``) is FI's own computation over the candidates
+(core/extremes.py), never one of the estimators below. ``cluster`` names a list in ``RESULT_JSON`` aligned
 with the values that gives each observation's cluster (``true`` means ``<id>_clusters``). ``paired`` says trial *i* of every
 setting used the same random numbers, so the settings are compared trial by trial. ``family`` is the set of comparisons a
 multiplicity correction covers.
@@ -53,9 +55,14 @@ from typing import Any
 from . import stats as _stats
 
 KINDS = ("proportion", "mean")
+#: A result that is the largest or the smallest of several candidates (designs, runs, or the values of a setting): a kind
+#: of its own, so a plan never has to write it as a mean of each run's largest. Kept apart from ``KINDS``, which every
+#: estimator here reads as "a mean or a proportion over every run"; FI computes the extreme itself (core/extremes.py).
+EXTREME_KINDS = ("largest", "smallest")
 # Plain words for "one measured number per run": the estimator is the mean over runs, so these read as `mean`.
 KIND_ALIASES = {"value": "mean", "measure": "mean", "measurement": "mean", "number": "mean", "scalar": "mean",
-                "average": "mean", "continuous": "mean", "numeric": "mean"}
+                "average": "mean", "continuous": "mean", "numeric": "mean",
+                "max": "largest", "maximum": "largest", "min": "smallest", "minimum": "smallest"}
 DEFAULT_FAMILY = "all"
 
 
@@ -77,9 +84,13 @@ def normalize(metrics: Any) -> tuple[list[dict[str, Any]] | None, str | None]:
         seen.add(ident)
         kind = str(item.get("kind") or "").strip().lower()
         kind = KIND_ALIASES.get(kind, kind)
-        if kind not in KINDS:
-            return None, (f"`protocol.metrics` entry `{ident}`: `kind` must be `proportion` (a share of runs that succeed) "
-                          f"or `mean` (a number measured once per run and averaged over runs; `value` is accepted for it)")
+        if kind not in KINDS + EXTREME_KINDS:
+            return None, (f"`protocol.metrics` entry `{ident}`: `kind` must be `proportion` (a share of runs that succeed), "
+                          f"`mean` (a number measured once per run and averaged over runs; `value` is accepted for it), "
+                          f"or `largest` / `smallest` (the largest or smallest of several candidates, with `over`)")
+        over, select_by, why = _extreme_parts(ident, kind, item)
+        if why:
+            return None, why
         # `estimand` and `unit` are what make a spec say what the number actually is (a probability of what,
         # over what population) rather than just which estimator function to call -- required, the same as
         # every other gate here (a config missing what protocol_check/oracle_check need is refused, not
@@ -96,8 +107,9 @@ def normalize(metrics: Any) -> tuple[list[dict[str, Any]] | None, str | None]:
             return None, f"`protocol.metrics` entry `{ident}`: `cluster` must be true, false, or the name of the list that holds each observation's cluster"
         exact = item.get("exact")
         if exact is not None and not isinstance(exact, bool):
-            return None, (f"`protocol.metrics` entry `{ident}`: `exact` must be true (a count or a share of counts: not an "
-                          "estimate) or false (a measurement)")
+            return None, (f"`protocol.metrics` entry `{ident}`: `exact` must be true (a number with no error at all: a "
+                          "count, a share of counts or a value computed exactly; for a largest or smallest, every candidate "
+                          "such a value) or false (a measurement)")
         paired = item.get("paired")
         if paired is not None and not isinstance(paired, bool):
             return None, f"`protocol.metrics` entry `{ident}`: `paired` must be true or false"
@@ -116,9 +128,13 @@ def normalize(metrics: Any) -> tuple[list[dict[str, Any]] | None, str | None]:
             given = given.strip() or None
         if given is not None and not isinstance(given, str):
             return None, f"`protocol.metrics` entry `{ident}`: `given` must be the id of a proportion metric"
-        entry = {k: v for k, v in item.items() if k != "given"} | {"id": ident, "kind": kind}
+        entry = {k: v for k, v in item.items() if k not in ("given", "over", "select_by")} | {"id": ident, "kind": kind}
         if given is not None:
             entry["given"] = given
+        if over:
+            entry["over"] = over
+        if select_by:
+            entry["select_by"] = select_by
         if item.get("known_value") is not None:
             known, why = _known_value(ident, item["known_value"])
             if known is None:
@@ -145,6 +161,51 @@ def normalize(metrics: Any) -> tuple[list[dict[str, Any]] | None, str | None]:
                 f"not `{m['given']}`"
             )
     return out, None
+
+
+def _extreme_parts(ident: str, kind: str, item: dict[str, Any]) -> tuple[list[str], str | None, str | None]:
+    """``(over, select_by, None)`` or ``([], None, why)``: what a ``largest`` / ``smallest`` metric is taken over (a list
+    of names: ``run``, ``design`` or a setting; one name is a list of one), and the result the run returns for the value
+    the candidate was picked on, when that is a separate sample. A null or empty ``over`` / ``select_by`` is left out (the
+    plan template shows both on every metric). Which names resolve is not checked here: the grid is not in reach."""
+    where = f"`protocol.metrics` entry `{ident}`: "
+    over = item.get("over")
+    if isinstance(over, str):
+        over = [over]
+    if over is None or over == []:
+        over = []
+    elif not isinstance(over, list) or not all(isinstance(x, str) and x.strip() for x in over):
+        return [], None, where + ("`over` must be a list of names: `run`, `design`, or the name of a setting of the "
+                                  "protocol, for what the candidates are")
+    over = list(dict.fromkeys(x.strip() for x in over))
+    select_by = item.get("select_by")
+    if isinstance(select_by, str):
+        select_by = select_by.strip() or None
+    if select_by is not None and (not isinstance(select_by, str) or select_by == ident):
+        return [], None, where + ("`select_by` must be the name the run returns for the value the candidate was picked "
+                                  "on, a different number from the one reported")
+    if kind in EXTREME_KINDS and not over:
+        return [], None, where + (f"a `{kind}` needs `over`: what it is the {kind} of, as a list of `run` (the runs of "
+                                  "one setting), `design` (the designs a run or a search tries) and settings of the "
+                                  "protocol")
+    if kind not in EXTREME_KINDS and (over or select_by):
+        return [], None, where + ("`over` and `select_by` belong to only a `largest` or `smallest`; a `mean` or a "
+                                  "`proportion` leaves them out")
+    return over, select_by, None
+
+
+#: What the plan is told about a result that is the largest or the smallest of several candidates (spliced into the plan
+#: request by the engine, after :data:`PLAN_RULE`). A plan could declare only `proportion` or `mean`, and a review step
+#: rewrote "the largest found" as the mean over runs of each run's largest: a different number.
+EXTREME_RULE = (
+    "A result that is the largest or the smallest of several candidates (the best design a search found, the worst "
+    "case over the runs, the highest value over a set of methods) has `kind` `largest` or `smallest`, never a `mean`: "
+    "the mean over runs of each run's largest is a different number. Such a metric also says in `over` what the "
+    "candidates are: `run` (the runs of one setting), `design` (the designs a run or a search tries) and/or the name of "
+    "a setting of the protocol; each setting it does not name gets its own value. When the study picks the candidate "
+    "on one sample and measures it again on a separate one, `select_by` names the result the run returns for the value "
+    "it was picked on; leave `select_by` out when the pick and the reported value come from the same data."
+)
 
 
 #: The parts of a metric's ``known_value``: what FI needs to measure the reported uncertainty against the truth itself.
@@ -388,11 +449,18 @@ def multiplier_unstated(protocol: dict[str, Any] | None) -> list[str]:
     return out
 
 
+#: The optional parts of a metric that :func:`repair_parts` leaves off, rather than the metric, when they cannot be read.
+#: Tried in this order, so a largest keeps its `over` when only its `select_by` or its `known_value` is at fault.
+_PARTS_LEFT_OFF = (("select_by",), ("over", "select_by"), ("known_value", "undefined_when"),
+                   ("known_value", "undefined_when", "select_by"), ("known_value", "undefined_when", "over", "select_by"))
+
+
 def repair_parts(metrics: Any) -> tuple[list[dict[str, Any]], list[tuple[str, str, str]], list[str]]:
     """``(the specs that pass, the metrics kept without a part, a sentence per metric left out)``: :func:`normalize`
     entry by entry, for a draft. A live plan declared one metric of a kind FI has no estimator for (`count`) beside valid
-    ones, and the strict check threw the whole list away with it. A metric whose ``known_value`` or ``undefined_when``
-    could not be read stays without that part; it is listed as ``(id, the parts left off, why)``, not as left out."""
+    ones, and the strict check threw the whole list away with it. A metric whose ``known_value``, ``undefined_when``,
+    ``over`` or ``select_by`` could not be read stays without that part (a mean that says what it is ``over`` stays a
+    mean); it is listed as ``(id, the parts left off, why)``, not as left out."""
     if isinstance(metrics, dict):
         metrics = [metrics]
     if not isinstance(metrics, list):
@@ -406,14 +474,16 @@ def repair_parts(metrics: Any) -> tuple[list[dict[str, Any]], list[tuple[str, st
     ]
     for item in ordered:
         clean, why = normalize(kept + [item])
-        if clean is None and isinstance(item, dict) and any(k in item for k in ("known_value", "undefined_when")):
-            # the metric stands without the part that could not be read; that part is said
-            bare = {k: v for k, v in item.items() if k not in ("known_value", "undefined_when")}
-            again, _ = normalize(kept + [bare])
+        for off in _PARTS_LEFT_OFF if clean is None and isinstance(item, dict) else ():
+            # the metric stands without the parts that could not be read, the fewest that let it stand; they are said
+            if not any(k in item for k in off):
+                continue
+            again, _ = normalize(kept + [{k: v for k, v in item.items() if k not in off}])
             if again is not None:
-                parts = " and ".join(f"`{k}`" for k in ("known_value", "undefined_when") if k in item)
+                parts = " and ".join(f"`{k}`" for k in off if k in item)
                 partial.append((str(item.get("id", "")), parts, why or ""))
                 clean = again
+                break
         if clean is None:
             dropped.append(why or "a `protocol.metrics` entry could not be checked")
         else:
@@ -668,7 +738,9 @@ def _source_hash() -> str:
     global _source_hash_value
     if _source_hash_value is None:
         digest = hashlib.sha256()
-        for path in (Path(__file__), Path(_stats.__file__)):
+        from . import extremes as _extremes
+
+        for path in (Path(__file__), Path(_stats.__file__), Path(_extremes.__file__)):
             try:
                 digest.update(path.read_bytes())
             except OSError:
@@ -677,9 +749,10 @@ def _source_hash() -> str:
     return _source_hash_value
 
 
-def _inputs_key(replicates: list[dict[str, Any]], specs: list[dict[str, Any]], declared_contrasts: list[Any]) -> str | None:
+def _inputs_key(replicates: list[dict[str, Any]], specs: list[dict[str, Any]], declared_contrasts: list[Any],
+                extremes: Any = None) -> str | None:
     try:
-        text = json.dumps([_source_hash(), replicates, specs, declared_contrasts], sort_keys=True, default=str)
+        text = json.dumps([_source_hash(), replicates, specs, declared_contrasts, extremes], sort_keys=True, default=str)
     except (TypeError, ValueError):
         return None
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
@@ -738,12 +811,44 @@ def statistics(
     contrasts: list[dict[str, Any]] = []
     unsupported: list[dict[str, str]] = []
     declared_contrasts = protocol.get("contrasts") if isinstance(protocol, dict) and isinstance(protocol.get("contrasts"), list) else []
-    key = _inputs_key(replicates, specs, declared_contrasts) if quest_root is not None else None
+    # A result declared largest or smallest is FI's own computation over its candidates, from FI's trial record
+    # (core/extremes.py); it is never bootstrapped as a mean, and two settings' values are compared by separation, not by a
+    # two-sample test.
+    extreme_specs = [s for s in specs if s["kind"] in EXTREME_KINDS]
+    specs = [s for s in specs if s["kind"] not in EXTREME_KINDS]
+    found_extremes: dict[str, Any] = {}
+    from . import extremes as _extremes
+
+    if extreme_specs and quest_root is not None:
+        from . import trial_table as _trial_table
+
+        cells = _trial_table._record(Path(quest_root))
+        found_extremes = _trial_table.extremes_of(cells, protocol) if cells else {}
+    key = _inputs_key(replicates, specs, declared_contrasts, found_extremes) if quest_root is not None else None
     kept = _kept_statistics(quest_root, key)
     if kept is not None:
         say("[evidence] statistics: the results are unchanged since they were last worked out; that answer is used")
         return kept
     any_prespecified = False
+    for spec in extreme_specs:
+        entry = found_extremes.get(spec["id"])
+        if not entry:
+            unsupported.append({"id": spec["id"], "reason": (
+                f"`{spec['id']}` is a declared {spec['kind']}: FI computes it from its own trial record, which is not in "
+                "reach here")})
+            continue
+        for label, g in (entry.get("groups") or {}).items():
+            if g.get("how") is None:
+                unsupported.append({"id": f"{spec['id']} @ {label}", "reason": str(g.get("why") or "no candidate")})
+                continue
+            # "at least" / "at most": the estimate is the bound FI reports; the point it comes from was picked on the same
+            # data, so it is kept under that name and never as the estimate
+            bound = g["how"] in ("at_least", "at_most")
+            estimates[f"{spec['id']} @ {label}"] = {
+                "estimate": g.get("bound") if bound else g["value"], "ci_lower": g.get("low"), "ci_upper": g.get("high"),
+                "how": g["how"], "m": g.get("m"), "estimator": f"declared_{spec['kind']}", "kind": spec["kind"],
+                "cluster": None, "paired": False, "says": _extremes.says(g),
+                **({"point_picked_on_the_same_data": g["value"]} if bound else {})}
     all_settings = [_settings(replicates, spec) for spec in specs]
     total_contrasts = 0
     for spec, found in zip(specs, all_settings):
@@ -842,12 +947,14 @@ def statistics(
             contrasts[i]["significant_after_holm"] = bool(p_adj < 0.05)
             contrasts[i]["comparisons_in_family"] = len(members)
     computed = {
-        "specs": [{k: v for k, v in s.items() if k in ("id", "estimand", "kind", "unit", "cluster", "paired", "family")} for s in specs],
+        "specs": [{k: v for k, v in s.items() if k in ("id", "estimand", "kind", "unit", "cluster", "paired", "family")}
+                  for s in specs + extreme_specs],
         "estimates": estimates,
         "contrasts": contrasts,
         "unsupported": unsupported,
-        "undeclared": undeclared(replicates, specs),
+        "undeclared": undeclared(replicates, specs + extreme_specs),
         "contrasts_prespecified": any_prespecified,
+        "compared_by_separation": [s["id"] for s in extreme_specs],
     }
     _keep_statistics(quest_root, key, computed)
     return computed

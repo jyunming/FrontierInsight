@@ -989,7 +989,8 @@ FI_ASKED_NAMES = ("why_missing",)
 
 def required_names(protocol: dict[str, Any] | None) -> list[str]:
     """The names, besides the declared results, that other parts of FI read from what a trial returns, so a trial must be
-    free to return them: the estimate, standard error (or variance) and interval ends of a metric's ``known_value`` (the
+    free to return them: the error, design record and selection value of a declared largest or smallest (core/extremes.py),
+    the estimate, standard error (or variance) and interval ends of a metric's ``known_value`` (the
     calibration check, :func:`core.trial_checks.truth_names`), every name the ``measure`` of a check that names a case uses
     (the oracle check calls the simulation on the case and reads them, :func:`core.oracle_check.case_of`), and the list of
     clusters a clustered metric names. They are diagnostics: read by the checks, never reported as results of the plan. A
@@ -1004,6 +1005,14 @@ def required_names(protocol: dict[str, Any] | None) -> list[str]:
         key = _metric_spec._cluster_key(spec)
         if key:
             out.append(key)
+    from . import extremes as _extremes
+
+    # What FI's value of a declared largest or smallest reads beside it (core/extremes.py): its error, its design record and
+    # the value it was picked on.
+    for spec in _extremes.declared(protocol):
+        out += [spec["id"] + _extremes.ERROR_SUFFIX, spec["id"] + _extremes.DESIGN_SUFFIX]
+        if spec["select_by"]:
+            out.append(spec["select_by"])
     declared = set(declared_names(protocol))
     return [n for n in dict.fromkeys(out) if n not in declared]
 

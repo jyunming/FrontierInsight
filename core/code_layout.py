@@ -588,6 +588,20 @@ SKILLS_FOLDER = "skills"
 FI_CORE_FOLDER = "fi_core"
 
 
+#: FI's value of each result the plan declares largest or smallest (core/extremes.py, written beside the analysis): the
+#: analysis draws it, the trials never read it. FI's only when it holds FI's text.
+_EXTREMES_HELPER = "fi_extremes.py"
+
+
+def _is_extremes_helper(path: Path) -> bool:
+    from . import extremes as _extremes
+
+    try:
+        return _extremes.is_helper(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError):
+        return False
+
+
 #: The names under ``code/`` the analysis FI writes may use (core/analysis_frame.py); only a file that holds FI's text is its.
 _ANALYSIS_PARTS = ("derive.py", "fi_figures.py", "fi_core")
 
@@ -630,6 +644,8 @@ def simulation_inputs(quest_root: Path | str, code: Path | None = None) -> list[
                 continue
             if parts in ((ANALYSIS_SCRIPT,), (TABLE_SCRIPT,)) or (len(parts) == 1 and parts[0] in FI_NOTES):
                 continue
+            if parts == (_EXTREMES_HELPER,) and _is_extremes_helper(path):
+                continue  # FI's value of a declared largest or smallest, read by the analysis only (core/extremes.py)
             if path.suffix == ".py" and parts[0] in _ANALYSIS_PARTS and _analysis_part(code_dir, "/".join(parts)):
                 continue  # the analysis FI writes (derive.py, its figure step, its formula calculator): a repair of it runs no trial again
             out.append(path)

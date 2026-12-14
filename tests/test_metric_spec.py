@@ -99,6 +99,80 @@ def test_a_metric_spec_is_checked_for_shape() -> None:
         assert expect in (ms.normalize(bad)[1] or ""), bad
 
 
+_PEAK = {"id": "peak_load", "estimand": "the largest load any tried design carries", "unit": "design"}
+
+
+def test_a_largest_or_smallest_is_declared_with_what_it_is_taken_over() -> None:
+    """A result that is the largest found was only declarable as `mean`, so a plan wrote it as a mean of each run's
+    largest: a different number. `largest` / `smallest` are kinds of their own, and each says `over` what candidates."""
+    good, why = ms.normalize([{**_PEAK, "kind": "Largest", "over": ["design", "run"], "select_by": "peak_load_screen"}])
+    assert why is None and good == [{**_PEAK, "kind": "largest", "over": ["design", "run"], "select_by": "peak_load_screen"}]
+    # one name is a list of one; plain synonyms read as the kind; a repeated name is kept once
+    one, why = ms.normalize([{**_PEAK, "kind": "minimum", "over": " run ", "select_by": None}])
+    assert why is None and one == [{**_PEAK, "kind": "smallest", "over": ["run"]}]
+    assert ms.normalize([{**_PEAK, "kind": "max", "over": ["design", "design"]}])[0] == [{**_PEAK, "kind": "largest", "over": ["design"]}]
+    # the plan template shows `over` and `select_by` on every metric, so null or empty ones on a mean are no fault
+    assert ms.normalize([{"id": "p", "kind": "mean", **_ESTIMAND_UNIT, "over": None, "select_by": ""}])[0] == [
+        {"id": "p", "kind": "mean", **_ESTIMAND_UNIT}]
+    assert ms.normalize([{"id": "p", "kind": "mean", **_ESTIMAND_UNIT, "over": []}])[0] == [{"id": "p", "kind": "mean", **_ESTIMAND_UNIT}]
+    # normalising twice gives the same spec
+    assert ms.normalize(good)[0] == good
+    for bad, expect in [
+        ([{**_PEAK, "kind": "largest"}], "needs `over`"),
+        ([{**_PEAK, "kind": "smallest", "over": []}], "needs `over`"),
+        ([{**_PEAK, "kind": "largest", "over": [3]}], "`over` must be"),
+        ([{**_PEAK, "kind": "largest", "over": ["run", " "]}], "`over` must be"),
+        ([{**_PEAK, "kind": "largest", "over": {"run": 1}}], "`over` must be"),
+        ([{**_PEAK, "kind": "largest", "over": ["run"], "select_by": 4}], "`select_by` must be"),
+        ([{**_PEAK, "kind": "largest", "over": ["run"], "select_by": "peak_load"}], "`select_by` must be"),
+        # a mean or a proportion that says what it is the largest over contradicts itself: asked again, not guessed
+        ([{"id": "p", "kind": "mean", **_ESTIMAND_UNIT, "over": ["run"]}], "only a `largest` or `smallest`"),
+        ([{"id": "p", "kind": "proportion", **_ESTIMAND_UNIT, "select_by": "p_screen"}], "only a `largest` or `smallest`"),
+        ([{**_PEAK, "kind": "median"}], "`largest`"),
+    ]:
+        assert expect in (ms.normalize(bad)[1] or ""), bad
+
+
+def test_a_largest_survives_the_plan_and_one_without_over_is_left_out_alone() -> None:
+    peak = {**_PEAK, "kind": "largest", "over": ["design"]}
+    design, error = plan.normalize_design({"hypothesis": "h", "protocol": {"grid": {"span_m": [2, 4]}, "metrics": [peak]}})
+    assert error is None and design["protocol"]["metrics"] == [peak]
+    assert plan.parse(plan.render("t", {}, design)).design["protocol"]["metrics"] == [peak]
+    mean = {"id": "p", "kind": "mean", **_ESTIMAND_UNIT}
+    kept, partial, dropped = ms.repair_parts([mean, {**_PEAK, "kind": "largest"}])
+    assert kept == [mean] and partial == [] and len(dropped) == 1 and "needs `over`" in dropped[0]
+    # a mean that says what it is `over` stays a mean, without it; a largest keeps its `over` when only `select_by` is at fault
+    kept, partial, dropped = ms.repair_parts([{**mean, "over": ["run"]}, {**_PEAK, "kind": "largest", "over": ["run"], "select_by": 4}])
+    assert kept == [mean, {**_PEAK, "kind": "largest", "over": ["run"]}] and dropped == []
+    assert [(i, p) for i, p, _why in partial] == [("p", "`over`"), ("peak_load", "`select_by`")]
+    # a part the old repair left off is still left off alone
+    kept, partial, dropped = ms.repair_parts([{**_PEAK, "kind": "largest", "over": ["run"], "undefined_when": 3}])
+    assert kept == [{**_PEAK, "kind": "largest", "over": ["run"]}] and [p for _i, p, _w in partial] == ["`undefined_when`"]
+
+
+def test_a_largest_is_not_read_as_a_mean_or_a_proportion_over_every_run() -> None:
+    """Until FI computes a declared extreme itself, the lists that mean "a mean or a proportion over every run" leave it
+    out: the extreme kinds are kept apart from ``KINDS``."""
+    from core import mc_error
+
+    protocol = {"metrics": [{**_PEAK, "kind": "largest", "over": ["design"]}, {"id": "p", "kind": "proportion", **_ESTIMAND_UNIT}]}
+    assert ms.KINDS == ("proportion", "mean") and set(ms.EXTREME_KINDS) == {"largest", "smallest"}
+    assert mc_error.mean_names(protocol) == frozenset({"p"}) and ms.proportion_ids(protocol) == frozenset({"p"})
+
+
+def test_the_plan_request_and_its_review_ask_for_a_largest_as_a_largest() -> None:
+    from core import engine_base
+
+    text = engine_base._PLAN_DIRECTIVE
+    assert "@@" not in text and ms.EXTREME_RULE in text
+    assert '"kind": "<proportion | mean | largest | smallest>"' in text and '"over":' in text and '"select_by":' in text
+    assert "never a `mean`" in ms.EXTREME_RULE and "`over`" in ms.EXTREME_RULE and "`select_by`" in ms.EXTREME_RULE
+    review = (Path(__file__).resolve().parents[1] / "agents" / "design_self_critique.md").read_text(encoding="utf-8")
+    assert "keeps `kind` `largest` or `smallest`" in review
+    # a metrics list asked again on its own is asked with the same kinds
+    assert "`largest` / `smallest`" in plan.PART_RULES["metrics"] and "`over`" in plan.PART_RULES["metrics"]
+
+
 def test_the_protocol_keeps_and_refuses_metrics_like_its_other_keys() -> None:
     design, error = plan.normalize_design({"hypothesis": "h", "protocol": {"metrics": [{"id": "p", "kind": "proportion", **_ESTIMAND_UNIT}]}})
     assert error is None and design["protocol"]["metrics"] == [{"id": "p", "kind": "proportion", **_ESTIMAND_UNIT}]
@@ -519,3 +593,30 @@ def test_statistics_are_worked_out_again_when_the_estimator_source_changed_and_t
     monkeypatch.setattr(ms, "_source_hash_value", "estimators changed")
     ms.statistics(one, PROTO, quest_root=tmp_path)
     assert len(calls) == 3
+
+
+def test_statistics_give_a_declared_largest_fis_value_and_no_two_sample_contrast(tmp_path: Path) -> None:
+    # The runs of each setting ran different designs: bootstrapping them as a mean, and testing two settings' means
+    # against each other, is the statistics of a different number.
+    protocol = {"metrics": [{"id": "peak_yield", "kind": "largest", "over": ["run"], **_ESTIMAND_UNIT}],
+                "grid": {"temperature": [300, 350]}}
+    cells = [{"cell": {"temperature": t}, "key": f"temperature={t}",
+              "metrics": {"peak_yield": {"values": [a, b], "trials": [0, 1]},
+                          "peak_yield_error": {"values": [0.01, 0.01], "trials": [0, 1]}}}
+             for t, a, b in ((300, 1.0, 2.0), (350, 4.0, 3.0))]
+    (tmp_path / "raw").mkdir()
+    (tmp_path / "raw" / "trials.json").write_text(json.dumps({"cells": cells}), encoding="utf-8")
+    reps = [{"_seed": 0, "by_temperature": {str(t): {"peak_yield": max(a, b), "peak_yield_values": [a, b]}
+                                             for t, a, b in ((300, 1.0, 2.0), (350, 4.0, 3.0))}}]
+    out = ms.statistics(reps, protocol, quest_root=tmp_path)
+    est = out["estimates"]["peak_yield @ temperature=300"]
+    # the estimate is the bound FI reports, never the point, which was picked on the same data
+    assert est["estimator"] == "declared_largest" and est["estimate"] == pytest.approx(est["ci_lower"]) and est["estimate"] < 2.0
+    assert est["point_picked_on_the_same_data"] == pytest.approx(2.0) and "at least" in est["says"]
+    assert est["how"] == "at_least" and est["ci_upper"] is None and est["m"] == 2
+    assert not any(k.endswith("peak_yield") for k in out["estimates"]), "never bootstrapped as a mean"
+    assert out["contrasts"] == [] and out["unsupported"] == [] and out["undeclared"] == []
+    assert out["compared_by_separation"] == ["peak_yield"]
+    # without FI's trial record in reach it is said, never estimated as a mean
+    bare = ms.statistics(reps, protocol)
+    assert bare["estimates"] == {} and "trial record" in bare["unsupported"][0]["reason"]

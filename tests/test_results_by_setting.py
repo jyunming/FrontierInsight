@@ -64,3 +64,68 @@ def test_the_dash_of_a_held_axis_is_written_for_latex() -> None:
     cut = rbs._slice(_two_part_built())[0]
     assert "–" in "".join(r[1] for r in cut.rows) and "–" not in rbs.latex(cut)
     assert " -- " in rbs.latex(cut)
+
+
+def test_a_declared_largest_gets_fis_value_per_group_not_a_mean_of_two_designs(tmp_path) -> None:
+    import json
+
+    # Two runs per setting at different designs (their returned design records differ): the mean of the two runs is the
+    # value of neither design, and the table printed it as the result.
+    cells = [{"cell": {"temperature": t}, "key": f"temperature={t}", "planned": 2, "ok": 2, "failed": 0,
+              "metrics": {"peak_yield": {"values": [a, b], "trials": [0, 1]},
+                          "peak_yield_error": {"values": [0.01, 0.01], "trials": [0, 1]},
+                          "peak_yield_design_steps": {"values": [3.0, 7.0], "trials": [0, 1]}}}
+             for t, a, b in ((300, 1.0, 2.0), (350, 4.0, 3.0))]
+    (tmp_path / "raw").mkdir()
+    (tmp_path / "raw" / "trials.json").write_text(json.dumps({"cells": cells}), encoding="utf-8")
+    protocol = {"grid": {"temperature": [300, 350]},
+                "metrics": [{"id": "peak_yield", "kind": "largest", "over": ["run"], "estimand": "e", "unit": "u"}]}
+    rows, built = rbs.from_quest(tmp_path, protocol)
+    assert built is not None
+    (table,) = [t for t in built.tables if t.value == "peak_yield"]
+    assert table.columns == ["temperature", "runs", "peak_yield", "how found"]
+    first = dict(zip(table.columns, table.rows[0]))
+    assert first["temperature"] == "300" and first["peak_yield"].startswith("at least 1.9") and "(point 2)" in first["peak_yield"]
+    assert "never a mean over runs" in table.caption
+    assert not [t for t in built.tables if t.value in ("peak_yield_error", "peak_yield_design_steps")]
+    assert [r["mean"] for r in built.rows if r["value"] == "peak_yield"] == [2.0, 4.0]
+    assert {r["metric"] for r in rows} == {"peak_yield"}
+
+
+def test_a_reference_the_plan_gives_a_declared_largest_is_said_not_dropped_silently(tmp_path) -> None:
+    import json
+
+    cells = [{"cell": {"temperature": t}, "key": f"temperature={t}", "planned": 2, "ok": 2, "failed": 0,
+              "metrics": {"peak_yield": {"values": [a, b], "trials": [0, 1]},
+                          "peak_yield_error": {"values": [0.01, 0.01], "trials": [0, 1]}}}
+             for t, a, b in ((300, 1.0, 2.0), (350, 4.0, 3.0))]
+    (tmp_path / "raw").mkdir()
+    (tmp_path / "raw" / "trials.json").write_text(json.dumps({"cells": cells}), encoding="utf-8")
+    protocol = {"grid": {"temperature": [300, 350]},
+                "metrics": [{"id": "peak_yield", "kind": "largest", "over": ["run"], "estimand": "e", "unit": "u",
+                             "reference": {"formula": "2.5", "kind": "value"}}]}
+    _rows, built = rbs.from_quest(tmp_path, protocol)
+    (table,) = [t for t in built.tables if t.value == "peak_yield"]
+    assert "reference" in table.caption and "`2.5`" in table.caption and "not compared" in table.caption
+    assert "not compared" in table.paper_caption
+
+
+def test_the_results_table_names_the_higher_designs_found_beside_a_split_pick(tmp_path) -> None:
+    import json
+
+    protocol = {"grid": {"temperature": [300, 350]},
+                "metrics": [{"id": "peak_yield", "kind": "largest", "over": ["run"], "estimand": "e", "unit": "u",
+                             "select_by": "pick_value"}]}
+    for second, higher in ((5.60, True), (5.01, False)):
+        root = tmp_path / str(second)
+        cells = [{"cell": {"temperature": 300}, "key": "temperature=300", "planned": 2, "ok": 2, "failed": 0,
+                  "metrics": {"peak_yield": {"values": [5.00, second], "trials": [0, 1]},
+                              "peak_yield_error": {"values": [0.05, 0.01], "trials": [0, 1]},
+                              "peak_yield_design_steps": {"values": [3.0, 7.0], "trials": [0, 1]},
+                              "pick_value": {"values": [6.0, 5.5], "trials": [0, 1]}}}]
+        (root / "raw").mkdir(parents=True)
+        (root / "raw" / "trials.json").write_text(json.dumps({"cells": cells}), encoding="utf-8")
+        _rows, built = rbs.from_quest(root, protocol)
+        (table,) = [t for t in built.tables if t.value == "peak_yield"]
+        how = dict(zip(table.columns, table.rows[0]))["how found"]
+        assert ("higher, among the designs found: 5.6 at temperature=300, run 1" in how) is higher, how

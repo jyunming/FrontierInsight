@@ -243,6 +243,10 @@ def _fi_whole_file(code_dir: Path, rel: str, text: str) -> bool:
             return text == Path(_search.__file__).read_text(encoding="utf-8")
         except OSError:
             return False
+    if rel == "fi_extremes.py":
+        from . import extremes as _extremes
+
+        return _extremes.is_helper(text)
     return False
 
 

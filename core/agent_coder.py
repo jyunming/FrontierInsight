@@ -97,7 +97,8 @@ def default_workdir(quest_root: Path | str, work_root: Path | None = None) -> Pa
 
 #: Files of ``code/`` FI writes itself (so the agent must not change them) when they are there, and folders whose whole
 #: content is FI's. Relative to ``code/``.
-FI_OWNED_FILES = ("run.py", "study.json", "fi_search.py", "README.md", "requirements.txt", "CHANGELOG.md", "METHODS.md")
+FI_OWNED_FILES = ("run.py", "study.json", "fi_search.py", "fi_extremes.py", "README.md", "requirements.txt", "CHANGELOG.md",
+                  "METHODS.md")
 FI_OWNED_DIRS = ("tests", "skills")
 #: Outside ``code/`` (host mode only) FI watches the rest of the quest folder: a CLI's own sandbox does not keep its
 #: file-writing tool inside the working folder on Windows (checked on a coding CLI: it wrote `../escape.txt` and a file

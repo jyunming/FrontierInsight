@@ -1032,8 +1032,11 @@ PART_RULES = {
                    "alternative way to treat the same data, giving a different number for the SAME result; a quantity the run "
                    "returns is a `protocol.metrics` entry, never a value here.",
     "metrics": "`protocol.metrics`: a list; each entry has an `id` (the name the script gives the number), a `kind` "
-               "(`proportion` or `mean`), an `estimand` (text: what the number estimates), a `unit` (text: what one "
-               "independent observation is) and, optionally, `exact` (`true` only when the number is a count, or a share of counts, "
+               "(`proportion`, `mean`, or `largest` / `smallest` for the largest or smallest of several candidates, which "
+               "also gives `over`: a list of `run`, `design` and settings, what the candidates are), an `estimand` (text: what "
+               "the number estimates), a `unit` (text: what one independent observation is) and, optionally, `select_by` (for "
+               "a largest or smallest picked on a separate sample: the name the run returns for the value it was picked on), "
+               "`exact` (`true` only when the number is a count, or a share of counts, "
                "so it is the same in every run; `false` or left out for a measurement or any value worked out with decimal arithmetic) and a `label` (the reader's name for the number: words, its "
                "symbol in $...$ and its unit, e.g. `Activation energy $E_a$ (kJ/mol)`).",
     "runs_per_setting": "`protocol.runs_per_setting`: a whole number of at least 1.",

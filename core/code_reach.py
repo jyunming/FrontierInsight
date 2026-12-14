@@ -215,9 +215,12 @@ class _Module:
 def _fis_heads() -> dict[str, str]:
     from . import skeleton as _skeleton
 
+    from . import extremes as _extremes
+
     return {_skeleton.RUNTIME_FILE: _skeleton.RUNTIME_HEAD,
             _skeleton.TABLE_FILE: _skeleton.TABLE_SOURCE[:60],
-            _skeleton.FIGURE_CALLS_FILE: _skeleton.FRAME_FIGURE_SOURCE[:60]}
+            _skeleton.FIGURE_CALLS_FILE: _skeleton.FRAME_FIGURE_SOURCE[:60],
+            _extremes.HELPER_FILE: _extremes.helper_text()[:60]}
 
 
 def _fis_files(code_dir: Path, rels: Any) -> set[str]:

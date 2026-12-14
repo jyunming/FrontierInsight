@@ -1353,7 +1353,7 @@ class RunChecksMixin:
 
         if bodies is not None:
             return self._frame_protocols_bodies(state, search, inside, bodies)
-        split = _e._SPLIT_PROTOCOL
+        split = _e._with_extremes_rule(_e._SPLIT_PROTOCOL, self._protocol_block(state))  # type: ignore[attr-defined]
         analysis = split[split.index("**experiment.py is the analysis.**"):split.index("If an outline is given")]
         head = ("## The experiment is two scripts, and FI runs the trials (execution.split_analysis is on)\n\n"
                 "FI itself runs every trial and keeps their record, so the record of what ran is never the simulation's own "

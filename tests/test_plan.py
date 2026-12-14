@@ -815,3 +815,19 @@ async def test_each_raw_answer_of_a_rewrite_is_kept_and_the_reason_for_a_retry_i
     assert kept == [no_hypothesis, good]
     said = (eng.fi_dir / "run.log").read_text(encoding="utf-8")
     assert "it is valid YAML but not a usable design, so the block alone is not asked for" in said
+
+
+@pytest.mark.asyncio
+async def test_a_largest_the_plan_declares_reaches_plan_md_as_written(tmp_path: Path) -> None:
+    """A metric of kind `largest` with `over` passes the plan step (the draft, its audit, the reading of the protocol)
+    and is in the plan file as the model wrote it, with no part left out."""
+    peak = {"id": "peak_load", "kind": "largest", "over": ["design"], "select_by": "peak_load_screen",
+            "estimand": "the largest load any tried beam carries", "unit": "a beam"}
+    share = {"id": "share_failed", "kind": "proportion", "estimand": "P(a beam fails)", "unit": "a beam"}
+    design = {"hypothesis": "a deeper beam carries a larger load", "method": "try several beam shapes per span",
+              "expected_outcome": "the peak load grows with depth",
+              "protocol": {"grid": {"span_m": [2, 4]}, "runs_per_setting": 20, "metrics": [peak, share]}}
+    eng = _engine(tmp_path, [_plan_reply(design), _audit_reply()])
+    await eng._node_plan({"topic": "beam loads", "iteration": 0})
+    written = plan.parse(plan.plan_path(eng.quest_root).read_text(encoding="utf-8")).design
+    assert written is not None and written["protocol"]["metrics"] == [peak, share]

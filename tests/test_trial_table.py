@@ -7,6 +7,7 @@ import asyncio
 import json
 import shutil
 from pathlib import Path
+from statistics import NormalDist
 from typing import Any
 
 import pytest
@@ -215,3 +216,87 @@ def test_several_trials_per_setting_that_agree_inside_each_setting_are_still_lef
     (tmp_path / "raw").mkdir()
     (tmp_path / "raw" / "trials.json").write_text(json.dumps({"cells": cells}), encoding="utf-8")
     assert trial_table.rows(tmp_path) == []
+
+
+# --- a result the plan declares the largest of several candidates (core/extremes.py) ----------------------------------
+
+_TOP_PLAN = {"grid": {"temperature": [300, 350]},
+             "metrics": [{"id": "peak_yield", "kind": "largest", "over": ["run"], "estimand": "e", "unit": "u"}]}
+
+
+def _top_cells() -> list[dict[str, Any]]:
+    # Two runs per setting that ran different designs (their design records differ): the mean of the two is the value of
+    # neither design.
+    return [{"cell": {"temperature": t}, "key": f"temperature={t}", "planned": 2, "ok": 2, "failed": 0,
+             "metrics": {"peak_yield": {"values": [a, b], "trials": [0, 1]},
+                         "peak_yield_error": {"values": [0.01, 0.01], "trials": [0, 1]},
+                         "peak_yield_design_steps": {"values": [3.0, 7.0], "trials": [0, 1]}}}
+            for t, a, b in ((300, 1.0, 2.0), (350, 4.0, 3.0))]
+
+
+def test_a_declared_largest_is_tabulated_as_fis_value_not_as_a_mean_over_runs(tmp_path: Path) -> None:
+    root = _write_cells(tmp_path, _top_cells())
+    table = trial_table.rows(root, protocol=_TOP_PLAN)
+    row = _row(table, "temperature=300", "peak_yield")
+    assert row["mean"] == pytest.approx(2.0), "the larger candidate, not the mean 1.5"
+    assert row["bound"] == pytest.approx(2.0 - NormalDist().inv_cdf(1 - 0.05 / 2) * 0.01)
+    assert row["method"].startswith("at least") and row["n"] == 2
+    assert {r["metric"] for r in table} == {"peak_yield"}, "its error and design record are not results of their own"
+    text = trial_table.markdown(table)
+    assert "at least 1.9" in text and "FI's own value" in text
+    # without the plan the same record is tabulated as before (a mean per setting)
+    assert _row(trial_table.rows(root), "temperature=300", "peak_yield")["mean"] == pytest.approx(1.5)
+
+
+def test_a_precision_target_on_a_declared_largest_is_held_to_its_reported_candidate(tmp_path: Path) -> None:
+    root = _write_cells(tmp_path, _top_cells())
+    got = trial_table.per_setting_precision(root, "peak_yield", 0.05, protocol=_TOP_PLAN)
+    assert got is not None and got["settings"] == 2 and got["met"] == 2
+    assert got["widest"] == pytest.approx(NormalDist().inv_cdf(1 - 0.05 / 2) * 0.01)  # z over its 2 candidates
+    assert trial_table.per_setting_precision(root, "peak_yield", 0.001, protocol=_TOP_PLAN)["met"] == 0
+
+
+def test_a_precision_target_on_an_at_least_bound_uses_the_distance_the_bound_is_reported_at(tmp_path: Path) -> None:
+    # Ten candidates judged together: the reported bound sits z_m x se below its point (z_10 = 2.576), not 1.96 x se, so a
+    # target between the two is not met.
+    cells = [{"cell": {"temperature": 300}, "key": "temperature=300", "planned": 10, "ok": 10, "failed": 0,
+              "metrics": {"peak_yield": {"values": [1.0 + 0.001 * i for i in range(10)], "trials": list(range(10))},
+                          "peak_yield_error": {"values": [0.012] * 10, "trials": list(range(10))},
+                          "peak_yield_design_steps": {"values": [float(i) for i in range(10)], "trials": list(range(10))}}}]
+    plan = {"grid": {"temperature": [300]}, "metrics": [{"id": "peak_yield", "kind": "largest", "over": ["run"],
+                                                         "estimand": "e", "unit": "u"}]}
+    root = _write_cells(tmp_path, cells)
+    got = trial_table.per_setting_precision(root, "peak_yield", 0.025, protocol=plan)
+    z10 = NormalDist().inv_cdf(1 - 0.05 / 10)
+    assert got["widest"] == pytest.approx(z10 * 0.012) and got["met"] == 0
+
+
+def test_the_method_words_of_a_declared_largest_say_the_candidates_left_out_for_no_recorded_error() -> None:
+    entry = {"how": "at_least", "m": 1, "unrecorded": [{"runs": [1]}]}
+    assert "1 of 2 candidates had no recorded error and were not judged" in trial_table.how_words(entry)
+    assert "not judged" not in trial_table.how_words({"how": "at_least", "m": 1, "unrecorded": []})
+
+
+def _split_cells(second: float) -> list[dict[str, Any]]:
+    # The pick (run 0, picked on the selection sample) is 5.00 +- 0.05; at 5.60 +- 0.01 run 1's design is confirmed above
+    # the pick's interval, at 5.01 it is level with it.
+    return [{"cell": {"temperature": 300}, "key": "temperature=300", "planned": 2, "ok": 2, "failed": 0,
+             "metrics": {"peak_yield": {"values": [5.00, second], "trials": [0, 1]},
+                         "peak_yield_error": {"values": [0.05, 0.01], "trials": [0, 1]},
+                         "peak_yield_design_steps": {"values": [3.0, 7.0], "trials": [0, 1]},
+                         "pick_value": {"values": [6.0, 5.5], "trials": [0, 1]}}}]
+
+
+_SPLIT_PLAN = {"grid": {"temperature": [300, 350]},
+               "metrics": [{"id": "peak_yield", "kind": "largest", "over": ["run"], "estimand": "e", "unit": "u",
+                            "select_by": "pick_value"}]}
+
+
+def test_the_table_names_the_higher_designs_found_beside_a_split_pick(tmp_path: Path) -> None:
+    root = _write_cells(tmp_path / "p2", _split_cells(5.60))
+    row = _row(trial_table.rows(root, protocol=_SPLIT_PLAN), "temperature=300", "peak_yield")
+    assert row["mean"] == pytest.approx(5.00)
+    assert "higher, among the designs found: 5.6 at temperature=300, run 1" in row["method"], row["method"]
+    assert "5.6 at temperature=300" in trial_table.markdown(trial_table.rows(root, protocol=_SPLIT_PLAN))
+    level = _write_cells(tmp_path / "n2", _split_cells(5.01))
+    assert "higher" not in _row(trial_table.rows(level, protocol=_SPLIT_PLAN), "temperature=300", "peak_yield")["method"]

@@ -585,3 +585,16 @@ def test_the_studys_own_analysis_split() -> None:
     assert not docker.send and "the study's analysis (experiment.py)" in docker.why
     # FI's own analysis keeps its split by evidence
     assert not small_run.analysis_split(stop).send
+
+
+def test_a_declared_largest_whose_runs_return_no_error_is_missing_its_error() -> None:
+    # FI picks among the candidates by their recorded errors (core/extremes.py): without them it can say nothing
+    top = {"metrics": [{"id": "peak_yield", "kind": "largest", "over": ["run"], "returned": "each_run", "role": "result"}]}
+    got = small_run.missing_outputs(top, _record({"peak_yield": [1.0]}))
+    assert [(f.kind, f.quantity, f.send) for f in got] == [("missing_output", "peak_yield_error", True)]
+    assert "peak_yield_error" in got[0].why and "standard error" in got[0].why
+    # with its error it is complete; a missing design record only keeps the runs apart, never a fault
+    assert small_run.missing_outputs(top, _record({"peak_yield": [1.0], "peak_yield_error": [0.1]})) == []
+    # a metric declared exact needs no error
+    exact = {"metrics": [{**top["metrics"][0], "exact": True}]}
+    assert small_run.missing_outputs(exact, _record({"peak_yield": [1.0]})) == []

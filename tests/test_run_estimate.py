@@ -302,6 +302,30 @@ def test_the_precision_floor_follows_the_kind_of_the_metric() -> None:
     assert est.runs_floor({**MEAN_PLAN, "min_runs_per_setting": 50}, 400, {"y": 1.0}) == 50
 
 
+LARGEST_PLAN = {"metrics": [{"id": "top", "kind": "largest", "over": ["run"], "estimand": "the largest y found",
+                             "unit": "one run"}],
+                "precision": {"target_half_width": 0.1, "metric": "top"}}
+
+
+def test_a_precision_target_on_a_largest_cuts_no_run_and_promises_no_width() -> None:
+    # The precision of a largest is its winning candidate's own recorded error, which no count of runs gives: read as a
+    # proportion it was cut to the 97 runs a probability near 0.5 needs, with a half-width it never had.
+    assert est.precision_known(LARGEST_PLAN)
+    assert est.runs_floor(LARGEST_PLAN, 400) == 400
+    assert est.runs_floor({**LARGEST_PLAN, "min_runs_per_setting": 3}, 40) == 40
+    assert est.expected_precision(LARGEST_PLAN, 10) is None
+    smallest = {**LARGEST_PLAN, "metrics": [{**LARGEST_PLAN["metrics"][0], "kind": "smallest"}]}
+    assert est.runs_floor(smallest, 400) == 400 and est.expected_precision(smallest, 10) is None
+
+
+def test_a_largest_that_never_moves_is_found_in_the_pilot_as_a_mean_is() -> None:
+    source = "def run_trial(cell, trial, seed):\n    return {'top': 4.0, 'other': cell['n'] * 1.5 + seed}\n"
+    obs = [({"n": n}, {"top": 4.0, "other": n * 1.5 + t}) for n in (1, 2, 3) for t in range(4)]
+    for kind in ("mean", "largest", "smallest"):
+        pilot = est.pilot_problems(obs, {"top": kind, "other": "mean"}, source=source)
+        assert [(p.metric, p.kind) for p in pilot.problems] == [("top", "constant")], kind
+
+
 NOISY = '''\
 import time
 

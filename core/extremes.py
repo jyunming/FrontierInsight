@@ -1,0 +1,567 @@
+"""FI's own value of a result the plan declares the largest or the smallest of several candidates. Standard library only.
+
+A plan declares such a result with ``kind: largest`` (or ``smallest``), ``over`` (what the candidates are: ``run``,
+``design`` and/or settings of the protocol) and, when the candidate is picked on one sample and measured again on a
+separate one, ``select_by`` (the name the run returns for the value it was picked on). Read as a mean over runs, such a
+result is a different number: the mean of two runs' largest is neither run's largest, and a mean over runs that ran
+different designs is the value of no design. This module is the one place that computes it, from FI's own record of the
+trials (``raw/trials.json``); every reader (the results table, the paper's values, the statistics, FI's own figure) and the
+analysis itself (through ``raw/extremes.json``, named by ``FI_EXTREMES``) read this one computation.
+
+**Groups and candidates.** One group per combination of the settings the result's records vary that are not in ``over``
+(the grid's settings with more than one value, the plan's search grid, and the values compared inside each run). The
+candidates of a group are the runs of its records. Inside one record, runs that return the same design record (the
+numbers the run returns as ``<id>_design``, or ``<id>_design_<part>``) are one candidate measured again: their values
+pool (mean, standard error sqrt(sum se_i^2)/n). A run that returns no design record is a candidate of its own, never
+pooled. Runs of different records are never pooled: a record is a setting.
+
+**Errors.** A candidate's error is the run's ``<id>_error`` (finite and above 0). With the metric's ``exact: true``
+every candidate's error is 0. Otherwise a returned 0, a negative or a missing error is "error not recorded": the
+candidate is listed, never picked, never separates anything and is not counted among the m candidates judged.
+
+**With ``select_by``.** The winner is the candidate with the largest (smallest) value of ``select_by`` (a candidate
+without one cannot win). Its own value, measured on the other sample, is reported with its 95% interval
+(value +- 1.96 x error, ``how: split``). Beside it are named the candidates whose one-sided bound that holds over all m
+candidates at once lies past the winner's interval ("higher, among the designs found").
+
+**Without it.** The value is "at least L" (``how: at_least``; ``at_most`` for a smallest): L is the largest of the
+candidates' one-sided lower bounds v - z_m x error that hold over all of them at once, z_m the normal quantile at
+1 - 0.05/m. The candidate it comes from is the point, picked on the same data ("one candidate, no selection" when m = 1); the candidates whose upper
+bound reaches L are "not separated" from it. Candidates left out for an error not recorded are always said beside the value
+(:func:`unrecorded_words`): one of them may be the highest, or hold the best selection value.
+
+No candidate with a recorded error gives no value, with the reason: never a number.
+
+This file runs alone in a quest too (copied as ``code/fi_extremes.py``), so ``code/run.py`` writes the same file without
+FI, and the analysis draws a declared extreme from it with :func:`draw`.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import os
+from pathlib import Path
+from statistics import NormalDist
+
+SCHEMA = "fi.extremes/v1"
+#: The file FI writes beside the trial record the analysis reads, and the variable that names it to the analysis.
+FILE_NAME = "extremes.json"
+ENV = "FI_EXTREMES"
+#: The name this file has beside the study's code.
+HELPER_FILE = "fi_extremes.py"
+#: The tag :func:`draw` gives a line it draws, ``fi_extreme:<id>``: the figure record keeps it, so a line is FI's by a record.
+GID_PREFIX = "fi_extreme:"
+KINDS = ("largest", "smallest")
+_KIND_WORDS = {"max": "largest", "maximum": "largest", "min": "smallest", "minimum": "smallest"}
+#: ``over`` names that are always what the candidates are: every run and every design record is a candidate anyway.
+ALWAYS = ("run", "design")
+#: The returned names that belong to a declared extreme ``<id>``: its error and its design record.
+ERROR_SUFFIX = "_error"
+DESIGN_SUFFIX = "_design"
+LEVEL = 0.95
+ALPHA = 0.05
+
+#: What the agent writing the analysis is told (spliced into its request by the engine).
+AGENT_RULE = (
+    "A result the plan declares `largest` or `smallest` is FI's to compute: return, from each run, the result itself, "
+    "its standard error as `<id>_error` (never 0 unless the plan declares the metric exact) and the design the value "
+    "was computed at as `<id>_design` (one number) or `<id>_design_<part>` (one number per part), and the value it was "
+    "picked on under the plan's `select_by` name when it has one. Draw such a result only with "
+    "`fi_extremes.draw(ax, \"<id>\", x=\"<setting>\")` (import fi_extremes; it reads FI's file `FI_EXTREMES`); never "
+    "pick the largest or smallest over runs or designs yourself, in a figure or in a printed number."
+)
+
+_NORMAL = NormalDist()
+
+
+def _z_two(level: float = LEVEL) -> float:
+    return _NORMAL.inv_cdf(1.0 - (1.0 - level) / 2.0)
+
+
+def z_simultaneous(m: int) -> float:
+    """The one-sided normal quantile that holds over ``m`` candidates at once (each at level 0.05 / m): 1 - 0.05 / m."""
+    return _NORMAL.inv_cdf(1.0 - ALPHA / max(1, int(m)))
+
+
+def _finite(x):
+    return isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(float(x))
+
+
+# ---- what the plan declares ------------------------------------------------------------------------------------------
+
+def declared(protocol):
+    """The plan's metrics of kind largest or smallest, each ``{"id", "kind", "over", "select_by", "exact"}``."""
+    out = []
+    metrics = (protocol or {}).get("metrics") if isinstance(protocol, dict) else None
+    for m in metrics if isinstance(metrics, list) else []:
+        if not isinstance(m, dict) or not str(m.get("id") or "").strip():
+            continue
+        kind = str(m.get("kind") or "").strip().lower()
+        kind = _KIND_WORDS.get(kind, kind)
+        if kind not in KINDS:
+            continue
+        over = m.get("over")
+        over = [over] if isinstance(over, str) else over if isinstance(over, list) else []
+        select_by = m.get("select_by")
+        out.append({"id": str(m["id"]).strip(), "kind": kind,
+                    "over": [str(o).strip() for o in over if isinstance(o, str) and o.strip()],
+                    "select_by": select_by.strip() if isinstance(select_by, str) and select_by.strip() else None,
+                    "exact": m.get("exact") is True})
+    return out
+
+
+def declared_ids(protocol):
+    """The ids of :func:`declared`, as a set."""
+    return {d["id"] for d in declared(protocol)}
+
+
+def reserved_names(protocol):
+    """The names a run returns beside a declared extreme that are not results of their own: ``<id>_error``,
+    ``<id>_design`` and every ``<id>_design_<part>`` (as prefixes, ``(exact names, prefixes)``), and each ``select_by``."""
+    exact, prefixes = set(), set()
+    for d in declared(protocol):
+        exact.update({d["id"] + ERROR_SUFFIX, d["id"] + DESIGN_SUFFIX})
+        prefixes.add(d["id"] + DESIGN_SUFFIX + "_")
+        if d["select_by"]:
+            exact.add(d["select_by"])
+    return exact, prefixes
+
+
+def is_reserved(name, protocol):
+    """Whether ``name`` is one of :func:`reserved_names`."""
+    exact, prefixes = reserved_names(protocol)
+    return str(name) in exact or any(str(name).startswith(p) for p in prefixes)
+
+
+def _grid_axes(protocol):
+    """The settings the plan varies across runs: the grid's and the search grid's settings with more than one value."""
+    out = []
+    protocol = protocol if isinstance(protocol, dict) else {}
+    block = protocol.get("optimisation") if isinstance(protocol.get("optimisation"), dict) else {}
+    for grid in (protocol.get("grid"), block.get("grid")):
+        for name, values in (grid.items() if isinstance(grid, dict) else ()):
+            if isinstance(values, (list, tuple)) and len(values) > 1 and name not in out:
+                out.append(str(name))
+    return out
+
+
+def _in_run_axes(protocol):
+    """The settings the plan compares inside each run (``in_each_run``, of the study or of its search)."""
+    out = []
+    protocol = protocol if isinstance(protocol, dict) else {}
+    block = protocol.get("optimisation") if isinstance(protocol.get("optimisation"), dict) else {}
+    for inside in (protocol.get("in_each_run"), block.get("in_each_run")):
+        for name in (inside if isinstance(inside, dict) else ()):
+            if name not in out:
+                out.append(str(name))
+    return out
+
+
+def _design_names(protocol):
+    block = (protocol or {}).get("optimisation") if isinstance(protocol, dict) else None
+    names = []
+    for v in (block or {}).get("design_variables") or [] if isinstance(block, dict) else []:
+        if isinstance(v, dict) and v.get("name"):
+            names.append(str(v["name"]))
+    return names
+
+
+# ---- the record ------------------------------------------------------------------------------------------------------
+
+def _by_trial(metric):
+    """``{trial: value}`` of one returned name in one record (the record lists the trial of each value)."""
+    if not isinstance(metric, dict):
+        return {}
+    values = metric.get("values")
+    if not isinstance(values, (list, tuple)):
+        return {}
+    trials = metric.get("trials")
+    if not isinstance(trials, (list, tuple)) or len(trials) != len(values):
+        trials = list(range(len(values)))
+    return {t: v for t, v in zip(trials, values)}
+
+
+def _cells(summary):
+    cells = summary.get("cells") if isinstance(summary, dict) else summary
+    return [c for c in cells or [] if isinstance(c, dict) and isinstance(c.get("metrics"), dict)]
+
+
+def _label(where):
+    return ", ".join(f"{a}={v}" for a, v in where.items()) if where else "the one setting"
+
+
+def _candidates(cells, spec, axes, never):
+    """Every candidate of the records ``cells`` (all carrying ``spec['id']``): ``{"at", "runs", "value", "se",
+    "select", "design", "design_from"}``; ``se`` None when its error is not recorded."""
+    ident, exact = spec["id"], spec["exact"]
+    out = []
+    for c in cells:
+        metrics = c["metrics"]
+        values = _by_trial(metrics.get(ident))
+        errors = _by_trial(metrics.get(ident + ERROR_SUFFIX))
+        chosen = _by_trial(metrics.get(spec["select_by"])) if spec["select_by"] else {}
+        parts = sorted(n for n in metrics if n == ident + DESIGN_SUFFIX or str(n).startswith(ident + DESIGN_SUFFIX + "_"))
+        part_values = {n: _by_trial(metrics[n]) for n in parts}
+        cell = c.get("cell") if isinstance(c.get("cell"), dict) else {}
+        at = {a: cell[a] for a in axes if a in cell}
+        read = {n: cell[n] for n in never.get("names", ()) if n in cell and n not in never.get("never", ())}
+        pools = {}
+        order = []
+        for t, v in values.items():
+            if not _finite(v):
+                continue
+            record = tuple((n, part_values[n].get(t)) for n in parts if _finite(part_values[n].get(t)))
+            key = ("design", record) if record else ("run", t)
+            if key not in pools:
+                pools[key] = []
+                order.append(key)
+            e = errors.get(t)
+            se = 0.0 if exact else (float(e) if _finite(e) and float(e) > 0 else None)
+            s = chosen.get(t)
+            pools[key].append((t, float(v), se, float(s) if _finite(s) else None, dict(record)))
+        for key in order:
+            rows = pools[key]
+            n = len(rows)
+            ses = [r[2] for r in rows]
+            sels = [r[3] for r in rows]
+            out.append({
+                "at": dict(at), "setting": _label(at), "runs": [r[0] for r in rows],
+                **({"record": c["key"]} if isinstance(c.get("key"), str) else {}),
+                "value": sum(r[1] for r in rows) / n,
+                "se": None if any(x is None for x in ses) else math.sqrt(sum(x * x for x in ses)) / n,
+                "select": None if any(x is None for x in sels) else sum(sels) / n,
+                "design": {**read, **rows[0][4]},
+                **({"design_from": c["design_from"]} if isinstance(c.get("design_from"), dict) else {}),
+            })
+    return out
+
+
+def _short(c):
+    return {"at": c["at"], "setting": c["setting"], "runs": c["runs"], "value": c["value"], "se": c["se"]}
+
+
+def judge(candidates, kind="largest", select_by=None, exact=False):
+    """The rule of the module docstring on one list of candidates: the entry FI reports. ``select_by`` None (or no
+    candidate with a selection value) gives the at-least (at-most) rule."""
+    sign = 1.0 if kind == "largest" else -1.0
+    judged = [c for c in candidates if c["se"] is not None]
+    unrecorded = [_short(c) for c in candidates if c["se"] is None]
+    m = len(judged)
+    entry = {"kind": kind, "m": m, "unrecorded": unrecorded, "candidates": [dict(c) for c in candidates]}
+    if not judged:
+        why = ("no candidate has a recorded error (`<id>_error`, above 0, or the metric declared exact), so FI cannot say "
+               "which is the " + kind) if candidates else "no run gave a value"
+        return {**entry, "value": None, "low": None, "high": None, "how": None, "why": why, "winner": None,
+                "beyond": [], "not_separated": []}
+    z = z_simultaneous(m)
+    selectable = [c for c in judged if c["select"] is not None] if select_by else []
+    if selectable:
+        w = max(selectable, key=lambda c: sign * c["select"])
+        half = _z_two() * w["se"]
+        edge = sign * w["value"] + half
+        beyond = [c for c in judged if c is not w and sign * c["value"] - z * c["se"] > edge]
+        beyond.sort(key=lambda c: -sign * c["value"])
+        return {**entry, "value": w["value"], "low": w["value"] - half, "high": w["value"] + half, "how": "split",
+                "winner": {k: w[k] for k in ("at", "setting", "runs", "value", "se", "select", "design")
+                           if k in w} | ({"design_from": w["design_from"]} if "design_from" in w else {}),
+                "beyond": [_short(c) for c in beyond], "not_separated": [],
+                "same_data": False, "select_by": select_by}
+    p = max(judged, key=lambda c: sign * c["value"] - z * c["se"])
+    bound = p["value"] - sign * z * p["se"]
+    near = [c for c in judged if c is not p and sign * c["value"] + z * c["se"] >= sign * bound]
+    out = {**entry, "value": p["value"], "how": "at_least" if sign > 0 else "at_most",
+           "low": bound if sign > 0 else None, "high": bound if sign < 0 else None, "bound": bound,
+           "winner": {k: p[k] for k in ("at", "setting", "runs", "value", "se", "design") if k in p}
+           | ({"design_from": p["design_from"]} if "design_from" in p else {}),
+           "beyond": [], "not_separated": [_short(c) for c in near], "same_data": m > 1}
+    if select_by:
+        out["why_not_split"] = f"no candidate returned `{select_by}`, so the pick and the value come from the same data"
+    return out
+
+
+def runs_words(candidate):
+    """A candidate's runs in words: "run 1", "runs 0, 2"."""
+    runs = candidate.get("runs") or []
+    return ("run " if len(runs) == 1 else "runs ") + ", ".join(str(r) for r in runs)
+
+
+def place(candidate):
+    """Where a candidate is, in words: its settings and its runs."""
+    return f"{candidate.get('setting') or 'the one setting'} ({runs_words(candidate)})"
+
+
+#: How many of the higher candidates :func:`higher_words` names; the rest are counted.
+HIGHER_NAMED = 4
+
+
+def higher_words(entry, number=None, where=None):
+    """The candidates whose confirmed value lies past a split pick's interval (``beyond``), in one phrase every reader
+    prints beside the pick: "higher, among the designs found: 1.42 at temperature=350, run 0" ("lower" for a smallest); ``""``
+    when there are none. ``number`` formats a value (four significant figures by default); ``where`` says where a candidate
+    is (its settings and runs by default). Without it the pick would read as the best design the study found."""
+    found = entry.get("beyond") or []
+    if not found:
+        return ""
+    number = number or (lambda x: f"{x:.4g}")
+    where = where or (lambda c: f"{c.get('setting') or 'the one setting'}, {runs_words(c)}")
+    shown = ", ".join(f"{number(c['value'])} at {where(c)}" for c in found[:HIGHER_NAMED])
+    more = f", and {len(found) - HIGHER_NAMED} more" if len(found) > HIGHER_NAMED else ""
+    return f"{'higher' if entry.get('kind', 'largest') == 'largest' else 'lower'}, among the designs found: {shown}{more}"
+
+
+def higher_points(points):
+    """The higher (lower) candidates of :func:`higher_words` along a figure's x: ``[(x, value)]`` from ``[(x, entry)]``."""
+    return [(x, c["value"]) for x, g in points for c in g.get("beyond") or [] if _finite(c.get("value"))]
+
+
+#: The legend label of the marks :func:`draw` and FI's own figure put at the higher candidates.
+HIGHER_LABEL = "higher, among the designs found"
+
+
+def unrecorded_words(entry):
+    """The candidates left out of the judging because their error is not recorded, in words ("2 of 3 candidates had no
+    recorded error and were not judged"); ``""`` when there are none. Said wherever FI's value is, so "one candidate" or a
+    split pick never reads as the study's whole choice: a candidate left out may hold the best selection value."""
+    n = len(entry.get("unrecorded") or [])
+    if not n:
+        return ""
+    total = n + int(entry.get("m") or 0)
+    return f"{n} of {total} candidates had no recorded error and were not judged"
+
+
+def says(entry, ident="", digits=4):
+    """One plain sentence of an entry (for the table, the figure and the paper's notes)."""
+    def f(x):
+        return f"{x:.{digits}g}" if _finite(x) else "?"
+    name = f"`{ident}` " if ident else ""
+    if entry.get("how") is None:
+        return f"{name}has no value: {entry.get('why') or 'no candidate'}"
+    if entry["how"] == "split":
+        text = (f"{name}{f(entry['value'])} (95% interval {f(entry['low'])} to {f(entry['high'])}): the candidate picked "
+                f"on a separate sample, at {place(entry['winner'])}")
+        if higher_words(entry):
+            text += "; " + higher_words(entry, f)
+        if unrecorded_words(entry):
+            text += "; " + unrecorded_words(entry)
+        return text
+    bound = entry.get("bound")
+    bound_word = "at least" if entry["how"] == "at_least" else "at most"
+    if entry["m"] == 1:
+        how = "one candidate judged, no selection" if entry.get("unrecorded") else "one candidate, no selection"
+    else:
+        how = (f"the {entry['kind']} of {entry['m']} candidates judged together; its point {f(entry['value'])} was picked "
+               f"on the same data")
+        if entry["not_separated"]:
+            how += f", not separated from {len(entry['not_separated'])} other(s)"
+    if unrecorded_words(entry):
+        how += "; " + unrecorded_words(entry)
+    return f"{name}{bound_word} {f(bound)} ({how})"
+
+
+def compute(summary, protocol):
+    """FI's value of every declared largest or smallest of ``protocol`` from ``summary`` (a ``raw/trials.json`` record,
+    or its list of cells): ``{id: {"kind", "over", "by", "notes", "groups": {key: entry}}}``. ``by`` is the settings
+    that tell the groups apart; each entry holds ``where`` (their values), ``value``, ``low``, ``high``, ``how``
+    (``split`` / ``at_least`` / ``at_most``, or None with ``why``), ``m``, ``winner``, ``beyond`` (the candidates past
+    the split winner), ``not_separated``, ``unrecorded`` and every candidate. Pure."""
+    cells = _cells(summary)
+    never = {"names": _design_names(protocol),
+             "never": {str(n) for n in ((summary or {}).get("never_read") or [] if isinstance(summary, dict) else [])}}
+    grid, inside = _grid_axes(protocol), _in_run_axes(protocol)
+    out = {}
+    for spec in declared(protocol):
+        ident = spec["id"]
+        records = [c for c in cells if ident in c["metrics"]]
+        levels = [str(k) for c in records for k in (c.get("level") or {}) if isinstance(c.get("level"), dict)]
+        axes = [a for a in dict.fromkeys(grid + inside + levels)
+                if any(isinstance(c.get("cell"), dict) and a in c["cell"] for c in records)]
+        over = [a for a in spec["over"] if a in axes]
+        notes = [f"`{n}` in the `over` of `{ident}` is not a setting its records vary, so it changes nothing"
+                 for n in spec["over"] if n not in axes and n not in ALWAYS]
+        by = [a for a in axes if a not in over]
+        groups = {}
+        members = {}
+        for c in records:
+            cell = c.get("cell") if isinstance(c.get("cell"), dict) else {}
+            where = {a: cell.get(a) for a in by if a in cell}
+            key = _label(where)
+            members.setdefault(key, (where, []))[1].append(c)
+        for key, (where, group) in members.items():
+            entry = judge(_candidates(group, spec, axes, never), spec["kind"], spec["select_by"], spec["exact"])
+            groups[key] = {"where": where, **entry}
+        out[ident] = {"kind": spec["kind"], "over": spec["over"], "select_by": spec["select_by"],
+                      "exact": spec["exact"], "by": by, "axes": axes, "notes": notes, "groups": groups}
+    return out
+
+
+def union(metric_entry, keys=None):
+    """One entry over the candidates of several groups of one metric (``metric_entry``: one value of :func:`compute`),
+    every group when ``keys`` is None: always the at-least (at-most) rule, m counted again over all of them."""
+    groups = metric_entry.get("groups") or {}
+    chosen = [groups[k] for k in (groups if keys is None else keys) if k in groups]
+    pooled = [c for g in chosen for c in g.get("candidates") or []]
+    entry = judge(pooled, metric_entry.get("kind") or "largest", None, metric_entry.get("exact", False))
+    return {"where": {}, "groups": len(chosen), **entry}
+
+
+def within(metric_entry, keys, fixed, select=True):
+    """One entry over the candidates of the groups ``keys`` that ran at the settings ``fixed`` (``{setting: value}``, settings
+    in ``over``: "the largest at one method" is the largest of that method's candidates, never a mean of its runs). Inside
+    one group (and ``select``) the plan's ``select_by`` still picks; otherwise it is the at-least (at-most) rule, as
+    :func:`union`."""
+    groups = metric_entry.get("groups") or {}
+    chosen = [groups[k] for k in keys if k in groups]
+    pooled = [c for g in chosen for c in g.get("candidates") or []
+              if all(a in (c.get("at") or {}) and _same(c["at"][a], v) for a, v in fixed.items())]
+    select_by = metric_entry.get("select_by") if select and len(chosen) == 1 else None
+    entry = judge(pooled, metric_entry.get("kind") or "largest", select_by, metric_entry.get("exact", False))
+    return {"where": dict(chosen[0].get("where") or {}) if len(chosen) == 1 else {}, "groups": len(chosen), **entry}
+
+
+def matching(metric_entry, picks):
+    """The keys of the groups whose ``where`` agrees with ``picks`` (``{setting: value}``; a setting not named, or not a
+    setting that tells groups apart, matches every group)."""
+    out = []
+    for key, g in (metric_entry.get("groups") or {}).items():
+        where = g.get("where") or {}
+        if all(a not in where or _same(where[a], v) for a, v in picks.items()):
+            out.append(key)
+    return out
+
+
+def _same(a, b):
+    if _finite(a) and _finite(b):
+        return math.isclose(float(a), float(b), rel_tol=1e-9, abs_tol=0.0)
+    return str(a) == str(b)
+
+
+# ---- the file --------------------------------------------------------------------------------------------------------
+
+def document(summary, protocol):
+    """What :func:`write` writes: ``{"schema", "metrics": compute(...)}``."""
+    return {"schema": SCHEMA, "metrics": compute(summary, protocol)}
+
+
+def write(summary_path, protocol, out_path=None):
+    """Write FI's values of the declared extremes of ``protocol``, from the record at ``summary_path``, to ``out_path``
+    (``extremes.json`` beside the record by default); returns the path written, or None when the plan declares none or
+    the record cannot be read (an older file there is then removed, so the analysis never reads a stale one)."""
+    summary_path = Path(summary_path)
+    target = Path(out_path) if out_path is not None else summary_path.with_name(FILE_NAME)
+    summary = None
+    if declared(protocol):
+        try:
+            summary = json.loads(summary_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            summary = None
+    if summary is None:
+        try:
+            target.unlink()
+        except OSError:
+            pass
+        return None
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp = target.with_name(target.name + ".tmp")
+    tmp.write_text(json.dumps(document(summary, protocol), indent=1, allow_nan=False, default=str), encoding="utf-8")
+    os.replace(tmp, target)
+    return target
+
+
+def helper_text():
+    """The text of this file, as FI copies it beside the study's code (:data:`HELPER_FILE`)."""
+    return Path(__file__).read_text(encoding="utf-8")
+
+
+def ensure_helper(code_dir, protocol):
+    """Write :data:`HELPER_FILE` into ``code_dir`` when the plan declares a largest or smallest and the file there is not
+    this one; returns whether it was written. The analysis imports it to draw FI's value (:func:`draw`)."""
+    if not declared(protocol):
+        return False
+    path = Path(code_dir) / HELPER_FILE
+    text = helper_text()
+    try:
+        if path.read_text(encoding="utf-8").replace("\r\n", "\n") == text.replace("\r\n", "\n"):
+            return False
+    except (OSError, UnicodeDecodeError):
+        pass
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+    return True
+
+
+def is_helper(text):
+    """Whether ``text`` is this file as FI writes it (a study's own module of the same name is not)."""
+    try:
+        return str(text).replace("\r\n", "\n") == helper_text().replace("\r\n", "\n")
+    except OSError:
+        return False
+
+
+def read(path=None):
+    """The file :func:`write` wrote (``path``, else the one ``FI_EXTREMES`` names); ``{}`` without one."""
+    path = path or os.environ.get(ENV)
+    if not path:
+        return {}
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data.get("metrics") if isinstance(data, dict) and isinstance(data.get("metrics"), dict) else {}
+
+
+# ---- drawing ---------------------------------------------------------------------------------------------------------
+
+def series(metric_entry, x):
+    """The points of FI's value of one metric along the setting ``x``: ``{label of the other settings: [(x, entry)]}``,
+    each list in the order of ``x``. Groups without a value are left out."""
+    out = {}
+    for g in (metric_entry.get("groups") or {}).values():
+        where = g.get("where") or {}
+        if x not in where or g.get("how") is None:
+            continue
+        rest = {a: v for a, v in where.items() if a != x}
+        out.setdefault(_label(rest) if rest else "", []).append((where[x], g))
+    for points in out.values():
+        try:
+            points.sort(key=lambda p: (float(p[0]) if _finite(p[0]) else math.inf, str(p[0])))
+        except TypeError:
+            pass
+    return out
+
+
+def draw(ax, metric, x, path=None, **style):
+    """Draw FI's value of the declared extreme ``metric`` along the setting ``x`` on the matplotlib axes ``ax``, from
+    FI's file (``path``, else ``FI_EXTREMES``): a value picked on a separate sample with its 95% interval; an "at least"
+    as its bound, drawn as an upward triangle (a downward one for "at most"). Each line is tagged
+    ``fi_extreme:<metric>``. Returns the lines drawn."""
+    entry = read(path).get(metric)
+    if not entry:
+        raise KeyError(f"FI's file of declared extremes has no `{metric}` (is it declared largest or smallest?)")
+    drawn = []
+    for label, points in series(entry, x).items():
+        xs = [p[0] for p in points]
+        split = [p[1] for p in points if p[1]["how"] == "split"]
+        name = style.pop("label", None) or f"{metric}" + (f" ({label})" if label else "")
+        if split and len(split) == len(points):
+            ys = [g["value"] for _x, g in points]
+            err = [[g["value"] - g["low"] for _x, g in points], [g["high"] - g["value"] for _x, g in points]]
+            made = ax.errorbar(xs, ys, yerr=err, marker="o", capsize=3, label=name, **style)
+            line = made.lines[0]
+        else:
+            ys = [g.get("bound", g["value"]) if g["how"] != "split" else g["value"] for _x, g in points]
+            mark = "^" if entry.get("kind") == "largest" else "v"
+            line = ax.plot(xs, ys, marker=mark, label=name + (" (at least)" if mark == "^" else " (at most)"),
+                           **style)[0]
+        line.set_gid(GID_PREFIX + metric)
+        drawn.append(line)
+        marks = higher_points(points)
+        if marks:  # a design found with a confirmed value past the pick: marked, so the pick never reads as the best found
+            word = HIGHER_LABEL if entry.get("kind") == "largest" else HIGHER_LABEL.replace("higher", "lower", 1)
+            # in its series' colour, given outright: a mark takes no colour from the cycle, so the next series keeps its own
+            mark = ax.plot([p[0] for p in marks], [p[1] for p in marks], marker="o", linestyle="none",
+                           markerfacecolor="none", color=line.get_color(),
+                           label=word + (f" ({label})" if label else ""))[0]
+            mark.set_gid(GID_PREFIX + metric)
+            drawn.append(mark)
+    return drawn

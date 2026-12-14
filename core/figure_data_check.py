@@ -33,7 +33,7 @@ _ARRAY_MAKERS = frozenset({"array", "asarray", "asanyarray", "list", "tuple"})
 MIN_NUMBERS = 3
 #: What FI reads from a script and a redraw of its figures must therefore keep.
 KEEP_MARKS = ("RESULT_JSON", "FI_ORACLE", "FI_REPLICATE_SEED", "FI_TRIALS", "FI_BEST_DESIGN", "FI_RAW_DIR", "FI_OPTIMISATION",
-              "def run_cell", "def run_trial", "def oracle", ".savefig(")
+              "FI_EXTREMES", "fi_extremes.draw(", "def run_cell", "def run_trial", "def oracle", ".savefig(")
 _LINE_METHODS = frozenset({"plot", "step", "semilogx", "semilogy", "loglog", "scatter"})
 
 

@@ -1340,3 +1340,76 @@ def test_an_interval_end_the_plan_names_for_two_results_is_counted_for_neither()
                             {"id": "c", "kind": "mean", "role": "result", "known_value": kv("c", ("c_lo", "c_hi"))}]}
     contract = ct.from_design({"protocol": protocol}, fi_analysis=True)
     assert af._known_values(protocol, contract) == {"c": {"interval": ["c_lo", "c_hi"], "truth": 1.0}}
+
+
+# ---- a result the plan declares the largest of several candidates (core/extremes.py) ---------------------------------------
+def _largest_quest(tmp_path: Path, over: tuple[str, ...] = ("run",)) -> tuple[Path, dict[str, Any]]:
+    """The record above with ``growth`` declared the largest over its runs; each run ran its own design (the runs return a
+    design record) and an error, and FI's file of its value is written beside the record, as FI's run does."""
+    from core import extremes
+
+    rec = copy.deepcopy(RECORD)
+    for c in rec["cells"]:
+        n = len(c["metrics"]["growth"]["values"])
+        c["metrics"]["growth_error"] = {"values": [0.05] * n, "trials": list(range(n))}
+        c["metrics"]["growth_design_steps"] = {"values": [float(i) for i in range(n)], "trials": list(range(n))}
+    design = _design()
+    design["protocol"]["metrics"][0] = {"id": "growth", "kind": "largest", "over": list(over), "role": "result"}
+    quest = _quest(tmp_path, design, record=rec)
+    extremes.write(quest / "raw" / "trials.json", design["protocol"])
+    extremes.ensure_helper(quest / "code", design["protocol"])
+    return quest, design
+
+
+def _run_with_extremes(quest: Path, fallback: bool = False) -> tuple[int, dict[str, Any] | None, dict[str, Any], str]:
+    env = {k: v for k, v in os.environ.items() if k not in ("PYTHONPATH", "FI_ROOT", "FI_TRIALS")}
+    env.update({"FI_EXTREMES": "raw/extremes.json", "MPLBACKEND": "Agg", **({"FI_FIGURE_FALLBACK": "1"} if fallback else {})})
+    r = subprocess.run([sys.executable, "experiment.py"], cwd=quest / "code", env=env, capture_output=True, text=True,
+                       timeout=300, creationflags=NO_WINDOW)
+    last = [ln for ln in r.stdout.splitlines() if ln.startswith("RESULT_JSON: ")]
+    printed = json.loads(last[-1][len("RESULT_JSON: "):]) if last else None
+    path = quest / af.DERIVED_PATH
+    return r.returncode, printed, json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}, r.stderr
+
+
+def test_result_json_gives_fis_value_of_a_declared_largest_never_the_mean_of_its_runs(tmp_path: Path) -> None:
+    quest, _design_ = _largest_quest(tmp_path)
+    code, printed, record, err = _run_with_extremes(quest)
+    assert code == 0, err
+    row = printed[KEYS[0]]  # runs 1.0, 1.5, 2.5, 2.0, each its own design: the mean 1.75 is the value of none of them
+    assert "growth" not in row, "no mean over runs that ran different designs"
+    assert row["growth_values"] == [1.0, 1.5, 2.5, 2.0], "each run's own value stays"
+    fi = printed["growth"]["rate=0.1, dose=1"]
+    assert fi["how"] == "at_least" and fi["value"] == pytest.approx(fi["at_least"]) and fi["value"] < 2.5
+    assert fi["point_picked_on_the_same_data"] == pytest.approx(2.5) and fi["m"] == 4
+    assert "at least" in fi["says"]
+    assert "growth" not in {r["id"] for r in record["not_computed"]}
+    assert "growth" not in (printed.get("why_missing") or {})
+
+
+def test_without_fis_file_a_declared_largest_is_said_missing_not_given_as_a_mean(tmp_path: Path) -> None:
+    quest, _design_ = _largest_quest(tmp_path)
+    code, printed, _record, err = _run(quest)  # FI_EXTREMES not set
+    assert code == 0, err
+    assert "growth" not in printed[KEYS[0]] and printed["growth"] is None
+    assert "largest" in printed["why_missing"]["growth"]
+
+
+def test_the_plans_own_figure_draws_no_mean_of_a_declared_largest(tmp_path: Path) -> None:
+    quest, _design_ = _largest_quest(tmp_path)
+    code, _printed, record, err = _run_with_extremes(quest, fallback=True)  # the body is a stub: the plan's own figure is drawn
+    by_id = {o["id"]: o for o in record["figures"]}
+    assert by_id["fig1"]["status"] != "ok", "a line of each setting's mean over runs would be the value of no design"
+    assert by_id["fi_extreme_growth"]["status"] == "ok", "FI's own figure of it is drawn"
+
+
+def test_a_formula_over_a_declared_largest_is_not_worked_out_from_the_mean_of_its_runs(tmp_path: Path) -> None:
+    quest, design = _largest_quest(tmp_path)
+    design["protocol"]["derived"] = [_derived("gain", formula="growth - base")]
+    quest2 = _quest(tmp_path / "again", design, record=json.loads((quest / "raw" / "trials.json").read_text(encoding="utf-8")))
+    (quest2 / "raw" / "extremes.json").write_text((quest / "raw" / "extremes.json").read_text(encoding="utf-8"), encoding="utf-8")
+    code, printed, record, err = _run_with_extremes(quest2)
+    assert code == 0, err
+    gain = record["derived"]["gain"]
+    assert all(v is None for v in (gain.get("by_setting") or {}).values()), gain
+    assert "declared the largest" in json.dumps(gain.get("missing")), gain

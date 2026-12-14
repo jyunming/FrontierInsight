@@ -2013,3 +2013,172 @@ def test_a_default_figure_that_lacks_a_result_with_no_value_is_partly_drawn_too(
     out = af._declared_record(spec, table, str(tmp_path), "d.png", None, None)
     assert out["not_drawn"] == ["r2"] and out["no_value"] == ["r2"]
     assert json.loads((records / "d.json").read_text(encoding="utf-8"))["declared"]["no_value"] == ["r2"]
+
+
+# ---- FI's own figure of a declared largest (core/extremes.py) ---------------------------------------------------------------------
+
+def _extremes_file(root: Path) -> Path:
+    from core import extremes
+
+    cells = [{"cell": {"dose": d}, "key": f"dose={d}",
+              "metrics": {"peak_growth": {"values": [v, v + 0.2], "trials": [0, 1]},
+                          "peak_growth_error": {"values": [0.01, 0.01], "trials": [0, 1]}}}
+             for d, v in ((1.0, 1.0), (2.0, 1.5))]
+    (root / "raw").mkdir(parents=True, exist_ok=True)
+    (root / "raw" / "trials.json").write_text(json.dumps({"cells": cells}), encoding="utf-8")
+    protocol = {"grid": {"dose": [1.0, 2.0]},
+                "metrics": [{"id": "peak_growth", "kind": "largest", "over": ["run"], "estimand": "e", "unit": "u"}]}
+    return extremes.write(root / "raw" / "trials.json", protocol)
+
+
+def test_fi_draws_its_own_figure_of_a_declared_largest_when_no_line_draws_it(tmp_path, monkeypatch):
+    _extremes_file(tmp_path)
+    records = tmp_path / ".fi" / "figure_records"
+    records.mkdir(parents=True)
+    # a figure the analysis drew with its own max over the runs: kept as drawn, never FI's
+    (records / "own_max.json").write_text(json.dumps({"axes": [{"lines": [{"label": "largest", "x": [1, 2], "y": [1.2, 1.7]}]}]}),
+                                          encoding="utf-8")
+    monkeypatch.setenv("FI_FIGURE_RECORDS", str(records))
+    monkeypatch.delenv("FI_EXTREMES", raising=False)
+    out = af.extreme_figures(str(tmp_path), str(tmp_path / "figs"))
+    assert [(o["id"], o["status"]) for o in out] == [("fi_extreme_peak_growth", "ok")]
+    assert out[0]["note"] == af.OTHER_LINES_NOTE and af.is_extreme_figure(out[0]["file"])
+    assert (tmp_path / "figs" / "fi_extreme_peak_growth.png").is_file()
+    assert json.loads((records / "own_max.json").read_text(encoding="utf-8"))["axes"][0]["lines"][0]["y"] == [1.2, 1.7]
+    # once a recorded line carries FI's tag, FI draws no second figure of it
+    (records / "tagged.json").write_text(json.dumps({"axes": [{"lines": [{"gid": "fi_extreme:peak_growth"}]}]}),
+                                         encoding="utf-8")
+    assert af.extreme_figures(str(tmp_path), str(tmp_path / "figs")) == []
+
+
+def test_the_recorder_keeps_the_tag_of_a_line_drawn_through_fis_helper(tmp_path):
+    path = _extremes_file(tmp_path)
+    boot = plot_style.write_boot(tmp_path / ".fi")
+    records = tmp_path / ".fi" / plot_style.RECORDS_DIRNAME
+    records.mkdir(parents=True)
+    script = tmp_path / "draw_it.py"
+    script.write_text(textwrap.dedent("""
+        import sys
+        sys.path.insert(0, %r)
+        import matplotlib.pyplot as plt
+        from core import extremes
+        fig, ax = plt.subplots()
+        extremes.draw(ax, "peak_growth", x="dose", path=%r)
+        fig.savefig(%r)
+    """) % (str(Path(__file__).resolve().parents[1]), str(path), str(tmp_path / "drawn.png")), encoding="utf-8")
+    env = {**__import__("os").environ, "PYTHONPATH": str(boot), "FI_FIGURE_RECORDS": str(records), "MPLBACKEND": "Agg"}
+    done = subprocess.run([sys.executable, str(script)], capture_output=True, text=True, env=env, timeout=240,
+                          creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    assert done.returncode == 0, done.stderr[-800:]
+    lines = [line for f in records.glob("*.json") for ax in json.loads(f.read_text(encoding="utf-8"))["axes"]
+             for line in ax.get("lines") or []]
+    assert [line.get("gid") for line in lines] == ["fi_extreme:peak_growth"]
+    assert af._tagged(str(records)) == {"peak_growth"}
+
+
+def test_fis_figure_of_a_declared_largest_places_every_series_on_one_set_of_categories(tmp_path, monkeypatch):
+    # Two settings of words, and one series without a value at its first category: each point stays at its own category
+    # and the axis keeps every category's label (one series' ticks once overwrote another's).
+    from core import extremes
+
+    cells = []
+    for stage, method, err in (("early", "plain", 0.0), ("early", "tuned", 0.01), ("late", "plain", 0.01), ("late", "tuned", 0.01)):
+        cells.append({"cell": {"stage": stage, "method": method}, "key": f"stage={stage},method={method}",
+                      "metrics": {"peak_growth": {"values": [1.0], "trials": [0]},
+                                  "peak_growth_error": {"values": [err], "trials": [0]}}})
+    (tmp_path / "raw").mkdir()
+    (tmp_path / "raw" / "trials.json").write_text(json.dumps({"cells": cells}), encoding="utf-8")
+    protocol = {"grid": {"stage": ["early", "late"], "method": ["plain", "tuned"]},
+                "metrics": [{"id": "peak_growth", "kind": "largest", "over": ["run"], "estimand": "e", "unit": "u"}]}
+    extremes.write(tmp_path / "raw" / "trials.json", protocol)
+    made = []
+    real = af._new_figure
+
+    def keep(n):
+        got = real(n)
+        made.append(got[2][0])
+        return got
+
+    monkeypatch.setattr(af, "_new_figure", keep)
+    monkeypatch.delenv("FI_EXTREMES", raising=False)
+    monkeypatch.setenv("FI_FIGURE_RECORDS", str(tmp_path / "records"))
+    out = af.extreme_figures(str(tmp_path), str(tmp_path / "figs"))
+    assert [o["status"] for o in out] == ["ok"]
+    ax = made[0]
+    labels = [t.get_text() for t in ax.get_xticklabels()]
+    positions = {round(float(x)): label for x, label in zip(ax.get_xticks(), labels)}
+    placed = {}
+    for line in ax.get_lines():
+        if str(line.get_gid() or "").startswith("fi_extreme:"):
+            placed[line.get_label()] = [positions[round(float(x))] for x in line.get_xdata()]
+    assert sorted(labels) == ["early", "late"] or sorted(labels) == ["plain", "tuned"], labels
+    x_is_stage = sorted(labels) == ["early", "late"]
+    if x_is_stage:  # the series method=plain has no value at stage=early
+        assert placed["method=plain (at least)"] == ["late"] and placed["method=tuned (at least)"] == ["early", "late"]
+    else:  # the series stage=early has no value at method=plain
+        assert placed["stage=early (at least)"] == ["tuned"] and placed["stage=late (at least)"] == ["plain", "tuned"]
+
+
+def _fi_extreme_axes(tmp_path, monkeypatch, cells, protocol):
+    """FI's own figure of the declared extreme in ``cells``: its outcomes and the matplotlib axes it drew on."""
+    from core import extremes
+
+    (tmp_path / "raw").mkdir(parents=True, exist_ok=True)
+    (tmp_path / "raw" / "trials.json").write_text(json.dumps({"cells": cells}), encoding="utf-8")
+    extremes.write(tmp_path / "raw" / "trials.json", protocol)
+    made = []
+    real = af._new_figure
+
+    def keep(n):
+        got = real(n)
+        made.append(got[2][0])
+        return got
+
+    monkeypatch.setattr(af, "_new_figure", keep)
+    monkeypatch.delenv("FI_EXTREMES", raising=False)
+    monkeypatch.setenv("FI_FIGURE_RECORDS", str(tmp_path / "records"))
+    out = af.extreme_figures(str(tmp_path), str(tmp_path / "figs"))
+    return out, made[0]
+
+
+def test_fis_figure_of_a_split_pick_marks_the_higher_designs_found(tmp_path, monkeypatch):
+    # The pick (run 0, picked on the selection sample) is 5.00 +- 0.05; run 1's design at 5.60 +- 0.01 is confirmed above
+    # it (marked); at 5.01 it is level with it (nothing marked).
+    protocol = {"grid": {"dose": [1.0, 2.0]},
+                "metrics": [{"id": "peak_growth", "kind": "largest", "over": ["run"], "estimand": "e", "unit": "u",
+                             "select_by": "pick_value"}]}
+    from core import extremes
+
+    for second, marked in ((5.60, True), (5.01, False)):
+        cells = [{"cell": {"dose": d}, "key": f"dose={d}",
+                  "metrics": {"peak_growth": {"values": [5.00, second], "trials": [0, 1]},
+                              "peak_growth_error": {"values": [0.05, 0.01], "trials": [0, 1]},
+                              "peak_growth_design": {"values": [3.0, 7.0], "trials": [0, 1]},
+                              "pick_value": {"values": [6.0, 5.5], "trials": [0, 1]}}} for d in (1.0, 2.0)]
+        root = tmp_path / str(second)
+        out, ax = _fi_extreme_axes(root, monkeypatch, cells, protocol)
+        assert [o["status"] for o in out] == ["ok"]
+        marks = [line for line in ax.get_lines() if str(line.get_label()).startswith("higher, among the designs found")]
+        assert af.EXTREME_HIGHER_LABEL == extremes.HIGHER_LABEL
+        if marked:
+            assert len(marks) == 1 and list(marks[0].get_xdata()) == [1.0, 2.0]
+            assert [round(float(y), 4) for y in marks[0].get_ydata()] == [5.6, 5.6]
+            assert "higher" in out[0]["note"] and out[0]["note"].startswith(af.OTHER_LINES_NOTE)
+        else:
+            assert marks == [] and out[0]["note"] == af.OTHER_LINES_NOTE
+
+
+def test_fis_figure_keeps_a_line_of_words_in_the_order_of_its_categories(tmp_path, monkeypatch):
+    # One series over a setting of words recorded as none, low, mid, high: the line visits them in that order, never
+    # zigzagging back and forth across the axis (it was sorted as text while the axis kept the recorded order).
+    cells = [{"cell": {"level": lvl}, "key": f"level={lvl}",
+              "metrics": {"peak": {"values": [v], "trials": [0]}, "peak_error": {"values": [0.01], "trials": [0]}}}
+             for lvl, v in (("none", 1.0), ("low", 2.0), ("mid", 3.0), ("high", 4.0))]
+    protocol = {"grid": {"level": ["none", "low", "mid", "high"]},
+                "metrics": [{"id": "peak", "kind": "largest", "over": ["run"], "estimand": "e", "unit": "u"}]}
+    out, ax = _fi_extreme_axes(tmp_path, monkeypatch, cells, protocol)
+    assert [o["status"] for o in out] == ["ok"]
+    assert [t.get_text() for t in ax.get_xticklabels()] == ["none", "low", "mid", "high"]
+    (line,) = [line for line in ax.get_lines() if str(line.get_gid() or "").startswith("fi_extreme:")]
+    assert [int(x) for x in line.get_xdata()] == [0, 1, 2, 3]
+    assert [round(float(y), 3) for y in line.get_ydata()] == [0.984, 1.984, 2.984, 3.984]

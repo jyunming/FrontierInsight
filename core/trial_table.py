@@ -24,6 +24,7 @@ from array import array
 from pathlib import Path
 from typing import Any
 
+from core import extremes as _extremes
 from core import in_run as _in_run
 from core import optimise_search as _optimise_search
 from core import stats as _stats
@@ -197,7 +198,34 @@ def interval(s: dict[str, Any]) -> tuple[float | None, float | None, str]:
     return s["mean"] - half, s["mean"] + half, T_INTERVAL + (UNDECLARED if s.get("zero_one") else "")
 
 
-def per_setting_precision(quest_root: Path, metric: str, target: float, proportions: Any = ()) -> dict[str, Any] | None:
+def _extreme_precision(entry: dict[str, Any], metric: str, target: float) -> dict[str, Any] | None:
+    """:func:`per_setting_precision` of a declared largest or smallest: each group's reported candidate's own error (pooled
+    over its runs) times the distance FI reports at, against the target: 1.96 for a candidate picked on a separate sample
+    (its two-sided 95% interval), and for "at least" / "at most" the one-sided quantile that holds over the group's m
+    candidates at once (:func:`core.extremes.z_simultaneous`: the bound is that far from its point). A group with no value is
+    never counted as met."""
+    met = settings = without = 0
+    no_value: list[str] = []
+    widest, widest_at = -1.0, ""
+    for key, g in (entry.get("groups") or {}).items():
+        settings += 1
+        se = (g.get("winner") or {}).get("se")
+        if g.get("how") is None or not isinstance(se, (int, float)):
+            no_value.append(key)
+            continue
+        z = _stats._Z95 if g.get("how") == "split" else _extremes.z_simultaneous(int(g.get("m") or 1))
+        half = z * float(se)
+        met += half <= target
+        if half > widest:
+            widest, widest_at = half, key
+    if widest < 0:
+        return None
+    return {"target": float(target), "metric": metric, "settings": settings, "met": met, "widest": widest,
+            "widest_setting": widest_at, "without_interval": without, "without_value": no_value}
+
+
+def per_setting_precision(quest_root: Path, metric: str, target: float, proportions: Any = (),
+                          protocol: dict[str, Any] | None = None) -> dict[str, Any] | None:
     """How the plan's precision target (a 95% interval of the mean no wider than ``target`` either side) holds for
     ``metric`` in each setting of FI's trial record, the interval worked out from that setting's own trials: ``{"target",
     "metric", "settings"`` (every setting of the record, so a setting that never gave a value is in the count),
@@ -205,7 +233,10 @@ def per_setting_precision(quest_root: Path, metric: str, target: float, proporti
     ``"widest_setting"``, ``"without_interval"`` (settings whose trials give none: a single trial), ``"without_value"``
     (names of the settings that ran no trial or gave no finite value for it: never counted as met)``}``.
     Settings are never pooled: their true values differ, and one interval over them all would be narrower than any of
-    theirs. ``None`` when no setting has an interval for it."""
+    theirs. ``None`` when no setting has an interval for it. A result ``protocol`` declares largest or smallest is judged by
+    the error of the candidate FI reports in each group (:func:`_extreme_precision`), never by a mean's interval."""
+    if metric in _extremes.declared_ids(protocol):
+        return _extreme_precision(extremes_of(_record(quest_root), protocol).get(metric) or {}, metric, target)
     met = settings = without = 0
     no_value: list[str] = []
     widest, widest_at = -1.0, ""
@@ -270,9 +301,73 @@ def kept_values(summarised: list[dict[str, Any]], hide: Any = ()) -> list[str]:
     return out
 
 
-def rows_of(summarised: list[dict[str, Any]], hide: Any = ()) -> list[dict[str, Any]]:
-    """:func:`rows` from :func:`summaries` (``hide``: see :func:`kept_values`)."""
+def extremes_of(cells: list[dict[str, Any]], protocol: dict[str, Any] | None) -> dict[str, Any]:
+    """FI's value of each result the plan declares largest or smallest (:func:`core.extremes.compute`), from the same cells
+    the table is made of (:func:`_record`); ``{}`` when the plan declares none."""
+    if not _extremes.declared(protocol):
+        return {}
+    return _extremes.compute({"cells": cells}, protocol)
+
+
+def _reserved(extremes: dict[str, Any], name: str) -> bool:
+    """Whether ``name`` is returned beside a declared extreme (its error, its design record, the value it was picked on):
+    read by FI's computation of it, not a result of its own."""
+    for ident, entry in (extremes or {}).items():
+        if name in (ident + _extremes.ERROR_SUFFIX, ident + _extremes.DESIGN_SUFFIX, entry.get("select_by")):
+            return True
+        if name.startswith(ident + _extremes.DESIGN_SUFFIX + "_"):
+            return True
+    return False
+
+
+def how_words(entry: dict[str, Any]) -> str:
+    """What a declared extreme's value is, in a few words (the table's method column), with the candidates left out for an
+    error not recorded (:func:`core.extremes.unrecorded_words`) and, beside a split pick, the designs found with a
+    confirmed value past it (:func:`core.extremes.higher_words`)."""
+    left = _extremes.unrecorded_words(entry)
+    tail = f"; {left}" if left else ""
+    if entry.get("how") == "split":
+        higher = _extremes.higher_words(entry)
+        return (f"the candidate picked on a separate sample (`{entry.get('select_by')}`), 95% interval of its own value; "
+                f"{entry.get('m')} candidates" + (f"; {higher}" if higher else "") + tail)
+    if entry.get("how") in ("at_least", "at_most"):
+        word = "at least" if entry["how"] == "at_least" else "at most"
+        if entry.get("m") == 1:
+            return f"{word}: one-sided 95% bound of one candidate" + (" judged" if left else "") + ", no selection" + tail
+        return (f"{word}: one-sided bound over {entry.get('m')} candidates judged together (95%); its point was picked "
+                "on the same data" + tail)
+    return ""
+
+
+def extreme_rows(extremes: dict[str, Any]) -> list[dict[str, Any]]:
+    """One row per group of each declared extreme: FI's value (:func:`core.extremes.judge`), never a mean over its runs."""
     out: list[dict[str, Any]] = []
+    for ident, entry in (extremes or {}).items():
+        for key, g in (entry.get("groups") or {}).items():
+            runs = sum(len(c.get("runs") or []) for c in g.get("candidates") or [])
+            row = {"setting": key, "metric": ident, "n": runs, "mean": g.get("value"), "sd": None,
+                   "ci_lower": None, "ci_upper": None, "method": how_words(g), "cell": dict(g.get("where") or {}),
+                   "status": "", "extreme": g.get("how") or "", "m": g.get("m")}
+            if g.get("how") == "split":
+                row.update(ci_lower=g["low"], ci_upper=g["high"])
+            elif g.get("how") in ("at_least", "at_most"):
+                word = "at least" if g["how"] == "at_least" else "at most"
+                row.update(bound=g["bound"], shown=f"{word} {_num(g['bound'])} (point {_num(g['value'])})")
+            else:
+                row.update(status=f"no value: {g.get('why') or 'no candidate'}", n=runs)
+            out.append(row)
+    return out
+
+
+def rows_of(summarised: list[dict[str, Any]], hide: Any = (), extremes: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+    """:func:`rows` from :func:`summaries` (``hide``: see :func:`kept_values`). A result the plan declares largest or
+    smallest (``extremes``: :func:`extremes_of`) has FI's value per group instead of a mean per setting, and the names
+    returned beside it (its error, its design record, its selection value) are not tabulated as results."""
+    out: list[dict[str, Any]] = []
+    hide = set(hide)
+    if extremes:
+        names = {n for c in summarised for n in c["metrics"]}
+        hide |= {n for n in names if n in extremes or _reserved(extremes, n)}
     for name in kept_values(summarised, hide):
         for c in summarised:
             s = c["metrics"].get(name)
@@ -287,14 +382,16 @@ def rows_of(summarised: list[dict[str, Any]], hide: Any = ()) -> list[dict[str, 
             if row["status"] == NO_FINITE:
                 row.update({k: s[k] for k in ("missing", "why_missing") if k in s})
             out.append(row)
-    return out
+    return out + extreme_rows(extremes or {})
 
 
-def rows(quest_root: Path, hide: Any = (), proportions: Any = (), results: Any = ()) -> list[dict[str, Any]]:
+def rows(quest_root: Path, hide: Any = (), proportions: Any = (), results: Any = (),
+         protocol: dict[str, Any] | None = None) -> list[dict[str, Any]]:
     """One row per setting and per value the trials returned: ``{"setting", "metric", "n", "mean", "sd",
     "ci_lower", "ci_upper", "method", "cell"}``; ``[]`` without a trial record (``proportions``, ``results``: see
-    :func:`summaries`)."""
-    return rows_of(summaries(_record(quest_root), proportions, results), hide)
+    :func:`summaries`; ``protocol``: the plan, for the results it declares largest or smallest, :func:`rows_of`)."""
+    cells = _record(quest_root)
+    return rows_of(summaries(cells, proportions, results), hide, extremes_of(cells, protocol))
 
 
 def _num(x: Any) -> str:
@@ -320,23 +417,26 @@ def markdown(table: list[dict[str, Any]]) -> str:
     lines = [
         "Computed by FI from the value every trial returned (raw/trials.json), with no model in between: per setting, "
         "the trials that gave the value (n), their mean and SD, and a 95% interval of the mean (Wilson for a result the "
-        "plan declares a proportion, otherwise a t interval). Quantities the analysis derives from several values are not here.",
+        "plan declares a proportion, otherwise a t interval). Quantities the analysis derives from several values are not here."
+        + (" A result the plan declares the largest or smallest of several candidates has FI's own value instead, with how "
+           "it was found." if any(r.get("extreme") is not None and "m" in r for r in table) else ""),
         "",
         "| setting | value | n | mean | SD | 95% interval of the mean | interval |",
         "|---|---|---|---|---|---|---|",
     ]
     for r in table:
         interval = f"{_num(r['ci_lower'])} to {_num(r['ci_upper'])}" if r["ci_lower"] is not None else ""
-        mean = _status_text(r) if r.get("status") else _num(r["mean"])
+        mean = _status_text(r) if r.get("status") else r.get("shown") or _num(r["mean"])
         lines.append(f"| {r['setting']} | {r['metric']} | {r['n']} | {mean} | {_num(r['sd'])} | {interval} "
                      f"| {r['method']} |")
     return "\n".join(lines) + "\n"
 
 
-def write(quest_root: Path, hide: Any = (), proportions: Any = (), results: Any = ()) -> list[dict[str, Any]]:
+def write(quest_root: Path, hide: Any = (), proportions: Any = (), results: Any = (),
+          protocol: dict[str, Any] | None = None) -> list[dict[str, Any]]:
     """Write ``paper/results_table.md`` from the trial record and return its rows; nothing is written without one (``hide``:
-    see :func:`kept_values`; ``proportions``, ``results``: see :func:`summaries`)."""
-    table = rows(quest_root, hide, proportions, results)
+    see :func:`kept_values`; ``proportions``, ``results``: see :func:`summaries`; ``protocol``: see :func:`rows`)."""
+    table = rows(quest_root, hide, proportions, results, protocol)
     if table:
         paper = Path(quest_root) / "paper"
         paper.mkdir(parents=True, exist_ok=True)

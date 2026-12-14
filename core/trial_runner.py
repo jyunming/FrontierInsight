@@ -2520,6 +2520,14 @@ class TrialsRunner:
         summary_path = self._without_left_out(run.summary_path)
         analysis_env = {**(env or {}), RESULTS_ENV: summary_path.relative_to(self.quest_root).as_posix(),
                         "FI_RAW_DIR": run.summary_path.parent.relative_to(self.quest_root).as_posix()}
+        from . import extremes as _extremes
+
+        # FI's own value of each result the plan declares largest or smallest, from the record the analysis reads, beside it;
+        # the analysis draws it from there (code/fi_extremes.py). Written on every run, so it is never older than the record.
+        written = _extremes.write(summary_path, protocol)
+        if written is not None:
+            analysis_env[_extremes.ENV] = written.relative_to(self.quest_root).as_posix()
+            _extremes.ensure_helper(self.quest_root / "code", protocol)
         # The analysis runs from a copy outside the quest folder too; what it writes under raw/, figures/, results/,
         # data/ (and FI's figure records) comes back, anything else is said in run.log and dropped.
         # The copy's raw trial record is the filtered one FI_TRIALS gives (the quest's own is not touched), so the folder

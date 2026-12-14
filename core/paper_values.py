@@ -54,6 +54,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
+from . import extremes as _extremes
 from . import in_run as _in_run
 from . import metric_spec as _metric_spec
 from . import optimise_search as _optimise_search
@@ -172,8 +173,9 @@ def _rounding_changes(x: float) -> bool:
 
 
 def declared_exact(rec: "Records", metric: str) -> bool | None:
-    """What the plan says of ``metric``: ``True`` (a count or a share of counts: not an estimate), ``False`` (a
-    measurement), ``None`` (the plan does not say: a plan written before ``exact`` existed)."""
+    """What the plan says of ``metric``: ``True`` (a number with no error at all: a count, a share of counts or a value
+    computed exactly; of a largest or smallest, every candidate such a value), ``False`` (a measurement), ``None`` (the
+    plan does not say: a plan written before ``exact`` existed)."""
     metrics = rec.protocol.get("metrics") if isinstance(rec.protocol, dict) else None
     for m in metrics if isinstance(metrics, list) else []:
         if isinstance(m, dict) and m.get("id") == metric and isinstance(m.get("exact"), bool):
@@ -323,6 +325,9 @@ class Value:
     numbers: list[float] = field(default_factory=list)
     inputs: dict[str, Any] = field(default_factory=dict)
     bare: str = ""  # the value alone, with none of the words that qualify it: what goes inside math or code
+    #: The words that qualify the value, which FI writes after the math span the bare value stands in (never inside it):
+    #: what a declared largest's value says beside it, its interval, its "at least" or the higher designs found.
+    after: str = ""
 
     @property
     def filled(self) -> bool:
@@ -675,6 +680,11 @@ class Records:
 
     def varied(self) -> list[str]:
         return [k for k, vs in self.axes().items() if len(vs) > 1]
+
+    def extremes(self) -> dict[str, Any]:
+        """FI's value of each result the plan declares largest or smallest (:func:`core.extremes.compute`), from these
+        cells, worked out once."""
+        return self._once("extremes", lambda: _tt.extremes_of(self.cells, self.protocol))
 
     def metrics(self) -> list[str]:
         def make() -> list[str]:
@@ -1498,6 +1508,131 @@ def _reduce(rec: Records, key: Key) -> tuple[Measured, str]:
     return Measured(xs[pick], "words", words=f"at {_setting_words(settings[pick])}", note=note), r
 
 
+#: The forms of a key a declared largest or smallest answers with FI's own value; ``n``, ``failed`` and ``ref`` read the record
+#: as for any result (how many trials, how many failed, the plan's reference).
+_EXTREME_FORMS = ("mean", "mean_ci", "ci", "pm")
+_EXTREME_AS_BEFORE = ("n", "failed", "ref")
+
+
+def _higher_words(entry: dict[str, Any], percent: bool = False) -> str:
+    """The designs found with a confirmed value past a split pick's interval, in the paper's words
+    (:func:`core.extremes.higher_words`); ``""`` when there are none."""
+    return _extremes.higher_words(
+        entry, number=lambda x: sig(x * (100.0 if percent else 1.0), 4) + ("%" if percent else ""),
+        where=lambda c: (_setting_words(c.get("at") or {}) or "the one setting") + ", " + _extremes.runs_words(c))
+
+
+def _extreme_how(entry: dict[str, Any], kind: str, many: bool) -> str:
+    """How an at-least (at-most) value of a declared extreme was found, in a few words: how many candidates were judged
+    together, and those left out for an error not recorded (:func:`core.extremes.unrecorded_words`)."""
+    left = _extremes.unrecorded_words(entry)
+    if entry.get("m") == 1:
+        how = "one candidate judged" if left else "one candidate"
+    else:
+        how = f"the {kind} of {entry.get('m')} candidates judged together" + (" over the settings" if many else "")
+    return how + (f"; {left}" if left else "")
+
+
+def _extreme_measured(entry: dict[str, Any], kind: str, many: bool, percent: bool = False) -> Measured:
+    """One entry of :func:`core.extremes.judge` as a value to print: the picked candidate's value with its 95% interval
+    (and the designs found with a confirmed value past it, when there are any), or "at least" / "at most" its bound."""
+    if entry.get("how") is None:
+        raise _Unfilled(f"FI has no value of it there: {entry.get('why') or 'no candidate'}")
+    left = _extremes.unrecorded_words(entry)
+    if entry["how"] == "split":
+        higher = _higher_words(entry, percent)
+        if higher:  # in parentheses, as every note: the writer's next words never read as the last design's
+            note = " (for the design picked on the selection sample; " + higher + (f"; {left}" if left else "") + ")"
+        else:
+            note = f" ({left})" if left else ""
+        return Measured(entry["value"], "interval", entry["low"], entry["high"],
+                        "95% interval of the candidate picked on a separate sample", note=note)
+    word = "at least" if entry["how"] == "at_least" else "at most"
+    shown = sig(entry["bound"] * (100.0 if percent else 1.0), 4) + ("%" if percent else "")
+    return Measured(entry["bound"], "words", words=f"{word} {shown}", note=f" ({_extreme_how(entry, kind, many)})")
+
+
+def _extreme_value(rec: Records, key: Key) -> Measured | None:
+    """A key on a result the plan declares largest or smallest, from FI's own value (core/extremes.py): a plain key reads
+    the group its settings name (several groups: one value over all their candidates, always "at least" / "at most");
+    ``| max`` (``| min`` for a smallest) is that value over the settings marked =each; ``| range`` the range of FI's
+    values of those settings; ``| argmax`` (``| argmin``) where the candidate FI reports over them is. A key that names one
+    value of an axis the result is the largest over reads the candidates at that value only (:func:`core.extremes.within`):
+    "the largest at one method" is the largest of that method's candidates, never the mean of its runs, which for runs at
+    different designs is the value of no design. ``None`` for a form read as for any result (:data:`_EXTREME_AS_BEFORE`);
+    ``| max_abs`` is refused (the largest absolute value of a largest or a smallest is not FI's value of either)."""
+    entry = rec.extremes().get(key.metric) or {}
+    kind = str(entry.get("kind") or "largest")
+    if key.form in _EXTREME_AS_BEFORE:
+        return None
+    if key.reducer == "max_abs":
+        raise _Unfilled(f"{key.metric} is the {kind} of several candidates: FI gives its {kind} (| "
+                        f"{'max' if kind == 'largest' else 'min'}), not the largest absolute value")
+    over = set(entry.get("over") or []) & set(entry.get("axes") or [])
+    fixed = {a: p.value for a, p in key.where.items() if p.kind == "value" and a in over}
+    if key.form not in _EXTREME_FORMS:
+        raise _Unfilled(f"{key.metric} is the {kind} of several candidates: FI gives its value ({', '.join(_EXTREME_FORMS)}),"
+                        f" not a {key.form}")
+    if key.op:
+        raise _Unfilled(f"{key.metric} is the {kind} of several candidates: FI does not take a difference or a ratio of it; "
+                        "write its value with no op and say what it is compared with in words")
+    picks = {a: p.value for a, p in key.where.items() if p.kind == "value"}
+    keys = _extremes.matching(entry, picks)
+    if not keys:
+        raise _NoNumbers(f"FI has no value of {key.metric} at that setting")
+
+    def one_of(group_keys: list[str]) -> dict[str, Any]:
+        """FI's value over the candidates of ``group_keys`` (at the named values of ``over`` only, when the key names any)."""
+        if fixed:
+            got = _extremes.within(entry, group_keys, fixed)
+            if not got.get("candidates"):
+                raise _NoNumbers(f"FI has no candidate of {key.metric} at {_setting_words(fixed)}")
+            return got
+        return entry["groups"][group_keys[0]] if len(group_keys) == 1 else _extremes.union(entry, group_keys)
+
+    if not key.reducer:
+        return _extreme_measured(one_of(keys), kind, len(keys) > 1, key.percent)
+    top = "max" if kind == "largest" else "min"
+    if key.reducer == "count_where":
+        raise _Unfilled(f"{key.metric} is the {kind} of several candidates: FI does not count settings by it against a "
+                        "reference")
+    if key.reducer in ("max", "min"):
+        if key.reducer != top:
+            raise _Unfilled(f"{key.metric} is a {kind}; FI gives its {kind} over settings (| {top}), not its "
+                            f"{'smallest' if top == 'max' else 'largest'}")
+        return _extreme_measured(_extremes.within(entry, keys, fixed, select=False) if fixed else _extremes.union(entry, keys),
+                                 kind, len(keys) > 1, key.percent)
+    if key.reducer in ("argmax", "argmin"):
+        if key.reducer != "arg" + top:
+            raise _Unfilled(f"{key.metric} is a {kind}; FI says where its {kind} is (| arg{top})")
+        one = _extremes.within(entry, keys, fixed, select=False) if fixed else _extremes.union(entry, keys)
+        if one.get("how") is None:
+            raise _Unfilled(f"FI has no value of it there: {one.get('why') or 'no candidate'}")
+        at = dict((one.get("winner") or {}).get("at") or {})
+        how = _extreme_how(one, kind, len(keys) > 1)
+        return Measured(one["value"], "words", words=f"at {_setting_words(at)}",
+                        note=f" ({how}; picked on the same data)" if one.get("same_data") else f" ({how})")
+    if key.reducer == "range":
+        groups = [one_of([k]) for k in keys]
+        if any(g.get("how") is None for g in groups):
+            empty = [k for k, g in zip(keys, groups) if g.get("how") is None]
+            raise _Unfilled(f"FI has no value of {key.metric} at {'; '.join(empty)}")
+        xs = [g["value"] if g["how"] == "split" else g["bound"] for g in groups]
+        bounds = any(g["how"] != "split" for g in groups)
+        word = "at least" if kind == "largest" else "at most"
+        # what the plain key and | max say beside a value, said for the range too: the candidates left out for an error not
+        # recorded, and the designs found with a confirmed value past a split pick
+        said = [f"{word}, in each setting"] if bounds else []
+        left = _extremes.unrecorded_words({"unrecorded": [c for g in groups for c in g.get("unrecorded") or []],
+                                           "m": sum(int(g.get("m") or 0) for g in groups)})
+        said += [left] if left else []
+        # the higher designs of every setting in one phrase, named up to the cap of core.extremes.higher_words in all
+        higher = _higher_words({"kind": kind, "beyond": [c for g in groups for c in g.get("beyond") or []]}, key.percent)
+        said += [higher] if higher else []
+        return Measured(min(xs), "plain", parts=[min(xs), max(xs)], note=f" ({'; '.join(said)})" if said else "")
+    raise _Unfilled(f"{key.reducer} does not apply to the {kind} of several candidates")
+
+
 def _plural(k: int, unit: str) -> str:
     return "at that setting" if k == 1 else f"at all {k} {unit}"
 
@@ -1885,6 +2020,21 @@ def _resolve(text: str, rec: Records | None, prose: bool = False, typed_stop: bo
             raise _Unfilled("% does not apply to a count")
         if not key.reducer and key.op != VS and any(p.kind == "each" for p in key.where.values()):
             raise _Unfilled("=each keeps settings apart for a reducer (min, max, range, ...); this key has none")
+        if key.metric in rec.extremes() and (extreme := _extreme_value(rec, key)) is not None:
+            percent = key.percent and extreme.kind != "words"
+            if key.reducer == "range" and extreme.parts:
+                bare = " to ".join(sig(x * (100.0 if key.percent else 1.0), 4) + ("%" if key.percent else "")
+                                   for x in extreme.parts)
+                out = bare + extreme.note
+            else:
+                bare = fmt(extreme, key.form, percent, bare=True)
+                out = fmt(extreme, key.form, percent) + extreme.note
+            numbers = extreme.parts or [extreme.value] + ([extreme.lower, extreme.upper] if extreme.lower is not None else [])
+            # inside math the number stands alone and what qualifies it (its interval, "at least", the higher designs
+            # found) follows the math: a declared largest never reads as the largest found without its words
+            return Value(shown, out + _design_tail(rec, key), numbers=numbers, bare=bare,
+                         inputs=_inputs(rec, key) | ({"note": extreme.note.strip()} if extreme.note else {}),
+                         after=out[len(bare):] if out.startswith(bare) else extreme.note)
         if key.op == VS:
             words, nums = _versus(rec, key)
             return Value(shown, words + _design_tail(rec, key), numbers=nums, inputs=_inputs(rec, key))
@@ -1952,6 +2102,19 @@ def own_sentence(text: str, start: int, end: int) -> tuple[bool, bool]:
     return (not rest or (after[:1] in " 	" and rest[0].isupper())), False
 
 
+def span_text(math: str, values: list[Value]) -> str:
+    """What FI writes for the math span ``math`` whose keys ``values`` fill, in order: the math with each value bare, then
+    the words that qualify any of them (:attr:`Value.after`) after the math, never inside it. When the span holds more
+    than one value, each one's words follow its own number, so no word reads as another value's or as the whole
+    expression's."""
+    it = iter(values)
+    filled = _PLACEHOLDER.sub(lambda _k: (lambda v: v.bare or v.text)(next(it)), math)
+    said = [v for v in values if v.after]
+    if len(values) == 1 and said:
+        return filled + said[0].after
+    return filled + (" (" + "; ".join(v.bare + v.after for v in said) + ")" if said else "")
+
+
 def fill_values(markdown: str, rec: Records | None, plain: Any = None, span_of: Any = None) -> tuple[str, list[Value]]:
     """``markdown`` with every ``{{v:...}}`` filled and wrapped in its marker, and each key's :class:`Value`. ``plain``:
     a function of a text offset that says the key sits where no reader sees a marker as markup (math, code); its value is
@@ -1965,6 +2128,11 @@ def fill_values(markdown: str, rec: Records | None, plain: Any = None, span_of: 
         values.append(value)
         return value.bare or value.text
 
+    def fill_span(math: str) -> str:
+        filled = [resolve(k.group(1), rec) for k in _PLACEHOLDER.finditer(math)]
+        values.extend(filled)
+        return span_text(math, filled)
+
     # A {{calc:...}} turned into its key keeps the length a caller's ``plain`` offsets were taken at only when none is
     # typed, so the caller makes the keys first (core/paper_facts.py:render); here they are made for any other caller.
     text = keyed_calcs(markdown)
@@ -1977,7 +2145,7 @@ def fill_values(markdown: str, rec: Records | None, plain: Any = None, span_of: 
             span = span_of(m.start()) if span_of is not None else None
             if span and "-->" not in text[span[0]:span[1]]:
                 a, b = span
-                out += [text[pos:a], SPAN_OPEN.format(original=text[a:b]), _PLACEHOLDER.sub(bare, text[a:b]), SPAN_CLOSE]
+                out += [text[pos:a], SPAN_OPEN.format(original=text[a:b]), fill_span(text[a:b]), SPAN_CLOSE]
                 pos = b
             else:
                 out += [text[pos:m.start()], bare(m)]
@@ -2619,8 +2787,7 @@ def verify_marks(markdown: str, rec: Records | None) -> MarkCheck:
             if shown != _PLACEHOLDER.sub(lambda k: NOT_RECORDED, original):
                 out.unverified.append({"key": original, "text": shown, "why": bad.hit.reason if bad.hit else ""})
             return m.group(0)
-        it = iter(values)
-        want = _PLACEHOLDER.sub(lambda _k: (lambda v: v.bare or v.text)(next(it)), keyed_calcs(original))
+        want = span_text(keyed_calcs(original), values)
         if want == shown:
             return m.group(0)
         out.repaired.append({"key": original, "was": shown, "now": want})

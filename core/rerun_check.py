@@ -826,9 +826,13 @@ def parallel(quest_root: Path | str, protocol: Any, default: int = 1) -> int | N
 
 
 async def _analysis(executor: Any, python: Path | str, code: Path, trials: Path, out: Path, timeout_s: float,
-                    env: dict[str, str] | None, raw: Path | None = None) -> Any:
+                    env: dict[str, str] | None, raw: Path | None = None, protocol: Any = None) -> Any:
     """The study's analysis (``experiment.py`` of ``code``) on the record of the trials ``trials``, in ``out``; with ``raw``,
-    the other files of that folder too (a search's record of the designs it evaluated)."""
+    the other files of that folder too (a search's record of the designs it evaluated). FI's value of each result
+    ``protocol`` declares largest or smallest is written again from these trials (core/extremes.py), after the copy, so the
+    analysis never reads the delivered run's."""
+    from . import extremes as _extremes
+
     (out / "raw").mkdir(parents=True)
     if raw is not None and raw.is_dir():
         for item in raw.iterdir():
@@ -837,6 +841,9 @@ async def _analysis(executor: Any, python: Path | str, code: Path, trials: Path,
     shutil.copy2(trials, out / "raw" / "trials.json")
     shutil.copytree(code, out / "code", ignore=_COPY_SKIP)
     env = {**(env or {}), "FI_TRIALS": "raw/trials.json", "FI_RAW_DIR": "raw", "FI_REPLICATE_SEED": "0", "FI_REPLICATE_INDEX": "0"}
+    if _extremes.write(out / "raw" / "trials.json", protocol) is not None:
+        env[_extremes.ENV] = f"raw/{_extremes.FILE_NAME}"
+        _extremes.ensure_helper(out / "code", protocol)
     return await _run(executor, python, ["code/experiment.py"], out, max(1, int(timeout_s)), env)
 
 
@@ -918,7 +925,7 @@ async def run_copy(executor: Any, python: Path | str, quest_root: Path | str, co
     if analysis_only(files) and raw_trials.is_file():
         mode = "analysis only"
         out = work / "ao"
-        ran = await _analysis(executor, python, copy, raw_trials, out, timeout_s, env)
+        ran = await _analysis(executor, python, copy, raw_trials, out, timeout_s, env, protocol=protocol)
         return _ended(ran, out, names, timeout_s, mode, time.monotonic() - began, info)
     mode = "whole study"
     why = "" if sample else too_long(quest_root, at_once, timeout_s)
@@ -1142,7 +1149,7 @@ async def _run_designs(executor: Any, python: Path | str, quest_root: Path, base
         info["timed_out"] = True
         return mode, None, f"the repaired designs did not finish within {int(timeout_s)} s", time.monotonic() - began, False
     out = work / "ao"
-    ran_analysis = await _analysis(executor, python, copy, trials, out, left, env, raw=base_root / "raw")
+    ran_analysis = await _analysis(executor, python, copy, trials, out, left, env, raw=base_root / "raw", protocol=protocol)
     if ran_analysis.returncode != 0 and not getattr(ran_analysis, "timed_out", False):
         # the analysis read the search's own record beside the replaced designs: a number it wrote before it failed may
         # come from that mix, so it is no evidence (the whole search runs then)
@@ -1290,7 +1297,7 @@ async def _run_like_main(executor: Any, python: Path | str, quest_root: Path, ba
         info["timed_out"] = True
         return mode, None, f"the repaired study did not finish within {int(timeout_s)} s", time.monotonic() - began, False
     out = work / "ao"
-    ran_analysis = await _analysis(executor, python, copy, trials, out, left, env)
+    ran_analysis = await _analysis(executor, python, copy, trials, out, left, env, protocol=protocol)
     return _ended(ran_analysis, out, names, timeout_s, mode, time.monotonic() - began, info)
 
 

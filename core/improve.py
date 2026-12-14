@@ -51,7 +51,7 @@ SNAPSHOTS = Path(".fi") / "improve"
 #: Scripts in ``code/`` that are not the simulation: the analysis (it does not touch a criterion), FI's own runner and
 #: the scripts of other steps. An edit to one is refused.
 NOT_EDITABLE = frozenset({"experiment.py", "run.py", "submit.py", "replot_layout.py", "replot_figures.py",
-                          "web_plots.py", "fi_search.py"})
+                          "web_plots.py", "fi_search.py", "fi_extremes.py"})
 #: FI's own code that computes the criteria: a round's run that changed one of these files is aborted.
 _ENGINE_FILES = ("criteria.py", "oracle_check.py", "trial_runner.py", "improve.py")
 #: The quest's records a round's run must not change.

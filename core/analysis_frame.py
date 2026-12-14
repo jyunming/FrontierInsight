@@ -1318,6 +1318,10 @@ def _formula(item, table, base, done):
             if n in values:
                 continue
             if n in results:
+                if PLAN.KINDS.get(n) in EXTREME_KINDS:
+                    why = ("`%s` is declared the %s of several candidates: FI's value of it is over its candidates (FI_EXTREMES), "
+                           "and a mean of a setting's runs would be the value of no design" % (n, PLAN.KINDS.get(n)))
+                    break
                 if table.per_level(n, key):
                     why = "`%s` is recorded for each value compared inside the runs, not once for this setting" % n
                     break
@@ -1524,19 +1528,67 @@ def _coverage_of(table, rid, key, row, out_levels):
             row.setdefault(rid + "_bias_dropped", table.bias_dropped(rid, key))
 
 
+EXTREME_KINDS = ("largest", "smallest")
+
+
+def _extreme_values(quest_root):
+    """FI's value of each result the plan declares largest or smallest (``fi_extremes.py``'s file, named by ``FI_EXTREMES``):
+    ``{id: {group: entry}}`` in the shape RESULT_JSON prints it; ``{}`` without the file. ``value`` is the number FI reports: the
+    picked candidate's own value (``how: split``, with its 95% interval) or the bound of "at least" / "at most", beside the point
+    that bound comes from, which was picked on the same data."""
+    name = os.environ.get("FI_EXTREMES")
+    if not name:
+        return {}
+    try:
+        with open(os.path.join(quest_root, name), encoding="utf-8") as f:
+            metrics = json.load(f).get("metrics") or {}
+    except (OSError, ValueError, AttributeError):
+        return {}
+    try:
+        import fi_extremes
+
+        says = fi_extremes.says
+    except Exception:  # noqa: BLE001 -- the numbers stand without FI's sentence
+        says = None
+    out = {}
+    for ident, entry in metrics.items():
+        groups = {}
+        for label, g in ((entry or {}).get("groups") or {}).items():
+            if g.get("how") is None:
+                groups[label] = {"value": None, "why": g.get("why") or "no candidate"}
+                continue
+            one = {"how": g["how"], "m": g.get("m"), "value": g["value"] if g["how"] == "split" else g.get("bound")}
+            if g["how"] == "split":
+                one.update(ci_lower=g.get("low"), ci_upper=g.get("high"))
+            else:
+                one[g["how"]] = g.get("bound")
+                one["point_picked_on_the_same_data"] = g["value"]
+            if says is not None:
+                one["says"] = says(g)
+            groups[label] = one
+        out[ident] = groups
+    return out
+
+
 def result_json(table, records, compared):
     """RESULT_JSON in the shape the analysis has always been asked for: one mapping per setting, keyed like ``a=1,b=2``, with each
     result under its own name beside ``<name>_values`` (and ``_count`` / ``_total`` for a proportion, ``_pair_id`` for a paired
-    result); the quantities derived for the study stand at the top level."""
+    result); the quantities derived for the study stand at the top level. A result the plan declares largest or smallest has no
+    mean in a setting's row (its runs may have run different designs, and their mean is the value of none of them): its runs'
+    values stay there, and FI's own value of it stands at the top level, one entry per group of its settings
+    (``_extreme_values``)."""
     out, why = {}, {}
     out_levels = {}  # the rows of the values compared inside each run, keyed as FI's record keys them
     seen = set()
+    extreme = {rid for rid in PLAN.RESULTS if PLAN.KINDS.get(rid) in EXTREME_KINDS}
     for key in table.keys():
         row = {}
         for rid in PLAN.RESULTS:
             try:
                 vals = [] if table.per_level(rid, key) else table.values(rid, key)
-                if vals:
+                if vals and rid in extreme:
+                    row[rid + "_values"] = vals
+                elif vals:
                     seen.add(rid)
                     row[rid] = table.mean(rid, key)
                     row[rid + "_values"] = vals
@@ -1590,6 +1642,16 @@ def result_json(table, records, compared):
                     out.setdefault(key, {}).setdefault("why_missing", {})[ident] = reason
         elif "by_level" in rec:
             out[ident] = rec["by_level"]["values"]
+    found = _extreme_values(_STATE.get("quest") or os.path.dirname(HERE)) if extreme else {}
+    for rid in sorted(extreme):
+        if found.get(rid):
+            out[rid] = found[rid]
+            seen.add(rid)
+        else:
+            out[rid] = None
+            seen.add(rid)
+            why[rid] = ("it is declared the %s of several candidates, which FI computes over its runs (FI_EXTREMES); FI's file of "
+                        "it was not there, so no value is given, and never a mean over its runs" % PLAN.KINDS.get(rid))
     for rid in PLAN.RESULTS:
         if rid not in seen:
             out[rid] = None
@@ -1745,6 +1807,8 @@ def _figures(table, quest_root, records=None):
         if PLAN.SEARCH:
             _progress("fi: FI's own figures of the search")
             outcomes += fi_figures.search_figures(quest_root, out_dir)
+        if os.environ.get("FI_EXTREMES"):
+            outcomes += fi_figures.extreme_figures(quest_root, out_dir)
     except Exception as e:  # noqa: BLE001 -- the figure step is FI's own code
         return _step_stopped(specs, outcomes, "FI's figure step stopped with %s: %s" % (type(e).__name__, e))
     return outcomes, fi_figures.said(outcomes), fi_figures.exit_code(outcomes), fi_figures.fi_faults(outcomes)
@@ -1811,7 +1875,7 @@ def run(record_path, quest_root):
     out = {} if only else result_json(table, records, compared)
     outcomes, said, figure_code, figure_faults = _figures(table, quest_root, records)
     not_computed = [{"id": i, "status": r["status"], "why": r.get("why") or ""} for i, r in records.items() if r["status"] != "ok"]
-    not_computed += [{"id": rid, "status": "no_data", "why": "no trial gave a value for it"}
+    not_computed += [{"id": rid, "status": "no_data", "why": (out.get("why_missing") or {}).get(rid) or "no trial gave a value for it"}
                      for rid in PLAN.RESULTS if rid in out and out[rid] is None]
     not_computed += _never_computed(records)
     faults =[r["why"] for r in records.values() if r.get("fi_fault")] + list(figure_faults)

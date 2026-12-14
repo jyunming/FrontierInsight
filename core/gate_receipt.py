@@ -26,7 +26,7 @@ from . import plot_scope
 RECEIPT = Path(".fi") / "gate_receipt.json"
 #: FI's own files at the top of ``code/``: written by FI from the plan and the run, not the study's code.
 GENERATED = frozenset({"web_plots.py", "replot_figures.py", "replot_figures.json", "replot_layout.py", "run.py", "submit.py",
-                       "fi_search.py", "study.json"})
+                       "fi_search.py", "fi_extremes.py", "study.json"})
 SKIPPED_DIRS = ("__pycache__", ".git", ".pytest_cache")
 #: Folders under quest_root that hold outputs and records, not inputs: a literal naming them is not part of the version.
 OUTPUT_DIRS = (".fi", "raw", "data/results", "figures", "paper")

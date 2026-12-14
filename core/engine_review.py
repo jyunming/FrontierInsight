@@ -11,7 +11,7 @@ from .engine_base import (  # noqa: F401
     QuestState, RepairForAgent, _CALL_ATTEMPTS, _CLUSTER_PROTOCOL, _FIGURE_SUFFIXES, _FI_MEMORY_KINDS,
     _FI_PROVIDER_NAMES, _FRESH_SCRIPT, _IN_EACH_RUN_PROTOCOL, _JOB_NO_SEED_PROTOCOL, _JOB_PROTOCOL,
     _JOB_SEED_PROTOCOL, _LAST_CALL, _ModelAnswerProblem, _NOT_GIVEN, _OUTSIDE_WORK_STEPS, _PIP_FREEZE_TIMEOUT_S,
-    _SEARCH_PROTOCOL, _SKILL_MOUNTS_FILE, _SPLIT_PROTOCOL, _acceptance, _aggregate_panel_reviews, _attempts,
+    _SEARCH_PROTOCOL, _SKILL_MOUNTS_FILE, _SPLIT_PROTOCOL, _with_extremes_rule, _acceptance, _aggregate_panel_reviews, _attempts,
     _audit_log, _citations_unchecked, _code_layout, _code_review, _crash_kind, _design_parts_listing,
     _extract_result_json, _format_claim_grounding, _format_clarify, _function_steps,
     _grounding_after_trim, _in_run, _is_fatal_provider_error, _is_preliminary_memory, _last_error_line,
@@ -2197,7 +2197,8 @@ class ReviewStageMixin:
         search = _optim.has_block(state.get("design")) and not self.config.execution.background_jobs
         inside = _in_run.of_study(self._protocol_block(state))
         block = self._frame_protocols(state, search, inside, bodies) or (
-                 _SPLIT_PROTOCOL + (_CLUSTER_PROTOCOL if self.config.execution.background_jobs else "")
+                 _with_extremes_rule(_SPLIT_PROTOCOL, self._protocol_block(state))
+                 + (_CLUSTER_PROTOCOL if self.config.execution.background_jobs else "")
                  + (_SEARCH_PROTOCOL if search else "")
                  + (_IN_EACH_RUN_PROTOCOL.replace("$factors", ", ".join(f"`{k}`" for k in inside))
                     .replace("$key_rule", "Key a mapping " + _in_run.key_forms(_in_run.level_cells(inside)) + ".") if inside else ""))
