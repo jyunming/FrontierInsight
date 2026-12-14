@@ -276,6 +276,14 @@ def test_a_search_record_without_its_block_gets_no_account(tmp_path: Path) -> No
     assert "FI's search used only" not in text and "Each setting was run again" not in text
 
 
+def test_a_record_fi_cannot_read_loses_only_the_account(tmp_path: Path) -> None:
+    root = _study(tmp_path)
+    (root / search.AT_BEST_RECORD).write_text(json.dumps({"done": True, "runs": "many", "rows": []}), encoding="utf-8")
+    text = report.section(root, report.search_block(root))
+    assert "**How the search ran.**" in text and "Each setting was run again" not in text
+    assert report.account_note(root) == ""
+
+
 # ---- the prompts of the analysis, the claim check and the review --------------------------------------------------
 
 

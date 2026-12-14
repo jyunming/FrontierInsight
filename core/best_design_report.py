@@ -548,7 +548,11 @@ def section(quest_root: Path, block: dict[str, Any] | None = None, *, heading_le
         search += f" {flat[0].upper()}{flat[1:]}."
     if stepped := stepped_went_on(ev):
         search += f" {stepped[0].upper()}{stepped[1:]}."
-    if account := search_account(quest_root, block, best):
+    try:
+        account = search_account(quest_root, block, best)
+    except Exception:  # noqa: BLE001 -- a record FI cannot read loses only its account, never the section
+        account = []
+    if account:
         search += " " + " ".join(account)
     lines += [search, ""]
     compared = (best.get("compared") or {}).get("levels") if isinstance(best.get("compared"), dict) else None
