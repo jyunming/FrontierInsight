@@ -557,6 +557,12 @@ def _extreme_table(value: str, entry: dict[str, Any], protocol: dict[str, Any] |
                "holds over all the candidates of a row together, and the point beside it was picked on the same data.")
     notes = " ".join(entry.get("notes") or [])
     caption += (" " + notes) if notes else ""
+    spec = next((m for m in (protocol or {}).get("metrics") or [] if isinstance(m, dict) and m.get("id") == value), {})
+    ref = spec.get("reference") if isinstance(spec, dict) else None
+    if isinstance(ref, dict) and ref.get("formula") is not None:
+        # Said, never dropped in silence: FI has no comparison of a largest (smallest) over candidates with a reference yet.
+        caption += (f" The plan gives it a reference (`{ref['formula']}`); FI's value here is not compared with it, because "
+                    "FI does not yet judge a largest or smallest over candidates against a reference.")
     table = Table(label=f"fi-results-{re.sub(r'[^A-Za-z0-9]+', '-', value).strip('-').lower()}",
                   caption=caption.replace("@NAME@", f"`{value}`", 1), columns=cols, align=["r"] * (len(by) + 1) + ["r", "l"],
                   rows=body, value=value, name=name if name != value else "",

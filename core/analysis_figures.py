@@ -1394,6 +1394,9 @@ def _extreme_figure(ident: str, entry: dict[str, Any], out_dir: str) -> dict[str
         rest = ", ".join("%s=%s" % (a, where[a]) for a in by if a != x and a in where)
         series.setdefault(rest, []).append((where.get(x, "") if x else "", g))
     kind = entry.get("kind") or "largest"
+    numeric = bool(x) and all(_plain_number(p[0]) for points in series.values() for p in points)
+    # Words on x: one set of categories for every series, so each point stays at its own category and the axis keeps them all
+    cats = [] if numeric else _distinct(p[0] for points in series.values() for p in points)
     plt, fig, (ax,) = _new_figure(1)
     try:
         for label, points in series.items():
@@ -1401,7 +1404,7 @@ def _extreme_figure(ident: str, entry: dict[str, Any], out_dir: str) -> dict[str
                 points.sort(key=lambda p: (float(p[0]) if _plain_number(p[0]) else math.inf, str(p[0])))
             except TypeError:
                 pass
-            xs = [p[0] if x and _plain_number(p[0]) else i for i, p in enumerate(points)]
+            xs = [p[0] if numeric else cats.index(p[0]) for p in points]
             name = label or ident
             if all(g["how"] == "split" for _x, g in points):
                 made = ax.errorbar(xs, [g["value"] for _x, g in points],
@@ -1413,9 +1416,9 @@ def _extreme_figure(ident: str, entry: dict[str, Any], out_dir: str) -> dict[str
                 line, = ax.plot(xs, ys, marker="^" if kind == "largest" else "v",
                                 label=name + (" (at least)" if kind == "largest" else " (at most)"))
                 line.set_gid(EXTREME_GID + ident)
-            if not (x and all(_plain_number(p[0]) for p in points)):
-                ax.set_xticks(xs)
-                ax.set_xticklabels([str(p[0]) for p in points])
+        if not numeric:
+            ax.set_xticks(range(len(cats)))
+            ax.set_xticklabels([str(c) for c in cats])
         ax.set_xlabel(x or "setting")
         ax.set_ylabel("%s (%s found)" % (ident, kind))
         if 1 < len(series) <= 6:
@@ -1463,12 +1466,20 @@ def _derived_points(record: Any, key: str) -> dict[str, float]:
     return {"": float(got)} if _plain_number(got) else {}
 
 
+def _is_extreme(table: Any, rid: str) -> bool:
+    """Whether the plan declares result ``rid`` the largest or the smallest of several candidates (the table's kinds)."""
+    kinds = getattr(table, "_kinds", None)
+    return isinstance(kinds, dict) and kinds.get(rid) in ("largest", "smallest")
+
+
 def _default_points(table: Any, rid: str, key: str, derived: Any = None) -> dict[str, float]:
     """The numbers the table holds for result ``rid`` at setting ``key``: ``{"": mean}`` for a result recorded once for the setting,
     ``{level: mean}`` for one recorded for each value compared inside the runs (``level_means``); ``{}`` when it holds none. A
     derived quantity (``derived``: FI's record of the derived values, ``{id: record}``) is read from that record."""
     if isinstance(derived, dict) and rid in derived:
         return _derived_points(derived[rid], key)
+    if _is_extreme(table, rid):
+        return {}  # its runs may have run different designs: FI's own figure draws FI's value of it (extreme_figures)
     try:
         got = table.mean(rid, key)
     except Exception:  # noqa: BLE001 -- a result recorded per compared value is read by level below
@@ -1770,6 +1781,13 @@ def default_figure(spec: dict[str, Any], table: Any, out_dir: str, namespace: An
             why = ("no trial gave a value of %s" % ", ".join("`%s`" % r for r in none) if none else
                    "no trial (or setting) of the table gives both `%s` and %s" % (x_name, ", ".join("`%s`" % r for r in shows)))
             return dict(_outcome(fid, file, "dropped", "Figure `%s` is not drawn: %s." % (fid, why)), fallback=True)
+        if not any(drawn) and all(_is_extreme(table, str(r)) for r in shows):
+            return dict(_outcome(fid, file, "dropped", "Figure `%s` is not drawn by FI: %s %s declared the largest or smallest of several "
+                                 "candidates, and a line of each setting's mean over its runs would be the value of no design; FI "
+                                 "draws its own value of %s in its own figure (%s)." % (
+                                     fid, ", ".join("`%s`" % r for r in shows), "is" if len(shows) == 1 else "are",
+                                     "it" if len(shows) == 1 else "them",
+                                     ", ".join(EXTREME_PREFIX + str(r) + ".png" for r in shows))), fallback=True)
         if not any(drawn):
             return dict(_outcome(fid, file, "dropped", "Figure `%s` is not drawn: the table holds no value of %s along `%s`." % (
                 fid, ", ".join("`%s`" % r for r in shows), spec["x"])), fallback=True)

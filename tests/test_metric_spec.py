@@ -610,8 +610,10 @@ def test_statistics_give_a_declared_largest_fis_value_and_no_two_sample_contrast
                                              for t, a, b in ((300, 1.0, 2.0), (350, 4.0, 3.0))}}]
     out = ms.statistics(reps, protocol, quest_root=tmp_path)
     est = out["estimates"]["peak_yield @ temperature=300"]
-    assert est["estimator"] == "declared_largest" and est["estimate"] == pytest.approx(2.0)
-    assert est["how"] == "at_least" and est["ci_lower"] < 2.0 and est["ci_upper"] is None and est["m"] == 2
+    # the estimate is the bound FI reports, never the point, which was picked on the same data
+    assert est["estimator"] == "declared_largest" and est["estimate"] == pytest.approx(est["ci_lower"]) and est["estimate"] < 2.0
+    assert est["point_picked_on_the_same_data"] == pytest.approx(2.0) and "at least" in est["says"]
+    assert est["how"] == "at_least" and est["ci_upper"] is None and est["m"] == 2
     assert not any(k.endswith("peak_yield") for k in out["estimates"]), "never bootstrapped as a mean"
     assert out["contrasts"] == [] and out["unsupported"] == [] and out["undeclared"] == []
     assert out["compared_by_separation"] == ["peak_yield"]

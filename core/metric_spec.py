@@ -817,6 +817,8 @@ def statistics(
     extreme_specs = [s for s in specs if s["kind"] in EXTREME_KINDS]
     specs = [s for s in specs if s["kind"] not in EXTREME_KINDS]
     found_extremes: dict[str, Any] = {}
+    from . import extremes as _extremes
+
     if extreme_specs and quest_root is not None:
         from . import trial_table as _trial_table
 
@@ -839,10 +841,14 @@ def statistics(
             if g.get("how") is None:
                 unsupported.append({"id": f"{spec['id']} @ {label}", "reason": str(g.get("why") or "no candidate")})
                 continue
+            # "at least" / "at most": the estimate is the bound FI reports; the point it comes from was picked on the same
+            # data, so it is kept under that name and never as the estimate
+            bound = g["how"] in ("at_least", "at_most")
             estimates[f"{spec['id']} @ {label}"] = {
-                "estimate": g["value"], "ci_lower": g.get("low"), "ci_upper": g.get("high"), "how": g["how"],
-                "m": g.get("m"), "estimator": f"declared_{spec['kind']}", "kind": spec["kind"], "cluster": None,
-                "paired": False}
+                "estimate": g.get("bound") if bound else g["value"], "ci_lower": g.get("low"), "ci_upper": g.get("high"),
+                "how": g["how"], "m": g.get("m"), "estimator": f"declared_{spec['kind']}", "kind": spec["kind"],
+                "cluster": None, "paired": False, "says": _extremes.says(g),
+                **({"point_picked_on_the_same_data": g["value"]} if bound else {})}
     all_settings = [_settings(replicates, spec) for spec in specs]
     total_contrasts = 0
     for spec, found in zip(specs, all_settings):

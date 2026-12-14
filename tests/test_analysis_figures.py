@@ -2074,3 +2074,46 @@ def test_the_recorder_keeps_the_tag_of_a_line_drawn_through_fis_helper(tmp_path)
              for line in ax.get("lines") or []]
     assert [line.get("gid") for line in lines] == ["fi_extreme:peak_growth"]
     assert af._tagged(str(records)) == {"peak_growth"}
+
+
+def test_fis_figure_of_a_declared_largest_places_every_series_on_one_set_of_categories(tmp_path, monkeypatch):
+    # Two settings of words, and one series without a value at its first category: each point stays at its own category
+    # and the axis keeps every category's label (one series' ticks once overwrote another's).
+    from core import extremes
+
+    cells = []
+    for stage, method, err in (("early", "plain", 0.0), ("early", "tuned", 0.01), ("late", "plain", 0.01), ("late", "tuned", 0.01)):
+        cells.append({"cell": {"stage": stage, "method": method}, "key": f"stage={stage},method={method}",
+                      "metrics": {"peak_growth": {"values": [1.0], "trials": [0]},
+                                  "peak_growth_error": {"values": [err], "trials": [0]}}})
+    (tmp_path / "raw").mkdir()
+    (tmp_path / "raw" / "trials.json").write_text(json.dumps({"cells": cells}), encoding="utf-8")
+    protocol = {"grid": {"stage": ["early", "late"], "method": ["plain", "tuned"]},
+                "metrics": [{"id": "peak_growth", "kind": "largest", "over": ["run"], "estimand": "e", "unit": "u"}]}
+    extremes.write(tmp_path / "raw" / "trials.json", protocol)
+    made = []
+    real = af._new_figure
+
+    def keep(n):
+        got = real(n)
+        made.append(got[2][0])
+        return got
+
+    monkeypatch.setattr(af, "_new_figure", keep)
+    monkeypatch.delenv("FI_EXTREMES", raising=False)
+    monkeypatch.setenv("FI_FIGURE_RECORDS", str(tmp_path / "records"))
+    out = af.extreme_figures(str(tmp_path), str(tmp_path / "figs"))
+    assert [o["status"] for o in out] == ["ok"]
+    ax = made[0]
+    labels = [t.get_text() for t in ax.get_xticklabels()]
+    positions = {round(float(x)): label for x, label in zip(ax.get_xticks(), labels)}
+    placed = {}
+    for line in ax.get_lines():
+        if str(line.get_gid() or "").startswith("fi_extreme:"):
+            placed[line.get_label()] = [positions[round(float(x))] for x in line.get_xdata()]
+    assert sorted(labels) == ["early", "late"] or sorted(labels) == ["plain", "tuned"], labels
+    x_is_stage = sorted(labels) == ["early", "late"]
+    if x_is_stage:  # the series method=plain has no value at stage=early
+        assert placed["method=plain (at least)"] == ["late"] and placed["method=tuned (at least)"] == ["early", "late"]
+    else:  # the series stage=early has no value at method=plain
+        assert placed["stage=early (at least)"] == ["tuned"] and placed["stage=late (at least)"] == ["plain", "tuned"]
