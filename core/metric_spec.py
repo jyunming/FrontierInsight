@@ -14,7 +14,9 @@ The plan's protocol therefore declares ``metrics``. Each is a **MetricSpec**::
 ``id`` is the name the script uses for the number in ``RESULT_JSON``, at any depth. ``estimand`` and ``unit`` are required text:
 what the number actually estimates, and what one independent observation is -- a spec that only names an estimator (``kind``)
 without saying what it is an estimator *of* is refused, the same as a protocol missing any other thing a gate needs. ``kind`` is
-``proportion`` (a probability from trials that succeed or fail) or ``mean``. ``cluster`` names a list in ``RESULT_JSON`` aligned
+``proportion`` (a probability from trials that succeed or fail) or ``mean``; ``largest`` / ``smallest`` (the extreme of several
+candidates, with ``over`` naming what they are and an optional ``select_by``) is declared, but FI does not compute the extreme
+itself yet (the estimators below treat it as a mean). ``cluster`` names a list in ``RESULT_JSON`` aligned
 with the values that gives each observation's cluster (``true`` means ``<id>_clusters``). ``paired`` says trial *i* of every
 setting used the same random numbers, so the settings are compared trial by trial. ``family`` is the set of comparisons a
 multiplicity correction covers.
@@ -53,9 +55,14 @@ from typing import Any
 from . import stats as _stats
 
 KINDS = ("proportion", "mean")
+#: A result that is the largest or the smallest of several candidates (designs, runs, or the values of a setting): a kind
+#: of its own, so a plan never has to write it as a mean of each run's largest. Kept apart from ``KINDS``, which every
+#: estimator here reads as "a mean or a proportion over every run"; FI does not compute the extreme itself yet.
+EXTREME_KINDS = ("largest", "smallest")
 # Plain words for "one measured number per run": the estimator is the mean over runs, so these read as `mean`.
 KIND_ALIASES = {"value": "mean", "measure": "mean", "measurement": "mean", "number": "mean", "scalar": "mean",
-                "average": "mean", "continuous": "mean", "numeric": "mean"}
+                "average": "mean", "continuous": "mean", "numeric": "mean",
+                "max": "largest", "maximum": "largest", "min": "smallest", "minimum": "smallest"}
 DEFAULT_FAMILY = "all"
 
 
@@ -77,9 +84,13 @@ def normalize(metrics: Any) -> tuple[list[dict[str, Any]] | None, str | None]:
         seen.add(ident)
         kind = str(item.get("kind") or "").strip().lower()
         kind = KIND_ALIASES.get(kind, kind)
-        if kind not in KINDS:
-            return None, (f"`protocol.metrics` entry `{ident}`: `kind` must be `proportion` (a share of runs that succeed) "
-                          f"or `mean` (a number measured once per run and averaged over runs; `value` is accepted for it)")
+        if kind not in KINDS + EXTREME_KINDS:
+            return None, (f"`protocol.metrics` entry `{ident}`: `kind` must be `proportion` (a share of runs that succeed), "
+                          f"`mean` (a number measured once per run and averaged over runs; `value` is accepted for it), "
+                          f"or `largest` / `smallest` (the largest or smallest of several candidates, with `over`)")
+        over, select_by, why = _extreme_parts(ident, kind, item)
+        if why:
+            return None, why
         # `estimand` and `unit` are what make a spec say what the number actually is (a probability of what,
         # over what population) rather than just which estimator function to call -- required, the same as
         # every other gate here (a config missing what protocol_check/oracle_check need is refused, not
@@ -116,9 +127,13 @@ def normalize(metrics: Any) -> tuple[list[dict[str, Any]] | None, str | None]:
             given = given.strip() or None
         if given is not None and not isinstance(given, str):
             return None, f"`protocol.metrics` entry `{ident}`: `given` must be the id of a proportion metric"
-        entry = {k: v for k, v in item.items() if k != "given"} | {"id": ident, "kind": kind}
+        entry = {k: v for k, v in item.items() if k not in ("given", "over", "select_by")} | {"id": ident, "kind": kind}
         if given is not None:
             entry["given"] = given
+        if over:
+            entry["over"] = over
+        if select_by:
+            entry["select_by"] = select_by
         if item.get("known_value") is not None:
             known, why = _known_value(ident, item["known_value"])
             if known is None:
@@ -145,6 +160,51 @@ def normalize(metrics: Any) -> tuple[list[dict[str, Any]] | None, str | None]:
                 f"not `{m['given']}`"
             )
     return out, None
+
+
+def _extreme_parts(ident: str, kind: str, item: dict[str, Any]) -> tuple[list[str], str | None, str | None]:
+    """``(over, select_by, None)`` or ``([], None, why)``: what a ``largest`` / ``smallest`` metric is taken over (a list
+    of names: ``run``, ``design`` or a setting; one name is a list of one), and the result the run returns for the value
+    the candidate was picked on, when that is a separate sample. A null or empty ``over`` / ``select_by`` is left out (the
+    plan template shows both on every metric). Which names resolve is not checked here: the grid is not in reach."""
+    where = f"`protocol.metrics` entry `{ident}`: "
+    over = item.get("over")
+    if isinstance(over, str):
+        over = [over]
+    if over is None or over == []:
+        over = []
+    elif not isinstance(over, list) or not all(isinstance(x, str) and x.strip() for x in over):
+        return [], None, where + ("`over` must be a list of names: `run`, `design`, or the name of a setting of the "
+                                  "protocol, for what the candidates are")
+    over = list(dict.fromkeys(x.strip() for x in over))
+    select_by = item.get("select_by")
+    if isinstance(select_by, str):
+        select_by = select_by.strip() or None
+    if select_by is not None and (not isinstance(select_by, str) or select_by == ident):
+        return [], None, where + ("`select_by` must be the name the run returns for the value the candidate was picked "
+                                  "on, a different number from the one reported")
+    if kind in EXTREME_KINDS and not over:
+        return [], None, where + (f"a `{kind}` needs `over`: what it is the {kind} of, as a list of `run` (the runs of "
+                                  "one setting), `design` (the designs a run or a search tries) and settings of the "
+                                  "protocol")
+    if kind not in EXTREME_KINDS and (over or select_by):
+        return [], None, where + ("`over` and `select_by` belong to only a `largest` or `smallest`; a `mean` or a "
+                                  "`proportion` leaves them out")
+    return over, select_by, None
+
+
+#: What the plan is told about a result that is the largest or the smallest of several candidates (spliced into the plan
+#: request by the engine, after :data:`PLAN_RULE`). A plan could declare only `proportion` or `mean`, and a review step
+#: rewrote "the largest found" as the mean over runs of each run's largest: a different number.
+EXTREME_RULE = (
+    "A result that is the largest or the smallest of several candidates (the best design a search found, the worst "
+    "case over the runs, the highest value over a set of methods) has `kind` `largest` or `smallest`, never a `mean`: "
+    "the mean over runs of each run's largest is a different number. Such a metric also says in `over` what the "
+    "candidates are: `run` (the runs of one setting), `design` (the designs a run or a search tries) and/or the name of "
+    "a setting of the protocol; each setting it does not name gets its own value. When the study picks the candidate "
+    "on one sample and measures it again on a separate one, `select_by` names the result the run returns for the value "
+    "it was picked on; leave `select_by` out when the pick and the reported value come from the same data."
+)
 
 
 #: The parts of a metric's ``known_value``: what FI needs to measure the reported uncertainty against the truth itself.
