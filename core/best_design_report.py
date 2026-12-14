@@ -24,6 +24,7 @@ The numbers come from FI's own record, never from the writer's memory: ``results
 from __future__ import annotations
 
 import json
+import logging
 import re
 from pathlib import Path
 from typing import Any
@@ -336,21 +337,30 @@ def _limit_rows(check: dict[str, Any] | None, best: dict[str, Any]) -> list[str]
 
 # ---- FI's own account of its search ------------------------------------------------------------------------------
 
-#: The Run paragraph's one sentence about the search (core/paper_facts.py ``run_facts_text``): where its account is.
+#: The Run paragraph's one sentence about the search (core/paper_facts.py ``run_facts_text``, :func:`run_pointer`) when
+#: the section states both the conditions the search held and the design each setting ran at.
 RUN_POINTER = ("How FI's search ran, the conditions it held and the design each setting ran at are in the section "
                f"\"{HEADING}\".")
+_PLAN_TEXT = ("The plan's text about how designs are searched (its method, model steps, metrics and definitions) was "
+              "written before FI's search was adopted; it is not FI's record of what ran.")
 #: Said to the analysis, the writer, the claim check and the review after FI's account (:func:`account_note`) when FI
-#: adopted the search's block itself (``.fi/search_block_asked.json`` ``kept``): the plan's prose about a search was
-#: written before that search existed, and a model reads it as a record of what ran.
-PLAN_TEXT_NOTE = ("The plan's text about how designs are searched (its method, model steps, metrics and definitions) was "
-                  "written before FI's search was adopted; it is not FI's record of what ran. State a search as having run "
-                  "only as FI's record above or the code shows it.")
+#: adopted the search's block itself (:func:`block_adopted`): the plan's prose about a search was written before that
+#: search existed, and a model reads it as a record of what ran.
+PLAN_TEXT_NOTE = _PLAN_TEXT + " State a search as having run only as FI's record above or the code shows it."
+#: The same line when FI has no account of its search to put before it (the search stopped before it wrote its record,
+#: or the record cannot be read): the plan's prose is then the only description of the search there is.
+PLAN_TEXT_NOTE_ALONE = _PLAN_TEXT + " State a search as having run only as FI's own records or the code show it."
+#: FI's records that it took a search block a model wrote: the plan's (core/engine_plan.py ``_ask_plan_to_complete``) and
+#: a redesign's (``_complete_a_drafted_search``); ``adopted`` stays true once a block was taken (an older record says
+#: only ``outcome: kept``).
 _SEARCH_ASKED = Path(".fi") / "search_block_asked.json"
+_DRAFTED_SEARCH_ASKED = Path(".fi") / "drafted_search_asked.json"
 _TRIALS = Path("raw") / "trials.json"
-#: What FI's record of what the code read (``never_read`` of the trial record) covers, and what it does not: it is
-#: written from the runs of the study's settings (core/trial_runner.py ``unread_axes``), never from the search's own
-#: evaluations, so it says nothing of whether those read the design.
+#: What FI's record of what the code read (``never_read`` of the trial record) covers, and what it does not: it is used
+#: only when the record is the one the pass at the best design wrote (core/optimise_search.py ``pass_never_read``), so
+#: its rows are the runs of the study's settings, never the search's own evaluations, and it says nothing of those.
 _READ_SCOPE = "FI's record of what the code read covers the runs of the study's settings, not the search's own evaluations"
+_LOG = logging.getLogger("frontier_insight.engine")
 
 
 def _fmt_value(value: Any) -> str:
@@ -376,26 +386,24 @@ def held_conditions(best: dict[str, Any] | None, block: dict[str, Any] | None) -
     return out
 
 
-def _never_read(quest_root: Path) -> list[str] | None:
-    """``never_read`` of FI's record of the trials (the settings no run of the study's settings read), or ``None`` when
-    the record does not say: core/trial_runner.py leaves it out both when every setting was read and when no read was
-    recorded, so its absence says nothing."""
-    trials = _read_json(Path(quest_root) / _TRIALS)
-    never = (trials or {}).get("never_read")
-    return [str(n) for n in never] if isinstance(never, list) else None
-
-
 def search_account(quest_root: Path, block: dict[str, Any] | None, best: dict[str, Any] | None = None) -> list[str]:
     """The sentences that end the section's *How the search ran* paragraph, from FI's records only: the conditions the
     search held (:func:`held_conditions`), what it used of each run (its objective; every other result is the run's own),
     which design each setting ran at (``.fi/optimisation/at_best.json``, :func:`core.optimise_search.at_best_says`), and
-    which design variables the runs of the settings never read (``never_read``, only when the record holds it). ``[]``
-    without a record of the search or without its block. ``best``: the search's record, when the caller has it."""
+    which design variables the runs of the settings never read (``never_read``, only when the record holds it and is the
+    one the finished pass wrote). ``[]`` without a record of the search or without its block. ``best``: the search's
+    record, when the caller has it."""
     root = Path(quest_root)
     best = best if isinstance(best, dict) else _read_json(root / _optimise.BEST_PATH)
     if not isinstance(best, dict) or not isinstance(block, dict):
         return []
     quantity = str((best.get("objective") or {}).get("quantity") or "the objective")
+    # The search ranks a design that breaks a limit by how far it breaks it (core/optimise_search.py ``judge``): the
+    # quantities limits are set on are used too.
+    limits = list(dict.fromkeys(str(c["quantity"]) for c in block.get("constraints") or []
+                                if isinstance(c, dict) and c.get("quantity")))
+    if limits:
+        quantity += f" and the limit{'s' if len(limits) > 1 else ''} on {' and '.join(limits)}"
     said: list[str] = []
     held = held_conditions(best, block)
     if held:
@@ -413,13 +421,17 @@ def search_account(quest_root: Path, block: dict[str, Any] | None, best: dict[st
         said.append(f"FI's search used only {quantity}; every other result is what the runs returned, not a value FI "
                     "searched for.")
     names = [str(v["name"]) for v in block.get("design_variables") or [] if isinstance(v, dict) and "name" in v]
-    recorded = _never_read(root)
-    never = [n for n in names if n in set(recorded or [])]
-    none_read = bool(names) and len(never) == len(names)
     at_best_path = root / _search.AT_BEST_RECORD
+    rec = _read_json(at_best_path) if at_best_path.is_file() else None
+    try:
+        trials = (root / _TRIALS).read_bytes()
+    except OSError:
+        trials = b""
+    recorded = set(_search.pass_never_read(rec, trials))
+    never = [n for n in names if n in recorded]
+    none_read = bool(names) and len(never) == len(names)
     told_unused = False
     if at_best_path.is_file():
-        rec = _read_json(at_best_path)
         said.append(_search.at_best_says(rec, never))
         told_unused = _search.AT_BEST_NONE_READ in said[-1]
         rows = [r for r in (rec or {}).get("rows") or [] if isinstance(r, dict)] if (rec or {}).get("done") else []
@@ -456,21 +468,62 @@ def search_block(quest_root: Path) -> dict[str, Any] | None:
 
 
 def block_adopted(quest_root: Path) -> bool:
-    """Whether FI asked the plan's model for the search's block and kept the answer (``.fi/search_block_asked.json``)."""
-    return str((_read_json(Path(quest_root) / _SEARCH_ASKED) or {}).get("outcome") or "") == "kept"
+    """Whether FI took a search block a model wrote (the plan's model, ``.fi/search_block_asked.json``, or the design
+    step's for a redesign, ``.fi/drafted_search_asked.json``): ``adopted`` in either record, or an older plan record's
+    ``outcome: kept``."""
+    root = Path(quest_root)
+    asked = _read_json(root / _SEARCH_ASKED) or {}
+    drafted = _read_json(root / _DRAFTED_SEARCH_ASKED) or {}
+    return (asked.get("adopted") is True or drafted.get("adopted") is True
+            or str(asked.get("outcome") or "") == "kept")
+
+
+def account_parts(quest_root: Path) -> tuple[list[str], str]:
+    """``(FI's account of its search, the line about the plan's text)``: the account (:func:`search_account`, the same
+    sentences as the section; ``[]`` without a record FI can read) and, when FI adopted the search's block, the line that
+    the plan's prose about a search is not FI's record (:data:`PLAN_TEXT_NOTE`, or :data:`PLAN_TEXT_NOTE_ALONE` with no
+    account before it). Both empty for a study with no search block. Never raises: a record FI cannot read is said in
+    run.log and loses only the account."""
+    root = Path(quest_root)
+    try:
+        block = search_block(root)
+    except Exception as e:  # noqa: BLE001 -- a protocol FI cannot read adds nothing, never a reason to stop
+        _LOG.warning("[search] FI's account of its search could not be read (%s: %s)", type(e).__name__, str(e)[:200])
+        return [], ""
+    if block is None:
+        return [], ""
+    try:
+        said = search_account(root, block)
+    except Exception as e:  # noqa: BLE001 -- a record FI cannot read loses only the account
+        _LOG.warning("[search] FI's account of its search could not be read (%s: %s)", type(e).__name__, str(e)[:200])
+        said = []
+    line = (PLAN_TEXT_NOTE if said else PLAN_TEXT_NOTE_ALONE) if block_adopted(root) else ""
+    return said, line
 
 
 def account_note(quest_root: Path) -> str:
-    """FI's account of its search (:func:`search_account`, the same sentences as the section), for the analysis, the
-    writer, the claim check and the review, with :data:`PLAN_TEXT_NOTE` after it when FI adopted the search's block;
-    ``""`` for a study with no record of a search."""
+    """FI's account of its search and the line about the plan's text (:func:`account_parts`) as one text, for the
+    analysis, the writer, the claim check and the review; ``""`` for a study with no search block."""
+    said, line = account_parts(quest_root)
+    return " ".join([*said, *([line] if line else [])])
+
+
+def run_pointer(quest_root: Path) -> str:
+    """The Run paragraph's one sentence naming where FI's account of its search is (the section), with what the section
+    says (the conditions held, the design each setting ran at); ``""`` when the section carries no account."""
+    root = Path(quest_root)
     try:
-        said = search_account(quest_root, search_block(quest_root))
-    except Exception:  # noqa: BLE001 -- a record FI cannot read adds nothing, never a reason to stop
+        block = search_block(root)
+        best = _read_json(root / _optimise.BEST_PATH)
+        if block is None or not search_account(root, block, best) or not section(root, block):
+            return ""
+        held = held_conditions(best, block)
+    except Exception:  # noqa: BLE001 -- no account in the section: nothing to point to (account_parts logs why)
         return ""
-    if not said:
-        return ""
-    return " ".join(said) + (" " + PLAN_TEXT_NOTE if block_adopted(quest_root) else "")
+    parts = ["How FI's search ran", *(["the conditions it held"] if held else []),
+             *(["the design each setting ran at"] if (root / _search.AT_BEST_RECORD).is_file() else [])]
+    what = parts[0] if len(parts) == 1 else ", ".join(parts[:-1]) + " and " + parts[-1]
+    return f"{what} {'is' if len(parts) == 1 else 'are'} in the section \"{HEADING}\"."
 
 
 def section(quest_root: Path, block: dict[str, Any] | None = None, *, heading_level: int = 2) -> str:
@@ -815,7 +868,8 @@ def write_note(quest_root: Path) -> str:
     rec = records(quest_root)
     best, check = rec["best_design"], rec["optimum_check"]
     if not isinstance(best, dict):
-        return ""
+        # No record of the search (it stopped before writing one): no section, but an adopted block's line still goes.
+        return account_note(quest_root)
     verdict = str((check or {}).get("verdict") or "unverified")
     passed = bool((check or {}).get("passed"))
     note = ("This study searched for the best design. FI puts a section titled \"" + HEADING + "\" into the paper "

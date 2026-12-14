@@ -76,6 +76,7 @@ from __future__ import annotations
 
 import collections
 import copy
+import hashlib
 import itertools
 import json
 import math
@@ -3789,6 +3790,24 @@ def at_best_unread(rec, never_read=()):
                                and isinstance(r.get("design"), dict) for n in r["design"]))
     never = {str(n) for n in never_read or ()}
     return names, [n for n in names if n in never]
+
+
+def pass_never_read(rec, trials_bytes):
+    """``never_read`` of the trial record (``raw/trials.json`` as bytes, ``trials_bytes``), only when it is the record the
+    finished pass at the best design wrote (``rec``, :data:`AT_BEST_RECORD`: its ``trials_sha256`` is the record's hash, as
+    ``core/optimise.py`` ``stamp_stored`` pairs them); ``[]`` otherwise. A pass that did not finish puts the coarse scan's
+    record back, and an older run has no pass: those rows are the scan's, which may be the search's own evaluations, and a
+    record rewritten since the pass is not the pass's, so their reads are never said of the runs of the settings."""
+    if not isinstance(rec, dict) or not rec.get("done") or not trials_bytes:
+        return []
+    if rec.get("trials_sha256") != hashlib.sha256(trials_bytes).hexdigest():
+        return []
+    try:
+        trials = json.loads(trials_bytes)
+    except ValueError:
+        return []
+    never = trials.get("never_read") if isinstance(trials, dict) else None
+    return [str(n) for n in never] if isinstance(never, list) else []
 
 
 #: What :func:`at_best_says` adds when the runs of the settings read none of the design variables they were given.

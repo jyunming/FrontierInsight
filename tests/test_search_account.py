@@ -8,6 +8,7 @@ records: a heat-sink fin search. No model is called."""
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 from pathlib import Path
 from typing import Any
@@ -19,17 +20,18 @@ from core import frozen_protocol
 from core import optimise_search as search
 from core import paper_facts
 from core import results_by_setting
+from core import trial_runner
 
 NAMES = ("fin_pitch", "fin_height")
 
 
-def _block(*, inside: bool = True) -> dict[str, Any]:
+def _block(*, inside: bool = True, constraints: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     block: dict[str, Any] = {
         "objective": {"quantity": "peak_temp", "direction": "minimise", "unit": "K"},
         "design_variables": [{"name": "fin_pitch", "low": 1.0, "high": 5.0, "unit": "mm"},
                              {"name": "fin_height", "low": 10.0, "high": 40.0, "unit": "mm"}],
         "baseline": {"values": {"fin_pitch": 2.0, "fin_height": 20.0}},
-        "constraints": [],
+        "constraints": list(constraints or []),
         "budget": 40,
         "grid": {"airflow": [1.0, 2.0, 3.0], "coating": ["bare", "black"]},
         "fixed": {"airflow": 2.0, "coating": "bare"},
@@ -52,33 +54,62 @@ def _best(conditions: list[str]) -> dict[str, Any]:
     }
 
 
+#: The best design the search found for each alternative (each coating): the pass at the best design gives each setting
+#: its alternative's design, so the design varies across the settings, as in a study that compared alternatives.
+BEST_OF = {"bare": {"fin_pitch": 3.0, "fin_height": 30.0}, "black": {"fin_pitch": 2.5, "fin_height": 25.0}}
+
+
 def _at_best(done: bool = True) -> dict[str, Any]:
     if not done:
         return {"done": False, "why": "no time was left after the search and its check"}
-    rows = [{"cell": {"airflow": a, "coating": "bare", "fin_pitch": 3.0, "fin_height": 30.0}, "alternative": {},
-             "design": {"fin_pitch": 3.0, "fin_height": 30.0}, "at": "best"} for a in (1.0, 2.0, 3.0)]
+    rows = [{"cell": {"airflow": a, "coating": c, **BEST_OF[c]}, "alternative": {"coating": c},
+             "design": dict(BEST_OF[c]), "at": "best"} for a in (1.0, 2.0, 3.0) for c in ("bare", "black")]
     return {"done": True, "runs": 1, "rows": rows}
 
 
+def _trials(reads: list[str] | None, design_of: Any = None) -> dict[str, Any]:
+    """FI's trial record of the settings, built by FI's own runner (core/trial_runner.py ``summary_of``) from runs whose
+    trials asked for ``reads`` (``None``: an older run, with no record of what the code read). ``design_of(coating)``: the
+    design each setting ran at (its alternative's best design by default)."""
+    runs = []
+    for a in (1.0, 2.0, 3.0):
+        for c in ("bare", "black"):
+            cell = {"airflow": a, "coating": c, **(design_of or BEST_OF.__getitem__)(c)}
+            row: dict[str, Any] = {"trial": 0, "status": "ok", "peak_temp": 340.0}
+            if reads is not None:
+                row["read"] = list(reads)
+            runs.append(trial_runner.CellRun(key=trial_runner.cell_key(cell), cell=cell, planned=1, rows=[row]))
+    return trial_runner.summary_of(runs)
+
+
 def _study(root: Path, *, conditions: tuple[str, ...] = ("coating",), inside: bool = True, at_best: str = "done",
-           never_read: list[str] | None = None, outcome: str | None = "kept") -> Path:
-    """A finished search study's records in ``root``."""
-    frozen_protocol.freeze(root, {"optimisation": _block(inside=inside)}, approved_by="test", source="test")
-    (root / "results").mkdir(parents=True, exist_ok=True)
-    (root / "results" / "best_design.json").write_text(json.dumps(_best(list(conditions))), encoding="utf-8")
+           reads: list[str] | None = None, outcome: str | None = "kept", best: bool = True,
+           constraints: list[dict[str, Any]] | None = None) -> Path:
+    """A finished search study's records in ``root``. ``reads``: the settings every trial of the pass asked for."""
+    frozen_protocol.freeze(root, {"optimisation": _block(inside=inside, constraints=constraints)}, approved_by="test",
+                           source="test")
+    if best:
+        (root / "results").mkdir(parents=True, exist_ok=True)
+        (root / "results" / "best_design.json").write_text(json.dumps(_best(list(conditions))), encoding="utf-8")
+    (root / "raw").mkdir(parents=True, exist_ok=True)
+    (root / "raw" / "trials.json").write_text(json.dumps(_trials(reads)), encoding="utf-8")
     if at_best != "none":
+        rec = _at_best(at_best == "done")
+        if rec["done"]:  # as core/optimise.py ``run_at_best`` writes it: the hash of the trial record it wrote
+            rec["trials_sha256"] = hashlib.sha256((root / "raw" / "trials.json").read_bytes()).hexdigest()
         path = root / search.AT_BEST_RECORD
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(_at_best(at_best == "done")), encoding="utf-8")
-    trials: dict[str, Any] = {"schema": "fi.trials/v1", "cells": []}
-    if never_read is not None:
-        trials["never_read"] = never_read
-    (root / "raw").mkdir(parents=True, exist_ok=True)
-    (root / "raw" / "trials.json").write_text(json.dumps(trials), encoding="utf-8")
+        path.write_text(json.dumps(rec), encoding="utf-8")
     if outcome is not None:
         (root / ".fi").mkdir(parents=True, exist_ok=True)
         (root / ".fi" / "search_block_asked.json").write_text(json.dumps({"outcome": outcome}), encoding="utf-8")
     return root
+
+
+#: What each trial asks for when the code reads none of the design (only the conditions), and when it reads one of the
+#: two design variables (fin_pitch) but not the other.
+READS_NONE = ["airflow", "coating"]
+READS_PITCH = ["airflow", "coating", "fin_pitch"]
 
 
 def _account(root: Path) -> str:
@@ -170,7 +201,9 @@ def test_without_never_read_the_tables_sentence_is_as_before() -> None:
 
 
 def test_runs_that_read_none_of_the_design_did_not_use_it(tmp_path: Path) -> None:
-    root = _study(tmp_path, never_read=list(NAMES))
+    root = _study(tmp_path, reads=READS_NONE)
+    assert json.loads((root / "raw" / "trials.json").read_text(encoding="utf-8"))["never_read"] == list(NAMES), (
+        "FI's runner wrote the record")
     account = _account(root)
     assert ("Each setting was run again with the best design the search found for its alternative as its input (1 run "
             "each, on seeds the search did not use). " + search.AT_BEST_NONE_READ) in account
@@ -184,24 +217,44 @@ def test_runs_that_read_none_of_the_design_did_not_use_it(tmp_path: Path) -> Non
 def test_the_record_of_reads_is_not_said_of_the_searchs_own_evaluations(tmp_path: Path) -> None:
     """``never_read`` is written from the runs of the study's settings (the trial record), never from the search's own
     evaluations: FI's account says what it covers, so a writer is not handed a claim about the search's evaluations."""
-    for never, at_best in ((list(NAMES), "done"), (list(NAMES), "none"), (["fin_height"], "done")):
-        root = _study(tmp_path / f"{len(never)}_{at_best}", never_read=never, at_best=at_best)
+    for reads in (READS_NONE, READS_PITCH):
+        root = _study(tmp_path / str(len(reads)), reads=reads)
         account = _account(root)
         assert "covers the runs of the study's settings, not the search's own evaluations" in account
         assert "its runs read" not in account and "the search's evaluations did not" not in account
 
 
-def test_without_the_pass_runs_that_read_none_say_so_themselves(tmp_path: Path) -> None:
-    root = _study(tmp_path, never_read=list(NAMES), at_best="none")
+@pytest.mark.parametrize("at_best", ["not_done", "none"])
+def test_a_trial_record_not_written_by_the_pass_says_nothing_of_reads(tmp_path: Path, at_best: str) -> None:
+    """A pass at the best design that did not finish puts the coarse scan's record back as the trial record (core/optimise.py
+    ``run_at_best``), and an older run has no pass at all: its rows are then the scan's, which may be the search's own
+    evaluations, so the record's reads are not said of the settings' runs."""
+    root = _study(tmp_path, reads=READS_NONE, at_best=at_best)
+    assert json.loads((root / "raw" / "trials.json").read_text(encoding="utf-8"))["never_read"] == list(NAMES)
     account = _account(root)
-    assert ("FI's record of what the code read covers the runs of the study's settings, not the search's own "
-            "evaluations: those runs read none of the 2 design variables FI's search set (fin_pitch, fin_height), so "
-            "they did not use the design FI gave them.") in account
-    assert account.count("did not use the design") == 1
+    assert "record of what the code read" not in account and "did not use the design" not in account
+    assert "as its input" not in account and "never read" not in account
+    assert "as its input" not in results_by_setting.design_note(root)
+
+
+def test_a_pass_of_another_trial_record_says_nothing_of_reads(tmp_path: Path) -> None:
+    """A finished pass is paired with the trial record only when the record is the one it wrote (its hash), as
+    core/optimise.py ``stamp_stored`` pairs them: a record rewritten since is not the pass's."""
+    root = _study(tmp_path, reads=READS_NONE)
+    path = root / search.AT_BEST_RECORD
+    rec = json.loads(path.read_text(encoding="utf-8"))
+    path.write_text(json.dumps({**rec, "trials_sha256": "0" * 64}), encoding="utf-8")
+    account = _account(root)
+    assert "record of what the code read" not in account and "as its input" not in account
+    assert "as its input" not in results_by_setting.design_note(root)
+    del rec["trials_sha256"]  # an older pass, which recorded no hash
+    path.write_text(json.dumps(rec), encoding="utf-8")
+    assert "record of what the code read" not in _account(root)
 
 
 def test_runs_that_read_part_of_the_design_name_only_what_they_never_read(tmp_path: Path) -> None:
-    root = _study(tmp_path, never_read=["fin_height", "airflow"])
+    root = _study(tmp_path, reads=["coating", "fin_pitch"])  # airflow and fin_height never read
+    assert json.loads((root / "raw" / "trials.json").read_text(encoding="utf-8"))["never_read"] == ["airflow", "fin_height"]
     account = _account(root)
     assert ("FI's record of what the code read covers the runs of the study's settings, not the search's own "
             "evaluations: those runs never read 1 of the 2 design variables FI's search set (fin_height).") in account
@@ -212,23 +265,56 @@ def test_runs_that_read_part_of_the_design_name_only_what_they_never_read(tmp_pa
 
 
 def test_no_record_of_reads_says_nothing_about_them(tmp_path: Path) -> None:
-    root = _study(tmp_path, never_read=None)
+    for name, reads in (("older", None), ("all_read", [*READS_NONE, *NAMES])):
+        root = _study(tmp_path / name, reads=reads)
+        assert "never_read" not in json.loads((root / "raw" / "trials.json").read_text(encoding="utf-8"))
+        account = _account(root)
+        assert "never read" not in account and "as its input" not in account and "record of what the code read" not in account
+
+
+def test_one_design_for_every_setting_gives_no_record_of_reads(tmp_path: Path) -> None:
+    """FI's runner lists only settings with more than one value (core/trial_runner.py ``unread_axes``): with one design
+    for every setting (a study with one alternative), the record cannot say the design was not read, so nothing is said."""
+    one = {"fin_pitch": 3.0, "fin_height": 30.0}
+    summary = _trials(READS_NONE, design_of=lambda coating: one)
+    assert "never_read" not in summary
+    root = _study(tmp_path, reads=READS_NONE)
+    (root / "raw" / "trials.json").write_text(json.dumps(summary), encoding="utf-8")
+    rec = json.loads((root / search.AT_BEST_RECORD).read_text(encoding="utf-8"))
+    rec["trials_sha256"] = hashlib.sha256((root / "raw" / "trials.json").read_bytes()).hexdigest()
+    (root / search.AT_BEST_RECORD).write_text(json.dumps(rec), encoding="utf-8")
     account = _account(root)
-    assert "never read" not in account and "as its input" not in account and "record of what the code read" not in account
+    assert "record of what the code read" not in account and "as its input" not in account
 
 
 def test_the_tables_of_every_setting_say_the_same(tmp_path: Path) -> None:
-    root = _study(tmp_path, never_read=list(NAMES))
+    root = _study(tmp_path, reads=READS_NONE)
     note = results_by_setting.design_note(root)
     assert "as its input" in note and note.endswith(search.AT_BEST_NONE_READ)
     assert results_by_setting.design_note(_study(tmp_path / "all_read")) == search.at_best_says(_at_best())
+
+
+# ---- the limits the search ranked designs by ---------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("inside", [True, False])
+def test_a_quantity_with_a_limit_is_said_to_be_used(tmp_path: Path, inside: bool) -> None:
+    """The search ranks a design that breaks a limit by how far it breaks it (core/optimise_search.py ``judge``): the
+    quantity a limit is set on is used, not a result the runs merely returned."""
+    root = _study(tmp_path, inside=inside, constraints=[{"quantity": "pressure_drop", "limit": "<= 120"},
+                                                        {"quantity": "mass", "limit": "<= 2"}])
+    account = _account(root)
+    used = "FI's search used only peak_temp and the limits on pressure_drop and mass"
+    assert used + (" from those runs, and every other" if inside else "; every other") in account
+    one = _study(tmp_path / "one", inside=False, constraints=[{"quantity": "pressure_drop", "limit": "<= 120"}])
+    assert "FI's search used only peak_temp and the limit on pressure_drop; every other" in _account(one)
 
 
 # ---- one account, everywhere it goes -----------------------------------------------------------------------------
 
 
 def test_the_prompts_get_the_sentences_the_section_carries(tmp_path: Path) -> None:
-    root = _study(tmp_path, never_read=["fin_height"])
+    root = _study(tmp_path, reads=READS_PITCH)
     account = _account(root)
     assert account and account in _how_the_search_ran(root)
     note = report.account_note(root)
@@ -244,6 +330,45 @@ def test_the_plan_text_line_only_when_fi_adopted_the_search_block(tmp_path: Path
     assert report.PLAN_TEXT_NOTE not in report.write_note(root)
 
 
+@pytest.mark.parametrize("record, name", [
+    ({"outcome": "no answer", "adopted": True}, "search_block_asked.json"),  # kept in part, then asked again in vain
+    ({"outcome": "same refusal again", "adopted": True}, "search_block_asked.json"),
+    ({"count": 1, "model": "m", "iteration": 1, "adopted": True}, "drafted_search_asked.json"),  # a redesign's block
+])
+def test_every_block_fi_took_from_a_model_counts_as_adopted(tmp_path: Path, record: dict[str, Any], name: str) -> None:
+    root = _study(tmp_path, outcome=None)
+    assert not report.block_adopted(root)
+    (root / ".fi").mkdir(exist_ok=True)
+    (root / ".fi" / name).write_text(json.dumps(record), encoding="utf-8")
+    assert report.block_adopted(root)
+    assert report.account_note(root).endswith(report.PLAN_TEXT_NOTE)
+
+
+@pytest.mark.parametrize("record", [{"outcome": "no answer"}, {"outcome": "asking", "adopted": False}])
+def test_a_block_fi_never_took_is_not_adopted(tmp_path: Path, record: dict[str, Any]) -> None:
+    root = _study(tmp_path, outcome=None)
+    (root / ".fi").mkdir(exist_ok=True)
+    (root / ".fi" / "search_block_asked.json").write_text(json.dumps(record), encoding="utf-8")
+    assert not report.block_adopted(root)
+
+
+def test_an_adopted_block_without_a_record_of_the_search_still_gets_the_plan_text_line(tmp_path: Path) -> None:
+    """The search stopped before it wrote its record: the plan's prose about the search is then the only description of
+    it, and nothing else says it is not a record. The line stands alone (there is no account above it to point to)."""
+    root = _study(tmp_path, best=False)
+    assert _account(root) == ""
+    assert report.account_note(root) == report.PLAN_TEXT_NOTE_ALONE
+    assert "above" not in report.PLAN_TEXT_NOTE_ALONE
+    assert report.write_note(root) == report.PLAN_TEXT_NOTE_ALONE
+    from core.engine import _search_account_part
+
+    part = _search_account_part(root)
+    assert part.endswith(report.PLAN_TEXT_NOTE_ALONE) and "WHAT FI RECORDED ABOUT ITS SEARCH" not in part
+    (root / ".fi" / "run_facts.json").write_text(json.dumps({"wall_s": 125.0}), encoding="utf-8")
+    assert "Best design found" not in paper_facts.run_facts_text(root, fallback_s=125.0), "no section to point to"
+    assert report.account_note(_study(tmp_path / "not_adopted", best=False, outcome=None)) == ""
+
+
 def test_the_run_paragraph_points_to_the_section_once(tmp_path: Path) -> None:
     root = _study(tmp_path)
     (root / ".fi").mkdir(exist_ok=True)
@@ -251,6 +376,15 @@ def test_the_run_paragraph_points_to_the_section_once(tmp_path: Path) -> None:
     text = paper_facts.run_facts_text(root, fallback_s=125.0)
     assert text.count(report.RUN_POINTER) == 1 and text.endswith(report.RUN_POINTER)
     assert "airflow = 2 only" not in text, "the account itself is in the section, not written twice"
+
+
+def test_the_run_pointer_names_only_what_the_section_says(tmp_path: Path) -> None:
+    root = _study(tmp_path, conditions=("coating", "airflow"), at_best="none")  # nothing held, no pass
+    assert report.run_pointer(root) == "How FI's search ran is in the section \"Best design found\"."
+    root = _study(tmp_path / "pass", conditions=("coating", "airflow"))
+    assert report.run_pointer(root) == ("How FI's search ran and the design each setting ran at are in the section "
+                                        "\"Best design found\".")
+    assert report.run_pointer(_study(tmp_path / "held")) == report.RUN_POINTER
 
 
 # ---- a study with no search is unchanged --------------------------------------------------------------------------
@@ -276,12 +410,15 @@ def test_a_search_record_without_its_block_gets_no_account(tmp_path: Path) -> No
     assert "FI's search used only" not in text and "Each setting was run again" not in text
 
 
-def test_a_record_fi_cannot_read_loses_only_the_account(tmp_path: Path) -> None:
+def test_a_record_fi_cannot_read_loses_only_the_account(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
     root = _study(tmp_path)
     (root / search.AT_BEST_RECORD).write_text(json.dumps({"done": True, "runs": "many", "rows": []}), encoding="utf-8")
     text = report.section(root, report.search_block(root))
     assert "**How the search ran.**" in text and "Each setting was run again" not in text
-    assert report.account_note(root) == ""
+    with caplog.at_level("WARNING"):
+        assert report.account_note(root) == report.PLAN_TEXT_NOTE_ALONE, "the block was adopted: the line stays"
+    assert any("account of its search could not be read" in r.getMessage() for r in caplog.records), "said in run.log"
+    assert report.run_pointer(root) == "", "no account in the section to point to"
 
 
 # ---- the prompts of the analysis, the claim check and the review --------------------------------------------------
@@ -304,7 +441,7 @@ def _engine(tmp_path: Path):  # noqa: ANN202
 
 
 def test_the_claim_check_and_the_review_are_given_the_account(tmp_path: Path) -> None:
-    root = _study(tmp_path, never_read=list(NAMES))
+    root = _study(tmp_path, reads=READS_NONE)
     eng = _engine(root)
     paper = root / "paper.md"
     paper.write_text("# Fins\n\n## Methods\n\nA search over the fin pitch ran.\n", encoding="utf-8")

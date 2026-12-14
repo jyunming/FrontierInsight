@@ -1643,11 +1643,11 @@ def run_facts_text(quest_root: Path | str, *, fallback_s: Any = None) -> str:
     parts += _run_time_sentences(root, wall, least, _run_facts.reader_run(root), settings)
     if parts:
         # A search for the best design: its account is in FI's section of the paper (core/best_design_report.py), named
-        # here once, never written twice.
+        # here once, never written twice; nothing when the section carries no account.
         from . import best_design_report as _best
 
-        if _best.account_note(root):
-            parts.append(_best.RUN_POINTER)
+        if pointer := _best.run_pointer(root):
+            parts.append(pointer)
     return "**Run.** " + " ".join(parts) if parts else ""
 
 

@@ -312,3 +312,19 @@ async def test_a_stop_without_an_ask_does_not_say_the_model_was_asked(tmp_path: 
     steps = " ".join(stop["no_search_tried"])
     assert "had no model to ask" in steps and "asked the plan's model" not in steps
     assert "another model" not in steps.lower() and op.MEASURE_INSTEAD not in steps
+
+
+def test_a_block_kept_in_part_stays_adopted_when_a_later_request_gets_no_answer(tmp_path: Path) -> None:
+    """FI's record says whether a block the plan's model wrote is in the plan (``adopted``), not only how the last request
+    ended: a block kept in part stays in the plan when the next request gets no usable answer."""
+    eng = _engine(tmp_path, [])
+    eng._record_search_asked(1, 3, "a", "asking")
+    eng._record_search_asked(1, 3, "a", "no answer")
+    assert not _record(eng).get("adopted"), "nothing taken yet"
+    eng._record_search_asked(2, 6, "a", "kept in part")
+    for outcome in ("asking", "no answer", "same refusal again"):
+        eng._record_search_asked(3, 9, "b", outcome)
+        assert _record(eng)["adopted"] is True and _record(eng)["outcome"] == outcome
+    other = "settings_asked.json"  # another part of the plan: no record of a search block taken
+    eng._record_search_asked(1, 3, "a", "kept", other)
+    assert "adopted" not in json.loads((eng.fi_dir / other).read_text(encoding="utf-8"))
