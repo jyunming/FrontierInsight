@@ -159,6 +159,16 @@ def test_a_declared_kind_decides_over_the_names() -> None:
     assert entry["ci_method"] == "wilson_pooled_counts" and entry["ci_lower"] < 1.0
 
 
+@pytest.mark.parametrize("kind", ["largest", "smallest"])
+def test_a_declared_largest_or_smallest_is_pooled_neither_as_counts_nor_as_values(kind: str) -> None:
+    # Its value is FI's own computation over the candidates (core/extremes.py): a Wilson interval of counts or a bootstrap
+    # of the pooled values would be the interval of a mean.
+    reps = [{**_seed(s, k), "p_values": [1.0] * k + [0.0] * (300 - k)} for s, k in enumerate((100, 99, 98))]
+    entry = aggregate(reps, kinds={"p": kind})["p"]
+    assert entry.get("ci_method") not in ("wilson_pooled_counts", "bootstrap_pooled_values")
+    assert "n_trials" not in entry and "n_values" not in entry
+
+
 def test_long_value_lists_are_left_out_of_what_analyze_reads() -> None:
     shown = _elide_value_lists([{"_seed": 0, "size": 0.6, "size_values": [0.1] * 500, "short_values": [1, 2, 3]}])
     assert shown[0]["size_values"] == "<500 values, pooled in aggregate_mean_std>"

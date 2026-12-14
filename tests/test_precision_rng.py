@@ -324,3 +324,11 @@ def test_the_plan_directive_asks_for_a_target_a_dense_grid_and_a_stream_policy()
     for words in ('"precision"', "0.96/h^2", "at least five values", "its own stream", "common random numbers"):
         assert words in _PLAN_DIRECTIVE, words
     assert "not reached" in (Path(__file__).resolve().parent.parent / "agents" / "analyze.md").read_text(encoding="utf-8")
+
+
+def test_a_target_on_a_largest_is_judged_on_the_reported_candidates_error_not_a_run_count() -> None:
+    top = {"runs_per_setting": 10, "precision": {"target_half_width": 0.05, "metric": "peak_gain"},
+           "metrics": [{"id": "peak_gain", "kind": "largest", "over": ["run"]}]}
+    (note,) = pc.precision_notes(top, 3)
+    assert "`peak_gain`" in note and "peak_gain_error" in note and "1.96" in note
+    assert "trials per setting" not in note and "probability" not in note and "Raise the runs" not in note

@@ -989,7 +989,8 @@ def pilot_problems(obs: list[tuple[dict[str, Any], dict[str, float]]], kinds: di
     varied_cells = {_tr.cell_key(c) for c, _v in obs}
     if len(obs) >= MIN_CONSTANT_TRIALS and len(varied_cells) >= MIN_CONSTANT_SETTINGS and moved:
         for name in pilot.checked:
-            if kinds.get(name) != "mean" or name in exempt or name in axes or name in moved or name not in ignoring:
+            if (kinds.get(name) not in ("mean", "largest", "smallest") or name in exempt or name in axes or name in moved
+                    or name not in ignoring):
                 continue
             own = [v[name] for _c, v in obs if name in v]
             if len(own) >= MIN_CONSTANT_TRIALS and all(_finite(x) for x in own) and _flat._all_same([float(x) for x in own]):
@@ -1320,6 +1321,10 @@ def runs_floor(protocol: dict[str, Any] | None, before_runs: int, spreads: dict[
         target = precision.get("target_half_width") if isinstance(precision, dict) else None
         if isinstance(target, (int, float)) and not isinstance(target, bool) and 0 < float(target):
             metric, kind = precision_metric(protocol)
+            if kind in ("largest", "smallest"):
+                # Its precision is the winning candidate's own recorded error (core/extremes.py), which no count of runs
+                # gives: no cut below the plan's own runs.
+                return int(before_runs)
             if kind == "mean":
                 sd = (spreads or {}).get(metric or "")
                 if not isinstance(sd, (int, float)) or isinstance(sd, bool) or not sd > 0:
@@ -1468,6 +1473,8 @@ def expected_precision(protocol: dict[str, Any] | None, runs: int, spreads: dict
             if not spread_known:
                 return None
             metric, kind = str(spread_known[0]["id"]), "mean"
+    if kind in ("largest", "smallest"):
+        return None  # its precision is its winning candidate's recorded error, known only after the run
     if kind == "mean":
         sd = (spreads or {}).get(metric)
         if not isinstance(sd, (int, float)) or not sd > 0:

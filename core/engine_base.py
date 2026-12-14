@@ -4634,6 +4634,8 @@ def _pool_evidence(
         counts = [(w.get(count_path), w.get(total_path)) for w in walked]
         lists = [w.get(values_path) for w in walked]
         kind = kinds.get(name)
+        if kind in ("largest", "smallest"):
+            continue  # FI's own value over the candidates (core/extremes.py), never the interval of a mean or of counts
         # Undeclared, a count equal to its total beside values that are not all 0/1 indicators is a mean's own
         # denominator; a proportion of 1.0 printed with its 0/1 indicators is still a proportion.
         a_mean_by_its_values = (

@@ -526,10 +526,51 @@ def _quantities(protocol: dict[str, Any] | None, values: list[str]) -> tuple[lis
     return out, left
 
 
+def _extreme_table(value: str, entry: dict[str, Any], protocol: dict[str, Any] | None) -> tuple[Table, list[dict[str, Any]]]:
+    """The table of a result the plan declares largest or smallest: one row per group, FI's own value over its candidates
+    (core/extremes.py), and the rows of the CSV. Never a mean over the runs, which for runs at different designs is the
+    value of no design."""
+    by = list(entry.get("by") or [])
+    cols = [*by, "runs", value, "how found"]
+    body: list[list[str]] = []
+    rows: list[dict[str, Any]] = []
+    for key, g in (entry.get("groups") or {}).items():
+        where = dict(g.get("where") or {})
+        runs = sum(len(c.get("runs") or []) for c in g.get("candidates") or [])
+        if g.get("how") == "split":
+            shown = format_pm(g["value"], g["low"], g["high"])
+        elif g.get("how") in ("at_least", "at_most"):
+            shown = f"{'at least' if g['how'] == 'at_least' else 'at most'} {_sig(g['bound'])} (point {_sig(g['value'])})"
+        else:
+            shown = "no value"
+        body.append([*(_axis_text(where.get(a, "")) for a in by), str(runs), shown,
+                     _trial_table.how_words(g) or str(g.get("why") or "")])
+        rows.append({"value": value, "metric": value, "setting": key, **where, "n": runs, "mean": g.get("value"),
+                     "sd": None, "ci_lower": g.get("low"), "ci_upper": g.get("high"),
+                     "interval": _trial_table.how_words(g), "status": "" if g.get("how") else "no value",
+                     "reference": None, "reference_kind": "", "comparison": "no reference"})
+    name = plain_label(protocol, value, "")
+    over = ", ".join(f"`{o}`" for o in entry.get("over") or []) or "its runs"
+    caption = (f"@NAME@: the {entry.get('kind') or 'largest'} over {over}, computed by FI from every run's value and its "
+               "recorded error (`<id>_error`), never a mean over runs. With a separate selection sample it is the picked "
+               "candidate's own value and 95% interval; otherwise \"at least\" (\"at most\") is a one-sided bound that "
+               "holds over all the candidates of a row together, and the point beside it was picked on the same data.")
+    notes = " ".join(entry.get("notes") or [])
+    caption += (" " + notes) if notes else ""
+    table = Table(label=f"fi-results-{re.sub(r'[^A-Za-z0-9]+', '-', value).strip('-').lower()}",
+                  caption=caption.replace("@NAME@", f"`{value}`", 1), columns=cols, align=["r"] * (len(by) + 1) + ["r", "l"],
+                  rows=body, value=value, name=name if name != value else "",
+                  paper_caption=caption.replace("@NAME@", name or f"`{value}`", 1))
+    return table, rows
+
+
 def build(summarised: list[dict[str, Any]], protocol: dict[str, Any] | None, files: dict[str, str],
-          judged: list[dict[str, Any]] | None = None, labels: set[str] | None = None) -> Built:
+          judged: list[dict[str, Any]] | None = None, labels: set[str] | None = None,
+          extremes: dict[str, Any] | None = None) -> Built:
     """The distinct settings, the references at each and one table per quantity, from the trial record's summaries,
-    the frozen protocol, the study's code and the engine's verdicts on the known-answer checks."""
+    the frozen protocol, the study's code and the engine's verdicts on the known-answer checks. A result the plan declares
+    largest or smallest (``extremes``: :func:`core.trial_table.extremes_of`) gets FI's own value per group
+    (:func:`_extreme_table`)."""
     metrics = (protocol or {}).get("metrics") if isinstance(protocol, dict) else None
     formula_names: set[str] = set()
     for m in metrics if isinstance(metrics, list) else []:
@@ -560,6 +601,13 @@ def build(summarised: list[dict[str, Any]], protocol: dict[str, Any] | None, fil
     tables: list[Table] = []
     rows: list[dict[str, Any]] = []
     for value, metric in quantities:
+        if extremes and value in extremes:
+            table, extra = _extreme_table(value, extremes[value], protocol)
+            tables.append(table)
+            rows.extend(extra)
+            continue
+        if extremes and _trial_table._reserved(extremes, value):
+            continue  # its error, design record or selection value: read by FI's computation, no result of its own
         q = by_metric.get(metric) if metric else None
         kind = str((q or {}).get("kind") or "value")
         stats = []
@@ -992,7 +1040,8 @@ def from_quest(quest_root: Path, protocol: dict[str, Any] | None,
         return [], None
     summarised = _trial_table.summaries(cells, _metric_spec.proportion_ids(protocol), _trial_table.declared_results(protocol))
     protocol = _without_left_out(protocol, Path(quest_root))
-    built = build(summarised, protocol, _grid_keys.code_files(Path(quest_root) / "code"), judged, labels)
+    extremes = _trial_table.extremes_of(cells, protocol)
+    built = build(summarised, protocol, _grid_keys.code_files(Path(quest_root) / "code"), judged, labels, extremes)
     if built is not None:
         note = design_note(Path(quest_root))
         if note:
@@ -1000,7 +1049,7 @@ def from_quest(quest_root: Path, protocol: dict[str, Any] | None,
             built.notes.insert(0, note)
             if built.paper_notes:
                 built.paper_notes.insert(0, note)
-    return _trial_table.rows_of(summarised, _diagnostics(protocol)), built
+    return _trial_table.rows_of(summarised, _diagnostics(protocol), extremes), built
 
 
 def design_note(quest_root: Path) -> str:

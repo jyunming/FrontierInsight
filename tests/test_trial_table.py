@@ -7,6 +7,7 @@ import asyncio
 import json
 import shutil
 from pathlib import Path
+from statistics import NormalDist
 from typing import Any
 
 import pytest
@@ -215,3 +216,41 @@ def test_several_trials_per_setting_that_agree_inside_each_setting_are_still_lef
     (tmp_path / "raw").mkdir()
     (tmp_path / "raw" / "trials.json").write_text(json.dumps({"cells": cells}), encoding="utf-8")
     assert trial_table.rows(tmp_path) == []
+
+
+# --- a result the plan declares the largest of several candidates (core/extremes.py) ----------------------------------
+
+_TOP_PLAN = {"grid": {"temperature": [300, 350]},
+             "metrics": [{"id": "peak_yield", "kind": "largest", "over": ["run"], "estimand": "e", "unit": "u"}]}
+
+
+def _top_cells() -> list[dict[str, Any]]:
+    # Two runs per setting that ran different designs (their design records differ): the mean of the two is the value of
+    # neither design.
+    return [{"cell": {"temperature": t}, "key": f"temperature={t}", "planned": 2, "ok": 2, "failed": 0,
+             "metrics": {"peak_yield": {"values": [a, b], "trials": [0, 1]},
+                         "peak_yield_error": {"values": [0.01, 0.01], "trials": [0, 1]},
+                         "peak_yield_design_steps": {"values": [3.0, 7.0], "trials": [0, 1]}}}
+            for t, a, b in ((300, 1.0, 2.0), (350, 4.0, 3.0))]
+
+
+def test_a_declared_largest_is_tabulated_as_fis_value_not_as_a_mean_over_runs(tmp_path: Path) -> None:
+    root = _write_cells(tmp_path, _top_cells())
+    table = trial_table.rows(root, protocol=_TOP_PLAN)
+    row = _row(table, "temperature=300", "peak_yield")
+    assert row["mean"] == pytest.approx(2.0), "the larger candidate, not the mean 1.5"
+    assert row["bound"] == pytest.approx(2.0 - NormalDist().inv_cdf(1 - 0.05 / 2) * 0.01)
+    assert row["method"].startswith("at least") and row["n"] == 2
+    assert {r["metric"] for r in table} == {"peak_yield"}, "its error and design record are not results of their own"
+    text = trial_table.markdown(table)
+    assert "at least 1.9" in text and "FI's own value" in text
+    # without the plan the same record is tabulated as before (a mean per setting)
+    assert _row(trial_table.rows(root), "temperature=300", "peak_yield")["mean"] == pytest.approx(1.5)
+
+
+def test_a_precision_target_on_a_declared_largest_is_held_to_its_reported_candidate(tmp_path: Path) -> None:
+    root = _write_cells(tmp_path, _top_cells())
+    got = trial_table.per_setting_precision(root, "peak_yield", 0.05, protocol=_TOP_PLAN)
+    assert got is not None and got["settings"] == 2 and got["met"] == 2
+    assert got["widest"] == pytest.approx(1.96 * 0.01)
+    assert trial_table.per_setting_precision(root, "peak_yield", 0.001, protocol=_TOP_PLAN)["met"] == 0

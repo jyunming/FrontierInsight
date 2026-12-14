@@ -616,6 +616,13 @@ def precision_notes(protocol: dict[str, Any] | None, seeds: int) -> list[str]:
     from .stats import _Z95
 
     on, kind = precision_metric(protocol)
+    if kind in ("largest", "smallest"):
+        # The precision of a largest or smallest is the reported candidate's own error (core/extremes.py), not a count.
+        return [
+            f"The protocol targets a 95% half-width of ±{target:g} on the {kind} `{on}`: the target is met when 1.96 x "
+            f"the reported candidate's `{on}_error` (pooled over its runs) is within it, which no number of runs "
+            f"decides in advance; FI says so after the run."
+        ]
     if kind == "mean":
         # A mean's half-width follows from the spread of one trial's value, not from the count a probability near 0.5
         # needs: say the largest spread the planned trials reach the target with, for the plan to hold its own spread to.
