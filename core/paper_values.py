@@ -1533,22 +1533,21 @@ def _extreme_value(rec: Records, key: Key) -> Measured | None:
     the group its settings name (several groups: one value over all their candidates, always "at least" / "at most");
     ``| max`` (``| min`` for a smallest) is that value over the settings marked =each; ``| range`` the range of FI's
     values of those settings; ``| argmax`` (``| argmin``) where the candidate FI reports over them is. ``None`` for a form
-    read as for any result (:data:`_EXTREME_AS_BEFORE`) and for ``| max_abs`` (unchanged)."""
+    read as for any result (:data:`_EXTREME_AS_BEFORE`), for ``| max_abs`` (unchanged) and for a key that names one value
+    of an axis the result is the largest over (that setting's own value, as for any result)."""
     entry = rec.extremes().get(key.metric) or {}
     kind = str(entry.get("kind") or "largest")
     if key.form in _EXTREME_AS_BEFORE or key.reducer == "max_abs":
         return None
+    over = set(entry.get("over") or []) & set(entry.get("axes") or [])
+    if any(p.kind == "value" and a in over for a, p in key.where.items()):
+        return None  # one value of an axis it is the largest over: that setting's own value, read as for any result
     if key.form not in _EXTREME_FORMS:
         raise _Unfilled(f"{key.metric} is the {kind} of several candidates: FI gives its value ({', '.join(_EXTREME_FORMS)}),"
                         f" not a {key.form}")
     if key.op:
         raise _Unfilled(f"{key.metric} is the {kind} of several candidates: FI does not take a difference or a ratio of it; "
                         "write its value with no op and say what it is compared with in words")
-    over = set(entry.get("over") or []) & set(entry.get("axes") or [])
-    fixed = [a for a, p in key.where.items() if p.kind == "value" and a in over]
-    if fixed:
-        raise _Unfilled(f"{key.metric} is the {kind} over {', '.join(fixed)}: a key that names one {fixed[0]} reads one "
-                        f"candidate, which is not the {kind}; leave {fixed[0]} out")
     picks = {a: p.value for a, p in key.where.items() if p.kind == "value"}
     keys = _extremes.matching(entry, picks)
     if not keys:

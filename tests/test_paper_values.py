@@ -886,6 +886,21 @@ def test_reducers_on_a_declared_largest_read_fis_values() -> None:
     assert pv.resolve("{{v:peak_yield:n @ temperature=300}}", rec).text == "2"
 
 
+def test_a_key_naming_one_value_of_the_axis_a_largest_is_over_reads_that_setting_as_before() -> None:
+    cells = [{"cell": {"temperature": 300, "method": m}, "key": f"temperature=300,method={m}",
+              "metrics": {"peak_yield": {"values": [v, v + 0.2], "trials": [0, 1]},
+                          "peak_yield_error": {"values": [0.01, 0.01], "trials": [0, 1]}}}
+             for m, v in (("plain", 1.0), ("tuned", 2.0))]
+    grid = {"temperature": [300], "method": ["plain", "tuned"]}
+    spec = {"id": "peak_yield", "kind": "largest", "over": ["method"], "estimand": "e", "unit": "u"}
+    declared = pv.from_cells(cells, {"grid": grid, "metrics": [spec]})
+    plain = pv.from_cells(cells, {"grid": grid})
+    one = "{{v:peak_yield:mean_ci @ temperature=300, method=plain}}"
+    assert pv.resolve(one, declared).text == pv.resolve(one, plain).text, "one method's own value, as for any result"
+    top = pv.resolve("{{v:peak_yield @ temperature=300, method=all}}", declared)
+    assert top.text.startswith("at least 2.1") and "of 4 candidates" in top.text, "over the methods: FI's value"
+
+
 def test_undeclared_keys_keep_their_values_beside_a_declared_largest() -> None:
     rec = _top_records()
     # the error returned beside it is not a declared extreme: its mean, as before
