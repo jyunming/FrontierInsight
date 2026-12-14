@@ -2104,12 +2104,13 @@ def own_sentence(text: str, start: int, end: int) -> tuple[bool, bool]:
 
 def span_text(math: str, values: list[Value]) -> str:
     """What FI writes for the math span ``math`` whose keys ``values`` fill, in order: the math with each value bare, then
-    the words that qualify any of them (:attr:`Value.after`) after the math, never inside it. With several such values
-    each one's words follow its own number, so no word reads as another value's."""
+    the words that qualify any of them (:attr:`Value.after`) after the math, never inside it. When the span holds more
+    than one value, each one's words follow its own number, so no word reads as another value's or as the whole
+    expression's."""
     it = iter(values)
     filled = _PLACEHOLDER.sub(lambda _k: (lambda v: v.bare or v.text)(next(it)), math)
     said = [v for v in values if v.after]
-    if len(said) == 1:
+    if len(values) == 1 and said:
         return filled + said[0].after
     return filled + (" (" + "; ".join(v.bare + v.after for v in said) + ")" if said else "")
 

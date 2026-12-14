@@ -1047,6 +1047,22 @@ def test_two_declared_largest_keys_in_one_math_span_each_say_their_words_by_thei
     assert first < second and after.count("95% CI 4.902 to 5.098") == 2, text
 
 
+def test_a_declared_largest_beside_a_plain_key_in_one_math_span_names_its_value_so_its_interval_is_not_the_whole_expressions(
+        tmp_path: Path) -> None:
+    cells = [{"cell": {"temperature": 300}, "key": "temperature=300",
+              "metrics": {"peak_yield": {"values": [5.00, 5.60], "trials": [0, 1]},
+                          "peak_yield_error": {"values": [0.05, 0.01], "trials": [0, 1]},
+                          "pick_value": {"values": [6.0, 5.5], "trials": [0, 1]},
+                          "loss": {"values": [1.0, 1.4], "trials": [0, 1]}}}]
+    spec = {"id": "peak_yield", "kind": "largest", "over": ["run"], "estimand": "e", "unit": "u", "select_by": "pick_value"}
+    rec = pv.from_cells(cells, {"grid": {"temperature": [300]},
+                                "metrics": [spec, {"id": "loss", "kind": "mean", "estimand": "e", "unit": "u"}]})
+    text = _math_checks(tmp_path, "Then $d = {{v:peak_yield @ temperature=300}} - {{v:loss @ temperature=300}}$ here.", rec)
+    math, _, after = text.partition("$ ")
+    assert math == "Then $d = 5.000 - 1.200", text
+    assert after.startswith("(5.000 (95% CI 4.902 to 5.098)"), "the interval names the value it belongs to: " + text
+
+
 def test_a_range_of_a_split_pick_names_the_higher_designs_once_and_capped_and_inside_math_only_a_to_b(tmp_path: Path) -> None:
     from core import extremes
     rec = _split_settings(8)
