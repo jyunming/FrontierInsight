@@ -3779,10 +3779,29 @@ def keep_start_where_worse(again, scan, rows, block):
     return ({**again, "cells": cells} if reverted else again), rows, reverted
 
 
-def at_best_says(rec):
+def at_best_unread(rec, never_read=()):
+    """``(design variables of the pass at the best design, those of them no run of the settings read)``: the names come
+    from the record's rows (``rec``, :data:`AT_BEST_RECORD`), the unread ones from ``never_read`` (FI's record of what the
+    code read in the runs of the settings, ``never_read`` of the trial record). Both empty when the pass did not run."""
+    if not isinstance(rec, dict) or not rec.get("done"):
+        return [], []
+    names = list(dict.fromkeys(str(n) for r in rec.get("rows") or [] if isinstance(r, dict)
+                               and isinstance(r.get("design"), dict) for n in r["design"]))
+    never = {str(n) for n in never_read or ()}
+    return names, [n for n in names if n in never]
+
+
+#: What :func:`at_best_says` adds when the runs of the settings read none of the design variables they were given.
+AT_BEST_NONE_READ = ("FI's record of what the code read shows that these runs read none of the design variables, so they "
+                     "did not use the design FI gave them.")
+
+
+def at_best_says(rec, never_read=()):
     """The sentence FI's tables of every setting open with in a search study: which design the rows are at. ``rec``: the
     record (:data:`AT_BEST_RECORD`), or ``None`` when there is none (an older run): the rows are then the coarse scan's,
-    at the starting design."""
+    at the starting design. ``never_read``: the settings no run of the study's settings read (``never_read`` of the trial
+    record, FI's record of what the code asked for): when it holds a design variable, the runs were given the best design
+    as their input, not shown to be at it; when it holds every one, the runs did not use it (:data:`AT_BEST_NONE_READ`)."""
     if not isinstance(rec, dict):
         return ("Each setting is at the starting design (the baseline), as the coarse scan ran it, not at the best design "
                 "the search found.")
@@ -3791,7 +3810,10 @@ def at_best_says(rec):
                 f"the search found: {rec.get('why') or 'it was not run again'}.")
     rows = [r for r in rec.get("rows") or [] if isinstance(r, dict)]
     runs = int(rec.get("runs") or 1)
-    says = (f"Each setting was run again at the best design the search found for its alternative ({runs} run"
+    names, unread = at_best_unread(rec, never_read)
+    how = ("with the best design the search found for its alternative as its input" if unread else
+           "at the best design the search found for its alternative")
+    says = (f"Each setting was run again {how} ({runs} run"
             f"{'' if runs == 1 else 's'} each, on seeds the search did not use)")
     starts = {}
     for r in rows:
@@ -3800,6 +3822,8 @@ def at_best_says(rec):
     if starts:
         says += "; these are at the starting design (the baseline) instead: " + "; ".join(
             f"{name} ({why})" if why else name for name, why in starts.items())
+    if names and len(unread) == len(names):
+        return says + ". " + AT_BEST_NONE_READ
     return says + "."
 
 

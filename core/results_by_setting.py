@@ -1006,14 +1006,19 @@ def from_quest(quest_root: Path, protocol: dict[str, Any] | None,
 def design_note(quest_root: Path) -> str:
     """In a search study (FI's ``results/best_design.json`` is there), which design every setting's row is at: the best
     design found for its alternative, or the starting design and why (FI's record, ``AT_BEST_RECORD``); ``""`` for any
-    other study."""
+    other study. A design variable no run of the settings read (``never_read`` of FI's record of the trials) is said so."""
     if not (Path(quest_root) / "results" / "best_design.json").is_file():
         return ""
     try:
         rec = json.loads((Path(quest_root) / _optimise_search.AT_BEST_RECORD).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         rec = None
-    return _optimise_search.at_best_says(rec)
+    try:
+        trials = json.loads((Path(quest_root) / "raw" / "trials.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        trials = None
+    never = trials.get("never_read") if isinstance(trials, dict) else None
+    return _optimise_search.at_best_says(rec, never if isinstance(never, list) else ())
 
 
 def figure_design_note(quest_root: Path) -> str:
