@@ -15,8 +15,8 @@ The plan's protocol therefore declares ``metrics``. Each is a **MetricSpec**::
 what the number actually estimates, and what one independent observation is -- a spec that only names an estimator (``kind``)
 without saying what it is an estimator *of* is refused, the same as a protocol missing any other thing a gate needs. ``kind`` is
 ``proportion`` (a probability from trials that succeed or fail) or ``mean``; ``largest`` / ``smallest`` (the extreme of several
-candidates, with ``over`` naming what they are and an optional ``select_by``) is declared, but FI does not compute the extreme
-itself yet (the estimators below read every kind but ``proportion`` as a mean). ``cluster`` names a list in ``RESULT_JSON`` aligned
+candidates, with ``over`` naming what they are and an optional ``select_by``) is FI's own computation over the candidates
+(core/extremes.py), never one of the estimators below. ``cluster`` names a list in ``RESULT_JSON`` aligned
 with the values that gives each observation's cluster (``true`` means ``<id>_clusters``). ``paired`` says trial *i* of every
 setting used the same random numbers, so the settings are compared trial by trial. ``family`` is the set of comparisons a
 multiplicity correction covers.
@@ -57,7 +57,7 @@ from . import stats as _stats
 KINDS = ("proportion", "mean")
 #: A result that is the largest or the smallest of several candidates (designs, runs, or the values of a setting): a kind
 #: of its own, so a plan never has to write it as a mean of each run's largest. Kept apart from ``KINDS``, which every
-#: estimator here reads as "a mean or a proportion over every run"; FI does not compute the extreme itself yet.
+#: estimator here reads as "a mean or a proportion over every run"; FI computes the extreme itself (core/extremes.py).
 EXTREME_KINDS = ("largest", "smallest")
 # Plain words for "one measured number per run": the estimator is the mean over runs, so these read as `mean`.
 KIND_ALIASES = {"value": "mean", "measure": "mean", "measurement": "mean", "number": "mean", "scalar": "mean",
@@ -737,7 +737,9 @@ def _source_hash() -> str:
     global _source_hash_value
     if _source_hash_value is None:
         digest = hashlib.sha256()
-        for path in (Path(__file__), Path(_stats.__file__)):
+        from . import extremes as _extremes
+
+        for path in (Path(__file__), Path(_stats.__file__), Path(_extremes.__file__)):
             try:
                 digest.update(path.read_bytes())
             except OSError:
@@ -746,9 +748,10 @@ def _source_hash() -> str:
     return _source_hash_value
 
 
-def _inputs_key(replicates: list[dict[str, Any]], specs: list[dict[str, Any]], declared_contrasts: list[Any]) -> str | None:
+def _inputs_key(replicates: list[dict[str, Any]], specs: list[dict[str, Any]], declared_contrasts: list[Any],
+                extremes: Any = None) -> str | None:
     try:
-        text = json.dumps([_source_hash(), replicates, specs, declared_contrasts], sort_keys=True, default=str)
+        text = json.dumps([_source_hash(), replicates, specs, declared_contrasts, extremes], sort_keys=True, default=str)
     except (TypeError, ValueError):
         return None
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
@@ -807,12 +810,38 @@ def statistics(
     contrasts: list[dict[str, Any]] = []
     unsupported: list[dict[str, str]] = []
     declared_contrasts = protocol.get("contrasts") if isinstance(protocol, dict) and isinstance(protocol.get("contrasts"), list) else []
-    key = _inputs_key(replicates, specs, declared_contrasts) if quest_root is not None else None
+    # A result declared largest or smallest is FI's own computation over its candidates, from FI's trial record
+    # (core/extremes.py); it is never bootstrapped as a mean, and two settings' values are compared by separation, not by a
+    # two-sample test.
+    extreme_specs = [s for s in specs if s["kind"] in EXTREME_KINDS]
+    specs = [s for s in specs if s["kind"] not in EXTREME_KINDS]
+    found_extremes: dict[str, Any] = {}
+    if extreme_specs and quest_root is not None:
+        from . import trial_table as _trial_table
+
+        cells = _trial_table._record(Path(quest_root))
+        found_extremes = _trial_table.extremes_of(cells, protocol) if cells else {}
+    key = _inputs_key(replicates, specs, declared_contrasts, found_extremes) if quest_root is not None else None
     kept = _kept_statistics(quest_root, key)
     if kept is not None:
         say("[evidence] statistics: the results are unchanged since they were last worked out; that answer is used")
         return kept
     any_prespecified = False
+    for spec in extreme_specs:
+        entry = found_extremes.get(spec["id"])
+        if not entry:
+            unsupported.append({"id": spec["id"], "reason": (
+                f"`{spec['id']}` is a declared {spec['kind']}: FI computes it from its own trial record, which is not in "
+                "reach here")})
+            continue
+        for label, g in (entry.get("groups") or {}).items():
+            if g.get("how") is None:
+                unsupported.append({"id": f"{spec['id']} @ {label}", "reason": str(g.get("why") or "no candidate")})
+                continue
+            estimates[f"{spec['id']} @ {label}"] = {
+                "estimate": g["value"], "ci_lower": g.get("low"), "ci_upper": g.get("high"), "how": g["how"],
+                "m": g.get("m"), "estimator": f"declared_{spec['kind']}", "kind": spec["kind"], "cluster": None,
+                "paired": False}
     all_settings = [_settings(replicates, spec) for spec in specs]
     total_contrasts = 0
     for spec, found in zip(specs, all_settings):
@@ -911,12 +940,14 @@ def statistics(
             contrasts[i]["significant_after_holm"] = bool(p_adj < 0.05)
             contrasts[i]["comparisons_in_family"] = len(members)
     computed = {
-        "specs": [{k: v for k, v in s.items() if k in ("id", "estimand", "kind", "unit", "cluster", "paired", "family")} for s in specs],
+        "specs": [{k: v for k, v in s.items() if k in ("id", "estimand", "kind", "unit", "cluster", "paired", "family")}
+                  for s in specs + extreme_specs],
         "estimates": estimates,
         "contrasts": contrasts,
         "unsupported": unsupported,
-        "undeclared": undeclared(replicates, specs),
+        "undeclared": undeclared(replicates, specs + extreme_specs),
         "contrasts_prespecified": any_prespecified,
+        "compared_by_separation": [s["id"] for s in extreme_specs],
     }
     _keep_statistics(quest_root, key, computed)
     return computed

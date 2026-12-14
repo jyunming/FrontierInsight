@@ -844,3 +844,52 @@ def test_a_setting_written_with_a_leading_zero_is_read_as_the_text_the_record_ho
                               "metrics": {"err": {"values": [h, h]}}} for h in (1, 2)])
     assert pv.resolve("err @ h=1", numeric).filled and pv.resolve("err @ h=1.0", numeric).filled
     assert pv.resolve("err @ h=01", numeric).filled, "a setting held as a number is read by number"
+
+
+# --- a result the plan declares the largest of several candidates (core/extremes.py) ----------------------------------
+
+def _top_records(select_by: bool = False) -> pv.Records:
+    # Two runs per setting at different designs: the trials' mean is the value of neither design.
+    cells = []
+    for t, a, b in ((300, 1.0, 2.0), (350, 4.0, 3.0)):
+        metrics = {"peak_yield": {"values": [a, b], "trials": [0, 1]},
+                   "peak_yield_error": {"values": [0.01, 0.01], "trials": [0, 1]},
+                   "peak_yield_design_steps": {"values": [3.0, 7.0], "trials": [0, 1]}}
+        if select_by:
+            metrics["pick_value"] = {"values": [9.0, 1.0], "trials": [0, 1]}
+        cells.append({"cell": {"temperature": t}, "key": f"temperature={t}", "metrics": metrics})
+    spec = {"id": "peak_yield", "kind": "largest", "over": ["run"], "estimand": "e", "unit": "u"}
+    if select_by:
+        spec["select_by"] = "pick_value"
+    return pv.from_cells(cells, {"grid": {"temperature": [300, 350]}, "metrics": [spec]})
+
+
+def test_a_plain_key_on_a_declared_largest_reads_fis_value_not_the_mean() -> None:
+    rec = _top_records()
+    got = pv.resolve("{{v:peak_yield @ temperature=300}}", rec)
+    assert got.filled and got.text.startswith("at least 1.98") and "of 2 candidates" in got.text
+    assert got.numbers[0] == pytest.approx(2.0 - 1.95996 * 0.01, abs=1e-4)
+    split = pv.resolve("{{v:peak_yield @ temperature=300}}", _top_records(select_by=True))
+    assert split.text == "1.000 (95% CI 0.980 to 1.020)", "the candidate picked on the separate sample, with its interval"
+
+
+def test_reducers_on_a_declared_largest_read_fis_values() -> None:
+    rec = _top_records()
+    top = pv.resolve("{{v:peak_yield @ temperature=each | max}}", rec)
+    assert top.text.startswith("at least 3.9") and "of 4 candidates judged together over the settings" in top.text
+    spread = pv.resolve("{{v:peak_yield @ temperature=each | range}}", rec)
+    assert spread.text == "1.980 to 3.980 (at least, in each setting)"
+    where = pv.resolve("{{v:peak_yield @ temperature=each | argmax}}", rec)
+    assert where.text == "at temperature = 350 (picked on the same data)"
+    assert not pv.resolve("{{v:peak_yield @ temperature=each | min}}", rec).filled
+    assert not pv.resolve("{{v:peak_yield:sd @ temperature=300}}", rec).filled
+    assert pv.resolve("{{v:peak_yield:n @ temperature=300}}", rec).text == "2"
+
+
+def test_undeclared_keys_keep_their_values_beside_a_declared_largest() -> None:
+    rec = _top_records()
+    # the error returned beside it is not a declared extreme: its mean, as before
+    assert pv.resolve("{{v:peak_yield_error @ temperature=300}}", rec).text == "0.01000"
+    plain = pv.from_cells(rec.cells, {"grid": {"temperature": [300, 350]}})
+    assert pv.resolve("{{v:peak_yield @ temperature=300}}", plain).text.startswith("1.5")
+    assert pv.resolve("{{v:peak_yield @ temperature=each | max}}", plain).text.startswith("3.5")

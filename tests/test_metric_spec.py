@@ -593,3 +593,28 @@ def test_statistics_are_worked_out_again_when_the_estimator_source_changed_and_t
     monkeypatch.setattr(ms, "_source_hash_value", "estimators changed")
     ms.statistics(one, PROTO, quest_root=tmp_path)
     assert len(calls) == 3
+
+
+def test_statistics_give_a_declared_largest_fis_value_and_no_two_sample_contrast(tmp_path: Path) -> None:
+    # The runs of each setting ran different designs: bootstrapping them as a mean, and testing two settings' means
+    # against each other, is the statistics of a different number.
+    protocol = {"metrics": [{"id": "peak_yield", "kind": "largest", "over": ["run"], **_ESTIMAND_UNIT}],
+                "grid": {"temperature": [300, 350]}}
+    cells = [{"cell": {"temperature": t}, "key": f"temperature={t}",
+              "metrics": {"peak_yield": {"values": [a, b], "trials": [0, 1]},
+                          "peak_yield_error": {"values": [0.01, 0.01], "trials": [0, 1]}}}
+             for t, a, b in ((300, 1.0, 2.0), (350, 4.0, 3.0))]
+    (tmp_path / "raw").mkdir()
+    (tmp_path / "raw" / "trials.json").write_text(json.dumps({"cells": cells}), encoding="utf-8")
+    reps = [{"_seed": 0, "by_temperature": {str(t): {"peak_yield": max(a, b), "peak_yield_values": [a, b]}
+                                             for t, a, b in ((300, 1.0, 2.0), (350, 4.0, 3.0))}}]
+    out = ms.statistics(reps, protocol, quest_root=tmp_path)
+    est = out["estimates"]["peak_yield @ temperature=300"]
+    assert est["estimator"] == "declared_largest" and est["estimate"] == pytest.approx(2.0)
+    assert est["how"] == "at_least" and est["ci_lower"] < 2.0 and est["ci_upper"] is None and est["m"] == 2
+    assert not any(k.endswith("peak_yield") for k in out["estimates"]), "never bootstrapped as a mean"
+    assert out["contrasts"] == [] and out["unsupported"] == [] and out["undeclared"] == []
+    assert out["compared_by_separation"] == ["peak_yield"]
+    # without FI's trial record in reach it is said, never estimated as a mean
+    bare = ms.statistics(reps, protocol)
+    assert bare["estimates"] == {} and "trial record" in bare["unsupported"][0]["reason"]
