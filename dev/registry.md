@@ -481,7 +481,7 @@ same PR that adds, splits or renames one.
   and CSV `design_from`), `paper_values.design_label` / `_design_tail` / `_series_design_tail` (asked-results labels, the
   tails of values, of `vs` / `ratio` / `diff` keys and of `trend:` / `comparison:` sentences; never in a value's bare form
   inside math), `analysis_figures._design_labels` (an FI-drawn figure's axis and legend labels at `finish`, from the rows
-  the figure read, the frame `Table.read_at`), `results_by_setting.figure_design_note` (the end of a free figure's caption,
+  the figure's body read, kept by `analysis_figures._BodyReads`, the table as the body and `fig.table` see it), `results_by_setting.figure_design_note` (the end of a free figure's caption,
   `engine_base._figure_caption_text`). The words follow the plan's label of the result, which is kept as written.
   Only results the search watches (`optimise.watched_results`, kept in the record as `results`) get words.
 - `core/results_by_setting.py` — FI's results tables: `unread_axes` (grid axes FI found no read of, from `unread_settings.setting_reads`, FI's one reader of the

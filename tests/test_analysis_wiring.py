@@ -507,9 +507,9 @@ PINS_AT_811719AF = {
     # and again when the table began to note which settings a function took the value of (Table.axes, Table.axes_all: what FI's analysis
     # keeps a result worked out along a setting no trial read by; an intended text change); it was "ce4f391e26994f9a"
     # and again when run.py runs the scan's settings again at the best design found; it was "ffbcb2cf661914cc"
-    # and again when run.py writes which design each row ran at, and the table keeps which settings each read of a result
-    # looked at (Table.read_at: the rows a figure drew, for the words of which design they ran at); it was "1b1fb6f5df4c10c1"
-    "run_framed": "2e9a4771a554c2fc",
+    # and again when run.py writes into its trial record which design each row ran at (an intended text change); it was
+    # "1b1fb6f5df4c10c1"
+    "run_framed": "e77ca6c6d8f8d742",
 }
 
 

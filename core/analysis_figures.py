@@ -329,12 +329,55 @@ def _declared_record(spec: dict[str, Any], table: Any, out_dir: str, file: str, 
     return got
 
 
+class _BodyReads:
+    """The table as a figure is given it (the body's argument and ``fig.table``): every attribute and call is the table's
+    own, and each read of a result at a setting by the body is kept (``_fi_read_at``: result id -> the setting keys it
+    read it at), so FI words the figure from the rows its body read, not from every row of the study, nor from the rows
+    FI's own check of the drawn values looked at (a read from the drawing calls' file, :data:`_FRAME_FILES`, is not kept)."""
+
+    #: The reads of one result at one setting (``name, key``), and of two results at one setting (``name_a, name_b, key``).
+    ONE = frozenset({"values", "trials", "sd", "quantile", "n", "mean", "interval", "coverage", "bias", "bias_dropped",
+                     "level_means", "level_rows", "per_level", "undefined"})
+    TWO = frozenset({"paired", "correlation"})
+
+    def __init__(self, table: Any) -> None:
+        object.__setattr__(self, "_fi_table", table)
+        object.__setattr__(self, "_fi_read_at", {})
+
+    def __getattr__(self, name: str) -> Any:
+        got = getattr(self._fi_table, name)
+        if not callable(got) or name not in self.ONE | self.TWO:
+            return got
+        at = self._fi_read_at
+        two = name in self.TWO
+
+        def read(*args: Any, **kwargs: Any) -> Any:
+            caller = os.path.basename(sys._getframe(1).f_code.co_filename)
+            names, key = (args[:2], args[2:3]) if two else (args[:1], args[1:2])
+            key = key[0] if key else kwargs.get("key")
+            if key is not None and caller not in _FRAME_FILES:
+                for one in names:
+                    at.setdefault(str(one), set()).add(str(key))
+            return got(*args, **kwargs)
+
+        return read
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        setattr(self._fi_table, name, value)
+
+
+#: The files of FI's drawing calls (``core/frame_figure.py``, carried as ``code/fi_figure_calls.py``): their reads of the
+#: table check the drawn values, and are no read of the figure's.
+_FRAME_FILES = frozenset({"frame_figure.py", "fi_figure_calls.py"})
+
+
 def _draw_one(spec: dict[str, Any], body: Any, table: Any, out_dir: str, plan: dict[str, Any] | None = None,
               derived: Any = None) -> dict[str, Any]:
     """Draw one declared figure. A fault of the model's body is ``failed`` / ``refused`` (its repair); a fault of FI's own lines
     (making the figure, handing it over, the folder) is ``fi_fault`` and is never sent to the model."""
     fid, file = str(spec.get("id")), str(spec.get("file") or "%s.png" % spec.get("id"))
     plt = fig = None
+    reads = _BodyReads(table) if table is not None else None  # the rows the body reads: the words of which design they are at
     try:
         _remove(out_dir, file)
         _remove_calls(file)  # the call record of an earlier run goes with its figure
@@ -342,7 +385,7 @@ def _draw_one(spec: dict[str, Any], body: Any, table: Any, out_dir: str, plan: d
             return _outcome(fid, file, "not_written")
         name = getattr(body, "__name__", "figure_%s" % fid)
         plt, fig, axes = _new_figure(spec.get("panels") or 1)
-        handle = _figure_handle(axes, spec, file, plan, table)
+        handle = _figure_handle(axes, spec, file, plan, reads if reads is not None else table)
         if _has_calls(handle):
             handle.fig = fig  # the drawing calls clear a title the body put over the figure
         reset = getattr(table, "reset_reads", None)
@@ -359,7 +402,7 @@ def _draw_one(spec: dict[str, Any], body: Any, table: Any, out_dir: str, plan: d
     try:
         try:
             with _guard(name, plt) as did:
-                body(handle, table)
+                body(handle, reads if reads is not None else table)
         except FigureMisuse as err:
             return _outcome(fid, file, "refused", str(err))
         except Exception as err:
@@ -403,7 +446,8 @@ def _draw_one(spec: dict[str, Any], body: Any, table: Any, out_dir: str, plan: d
             add_references = getattr(handle, "add_plan_references", None)  # the plan's reference lines the body left out
             if callable(add_references):
                 add_references()
-            handle.finish(_design_labels(plan or {}, table), (plan or {}).get("result_info") or {},
+            labels = _design_labels(plan or {}, reads._fi_read_at if reads is not None else None)
+            handle.finish(labels, (plan or {}).get("result_info") or {},
                           {k: (plan or {}).get(k + "_scale") for k in ("x", "y")})
         panel_record = _set_panel_titles(handle, axes, spec.get("labels") or {})
         try:
@@ -662,17 +706,17 @@ def _plan_for(spec: dict[str, Any], namespace: Any, table: Any) -> dict[str, Any
             "fallback": bool(spec.get("fallback")), "derived_ids": [str(k) for k in derived] if isinstance(derived, dict) else []}
 
 
-def _design_labels(plan: dict[str, Any], table: Any) -> dict[str, Any]:
+def _design_labels(plan: dict[str, Any], read: dict[str, Any] | None = None) -> dict[str, Any]:
     """The plan's labels with FI's words of which design the rows ran at after the label of each result the search watches
-    (``plan["design"]``, :func:`design_says`): from the rows the figure read of it (the table's ``read_at``, since the
-    figure began), else, for a table that does not keep them, every row of the study. The label is the plan's, else the
+    (``plan["design"]``, :func:`design_says`): from the rows the figure's body read of it (``read``: result id -> setting
+    keys, :class:`_BodyReads`), else, when it read none of them, every row of the study. The label is the plan's, else the
     short form of its description, else "value", with its unit, as the frame names an axis; the id is never a label."""
     labels = dict(plan.get("labels") or {})
     info = plan.get("result_info") or {}
-    read = getattr(table, "read_at", None)
     for ident, rows in (plan.get("design") or {}).items():
-        seen = read.get(ident) if isinstance(read, dict) else None
-        drawn = [entry for key, entry in rows if not seen or key in seen]
+        seen = (read or {}).get(ident)
+        drawn = [entry for key, entry in rows if key in seen] if seen else []
+        drawn = drawn or [entry for _key, entry in rows]  # read at no row of the record: every row of the study
         said = design_says(drawn)
         if not said:
             continue

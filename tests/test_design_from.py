@@ -290,12 +290,12 @@ def test_an_fi_drawn_figure_labels_a_watched_result_with_the_record_words() -> N
     table = Table(_cells(["start"] * 3))
     plan = analysis_figures._plan_for({"result_labels": {"f": "Smallest cost found", "g": "Load sum"}}, None, table)
     assert plan["labels"]["f"] == "Smallest cost found", "the calls draw under the plan's label; the words come at the end"
-    labels = analysis_figures._design_labels(plan, table)
+    labels = analysis_figures._design_labels(plan)
     assert labels["f"] == "Smallest cost found, at the starting design (no time was left)"
     assert labels["g"] == "Load sum"
     best = Table(_cells(["code"] * 3))
     plan = analysis_figures._plan_for({"result_labels": {"f": "Smallest cost found"}}, None, best)
-    assert analysis_figures._design_labels(plan, best)["f"] == "Smallest cost found"
+    assert analysis_figures._design_labels(plan)["f"] == "Smallest cost found"
     import inspect
 
     from core import frame_figure
@@ -371,7 +371,7 @@ def test_a_figure_drawn_by_fi_keeps_plain_labels_on_its_threshold_and_nominal_li
 
     table = Table(_cells(["start"] * 3))
     plan = analysis_figures._plan_for({"result_labels": {"f": "Smallest cost found"}, "nominal": {"f": 0.9}}, None, table)
-    assert analysis_figures._design_labels(plan, table)["f"] == "Smallest cost found, at the starting design (no time was left)"
+    assert analysis_figures._design_labels(plan)["f"] == "Smallest cost found, at the starting design (no time was left)"
     # the reference of the result keeps the result's label the calls draw under, so the frame names it the expected value
     assert plan["references"]["f"]["label"] == plan["labels"]["f"] == "Smallest cost found"
     assert plan["references"]["f_nominal"]["label"] == "Nominal level of Smallest cost found = 0.9"
@@ -480,6 +480,30 @@ def test_a_drawn_axis_is_worded_from_the_rows_the_figure_read(tmp_path: Path, fr
     assert both["y"]["label"].endswith("best design found at 3 settings, starting design at 3"), both["y"]["label"]
     every_best = _draw(tmp_path, frame_table, _shape_cells({"cup": "best", "mug": "best"}), shapes=("cup", "mug"))
     assert every_best["y"]["label"] == "The cost of the design (run), at the best design found for each setting's alternative"
+
+
+def test_a_series_drawn_under_the_result_id_is_worded_from_the_rows_its_body_read(tmp_path: Path, frame_table: Path) -> None:
+    """Not a curve of a setting and no panel held: FI's check of the drawn values looks at every setting of each x (both
+    shapes), but the body read only the rows at the best design, and the axis and the legend say so."""
+    import types
+
+    from core import analysis_figures as af
+    from fi_frame import Table
+
+    table = Table(_shape_cells({"cup": "best", "mug": "start"}), ["f"])
+
+    def body(fig, t):
+        fig.line(0, "f", [1.0, 2.0, 3.0], [t.mean("f", f"scale={s},shape=cup") for s in (1.0, 2.0, 3.0)], "f")
+
+    spec = {"id": "g", "file": "g.png", "panels": 1, "x": "scale", "series": ["f"], "shows": ["f"],
+            "settings": {"scale": [1.0, 2.0, 3.0], "shape": ["cup", "mug"]},
+            "result_info": {"f": {"description": "The cost of the design", "unit": "run"}}}
+    out = af.run_figures([spec], types.SimpleNamespace(figure_g=body), table, str(tmp_path / "figures"))[0]
+    assert out["status"] == "ok", out
+    words = "The cost of the design (run), at the best design found for shape = cup"
+    record = json.loads((frame_table / "g.calls.json").read_text(encoding="utf-8"))
+    assert record["panels"][0]["y"]["label"] == words, record["panels"][0]["y"]
+    assert record["legend"]["entries"] == [words], record["legend"]
 
 
 def _stored_quest(tmp_path: Path, at_best: dict | None) -> tuple[Path, dict]:
