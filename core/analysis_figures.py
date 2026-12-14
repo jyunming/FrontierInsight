@@ -47,6 +47,13 @@ BEST_VS_BASELINE_FILE = "search_best_vs_baseline.png"
 SCAN_FILE = "search_scan_map.png"
 
 
+def is_search_figure(name: str) -> bool:
+    """Whether the figure file ``name`` is one of FI's own figures of a search (:func:`search_figures`), the scan map's
+    further figures (``search_scan_map_2.png``, ...) included."""
+    stem = os.path.splitext(os.path.basename(str(name)))[0]
+    return stem in (PROGRESS_FILE[:-4], BEST_VS_BASELINE_FILE[:-4]) or stem.startswith(SCAN_FILE[:-4])
+
+
 # ---- the runtime guard ------------------------------------------------------------------------------------------------------
 class FigureMisuse(Exception):
     """A figure body saved, showed or made a figure itself (FI does that)."""
@@ -613,14 +620,6 @@ def _plan_for(spec: dict[str, Any], namespace: Any, table: Any) -> dict[str, Any
     info = spec.get("result_info") if isinstance(spec.get("result_info"), dict) else {}
     named = {str(k): v["label"] for k, v in info.items() if isinstance(v, dict) and v.get("label")}
     labels: dict[str, Any] = {str(k): str(v) for k, v in {**named, **(spec.get("labels") or {}), **results}.items() if v}
-    # Which design the rows ran at (FI's record of the trials, ``design_from``): said after the label of each result the
-    # search watches, so an axis or a legend drawn from those rows says it, in FI's words, never the plan's.
-    rows = [c.get("design_from") for c in (getattr(table, "_cells", None) or []) if isinstance(c, dict)
-            and c.get("level") is None and isinstance(c.get("design_from"), dict)]
-    for ident in dict.fromkeys(str(n) for d in rows for n in (d.get("results") or ())):
-        said = design_says([d for d in rows if ident in (d.get("results") or ())])
-        if said:
-            labels[ident] = "%s, %s" % (labels.get(ident) or ident, said)
     references: dict[str, Any] = {}
     held = getattr(table, "_references", None)  # read only: Table.reference() would also count the result as read
     for ident, per_setting in (held.items() if isinstance(held, dict) else []):
@@ -641,6 +640,19 @@ def _plan_for(spec: dict[str, Any], namespace: Any, table: Any) -> dict[str, Any
             continue
         references["%s_nominal" % ident] = {"value": float(level), "fixed": True,
                                             "label": "Nominal level of %s = %s" % (labels.get(str(ident), str(ident)), _number_text(level))}
+    # Which design the rows ran at (FI's record of the trials, ``design_from``): said after the label of each result the
+    # search watches, so an axis or a legend drawn from those rows says it, in FI's words, never the plan's. A threshold's
+    # or a nominal level's line keeps the plain label; the plan's reference of such a result is worked out at those same
+    # rows, and keeps the result's label so the frame still names it as that result's expected value.
+    rows = [c.get("design_from") for c in (getattr(table, "_cells", None) or []) if isinstance(c, dict)
+            and c.get("level") is None and isinstance(c.get("design_from"), dict)]
+    for ident in dict.fromkeys(str(n) for d in rows for n in (d.get("results") or ())):
+        said = design_says([d for d in rows if ident in (d.get("results") or ())])
+        if said:
+            plain = labels.get(ident) or ident
+            labels[ident] = "%s, %s" % (plain, said)
+            if ident in references and references[ident].get("label") in (plain, ident):
+                references[ident] = {**references[ident], "label": labels[ident]}
     derived = _from(namespace, "DERIVED", {})
     declared_refs = _from(namespace, "REFERENCES", {})
     kinds = {str(k): str(v["kind"]) for k, v in (declared_refs.items() if isinstance(declared_refs, dict) else [])

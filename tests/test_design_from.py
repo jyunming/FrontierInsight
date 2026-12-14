@@ -261,7 +261,11 @@ def test_the_asked_results_label_and_the_per_setting_tables_take_the_record_word
     table = next(t for t in built.tables if t.value == "f")
     assert "best design found at 2 settings, starting design at 1" in table.paper_caption
     assert "Design" in table.columns and table.rows[2][table.columns.index("Design")].startswith("at the starting design")
-    assert {r["design"] for r in built.rows if r["value"] == "f"} == {"best", "start"}
+    assert {r["design_from"] for r in built.rows if r["value"] == "f"} == {"best", "start"}
+    # a setting of the study named ``design`` keeps its own column in the CSV
+    axis = [{**c, "cell": {**c["cell"], "design": "plain"}} for c in _cells(["start"] * 3)]
+    csv_rows = results_by_setting.build(trial_table.summaries(axis), protocol, {}).rows
+    assert {r["design"] for r in csv_rows} == {"plain"} and {r["design_from"] for r in csv_rows} == {"start"}
     g = next(t for t in built.tables if t.value == "g")
     assert "starting design" not in g.paper_caption and "Design" not in g.columns
     plain = results_by_setting.build(trial_table.summaries(_cells(["code"] * 3)), protocol, {})
@@ -319,3 +323,48 @@ def test_the_coder_is_told_to_copy_the_record_words_and_to_read_the_ledger_level
     assert "design_from" in _SEARCH_PROTOCOL and '"says"' in _SEARCH_PROTOCOL
     assert '`level`' in _SEARCH_PROTOCOL
     assert "where it could (FI's own tables say which" not in _SEARCH_PROTOCOL
+
+
+def test_fi_places_a_free_figure_with_the_sentence_and_its_own_search_figure_without(tmp_path: Path) -> None:
+    from core.engine_base import _place_figures
+
+    (tmp_path / "results").mkdir()
+    (tmp_path / "results" / "best_design.json").write_text("{}", encoding="utf-8")
+    (tmp_path / "raw").mkdir()
+    (tmp_path / "raw" / "trials.json").write_text(json.dumps({"cells": _cells(["start"] * 3)}), encoding="utf-8")
+    (tmp_path / ".fi" / "optimisation").mkdir(parents=True)
+    (tmp_path / osearch.AT_BEST_RECORD).write_text(json.dumps({"done": False, "why": "no time was left"}), encoding="utf-8")
+    records = {name: {"axes": [{"xlabel": "Scale", "ylabel": "Cost", "series": [{"label": "a", "shows": "yes"}]}]}
+               for name in ("cost_vs_scale.png", "search_progress.png")}
+    state = {"design": {"figures_planned": list(records)}, "figures": list(records), "figure_records": records,
+             "quest_root": str(tmp_path)}
+    draft = "# T\n\n## Results\n\nFigure 1 shows the cost.\n\nFigure 2 shows the search.\n"
+    out, _placed, _written = _place_figures(draft, state, root=tmp_path)  # type: ignore[arg-type]
+    caption = {name: next(line for line in out.splitlines() if f"](figures/{name})" in line) for name in records}
+    assert "Each setting is at the starting design (the baseline)" in caption["cost_vs_scale.png"]
+    assert "starting design" not in caption["search_progress.png"], "FI's own search figure says what it draws"
+
+
+def test_a_figure_drawn_by_fi_keeps_plain_labels_on_its_threshold_and_nominal_lines() -> None:
+    from core import analysis_figures
+
+    class Table:
+        _thresholds = {"limit": 0.5}
+
+        def __init__(self, cells):
+            self._cells = cells
+            self._references = {"f": {c["key"]: 1.0 for c in cells}}
+
+        def keys(self):
+            return [c["key"] for c in self._cells]
+
+        def setting(self, key):
+            return next(c["cell"] for c in self._cells if c["key"] == key)
+
+    plan = analysis_figures._plan_for({"result_labels": {"f": "Smallest cost found"}, "nominal": {"f": 0.9}}, None,
+                                      Table(_cells(["start"] * 3)))
+    words = "Smallest cost found, at the starting design (no time was left)"
+    assert plan["labels"]["f"] == words
+    assert plan["references"]["f"]["label"] == words, "the reference of the result keeps the result's label"
+    assert plan["references"]["f_nominal"]["label"] == "Nominal level of Smallest cost found = 0.9"
+    assert plan["references"]["limit"]["label"] == "limit = 0.5"

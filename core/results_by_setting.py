@@ -636,7 +636,7 @@ def build(summarised: list[dict[str, Any]], protocol: dict[str, Any] | None, fil
                          "n": (summary or {}).get("n", 0), "mean": mean, "sd": (summary or {}).get("sd"),
                          "ci_lower": lower, "ci_upper": upper, "interval": method, "status": (summary or {}).get("status", ""), "reference": ref,
                          "reference_kind": kind if ref is not None else "", "comparison": verdict,
-                         **({"design": ats[0] if len(ats) == 1 else "mixed"} if ats else {})})
+                         **({_optimise_search.DESIGN_FROM: ats[0] if len(ats) == 1 else "mixed"} if ats else {})})
         how = " and ".join(sorted(m for m in methods if m)) or "no interval"
         name = plain_label(protocol, metric or value, plain_label(protocol, value, ""))
 

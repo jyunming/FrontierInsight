@@ -2044,7 +2044,8 @@ the record. The rules above still hold, with these differences:
   `start`, `design`, `objective`, `constraints`, `feasible`, `status`). Draw the best objective found so far against
   the evaluation number (one line per starting point, `start`), and a table of the baseline against the best design.
   When the plan has a coarse scan (`optimisation.grid`), `FI_TRIALS` names its per-setting results as described above.
-  Each setting's entry says which design it ran at, in `design_from`: `"at"` is `"start"` (the starting design, with
+  Each setting's entry of the search's record says which design it ran at, in `design_from` (FI's small run has none:
+  read it with `.get("design_from") or {}`): `"at"` is `"start"` (the starting design, with
   `"why"`), `"best"` (the best design found for `"alternative"`), `"scanned"` or `"code"`, and `"says"` is FI's words
   for it. A series drawn from those entries carries their `design_from["says"]` word for word in its legend or axis
   label when it is not empty. Each `"event": "evaluation"` line of the ledger carries `level`: the compared
@@ -6859,8 +6860,10 @@ def _place_figures(markdown: str, state: QuestState, *,
     records = state.get("figure_records") or {}
     credits = {Path(str(c.get("file") or "")).name: c for c in state.get("figure_credits") or [] if isinstance(c, dict)}
     n_seeds = _replicate_seed_count(state)
+    from . import analysis_figures as _analysis_figures
     from . import results_by_setting as _rbs
 
+    # FI's sentence of which design the rows are at, for the figures the analysis drew (not FI's own search figures).
     design = _rbs.figure_design_note(Path(state["quest_root"])) if state.get("quest_root") else ""
     lines = text.split("\n")
     setups = [name for name in _setup_flow.figures(state.get("quest_root")) if name in numbers]
@@ -6873,7 +6876,8 @@ def _place_figures(markdown: str, state: QuestState, *,
         caption = (_caption_safe(_setup_flow.caption_for(state.get("quest_root"), name)) if name in setups else
                    _figure_caption_text(name, records.get(name), n_seeds=n_seeds, facts=facts, credit=credits.get(name),
                                         calls=(_figure_claims.load_calls(state["quest_root"], Path(name).stem)
-                                               if state.get("quest_root") else None), design=design))
+                                               if state.get("quest_root") else None),
+                                        design="" if _analysis_figures.is_search_figure(name) else design))
         at = _figure_insertion_line(lines, number, stems[number])
         said = _figure_minimum_sentence(lines, number, name, state)
         plan.append((at, number, f"![**Figure {number}.** {caption}](figures/{name})", said))
