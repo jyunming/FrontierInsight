@@ -841,12 +841,23 @@ class PlanStageMixin:
 
     def _record_search_asked(self, count: int, calls: int, sha: str, outcome: str, file: str | None = None,
                              extra: dict[str, Any] | None = None) -> bool:
-        """Write the record; ``False`` when it could not be written."""
+        """Write the record; ``False`` when it could not be written. The search block's record says ``adopted`` from the
+        first answer whose block went into the plan (kept, or kept in part) on, whatever later requests end in, so FI
+        knows the plan runs a block a model wrote (core/best_design_report.py ``block_adopted``)."""
+        path = self.fi_dir / (file or _SEARCH_ASKED)
+        adopted = False
+        if path.name == _SEARCH_ASKED:
+            try:
+                before = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                before = None
+            adopted = outcome in ("kept", "kept in part") or (
+                isinstance(before, dict) and (before.get("adopted") is True or before.get("outcome") == "kept"))
         try:
             self.fi_dir.mkdir(parents=True, exist_ok=True)
-            (self.fi_dir / (file or _SEARCH_ASKED)).write_text(json.dumps({
+            path.write_text(json.dumps({
                 "count": count, "calls": calls, "sha": sha, "model": self._plan_model_name(), "outcome": outcome,
-                "at": _frozen.now(), **(extra or {}),
+                "at": _frozen.now(), **(extra or {}), **({"adopted": True} if adopted else {}),
             }) + "\n", encoding="utf-8")
             return True
         except OSError as e:
@@ -3229,12 +3240,22 @@ class PlanStageMixin:
         model = str(self._model_for_node("design") or self.config.provider.model or "")
         # A scan that cannot run, with the rest of the block complete, is asked once (as at the plan step).
         asks = 1 if all(m.startswith("the coarse scan cannot run") for m in missing) else _SEARCH_ASKS
+        def adopted_before() -> bool:
+            try:
+                return json.loads((self.fi_dir / _DRAFTED_SEARCH_ASKED).read_text(encoding="utf-8")).get("adopted") is True
+            except (OSError, ValueError, AttributeError):
+                return False
+
         while self._drafted_search_asked(iteration) < asks:
             count = self._drafted_search_asked(iteration) + 1
+            # ``adopted``: a block this step's model wrote was taken (kept from then on; core/best_design_report.py
+            # ``block_adopted``).
+            kept = {"adopted": True} if adopted_before() else {}
             try:
                 self.fi_dir.mkdir(parents=True, exist_ok=True)
                 (self.fi_dir / _DRAFTED_SEARCH_ASKED).write_text(json.dumps(
-                    {"count": count, "model": model, "iteration": iteration, "at": _frozen.now()}) + "\n", encoding="utf-8")
+                    {"count": count, "model": model, "iteration": iteration, "at": _frozen.now(), **kept}) + "\n",
+                    encoding="utf-8")
             except OSError as e:
                 self._log.warning("[design] FI could not write down that it was asking for the search block, so it did "
                                   "not ask: %r", e)
@@ -3268,6 +3289,12 @@ class PlanStageMixin:
                                   "; ".join(left_out)[:600])
                 self._keep_plan_reading(_optim.read_block(block), "design step: the search block it was asked for")
             design = with_block(taken)
+            try:
+                (self.fi_dir / _DRAFTED_SEARCH_ASKED).write_text(json.dumps(
+                    {"count": count, "model": model, "iteration": iteration, "at": _frozen.now(), "adopted": True})
+                    + "\n", encoding="utf-8")
+            except OSError as e:
+                self._log.warning("[design] FI could not write down that it took the design step's search block: %r", e)
             wanted, missing, why = self._search_problems(state, design)
             if not missing:
                 self._log.info("[design] the redesign's search block is complete now (asked %d time(s))", count)

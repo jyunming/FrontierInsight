@@ -1641,6 +1641,13 @@ def run_facts_text(quest_root: Path | str, *, fallback_s: Any = None) -> str:
     wall, least = measured_run_time(root, fallback_s)
     _each, settings, _failed = _trial_counts(root)
     parts += _run_time_sentences(root, wall, least, _run_facts.reader_run(root), settings)
+    if parts:
+        # A search for the best design: its account is in FI's section of the paper (core/best_design_report.py), named
+        # here once, never written twice; nothing when the section carries no account.
+        from . import best_design_report as _best
+
+        if pointer := _best.run_pointer(root):
+            parts.append(pointer)
     return "**Run.** " + " ".join(parts) if parts else ""
 
 

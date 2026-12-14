@@ -331,7 +331,17 @@ same PR that adds, splits or renames one.
   `without_block` (between `<!-- fi:best-design -->` markers; `Engine._mark_best_design` in `_node_write`; a section the
   writer gave FI's heading keeps that one heading and FI's record goes at its end, `_writer_section`;
   `insert_before_discussion` also places `{{results_table}}`),
-  `strip_for_checks` (the claim check), `records` (the best design's rows), `write_note` (the writer's note), `summary_line` / `files` (the `[FI] best design:` lines in
+  `strip_for_checks` (the claim check), `records` (the best design's rows), `write_note` (the writer's note),
+  `search_account` (FI's own account of its search, which ends the section's "How the search ran" paragraph: the
+  conditions it held, `held_conditions`, from the record's `compared.conditions`; what it used of each run; the design
+  each setting ran at, `optimise_search.at_best_says(rec, never_read)`; which design variables the runs of the settings
+  never read, `optimise_search.pass_never_read`: `never_read` of `raw/trials.json` only when the finished pass at the
+  best design wrote it, by its `trials_sha256`, a record that covers those runs and not the search's own evaluations),
+  `account_parts` / `account_note` (the same sentences for `write_note`, the analyze FI notes,
+  `engine_base._search_account_part` in the claim check and the review; with `PLAN_TEXT_NOTE`, or `PLAN_TEXT_NOTE_ALONE`
+  without an account, when `block_adopted`: `adopted` in `.fi/search_block_asked.json` or `.fi/drafted_search_asked.json`,
+  written by `engine_plan`, or an older record's `outcome: kept`), `search_block` (the frozen protocol's block, read),
+  `run_pointer` (the one sentence `paper_facts.run_facts_text` adds when the section carries the account), `summary_line` / `files` (the `[FI] best design:` lines in
   `launch._report_best_design`, the web quest API's `best_design`, the VS Code chat), `write_readable`
   (`results/best_design.md`).
 - `core/optimise_refine.py` — a refine of a search for the best design, read without a model: `read_request` (search

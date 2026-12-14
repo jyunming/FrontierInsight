@@ -19,7 +19,8 @@ from .engine_base import (  # noqa: F401
     _pairs, _paper_for_prompt, _paper_scope, _paper_sections, _parse_json_lenient, _phased, _plan_settings,
     _plan_steps, _provider_is_auth_error, _raise_if_required_skills_unusable, _read_hit_places,
     _read_json_or_none_path, _readable_json_keys, _receipts, _refine_count, _rerun_from,
-    _review_sends_the_experiment_back, _review_was_real, _split_run, _temperature_for_node, _thinking, _todo,
+    _review_sends_the_experiment_back, _review_was_real, _search_account_part, _split_run, _temperature_for_node,
+    _thinking, _todo,
     _top_level_json_objects, _trial_runner, _unsupported_claim_hit, _user_feedback_review_block,
     _without_reviewer_page_limit_hits, _writes_code, append_cost_row, asyncio, fnmatch, hashlib, json, model_for_node,
     node_provider_for, os, platform, resolve_endpoint_async, scrub_secrets, shutil, sys, threading, time, traceback,
@@ -98,10 +99,14 @@ class ReviewStageMixin:
         # The paper as the reviewer is shown it carries FI's id before each sentence (core/paper_scope.py): a hit names the
         # passage it is about by that id.
         review_marked, review_ids = _paper_scope.mark(paper_md)
+        # FI's account of its search for the best design, beside the plan: the plan's prose about a search is not a record
+        # of what ran (core/best_design_report.py ``account_note``); ``""`` for any other study.
+        search_part = _search_account_part(self.quest_root)
         base_prompt = self._prompts["review"].substitute(
             topic=state["topic"],
             clarify_block=_format_clarify(state),
-            design_block=json.dumps(state.get("design") or {}, indent=2) + _design_parts_listing(state.get("design")),
+            design_block=(json.dumps(state.get("design") or {}, indent=2) + _design_parts_listing(state.get("design"))
+                          + (f"\n\n{search_part}" if search_part else "")),
             analysis_block=json.dumps(state.get("analysis") or {}, indent=2),
             claim_grounding_block=_format_claim_grounding(state),
             user_feedback_block=_user_feedback_review_block(state),
