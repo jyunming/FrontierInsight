@@ -9,7 +9,7 @@ from __future__ import annotations
 from .engine_base import (  # noqa: F401
     Any, NON_SCIENTIFIC_PAPER_FORMATS, Path, QuestState, SCIENTIFIC_PAPER_FORMATS, paper_format_with_old_venue, _FRESH_SCRIPT, _ModelAnswerProblem,
     _STOPPED_BEFORE_THE_STUDY, _UNPLACED_FINDING, _aggregate_result_json_replicates,
-    _analysis_frame, _code_findings, _code_project, _code_reach, _code_review, _compact_result_json_block, _controls,
+    _analysis_frame, _best_report, _code_findings, _code_project, _code_reach, _code_review, _compact_result_json_block, _controls,
     _cross_check_items, _elide_value_lists, _evidence_gate_rule, _figure_list_for_prompt, _finding_repair,
     _fit_request, _fit_scope, _flat_fact_sentence, _flat_moved, _flat_request, _format_clarify, _format_lit, _frozen,
     _function_steps, _gate_inputs, _is_degenerate_result, _is_preliminary_memory, _load_persona_prefix,
@@ -216,6 +216,10 @@ class AnalyzeStageMixin:
             fi_notes.append(f"[FI NOTE] {no_difference}")
         if once_note := self._ran_once_note():
             fi_notes.append(f"[FI NOTE] {once_note}")
+        # A search for the best design: FI's own account of it (core/best_design_report.py), the same the paper's
+        # section carries; ``""`` for any other study.
+        if search_note := _best_report.account_note(self.quest_root):
+            fi_notes.append(f"[FI NOTE] {search_note}")
         if degenerate:
             fi_notes.append(
                 "[FI NOTE] The experiment ran but every numeric metric is ~0 — "

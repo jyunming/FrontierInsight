@@ -864,6 +864,17 @@ def _aggregate_cost_rows(rows: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
+def _search_account_part(quest_root: Path, also: str = "") -> str:
+    """FI's account of its search for the best design (core/best_design_report.py ``account_parts``), headed as FI's own
+    record, for the claim check and the review; with no account, the line about the plan's text alone, headed as FI's
+    note; ``""`` for a study with no search block. ``also``: a few words after "FI's own records" in the heading."""
+    said, line = _best_report.account_parts(quest_root)
+    if said:
+        return (f"WHAT FI RECORDED ABOUT ITS SEARCH (FI's own records{'; ' + also if also else ''}):\n"
+                + " ".join([*said, *([line] if line else [])]))
+    return f"FI'S NOTE ON THE PLAN'S TEXT ABOUT THE SEARCH:\n{line}" if line else ""
+
+
 def _design_parts_listing(design: Any) -> str:
     """The design's own part paths, listed from the design object, for a reviewer to cite (``design_parts``)."""
     if not isinstance(design, dict) or not design:
@@ -2831,6 +2842,8 @@ def _claim_method_block(quest_root: Path, state: QuestState) -> str:
     record = _claim_fi_record_block(quest_root)
     if record:
         parts.append(record)
+    if search := _search_account_part(quest_root, "the writer is given the same facts"):
+        parts.append(search)
     # FI's run record (core/disclosure.py:run_record; printed in QUALITY.md, not in the paper): a sentence of the paper
     # that states a seed or the run time is grounded in it, with the measured run time (core/run_facts.py).
     try:

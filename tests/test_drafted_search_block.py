@@ -82,6 +82,7 @@ async def test_a_redesign_with_other_settings_is_asked_and_goes_on(tmp_path: Pat
     assert [v["name"] for v in block["design_variables"]] == ["fin_height"], "the plan's other search was not swapped in"
     assert len(model.asked) == 1 and "evaluation budget" in model.asked[0] and TOPIC in model.asked[0]
     assert _record(eng)["count"] == 1 and _record(eng)["iteration"] == 1
+    assert _record(eng)["adopted"] is True, "the redesign runs a block the model wrote"
 
 
 @pytest.mark.asyncio
@@ -93,6 +94,7 @@ async def test_two_unusable_answers_end_in_the_stop_and_a_resume_asks_no_more(tm
     model.answers = ["not json at all", {"objective": {"quantity": "x"}}, {"objective": {"quantity": "x"}}]
     out = await eng._complete_a_drafted_search({"topic": TOPIC}, drafted, iteration=1)
     assert "evaluation_budget" not in out["protocol"]["optimisation"] and len(model.asked) == 2
+    assert not _record(eng).get("adopted"), "no block was taken"
     again = await eng._complete_a_drafted_search({"topic": TOPIC}, drafted, iteration=1)  # a resume
     assert len(model.asked) == 2, "never asked beyond the bound"
     seen: list[dict[str, Any]] = []
