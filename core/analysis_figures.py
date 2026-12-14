@@ -48,6 +48,21 @@ BEST_VS_BASELINE_FILE = "search_best_vs_baseline.png"
 SCAN_FILE = "search_scan_map.png"
 
 
+#: FI's own figure of a result the plan declares largest or smallest: ``fi_extreme_<id>.png`` (:func:`extreme_figures`).
+EXTREME_PREFIX = "fi_extreme_"
+EXTREMES_FILE = os.path.join("raw", "extremes.json")
+#: The tag FI's drawing of such a value gives its line (core/extremes.py ``GID_PREFIX``); the figure record keeps it.
+EXTREME_GID = "fi_extreme:"
+#: Said once, beside FI's own figure of a declared largest or smallest.
+OTHER_LINES_NOTE = ("Lines in other figures that are not marked as FI's are the analysis code's own reductions of the per-run "
+                    "values.")
+
+
+def is_extreme_figure(name: str) -> bool:
+    """Whether the figure file ``name`` is FI's own figure of a declared largest or smallest (:func:`extreme_figures`)."""
+    return os.path.splitext(os.path.basename(str(name)))[0].startswith(EXTREME_PREFIX)
+
+
 def is_search_figure(name: str) -> bool:
     """Whether the figure file ``name`` is one of FI's own figures of a search (:func:`search_figures`), the scan map's
     further figures (``search_scan_map_2.png``, ...) included."""
@@ -1347,6 +1362,90 @@ def search_figures(root: str, out_dir: str) -> list[dict[str, Any]]:
             out += result
         elif result:
             out.append(result)
+    return out
+
+
+def _tagged(records_dir: str) -> set[str]:
+    """The ids of the declared extremes some recorded figure line already draws through FI's helper (its ``gid``)."""
+    found: set[str] = set()
+    if not records_dir or not os.path.isdir(records_dir):
+        return found
+    for name in sorted(os.listdir(records_dir)):
+        record = _read_json(os.path.join(records_dir, name)) if name.endswith(".json") else None
+        for ax in (record or {}).get("axes") or [] if isinstance(record, dict) else []:
+            for line in ax.get("lines") or [] if isinstance(ax, dict) else []:
+                gid = str(line.get("gid") or "") if isinstance(line, dict) else ""
+                if gid.startswith(EXTREME_GID):
+                    found.add(gid[len(EXTREME_GID):])
+    return found
+
+
+def _extreme_figure(ident: str, entry: dict[str, Any], out_dir: str) -> dict[str, Any]:
+    fid, file = EXTREME_PREFIX + ident, EXTREME_PREFIX + re.sub(r"[^A-Za-z0-9_.-]+", "_", ident) + ".png"
+    _remove(out_dir, file)
+    groups = [g for g in (entry.get("groups") or {}).values() if isinstance(g, dict) and g.get("how")]
+    if not groups:
+        return _outcome(fid, file, "skipped", "FI has no value of `%s` to draw: no candidate has a recorded error." % ident)
+    by = [a for a in entry.get("by") or [] if isinstance(a, str)]
+    x = next((a for a in by if all(_plain_number((g.get("where") or {}).get(a)) for g in groups)), by[0] if by else None)
+    series: dict[str, list[tuple[Any, dict[str, Any]]]] = {}
+    for g in groups:
+        where = g.get("where") or {}
+        rest = ", ".join("%s=%s" % (a, where[a]) for a in by if a != x and a in where)
+        series.setdefault(rest, []).append((where.get(x, "") if x else "", g))
+    kind = entry.get("kind") or "largest"
+    plt, fig, (ax,) = _new_figure(1)
+    try:
+        for label, points in series.items():
+            try:
+                points.sort(key=lambda p: (float(p[0]) if _plain_number(p[0]) else math.inf, str(p[0])))
+            except TypeError:
+                pass
+            xs = [p[0] if x and _plain_number(p[0]) else i for i, p in enumerate(points)]
+            name = label or ident
+            if all(g["how"] == "split" for _x, g in points):
+                made = ax.errorbar(xs, [g["value"] for _x, g in points],
+                                   yerr=[[g["value"] - g["low"] for _x, g in points], [g["high"] - g["value"] for _x, g in points]],
+                                   marker="o", capsize=3, label=name)
+                made.lines[0].set_gid(EXTREME_GID + ident)
+            else:
+                ys = [g["value"] if g["how"] == "split" else g["bound"] for _x, g in points]
+                line, = ax.plot(xs, ys, marker="^" if kind == "largest" else "v",
+                                label=name + (" (at least)" if kind == "largest" else " (at most)"))
+                line.set_gid(EXTREME_GID + ident)
+            if not (x and all(_plain_number(p[0]) for p in points)):
+                ax.set_xticks(xs)
+                ax.set_xticklabels([str(p[0]) for p in points])
+        ax.set_xlabel(x or "setting")
+        ax.set_ylabel("%s (%s found)" % (ident, kind))
+        if 1 < len(series) <= 6:
+            ax.legend()
+        os.makedirs(out_dir, exist_ok=True)
+        fig.savefig(os.path.join(out_dir, file))
+        out = _outcome(fid, file, "ok")
+        out["note"] = OTHER_LINES_NOTE
+        return out
+    finally:
+        plt.close(fig)
+
+
+def extreme_figures(root: str, out_dir: str) -> list[dict[str, Any]]:
+    """FI's own figure of each result the plan declares largest or smallest, from FI's file (``FI_EXTREMES``, else
+    ``raw/extremes.json`` under ``root``), when no recorded figure line already draws it through FI's helper. A figure the
+    analysis drew itself is never changed. Each one's failure is FI's (``fi_fault``)."""
+    path = os.path.join(str(root), os.environ.get("FI_EXTREMES") or EXTREMES_FILE)
+    data = _read_json(path)
+    metrics = data.get("metrics") if isinstance(data, dict) and isinstance(data.get("metrics"), dict) else {}
+    drawn = _tagged(_records_folder())
+    out = []
+    for ident, entry in metrics.items():
+        if ident in drawn or not isinstance(entry, dict):
+            continue
+        try:
+            out.append(_extreme_figure(str(ident), entry, out_dir))
+        except Exception as err:
+            out.append(_outcome(EXTREME_PREFIX + str(ident), EXTREME_PREFIX + str(ident) + ".png", "fi_fault",
+                                "FI's drawing of `%s` stopped with %s: %s." % (ident, type(err).__name__, err)))
     return out
 
 

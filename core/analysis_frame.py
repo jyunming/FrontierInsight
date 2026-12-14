@@ -1745,6 +1745,8 @@ def _figures(table, quest_root, records=None):
         if PLAN.SEARCH:
             _progress("fi: FI's own figures of the search")
             outcomes += fi_figures.search_figures(quest_root, out_dir)
+        if os.environ.get("FI_EXTREMES"):
+            outcomes += fi_figures.extreme_figures(quest_root, out_dir)
     except Exception as e:  # noqa: BLE001 -- the figure step is FI's own code
         return _step_stopped(specs, outcomes, "FI's figure step stopped with %s: %s" % (type(e).__name__, e))
     return outcomes, fi_figures.said(outcomes), fi_figures.exit_code(outcomes), fi_figures.fi_faults(outcomes)

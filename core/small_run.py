@@ -639,6 +639,17 @@ def missing_outputs(protocol: dict[str, Any] | None, record: dict[str, Any]) -> 
                 continue  # computed afterwards, by the analysis
             out[name] = (f"FI's small run: `{d_id}` is computed from `{name}`, and no trial returned `{name}` "
                          f"(the trials returned {', '.join(sorted(returned)[:10]) or 'nothing'})")
+    from . import extremes as _extremes
+
+    # A declared largest or smallest is FI's to pick among its candidates by their recorded errors (core/extremes.py): a
+    # run that returns it without its error gives FI nothing to pick by. A missing design record only keeps runs apart.
+    for spec in _extremes.declared(protocol):
+        error = spec["id"] + _extremes.ERROR_SUFFIX
+        if spec["exact"] or error in out or not _is_returned(spec["id"], returned) or error in returned:
+            continue
+        out[error] = (f"FI's small run: the plan declares `{spec['id']}` the {spec['kind']} of several candidates, and no "
+                      f"trial returned `{error}`, the standard error of each run's value, which FI needs to say which "
+                      f"candidate is the {spec['kind']} (return it beside `{spec['id']}`, above 0)")
     shapes = planned_shapes(protocol)
     return [Fault(MISSING, name, f"{why}. {_unheld(name, shapes[name])}", send=False, fact="absent") if name in shapes
             else Fault(MISSING, name, why + ".", fact="absent") for name, why in out.items()]

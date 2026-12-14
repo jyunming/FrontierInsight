@@ -173,8 +173,9 @@ def _rounding_changes(x: float) -> bool:
 
 
 def declared_exact(rec: "Records", metric: str) -> bool | None:
-    """What the plan says of ``metric``: ``True`` (a count or a share of counts: not an estimate), ``False`` (a
-    measurement), ``None`` (the plan does not say: a plan written before ``exact`` existed)."""
+    """What the plan says of ``metric``: ``True`` (a number with no error at all: a count, a share of counts or a value
+    computed exactly; of a largest or smallest, every candidate such a value), ``False`` (a measurement), ``None`` (the
+    plan does not say: a plan written before ``exact`` existed)."""
     metrics = rec.protocol.get("metrics") if isinstance(rec.protocol, dict) else None
     for m in metrics if isinstance(metrics, list) else []:
         if isinstance(m, dict) and m.get("id") == metric and isinstance(m.get("exact"), bool):

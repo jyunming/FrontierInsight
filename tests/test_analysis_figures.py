@@ -2013,3 +2013,64 @@ def test_a_default_figure_that_lacks_a_result_with_no_value_is_partly_drawn_too(
     out = af._declared_record(spec, table, str(tmp_path), "d.png", None, None)
     assert out["not_drawn"] == ["r2"] and out["no_value"] == ["r2"]
     assert json.loads((records / "d.json").read_text(encoding="utf-8"))["declared"]["no_value"] == ["r2"]
+
+
+# ---- FI's own figure of a declared largest (core/extremes.py) ---------------------------------------------------------------------
+
+def _extremes_file(root: Path) -> Path:
+    from core import extremes
+
+    cells = [{"cell": {"dose": d}, "key": f"dose={d}",
+              "metrics": {"peak_growth": {"values": [v, v + 0.2], "trials": [0, 1]},
+                          "peak_growth_error": {"values": [0.01, 0.01], "trials": [0, 1]}}}
+             for d, v in ((1.0, 1.0), (2.0, 1.5))]
+    (root / "raw").mkdir(parents=True, exist_ok=True)
+    (root / "raw" / "trials.json").write_text(json.dumps({"cells": cells}), encoding="utf-8")
+    protocol = {"grid": {"dose": [1.0, 2.0]},
+                "metrics": [{"id": "peak_growth", "kind": "largest", "over": ["run"], "estimand": "e", "unit": "u"}]}
+    return extremes.write(root / "raw" / "trials.json", protocol)
+
+
+def test_fi_draws_its_own_figure_of_a_declared_largest_when_no_line_draws_it(tmp_path, monkeypatch):
+    _extremes_file(tmp_path)
+    records = tmp_path / ".fi" / "figure_records"
+    records.mkdir(parents=True)
+    # a figure the analysis drew with its own max over the runs: kept as drawn, never FI's
+    (records / "own_max.json").write_text(json.dumps({"axes": [{"lines": [{"label": "largest", "x": [1, 2], "y": [1.2, 1.7]}]}]}),
+                                          encoding="utf-8")
+    monkeypatch.setenv("FI_FIGURE_RECORDS", str(records))
+    monkeypatch.delenv("FI_EXTREMES", raising=False)
+    out = af.extreme_figures(str(tmp_path), str(tmp_path / "figs"))
+    assert [(o["id"], o["status"]) for o in out] == [("fi_extreme_peak_growth", "ok")]
+    assert out[0]["note"] == af.OTHER_LINES_NOTE and af.is_extreme_figure(out[0]["file"])
+    assert (tmp_path / "figs" / "fi_extreme_peak_growth.png").is_file()
+    assert json.loads((records / "own_max.json").read_text(encoding="utf-8"))["axes"][0]["lines"][0]["y"] == [1.2, 1.7]
+    # once a recorded line carries FI's tag, FI draws no second figure of it
+    (records / "tagged.json").write_text(json.dumps({"axes": [{"lines": [{"gid": "fi_extreme:peak_growth"}]}]}),
+                                         encoding="utf-8")
+    assert af.extreme_figures(str(tmp_path), str(tmp_path / "figs")) == []
+
+
+def test_the_recorder_keeps_the_tag_of_a_line_drawn_through_fis_helper(tmp_path):
+    path = _extremes_file(tmp_path)
+    boot = plot_style.write_boot(tmp_path / ".fi")
+    records = tmp_path / ".fi" / plot_style.RECORDS_DIRNAME
+    records.mkdir(parents=True)
+    script = tmp_path / "draw_it.py"
+    script.write_text(textwrap.dedent("""
+        import sys
+        sys.path.insert(0, %r)
+        import matplotlib.pyplot as plt
+        from core import extremes
+        fig, ax = plt.subplots()
+        extremes.draw(ax, "peak_growth", x="dose", path=%r)
+        fig.savefig(%r)
+    """) % (str(Path(__file__).resolve().parents[1]), str(path), str(tmp_path / "drawn.png")), encoding="utf-8")
+    env = {**__import__("os").environ, "PYTHONPATH": str(boot), "FI_FIGURE_RECORDS": str(records), "MPLBACKEND": "Agg"}
+    done = subprocess.run([sys.executable, str(script)], capture_output=True, text=True, env=env, timeout=240,
+                          creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    assert done.returncode == 0, done.stderr[-800:]
+    lines = [line for f in records.glob("*.json") for ax in json.loads(f.read_text(encoding="utf-8"))["axes"]
+             for line in ax.get("lines") or []]
+    assert [line.get("gid") for line in lines] == ["fi_extreme:peak_growth"]
+    assert af._tagged(str(records)) == {"peak_growth"}

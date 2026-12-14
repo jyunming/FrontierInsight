@@ -750,6 +750,7 @@ try:
                 "markerfacecolor": _fi_colour(line.get_markerfacecolor()),
                 "linewidth": float(line.get_linewidth()), "alpha": line.get_alpha(),
                 "drawstyle": line.get_drawstyle(),
+                **({"gid": str(line.get_gid())} if line.get_gid() else {}),
             }
 
         def _fi_draws(artist):
