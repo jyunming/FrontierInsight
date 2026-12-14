@@ -2010,7 +2010,7 @@ it reports comes from those lists, never from a number of its own. A result repo
 settings puts each one in a mapping of its own keyed like `R0=1.5` (or `R0=1.5,N=500`), with the metric's own names
 inside it, never the setting inside the name (`p_outbreak_R0_1_5_count`). For a PAIRED metric it also prints, beside each
 `<name>_values`, `<name>_pair_id`: the `trials` of those values, so the settings' trials are joined by id. A setting with failed trials is reported with the
-trials that succeeded and says how many failed. @@EXTREMES_RULE@@
+trials that succeeded and says how many failed.
 
 If an outline is given, it describes the whole experiment as one program: put the code of one trial in `run_trial` (or
 `run_cell`) and the statistics, figure and `RESULT_JSON` code in experiment.py, keeping every name and signature.
@@ -2558,7 +2558,15 @@ _PLAN_DIRECTIVE = _PLAN_DIRECTIVE.replace("@@STEPS@@", _plan_steps.DIRECTIVE_TEX
 _PLAN_DIRECTIVE = _PLAN_DIRECTIVE.replace("@@EXAMPLE@@", _equation_tests.EXAMPLE_RULE)
 _PLAN_DIRECTIVE = _PLAN_DIRECTIVE.replace("@@KNOWN_RULE@@", _metric_spec.PLAN_RULE)
 _PLAN_DIRECTIVE = _PLAN_DIRECTIVE.replace("@@EXTREME_RULE@@", _metric_spec.EXTREME_RULE)
-_SPLIT_PROTOCOL = _SPLIT_PROTOCOL.replace("@@EXTREMES_RULE@@", _extremes.AGENT_RULE)
+
+
+def _with_extremes_rule(text: str, protocol: Any) -> str:
+    """``text`` (the two-script contract) with the rule of a result the plan declares largest or smallest after its
+    sentence on failed trials, when the plan declares one; unchanged otherwise."""
+    if not _extremes.declared(protocol):
+        return text
+    end = "says how many failed."
+    return text.replace(end, end + " " + _extremes.AGENT_RULE, 1)
 # A metric's reference value, a formula FI computes at every setting and prints beside the result (core/reference_values.py).
 _PLAN_DIRECTIVE = _PLAN_DIRECTIVE.replace("@@REFERENCE_FIELD@@", _reference_values.PLAN_FIELD)
 _PLAN_DIRECTIVE = _PLAN_DIRECTIVE.replace("@@REFERENCE_RULE@@", _reference_values.PLAN_RULE)

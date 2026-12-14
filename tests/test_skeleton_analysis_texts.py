@@ -370,6 +370,19 @@ def test_with_no_analysis_by_fi_every_text_is_what_it_was(tmp_path: Path) -> Non
     assert pins == PINS_AT_DF4FF1AD, json.dumps(pins, indent=1)
 
 
+def test_the_code_request_carries_the_rule_of_a_declared_largest_only_when_the_plan_declares_one(tmp_path: Path) -> None:
+    from core import engine as engine_mod, extremes
+
+    engine = _engine(tmp_path, skeleton_on=True)
+    engine.config.execution.background_jobs = False
+    top = {**DESIGN, "protocol": {**DESIGN["protocol"], "metrics": [
+        *DESIGN["protocol"]["metrics"], {"id": "peak_growth", "kind": "largest", "over": ["run"]}]}}
+    assert extremes.AGENT_RULE in engine._frame_protocols({"design": top}, False, {})
+    assert extremes.AGENT_RULE not in engine._frame_protocols({"design": DESIGN}, False, {})
+    assert extremes.AGENT_RULE in engine_mod._with_extremes_rule(engine_mod._SPLIT_PROTOCOL, top["protocol"])
+    assert engine_mod._with_extremes_rule(engine_mod._SPLIT_PROTOCOL, DESIGN["protocol"]) == engine_mod._SPLIT_PROTOCOL
+
+
 #: sha256 (first 16 hex digits) of the same texts as the code before this change made them (commit df4ff1ad).
 #: protocols_search since says each scan setting is run again at the best design found (it was 4713448bfebdf253), and
 #: again since it says each row's entry names the design it ran at (`design_from`) and each ledger line the alternative it

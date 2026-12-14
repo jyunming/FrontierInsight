@@ -472,8 +472,10 @@ PINS_AT_811719AF = {
     # change); it was "d1dd11182dcce162"
     # and again when run.py writes into its trial record which design each row ran at (fi_search.design_from, an intended
     # text change); it was "20bb365994b5e106"
-    "run_none": "39901f0cdf3a5c15",
-    "run_plain": "39901f0cdf3a5c15",
+    # and again when run.py writes FI's values of a declared largest or smallest before the analysis (write_extremes, an
+    # intended text change; it does nothing for a plan that declares none); it was "39901f0cdf3a5c15"
+    "run_none": "b2ceb6b0e2da0089",
+    "run_plain": "b2ceb6b0e2da0089",
     # the frame's own text (written only with the frame on): its RESULTS comment, its trial docstring and the refusal message
     # changed with the one list of names a trial may return (core/skeleton.py returnable_names); it was "ad084c60d61b9dde"
     # and again when the seeds of a setting moved from an environment variable to a file (FI_TRIAL_SEEDS_FILE); it was "5b45d638db4dcd2c"
@@ -509,7 +511,9 @@ PINS_AT_811719AF = {
     # and again when run.py runs the scan's settings again at the best design found; it was "ffbcb2cf661914cc"
     # and again when run.py writes into its trial record which design each row ran at (an intended text change); it was
     # "1b1fb6f5df4c10c1"
-    "run_framed": "e77ca6c6d8f8d742",
+    # and again when run.py writes FI's values of a declared largest or smallest before the analysis (write_extremes, as
+    # above); it was "e77ca6c6d8f8d742"
+    "run_framed": "b01dc5314b3487e6",
 }
 
 
