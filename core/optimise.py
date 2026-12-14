@@ -2155,6 +2155,52 @@ def stamp_design_from(quest_root: Path, rec: dict[str, Any] | None, block: dict[
         return False
 
 
+def _restamp(quest_root: Path, rec: dict[str, Any] | None, block: dict[str, Any], results: list[str], log: Any = None) -> bool:
+    """:func:`stamp_design_from` for a trial record FI wrote before it stamped its rows, from ``rec`` (FI's record of the
+    pass at the best design, :data:`core.optimise_search.AT_BEST_RECORD`, as it is on disk). A finished pass whose hash was
+    of the record as it stood gets the hash of the stamped one, so the pass stays kept. Returns whether a file changed."""
+    summary_path = Path(quest_root) / _trials.RAW_DIRNAME / _trials.SUMMARY_NAME
+    try:
+        before = _sha(summary_path.read_bytes())
+    except OSError:
+        return False
+    if not stamp_design_from(quest_root, rec, block, results, log):
+        return False
+    if isinstance(rec, dict) and rec.get("done") and rec.get("trials_sha256") == before:
+        try:
+            rec = {**rec, "trials_sha256": _sha(summary_path.read_bytes())}
+            (Path(quest_root) / _search.AT_BEST_RECORD).write_text(json.dumps(rec, indent=1, default=str), encoding="utf-8")
+        except OSError:
+            pass
+    return True
+
+
+def stamp_stored(quest_root: Path, protocol: Any, design: dict[str, Any] | None = None, log: Any = None) -> bool:
+    """A search study's trial record that an FI before :func:`stamp_design_from` wrote (a stored study, or one resumed
+    after its run) gets which design each row ran at, from FI's record of the pass at the best design as it stands (none:
+    the rows are the coarse scan's). Only a search with a coarse scan, and only a record none of whose settings is stamped
+    yet; the search's own copy of the scan is left as it was taken. Returns whether a file changed; never raises."""
+    try:
+        block = _plan.normalize(block_of(protocol))[0] or block_of(protocol) or {}
+        if not (isinstance(block.get("grid"), dict) and block["grid"]):
+            return False
+        summary = json.loads((Path(quest_root) / _trials.RAW_DIRNAME / _trials.SUMMARY_NAME).read_text(encoding="utf-8"))
+        top = [c for c in (summary.get("cells") or []) if isinstance(c, dict) and c.get("level") is None
+               and isinstance(c.get("cell"), dict)] if isinstance(summary, dict) else []
+        if not top or any(isinstance(c.get(_search.DESIGN_FROM), dict) for c in top):
+            return False
+        try:
+            rec = json.loads((Path(quest_root) / _search.AT_BEST_RECORD).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            rec = None
+        return _restamp(quest_root, rec if isinstance(rec, dict) else None, block, watched_results(protocol, design), log)
+    except Exception as exc:  # noqa: BLE001 -- the record stays as it is; its tables still open with which design
+        if log is not None:
+            log.warning("[optimise] could not record which design each setting of the stored study ran at (%s)",
+                        type(exc).__name__)
+        return False
+
+
 def _keep_start_where_worse(quest_root: Path, rows: list[dict[str, Any]], block: dict[str, Any], log: Any) -> list[dict[str, Any]]:
     """After the settings ran again at the best design: a setting where that design measured worse than the starting design
     did in the coarse scan (:func:`core.optimise_search.keep_start_where_worse`) gets the scan's rows back, in the trial
@@ -2260,11 +2306,10 @@ async def run_at_best(executor: Any, python: Any, quest_root: Path, module: str,
             log.info("[optimise] every setting was already run again at the best design found, for these designs and "
                      "seeds: kept")
         # A record written before FI stamped its rows gets the stamp now, and the record the new hash, so it stays kept.
-        if stamp_design_from(quest_root, old, block, results, log):
+        if _restamp(quest_root, old, block, results, log):
             try:
-                old = {**old, "trials_sha256": _sha((quest_root / _trials.RAW_DIRNAME / _trials.SUMMARY_NAME).read_bytes())}
-                (quest_root / _search.AT_BEST_RECORD).write_text(json.dumps(old, indent=1, default=str), encoding="utf-8")
-            except OSError:
+                old = json.loads((quest_root / _search.AT_BEST_RECORD).read_text(encoding="utf-8"))
+            except (OSError, ValueError):
                 pass
         return old
     if timeout_s < 1:

@@ -3833,7 +3833,7 @@ def design_says(entries):
         whys = {str(e.get("why") or "") for e in start}
         if len(whys) > 1:
             return "at the starting design"
-        return f"at the starting design ({whys.pop() or 'not searched'})"
+        return f"at the starting design ({whys.pop() or 'as the coarse scan ran it'})"
     return ""
 
 

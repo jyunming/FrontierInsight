@@ -18,6 +18,7 @@ from core import optimise
 from core import optimise_search as osearch
 from core import paper_values as pv
 from core import results_by_setting
+from tests.test_analysis_figures import frame5  # noqa: F401 -- the frame of the drawing calls, a fixture
 from tests.test_optimise_runner import LocalExecutor, _block, _quest
 
 ANALYSIS = ("import json, os\nbest = json.load(open(os.environ['FI_BEST_DESIGN']))\n"
@@ -115,7 +116,8 @@ def test_the_words_for_a_mixed_set_and_the_short_value_tail() -> None:
     best = {"at": "best", "alternative": {"shape": "cup"}}
     assert osearch.design_says([best, best, start]) == "best design found at 2 settings, starting design at 1"
     assert osearch.design_says([{"at": "scanned"}, {"at": "code"}]) == ""
-    assert osearch.design_says([{"at": "start"}]) == "at the starting design (not searched)"
+    # a row at the start whose record gives no reason ran as the coarse scan ran it (not "not searched": the search ran)
+    assert osearch.design_says([{"at": "start"}]) == "at the starting design (as the coarse scan ran it)"
     assert osearch.design_tail([start, start]) == ", at the starting design"
     assert osearch.design_tail([best, start]) == ", at the starting design at some settings"
     assert osearch.design_tail([best]) == "" and osearch.design_tail([]) == ""
@@ -287,14 +289,20 @@ def test_an_fi_drawn_figure_labels_a_watched_result_with_the_record_words() -> N
 
     table = Table(_cells(["start"] * 3))
     plan = analysis_figures._plan_for({"result_labels": {"f": "Smallest cost found", "g": "Load sum"}}, None, table)
-    assert plan["labels"]["f"] == "Smallest cost found, at the starting design (no time was left)"
-    assert plan["labels"]["g"] == "Load sum"
+    assert plan["labels"]["f"] == "Smallest cost found", "the calls draw under the plan's label; the words come at the end"
+    labels = analysis_figures._design_labels(plan, table)
+    assert labels["f"] == "Smallest cost found, at the starting design (no time was left)"
+    assert labels["g"] == "Load sum"
     best = Table(_cells(["code"] * 3))
-    assert analysis_figures._plan_for({"result_labels": {"f": "Smallest cost found"}}, None, best)["labels"]["f"] == \
-        "Smallest cost found"
+    plan = analysis_figures._plan_for({"result_labels": {"f": "Smallest cost found"}}, None, best)
+    assert analysis_figures._design_labels(plan, best)["f"] == "Smallest cost found"
     import inspect
 
+    from core import frame_figure
+
     assert inspect.getsource(analysis_figures.design_says) == inspect.getsource(osearch.design_says), "the copy is equal"
+    for text in ("The cost of the design", "Cost; per run", "a" * 60, "word " * 15, "", None, "Rate (per s). More", "a\nb"):
+        assert analysis_figures._short(text) == frame_figure._short(text), text
 
 
 def test_a_free_figure_caption_ends_with_which_design_the_rows_are_at(tmp_path: Path) -> None:
@@ -361,10 +369,212 @@ def test_a_figure_drawn_by_fi_keeps_plain_labels_on_its_threshold_and_nominal_li
         def setting(self, key):
             return next(c["cell"] for c in self._cells if c["key"] == key)
 
-    plan = analysis_figures._plan_for({"result_labels": {"f": "Smallest cost found"}, "nominal": {"f": 0.9}}, None,
-                                      Table(_cells(["start"] * 3)))
-    words = "Smallest cost found, at the starting design (no time was left)"
-    assert plan["labels"]["f"] == words
-    assert plan["references"]["f"]["label"] == words, "the reference of the result keeps the result's label"
+    table = Table(_cells(["start"] * 3))
+    plan = analysis_figures._plan_for({"result_labels": {"f": "Smallest cost found"}, "nominal": {"f": 0.9}}, None, table)
+    assert analysis_figures._design_labels(plan, table)["f"] == "Smallest cost found, at the starting design (no time was left)"
+    # the reference of the result keeps the result's label the calls draw under, so the frame names it the expected value
+    assert plan["references"]["f"]["label"] == plan["labels"]["f"] == "Smallest cost found"
     assert plan["references"]["f_nominal"]["label"] == "Nominal level of Smallest cost found = 0.9"
     assert plan["references"]["limit"]["label"] == "limit = 0.5"
+
+
+# --- review 1: the gaps ---------------------------------------------------------------------------------------------------
+
+
+def test_a_range_written_inside_math_carries_no_design_words() -> None:
+    """The bare form of a value (written where markup is not read: inside math) is the number alone, for a range too."""
+    rec = pv.Records(cells=_cells(["start", "start", "start"]))
+    got = pv.resolve("f:mean @ scale=each | range", rec)
+    assert got.text.endswith(", at the starting design")
+    assert "design" not in got.bare
+    filled, _values = pv.fill_values("$x = {{v:f:mean @ scale=each | range}}$", rec, plain=lambda _at: True)
+    assert "design" not in filled and filled.startswith("$x = ") and filled.endswith("$"), filled
+
+
+def _repeated(at: list[str]) -> list[dict]:
+    """``_cells`` with four runs each, so a value has an interval to judge by."""
+    out = _cells(at)
+    for n, c in enumerate(out, start=1):
+        c.update(planned=4, ok=4, metrics={"f": {"values": [0.5 * n + d for d in (-0.01, 0.0, 0.01, 0.0)]},
+                                           "g": {"values": [1.0 * n + d for d in (-0.01, 0.0, 0.01, 0.0)]}})
+    return out
+
+
+def test_a_comparison_a_trend_and_a_vs_key_say_the_design_of_their_rows() -> None:
+    protocol = {"grid": {"scale": [1, 2, 3]}, "metrics": [{**METRICS[0], "reference": {"formula": "1.0", "kind": "value"}},
+                                                          METRICS[1]]}
+    start = pv.from_cells(_repeated(["start"] * 3), protocol)
+    vs = pv.resolve("f:mean @ scale=each | vs ref", start)
+    assert vs.filled and vs.text.endswith(", at the starting design"), vs.text
+    trend = pv.resolve("trend:f over scale @ ", start)
+    assert trend.filled and "at the starting design" in trend.text, trend.text
+    comparison = pv.resolve("comparison:f mean vs g mean @ scale=each", start)
+    assert comparison.filled and "at the starting design" in comparison.text, comparison.text
+    # known negatives: rows at the best design, and a quantity the search does not watch
+    best = pv.from_cells(_repeated(["best"] * 3), protocol)
+    for key in ("f:mean @ scale=each | vs ref", "trend:f over scale @ ", "comparison:f mean vs g mean @ scale=each"):
+        assert "design" not in pv.resolve(key, best).text, key
+    assert "design" not in pv.resolve("trend:g over scale @ ", start).text
+
+
+def _shape_cells(at: dict[str, str]) -> list[dict]:
+    out = []
+    for shape, where in at.items():
+        entry = {"at": where, **({"why": "no time was left"} if where == "start" else {}),
+                 **({"alternative": {"shape": shape}} if where == "best" else {}), "results": ["f"]}
+        entry["says"] = osearch.design_says([entry])
+        for s in (1.0, 2.0, 3.0):
+            v = s * (1.0 if shape == "cup" else 3.0)
+            out.append({"key": f"scale={s},shape={shape}", "cell": {"scale": s, "shape": shape},
+                        "metrics": {"f": [v - 0.1, v + 0.1]}, osearch.DESIGN_FROM: entry})
+    return out
+
+
+def _draw(tmp_path: Path, frame5: Path, cells: list[dict], shapes=("cup",), result_labels=None) -> dict:
+    import types
+
+    from core import analysis_figures as af
+
+    from fi_frame import Table
+
+    table = Table(cells, ["f"])
+
+    def body(fig, t):
+        for shape in shapes:
+            fig.line(0, shape, [1.0, 2.0, 3.0], [t.mean("f", f"scale={s},shape={shape}") for s in (1.0, 2.0, 3.0)], "f")
+
+    spec = {"id": "g", "file": "g.png", "panels": 1, "x": "scale", "series": "shape", "shows": ["f"],
+            "settings": {"scale": [1.0, 2.0, 3.0], "shape": ["cup", "mug"]},
+            "result_info": {"f": {"description": "The cost of the design", "unit": "run"}},
+            **({"result_labels": result_labels} if result_labels else {})}
+    out = af.run_figures([spec], types.SimpleNamespace(figure_g=body), table, str(tmp_path / "figures"))[0]
+    assert out["status"] == "ok", out
+    return json.loads((frame5 / "g.calls.json").read_text(encoding="utf-8"))["panels"][0]
+
+
+@pytest.fixture
+def frame_table(tmp_path, monkeypatch, frame5):
+    """The frame's table code beside the frame (``frame5`` writes the frame and the drawing calls)."""
+    from core import skeleton
+
+    (tmp_path / "code" / skeleton.TABLE_FILE).write_text(skeleton.TABLE_SOURCE, encoding="utf-8")
+    monkeypatch.delitem(sys.modules, "fi_table", raising=False)
+    yield frame5
+    sys.modules.pop("fi_table", None)
+
+
+def test_a_drawn_axis_with_no_plan_label_is_named_by_the_description_never_the_id(tmp_path: Path, frame_table: Path) -> None:
+    panel = _draw(tmp_path, frame_table, _shape_cells({"cup": "start", "mug": "start"}))
+    label = panel["y"]["label"]
+    assert label == "The cost of the design (run), at the starting design (no time was left)", label
+    named = _draw(tmp_path, frame_table, _shape_cells({"cup": "start", "mug": "start"}), result_labels={"f": "Smallest cost"})
+    assert named["y"]["label"] == "Smallest cost (run), at the starting design (no time was left)", named["y"]["label"]
+
+
+def test_a_drawn_axis_is_worded_from_the_rows_the_figure_read(tmp_path: Path, frame_table: Path) -> None:
+    """Every row of the study is not every row of the figure: one that draws only the rows at the best design says so."""
+    cells = _shape_cells({"cup": "best", "mug": "start"})
+    only_best = _draw(tmp_path, frame_table, cells, shapes=("cup",))
+    assert only_best["y"]["label"] == "The cost of the design (run), at the best design found for shape = cup", only_best
+    both = _draw(tmp_path, frame_table, cells, shapes=("cup", "mug"))
+    assert both["y"]["label"].endswith("best design found at 3 settings, starting design at 3"), both["y"]["label"]
+    every_best = _draw(tmp_path, frame_table, _shape_cells({"cup": "best", "mug": "best"}), shapes=("cup", "mug"))
+    assert every_best["y"]["label"] == "The cost of the design (run), at the best design found for each setting's alternative"
+
+
+def _stored_quest(tmp_path: Path, at_best: dict | None) -> tuple[Path, dict]:
+    """A search study's quest as an FI before ``design_from`` left it: the trial record unstamped."""
+    root = tmp_path / "stored"
+    (root / "raw").mkdir(parents=True)
+    (root / "results").mkdir()
+    (root / "results" / "best_design.json").write_text("{}", encoding="utf-8")
+    summary = _summary(START)
+    for n, c in enumerate(summary["cells"]):
+        if c.get("level") is None:
+            c.update(planned=2, ok=2, failed=0, metrics={"f": {"values": [1.0 + n, 1.5 + n]}, "g": {"values": [2.0 + n, 2.5 + n]}})
+    (root / "raw" / "trials.json").write_text(json.dumps(summary, indent=1), encoding="utf-8")
+    (root / "raw" / "ledger.jsonl").write_text(
+        "\n".join(json.dumps({"cell": c["key"], "trial": 0}) for c in _summary(START)["cells"] if c.get("level") is None)
+        + "\n", encoding="utf-8")
+    if at_best is not None:
+        (root / ".fi" / "optimisation").mkdir(parents=True)
+        (root / osearch.AT_BEST_RECORD).write_text(json.dumps(at_best), encoding="utf-8")
+    return root, {"optimisation": BLOCK, "metrics": METRICS}
+
+
+def test_a_stored_search_study_gets_the_record_words_when_its_paper_is_written(tmp_path: Path) -> None:
+    from core import asked_results
+
+    why = "no time was left after the search and its check"
+    root, protocol = _stored_quest(tmp_path, {"done": False, "why": why})
+    assert optimise.stamp_stored(root, protocol) is True
+    top = _top(root / "raw" / "trials.json")
+    assert {c[osearch.DESIGN_FROM]["at"] for c in top} == {"start"} and {c[osearch.DESIGN_FROM]["why"] for c in top} == {why}
+    lines = [json.loads(x) for x in (root / "raw" / "ledger.jsonl").read_text(encoding="utf-8").splitlines() if x.strip()]
+    assert all(line[osearch.DESIGN_FROM]["at"] == "start" for line in lines)
+    rec = pv.records_of(root, protocol)
+    assert f"| Smallest cost found, at the starting design ({why}) |" in asked_results.table(
+        rec, [{"metric": "f", "name": "the cost"}], protocol)
+    built = results_by_setting.write(root, protocol)
+    assert any(f"at the starting design ({why})" in t.paper_caption for t in built.tables if t.value == "f")
+    assert results_by_setting.figure_design_note(root).startswith("Each setting is at the starting design")
+    before = (root / "raw" / "trials.json").read_bytes()
+    assert optimise.stamp_stored(root, protocol) is False and (root / "raw" / "trials.json").read_bytes() == before
+
+
+def test_a_stored_pass_at_the_best_design_is_stamped_and_stays_kept(tmp_path: Path) -> None:
+    rows = [{"cell": {"scale": 1.0, "mesh": 0.5, "shape": s, **START}, "alternative": {"shape": s}, "at": "best"}
+            for s in ("cup", "mug")]
+    root, protocol = _stored_quest(tmp_path, None)
+    rec = {"done": True, "rows": rows, "trials_sha256": _sha(root / "raw" / "trials.json")}
+    (root / ".fi" / "optimisation").mkdir(parents=True)
+    (root / osearch.AT_BEST_RECORD).write_text(json.dumps(rec), encoding="utf-8")
+    assert optimise.stamp_stored(root, protocol) is True
+    assert {c[osearch.DESIGN_FROM]["at"] for c in _top(root / "raw" / "trials.json")} == {"best"}
+    kept = json.loads((root / osearch.AT_BEST_RECORD).read_text(encoding="utf-8"))
+    assert kept["trials_sha256"] == _sha(root / "raw" / "trials.json"), "the record's hash follows the stamp"
+
+
+def test_no_stamp_for_a_measurement_or_a_search_with_no_scan(tmp_path: Path) -> None:
+    root, protocol = _stored_quest(tmp_path, {"done": False, "why": "x"})
+    before = (root / "raw" / "trials.json").read_bytes()
+    assert optimise.stamp_stored(root, {"metrics": METRICS}) is False
+    no_scan = {**BLOCK}
+    no_scan.pop("grid", None)
+    assert optimise.stamp_stored(root, {"optimisation": no_scan, "metrics": METRICS}) is False
+    assert (root / "raw" / "trials.json").read_bytes() == before
+
+
+def test_the_write_step_stamps_a_stored_study_before_it_reads_the_record() -> None:
+    import inspect
+
+    from core.engine_write import WriteStageMixin
+
+    source = inspect.getsource(WriteStageMixin._node_write)
+    assert "stamp_stored(" in source
+    assert source.index("stamp_stored(") < source.index("_write_whole_paper(")
+
+
+@pytest.mark.asyncio
+async def test_a_pass_cut_by_the_clock_or_stopped_by_an_error_puts_the_scan_back_stamped(tmp_path: Path, monkeypatch) -> None:
+    import types
+
+    root, _rec = await _execute(tmp_path, grid={"scale": [1.0, 2.0]})
+    protocol = _protocol(grid={"scale": [1.0, 2.0]})
+
+    async def cut(*_a, **_k):
+        return types.SimpleNamespace(cells=[types.SimpleNamespace(rows=[{}], timed_out=True)])
+
+    async def stopped(*_a, **_k):
+        raise RuntimeError("the machine went away")
+
+    for fake, why in ((cut, "the time left ran out after 1 of the 2 settings ran again"),
+                      (stopped, "the run of the settings at the best design stopped (RuntimeError)")):
+        (root / osearch.AT_BEST_RECORD).unlink(missing_ok=True)
+        monkeypatch.setattr(optimise._trials, "run_trials", fake)
+        out = await optimise.run_at_best(LocalExecutor(), sys.executable, root, "code/simulate.py", protocol, base_seed=0,
+                                         timeout_s=300)
+        assert out["done"] is False and out["why"] == why
+        top = _top(root / "raw" / "trials.json")
+        assert {c[osearch.DESIGN_FROM]["at"] for c in top} == {"start"} and {c[osearch.DESIGN_FROM]["why"] for c in top} == {why}
+        assert all(c["cell"]["x"] == 0.0 for c in top), "the scan's rows were put back"

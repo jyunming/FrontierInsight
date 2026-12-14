@@ -25,7 +25,8 @@ What the writer of ``experiment.py`` (``core/analysis_frame.py``) calls, all of 
 Standard library only, with matplotlib read when a figure is drawn and nothing of FI's imported, so this file's text can be
 carried into the quest's code folder the way ``core/frame_table.py`` is; the house style (``core/plot_style.py``) is already
 on matplotlib in the quest's interpreter, so every figure here is drawn in it without naming a colour or a font. The three small
-rules copied from ``core/optimise_search.py`` (``level_key``, ``level_says``, ``design_says``) are held equal to it by the tests."""
+rules copied from ``core/optimise_search.py`` (``level_key``, ``level_says``, ``design_says``), and ``_short`` from
+``core/frame_figure.py``, are held equal to them by the tests."""
 
 from __future__ import annotations
 
@@ -402,7 +403,7 @@ def _draw_one(spec: dict[str, Any], body: Any, table: Any, out_dir: str, plan: d
             add_references = getattr(handle, "add_plan_references", None)  # the plan's reference lines the body left out
             if callable(add_references):
                 add_references()
-            handle.finish((plan or {}).get("labels") or {}, (plan or {}).get("result_info") or {},
+            handle.finish(_design_labels(plan or {}, table), (plan or {}).get("result_info") or {},
                           {k: (plan or {}).get(k + "_scale") for k in ("x", "y")})
         panel_record = _set_panel_titles(handle, axes, spec.get("labels") or {})
         try:
@@ -640,27 +641,60 @@ def _plan_for(spec: dict[str, Any], namespace: Any, table: Any) -> dict[str, Any
             continue
         references["%s_nominal" % ident] = {"value": float(level), "fixed": True,
                                             "label": "Nominal level of %s = %s" % (labels.get(str(ident), str(ident)), _number_text(level))}
-    # Which design the rows ran at (FI's record of the trials, ``design_from``): said after the label of each result the
-    # search watches, so an axis or a legend drawn from those rows says it, in FI's words, never the plan's. A threshold's
-    # or a nominal level's line keeps the plain label; the plan's reference of such a result is worked out at those same
-    # rows, and keeps the result's label so the frame still names it as that result's expected value.
-    rows = [c.get("design_from") for c in (getattr(table, "_cells", None) or []) if isinstance(c, dict)
-            and c.get("level") is None and isinstance(c.get("design_from"), dict)]
-    for ident in dict.fromkeys(str(n) for d in rows for n in (d.get("results") or ())):
-        said = design_says([d for d in rows if ident in (d.get("results") or ())])
-        if said:
-            plain = labels.get(ident) or ident
-            labels[ident] = "%s, %s" % (plain, said)
-            if ident in references and references[ident].get("label") in (plain, ident):
-                references[ident] = {**references[ident], "label": labels[ident]}
+    # Which design the rows ran at (FI's record of the trials, ``design_from``), for each result the search watches: the
+    # words go after its axis and legend label when the figure is finished (:func:`_design_labels`), from the rows the
+    # figure read, so they are never worked out from rows it did not draw.
+    key_of = getattr(table, "_key_of", None)
+    design: dict[str, list[Any]] = {}
+    for c in (getattr(table, "_cells", None) or []):
+        entry = c.get("design_from") if isinstance(c, dict) and c.get("level") is None else None
+        if isinstance(entry, dict):
+            key = key_of(c) if callable(key_of) else c.get("key")
+            for name in entry.get("results") or ():
+                design.setdefault(str(name), []).append((str(key), entry))
     derived = _from(namespace, "DERIVED", {})
     declared_refs = _from(namespace, "REFERENCES", {})
     kinds = {str(k): str(v["kind"]) for k, v in (declared_refs.items() if isinstance(declared_refs, dict) else [])
              if isinstance(v, dict) and v.get("kind")}  # the plan's kind of each reference: names FI's line for it
     return {"settings": settings, "series_ids": series_ids, "references": references, "labels": labels,
-            "result_info": info, "reference_kinds": kinds,
+            "result_info": info, "reference_kinds": kinds, "design": design,
             **{k: spec[k] for k in ("x_scale", "y_scale") if spec.get(k) in ("linear", "log")},
             "fallback": bool(spec.get("fallback")), "derived_ids": [str(k) for k in derived] if isinstance(derived, dict) else []}
+
+
+def _design_labels(plan: dict[str, Any], table: Any) -> dict[str, Any]:
+    """The plan's labels with FI's words of which design the rows ran at after the label of each result the search watches
+    (``plan["design"]``, :func:`design_says`): from the rows the figure read of it (the table's ``read_at``, since the
+    figure began), else, for a table that does not keep them, every row of the study. The label is the plan's, else the
+    short form of its description, else "value", with its unit, as the frame names an axis; the id is never a label."""
+    labels = dict(plan.get("labels") or {})
+    info = plan.get("result_info") or {}
+    read = getattr(table, "read_at", None)
+    for ident, rows in (plan.get("design") or {}).items():
+        seen = read.get(ident) if isinstance(read, dict) else None
+        drawn = [entry for key, entry in rows if not seen or key in seen]
+        said = design_says(drawn)
+        if not said:
+            continue
+        about = info.get(ident) if isinstance(info.get(ident), dict) else {}
+        plain = str(labels.get(ident) or _short(about.get("description")) or "value")
+        unit = about.get("unit")
+        if unit and str(unit) not in plain:
+            plain = "%s (%s)" % (plain, unit)
+        labels[ident] = "%s, %s" % (plain, said)
+    return labels
+
+
+def _short(description: Any) -> str:
+    """A short form of a plan description, as the frame names an axis (``core/frame_figure.py`` ``_short``, held equal to it
+    by the tests): up to its first stop, colon, semicolon or bracket, at most 48 characters."""
+    text = str(description or "").strip()
+    for stop in (".", ";", ":", "(", "\n"):
+        text = text.split(stop)[0]
+    text = text.strip(" ,")
+    if len(text) > 48:
+        text = text[:48].rsplit(" ", 1)[0].rstrip(" ,")
+    return text[:1].upper() + text[1:]
 
 
 def _has_calls(handle: Any) -> bool:
@@ -910,7 +944,7 @@ def design_says(entries):
         whys = {str(e.get("why") or "") for e in start}
         if len(whys) > 1:
             return "at the starting design"
-        return f"at the starting design ({whys.pop() or 'not searched'})"
+        return f"at the starting design ({whys.pop() or 'as the coarse scan ran it'})"
     return ""
 
 

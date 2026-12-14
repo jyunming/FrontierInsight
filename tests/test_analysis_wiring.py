@@ -470,8 +470,10 @@ PINS_AT_811719AF = {
     # parse_level_key(levels=): a text value may hold a comma and an equals sign); it was "fd2a920a77e4f94a"
     # and again when run.py runs the coarse scan's settings again at the best design found, as FI does (an intended text
     # change); it was "d1dd11182dcce162"
-    "run_none": "20bb365994b5e106",
-    "run_plain": "20bb365994b5e106",
+    # and again when run.py writes into its trial record which design each row ran at (fi_search.design_from, an intended
+    # text change); it was "20bb365994b5e106"
+    "run_none": "39901f0cdf3a5c15",
+    "run_plain": "39901f0cdf3a5c15",
     # the frame's own text (written only with the frame on): its RESULTS comment, its trial docstring and the refusal message
     # changed with the one list of names a trial may return (core/skeleton.py returnable_names); it was "ad084c60d61b9dde"
     # and again when the seeds of a setting moved from an environment variable to a file (FI_TRIAL_SEEDS_FILE); it was "5b45d638db4dcd2c"
@@ -505,7 +507,9 @@ PINS_AT_811719AF = {
     # and again when the table began to note which settings a function took the value of (Table.axes, Table.axes_all: what FI's analysis
     # keeps a result worked out along a setting no trial read by; an intended text change); it was "ce4f391e26994f9a"
     # and again when run.py runs the scan's settings again at the best design found; it was "ffbcb2cf661914cc"
-    "run_framed": "1b1fb6f5df4c10c1",
+    # and again when run.py writes which design each row ran at, and the table keeps which settings each read of a result
+    # looked at (Table.read_at: the rows a figure drew, for the words of which design they ran at); it was "1b1fb6f5df4c10c1"
+    "run_framed": "2e9a4771a554c2fc",
 }
 
 

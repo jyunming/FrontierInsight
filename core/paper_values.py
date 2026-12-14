@@ -1759,6 +1759,9 @@ def _series_value(shown: str, rec: Records | None, prose: bool = False, typed_st
             text, numbers, inputs = _trend.trend_text(rec, body, True) if prose else _trend.trend_text(rec, body)
         else:
             text, numbers, inputs = _trend.comparison_text(rec, body)
+        tail = _series_design_tail(rec, shown, body)
+        if tail:  # which design the rows ran at, before the sentence's own stop
+            text = text[:-1] + tail + "." if text.endswith(".") else text + tail
         if prose:
             if typed_stop:
                 text = text[:-1] if text.endswith(".") else text
@@ -1786,8 +1789,34 @@ def _design_entries(rec: Records, key: Key) -> list[dict[str, Any]]:
 
 
 def _design_tail(rec: Records, key: Key) -> str:
-    """The words after a value whose rows ran at the starting design (:func:`core.optimise_search.design_tail`)."""
-    return _optimise_search.design_tail(_design_entries(rec, key))
+    """The words after a value whose rows ran at the starting design (:func:`core.optimise_search.design_tail`). A key
+    that compares (``| vs``, ``| ratio``, ``| diff``) reads the rows of its operand too: another quantity at the same
+    settings, or the same quantity at other settings."""
+    entries = _design_entries(rec, key)
+    if key.operand == "metric" and key.operand_metric:
+        entries += _design_entries(rec, replace(key, metric=key.operand_metric, op="", operand=""))
+    elif key.operand == "where" and key.operand_where:
+        entries += _design_entries(rec, replace(key, where=key.operand_where, op="", operand=""))
+    return _optimise_search.design_tail(entries)
+
+
+def _series_design_tail(rec: Records, shown: str, body: str) -> str:
+    """The words after a ``trend:`` or ``comparison:`` key's sentence: which design the rows of the quantities it reads
+    (:func:`metrics_read`) at the settings it names ran at (:func:`core.optimise_search.design_tail`)."""
+    where_text = body.split("|")[0].partition("@")[2]
+    try:
+        where = {rec.real(a): p for a, p in _where(where_text).items()}
+    except Exception:  # noqa: BLE001 -- a key FI cannot read names no rows
+        return ""
+    entries: list[dict[str, Any]] = []
+    for metric in sorted(metrics_read(shown)):
+        try:
+            cells = _matching(rec, where, metric)
+        except Exception:  # noqa: BLE001 -- not a quantity of the record, or no rows there
+            continue
+        entries += [e for e in (c.get(_optimise_search.DESIGN_FROM) for c in cells)
+                    if isinstance(e, dict) and metric in (e.get("results") or ())]
+    return _optimise_search.design_tail(entries)
 
 
 def design_label(rec: Records | None, text: str) -> str:
@@ -1858,7 +1887,7 @@ def _resolve(text: str, rec: Records | None, prose: bool = False, typed_stop: bo
             raise _Unfilled("=each keeps settings apart for a reducer (min, max, range, ...); this key has none")
         if key.op == VS:
             words, nums = _versus(rec, key)
-            return Value(shown, words, numbers=nums, inputs=_inputs(rec, key))
+            return Value(shown, words + _design_tail(rec, key), numbers=nums, inputs=_inputs(rec, key))
         if key.reducer:
             measured, how = _reduce(rec, key)
             tail = "%" if key.percent else ""
@@ -1872,8 +1901,10 @@ def _resolve(text: str, rec: Records | None, prose: bool = False, typed_stop: bo
                                   for x in measured.parts)
             else:
                 out = fmt(measured, key.form, key.percent and measured.kind != "words")
-            out += measured.note + _design_tail(rec, key)
+            out += measured.note
+            # the bare form (inside math) is the number alone: the design words go after it in the text only
             bare = out if how == "range" and measured.parts else fmt(measured, key.form, key.percent and measured.kind != "words", bare=True)
+            out += _design_tail(rec, key)
             return Value(shown, out, numbers=measured.parts or [measured.value], inputs=_inputs(rec, key), bare=bare)
         measured = _one(rec, key, key.where)
         if not key.op and not key.reducer and key.form in ("mean", "mean_ci", "ci", "pm"):

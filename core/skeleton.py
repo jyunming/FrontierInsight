@@ -435,6 +435,7 @@ class Table:
         self._kinds = dict(kinds or {})  # id -> "proportion" or "mean": a result gets a binomial interval only when the plan says proportion
         self._known = dict(known or {})  # id -> {"interval": [low id, high id], "truth": number or "axis": name}: a result with a known true value
         self.gave_values = set()  # the ids a read returned data for (at least one finite value), since the last ``reset_reads``
+        self.read_at = {}  # id -> the setting keys a read of it looked at, since the last ``reset_reads`` (the rows a figure drew from)
         self.last_error = {}  # id -> "Type: message" of the last exception a read of that id raised, even if the caller caught it
         self.unheld = []  # FI's sentences of what its record holds where a read asked for a value it does not hold (``_not_held``)
         self.unheld_at = {}  # the same sentences by the setting each is about
@@ -495,6 +496,7 @@ class Table:
     def reset_reads(self):
         """Forget what the reads gave and raised so far (FI does this before it calls each figure body)."""
         self.gave_values.clear()
+        self.read_at.clear()
         self.last_error.clear()
         self.unheld.clear()
         self.unheld_at.clear()
@@ -553,7 +555,11 @@ class Table:
         self.looked.append("compared")
         return sorted({a for cs in self._by_setting.values() for c in cs for a in (c.get("level") or {})})
 
+    def _read(self, name, key):
+        self.read_at.setdefault(str(name), set()).add(str(key))
+
     def _metric(self, name, key):
+        self._read(name, key)
         got = self._cell(key)["metrics"].get(name)
         if got is None:
             texts = self.per_level(name, key)
@@ -637,6 +643,7 @@ class Table:
             import fi_table
 
             self._cell(key)
+            self._read(name, key)
             got = self._derived[name].get(key)
             got = float(got) if fi_table.finite(got) else None
             self._gave(name, got is not None)
@@ -818,6 +825,7 @@ class Table:
         the text is the value alone when the run compares one factor, else the combination written as a setting is."""
         import fi_table
 
+        self._read(name, key)
         out = []
         for c in self._by_setting.get(key, []):
             if name in c["metrics"]:
@@ -832,6 +840,7 @@ class Table:
         it as the reason of a result the study's function then gives no value for."""
         import fi_table
 
+        self._read(name, key)
         cells = [c for c in self._by_setting.get(key, []) if c.get("level") == level]
         if cells:
             return cells

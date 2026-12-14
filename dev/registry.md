@@ -473,11 +473,16 @@ same PR that adds, splits or renames one.
   design variable -> `code`; the scan maps the design -> `scanned`; a finished pass at the best design -> its row's `best`
   or `start`; else `start` with the pass's reason) and `design_ledger_lines`, stamped by `core/optimise.py::stamp_design_from`
   (the coarse scan before its copy is taken; every way out of `run_at_best`, its kept path included, before
-  `trials_sha256`) and by `code/run.py` the same way; never by the small run, the rerun check or a measurement. Its words:
-  `optimise_search.design_says` (a label; copied as `analysis_figures.design_says` for FI-drawn figure labels) and
-  `design_tail` (after a value). Readers: `trial_table.summaries` carries it, `results_by_setting.design_words` (table
-  captions, the Design column and CSV `design`), `paper_values.design_label` / `_design_tail` (asked-results labels, value
-  tails), `results_by_setting.figure_design_note` (the end of a free figure's caption, `engine_base._figure_caption_text`).
+  `trials_sha256`), by `optimise.stamp_stored` (a record an earlier FI wrote, stamped from `at_best.json` at the start of
+  the write step, `Engine._node_write`; `_restamp` keeps a finished pass's hash current) and by `code/run.py` (its
+  `raw/trials.json` only: run.py writes no trial ledger); never by the small run, the rerun check or a measurement. Its
+  words: `optimise_search.design_says` (a label; copied as `analysis_figures.design_says`) and `design_tail` (after a
+  value). Readers: `trial_table.summaries` carries it, `results_by_setting.design_words` (table captions, the Design column
+  and CSV `design_from`), `paper_values.design_label` / `_design_tail` / `_series_design_tail` (asked-results labels, the
+  tails of values, of `vs` / `ratio` / `diff` keys and of `trend:` / `comparison:` sentences; never in a value's bare form
+  inside math), `analysis_figures._design_labels` (an FI-drawn figure's axis and legend labels at `finish`, from the rows
+  the figure read, the frame `Table.read_at`), `results_by_setting.figure_design_note` (the end of a free figure's caption,
+  `engine_base._figure_caption_text`). The words follow the plan's label of the result, which is kept as written.
   Only results the search watches (`optimise.watched_results`, kept in the record as `results`) get words.
 - `core/results_by_setting.py` — FI's results tables: `unread_axes` (grid axes FI found no read of, from `unread_settings.setting_reads`, FI's one reader of the
   settings the code reads (simulation and analysis); FI's own `run.py`/`fi_search.py` at the top of code/ skipped;
