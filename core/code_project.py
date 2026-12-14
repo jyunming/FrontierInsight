@@ -212,6 +212,9 @@ def search(study):
 
     scanned = {}
 
+    def stamped(summary, rec):
+        return fi_search.design_from(summary, rec, block, study.get("results") or ())
+
     def scan(grid, block=block, pool=False):
         # The scan's parts and what every evaluation goes through, as FI ran them (a part is not kept by JSON).
         # The scan measures every alternative of a compared condition together: it runs once, and is read for the
@@ -224,7 +227,8 @@ def search(study):
                               "paired": True, "thresholds": study.get("thresholds") or {},
                               "sub_studies": getattr(grid, "sub_studies", None) or block.get("sub_studies"),
                               "in_each_run": block.get("in_each_run") or {}})
-        (WORK / "raw" / "trials.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
+        # Which design each row ran at, as FI writes it (fi_search.design_from).
+        (WORK / "raw" / "trials.json").write_text(json.dumps(stamped(summary, None), indent=2), encoding="utf-8")
         os.environ["FI_TRIALS"] = "raw/trials.json"
         return rows_of(summary, block)
 
@@ -265,8 +269,14 @@ def search(study):
                                   "in_each_run": block.get("in_each_run") or {}})
             # A setting where the best design measured worse than the start keeps the scan's rows, as FI did.
             summary, _rows, _ = fi_search.keep_start_where_worse(summary, next(iter(scanned.values())), _rows, block)
+            summary = stamped(summary, {"done": True, "rows": _rows})
             (WORK / "raw" / "trials.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
             print(f"[run] {fi_search.at_best_says(dict(again, done=True, rows=_rows))}", file=sys.stderr)
+    elif scanned and (WORK / "raw" / "trials.json").is_file():
+        # FI did not run the settings again at the best design: its rows stay at the starting design, for FI's reason.
+        summary = json.loads((WORK / "raw" / "trials.json").read_text(encoding="utf-8"))
+        summary = stamped(summary, {"done": False, "why": study.get("at_best_why") or ""})
+        (WORK / "raw" / "trials.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
     if not any(r["status"] == "ok" for r in outcome["rows"]):
         sys.exit("[run] no design produced a result: see the errors above")
 
@@ -586,6 +596,8 @@ def study_of(code_dir: Path, protocol: dict[str, Any] | None, *, split: bool = T
             again = None
         if isinstance(again, dict) and again.get("done"):
             study["at_best"] = {"seed": int(again["seed"]), "runs": int(again["runs"])}
+        elif isinstance(again, dict) and again.get("why"):
+            study["at_best_why"] = str(again["why"])  # why the rows stay at the starting design (their design_from)
         compared = done.get("compared") if isinstance(done.get("compared"), dict) else {}
         if isinstance(compared.get("searches_that_fit"), int):
             study["searches_that_fit"] = compared["searches_that_fit"]

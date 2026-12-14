@@ -1493,6 +1493,9 @@ async def run_search(executor: Any, python: Any, quest_root: Path, module: str, 
             run_id=run_id,
         )
         scan_opened.update(trial_run.opened())
+        # Which design each row ran at (the starting design, or the designs a scan of the design itself ran), written
+        # before the copy is taken, so the search's copy and raw/ hold the same rows.
+        stamp_design_from(quest_root, None, block, watched_results(protocol, design), log)
         keep_scan_copy(quest_root)  # the search's own copy, taken in the same call that ran the scan
         stderr_parts.append(trial_run.stderr())
         # How long the scan took is kept in FI's run record, as for a measurement (core/run_facts.py).
@@ -2109,6 +2112,49 @@ def watched_results(protocol: dict[str, Any], design: dict[str, Any] | None = No
     return [str(s["id"]) for s in _metric_spec.declared(protocol) if s.get("id") and str(s["id"]) not in constant]
 
 
+def stamp_design_from(quest_root: Path, rec: dict[str, Any] | None, block: dict[str, Any], results: list[str],
+                      log: Any = None) -> bool:
+    """Write into the trial record (``raw/trials.json``) and its ledger (``raw/ledger.jsonl``) which design each row ran
+    at (:func:`core.optimise_search.design_from`, from ``rec``, FI's record of the pass at the best design, ``None``
+    before it). A file is written only when it changes, so stamping twice leaves the bytes as they were. FI's record of
+    the run of the trials (``trial_runner.RUN_RECORD``) that held these files keeps holding them: the stamp is FI's own
+    writing, not a change of the trials. Returns whether a file changed; never raises (the record stays as it ran)."""
+    raw = Path(quest_root) / _trials.RAW_DIRNAME
+    summary_path, ledger_path = raw / _trials.SUMMARY_NAME, raw / _trials.LEDGER_NAME
+    try:
+        summary = json.loads(summary_path.read_text(encoding="utf-8"))
+        if not isinstance(summary, dict):
+            return False
+        before = _trials._file_hashes(Path(quest_root))
+        stamped = _search.design_from(summary, rec, block, results)
+        changed = False
+        if stamped != summary:
+            summary_path.write_text(json.dumps(stamped, indent=1, allow_nan=True), encoding="utf-8")
+            changed = True
+        if ledger_path.is_file():
+            lines = ledger_path.read_text(encoding="utf-8").splitlines()
+            new = _search.design_ledger_lines(lines, stamped)
+            if new != lines:
+                ledger_path.write_text("\n".join(new) + "\n", encoding="utf-8")
+                changed = True
+        if changed:
+            try:
+                run = json.loads((Path(quest_root) / _trials.RUN_RECORD).read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                run = None
+            if isinstance(run, dict) and run.get("files") == before:
+                run["files"] = _trials._file_hashes(Path(quest_root))
+                if isinstance(run.get("reuse"), dict) and run["reuse"].get("outputs") == before:
+                    run["reuse"]["outputs"] = run["files"]
+                (Path(quest_root) / _trials.RUN_RECORD).write_text(json.dumps(run, allow_nan=True, default=str),
+                                                                    encoding="utf-8")
+        return changed
+    except Exception as exc:  # noqa: BLE001 -- the record stays as it ran; the tables still open with which design
+        if log is not None:
+            log.warning("[optimise] could not record which design each setting ran at (%s)", type(exc).__name__)
+        return False
+
+
 def _keep_start_where_worse(quest_root: Path, rows: list[dict[str, Any]], block: dict[str, Any], log: Any) -> list[dict[str, Any]]:
     """After the settings ran again at the best design: a setting where that design measured worse than the starting design
     did in the coarse scan (:func:`core.optimise_search.keep_start_where_worse`) gets the scan's rows back, in the trial
@@ -2152,13 +2198,14 @@ def _keep_start_where_worse(quest_root: Path, rows: list[dict[str, Any]], block:
 
 async def run_at_best(executor: Any, python: Any, quest_root: Path, module: str, protocol: dict[str, Any], *,
                       base_seed: int, timeout_s: int, env: dict[str, str] | None = None, log: Any = None,
-                      at_once: int = 1, run_id: str = "") -> dict[str, Any]:
+                      at_once: int = 1, run_id: str = "", design: dict[str, Any] | None = None) -> dict[str, Any]:
     """Every setting of the coarse scan run again at the best design the search found for its alternative
     (:func:`core.optimise_search.at_best_plan`), on seeds the search did not choose it on, with at least two runs each for
     a simulation with randomness. It writes the trial record (``raw/trials.json``, ``raw/ledger.jsonl``) that the analysis,
     FI's tables and the paper's numbers read, and FI's record of which design each row is at
     (:data:`core.optimise_search.AT_BEST_RECORD`). When it does not finish in ``timeout_s`` the scan's own record (the
-    search's copy) is put back, and the record says the rows are at the starting design and why. Returns the record."""
+    search's copy) is put back, and the record says the rows are at the starting design and why. Every way out writes
+    into the trial record which design each row ran at (:func:`stamp_design_from`). Returns the record."""
     quest_root = Path(quest_root)
     block = _plan.normalize(block_of(protocol))[0] or block_of(protocol) or {}
     entry = _trials.study_entry(_trials.entries(quest_root / module))
@@ -2173,7 +2220,15 @@ async def run_at_best(executor: Any, python: Any, quest_root: Path, module: str,
             if source.is_file():
                 shutil.copyfile(source, quest_root / _trials.RAW_DIRNAME / name)
 
+    results = watched_results(protocol, design)
+
     def write(out: dict[str, Any]) -> dict[str, Any]:
+        stamp_design_from(quest_root, out, block, results, log)
+        if out.get("done"):
+            try:  # the hash is of the trial record as it stands, stamped
+                out = {**out, "trials_sha256": _sha((quest_root / _trials.RAW_DIRNAME / _trials.SUMMARY_NAME).read_bytes())}
+            except OSError:
+                pass
         path = quest_root / _search.AT_BEST_RECORD
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(out, indent=1, default=str), encoding="utf-8")
@@ -2204,6 +2259,13 @@ async def run_at_best(executor: Any, python: Any, quest_root: Path, module: str,
         if log is not None:
             log.info("[optimise] every setting was already run again at the best design found, for these designs and "
                      "seeds: kept")
+        # A record written before FI stamped its rows gets the stamp now, and the record the new hash, so it stays kept.
+        if stamp_design_from(quest_root, old, block, results, log):
+            try:
+                old = {**old, "trials_sha256": _sha((quest_root / _trials.RAW_DIRNAME / _trials.SUMMARY_NAME).read_bytes())}
+                (quest_root / _search.AT_BEST_RECORD).write_text(json.dumps(old, indent=1, default=str), encoding="utf-8")
+            except OSError:
+                pass
         return old
     if timeout_s < 1:
         put_scan_back()
@@ -2222,12 +2284,7 @@ async def run_at_best(executor: Any, python: Any, quest_root: Path, module: str,
         put_scan_back()
         return write({**rec, "why": f"the time left ran out after {len(ran)} of the {len(cells)} settings ran again"})
     rows = _keep_start_where_worse(quest_root, rows, block, log)
-    try:
-        written = _sha((quest_root / _trials.RAW_DIRNAME / _trials.SUMMARY_NAME).read_bytes())
-    except OSError:
-        written = ""
-    return write({**rec, "done": True, "rows": rows, "settings": len(cells), "inputs": inputs,
-                  "trials_sha256": written})
+    return write({**rec, "done": True, "rows": rows, "settings": len(cells), "inputs": inputs})
 
 
 class OptimisationRunner:
@@ -2506,6 +2563,7 @@ class OptimisationRunner:
             # from (core/optimise_search.py ``at_best_plan``). What it could not do, it says, and the scan stays.
             await run_at_best(self.executor, cmd[0], self.quest_root, self.simulate.relative_to(self.quest_root).as_posix(),
                               protocol, base_seed=base, env=env, log=self.log, at_once=self.at_once, run_id=self.run_id,
+                              design=self._design_now(),
                               timeout_s=max(0, int(timeout_s) - int(time.monotonic() - started) - int(ANALYSIS_RESERVE_S)))
         else:  # no scan: no setting was run again, and an earlier run's record of it does not stand for this one
             (self.quest_root / _search.AT_BEST_RECORD).unlink(missing_ok=True)

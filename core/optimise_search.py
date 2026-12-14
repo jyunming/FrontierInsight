@@ -3659,7 +3659,7 @@ def at_best_plan(summary, record, block):
     if not top:
         return [], [], "the study has no coarse scan"
     if any(not _alike(c["cell"].get(n), base.get(n)) for c in top for n in names):
-        return [], [], "the coarse scan maps the design itself, so its rows stay at the designs it scanned"
+        return [], [], SCAN_MAPS_DESIGN
     record = record if isinstance(record, dict) else {}
     best = record.get("best") if isinstance(record.get("best"), dict) else None
     levels = [p for p in ((record.get("compared") or {}).get("levels") or [])
@@ -3801,3 +3801,125 @@ def at_best_says(rec):
         says += "; these are at the starting design (the baseline) instead: " + "; ".join(
             f"{name} ({why})" if why else name for name, why in starts.items())
     return says + "."
+
+
+# --- which design each row of the trial record ran at -------------------------------------------------------------------
+
+#: The field FI writes beside each entry's ``key`` in a search study's trial record (``raw/trials.json``) and on each line of
+#: its ledger (``raw/ledger.jsonl``): which design the row ran at (:func:`design_from`). Never inside ``cell``, which holds
+#: the settings. A record without it is not a search study's.
+DESIGN_FROM = "design_from"
+#: Why :func:`at_best_plan` leaves the rows of a scan that maps the design itself where they are.
+SCAN_MAPS_DESIGN = "the coarse scan maps the design itself, so its rows stay at the designs it scanned"
+
+
+def design_says(entries):
+    """The words FI puts after the label of a result whose rows ran at the designs ``entries`` say (``design_from`` of
+    each row): ``""`` when no row is at the starting design or at a best design found (a scan that maps the design, or
+    code that read none of the design variables: the plan's label stands)."""
+    got = [e for e in entries if isinstance(e, dict) and e.get("at") in ("start", "best")]
+    start = [e for e in got if e["at"] == "start"]
+    best = [e for e in got if e["at"] == "best"]
+    if start and best:
+        return (f"best design found at {len(best)} setting{'' if len(best) == 1 else 's'}, starting design at "
+                f"{len(start)}")
+    if best:
+        named = {json.dumps(e.get("alternative") or {}, sort_keys=True) for e in best}
+        if len(named) > 1:
+            return "at the best design found for each setting's alternative"
+        name = level_says(best[0].get("alternative") or {}) if isinstance(best[0].get("alternative"), dict) else ""
+        return f"at the best design found for {name}" if name else "at the best design found"
+    if start:
+        whys = {str(e.get("why") or "") for e in start}
+        if len(whys) > 1:
+            return "at the starting design"
+        return f"at the starting design ({whys.pop() or 'not searched'})"
+    return ""
+
+
+def design_tail(entries):
+    """The short words FI puts after a value whose rows ran at the designs ``entries`` say: ``", at the starting design"``
+    when every one is at the starting design, ``", at the starting design at some settings"`` when some are; ``""``
+    otherwise (the label already says the rest)."""
+    got = [e.get("at") for e in entries if isinstance(e, dict) and e.get("at") in ("start", "best")]
+    if "start" not in got:
+        return ""
+    return ", at the starting design" if "best" not in got else ", at the starting design at some settings"
+
+
+def _design_entry(at, *, alternative=None, why="", results=()):
+    entry = {"at": at}
+    if at == "best":
+        entry["alternative"] = dict(alternative or {})
+    if at == "start" and why:
+        entry["why"] = str(why)
+    entry["says"] = design_says([entry])
+    if results:
+        entry["results"] = list(results)
+    return entry
+
+
+def design_from(summary, rec, block, results=()):
+    """``summary`` (a ``fi.trials/v1`` record) with each entry stamped :data:`DESIGN_FROM`: which design it ran at, from
+    FI's records only. In order: the code read none of the design variables (``never_read`` holds every one) -> ``code``;
+    the pass at the best design (``rec``, :data:`AT_BEST_RECORD`; ``None`` before it) did not run and the scan maps the
+    design itself -> ``scanned``; a finished pass -> its row's ``best`` (with its alternative) or ``start`` (with why);
+    else ``start``, with the pass's reason. ``says`` is the row's words (:func:`design_says`); ``results`` the results the
+    search watches, the only ones those words go after. A per-value record takes its setting's. Pure: a new record."""
+    names = [str(v["name"]) for v in (block or {}).get("design_variables") or [] if isinstance(v, dict) and "name" in v]
+    cells = [dict(c) if isinstance(c, dict) else c for c in (summary or {}).get("cells") or []]
+    rec = rec if isinstance(rec, dict) else None
+    never = {str(n) for n in (summary or {}).get("never_read") or []}
+    done = bool(rec and rec.get("done"))
+    maps = False
+    if not done:
+        try:
+            maps = at_best_plan(summary, {}, block)[2] == SCAN_MAPS_DESIGN
+        except (KeyError, TypeError, ValueError):
+            maps = False
+    rows = [r for r in (rec or {}).get("rows") or [] if isinstance(r, dict)] if done else []
+
+    def entry_of(cell):
+        if names and all(n in never for n in names):
+            return _design_entry("code", results=results)
+        if maps or (rec and not done and rec.get("why") == SCAN_MAPS_DESIGN):
+            return _design_entry("scanned", results=results)
+        if not done:
+            return _design_entry("start", why=(rec or {}).get("why") or "", results=results)
+        row = next((r for r in rows if isinstance(r.get("cell"), dict) and _alike(r["cell"], cell)), None)
+        if row is not None and row.get("at") == "best":
+            return _design_entry("best", alternative=row.get("alternative"), results=results)
+        return _design_entry("start", why=(row or {}).get("why") or "", results=results)
+
+    own = {}
+    for c in cells:
+        if isinstance(c, dict) and c.get("level") is None and isinstance(c.get("cell"), dict) and isinstance(c.get("key"), str):
+            c[DESIGN_FROM] = own[c["key"]] = entry_of(c["cell"])
+    for c in cells:
+        if isinstance(c, dict) and c.get("level") is not None and isinstance(c.get("key"), str):
+            parent = max((k for k in own if c["key"].startswith(k + ",")), key=len, default=None)
+            if parent is not None:
+                c[DESIGN_FROM] = dict(own[parent])
+    return {**(summary or {}), "cells": cells}
+
+
+def design_ledger_lines(lines, summary):
+    """The lines of a trial ledger (``raw/ledger.jsonl``), each line of a setting stamped with that setting's
+    :data:`DESIGN_FROM` from ``summary`` (a record :func:`design_from` stamped), without the list of results. A line FI
+    cannot read, or of a setting the record does not hold, is kept as it is."""
+    own = {c["key"]: c[DESIGN_FROM] for c in (summary or {}).get("cells") or []
+           if isinstance(c, dict) and isinstance(c.get("key"), str) and isinstance(c.get(DESIGN_FROM), dict)}
+    out = []
+    for line in lines:
+        try:
+            row = json.loads(line)
+        except ValueError:
+            out.append(line)
+            continue
+        entry = own.get(row.get("cell")) if isinstance(row, dict) and isinstance(row.get("cell"), str) else None
+        if entry is None:
+            out.append(line)
+            continue
+        row[DESIGN_FROM] = {k: v for k, v in entry.items() if k != "results"}
+        out.append(json.dumps(row, allow_nan=True, default=str))
+    return out

@@ -468,6 +468,17 @@ same PR that adds, splits or renames one.
   own numbers are written to: read off the run), `compute`, `pool` (the provenance
   check's own pool). `PLAN_FIELD` / `PLAN_RULE` are the plan-prompt text, put into `_PLAN_DIRECTIVE` through its
   `@@REFERENCE_FIELD@@` / `@@REFERENCE_RULE@@` slots.
+- Which design a search study's row ran at — one record, `design_from` on each entry of `raw/trials.json` and each
+  line of `raw/ledger.jsonl`: written by `core/optimise_search.py::design_from` (pure; order: `never_read` holds every
+  design variable -> `code`; the scan maps the design -> `scanned`; a finished pass at the best design -> its row's `best`
+  or `start`; else `start` with the pass's reason) and `design_ledger_lines`, stamped by `core/optimise.py::stamp_design_from`
+  (the coarse scan before its copy is taken; every way out of `run_at_best`, its kept path included, before
+  `trials_sha256`) and by `code/run.py` the same way; never by the small run, the rerun check or a measurement. Its words:
+  `optimise_search.design_says` (a label; copied as `analysis_figures.design_says` for FI-drawn figure labels) and
+  `design_tail` (after a value). Readers: `trial_table.summaries` carries it, `results_by_setting.design_words` (table
+  captions, the Design column and CSV `design`), `paper_values.design_label` / `_design_tail` (asked-results labels, value
+  tails), `results_by_setting.figure_design_note` (the end of a free figure's caption, `engine_base._figure_caption_text`).
+  Only results the search watches (`optimise.watched_results`, kept in the record as `results`) get words.
 - `core/results_by_setting.py` — FI's results tables: `unread_axes` (grid axes FI found no read of, from `unread_settings.setting_reads`, FI's one reader of the
   settings the code reads (simulation and analysis); FI's own `run.py`/`fi_search.py` at the top of code/ skipped;
   a use the reader cannot follow or a file that does not parse makes every axis read), `distinct` (pools cells that

@@ -24,8 +24,8 @@ What the writer of ``experiment.py`` (``core/analysis_frame.py``) calls, all of 
 
 Standard library only, with matplotlib read when a figure is drawn and nothing of FI's imported, so this file's text can be
 carried into the quest's code folder the way ``core/frame_table.py`` is; the house style (``core/plot_style.py``) is already
-on matplotlib in the quest's interpreter, so every figure here is drawn in it without naming a colour or a font. The two small
-rules copied from ``core/optimise_search.py`` (``level_key``, ``level_says``) are held equal to it by the tests."""
+on matplotlib in the quest's interpreter, so every figure here is drawn in it without naming a colour or a font. The three small
+rules copied from ``core/optimise_search.py`` (``level_key``, ``level_says``, ``design_says``) are held equal to it by the tests."""
 
 from __future__ import annotations
 
@@ -613,6 +613,14 @@ def _plan_for(spec: dict[str, Any], namespace: Any, table: Any) -> dict[str, Any
     info = spec.get("result_info") if isinstance(spec.get("result_info"), dict) else {}
     named = {str(k): v["label"] for k, v in info.items() if isinstance(v, dict) and v.get("label")}
     labels: dict[str, Any] = {str(k): str(v) for k, v in {**named, **(spec.get("labels") or {}), **results}.items() if v}
+    # Which design the rows ran at (FI's record of the trials, ``design_from``): said after the label of each result the
+    # search watches, so an axis or a legend drawn from those rows says it, in FI's words, never the plan's.
+    rows = [c.get("design_from") for c in (getattr(table, "_cells", None) or []) if isinstance(c, dict)
+            and c.get("level") is None and isinstance(c.get("design_from"), dict)]
+    for ident in dict.fromkeys(str(n) for d in rows for n in (d.get("results") or ())):
+        said = design_says([d for d in rows if ident in (d.get("results") or ())])
+        if said:
+            labels[ident] = "%s, %s" % (labels.get(ident) or ident, said)
     references: dict[str, Any] = {}
     held = getattr(table, "_references", None)  # read only: Table.reference() would also count the result as read
     for ident, per_setting in (held.items() if isinstance(held, dict) else []):
@@ -868,6 +876,30 @@ def level_key(level: Any) -> str:
 def level_says(level: Any) -> str:
     """The alternative in words (the rule of ``optimise_search.level_says``): empty for no alternative."""
     return ", ".join("%s = %s" % (k, v) for k, v in level.items()) if isinstance(level, dict) else ""
+
+
+def design_says(entries):
+    """The words FI puts after the label of a result whose rows ran at the designs ``entries`` say (``design_from`` of
+    each row): ``""`` when no row is at the starting design or at a best design found (a scan that maps the design, or
+    code that read none of the design variables: the plan's label stands)."""
+    got = [e for e in entries if isinstance(e, dict) and e.get("at") in ("start", "best")]
+    start = [e for e in got if e["at"] == "start"]
+    best = [e for e in got if e["at"] == "best"]
+    if start and best:
+        return (f"best design found at {len(best)} setting{'' if len(best) == 1 else 's'}, starting design at "
+                f"{len(start)}")
+    if best:
+        named = {json.dumps(e.get("alternative") or {}, sort_keys=True) for e in best}
+        if len(named) > 1:
+            return "at the best design found for each setting's alternative"
+        name = level_says(best[0].get("alternative") or {}) if isinstance(best[0].get("alternative"), dict) else ""
+        return f"at the best design found for {name}" if name else "at the best design found"
+    if start:
+        whys = {str(e.get("why") or "") for e in start}
+        if len(whys) > 1:
+            return "at the starting design"
+        return f"at the starting design ({whys.pop() or 'not searched'})"
+    return ""
 
 
 def _read_record(root: str) -> dict[str, Any]:

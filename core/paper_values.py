@@ -56,6 +56,7 @@ from typing import Any
 
 from . import in_run as _in_run
 from . import metric_spec as _metric_spec
+from . import optimise_search as _optimise_search
 from . import reference_values as _refs
 from . import results_by_setting as _rbs
 from . import stats as _stats
@@ -1770,6 +1771,37 @@ def _series_value(shown: str, rec: Records | None, prose: bool = False, typed_st
         return Value(shown, NOT_RECORDED, Hit(shown, f"the series could not be worked out ({type(why).__name__}: {why})"))
 
 
+def _design_entries(rec: Records, key: Key) -> list[dict[str, Any]]:
+    """Which design each row a key reads ran at (``design_from`` of FI's record, :func:`core.optimise_search.design_from`),
+    for a key that prints a value of a result the search watches; ``[]`` for any other key (a count, the plan's
+    reference, a setting picked by a reducer) or a record without it."""
+    if FORM_STATISTIC.get(key.form) in ("count", "reference") or key.reducer in ("argmin", "argmax", "count_where"):
+        return []
+    try:
+        cells = _matching(rec, key.where, key.metric)
+    except Exception:  # noqa: BLE001 -- a key whose rows cannot be listed says nothing of their design
+        return []
+    entries = [c.get(_optimise_search.DESIGN_FROM) for c in cells]
+    return [e for e in entries if isinstance(e, dict) and key.metric in (e.get("results") or ())]
+
+
+def _design_tail(rec: Records, key: Key) -> str:
+    """The words after a value whose rows ran at the starting design (:func:`core.optimise_search.design_tail`)."""
+    return _optimise_search.design_tail(_design_entries(rec, key))
+
+
+def design_label(rec: Records | None, text: str) -> str:
+    """The words FI puts after the label of the quantity the key ``text`` fills, saying which design its rows ran at
+    (:func:`core.optimise_search.design_says`); ``""`` when they say nothing or the key cannot be read."""
+    if rec is None:
+        return ""
+    try:
+        key = _in_axis_names(rec, parse(text[2:-2] if text.startswith("{{") else text))
+    except Exception:  # noqa: BLE001 -- a key FI cannot read names no rows
+        return ""
+    return _optimise_search.design_says(_design_entries(rec, key))
+
+
 def resolve(text: str, rec: Records | None, prose: bool = False, typed_stop: bool = False) -> Value:
     """The key's value rendered, or ``not recorded`` with a :class:`Hit` saying why. Never a guess. The value is printed
     as it is: a quantity whose numbers break a bound the plan only expected (:attr:`Records.bound_breaks`) carries no mark
@@ -1840,7 +1872,7 @@ def _resolve(text: str, rec: Records | None, prose: bool = False, typed_stop: bo
                                   for x in measured.parts)
             else:
                 out = fmt(measured, key.form, key.percent and measured.kind != "words")
-            out += measured.note
+            out += measured.note + _design_tail(rec, key)
             bare = out if how == "range" and measured.parts else fmt(measured, key.form, key.percent and measured.kind != "words", bare=True)
             return Value(shown, out, numbers=measured.parts or [measured.value], inputs=_inputs(rec, key), bare=bare)
         measured = _one(rec, key, key.where)
@@ -1848,7 +1880,7 @@ def _resolve(text: str, rec: Records | None, prose: bool = False, typed_stop: bo
             _refuse_mean_over_changing_axis(rec, key)  # after the value, so a refusal that names the cause comes first
         if key.form == "sd" and not key.op:  # a spread is written with its own interval, as a mean's is
             measured = _measure(rec, key.metric, "sd_ci", key.form_arg, key.where)
-        out = fmt(measured, key.form, key.percent)
+        out = fmt(measured, key.form, key.percent) + _design_tail(rec, key)
         return Value(shown, out, numbers=[measured.value] + ([measured.lower, measured.upper] if measured.lower is not None else []),
                      inputs=_inputs(rec, key), bare=fmt(measured, key.form, key.percent, bare=True))
     except _Unfilled as why:

@@ -189,6 +189,21 @@ class Setting:
     metrics: dict[str, dict[str, Any]]
     copies: int = 0  # cells left out of the counts because they gave the very same trials as another
     level: dict[str, Any] = field(default_factory=dict)  # a value compared inside each run: not a setting of the plan
+    #: In a search study, which design each record it pools ran at (``design_from`` of each, FI's record).
+    design: list[dict[str, Any]] = field(default_factory=list)
+
+
+def _design_of(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [dict(c[_optimise_search.DESIGN_FROM]) for c in records
+            if isinstance(c.get(_optimise_search.DESIGN_FROM), dict)]
+
+
+def design_words(design: list[dict[str, Any]], name: str) -> str:
+    """The words FI puts after the label of the result ``name`` whose rows ran at the designs ``design`` say
+    (:func:`core.optimise_search.design_says`): only for a result the search watches (the record's ``results``), and
+    ``""`` for any other, or for rows whose design says nothing (a scan of the design, code that read none of it)."""
+    watched = [d for d in design if name in (d.get("results") or ())]
+    return _optimise_search.design_says(watched) if watched else ""
 
 
 def _run_setting(s: "Setting") -> str:
@@ -260,12 +275,12 @@ def distinct(summarised: list[dict[str, Any]], protocol: dict[str, Any] | None, 
                 own = dict(c.get("cell") or {})
                 out.append(Setting(own, _label(own), [c["key"]], {n: dict(_summary_of(c, n)) for n in values
                                                                   if _summary_of(c, n)},
-                                   level=dict(c.get("level") or {})))
+                                   level=dict(c.get("level") or {}), design=_design_of([c])))
             continue
         copied += dropped
         joined += len(members) > 1
         out.append(Setting(setting, _label(setting), [c["key"] for c in members], merged, dropped,
-                           dict(members[0].get("level") or {})))
+                           dict(members[0].get("level") or {}), _design_of(members)))
     axes = " and ".join(f"`{a}`" for a in unread)
     if joined:
         notes.append(f"FI found no read of {axes} in the simulation's code, so grid cells that differ only there are one "
@@ -578,8 +593,16 @@ def build(summarised: list[dict[str, Any]], protocol: dict[str, Any] | None, fil
         binary = all((summary or {}).get("binary", True) for _, summary, *_ in stats if summary and summary.get("n"))
         has_ref = status == "computed"
         columns_axes = axes + [k for k in all_levels if any(k in s.setting for s, *_ in stats)]  # only the levels this table has
-        cols = [*columns_axes, "n", f"{value}", *([] if binary else ["SD"]), *(["reference", "comparison"] if has_ref else [])]
-        align = ["r"] * len(columns_axes) + ["r", "r"] + ([] if binary else ["r"]) + (["r", "l"] if has_ref else [])
+        # Which design the rows ran at (FI's record, ``design_from``): said after the quantity's label, and in a column
+        # of its own when the rows differ.
+        watched = metric or value
+        design_all = design_words([d for s, *_ in stats for d in s.design], watched)
+        design_rows = [design_words(s.design, watched) for s, *_ in stats]
+        by_row = bool(design_all) and len(set(design_rows)) > 1
+        cols = [*columns_axes, "n", f"{value}", *([] if binary else ["SD"]), *(["Design"] if by_row else []),
+                *(["reference", "comparison"] if has_ref else [])]
+        align = (["r"] * len(columns_axes) + ["r", "r"] + ([] if binary else ["r"]) + (["l"] if by_row else [])
+                 + (["r", "l"] if has_ref else []))
         body: list[list[str]] = []
         methods: set[str] = set()
         for s, summary, lower, upper, method in stats:
@@ -603,13 +626,17 @@ def build(summarised: list[dict[str, Any]], protocol: dict[str, Any] | None, fil
                     cells.append("")
                 mean = None
                 verdict = ("not run" if summary and summary.get("status") == _trial_table.NOT_RUN else "no value")                     if ref is not None else "no reference"
+            if by_row:
+                cells.append(design_words(s.design, watched))
             if has_ref:
                 cells += [_ref_text(kind, ref), verdict]
             body.append(cells)
+            ats = list(dict.fromkeys(str(d.get("at") or "") for d in s.design))
             rows.append({"value": value, "metric": metric, "setting": s.label, **s.setting,
                          "n": (summary or {}).get("n", 0), "mean": mean, "sd": (summary or {}).get("sd"),
                          "ci_lower": lower, "ci_upper": upper, "interval": method, "status": (summary or {}).get("status", ""), "reference": ref,
-                         "reference_kind": kind if ref is not None else "", "comparison": verdict})
+                         "reference_kind": kind if ref is not None else "", "comparison": verdict,
+                         **({"design": ats[0] if len(ats) == 1 else "mixed"} if ats else {})})
         how = " and ".join(sorted(m for m in methods if m)) or "no interval"
         name = plain_label(protocol, metric or value, plain_label(protocol, value, ""))
 
@@ -626,8 +653,9 @@ def build(summarised: list[dict[str, Any]], protocol: dict[str, Any] | None, fil
         def plain_ref(formula: Any) -> str:
             text, changed = plain_formula(protocol, formula)
             return text if changed else f"`{formula}`"
-        caption = caption_of(f"`{value}`", lambda f: f"`{f}`")
-        paper_caption = caption_of(name if name else f"`{value}`", plain_ref)
+        said = f", {design_all}" if design_all else ""
+        caption = caption_of(f"`{value}`{said}", lambda f: f"`{f}`")
+        paper_caption = caption_of((name if name else f"`{value}`") + said, plain_ref)
         if has_ref:
             tail = (" `agrees`: the reference lies inside the interval (about 1 setting in 20 differs by chance "
                     "alone)." if kind == "value" else
@@ -986,6 +1014,21 @@ def design_note(quest_root: Path) -> str:
     except (OSError, ValueError):
         rec = None
     return _optimise_search.at_best_says(rec)
+
+
+def figure_design_note(quest_root: Path) -> str:
+    """The sentence a free figure's caption ends with in a search study whose rows are not all at the best design found:
+    :func:`design_note`, when FI's record of the trials (``design_from``) holds a row at the starting design; ``""``
+    otherwise (every row at a best design, a scan of the design itself, code that read none of the design variables, or
+    not a search study). Which rows a free figure drew cannot be told from its record, so the sentence names the rows."""
+    try:
+        data = json.loads((Path(quest_root) / "raw" / "trials.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return ""
+    cells = data.get("cells") if isinstance(data, dict) else None
+    starts = [c for c in cells if isinstance(c, dict) and c.get("level") is None
+              and (c.get(_optimise_search.DESIGN_FROM) or {}).get("at") == "start"] if isinstance(cells, list) else []
+    return design_note(Path(quest_root)) if starts else ""
 
 
 def write(quest_root: Path, protocol: dict[str, Any] | None, judged: list[dict[str, Any]] | None = None,
