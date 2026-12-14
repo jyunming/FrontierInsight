@@ -325,6 +325,9 @@ class Value:
     numbers: list[float] = field(default_factory=list)
     inputs: dict[str, Any] = field(default_factory=dict)
     bare: str = ""  # the value alone, with none of the words that qualify it: what goes inside math or code
+    #: The words that qualify the value, which FI writes after the math span the bare value stands in (never inside it):
+    #: what a declared largest's value says beside it, its interval, its "at least" or the higher designs found.
+    after: str = ""
 
     @property
     def filled(self) -> bool:
@@ -1538,8 +1541,8 @@ def _extreme_measured(entry: dict[str, Any], kind: str, many: bool, percent: boo
     left = _extremes.unrecorded_words(entry)
     if entry["how"] == "split":
         higher = _higher_words(entry, percent)
-        if higher:
-            note = " for the design picked on the selection sample; " + higher + (f"; {left}" if left else "")
+        if higher:  # in parentheses, as every note: the writer's next words never read as the last design's
+            note = " (for the design picked on the selection sample; " + higher + (f"; {left}" if left else "") + ")"
         else:
             note = f" ({left})" if left else ""
         return Measured(entry["value"], "interval", entry["low"], entry["high"],
@@ -1623,7 +1626,9 @@ def _extreme_value(rec: Records, key: Key) -> Measured | None:
         left = _extremes.unrecorded_words({"unrecorded": [c for g in groups for c in g.get("unrecorded") or []],
                                            "m": sum(int(g.get("m") or 0) for g in groups)})
         said += [left] if left else []
-        said += [h for g in groups if (h := _higher_words(g, key.percent))]
+        # the higher designs of every setting in one phrase, named up to the cap of core.extremes.higher_words in all
+        higher = _higher_words({"kind": kind, "beyond": [c for g in groups for c in g.get("beyond") or []]}, key.percent)
+        said += [higher] if higher else []
         return Measured(min(xs), "plain", parts=[min(xs), max(xs)], note=f" ({'; '.join(said)})" if said else "")
     raise _Unfilled(f"{key.reducer} does not apply to the {kind} of several candidates")
 
@@ -2016,16 +2021,20 @@ def _resolve(text: str, rec: Records | None, prose: bool = False, typed_stop: bo
         if not key.reducer and key.op != VS and any(p.kind == "each" for p in key.where.values()):
             raise _Unfilled("=each keeps settings apart for a reducer (min, max, range, ...); this key has none")
         if key.metric in rec.extremes() and (extreme := _extreme_value(rec, key)) is not None:
-            how = key.reducer if key.reducer in ("range",) and extreme.parts else ""
-            if how:
-                out = " to ".join(sig(x * (100.0 if key.percent else 1.0), 4) + ("%" if key.percent else "")
-                                  for x in extreme.parts)
+            percent = key.percent and extreme.kind != "words"
+            if key.reducer == "range" and extreme.parts:
+                bare = " to ".join(sig(x * (100.0 if key.percent else 1.0), 4) + ("%" if key.percent else "")
+                                   for x in extreme.parts)
+                out = bare + extreme.note
             else:
-                out = fmt(extreme, key.form, key.percent and extreme.kind != "words")
-            out += extreme.note
+                bare = fmt(extreme, key.form, percent, bare=True)
+                out = fmt(extreme, key.form, percent) + extreme.note
             numbers = extreme.parts or [extreme.value] + ([extreme.lower, extreme.upper] if extreme.lower is not None else [])
-            return Value(shown, out + _design_tail(rec, key), numbers=numbers, inputs=_inputs(rec, key),
-                         bare=out if how else fmt(extreme, key.form, key.percent and extreme.kind != "words", bare=True))
+            # inside math the number stands alone and what qualifies it (its interval, "at least", the higher designs
+            # found) follows the math: a declared largest never reads as the largest found without its words
+            return Value(shown, out + _design_tail(rec, key), numbers=numbers, bare=bare,
+                         inputs=_inputs(rec, key) | ({"note": extreme.note.strip()} if extreme.note else {}),
+                         after=out[len(bare):] if out.startswith(bare) else extreme.note)
         if key.op == VS:
             words, nums = _versus(rec, key)
             return Value(shown, words + _design_tail(rec, key), numbers=nums, inputs=_inputs(rec, key))
@@ -2093,6 +2102,18 @@ def own_sentence(text: str, start: int, end: int) -> tuple[bool, bool]:
     return (not rest or (after[:1] in " 	" and rest[0].isupper())), False
 
 
+def span_text(math: str, values: list[Value]) -> str:
+    """What FI writes for the math span ``math`` whose keys ``values`` fill, in order: the math with each value bare, then
+    the words that qualify any of them (:attr:`Value.after`) after the math, never inside it. With several such values
+    each one's words follow its own number, so no word reads as another value's."""
+    it = iter(values)
+    filled = _PLACEHOLDER.sub(lambda _k: (lambda v: v.bare or v.text)(next(it)), math)
+    said = [v for v in values if v.after]
+    if len(said) == 1:
+        return filled + said[0].after
+    return filled + (" (" + "; ".join(v.bare + v.after for v in said) + ")" if said else "")
+
+
 def fill_values(markdown: str, rec: Records | None, plain: Any = None, span_of: Any = None) -> tuple[str, list[Value]]:
     """``markdown`` with every ``{{v:...}}`` filled and wrapped in its marker, and each key's :class:`Value`. ``plain``:
     a function of a text offset that says the key sits where no reader sees a marker as markup (math, code); its value is
@@ -2106,6 +2127,11 @@ def fill_values(markdown: str, rec: Records | None, plain: Any = None, span_of: 
         values.append(value)
         return value.bare or value.text
 
+    def fill_span(math: str) -> str:
+        filled = [resolve(k.group(1), rec) for k in _PLACEHOLDER.finditer(math)]
+        values.extend(filled)
+        return span_text(math, filled)
+
     # A {{calc:...}} turned into its key keeps the length a caller's ``plain`` offsets were taken at only when none is
     # typed, so the caller makes the keys first (core/paper_facts.py:render); here they are made for any other caller.
     text = keyed_calcs(markdown)
@@ -2118,7 +2144,7 @@ def fill_values(markdown: str, rec: Records | None, plain: Any = None, span_of: 
             span = span_of(m.start()) if span_of is not None else None
             if span and "-->" not in text[span[0]:span[1]]:
                 a, b = span
-                out += [text[pos:a], SPAN_OPEN.format(original=text[a:b]), _PLACEHOLDER.sub(bare, text[a:b]), SPAN_CLOSE]
+                out += [text[pos:a], SPAN_OPEN.format(original=text[a:b]), fill_span(text[a:b]), SPAN_CLOSE]
                 pos = b
             else:
                 out += [text[pos:m.start()], bare(m)]
@@ -2760,8 +2786,7 @@ def verify_marks(markdown: str, rec: Records | None) -> MarkCheck:
             if shown != _PLACEHOLDER.sub(lambda k: NOT_RECORDED, original):
                 out.unverified.append({"key": original, "text": shown, "why": bad.hit.reason if bad.hit else ""})
             return m.group(0)
-        it = iter(values)
-        want = _PLACEHOLDER.sub(lambda _k: (lambda v: v.bare or v.text)(next(it)), keyed_calcs(original))
+        want = span_text(keyed_calcs(original), values)
         if want == shown:
             return m.group(0)
         out.repaired.append({"key": original, "was": shown, "now": want})

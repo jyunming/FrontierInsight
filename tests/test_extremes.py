@@ -233,6 +233,9 @@ class _Line:
     def set_gid(self, gid):
         self.gid = gid
 
+    def get_color(self):
+        return "C0"
+
 
 class _Axes:
     def __init__(self):
@@ -296,3 +299,34 @@ def test_draw_marks_the_higher_designs_found_beside_the_split_pick(tmp_path):
             assert marks == [], "no candidate is confirmed above the pick: nothing is marked"
         else:
             assert [[m[1], [pytest.approx(y) for y in m[2]]] for m in marks] == [marked]
+
+
+def test_draw_gives_each_higher_mark_its_series_colour_and_leaves_the_next_series_colour_alone(tmp_path):
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    raw = tmp_path / "raw"
+    raw.mkdir()
+    cells = []
+    for method in ("plain", "tuned"):
+        for t in (300, 350):
+            metrics = {"peak_yield": _metric([5.00, 5.60]), "peak_yield_error": _metric([0.05, 0.01]),
+                       "pick_value": _metric([6.0, 5.5])}
+            cells.append(_cell({"temperature": t, "method": method}, metrics))
+    (raw / "trials.json").write_text(json.dumps({"cells": cells}), encoding="utf-8")
+    protocol = _protocol(select_by="pick_value", grid={"temperature": [300, 350], "method": ["plain", "tuned"]})
+    path = extremes.write(raw / "trials.json", protocol)
+    fig, ax = plt.subplots()
+    try:
+        drawn = extremes.draw(ax, "peak_yield", x="temperature", path=str(path))
+        series = [d for d in drawn if not str(d.get_label()).startswith("higher")]
+        marks = [d for d in drawn if str(d.get_label()).startswith("higher")]
+        assert len(series) == 2 and len(marks) == 2
+        cycle = plt.rcParams["axes.prop_cycle"].by_key()["color"]
+        # the second series keeps the second colour of the cycle: a mark takes no colour from it
+        assert [s.get_color() for s in series] == cycle[:2]
+        # each mark is drawn in its own series' colour
+        assert [m.get_color() for m in marks] == [s.get_color() for s in series]
+    finally:
+        plt.close(fig)

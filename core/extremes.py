@@ -558,8 +558,10 @@ def draw(ax, metric, x, path=None, **style):
         marks = higher_points(points)
         if marks:  # a design found with a confirmed value past the pick: marked, so the pick never reads as the best found
             word = HIGHER_LABEL if entry.get("kind") == "largest" else HIGHER_LABEL.replace("higher", "lower", 1)
+            # in its series' colour, given outright: a mark takes no colour from the cycle, so the next series keeps its own
             mark = ax.plot([p[0] for p in marks], [p[1] for p in marks], marker="o", linestyle="none",
-                           markerfacecolor="none", label=word + (f" ({label})" if label else ""))[0]
+                           markerfacecolor="none", color=line.get_color(),
+                           label=word + (f" ({label})" if label else ""))[0]
             mark.set_gid(GID_PREFIX + metric)
             drawn.append(mark)
     return drawn

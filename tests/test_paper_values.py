@@ -871,8 +871,8 @@ def test_a_plain_key_on_a_declared_largest_reads_fis_value_not_the_mean() -> Non
     assert got.numbers[0] == pytest.approx(2.0 - 1.95996 * 0.01, abs=1e-4)
     split = pv.resolve("{{v:peak_yield @ temperature=300}}", _top_records(select_by=True))
     # the candidate picked on the separate sample, with its interval; run 1's design is confirmed above it and named
-    assert split.text == ("1.000 (95% CI 0.980 to 1.020) for the design picked on the selection sample; higher, among the "
-                          "designs found: 2.000 at temperature = 300, run 1"), split.text
+    assert split.text == ("1.000 (95% CI 0.980 to 1.020) (for the design picked on the selection sample; higher, among the "
+                          "designs found: 2.000 at temperature = 300, run 1)"), split.text
 
 
 def test_reducers_on_a_declared_largest_read_fis_values() -> None:
@@ -916,7 +916,7 @@ def test_a_key_naming_one_value_of_the_axis_a_largest_is_over_reads_fis_value_ov
     assert top.text.startswith("at least 2.3") and "of 4 candidates" in top.text, "over the methods: FI's value"
     # with the plan's selection sample, the pick among that method's candidates is made on it
     split = pv.resolve("{{v:peak_yield @ temperature=300, method=plain}}", _two_methods(select_by=True))
-    assert split.text.startswith("1.000 (95% CI 0.980 to 1.020) for the design picked on the selection sample;"), split.text
+    assert split.text.startswith("1.000 (95% CI 0.980 to 1.020) (for the design picked on the selection sample;"), split.text
     assert "higher, among the designs found: 1.400 at method = plain, run 1" in split.text, split.text
     # | max and | range over the other settings read the same candidates
     assert pv.resolve("{{v:peak_yield @ temperature=each, method=plain | max}}", rec).text.startswith("at least 1.38")
@@ -949,7 +949,7 @@ def _split_records(second: float) -> pv.Records:
 
 def test_a_split_pick_names_the_higher_designs_found_beside_its_value() -> None:
     got = pv.resolve("{{v:peak_yield @ temperature=300}}", _split_records(5.60))
-    assert got.filled and got.text.startswith("5.000 (95% CI 4.902 to 5.098) for the design picked on the selection sample")
+    assert got.filled and got.text.startswith("5.000 (95% CI 4.902 to 5.098) (for the design picked on the selection sample")
     assert "higher, among the designs found: 5.600 at temperature = 300, run 1" in got.text, got.text
     level = pv.resolve("{{v:peak_yield @ temperature=300}}", _split_records(5.01))
     assert level.text == "5.000 (95% CI 4.902 to 5.098)", "no candidate is confirmed above the pick: nothing more is said"
@@ -985,3 +985,76 @@ def test_undeclared_keys_keep_their_values_beside_a_declared_largest() -> None:
     plain = pv.from_cells(rec.cells, {"grid": {"temperature": [300, 350]}})
     assert pv.resolve("{{v:peak_yield @ temperature=300}}", plain).text.startswith("1.5")
     assert pv.resolve("{{v:peak_yield @ temperature=each | max}}", plain).text.startswith("3.5")
+
+
+# --- a declared largest inside math, and the words beside a split pick ------------------------------------------------
+
+_SPLIT_NOTE = ("(for the design picked on the selection sample; higher, among the designs found: 5.600 at temperature = 300, "
+               "run 1)")
+
+
+def _split_settings(n: int) -> pv.Records:
+    # At every setting the pick (run 0) is 5.00 +- 0.05 and run 1's design is confirmed above it at 5.60.
+    temps = [300 + 10 * i for i in range(n)]
+    cells = [{"cell": {"temperature": t}, "key": f"temperature={t}",
+              "metrics": {"peak_yield": {"values": [5.00, 5.60], "trials": [0, 1]},
+                          "peak_yield_error": {"values": [0.05, 0.01], "trials": [0, 1]},
+                          "peak_yield_design_steps": {"values": [3.0, 7.0], "trials": [0, 1]},
+                          "pick_value": {"values": [6.0, 5.5], "trials": [0, 1]}}} for t in temps]
+    spec = {"id": "peak_yield", "kind": "largest", "over": ["run"], "estimand": "e", "unit": "u", "select_by": "pick_value"}
+    return pv.from_cells(cells, {"grid": {"temperature": temps}, "metrics": [spec]})
+
+
+def test_the_split_note_is_in_parentheses_so_the_next_clause_cannot_attach_to_the_last_design_named() -> None:
+    got = pv.resolve("{{v:peak_yield @ temperature=300}}", _split_records(5.60))
+    assert got.text == "5.000 (95% CI 4.902 to 5.098) " + _SPLIT_NOTE, got.text
+
+
+def _math_checks(tmp_path: Path, md: str, rec: pv.Records) -> str:
+    """The rendered paper, after checking that the next render, the mark check and the typed-number check all keep it."""
+    from core import paper_facts as pf
+    out = pf.render(md, tmp_path, records=rec).text
+    assert pf.render(out, tmp_path, records=rec).text == out, "the next render gives the same paper"
+    assert pf.to_placeholders(out) == md, "the keys come back exactly as written"
+    check = pv.verify_marks(out, rec)
+    assert check.repaired == [] and check.unverified == [], (check.repaired, check.unverified)
+    assert pf.untraced_typed(out, None, "") == [], "FI's own words after the math are not typed numbers"
+    return pv.without_marks(out)
+
+
+def test_a_split_pick_inside_math_keeps_the_number_typeset_and_its_words_follow_the_math(tmp_path: Path) -> None:
+    text = _math_checks(tmp_path, "The largest yield is $y_{max} = {{v:peak_yield @ temperature=300}}$ here.",
+                        _split_records(5.60))
+    assert text == ("The largest yield is $y_{max} = 5.000$ (95% CI 4.902 to 5.098) " + _SPLIT_NOTE + " here."), text
+    # display math: the words follow the closing delimiters, never inside them
+    shown = _math_checks(tmp_path, "The largest yield is\n\n$$y_{max} = {{v:peak_yield @ temperature=300}}$$\n",
+                         _split_records(5.60))
+    assert "$$y_{max} = 5.000$$ (95% CI 4.902 to 5.098) " + _SPLIT_NOTE in shown, shown
+
+
+def test_an_at_least_value_inside_math_keeps_how_it_was_found_after_the_math(tmp_path: Path) -> None:
+    text = _math_checks(tmp_path, "So $y = {{v:peak_yield @ temperature=300}}$.", _top_records())
+    assert text.startswith("So $y = at least 1.98") and text.endswith("$ (the largest of 2 candidates judged together)."), text
+
+
+def test_two_declared_largest_keys_in_one_math_span_each_say_their_words_by_their_value(tmp_path: Path) -> None:
+    rec = _split_settings(2)
+    text = _math_checks(tmp_path, "Here $a = {{v:peak_yield @ temperature=300}}, b = {{v:peak_yield @ temperature=310}}$.",
+                        rec)
+    math, _, after = text.partition("$ ")
+    assert math == "Here $a = 5.000, b = 5.000", text
+    first, second = after.index("temperature = 300, run 1"), after.index("temperature = 310, run 1")
+    assert first < second and after.count("95% CI 4.902 to 5.098") == 2, text
+
+
+def test_a_range_of_a_split_pick_names_the_higher_designs_once_and_capped_and_inside_math_only_a_to_b(tmp_path: Path) -> None:
+    from core import extremes
+    rec = _split_settings(8)
+    spread = pv.resolve("{{v:peak_yield @ temperature=each | range}}", rec)
+    assert spread.text.count("higher, among the designs found") == 1, spread.text
+    assert spread.text.count(" at temperature = ") == extremes.HIGHER_NAMED, spread.text
+    assert spread.text.endswith(f", and {8 - extremes.HIGHER_NAMED} more)"), spread.text
+    assert spread.bare == "5.000 to 5.000", spread.bare
+    text = _math_checks(tmp_path, "The range is $r = {{v:peak_yield @ temperature=each | range}}$.", rec)
+    assert text.startswith("The range is $r = 5.000 to 5.000$ (higher, among the designs found: 5.600 at temperature = 300"), text
+    assert text.count("higher, among the designs found") == 1, text
