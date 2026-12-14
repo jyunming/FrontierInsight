@@ -2184,7 +2184,10 @@ def stamp_stored(quest_root: Path, protocol: Any, design: dict[str, Any] | None 
         block = _plan.normalize(block_of(protocol))[0] or block_of(protocol) or {}
         if not (isinstance(block.get("grid"), dict) and block["grid"]):
             return False
-        summary = json.loads((Path(quest_root) / _trials.RAW_DIRNAME / _trials.SUMMARY_NAME).read_text(encoding="utf-8"))
+        summary_path = Path(quest_root) / _trials.RAW_DIRNAME / _trials.SUMMARY_NAME
+        if not summary_path.is_file():
+            return False  # no trial record (yet): nothing to stamp, and nothing to say at every write
+        summary = json.loads(summary_path.read_text(encoding="utf-8"))
         top = [c for c in (summary.get("cells") or []) if isinstance(c, dict) and c.get("level") is None
                and isinstance(c.get("cell"), dict)] if isinstance(summary, dict) else []
         if not top or any(isinstance(c.get(_search.DESIGN_FROM), dict) for c in top):
@@ -2193,6 +2196,10 @@ def stamp_stored(quest_root: Path, protocol: Any, design: dict[str, Any] | None 
             rec = json.loads((Path(quest_root) / _search.AT_BEST_RECORD).read_text(encoding="utf-8"))
         except (OSError, ValueError):
             rec = None
+        if isinstance(rec, dict) and rec.get("done") and rec.get("trials_sha256") != _sha(summary_path.read_bytes()):
+            if log is not None:  # as the kept pass of run_at_best: a finished pass of another trial record is not this one's
+                log.info("[optimise] the stored pass at the best design is of another trial record: its rows are left unstamped")
+            return False
         return _restamp(quest_root, rec if isinstance(rec, dict) else None, block, watched_results(protocol, design), log)
     except Exception as exc:  # noqa: BLE001 -- the record stays as it is; its tables still open with which design
         if log is not None:

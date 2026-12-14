@@ -4,7 +4,8 @@ core/optimise_search.py ``design_from`` stamps every entry of ``raw/trials.json`
 with ``design_from``: ``start`` (the starting design, and why), ``best`` (the best design found for its alternative),
 ``scanned`` (the coarse scan maps the design itself) or ``code`` (the code read none of the design variables FI passed in).
 The labels FI composes (the asked-results table, the per-setting tables, a value's tail, an FI-drawn figure's labels and a
-free figure's caption) take their words from it, never from the plan's text. Neutral toy simulations."""
+free figure's caption) take their words from it; FI's design words are added after the plan's name of the result, which is
+kept as the plan wrote it. Neutral toy simulations."""
 from __future__ import annotations
 
 import hashlib
@@ -602,3 +603,72 @@ async def test_a_pass_cut_by_the_clock_or_stopped_by_an_error_puts_the_scan_back
         top = _top(root / "raw" / "trials.json")
         assert {c[osearch.DESIGN_FROM]["at"] for c in top} == {"start"} and {c[osearch.DESIGN_FROM]["why"] for c in top} == {why}
         assert all(c["cell"]["x"] == 0.0 for c in top), "the scan's rows were put back"
+
+
+def test_a_keyword_read_and_a_levels_read_are_kept_like_a_positional_one() -> None:
+    from core.analysis_figures import _BodyReads
+
+    class Table:
+        def mean(self, name, key):
+            return 1.0
+
+        def paired(self, name_a, name_b, key):
+            return []
+
+        def levels(self, name, factor, key, **fixed):
+            return {}
+
+    reads = _BodyReads(Table())
+    reads.mean(name="f", key="k=1")
+    reads.mean("g", key="k=2")
+    reads.paired(name_a="f", name_b="g", key="k=3")
+    reads.levels("h", "k", "k=4")
+    reads.levels(name="i", factor="k", key="k=5")
+    assert reads._fi_read_at == {"f": {"k=1", "k=3"}, "g": {"k=2", "k=3"}, "h": {"k=4"}, "i": {"k=5"}}
+
+
+def test_a_figure_that_reads_by_keyword_only_the_rows_at_the_best_design_says_so(tmp_path: Path, frame_table: Path) -> None:
+    import types
+
+    from core import analysis_figures as af
+    from fi_frame import Table
+
+    table = Table(_shape_cells({"cup": "best", "mug": "start"}), ["f"])
+
+    def body(fig, t):
+        fig.line(0, "cup", [1.0, 2.0, 3.0], [t.mean(name="f", key=f"scale={s},shape=cup") for s in (1.0, 2.0, 3.0)], "f")
+
+    spec = {"id": "g", "file": "g.png", "panels": 1, "x": "scale", "series": "shape", "shows": ["f"],
+            "settings": {"scale": [1.0, 2.0, 3.0], "shape": ["cup", "mug"]},
+            "result_info": {"f": {"description": "The cost of the design", "unit": "run"}}}
+    out = af.run_figures([spec], types.SimpleNamespace(figure_g=body), table, str(tmp_path / "figures"))[0]
+    assert out["status"] == "ok", out
+    label = json.loads((frame_table / "g.calls.json").read_text(encoding="utf-8"))["panels"][0]["y"]["label"]
+    assert label == "The cost of the design (run), at the best design found for shape = cup", label
+
+
+def test_a_finished_record_of_another_trial_record_stamps_nothing(tmp_path: Path, caplog) -> None:
+    import logging
+
+    rows = [{"cell": {"scale": 1.0, "mesh": 0.5, "shape": s, **START}, "alternative": {"shape": s}, "at": "best"}
+            for s in ("cup", "mug")]
+    root, protocol = _stored_quest(tmp_path, None)
+    (root / ".fi" / "optimisation").mkdir(parents=True)
+    (root / osearch.AT_BEST_RECORD).write_text(json.dumps({"done": True, "rows": rows, "trials_sha256": "0" * 64}),
+                                               encoding="utf-8")
+    before = (root / "raw" / "trials.json").read_bytes()
+    with caplog.at_level(logging.INFO):
+        assert optimise.stamp_stored(root, protocol, None, logging.getLogger("stale")) is False
+    assert (root / "raw" / "trials.json").read_bytes() == before
+    assert not any(isinstance(c.get(osearch.DESIGN_FROM), dict) for c in _top(root / "raw" / "trials.json"))
+    assert sum(1 for r in caplog.records if r.name == "stale") == 1
+
+
+def test_a_missing_trial_record_is_no_warning(tmp_path: Path, caplog) -> None:
+    import logging
+
+    root, protocol = _stored_quest(tmp_path, None)
+    (root / "raw" / "trials.json").unlink()
+    with caplog.at_level(logging.WARNING):
+        assert optimise.stamp_stored(root, protocol, None, logging.getLogger("missing")) is False
+    assert not caplog.records

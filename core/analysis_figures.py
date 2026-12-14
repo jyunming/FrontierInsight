@@ -335,10 +335,12 @@ class _BodyReads:
     read it at), so FI words the figure from the rows its body read, not from every row of the study, nor from the rows
     FI's own check of the drawn values looked at (a read from the drawing calls' file, :data:`_FRAME_FILES`, is not kept)."""
 
-    #: The reads of one result at one setting (``name, key``), and of two results at one setting (``name_a, name_b, key``).
+    #: The reads of one result at one setting (``name, key``), of two results at one setting (``name_a, name_b, key``) and
+    #: of the levels of a factor of one result at one setting (``name, factor, key``).
     ONE = frozenset({"values", "trials", "sd", "quantile", "n", "mean", "interval", "coverage", "bias", "bias_dropped",
-                     "level_means", "level_rows", "per_level", "undefined"})
+                     "level_means", "level_rows", "per_level", "undefined", "levels"})
     TWO = frozenset({"paired", "correlation"})
+    _NAMES = ("name", "name_a", "name_b")
 
     def __init__(self, table: Any) -> None:
         object.__setattr__(self, "_fi_table", table)
@@ -350,11 +352,15 @@ class _BodyReads:
             return got
         at = self._fi_read_at
         two = name in self.TWO
+        params = ("name_a", "name_b", "key") if two else ("name", "factor", "key") if name == "levels" else ("name", "key")
 
         def read(*args: Any, **kwargs: Any) -> Any:
             caller = os.path.basename(sys._getframe(1).f_code.co_filename)
-            names, key = (args[:2], args[2:3]) if two else (args[:1], args[1:2])
-            key = key[0] if key else kwargs.get("key")
+            # A read by keyword is a read like a positional one. The table's reads are wrapped (``*args``), so the signature
+            # cannot name the arguments: they are named here, in the order the table's reads take them.
+            bound = dict(zip(params, args))
+            bound.update(kwargs)
+            names, key = [bound[n] for n in self._NAMES if n in bound], bound.get("key")
             if key is not None and caller not in _FRAME_FILES:
                 for one in names:
                     at.setdefault(str(one), set()).add(str(key))
