@@ -16,7 +16,7 @@ what the number actually estimates, and what one independent observation is -- a
 without saying what it is an estimator *of* is refused, the same as a protocol missing any other thing a gate needs. ``kind`` is
 ``proportion`` (a probability from trials that succeed or fail) or ``mean``; ``largest`` / ``smallest`` (the extreme of several
 candidates, with ``over`` naming what they are and an optional ``select_by``) is declared, but FI does not compute the extreme
-itself yet (the estimators below treat it as a mean). ``cluster`` names a list in ``RESULT_JSON`` aligned
+itself yet (the estimators below read every kind but ``proportion`` as a mean). ``cluster`` names a list in ``RESULT_JSON`` aligned
 with the values that gives each observation's cluster (``true`` means ``<id>_clusters``). ``paired`` says trial *i* of every
 setting used the same random numbers, so the settings are compared trial by trial. ``family`` is the set of comparisons a
 multiplicity correction covers.
@@ -448,11 +448,18 @@ def multiplier_unstated(protocol: dict[str, Any] | None) -> list[str]:
     return out
 
 
+#: The optional parts of a metric that :func:`repair_parts` leaves off, rather than the metric, when they cannot be read.
+#: Tried in this order, so a largest keeps its `over` when only its `select_by` or its `known_value` is at fault.
+_PARTS_LEFT_OFF = (("select_by",), ("over", "select_by"), ("known_value", "undefined_when"),
+                   ("known_value", "undefined_when", "select_by"), ("known_value", "undefined_when", "over", "select_by"))
+
+
 def repair_parts(metrics: Any) -> tuple[list[dict[str, Any]], list[tuple[str, str, str]], list[str]]:
     """``(the specs that pass, the metrics kept without a part, a sentence per metric left out)``: :func:`normalize`
     entry by entry, for a draft. A live plan declared one metric of a kind FI has no estimator for (`count`) beside valid
-    ones, and the strict check threw the whole list away with it. A metric whose ``known_value`` or ``undefined_when``
-    could not be read stays without that part; it is listed as ``(id, the parts left off, why)``, not as left out."""
+    ones, and the strict check threw the whole list away with it. A metric whose ``known_value``, ``undefined_when``,
+    ``over`` or ``select_by`` could not be read stays without that part (a mean that says what it is ``over`` stays a
+    mean); it is listed as ``(id, the parts left off, why)``, not as left out."""
     if isinstance(metrics, dict):
         metrics = [metrics]
     if not isinstance(metrics, list):
@@ -466,14 +473,16 @@ def repair_parts(metrics: Any) -> tuple[list[dict[str, Any]], list[tuple[str, st
     ]
     for item in ordered:
         clean, why = normalize(kept + [item])
-        if clean is None and isinstance(item, dict) and any(k in item for k in ("known_value", "undefined_when")):
-            # the metric stands without the part that could not be read; that part is said
-            bare = {k: v for k, v in item.items() if k not in ("known_value", "undefined_when")}
-            again, _ = normalize(kept + [bare])
+        for off in _PARTS_LEFT_OFF if clean is None and isinstance(item, dict) else ():
+            # the metric stands without the parts that could not be read, the fewest that let it stand; they are said
+            if not any(k in item for k in off):
+                continue
+            again, _ = normalize(kept + [{k: v for k, v in item.items() if k not in off}])
             if again is not None:
-                parts = " and ".join(f"`{k}`" for k in ("known_value", "undefined_when") if k in item)
+                parts = " and ".join(f"`{k}`" for k in off if k in item)
                 partial.append((str(item.get("id", "")), parts, why or ""))
                 clean = again
+                break
         if clean is None:
             dropped.append(why or "a `protocol.metrics` entry could not be checked")
         else:

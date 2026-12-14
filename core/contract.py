@@ -90,7 +90,8 @@ class Result(_Strict):
     #: The names of the known-answer checks whose measure is this result (whatever its role): FI's own measurement of
     #: each is in its record, beside what the simulation returned.
     measured_by: tuple[str, ...] = ()
-    kind: Literal["mean", "proportion"] = "mean"
+    #: ``largest`` / ``smallest``: the extreme of several candidates (core/metric_spec.py ``EXTREME_KINDS``).
+    kind: Literal["mean", "proportion", "largest", "smallest"] = "mean"
     estimand: str = ""
     observation: str = ""  # what one independent observation is (one trial, one cluster)
     unit: str = ""  # the physical unit of the value, if any

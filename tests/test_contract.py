@@ -228,3 +228,14 @@ def test_the_quantity_of_a_special_case_check_is_still_the_result_but_a_violatio
                          "oracles": [{"name": "limit", "kind": "special_case", "measure": "gain"},
                                      {"name": "agree", "kind": "second_implementation", "measure": "gap"}]})
     assert roles == {"gain": "result", "gap": "diagnostic", "rate": "result"}
+
+
+def test_a_largest_declared_in_the_plan_stays_a_result_of_the_contract() -> None:
+    """The contract read a result's kind as `mean` or `proportion` only, so a plan's `largest` metric was left out of the
+    study with a gap ("could not be read")."""
+    plan = _old_plan()
+    plan["protocol"]["metrics"].append({"id": "peak_spread", "kind": "largest", "over": ["run"],
+                                        "estimand": "largest spread over the runs", "unit": "a run"})
+    c = C.from_design(plan)
+    assert {r.id: r.kind for r in c.results}.get("peak_spread") == "largest"
+    assert not any("peak_spread" in g for g in c.gaps)

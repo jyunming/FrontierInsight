@@ -141,6 +141,13 @@ def test_a_largest_survives_the_plan_and_one_without_over_is_left_out_alone() ->
     mean = {"id": "p", "kind": "mean", **_ESTIMAND_UNIT}
     kept, partial, dropped = ms.repair_parts([mean, {**_PEAK, "kind": "largest"}])
     assert kept == [mean] and partial == [] and len(dropped) == 1 and "needs `over`" in dropped[0]
+    # a mean that says what it is `over` stays a mean, without it; a largest keeps its `over` when only `select_by` is at fault
+    kept, partial, dropped = ms.repair_parts([{**mean, "over": ["run"]}, {**_PEAK, "kind": "largest", "over": ["run"], "select_by": 4}])
+    assert kept == [mean, {**_PEAK, "kind": "largest", "over": ["run"]}] and dropped == []
+    assert [(i, p) for i, p, _why in partial] == [("p", "`over`"), ("peak_load", "`select_by`")]
+    # a part the old repair left off is still left off alone
+    kept, partial, dropped = ms.repair_parts([{**_PEAK, "kind": "largest", "over": ["run"], "undefined_when": 3}])
+    assert kept == [{**_PEAK, "kind": "largest", "over": ["run"]}] and [p for _i, p, _w in partial] == ["`undefined_when`"]
 
 
 def test_a_largest_is_not_read_as_a_mean_or_a_proportion_over_every_run() -> None:
