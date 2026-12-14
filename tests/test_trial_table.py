@@ -275,3 +275,28 @@ def test_the_method_words_of_a_declared_largest_say_the_candidates_left_out_for_
     entry = {"how": "at_least", "m": 1, "unrecorded": [{"runs": [1]}]}
     assert "1 of 2 candidates had no recorded error and were not judged" in trial_table.how_words(entry)
     assert "not judged" not in trial_table.how_words({"how": "at_least", "m": 1, "unrecorded": []})
+
+
+def _split_cells(second: float) -> list[dict[str, Any]]:
+    # The pick (run 0, picked on the selection sample) is 5.00 +- 0.05; at 5.60 +- 0.01 run 1's design is confirmed above
+    # the pick's interval, at 5.01 it is level with it.
+    return [{"cell": {"temperature": 300}, "key": "temperature=300", "planned": 2, "ok": 2, "failed": 0,
+             "metrics": {"peak_yield": {"values": [5.00, second], "trials": [0, 1]},
+                         "peak_yield_error": {"values": [0.05, 0.01], "trials": [0, 1]},
+                         "peak_yield_design_steps": {"values": [3.0, 7.0], "trials": [0, 1]},
+                         "pick_value": {"values": [6.0, 5.5], "trials": [0, 1]}}}]
+
+
+_SPLIT_PLAN = {"grid": {"temperature": [300, 350]},
+               "metrics": [{"id": "peak_yield", "kind": "largest", "over": ["run"], "estimand": "e", "unit": "u",
+                            "select_by": "pick_value"}]}
+
+
+def test_the_table_names_the_higher_designs_found_beside_a_split_pick(tmp_path: Path) -> None:
+    root = _write_cells(tmp_path / "p2", _split_cells(5.60))
+    row = _row(trial_table.rows(root, protocol=_SPLIT_PLAN), "temperature=300", "peak_yield")
+    assert row["mean"] == pytest.approx(5.00)
+    assert "higher, among the designs found: 5.6 at temperature=300, run 1" in row["method"], row["method"]
+    assert "5.6 at temperature=300" in trial_table.markdown(trial_table.rows(root, protocol=_SPLIT_PLAN))
+    level = _write_cells(tmp_path / "n2", _split_cells(5.01))
+    assert "higher" not in _row(trial_table.rows(level, protocol=_SPLIT_PLAN), "temperature=300", "peak_yield")["method"]

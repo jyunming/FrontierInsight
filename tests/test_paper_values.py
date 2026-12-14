@@ -870,7 +870,9 @@ def test_a_plain_key_on_a_declared_largest_reads_fis_value_not_the_mean() -> Non
     assert got.filled and got.text.startswith("at least 1.98") and "of 2 candidates" in got.text
     assert got.numbers[0] == pytest.approx(2.0 - 1.95996 * 0.01, abs=1e-4)
     split = pv.resolve("{{v:peak_yield @ temperature=300}}", _top_records(select_by=True))
-    assert split.text == "1.000 (95% CI 0.980 to 1.020)", "the candidate picked on the separate sample, with its interval"
+    # the candidate picked on the separate sample, with its interval; run 1's design is confirmed above it and named
+    assert split.text == ("1.000 (95% CI 0.980 to 1.020) for the design picked on the selection sample; higher, among the "
+                          "designs found: 2.000 at temperature = 300, run 1"), split.text
 
 
 def test_reducers_on_a_declared_largest_read_fis_values() -> None:
@@ -880,7 +882,8 @@ def test_reducers_on_a_declared_largest_read_fis_values() -> None:
     spread = pv.resolve("{{v:peak_yield @ temperature=each | range}}", rec)
     assert spread.text == "1.980 to 3.980 (at least, in each setting)"
     where = pv.resolve("{{v:peak_yield @ temperature=each | argmax}}", rec)
-    assert where.text == "at temperature = 350 (picked on the same data)"
+    assert where.text == ("at temperature = 350 (the largest of 4 candidates judged together over the settings; picked on "
+                          "the same data)"), where.text
     assert not pv.resolve("{{v:peak_yield @ temperature=each | min}}", rec).filled
     assert not pv.resolve("{{v:peak_yield:sd @ temperature=300}}", rec).filled
     assert pv.resolve("{{v:peak_yield:n @ temperature=300}}", rec).text == "2"
@@ -913,7 +916,8 @@ def test_a_key_naming_one_value_of_the_axis_a_largest_is_over_reads_fis_value_ov
     assert top.text.startswith("at least 2.3") and "of 4 candidates" in top.text, "over the methods: FI's value"
     # with the plan's selection sample, the pick among that method's candidates is made on it
     split = pv.resolve("{{v:peak_yield @ temperature=300, method=plain}}", _two_methods(select_by=True))
-    assert split.text == "1.000 (95% CI 0.980 to 1.020)", split.text
+    assert split.text.startswith("1.000 (95% CI 0.980 to 1.020) for the design picked on the selection sample;"), split.text
+    assert "higher, among the designs found: 1.400 at method = plain, run 1" in split.text, split.text
     # | max and | range over the other settings read the same candidates
     assert pv.resolve("{{v:peak_yield @ temperature=each, method=plain | max}}", rec).text.startswith("at least 1.38")
     # the record's n still counts that method's runs
@@ -929,6 +933,44 @@ def test_a_declared_largest_says_the_candidates_left_out_for_no_recorded_error()
     got = pv.resolve("{{v:peak_yield @ temperature=300}}", pv.from_cells(cells, {"grid": {"temperature": [300]}, "metrics": [spec]}))
     assert got.text.startswith("at least 0.98"), got.text
     assert "one candidate judged" in got.text and "1 of 2 candidates had no recorded error" in got.text, got.text
+
+
+def _split_records(second: float) -> pv.Records:
+    # The pick (run 0, picked on the selection sample) is 5.00 +- 0.05; run 1 ran another design. At 5.60 +- 0.01 its
+    # confirmed value is above the pick's interval (P2); at 5.01 it is level with it (N2).
+    cells = [{"cell": {"temperature": 300}, "key": "temperature=300",
+              "metrics": {"peak_yield": {"values": [5.00, second], "trials": [0, 1]},
+                          "peak_yield_error": {"values": [0.05, 0.01], "trials": [0, 1]},
+                          "peak_yield_design_steps": {"values": [3.0, 7.0], "trials": [0, 1]},
+                          "pick_value": {"values": [6.0, 5.5], "trials": [0, 1]}}}]
+    spec = {"id": "peak_yield", "kind": "largest", "over": ["run"], "estimand": "e", "unit": "u", "select_by": "pick_value"}
+    return pv.from_cells(cells, {"grid": {"temperature": [300, 350]}, "metrics": [spec]})
+
+
+def test_a_split_pick_names_the_higher_designs_found_beside_its_value() -> None:
+    got = pv.resolve("{{v:peak_yield @ temperature=300}}", _split_records(5.60))
+    assert got.filled and got.text.startswith("5.000 (95% CI 4.902 to 5.098) for the design picked on the selection sample")
+    assert "higher, among the designs found: 5.600 at temperature = 300, run 1" in got.text, got.text
+    level = pv.resolve("{{v:peak_yield @ temperature=300}}", _split_records(5.01))
+    assert level.text == "5.000 (95% CI 4.902 to 5.098)", "no candidate is confirmed above the pick: nothing more is said"
+
+
+def test_range_and_argmax_on_a_declared_largest_say_how_it_was_found_and_the_candidates_left_out() -> None:
+    cells = [{"cell": {"temperature": t}, "key": f"temperature={t}",
+              "metrics": {"peak_yield": {"values": [a, b], "trials": [0, 1]},
+                          "peak_yield_error": {"values": [0.01, 0.0], "trials": [0, 1]},
+                          "peak_yield_design_steps": {"values": [3.0, 7.0], "trials": [0, 1]}}}
+             for t, a, b in ((300, 1.0, 2.0), (350, 4.0, 3.0))]
+    spec = {"id": "peak_yield", "kind": "largest", "over": ["run"], "estimand": "e", "unit": "u"}
+    rec = pv.from_cells(cells, {"grid": {"temperature": [300, 350]}, "metrics": [spec]})
+    top = pv.resolve("{{v:peak_yield @ temperature=each | max}}", rec)
+    left = "2 of 4 candidates had no recorded error and were not judged"
+    assert left in top.text, top.text
+    spread = pv.resolve("{{v:peak_yield @ temperature=each | range}}", rec)
+    assert spread.text == f"0.9836 to 3.984 (at least, in each setting; {left})", spread.text
+    where = pv.resolve("{{v:peak_yield @ temperature=each | argmax}}", rec)
+    assert where.text.startswith("at temperature = 350 (") and "picked on the same data" in where.text, where.text
+    assert "the largest of 2 candidates judged together over the settings" in where.text and left in where.text, where.text
 
 
 def test_max_abs_on_a_declared_largest_is_refused_not_a_mean() -> None:

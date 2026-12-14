@@ -108,3 +108,24 @@ def test_a_reference_the_plan_gives_a_declared_largest_is_said_not_dropped_silen
     (table,) = [t for t in built.tables if t.value == "peak_yield"]
     assert "reference" in table.caption and "`2.5`" in table.caption and "not compared" in table.caption
     assert "not compared" in table.paper_caption
+
+
+def test_the_results_table_names_the_higher_designs_found_beside_a_split_pick(tmp_path) -> None:
+    import json
+
+    protocol = {"grid": {"temperature": [300, 350]},
+                "metrics": [{"id": "peak_yield", "kind": "largest", "over": ["run"], "estimand": "e", "unit": "u",
+                             "select_by": "pick_value"}]}
+    for second, higher in ((5.60, True), (5.01, False)):
+        root = tmp_path / str(second)
+        cells = [{"cell": {"temperature": 300}, "key": "temperature=300", "planned": 2, "ok": 2, "failed": 0,
+                  "metrics": {"peak_yield": {"values": [5.00, second], "trials": [0, 1]},
+                              "peak_yield_error": {"values": [0.05, 0.01], "trials": [0, 1]},
+                              "peak_yield_design_steps": {"values": [3.0, 7.0], "trials": [0, 1]},
+                              "pick_value": {"values": [6.0, 5.5], "trials": [0, 1]}}}]
+        (root / "raw").mkdir(parents=True)
+        (root / "raw" / "trials.json").write_text(json.dumps({"cells": cells}), encoding="utf-8")
+        _rows, built = rbs.from_quest(root, protocol)
+        (table,) = [t for t in built.tables if t.value == "peak_yield"]
+        how = dict(zip(table.columns, table.rows[0]))["how found"]
+        assert ("higher, among the designs found: 5.6 at temperature=300, run 1" in how) is higher, how

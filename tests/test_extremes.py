@@ -263,3 +263,36 @@ def test_draw_tags_each_line_as_fis(tmp_path):
     assert ys[0] == pytest.approx(1.5 - extremes.z_simultaneous(2) * 0.01)
     with pytest.raises(KeyError):
         extremes.draw(ax, "not_declared", x="temperature", path=str(path))
+
+
+def _split_cells(second=5.60, kind_sign=1.0):
+    # P2 (second 5.60: confirmed above the pick's interval) or N2 (second 5.01: level with it); the pick is run 0
+    metrics = {"peak_yield": _metric([kind_sign * 5.00, kind_sign * second]), "peak_yield_error": _metric([0.05, 0.01]),
+               "pick_value": _metric([kind_sign * 6.0, kind_sign * 5.5])}
+    return [_cell({"temperature": 300}, metrics)]
+
+
+def test_the_higher_designs_found_are_one_phrase_with_their_value_and_where():
+    e = _one_group(_protocol(select_by="pick_value"), _split_cells())
+    assert extremes.higher_words(e) == "higher, among the designs found: 5.6 at temperature=300, run 1"
+    assert extremes.higher_words(e, number=lambda x: f"{x:.3f}") == (
+        "higher, among the designs found: 5.600 at temperature=300, run 1")
+    assert extremes.higher_words(e) in extremes.says(e)
+    assert extremes.higher_words(_one_group(_protocol(select_by="pick_value"), _split_cells(5.01))) == ""
+    low = _one_group(_protocol(kind="smallest", select_by="pick_value"), _split_cells(kind_sign=-1.0))
+    assert extremes.higher_words(low).startswith("lower, among the designs found: -5.6")
+
+
+def test_draw_marks_the_higher_designs_found_beside_the_split_pick(tmp_path):
+    raw = tmp_path / "raw"
+    raw.mkdir()
+    for second, marked in ((5.60, [[300], [5.60]]), (5.01, None)):
+        (raw / "trials.json").write_text(json.dumps({"cells": _split_cells(second)}), encoding="utf-8")
+        path = extremes.write(raw / "trials.json", _protocol(select_by="pick_value"))
+        ax = _Axes()
+        extremes.draw(ax, "peak_yield", x="temperature", path=str(path))
+        marks = [c for c in ax.calls if str(c[3].get("label", "")).startswith("higher, among the designs found")]
+        if marked is None:
+            assert marks == [], "no candidate is confirmed above the pick: nothing is marked"
+        else:
+            assert [[m[1], [pytest.approx(y) for y in m[2]]] for m in marks] == [marked]

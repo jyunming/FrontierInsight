@@ -280,11 +280,43 @@ def judge(candidates, kind="largest", select_by=None, exact=False):
     return out
 
 
+def runs_words(candidate):
+    """A candidate's runs in words: "run 1", "runs 0, 2"."""
+    runs = candidate.get("runs") or []
+    return ("run " if len(runs) == 1 else "runs ") + ", ".join(str(r) for r in runs)
+
+
 def place(candidate):
     """Where a candidate is, in words: its settings and its runs."""
-    runs = candidate.get("runs") or []
-    return f"{candidate.get('setting') or 'the one setting'} ({'run' if len(runs) == 1 else 'runs'} " + ", ".join(
-        str(r) for r in runs) + ")"
+    return f"{candidate.get('setting') or 'the one setting'} ({runs_words(candidate)})"
+
+
+#: How many of the higher candidates :func:`higher_words` names; the rest are counted.
+HIGHER_NAMED = 4
+
+
+def higher_words(entry, number=None, where=None):
+    """The candidates whose confirmed value lies past a split pick's interval (``beyond``), in one phrase every reader
+    prints beside the pick: "higher, among the designs found: 1.42 at temperature=350, run 0" ("lower" for a smallest); ``""``
+    when there are none. ``number`` formats a value (four significant figures by default); ``where`` says where a candidate
+    is (its settings and runs by default). Without it the pick would read as the best design the study found."""
+    found = entry.get("beyond") or []
+    if not found:
+        return ""
+    number = number or (lambda x: f"{x:.4g}")
+    where = where or (lambda c: f"{c.get('setting') or 'the one setting'}, {runs_words(c)}")
+    shown = ", ".join(f"{number(c['value'])} at {where(c)}" for c in found[:HIGHER_NAMED])
+    more = f", and {len(found) - HIGHER_NAMED} more" if len(found) > HIGHER_NAMED else ""
+    return f"{'higher' if entry.get('kind', 'largest') == 'largest' else 'lower'}, among the designs found: {shown}{more}"
+
+
+def higher_points(points):
+    """The higher (lower) candidates of :func:`higher_words` along a figure's x: ``[(x, value)]`` from ``[(x, entry)]``."""
+    return [(x, c["value"]) for x, g in points for c in g.get("beyond") or [] if _finite(c.get("value"))]
+
+
+#: The legend label of the marks :func:`draw` and FI's own figure put at the higher candidates.
+HIGHER_LABEL = "higher, among the designs found"
 
 
 def unrecorded_words(entry):
@@ -305,13 +337,11 @@ def says(entry, ident="", digits=4):
     name = f"`{ident}` " if ident else ""
     if entry.get("how") is None:
         return f"{name}has no value: {entry.get('why') or 'no candidate'}"
-    word = "higher" if entry["kind"] == "largest" else "lower"
     if entry["how"] == "split":
         text = (f"{name}{f(entry['value'])} (95% interval {f(entry['low'])} to {f(entry['high'])}): the candidate picked "
                 f"on a separate sample, at {place(entry['winner'])}")
-        if entry["beyond"]:
-            text += f"; {word}, among the designs found: " + ", ".join(
-                f"{f(c['value'])} at {place(c)}" for c in entry["beyond"][:4])
+        if higher_words(entry):
+            text += "; " + higher_words(entry, f)
         if unrecorded_words(entry):
             text += "; " + unrecorded_words(entry)
         return text
@@ -525,4 +555,11 @@ def draw(ax, metric, x, path=None, **style):
                            **style)[0]
         line.set_gid(GID_PREFIX + metric)
         drawn.append(line)
+        marks = higher_points(points)
+        if marks:  # a design found with a confirmed value past the pick: marked, so the pick never reads as the best found
+            word = HIGHER_LABEL if entry.get("kind") == "largest" else HIGHER_LABEL.replace("higher", "lower", 1)
+            mark = ax.plot([p[0] for p in marks], [p[1] for p in marks], marker="o", linestyle="none",
+                           markerfacecolor="none", label=word + (f" ({label})" if label else ""))[0]
+            mark.set_gid(GID_PREFIX + metric)
+            drawn.append(mark)
     return drawn

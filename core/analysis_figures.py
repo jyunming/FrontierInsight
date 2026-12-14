@@ -56,6 +56,12 @@ EXTREME_GID = "fi_extreme:"
 #: Said once, beside FI's own figure of a declared largest or smallest.
 OTHER_LINES_NOTE = ("Lines in other figures that are not marked as FI's are the analysis code's own reductions of the per-run "
                     "values.")
+#: The legend label of the marks at the designs found with a confirmed value past a split pick (core/extremes.py
+#: ``HIGHER_LABEL``).
+EXTREME_HIGHER_LABEL = "higher, among the designs found"
+#: Said beside FI's figure when it marks designs found with a confirmed value past the one picked on the selection sample.
+HIGHER_NOTE = ("Open circles mark designs found whose confirmed value is %s than the design picked on the selection sample, "
+               "each at its own value.")
 
 
 def is_extreme_figure(name: str) -> bool:
@@ -1398,13 +1404,16 @@ def _extreme_figure(ident: str, entry: dict[str, Any], out_dir: str) -> dict[str
     # Words on x: one set of categories for every series, so each point stays at its own category and the axis keeps them all
     cats = [] if numeric else _distinct(p[0] for points in series.values() for p in points)
     plt, fig, (ax,) = _new_figure(1)
+    marks: list[tuple[Any, float]] = []
     try:
         for label, points in series.items():
-            try:
-                points.sort(key=lambda p: (float(p[0]) if _plain_number(p[0]) else math.inf, str(p[0])))
-            except TypeError:
-                pass
+            if numeric:
+                points.sort(key=lambda p: float(p[0]))
+            else:  # in the axis' own order of its categories, so a line never runs back and forth across the axis
+                points.sort(key=lambda p: cats.index(p[0]))
             xs = [p[0] if numeric else cats.index(p[0]) for p in points]
+            marks += [(at, c["value"]) for at, (_x, g) in zip(xs, points) for c in g.get("beyond") or []
+                      if isinstance(c, dict) and _plain_number(c.get("value"))]
             name = label or ident
             if all(g["how"] == "split" for _x, g in points):
                 made = ax.errorbar(xs, [g["value"] for _x, g in points],
@@ -1416,17 +1425,22 @@ def _extreme_figure(ident: str, entry: dict[str, Any], out_dir: str) -> dict[str
                 line, = ax.plot(xs, ys, marker="^" if kind == "largest" else "v",
                                 label=name + (" (at least)" if kind == "largest" else " (at most)"))
                 line.set_gid(EXTREME_GID + ident)
+        if marks:  # a design found with a confirmed value past the pick: marked, so the pick never reads as the best found
+            word = EXTREME_HIGHER_LABEL if kind == "largest" else EXTREME_HIGHER_LABEL.replace("higher", "lower", 1)
+            mark, = ax.plot([m[0] for m in marks], [m[1] for m in marks], marker="o", linestyle="none",
+                            markerfacecolor="none", label=word)
+            mark.set_gid(EXTREME_GID + ident)
         if not numeric:
             ax.set_xticks(range(len(cats)))
             ax.set_xticklabels([str(c) for c in cats])
         ax.set_xlabel(x or "setting")
         ax.set_ylabel("%s (%s found)" % (ident, kind))
-        if 1 < len(series) <= 6:
+        if 1 < len(series) <= 6 or (marks and len(series) <= 6):
             ax.legend()
         os.makedirs(out_dir, exist_ok=True)
         fig.savefig(os.path.join(out_dir, file))
         out = _outcome(fid, file, "ok")
-        out["note"] = OTHER_LINES_NOTE
+        out["note"] = OTHER_LINES_NOTE + (" " + HIGHER_NOTE % ("higher" if kind == "largest" else "lower") if marks else "")
         return out
     finally:
         plt.close(fig)
