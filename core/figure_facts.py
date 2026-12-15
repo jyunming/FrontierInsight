@@ -26,6 +26,7 @@ from pathlib import Path
 from typing import Any
 
 from . import math_safe_cut as _math_safe
+from . import plot_style as _ps
 
 #: A figure of the run in a paper, its caption and any attribute block pandoc reads after it (``{width=...}``). FI places
 #: these and writes their captions from its records (``core/engine.py:_place_figures``), so a check of the writer's own
@@ -332,6 +333,10 @@ def lines_sentence(lines_data: Any) -> str:
 
 #: Series told per figure before "and N more".
 _MAX_SERIES = 12
+#: The part of a series' error-bar phrase that relates the largest bar to the axis span: it follows the axis limits, so
+#: what a figure draws (``drawn``) leaves it out, as it leaves out the limits themselves.
+_SHARE_WORDS = "% of the axis span"
+_SHARE_RE = re.compile(r", [^,()]*" + re.escape(_SHARE_WORDS))
 
 
 def _bars_phrase(bar: Any, span: Any) -> str:
@@ -344,7 +349,7 @@ def _bars_phrase(bar: Any, span: Any) -> str:
         return "no error bar is drawn"
     if longest <= 0:
         return "error bars are all zero (none visible)"
-    share = f", {longest / span * 100:.2g}% of the axis span" if _num(span) and span > 0 else ""
+    share = f", {longest / span * 100:.2g}{_SHARE_WORDS}" if _num(span) and span > 0 else ""
     return f"error bars are drawn (largest {longest:.3g}{share})"
 
 
@@ -464,4 +469,42 @@ def facts(quest_root: Path | str) -> dict[str, str]:
         for kind, text in (("layout", layout_sentence(record, lines_data)), ("lines", lines_sentence(lines_data))):
             if text:
                 out[f"{stem}:{kind}"] = text
+    return out
+
+
+def drawn(records: Any) -> dict[str, Any]:
+    """What each figure draws, by name: ``figure_records`` without the fields that hold only words, places or provenance
+    (the ``*_NOT_DRAWN`` groups of :mod:`core.plot_style`): titles, labels, texts, legend boxes, panel places, axis limits,
+    the paper copy's sizes, and ``fallback``. Every other field is kept, one the groups do not name included, so a field
+    added later can only make a change seen, never hide one; how each series is drawn (``series_drawn``) is kept without
+    its label and without its error bars' share of the axis span, which follows the axis limits. The numbers a title or
+    a text prints are left out with it. The axis limits are left out, but a series that reads flat or outside the axis
+    under one y range and shown under another (its ``shows``) makes a change of the axis limits alone a change: an edit
+    round refused, never a stale draft."""
+    def without(d: Any, names: tuple[str, ...]) -> Any:
+        return {k: v for k, v in d.items() if k not in names} if isinstance(d, dict) else d
+
+    out: dict[str, Any] = {}
+    for name, record in sorted((records or {}).items()):
+        if not isinstance(record, dict):
+            out[name] = record
+            continue
+        figure = without(record, _ps.FIGURE_NOT_DRAWN + ("axes",))
+        if isinstance(figure.get("declared"), dict):
+            figure["declared"] = without(figure["declared"], _ps.DECLARED_NOT_DRAWN)
+        panels = []
+        for ax in record.get("axes") or []:
+            if not isinstance(ax, dict):
+                panels.append(ax)
+                continue
+            panel = without(ax, _ps.PANEL_NOT_DRAWN)
+            if "series" in panel:
+                panel["series"] = [without(s, _ps.SERIES_NOT_DRAWN) for s in ax.get("series") or []]
+            if "errorbars" in panel:
+                panel["errorbars"] = [without(e, _ps.ERRORBAR_NOT_DRAWN) for e in ax.get("errorbars") or []]
+            if isinstance(panel.get("series_drawn"), list):
+                panel["series_drawn"] = [_SHARE_RE.sub("", str(t).rsplit(": ", 1)[-1]) for t in panel["series_drawn"]]
+            panels.append(panel)
+        figure["axes"] = panels
+        out[name] = figure
     return out

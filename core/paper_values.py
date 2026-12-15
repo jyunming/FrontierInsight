@@ -392,6 +392,12 @@ def _metric_form(text: str) -> tuple[str, str, str]:
     return metric.strip(), base, arg.strip()
 
 
+def _grammar(text: str) -> str:
+    """A key's text as its grammar reads it. A key written in a Markdown table cell escapes its pipe (``\\|``), since a raw
+    ``|`` there ends the cell; that escape is the key's own ``|``. The key itself keeps the text as typed."""
+    return text.replace("\\|", "|")
+
+
 def parse(text: str) -> Key:
     """The key of a placeholder (``{{v:...}}`` or the text inside it); raises :class:`_Unfilled` with the reason."""
     body = text.strip()
@@ -399,7 +405,7 @@ def parse(text: str) -> Key:
         body = body[2:-2] if body.endswith("}}") else body[2:]
     if body.startswith("v:"):
         body = body[2:]
-    segments = [s.strip() for s in body.split("|")]
+    segments = [s.strip() for s in _grammar(body).split("|")]
     head, at, where = segments[0].partition("@")
     if not at:
         raise _Unfilled("no '@ <where>': every key says where in the settings it is")
@@ -2046,7 +2052,7 @@ def _design_tail(rec: Records, key: Key) -> str:
 def _series_design_tail(rec: Records, shown: str, body: str) -> str:
     """The words after a ``trend:`` or ``comparison:`` key's sentence: which design the rows of the quantities it reads
     (:func:`metrics_read`) at the settings it names ran at (:func:`core.optimise_search.design_tail`)."""
-    where_text = body.split("|")[0].partition("@")[2]
+    where_text = _grammar(body).split("|")[0].partition("@")[2]
     try:
         where = {rec.real(a): p for a, p in _where(where_text).items()}
     except Exception:  # noqa: BLE001 -- a key FI cannot read names no rows
@@ -2461,7 +2467,7 @@ def _answer(shown: str, rec: Records | None) -> Value | None:
     key names no such quantity, so the settings' keys are read as always."""
     if rec is None or not (rec.answers or rec.by_run):
         return None
-    segments = [s.strip() for s in shown.split("|")]
+    segments = [s.strip() for s in _grammar(shown).split("|")]
     head = segments[0].partition("@")[0]
     metric = head.partition(":")[0].strip()
     if metric in rec.by_run:
@@ -2490,7 +2496,7 @@ def _places_value(key_text: str) -> str | None:
     body = key_text.strip()
     if body.startswith((CALC, TREND, COMPARISON)):
         return None
-    segments = [x.strip() for x in body.split("|")]
+    segments = [x.strip() for x in _grammar(body).split("|")]
     if "@" not in segments[0]:  # the key of a value the analysis recorded: {{v:<name>}} or {{v:<name> | %}}
         name = segments[0]
         return name if name and ":" not in name and all(x == "%" for x in segments[1:]) else None
