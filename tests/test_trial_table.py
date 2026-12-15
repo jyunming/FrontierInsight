@@ -300,3 +300,37 @@ def test_the_table_names_the_higher_designs_found_beside_a_split_pick(tmp_path: 
     assert "5.6 at temperature=300" in trial_table.markdown(trial_table.rows(root, protocol=_SPLIT_PLAN))
     level = _write_cells(tmp_path / "n2", _split_cells(5.01))
     assert "higher" not in _row(trial_table.rows(level, protocol=_SPLIT_PLAN), "temperature=300", "peak_yield")["method"]
+
+
+def test_the_method_words_of_an_at_least_value_over_several_candidates_name_its_point_and_where_it_is() -> None:
+    from core import extremes
+
+    cells = [{"cell": {"temperature": 300, "material": m}, "key": f"temperature=300,material={m}",
+              "metrics": {"peak_yield": {"values": [v], "trials": [0]}, "peak_yield_error": {"values": [0.004], "trials": [0]}}}
+             for m, v in (("A", 0.50), ("B", 0.60))]
+    plan = {"grid": {"temperature": [300], "material": ["A", "B"]},
+            "metrics": [{"id": "peak_yield", "kind": "largest", "over": ["run", "material"], "estimand": "e", "unit": "u"}]}
+    entry = next(iter(extremes.compute({"cells": cells}, plan)["peak_yield"]["groups"].values()))
+    assert entry["how"] == "at_least" and entry["m"] == 2
+    assert trial_table.how_words(entry) == ("at least: one-sided bound over 2 candidates judged together (95%); from the "
+                                            "candidate at material = B, which gives 0.6000; the candidate it comes from was "
+                                            "picked on the same data")
+    # equal at the four significant figures printed, at another setting: no place, and how many candidates give it
+    tied = [{"cell": {"temperature": t}, "key": f"temperature={t}",
+             "metrics": {"peak_yield": {"values": [1.0], "trials": [0]}, "peak_yield_error": {"values": [1e-7], "trials": [0]}}}
+            for t in (300, 350)]
+    over = {"grid": {"temperature": [300, 350]},
+            "metrics": [{"id": "peak_yield", "kind": "largest", "over": ["run", "temperature"], "estimand": "e", "unit": "u"}]}
+    tie = next(iter(extremes.compute({"cells": tied}, over)["peak_yield"]["groups"].values()))
+    assert trial_table.how_words(tie) == ("at least: one-sided bound over 2 candidates judged together (95%); both candidates "
+                                          "give 1.000 to four significant figures; both candidates are not shown to fall below "
+                                          "1.000; the candidate it comes from was picked on the same data")
+    # no point recorded (an entry read in part): the words written before
+    assert trial_table.how_words({"how": "at_least", "m": 2, "unrecorded": [], "winner": None, "value": 1.0}) == (
+        "at least: one-sided bound over 2 candidates judged together (95%); its point was picked on the same data")
+    # one candidate, and a split pick: as before
+    one = {"how": "at_least", "m": 1, "unrecorded": []}
+    assert trial_table.how_words(one) == "at least: one-sided 95% bound of one candidate, no selection"
+    split = {"how": "split", "m": 2, "select_by": "pick_value", "unrecorded": [], "beyond": []}
+    assert trial_table.how_words(split) == ("the candidate picked on a separate sample (`pick_value`), 95% interval of its own "
+                                            "value; 2 candidates")

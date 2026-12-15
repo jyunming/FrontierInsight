@@ -27,8 +27,13 @@ candidates at once lies past the winner's interval ("higher, among the designs f
 **Without it.** The value is "at least L" (``how: at_least``; ``at_most`` for a smallest): L is the largest of the
 candidates' one-sided lower bounds v - z_m x error that hold over all of them at once, z_m the normal quantile at
 1 - 0.05/m. The candidate it comes from is the point, picked on the same data ("one candidate, no selection" when m = 1); the candidates whose upper
-bound reaches L are "not separated" from it. Candidates left out for an error not recorded are always said beside the value
-(:func:`unrecorded_words`): one of them may be the highest, or hold the best selection value.
+bound reaches L are "not separated" from it. Over candidates at two or more settings the value says which candidate it
+comes from (:func:`point_words`): that candidate's value and its settings along every setting whose values differ among the
+candidates (runs are never listed), and how many candidates are not shown to fall below L. When a candidate at another
+place prints the same number at four significant figures, no place is named and the words say how many give it. Without
+them a value taken over several settings would not say which setting it comes from, and could not be matched with the same
+candidate's value shown elsewhere. Candidates left out for an error not recorded are always said beside the value (:func:`unrecorded_words`): one of
+them may be the highest, or hold the best selection value.
 
 No candidate with a recorded error gives no value, with the reason: never a number.
 
@@ -319,6 +324,72 @@ def higher_points(points):
 HIGHER_LABEL = "higher, among the designs found"
 
 
+#: The significant figures the candidate an "at least" value comes from is printed at, as the value itself
+#: (:func:`point_words`).
+POINT_DIGITS = 4
+
+
+def _sig(x, digits=4):
+    """``x`` to ``digits`` significant figures, trailing zeros kept, as the paper prints a value (``paper_values.sig``)."""
+    x = float(x)
+    if x == 0:
+        return "0"
+    exp = math.floor(math.log10(abs(x)))
+    if exp >= 6 or exp < -4:
+        return f"{x:.{digits - 1}e}"
+    rounded = float(f"{x:.{digits - 1}e}")  # 0.99996 rounds up to 1: the exponent is that of the rounded number
+    place = math.floor(math.log10(abs(rounded))) - (digits - 1)
+    text = f"{round(x, -place):.{max(0, -place)}f}"
+    return text[1:] if text.startswith("-") and float(text) == 0 else text
+
+
+def _setting_words(at):
+    return ", ".join(f"{a} = {v}" for a, v in at.items())
+
+
+def _how_many(k, m):
+    return "both candidates" if k == m == 2 else f"all {m} candidates" if k == m else f"{k} of the {m} candidates"
+
+
+def point_words(entry, number=None, where=None, design=None):
+    """The candidate an "at least" ("at most") value over candidates at two or more settings comes from, in one phrase every
+    reader prints beside the value: "from the candidate at temperature = 350, material = B, which gives 1.420; 2 of the 4
+    candidates are not shown to fall below 1.380". The place is the candidate's settings along every setting whose values
+    differ among the judged candidates; ``""`` when they all ran at one setting (no place to name; its runs are never
+    listed), for a split pick, one candidate or no value. When a candidate at another place prints the same number,
+    naming one place would mislead, so none is named: "all 4 candidates give 1.000 to four significant figures". The
+    candidates whose own bound reaches the value (``not_separated``, and the one it comes from) are counted against it.
+    ``number(x, digits)`` formats a value (:func:`_sig` by default); ``where`` says a ``{setting: value}`` in words;
+    ``design(winner)`` the design the candidate ran at, in a few words (``""`` for none)."""
+    if entry.get("how") not in ("at_least", "at_most") or int(entry.get("m") or 0) < 2:
+        return ""
+    w = entry.get("winner") or {}
+    if not _finite(entry.get("value")) or not w:
+        return ""
+    number = number or _sig
+    where = where or _setting_words
+    judged = [c for c in entry.get("candidates") or [] if c.get("se") is not None]
+    point = w.get("at") or {}
+    axes = [a for a in dict.fromkeys(a for c in judged for a in (c.get("at") or {}))
+            if any(a not in (c.get("at") or {}) or a not in point or not _same(c["at"][a], point[a]) for c in judged)]
+    at = {a: point[a] for a in axes if a in point}
+    if not at:  # every candidate ran at one setting: the value's own setting is the place
+        return ""
+    shown = number(entry["value"], POINT_DIGITS)
+    near = len(entry.get("not_separated") or [])
+    tail = (f"; {_how_many(near + 1, len(judged))} are not shown to "
+            f"{'fall below' if entry.get('kind', 'largest') == 'largest' else 'rise above'} "
+            f"{number(entry['bound'], POINT_DIGITS)}") if near and _finite(entry.get("bound")) else ""
+    # only a candidate at another place can be mistaken for the one named: one at the same settings is at that place too
+    elsewhere = [c for c in judged if _finite(c.get("value"))
+                 and not all(a in (c.get("at") or {}) and _same(c["at"][a], v) for a, v in at.items())]
+    if any(number(c["value"], POINT_DIGITS) == shown for c in elsewhere):
+        alike = sum(1 for c in judged if _finite(c.get("value")) and number(c["value"], POINT_DIGITS) == shown)
+        return f"{_how_many(alike, len(judged))} give {shown} to four significant figures" + tail
+    own = design(w) if design else ""
+    return f"from the candidate at {where(at)}" + (f" ({own})" if own else "") + f", which gives {shown}" + tail
+
+
 def unrecorded_words(entry):
     """The candidates left out of the judging because their error is not recorded, in words ("2 of 3 candidates had no
     recorded error and were not judged"); ``""`` when there are none. Said wherever FI's value is, so "one candidate" or a
@@ -346,17 +417,22 @@ def says(entry, ident="", digits=4):
             text += "; " + unrecorded_words(entry)
         return text
     bound = entry.get("bound")
+    bound_text = f(bound)
     bound_word = "at least" if entry["how"] == "at_least" else "at most"
     if entry["m"] == 1:
         how = "one candidate judged, no selection" if entry.get("unrecorded") else "one candidate, no selection"
     else:
-        how = (f"the {entry['kind']} of {entry['m']} candidates judged together; its point {f(entry['value'])} was picked "
-               f"on the same data")
-        if entry["not_separated"]:
-            how += f", not separated from {len(entry['not_separated'])} other(s)"
+        said = point_words(entry)
+        if said:  # its bound as the words beside it print it
+            bound_text = _sig(bound, POINT_DIGITS) if _finite(bound) else f(bound)
+        how = (f"the {entry['kind']} of {entry['m']} candidates judged together; {said}; the candidate it comes from was "
+               "picked on the same data" if said else
+               f"the {entry['kind']} of {entry['m']} candidates judged together; its point {f(entry['value'])} was picked "
+               "on the same data" + (f", not separated from {len(entry['not_separated'])} other(s)"
+                                     if entry.get("not_separated") else ""))
     if unrecorded_words(entry):
         how += "; " + unrecorded_words(entry)
-    return f"{name}{bound_word} {f(bound)} ({how})"
+    return f"{name}{bound_word} {bound_text} ({how})"
 
 
 def compute(summary, protocol):

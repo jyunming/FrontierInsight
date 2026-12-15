@@ -237,6 +237,9 @@ class Measured:
     #: The different settings a mean pools whose own means differ at the places printed (:func:`_pooled_settings`); 0
     #: for a mean at one setting, or over settings that all give one value. ``fmt`` then says it is a mean over them.
     settings: int = 0
+    #: An at-least value whose words say the design the candidate it comes from ran at (:func:`_point_words`): the words
+    #: after the value then speak of the other candidates (:func:`_design_tail`), never of that one.
+    own_design: bool = False
 
 
 def ci_name(method: str) -> str:
@@ -1636,6 +1639,31 @@ def _higher_words(entry: dict[str, Any], percent: bool = False) -> str:
         where=lambda c: (_setting_words(c.get("at") or {}) or "the one setting") + ", " + _extremes.runs_words(c))
 
 
+def _point_words(entry: dict[str, Any], percent: bool = False, rec: Records | None = None,
+                 metric: str = "") -> tuple[str, bool]:
+    """The candidate an at-least (at-most) value over several candidates comes from, in the paper's words
+    (:func:`core.extremes.point_words`), with the design it ran at in a search study (its ``design_from``, for a result
+    the search watches); ``("", False)`` for one candidate. The flag says whether the design was said."""
+    said: list[str] = []
+
+    def design(winner: dict[str, Any]) -> str:
+        df = winner.get(_optimise_search.DESIGN_FROM)
+        if rec is None or not isinstance(df, dict) or metric not in (df.get("results") or ()):
+            return ""
+        # the words of core.optimise_search.design_says for one row, without its alternative (among the settings named
+        # already) or the reason a row is at the starting design (the label says it)
+        words = {"start": "the starting design",
+                 "best": ("the design reported, one the plan names" if df.get("named") else
+                          "the design reported" if df.get("check_kept") else "the best design found")}.get(df.get("at"), "")
+        said.extend([words] if words else [])
+        return words
+
+    text = _extremes.point_words(
+        entry, number=lambda x, digits: sig(x * (100.0 if percent else 1.0), digits) + ("%" if percent else ""),
+        where=_setting_words, design=design)
+    return text, bool(said)
+
+
 def _extreme_how(entry: dict[str, Any], kind: str, many: bool) -> str:
     """How an at-least (at-most) value of a declared extreme was found, in a few words: how many candidates were judged
     together, and those left out for an error not recorded (:func:`core.extremes.unrecorded_words`)."""
@@ -1647,9 +1675,11 @@ def _extreme_how(entry: dict[str, Any], kind: str, many: bool) -> str:
     return how + (f"; {left}" if left else "")
 
 
-def _extreme_measured(entry: dict[str, Any], kind: str, many: bool, percent: bool = False) -> Measured:
+def _extreme_measured(entry: dict[str, Any], kind: str, many: bool, percent: bool = False, rec: Records | None = None,
+                      metric: str = "") -> Measured:
     """One entry of :func:`core.extremes.judge` as a value to print: the picked candidate's value with its 95% interval
-    (and the designs found with a confirmed value past it, when there are any), or "at least" / "at most" its bound."""
+    (and the designs found with a confirmed value past it, when there are any), or "at least" / "at most" its bound (with
+    the candidate it comes from and where it is, over two or more candidates)."""
     if entry.get("how") is None:
         raise _Unfilled(f"FI has no value of it there: {entry.get('why') or 'no candidate'}")
     left = _extremes.unrecorded_words(entry)
@@ -1663,7 +1693,11 @@ def _extreme_measured(entry: dict[str, Any], kind: str, many: bool, percent: boo
                         "95% interval of the candidate picked on a separate sample", note=note)
     word = "at least" if entry["how"] == "at_least" else "at most"
     shown = sig(entry["bound"] * (100.0 if percent else 1.0), 4) + ("%" if percent else "")
-    return Measured(entry["bound"], "words", words=f"{word} {shown}", note=f" ({_extreme_how(entry, kind, many)})")
+    # the candidate it comes from and where, so a value over several settings can be matched with that candidate's own
+    # value elsewhere (not in _extreme_how: | argmax reads that and already says where)
+    point, own = _point_words(entry, percent, rec, metric)
+    return Measured(entry["bound"], "words", words=f"{word} {shown}",
+                    note=f" ({_extreme_how(entry, kind, many)}" + (f"; {point}" if point else "") + ")", own_design=own)
 
 
 def _extreme_value(rec: Records, key: Key) -> Measured | None:
@@ -1705,7 +1739,7 @@ def _extreme_value(rec: Records, key: Key) -> Measured | None:
         return entry["groups"][group_keys[0]] if len(group_keys) == 1 else _extremes.union(entry, group_keys)
 
     if not key.reducer:
-        return _extreme_measured(one_of(keys), kind, len(keys) > 1, key.percent)
+        return _extreme_measured(one_of(keys), kind, len(keys) > 1, key.percent, rec, key.metric)
     top = "max" if kind == "largest" else "min"
     if key.reducer == "count_where":
         raise _Unfilled(f"{key.metric} is the {kind} of several candidates: FI does not count settings by it against a "
@@ -1715,7 +1749,7 @@ def _extreme_value(rec: Records, key: Key) -> Measured | None:
             raise _Unfilled(f"{key.metric} is a {kind}; FI gives its {kind} over settings (| {top}), not its "
                             f"{'smallest' if top == 'max' else 'largest'}")
         return _extreme_measured(_extremes.within(entry, keys, fixed, select=False) if fixed else _extremes.union(entry, keys),
-                                 kind, len(keys) > 1, key.percent)
+                                 kind, len(keys) > 1, key.percent, rec, key.metric)
     if key.reducer in ("argmax", "argmin"):
         if key.reducer != "arg" + top:
             raise _Unfilled(f"{key.metric} is a {kind}; FI says where its {kind} is (| arg{top})")
@@ -2037,15 +2071,20 @@ def _design_entries(rec: Records, key: Key) -> list[dict[str, Any]]:
     return [e for e in entries if isinstance(e, dict) and key.metric in (e.get("results") or ())]
 
 
-def _design_tail(rec: Records, key: Key) -> str:
+def _design_tail(rec: Records, key: Key, own_design: bool = False) -> str:
     """The words after a value whose rows ran at the starting design (:func:`core.optimise_search.design_tail`). A key
     that compares (``| vs``, ``| ratio``, ``| diff``) reads the rows of its operand too: another quantity at the same
-    settings, or the same quantity at other settings."""
+    settings, or the same quantity at other settings. ``own_design``: the value's words already say the design of the
+    candidate it comes from (:attr:`Measured.own_design`), so rows at both designs are said of the candidates ("some
+    candidates at the starting design"), which never reads as that candidate's design."""
     entries = _design_entries(rec, key)
     if key.operand == "metric" and key.operand_metric:
         entries += _design_entries(rec, replace(key, metric=key.operand_metric, op="", operand=""))
     elif key.operand == "where" and key.operand_where:
         entries += _design_entries(rec, replace(key, where=key.operand_where, op="", operand=""))
+    at = {e.get("at") for e in entries if isinstance(e, dict)}
+    if own_design and {"start", "best"} <= at:
+        return ", some candidates at the starting design"
     return _optimise_search.design_tail(entries)
 
 
@@ -2146,7 +2185,7 @@ def _resolve(text: str, rec: Records | None, prose: bool = False, typed_stop: bo
             numbers = extreme.parts or [extreme.value] + ([extreme.lower, extreme.upper] if extreme.lower is not None else [])
             # inside math the number stands alone and what qualifies it (its interval, "at least", the higher designs
             # found) follows the math: a declared largest never reads as the largest found without its words
-            return Value(shown, out + _design_tail(rec, key), numbers=numbers, bare=bare,
+            return Value(shown, out + _design_tail(rec, key, extreme.own_design), numbers=numbers, bare=bare,
                          inputs=_inputs(rec, key) | ({"note": extreme.note.strip()} if extreme.note else {}),
                          after=out[len(bare):] if out.startswith(bare) else extreme.note)
         if key.op == VS:

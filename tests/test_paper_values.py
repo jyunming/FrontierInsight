@@ -979,6 +979,130 @@ def test_max_abs_on_a_declared_largest_is_refused_not_a_mean() -> None:
     assert not got.filled, got.text
 
 
+def _materials_records(kind: str = "largest", design: dict | None = None, percent_plan: bool = False) -> pv.Records:
+    # A yield at two temperatures from two materials, the largest over the material: one candidate per material and
+    # temperature, so the settings alone tell the candidates apart. ``design`` gives a setting's ``design_from`` (which
+    # design its rows ran at, as a search study's record holds it).
+    values = {(300, "A"): 0.50, (300, "B"): 0.60, (350, "A"): 0.55, (350, "B"): 0.585}
+    if kind == "smallest":
+        values = {k: 1.0 - v for k, v in values.items()}
+    cells = [{"cell": {"temperature": t, "material": m}, "key": f"temperature={t},material={m}",
+              "metrics": {"peak_yield": {"values": [v], "trials": [0]}, "peak_yield_error": {"values": [0.004], "trials": [0]}},
+              **({"design_from": design[(t, m)]} if design else {})}
+             for (t, m), v in values.items()]
+    spec = {"id": "peak_yield", "kind": kind, "over": ["run", "material"], "estimand": "e", "unit": "u"}
+    return pv.from_cells(cells, {"grid": {"temperature": [300, 350], "material": ["A", "B"]}, "metrics": [spec]})
+
+
+def test_an_at_least_value_over_several_groups_names_its_point_and_where_it_is() -> None:
+    rec = _materials_records()
+    whole = pv.resolve("{{v:peak_yield @ temperature=all, material=all}}", rec)
+    assert whole.text == ("at least 0.5910 (the largest of 4 candidates judged together over the settings; from the candidate "
+                          "at temperature = 300, material = B, which gives 0.6000; 2 of the 4 candidates are not shown to fall below 0.5910)"), \
+        whole.text
+    top = pv.resolve("{{v:peak_yield @ temperature=each, material=all | max}}", rec)
+    assert top.text == whole.text, top.text
+    # one temperature: only the material tells its candidates apart
+    one = pv.resolve("{{v:peak_yield @ temperature=300, material=all}}", rec)
+    assert one.text == ("at least 0.5922 (the largest of 2 candidates judged together; from the candidate at material = B, "
+                        "which gives 0.6000)"), one.text
+    # two candidates at each setting: the setting names the point, and no runs are listed
+    runs = pv.resolve("{{v:peak_yield @ temperature=all}}", _top_records())
+    assert runs.text.endswith("; from the candidate at temperature = 350, which gives 4.000)"), runs.text
+    assert "run" not in runs.text
+    # as a percent, the point is a percent too
+    percent = pv.resolve("{{v:peak_yield @ temperature=all, material=all | %}}", rec)
+    assert percent.text == ("at least 59.10% (the largest of 4 candidates judged together over the settings; from the "
+                            "candidate at temperature = 300, material = B, which gives 60.00%; 2 of the 4 candidates are not "
+                            "shown to fall below 59.10%)"), percent.text
+
+
+def test_an_at_most_value_over_several_groups_names_its_point_and_where_it_is() -> None:
+    got = pv.resolve("{{v:peak_yield @ temperature=all, material=all}}", _materials_records("smallest"))
+    assert got.text == ("at most 0.4090 (the smallest of 4 candidates judged together over the settings; from the candidate "
+                        "at temperature = 300, material = B, which gives 0.4000; 2 of the 4 candidates are not shown to rise above "
+                        "0.4090)"), got.text
+
+
+def test_where_a_largest_is_and_a_single_candidate_read_as_before() -> None:
+    rec = _materials_records()
+    # | argmax already says where: its words are those written before the point words
+    where = pv.resolve("{{v:peak_yield @ temperature=each, material=all | argmax}}", rec)
+    assert where.text == ("at temperature = 300, material = B (the largest of 4 candidates judged together over the settings; "
+                          "picked on the same data)"), where.text
+    assert pv.resolve("{{v:peak_yield @ temperature=300, material=A}}", rec).text == "at least 0.4934 (one candidate)"
+    assert pv.resolve("{{v:peak_yield @ temperature=each, material=all | range}}", rec).text == (
+        "0.5772 to 0.5922 (at least, in each setting)")
+
+
+def test_a_point_given_by_a_candidate_elsewhere_too_names_no_place() -> None:
+    # equal at the four significant figures printed: no place is named
+    cells = [{"cell": {"temperature": t}, "key": f"temperature={t}",
+              "metrics": {"peak_yield": {"values": [1.0], "trials": [0]}, "peak_yield_error": {"values": [1e-7], "trials": [0]}}}
+             for t in (300, 350)]
+    spec = {"id": "peak_yield", "kind": "largest", "over": ["run"], "estimand": "e", "unit": "u"}
+    rec = pv.from_cells(cells, {"grid": {"temperature": [300, 350]}, "metrics": [spec]})
+    got = pv.resolve("{{v:peak_yield @ temperature=all}}", rec)
+    assert got.text == ("at least 1.000 (the largest of 2 candidates judged together over the settings; both candidates give "
+                        "1.000 to four significant figures; both candidates are not shown to fall below 1.000)"), got.text
+
+
+def test_two_methods_equal_at_four_significant_figures_name_no_method() -> None:
+    # two methods, four runs each, equal at the four significant figures the value is printed at: naming one method for a
+    # number the other gives too would mislead (printing the point at more digits than its bound reads as a point below
+    # it: "at least 0.4660 ... 0.465991"), so no method is named
+    cells = [{"cell": {"method": m}, "key": f"method={m}",
+              "metrics": {"peak_yield": {"values": [v] * 4, "trials": [0, 1, 2, 3]},
+                          "peak_yield_error": {"values": [2e-6] * 4, "trials": [0, 1, 2, 3]}}}
+             for m, v in (("A", 1.00042), ("B", 1.00038))]
+    spec = {"id": "peak_yield", "kind": "largest", "over": ["run"], "estimand": "e", "unit": "u"}
+    rec = pv.from_cells(cells, {"grid": {"method": ["A", "B"]}, "metrics": [spec]})
+    got = pv.resolve("{{v:peak_yield @ method=all}}", rec)
+    assert got.text.endswith("; all 8 candidates give 1.000 to four significant figures; 4 of the 8 candidates are not "
+                             "shown to fall below 1.000)"), got.text
+    assert pv.resolve("{{v:peak_yield @ method=each | max}}", rec).text == got.text
+
+
+def test_the_point_says_its_own_design_and_the_words_after_it_speak_of_the_other_candidates() -> None:
+    def best(**kw: object) -> dict:
+        return {"at": "best", "alternative": {"material": "B"}, "results": ["peak_yield"], **kw}
+
+    start = {"at": "start", "why": "the pass did not run", "results": ["peak_yield"]}
+    design = {(300, "A"): start, (300, "B"): best(), (350, "A"): start, (350, "B"): start}
+    key = "{{v:peak_yield @ temperature=all, material=all}}"
+    got = pv.resolve(key, _materials_records(design=design))
+    # the point ran at the best design found, the others at the starting design: each is said for what it is
+    assert got.text == ("at least 0.5910 (the largest of 4 candidates judged together over the settings; from the candidate "
+                        "at temperature = 300, material = B (the best design found), which gives 0.6000; 2 of the 4 "
+                        "candidates are not shown to fall below 0.5910), some candidates at the starting design"), got.text
+    reported = pv.resolve(key, _materials_records(design={**design, (300, "B"): best(check_kept=True)}))
+    assert "material = B (the design reported), which gives 0.6000" in reported.text, reported.text
+    # every candidate at the starting design: the point says so, and so do the words after the value
+    every = pv.resolve(key, _materials_records(design={k: start for k in design}))
+    assert every.text.endswith("material = B (the starting design), which gives 0.6000; 2 of the 4 candidates are not "
+                               "shown to fall below 0.5910), at the starting design"), every.text
+    # a result the search does not watch: no design is said
+    other = {k: {**v, "results": ["another_result"]} for k, v in design.items()}
+    plain = pv.resolve(key, _materials_records(design=other))
+    assert plain.text == pv.resolve(key, _materials_records()).text, plain.text
+    # a printed tie names no candidate, so the words after the value stay as they were
+    assert pv.resolve("{{v:peak_yield @ temperature=300, material=A}}", _materials_records(design=design)).text == (
+        "at least 0.4934 (one candidate), at the starting design")
+
+
+def test_the_point_is_printed_alike_by_every_reader() -> None:
+    from core import extremes
+    from core import trial_table
+
+    for x in (0.6, 1.0, 1.00042, -0.48213, 7.70412, 123456.7, 0.000123456, 1e-7, 0.99996, 59.1034):
+        for digits in (4, 5, 6):
+            assert extremes._sig(x, digits) == pv.sig(x, digits), (x, digits)
+    one = _materials_records().extremes()["peak_yield"]["groups"]["temperature=300"]
+    said = "from the candidate at material = B, which gives 0.6000"
+    assert said in extremes.says(one) and said in trial_table.how_words(one)
+    assert said in pv.resolve("{{v:peak_yield @ temperature=300, material=all}}", _materials_records()).text
+
+
 def test_undeclared_keys_keep_their_values_beside_a_declared_largest() -> None:
     rec = _top_records()
     # the error returned beside it is not a declared extreme: its mean, as before

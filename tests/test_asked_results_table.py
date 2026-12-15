@@ -400,3 +400,28 @@ def test_two_quantities_asked_at_settings_within_the_tolerance_are_two_rows_at_t
     assert len(rows) == 2, table
     assert "spacing = 7e-16" in rows[0] and "spacing = 9e-16" in rows[1], rows
     assert "3e-16" not in table
+
+
+def test_a_row_of_a_declared_largest_names_the_point_of_its_at_least_value_where_it_is_and_its_own_design():
+    from core import asked_results as ar
+
+    # the point (temperature 300, material B) ran at the best design found; the other settings at the starting design
+    start = {"at": "start", "why": "the pass did not run", "results": ["peak_yield"]}
+    best = {"at": "best", "alternative": {"material": "B"}, "results": ["peak_yield"]}
+    values = {(300, "A"): 0.50, (300, "B"): 0.60, (350, "A"): 0.55, (350, "B"): 0.585}
+    cells = [{"cell": {"temperature": t, "material": m}, "key": f"temperature={t},material={m}",
+              "metrics": {"peak_yield": {"values": [v], "trials": [0]}, "peak_yield_error": {"values": [0.004], "trials": [0]}},
+              "design_from": best if (t, m) == (300, "B") else start}
+             for (t, m), v in values.items()]
+    plan = {"grid": {"temperature": [300, 350], "material": ["A", "B"]},
+            "metrics": [{"id": "peak_yield", "kind": "largest", "over": ["run", "material"], "estimand": "e", "unit": "u"}]}
+    rec = pv.from_cells(cells, plan)
+    block = ar.table(rec, [{"metric": "peak_yield", "name": "peak yield"}], plan)
+    key = re.search(r"\{\{v:[^}]*\}\}", block).group(0)
+    row = next(line for line in block.splitlines() if key in line).replace(key, pv.resolve(key, rec).text)
+    # the row as the paper shows it: the label says the rows' designs, the value its point's own design, and the words
+    # after the value speak of the other candidates, never of the point
+    assert row == ("| peak yield, best design found at 1 setting, starting design at 3 | at least 0.5910 (the largest of 4 "
+                   "candidates judged together over the settings; from the candidate at temperature = 300, material = B (the "
+                   "best design found), which gives 0.6000; 2 of the 4 candidates are not shown to fall below 0.5910), some "
+                   "candidates at the starting design |"), row
