@@ -237,8 +237,10 @@ def candidates(block: dict[str, Any], rows: list[dict[str, Any]], count: int) ->
     space = _search.Space(block["design_variables"])
     sign = _search._sign(block)
     base_key = space.key(space.canonical(block["baseline"]["values"]))
+    # (a design the plan names, ``stage`` ``reference``, is not one the search found: it is checked beside the baseline)
     feasible = [r for r in rows if isinstance(r, dict) and r.get("event", "evaluation") == "evaluation"
-                and r.get("status") == "ok" and r.get("feasible") and _number(r.get("objective"))]
+                and r.get("status") == "ok" and r.get("feasible") and _number(r.get("objective"))
+                and r.get("stage") != _search.REFERENCE]
     groups: dict[str, dict[str, Any]] = {}
     for row in sorted(feasible, key=lambda r: (sign * r["objective"], r.get("n") or 0)):
         key = space.key(space.canonical(row["design"]))
@@ -262,7 +264,7 @@ def candidates(block: dict[str, Any], rows: list[dict[str, Any]], count: int) ->
 def _starts(rows: list[dict[str, Any]]) -> set[Any]:
     """The starting points the search ran from (a local search's ``start``), among the evaluations that worked."""
     return {r.get("start") for r in rows if isinstance(r, dict) and r.get("status") == "ok"
-            and r.get("start") is not None and r.get("stage") not in ("baseline", "scan", "global")}
+            and r.get("start") is not None and r.get("stage") not in ("baseline", "scan", "global", _search.REFERENCE)}
 
 
 def _threshold(block: dict[str, Any], base_value: float) -> tuple[float | None, dict[str, Any] | None]:
@@ -388,20 +390,21 @@ def check(block: dict[str, Any], search_record: dict[str, Any], rows: list[dict[
               "search_constraints": dict(c.get("constraints") or {}), "levels": [None] * len(levels),
               "group": c["group"], "search_n": c.get("n"), "also_found_by": list(c["also_found_by"])}
              for c in candidates(block, rows, k)]
+    refs, linked = _references(block, rows, search_record, space, base, cands, levels)
     probes: dict[str, Any] = {}
     finished = True
     try:
         # The baseline and the best designs at every finer level, coarse to fine, are asked for as one request (they do
         # not depend on each other); then the neighbourhood of the design chosen at the finest level, at the finest
         # level, as another. Each is judged in the order one after another would be, so a stop keeps what came before.
-        every = [(item, level) for level in range(len(levels)) for item in [base, *cands]]
+        every = [(item, level) for level in range(len(levels)) for item in [base, *cands, *(refs or [])]]
         try:
             yield from ask_together([(item["design"], level, item["role"]) for item, level in every])
             yield from judge_together([(item["design"], level, item["role"], _store(item["levels"], level))
                                        for item, level in every])
         finally:
             pending.clear()
-        chosen = _choose(_reportable(base, cands, search_record, space), finest, limits, margin, sign)
+        chosen = _choose_reported(base, cands, search_record, space, refs, finest, limits, margin, sign)
         if chosen is not None:
             try:
                 yield from _probe(space, chosen, finest, evaluate, probes, ask_together, has_answer)
@@ -438,7 +441,73 @@ def check(block: dict[str, Any], search_record: dict[str, Any], rows: list[dict[
             others_done = False
     return _record(block, search_record, info, base, cands, probes, rows=rows, finished=finished, limits=limits,
                    margin=margin, noisy=noisy, check_runs=check_runs, counts=counts,
-                   alternatives=(others, others_done, best_level if others else None))
+                   alternatives=(others, others_done, best_level if others else None), refs=refs, linked=linked)
+
+
+def _references(block: dict[str, Any], rows: list[dict[str, Any]], search_record: dict[str, Any], space: Any,
+                base: dict[str, Any], cands: list[dict[str, Any]],
+                levels: list[Any]) -> tuple[list[dict[str, Any]] | None, list[tuple[dict[str, Any], Any]]]:
+    """``(refs, linked)``. ``refs``: the designs the plan names (``known_designs``,
+    :func:`core.optimise_search.reference_designs`) that the check evaluates beside the baseline at every finer level,
+    outside the cut of :func:`candidates`; ``None`` when the plan names none. ``linked``: each design the plan names that
+    is one of the search's own best designs (a candidate, or the search's best), with that candidate (``None`` for a
+    search's best outside the candidates): it is not evaluated twice, and never compared with itself. ``search_pick``
+    says that it is the search's own pick (its ``best``), not only one of the candidates."""
+    if "known_designs" not in block:
+        return None, []
+    best = search_record.get("best") if isinstance(search_record.get("best"), dict) else None
+    by_key = {space.key(c["design"]): c for c in cands}
+    best_key = space.key(space.canonical(best["design"])) if best is not None else None
+    out, linked = [], []
+    for ref in _search.reference_designs(block)[0]:
+        key = space.key(ref["design"])
+        info = {"design": ref["design"], "role": "reference", "index": ref["index"], "source": ref["source"],
+                "stated": ref.get("stated"), "tolerance": ref.get("tolerance"), "at": ref.get("at")}
+        if key in by_key or key == best_key:
+            linked.append(({**info, "search_pick": key == best_key}, by_key.get(key)))
+            continue
+        row = next((r for r in rows if isinstance(r, dict) and isinstance(r.get("design"), dict)
+                    and space.key(space.canonical(r["design"])) == key), None)
+        out.append({**info, "search": (row or {}).get("objective"),
+                    "search_constraints": dict((row or {}).get("constraints") or {}), "levels": [None] * len(levels)})
+    return out, linked
+
+
+#: The check's floor: two values closer than this times (1 + the baseline's value) are the same value (float noise).
+FLOOR = 1e-9
+
+
+#: Why a named design is reported when no design the search found is (``only_named`` of the check's best).
+ALONE_BECAUSE = {"limits": "no design the search found meets every limit at the finest settings",
+                 "no_value": "no design the search found could be evaluated at the finest settings"}
+
+
+def _named_alone_says(design: dict[str, Any], alone: str | None) -> str:
+    """The sentence of a named design reported because no design the search found meets every limit at the finest
+    settings (``alone`` ``"limits"``), or none gave a value there (``"no_value"``): the verdict is then that design's."""
+    if alone == "no_value":
+        return (f"the only design evaluated at the finest settings beside the baseline is one the plan names "
+                f"({_describe(design)}); no design the search found could be evaluated there")
+    return (f"the design that meets every limit at the finest settings is one the plan names ({_describe(design)}); no "
+            "design the search found meets them")
+
+
+def _choose_reported(base: dict[str, Any], cands: list[dict[str, Any]], search_record: dict[str, Any], space: Any,
+                     refs: list[dict[str, Any]] | None, level: int, limits: list[tuple[str, str, float, str]],
+                     margin: float, sign: float) -> dict[str, Any] | None:
+    """The design the check reports at ``level``: the best of the search's own designs (:func:`_reportable`), or a design
+    the plan names when it meets every limit there and is better than every design the search found by more than the
+    check's floor (float noise is no difference), or when no design the search found meets every limit there."""
+    chosen = _choose(_reportable(base, cands, search_record, space, refs), level, limits, margin, sign)
+    if chosen is None or chosen.get("role") != "reference":
+        return chosen
+    own = _choose(_reportable(base, cands, search_record, space), level, limits, margin, sign)
+    if own is None:
+        return chosen
+    base_value = (base["levels"][level] or {}).get("objective")
+    tiny = FLOOR * (1.0 + abs(base_value)) if _number(base_value) else FLOOR
+    ahead = sign * (own["levels"][level]["objective"] - chosen["levels"][level]["objective"])
+    return chosen if ahead > tiny else own
 
 
 def _meets(judged: dict[str, Any] | None, limits: list[tuple[str, str, float, str]], margin: float) -> bool:
@@ -460,14 +529,16 @@ def _choose(entries: list[dict[str, Any]], level: int, limits: list[tuple[str, s
 
 
 def _reportable(base: dict[str, Any], cands: list[dict[str, Any]], search_record: dict[str, Any],
-                space: Any) -> list[dict[str, Any]]:
+                space: Any, refs: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
     """The designs the check may report, the search's own best first (:func:`_choose` keeps the first of equals): the
     best designs the search found, and before them the baseline when the search's best IS the baseline. Nothing beat it
-    then, so it is the design the search reports; :func:`candidates` leaves it out because it is evaluated anyway."""
+    then, so it is the design the search reports; :func:`candidates` leaves it out because it is evaluated anyway. The
+    designs the plan names come last: one is reported only when it is strictly better at the finest settings than every
+    design the search found."""
     best = search_record.get("best") if isinstance(search_record.get("best"), dict) else None
     if best is not None and space.key(space.canonical(best["design"])) == space.key(base["design"]):
-        return [base, *cands]
-    return cands
+        return [base, *cands, *(refs or [])]
+    return [*cands, *(refs or [])]
 
 
 def _store(slots: list, level: int) -> Callable:
@@ -578,7 +649,7 @@ def _o(op: str) -> str:
 
 
 def _record(block, search_record, info, base, cands, probes, *, rows, finished, limits, margin, noisy, check_runs,
-            counts, alternatives=None):  # noqa: ANN001,C901 -- one pass over what the check measured, check by check
+            counts, alternatives=None, refs=None, linked=()):  # noqa: ANN001,C901 -- one pass over what the check measured, check by check
     objective = block["objective"]
     unit = str(objective.get("unit") or "")
     u = f" {unit}" if unit else ""
@@ -586,7 +657,7 @@ def _record(block, search_record, info, base, cands, probes, *, rows, finished, 
     space = _search.Space(block["design_variables"])
     levels, ratios, named = info["levels"], info["ratios"], info["named"]
     finest = len(levels) - 1
-    floor = 1e-9
+    floor = FLOOR
     checks: dict[str, dict[str, Any]] = {}
 
     def at(item: dict[str, Any] | None) -> dict[str, Any] | None:
@@ -611,12 +682,19 @@ def _record(block, search_record, info, base, cands, probes, *, rows, finished, 
 
     search_best = search_record.get("best") if isinstance(search_record.get("best"), dict) else None
     # Every design has a result at every level (a result may be a failure): what the time limit may have cut short.
-    measured_all = all(all(j is not None for j in x["levels"]) for x in [base, *cands])
+    measured_all = all(all(j is not None for j in x["levels"]) for x in [base, *cands, *(refs or [])])
     base_final = at(base)
     base_ok = bool(base_final and base_final.get("status") == "ok")
-    pool = _reportable(base, cands, search_record, space)
+    pool = _reportable(base, cands, search_record, space, refs)
     baseline_was_best = bool(pool) and pool[0] is base
-    chosen = _choose(pool, finest, limits, margin, sign) if measured_all else None
+    chosen = _choose_reported(base, cands, search_record, space, refs, finest, limits, margin, sign) if measured_all else None
+    # The best of the search's own designs at the finest settings (never a design the plan names); ``None`` when none of
+    # them meets every limit there, or none gave a value there (``only_named``: which). A named design reported then is the
+    # only design checked that meets the limits, or that was evaluated there.
+    own = _choose(_reportable(base, cands, search_record, space), finest, limits, margin, sign) if measured_all else None
+    named_alone = chosen is not None and chosen.get("role") == "reference" and own is None
+    only_named = ("limits" if any((at(x) or {}).get("status") == "ok" for x in _reportable(base, cands, search_record, space))
+             else "no_value") if named_alone else None
     ran_finest = [c for c in pool if (at(c) or {}).get("status") == "ok"]
     # The search's own best: the baseline when nothing beat it, else the first of the candidates when it is that one.
     first = (base if baseline_was_best else
@@ -640,7 +718,11 @@ def _record(block, search_record, info, base, cands, probes, *, rows, finished, 
         if failed:
             says = (f"{len({id(x) for x, _j in failed})} design(s) could not be evaluated at every finer level ("
                     + "; ".join(str(j.get("reason") or "no value") for _x, j in failed[:2]) + ")")
-        if first is not None and chosen is not None and chosen is not first and _meets(at(first), limits, margin):
+        if (first is not None and chosen is not None and chosen is not first and _meets(at(first), limits, margin)
+                and chosen.get("role") == "reference"):
+            says += (f"; at the finest settings a design the plan names ({_describe(chosen['design'])}) is better than "
+                     "every design the search found, so it is the one reported")
+        elif first is not None and chosen is not None and chosen is not first and _meets(at(first), limits, margin):
             says += (f"; at the finest settings another of the search's best designs ({_describe(chosen['design'])}) is "
                      "better than the one the search chose, so it is the one reported")
         checks["refinement"] = {"status": FAILED if failed else PASSED, "says": says}
@@ -672,7 +754,8 @@ def _record(block, search_record, info, base, cands, probes, *, rows, finished, 
         name, op, bound, cu, value = broke[0]
         c_u = f" {cu}" if cu else ""
         margin_text = f" with a margin of {_fmt(margin)}" if margin else ""
-        tail = (f"; the design reported is the next best that meets every limit ({_describe(chosen['design'])})"
+        tail = (f"; {_named_alone_says(chosen['design'], only_named)}" if named_alone else
+                f"; the design reported is the next best that meets every limit ({_describe(chosen['design'])})"
                 if chosen is not None else "; no other design checked meets every limit there")
         checks["constraints"] = {"status": FAILED, "broken": [
             {"quantity": n, "limit": f"{o} {_fmt(b)}", "value": v} for n, o, b, _c, v in broke],
@@ -752,7 +835,9 @@ def _record(block, search_record, info, base, cands, probes, *, rows, finished, 
                        "shown": bool(shown), "beyond_numerical_error": beyond_error}
         what = (f"{_fmt(abs(value))}{u} {'better' if value > 0 else 'worse'} than the baseline at the finest settings"
                 + (" on average" if noisy else ""))
-        if baseline_was_best:
+        if chosen.get("role") == "reference":
+            what += " (a design the plan names, not one the search found)"
+        elif baseline_was_best:
             what += " (at the search's own settings no design beat the baseline; this is the best other design found)"
         elif search_value is not None:
             what += (f" (at the search's own settings: {_fmt(abs(search_value))}{u} "
@@ -805,7 +890,9 @@ def _record(block, search_record, info, base, cands, probes, *, rows, finished, 
         checks["improvement"] = {"status": NOT_CHECKED, "says": "none of the best designs meets every limit at the "
                                                                 "finest settings"}
 
-    # --- 4. the starting points
+    # --- 4. the starting points (of the search's own designs: a design the plan names is not a start's best)
+    reported = chosen
+    chosen = own if chosen is not None and chosen.get("role") == "reference" else chosen
     method = str((search_record.get("method") or {}).get("used") or "")
     starts = _starts(rows)
     if method == "exhaustive":
@@ -854,6 +941,8 @@ def _record(block, search_record, info, base, cands, probes, *, rows, finished, 
             checks["starts"] = {"status": NOT_CHECKED, "says": (
                 "the other starting points' best designs break a limit or could not be evaluated at the finest "
                 "settings (or none was found), so there is nothing to compare this design with")}
+
+    chosen = reported
 
     # --- 5. the neighbourhood
     at_bound, no_effect, better, sensitivity = [], [], [], {}
@@ -1001,13 +1090,23 @@ def _record(block, search_record, info, base, cands, probes, *, rows, finished, 
     else:
         phrase = verdict_phrase(verdict, improvement if verdict == "verified" else None)
         says = phrase[0].upper() + phrase[1:] + (f": {reason}." if reason else ".")
-    if chosen is not None and first is not None and chosen is not first:
+    if named_alone:
+        # The verdict is the named design's: the sentence says that it is the only design checked that meets every limit,
+        # so the verdict never passes for one of the search's designs.
+        sentence = _named_alone_says(chosen["design"], only_named)
+        says += f" {sentence[0].upper()}{sentence[1:]}" + (
+            f" (the search chose {_describe(first['design'])})." if first is not None and first is not base else ".")
+    elif chosen is not None and first is not None and chosen is not first:
         # The one sentence a person reads must not let the search's own best pass for the one that was checked.
         j = at(first) or {}
         why_other = ("could not be evaluated there" if j.get("status") != "ok" else
                      "breaks a limit there" if not _meets(j, limits, margin) else "is not as good there")
-        says += (f" The design reported is not the one the search chose ({_describe(first['design'])}), which "
-                 f"{why_other}.")
+        if chosen.get("role") == "reference":
+            says += (f" The design reported is one the plan names ({_describe(chosen['design'])}), not one the search "
+                     f"found; the search chose {_describe(first['design'])}, which {why_other}.")
+        else:
+            says += (f" The design reported is not the one the search chose ({_describe(first['design'])}), which "
+                     f"{why_other}.")
 
     def view(item: dict[str, Any] | None) -> dict[str, Any] | None:
         if item is None:
@@ -1028,6 +1127,10 @@ def _record(block, search_record, info, base, cands, probes, *, rows, finished, 
     if best_view is not None:
         best_view["constraints"] = constraints_out
         best_view["replaces_search_best"] = first is not None and chosen is not first
+        if chosen.get("role") == "reference":
+            best_view["reference"] = True
+        if named_alone:
+            best_view["only_named"] = only_named
 
     # --- the other alternatives at the finer settings (statement 2 of a comparison)
     finer_alternatives = None
@@ -1110,7 +1213,84 @@ def _record(block, search_record, info, base, cands, probes, *, rows, finished, 
         "says": says,
         "blind_spots": list(BLIND_SPOTS),
         **({"alternatives": finer_alternatives} if finer_alternatives is not None else {}),
+        **({"references": _against_references(refs, linked, own, chosen, base, at, err, block, finest, limits, margin,
+                                              sign, noisy, named, measured_all, view, floor, only_named)}
+           if refs is not None else {}),
     }
+
+
+def _against_references(refs, linked, own, reported, base, at, err, block, finest, limits, margin, sign, noisy, named,
+                        measured_all, view, floor, alone=None):  # noqa: ANN001,C901 -- the pieces of _record's one pass, passed on
+    """Each design the plan names, at every finer level, against the best design the search itself found (``own``, chosen
+    at the finest settings among the search's designs), by the test the improvement over the baseline is held to: the
+    difference (with randomness, the lower end of its 95% interval) is more than the plan's threshold, or else the
+    numerical error of the two designs, plus the check's floor. ``gap`` is positive when the search's design is the
+    better one. One that is one of the search's own best designs (``linked``: ``candidate``) is compared through that
+    design, and the one that IS the search's own pick is said to be (``search_pick``), never compared with itself. The one the check
+    reports (``reported``) says why (``reported_because``). A stated value is compared with FI's value at the finest
+    settings the check ran (``stated_check``), at the alternative it is given at only. The plan's own description is kept
+    apart (``source``), and nothing here says a value is known."""
+    out = []
+    base_value = (at(base) or {}).get("objective")
+    tiny = floor * (1.0 + abs(base_value)) if _number(base_value) else floor
+    items = [(r, r) for r in refs] + [(info, item) for info, item in linked]
+    for info, r in sorted(items, key=lambda pair: pair[0]["index"]):
+        if r is None:
+            entry = {"design": info["design"], "index": info["index"], "source": info["source"], "against": None,
+                     "search_pick": True, "why": "it is the search's own best design"}
+            out.append(entry)
+            continue
+        entry = {**view(r), "design": info["design"], "index": info["index"], "source": info["source"], "against": None}
+        if r is not info:
+            entry["candidate"] = True
+            if info.get("search_pick"):
+                entry["search_pick"] = True
+        final = at(r)
+        if (info.get("stated") is not None and measured_all and final and final.get("status") == "ok"
+                and _number(final.get("objective")) and _search.at_alternative(info.get("at"), block)):
+            agrees, tol = _search.stated_agrees(info, final["objective"])
+            entry["stated_check"] = {"fi_value": final["objective"], "stated": info["stated"], "tolerance": tol,
+                                     "agrees": agrees, "where": "the finest settings the check ran"}
+        if reported is not None and r is reported:
+            entry["reported"] = True
+            entry["reported_because"] = (
+                "it is the best design the search found" if r is own else
+                ALONE_BECAUSE.get(alone or "limits", ALONE_BECAUSE["limits"]) if own is None else
+                "it is better at the finest settings than every design the search found")
+        if not measured_all:
+            entry["why"] = "not every design was evaluated at the finest settings before the check's time ran out"
+        elif r is own:
+            entry["why"] = "it is the best design the search found"
+        elif own is None:
+            entry["why"] = ALONE_BECAUSE["no_value" if alone == "no_value" else "limits"]
+        elif not final or final.get("status") != "ok" or any((j or {}).get("status") != "ok" for j in r["levels"]):
+            entry["why"] = "it could not be evaluated at every finer level"
+        elif not _meets(final, limits, margin):
+            entry["why"] = "it breaks a limit at the finest settings"
+        else:
+            gap = sign * (final["objective"] - at(own)["objective"])
+            e_own, e_ref = err(own), err(r)
+            e_sum = e_own + e_ref if e_own is not None and e_ref is not None else None
+            threshold, _info = _threshold(block, final["objective"])
+            bar = threshold if threshold is not None else e_sum
+            interval, measure, back, why = None, gap, -gap, ""
+            if noisy:
+                diffs = [sign * (a - b) for a, b in zip(final.get("runs") or [], at(own).get("runs") or [])]
+                interval = _stats.paired_permutation_test(diffs) if len(diffs) >= 2 else None
+                if interval is None:
+                    measure = back = None
+                    why = "one run of each design cannot tell them apart from chance"
+                else:
+                    measure, back = interval["ci_lower"], -interval["ci_upper"]
+            entry["against"] = {
+                "design": own["design"], "own_value": at(own)["objective"], "value": final["objective"], "gap": gap,
+                "bar": bar, "rule": "plan" if threshold is not None else "rule",
+                "numerical_error": e_sum if named else None, "interval": interval,
+                "search_better": bool(measure is not None and bar is not None and measure > bar + tiny),
+                "reference_better": bool(back is not None and bar is not None and back > bar + tiny),
+                **({"why": why} if why else {})}
+        out.append(entry)
+    return out
 
 
 def check_sync(block: dict[str, Any], search_record: dict[str, Any], rows: list[dict[str, Any]],
@@ -1434,6 +1614,7 @@ def attach_summary(record: dict[str, Any], text: str | None = None) -> dict[str,
             "improvement": imp.get("value"), "improvement_numerical_error": imp.get("numerical_error"),
             "best_numerical_error": best.get("numerical_error"), "interval": imp.get("interval"),
             "record": CHECK_PATH.as_posix(),
+            **({"reference": True} if best.get("reference") else {}),
             **({"record_sha256": _sha(text.encode("utf-8"))} if text is not None else {})}
 
 

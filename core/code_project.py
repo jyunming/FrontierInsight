@@ -252,7 +252,7 @@ def search(study):
     outcome = fi_search.run_sync(block, evaluate, seed=base, method=study.get("method"), scan_step=scan,
                                  max_evaluations=study.get("max_evaluations"), rounds=study.get("rounds"),
                                  results=study.get("results"), most=study.get("searches_that_fit"),
-                                 each=(study.get("search_too_small") or {}).get("evaluations"))
+                                 each=fi_search.each_of(block, study.get("search_too_small")))
     record = fi_search.best_design(outcome, block, seed=base, check=study.get("check_settings"))
     (WORK / "raw" / "optimisation_ledger.jsonl").write_bytes(
         ("\n".join(fi_search.ledger_lines(outcome, block)) + "\n").encode("utf-8"))
@@ -263,8 +263,12 @@ def search(study):
     print(f"[run] {record['says']}", file=sys.stderr)
     again = study.get("at_best")
     if isinstance(again, dict) and scanned:
-        # Every setting of the scan run again at the best design found for its alternative, as FI did, with its seed.
-        cell_list, _rows, why = fi_search.at_best_plan(next(iter(scanned.values())), record, block)
+        # Every setting of the scan run again at the best design found for its alternative, as FI did, with its seed. When
+        # FI's check at finer settings reported a design the plan names, FI ran them at that design: run.py, which runs no
+        # check, takes that design from FI's record (``reported_design``), so its tables are the paper's.
+        named = study.get("reported_design")
+        at = dict(record, check={"reference": True, "design": dict(named)}) if isinstance(named, dict) else record
+        cell_list, _rows, why = fi_search.at_best_plan(next(iter(scanned.values())), at, block)
         if not why:
             summary = run_trials({"entry": entry, "cell_list": cell_list, "runs_per_setting": int(again["runs"]),
                                   "base_seed": int(again["seed"]), "paired": True,
@@ -643,6 +647,10 @@ def _study_of(code_dir: Path, protocol: dict[str, Any] | None, *, split: bool = 
             again = None
         if isinstance(again, dict) and again.get("done"):
             study["at_best"] = {"seed": int(again["seed"]), "runs": int(again["runs"])}
+            # The design FI's check reported when it is one the plan names: FI ran the settings again at it.
+            checked = done.get("check") if isinstance(done.get("check"), dict) else {}
+            if checked.get("reference") and isinstance(checked.get("design"), dict):
+                study["reported_design"] = dict(checked["design"])
         elif isinstance(again, dict) and again.get("why"):
             study["at_best_why"] = str(again["why"])  # why the rows stay at the starting design (their design_from)
         compared = done.get("compared") if isinstance(done.get("compared"), dict) else {}

@@ -585,6 +585,178 @@ def shared_starts(block, rows):
     return [d for _r, _n, d in ranked]
 
 
+#: The stage (and the start) of a row that evaluates a design the plan names (``known_designs``): a reference the search's
+#: best design is compared with, never one of the search's own designs (:func:`reference_designs`).
+REFERENCE = "reference"
+
+
+def _at_problem(at, block):
+    """Why ``at`` (the alternative a stated value is given at) does not name exactly one alternative the study has: every
+    condition it compares at one of its values, and any other condition at the value the plan holds it at; ``""`` when it
+    does."""
+    if not isinstance(at, dict):
+        return "`at` must map each condition the study compares to the value the stated value is given at"
+    axes = compared_axes(block)
+    fixed = block.get("fixed") if isinstance(block.get("fixed"), dict) else {}
+    for name, values in axes.items():
+        if name not in {str(k) for k in at}:
+            return f"`at` does not name `{name}`, which the study compares (one of {_fmt(values)})"
+        value = next(v for k, v in at.items() if str(k) == name)
+        if not any(_same(value, v) for v in values):
+            return f"`at` gives `{name}` = {_fmt(value)}, which is not one of the values the study compares ({_fmt(values)})"
+    for name, value in at.items():
+        if str(name) in axes:
+            continue
+        held = next((v for k, v in fixed.items() if str(k) == str(name)), _MISSING)
+        if held is _MISSING:
+            return f"`at` names `{name}`, which is not a condition of the study"
+        if not _same(value, held):
+            return f"`at` gives `{name}` = {_fmt(value)}, but the study holds it at {_fmt(held)}"
+    return ""
+
+
+_MISSING = object()
+
+
+def _outside_name(space, values):
+    """The first design variable whose value a design the plan names gives outside what the search may use."""
+    try:
+        flat = space.flat(values)
+    except (KeyError, ValueError, TypeError):
+        return "a value could not be read"
+    for value, kind, v in zip(flat, space.scalar_kinds, space.scalars):
+        if kind == "choice":
+            bad = not any(value == c for c in v["values"])
+        else:
+            bad = (not _number(value) or not (v["low"] <= value <= v["high"])
+                   or (kind == "integer" and not float(value).is_integer()))
+        if bad:
+            return f"`{v['name']}` = {value!r}"
+    return "a value could not be read"
+
+
+def reference_designs(block):
+    """``(admitted, not used)``: the designs the plan names in ``known_designs`` (a reference the search's best design is
+    compared with), as FI admits them. Each entry must give every design variable a value inside its range (read as
+    written, before :meth:`Space.canonical` would clip a value into another design), and a stated ``value`` must say the
+    one alternative it is given at (``at``, every condition the study compares) when the study compares any. An entry
+    with the baseline's design is the baseline (reported once, as the baseline), and a design named twice is kept once.
+    Admitted: ``{"index", "design", "source", "at", "stated", "tolerance"}`` (``index`` counts from 1, as written); not
+    used: ``{"index", "why", "values", "source"}`` (``"baseline": True`` for the baseline's design)."""
+    entries = block.get("known_designs")
+    if entries is None:
+        return [], []
+    entries = [entries] if isinstance(entries, dict) else entries if isinstance(entries, list) else [entries]
+    space = Space(block["design_variables"])
+    base_key = space.key(space.canonical(block["baseline"]["values"]))
+    names = set(space.names)
+    admitted, rejected, seen = [], [], {base_key}
+    for index, entry in enumerate(entries, start=1):
+        values = entry.get("values") if isinstance(entry, dict) else None
+        source = entry.get("source") if isinstance(entry, dict) else None
+        source = str(source) if isinstance(source, (str, int, float)) and not isinstance(source, bool) else ""
+
+        def refuse(why, **extra):
+            rejected.append({"index": index, "why": why, "values": values, "source": source, **extra})
+
+        if not isinstance(values, dict):
+            refuse("it gives no `values` (a value for every design variable)")
+            continue
+        missing = [n for n in space.names if n not in {str(k) for k in values}]
+        extra = sorted(str(k) for k in values if str(k) not in names)
+        if missing:
+            refuse(f"it gives no value for `{missing[0]}` (a design the plan names gives every design variable)")
+            continue
+        if extra:
+            refuse(f"it names `{extra[0]}`, which is not a design variable")
+            continue
+        values = {str(k): v for k, v in values.items()}
+        if not space.inside(values):
+            refuse(f"a value is outside the range the search may use (or not a value that variable takes): "
+                   f"{_outside_name(space, values)}")
+            continue
+        stated = entry.get("value")
+        if stated is not None and not _number(stated):
+            refuse("its stated `value` is not a number")
+            continue
+        tolerance = entry.get("tolerance")
+        if tolerance is not None and (not _number(tolerance) or tolerance < 0):
+            refuse("its `tolerance` is not a number of at least 0")
+            continue
+        at = entry.get("at")
+        if at is not None or (stated is not None and compared_axes(block)):
+            why = _at_problem(at, block)
+            if why:
+                refuse(f"{why} (a stated value is compared only at the one alternative it is given at)")
+                continue
+        design = space.canonical(values)
+        key = space.key(design)
+        if key == base_key:
+            refuse("it is the baseline's design, which the search evaluates and reports as the baseline", baseline=True)
+            continue
+        if key in seen:
+            refuse("it names the same design as an entry before it")
+            continue
+        seen.add(key)
+        admitted.append({"index": index, "design": design, "source": source,
+                         "at": {str(k): v for k, v in at.items()} if isinstance(at, dict) else None,
+                         "stated": float(stated) if stated is not None else None,
+                         "tolerance": float(tolerance) if tolerance is not None else None})
+    return admitted, rejected
+
+
+def at_alternative(at, block):
+    """Whether ``block`` (one alternative's block) is the alternative ``at`` names (``None``: every alternative)."""
+    if at is None:
+        return True
+    fixed = block.get("fixed") if isinstance(block.get("fixed"), dict) else {}
+    return all(_same(v, next((h for k, h in fixed.items() if str(k) == str(name)), _MISSING)) for name, v in at.items())
+
+
+def stated_agrees(entry, value):
+    """``(agrees, tolerance used)``: FI's ``value`` of a design against the value the plan states for it, within the
+    entry's own ``tolerance`` (the check's floor, ``1e-9`` of the value, when it gives none)."""
+    stated = entry.get("stated")
+    tolerance = entry.get("tolerance")
+    tol = float(tolerance) if _number(tolerance) else 1e-9 * (1.0 + abs(float(stated)))
+    return abs(float(value) - float(stated)) <= tol, tol
+
+
+def named_count(block):
+    """How many designs the plan names that each search of ``block`` evaluates once, outside its own budget but inside
+    its time (:func:`reference_designs`); 0 when it names none, and 0 for an exhaustive search whose combinations fit its
+    budget (each named design is one of them, and is not evaluated again)."""
+    if "known_designs" not in block:
+        return 0
+    if str(block.get("search_method") or "") == "exhaustive":
+        budget = block.get("evaluation_budget") if isinstance(block.get("evaluation_budget"), dict) else {}
+        count = Space(block["design_variables"]).count()
+        if count is not None and count <= int(budget.get("starts") or 0) * int(budget.get("per_start") or 0):
+            return 0
+    return len(reference_designs(block)[0])
+
+
+def least_with_references(block):
+    """The fewest evaluations one search of ``block`` takes in time: :func:`least_evaluations` and one evaluation of each
+    design the plan names (:func:`named_count`), which runs outside the search's own budget."""
+    return least_evaluations(block) + named_count(block)
+
+
+def search_share(block, each):
+    """``(own, least)``: of ``each`` evaluations one search fits in time, the search's own (the designs the plan names
+    taken off, :func:`named_count`), and the fewest a search of ``block`` needs (:func:`least_evaluations`). The one rule
+    a search is too small by: ``own < least`` (the size check before the run and the record of the search alike)."""
+    return int(each) - named_count(block), least_evaluations(block)
+
+
+def each_of(block, small):
+    """The ``each`` of :func:`compare` (what one search fits, the designs the plan names included) that the record's
+    ``search_too_small`` (``small``, the search's own share) was made from; ``None`` without one."""
+    if not isinstance(small, dict) or not isinstance(small.get("evaluations"), int):
+        return None
+    return int(small["evaluations"]) + named_count(block)
+
+
 def _per_value(summary, cell, quantity):
     """``{value key: mean}`` of ``quantity`` over the value rows of ``cell`` (the rows the trial record keeps of a run's
     numbers per value), or ``{}`` when it has none."""
@@ -778,6 +950,10 @@ class _Search:
         self.failures_in_a_row = 0
         self.any_ok = False
         self.baseline = self.space.canonical(block["baseline"]["values"])
+        #: The designs the plan names (``known_designs``, :func:`reference_designs`): each evaluated once, outside the
+        #: budget and every watch, and a starting point after the baseline; ``None`` when the plan names none.
+        self.references = reference_designs(block) if "known_designs" in block else None
+        self.reference_log = []
         # A continued search (see the module docstring): each round asked for, and what it did.
         self.rounds = [r for r in (rounds or []) if isinstance(r, dict)]
         self.round_log = []
@@ -924,6 +1100,51 @@ class _Search:
                 self.stopped = "failures"
                 raise _Stop()
         return judged
+
+    def _evaluate_references(self):
+        """Evaluate each design the plan names (a generator), once, at this alternative: outside the budget (not counted,
+        no budget or share stop), and outside every watch, the failure count and a continued search's target, so the
+        search's own designs and stops are the ones it has without them. A design the search or its scan has evaluated
+        already is not evaluated again: its row is the reference's value. A time stop ends the search as for any design."""
+        if not self.references:
+            return
+        for ref in self.references[0]:
+            if any(entry["index"] == ref["index"] for entry in self.reference_log):
+                continue
+            design = ref["design"]
+            key = self.space.key(design)
+            if key in self.cache:
+                row = self._judged_row(design)
+                self.reference_log.append({"index": ref["index"], "evaluation": row["n"] if row else None,
+                                           "stage": row["stage"] if row else None})
+                continue
+            if self.stopped is not None:
+                raise _Stop()
+            reply = yield {"kind": "evaluate", "cell": cell_of(self.block, design), "design": dict(design),
+                           "stage": REFERENCE, "start": REFERENCE}
+            reply = reply if isinstance(reply, dict) else {"failed": "no answer for this design"}
+            if reply.get("stop"):
+                self.stopped = str(reply["stop"])
+                raise _Stop()
+            judged = judge(self.block, reply.get("values") if "values" in reply else None, str(reply.get("failed") or ""))
+            self.cache[key] = judged
+            row = self._row(design, judged, REFERENCE, REFERENCE, reply.get("elapsed_s"), counted=False,
+                            values=reply.get("values"))
+            self.reference_log.append({"index": ref["index"], "evaluation": row["n"], "stage": REFERENCE})
+
+    def _with_references(self, points):
+        """``points`` (units of the cube, the baseline's first) with the designs the plan names after the first, each
+        once, cut to ``starts``: a design the plan names is also a starting point of the local search."""
+        if not self.references or not self.references[0] or not points:
+            return points
+        keys = {self.space.key(self.space.canonical(self.space.design(p))) for p in points[:1]}
+        added = []
+        for ref in self.references[0]:
+            key = self.space.key(ref["design"])
+            if key not in keys:
+                keys.add(key)
+                added.append(self.space.unit(ref["design"]))
+        return (points[:1] + added + points[1:])[: max(self.starts, 1)]
 
     def evaluate_many(self, designs, stage, start, cap=None):
         """Evaluate designs chosen before any of their answers is read (a generator): with ``batch``, the ones the
@@ -1164,7 +1385,9 @@ class _Search:
     def _best_designs(self, n, *, exclude=(), stages=None):
         """The best ``n`` distinct designs evaluated so far (feasible ones first), leaving out ``exclude``."""
         seen, out = set(exclude), []
-        rows = [r for r in self.rows if r["status"] == "ok" and (stages is None or r["stage"] in stages)]
+        # (a design the plan names is not one the search found: never one of its best designs)
+        rows = [r for r in self.rows if r["status"] == "ok" and r["stage"] != REFERENCE
+                and (stages is None or r["stage"] in stages)]
         for row in sorted(rows, key=lambda r: self.rank(r["design"])):
             key = self.space.key(self.space.canonical(row["design"]))
             if key in seen:
@@ -1176,15 +1399,16 @@ class _Search:
         return out
 
     def _starting_points(self):
-        """The baseline, then the best points of the coarse scan, then a Latin hypercube sample: ``starts`` in all."""
-        points = [self.space.unit(self.baseline)]
+        """The baseline, then the designs the plan names, then the best points of the coarse scan, then a Latin hypercube
+        sample: ``starts`` in all."""
+        points = self._with_references([self.space.unit(self.baseline)])
+        taken = [self.space.key(self.space.canonical(self.space.design(p))) for p in points]
         if self.shared is not None:
             # The same designs for every alternative of a comparison; each is evaluated under this alternative (a design
             # the scan measured at this very alternative is already its own row, free as in any search).
-            base_key = self.space.key(self.baseline)
-            extra = [d for d in self.shared if self.space.key(d) != base_key][: self.starts - 1]
+            extra = [d for d in self.shared if self.space.key(d) not in taken][: self.starts - len(points)]
         else:
-            extra = self._best_designs(self.starts - 1, exclude=[self.space.key(self.baseline)], stages=("scan",))
+            extra = self._best_designs(self.starts - len(points), exclude=taken, stages=("scan",))
         points += [self.space.unit(d) for d in extra]
         points += self._lhs(self.starts - len(points))
         points = points[: self.starts]
@@ -1212,6 +1436,10 @@ class _Search:
             if isinstance(self.block.get("grid"), dict) and self.block["grid"]:
                 scan = yield {"kind": "scan", "grid": scan_grid(self.block)}
                 self._take_scan(scan if isinstance(scan, list) else [])
+            if self.method_used != "exhaustive":
+                # The designs the plan names, before the search's own stages (an exhaustive run evaluates them among its
+                # combinations, and names them after).
+                yield from self._evaluate_references()
             if library:
                 # A library the quest's environment lacks is said once, before anything else is evaluated.
                 starts = self._starting_points()
@@ -1243,7 +1471,7 @@ class _Search:
     # a continued search
 
     def _best_row(self):
-        feasible = [r for r in self.rows if r["status"] == "ok" and r["feasible"]]
+        feasible = [r for r in self.rows if r["status"] == "ok" and r["feasible"] and r["stage"] != REFERENCE]
         return min(feasible, key=lambda r: (self.sign * r["objective"], r["n"])) if feasible else None
 
     def _round(self, index, spec):
@@ -1852,7 +2080,7 @@ class _Search:
             # they can detect does not depend on how small a share of a small budget the global stage gets.
             yield from self._evolution(max(self.space.dims + 2, int(self.total * GLOBAL_SHARE), NO_EFFECT_DESIGNS + 1))
         points = [self.space.unit(d) for d in self._best_designs(self.starts)] or [self.space.unit(self.baseline)]
-        yield from self._local_starts(points)
+        yield from self._local_starts(self._with_references(points))
 
     def _evolution(self, cap):
         """Differential evolution over the whole range until ``cap`` evaluations are spent (the baseline is one of the
@@ -1904,9 +2132,11 @@ class _Search:
             why = ("exhaustive needs every variable to be whole-numbered or a choice" if count is None else
                    f"exhaustive needs all {count} combinations within the budget of {self.total} evaluations")
             self._fall_back(why)
+            yield from self._evaluate_references()
             yield from self._local_starts(self._starting_points(), first_cap=self.per_start)
             return
         yield from self.evaluate_many(list(combos), "exhaustive", 0)
+        yield from self._evaluate_references()
         self.stopped = "finished"
 
     # a library's method, run where the library is
@@ -1990,7 +2220,8 @@ class _Search:
         return next((r for r in self.rows if self.space.key(self.space.canonical(r["design"])) == key), None)
 
     def _outcome(self):
-        feasible = [r for r in self.rows if r["status"] == "ok" and r["feasible"]]
+        # The search's best is one of its own designs: a design the plan names is reported beside it (``references``).
+        feasible = [r for r in self.rows if r["status"] == "ok" and r["feasible"] and r["stage"] != REFERENCE]
         best = min(feasible, key=lambda r: (self.sign * r["objective"], r["n"])) if feasible else None
         base_row = self._judged_row(self.baseline)
         baseline = {"design": dict(self.baseline), "status": base_row["status"] if base_row else "not_run",
@@ -1999,18 +2230,21 @@ class _Search:
                     "feasible": bool(base_row and base_row["feasible"]),
                     **({"reason": base_row["reason"]} if base_row and base_row.get("reason") else {})}
         counted = [r for r in self.rows if r["counted"]]
+        own = [r for r in self.rows if r["stage"] != REFERENCE]
         return {
-            "rows": self.rows, "evaluations": self.used, "scan_evaluations": len(self.rows) - len(counted),
+            "rows": self.rows, "evaluations": self.used,
+            "scan_evaluations": len(own) - len(counted),
             "budget": self.total, "starts": self.starts, "per_start": self.per_start,
             "stopped_because": self.stopped,
             "budget_ran_out": self.used >= self.total,
             "method_requested": self.method_requested, "method_used": self.method_used, "method_why": self.method_why,
             "notes": list(self.notes), "baseline": baseline, "start_log": self.start_log, "seed": self.seed,
             "start_designs": [dict(d) for d in self.start_designs], "build": list(self.build_log),
-            "failed": sum(1 for r in self.rows if r["status"] != "ok"),
-            "infeasible": sum(1 for r in self.rows if r["status"] == "ok" and not r["feasible"]),
-            "scan_failed": sum(1 for r in self.rows if not r["counted"] and r["status"] != "ok"),
-            "scan_infeasible": sum(1 for r in self.rows if not r["counted"] and r["status"] == "ok" and not r["feasible"]),
+            # (the search's own designs and its scan's: a design the plan names is not one of them, ``references``)
+            "failed": sum(1 for r in own if r["status"] != "ok"),
+            "infeasible": sum(1 for r in own if r["status"] == "ok" and not r["feasible"]),
+            "scan_failed": sum(1 for r in own if not r["counted"] and r["status"] != "ok"),
+            "scan_infeasible": sum(1 for r in own if not r["counted"] and r["status"] == "ok" and not r["feasible"]),
             **({"every_failure": NO_OBJECTIVE}
                if self.stopped == "failures" and self.rows and all(r.get("failure") == NO_OBJECTIVE for r in self.rows)
                else {}),
@@ -2023,7 +2257,39 @@ class _Search:
             **({"no_effect": dict(self.no_effect)} if self.no_effect else {}),
             **({"flat_objective": dict(self.flat_objective)} if self.flat_objective else {}),
             **({"stepped_objective": dict(self.stepped_objective)} if self.stepped_objective else {}),
+            **({"references": self._references_out()} if self.references is not None else {}),
         }
+
+    def _references_out(self):
+        """What became of each design the plan names, in the order written: its value at the search's settings (FI's
+        own), and the value the plan states for it compared with FI's at the alternative it is given at (never
+        elsewhere); an entry FI could not use says why."""
+        admitted, rejected = self.references
+        out = []
+        for ref in admitted:
+            log = next((e for e in self.reference_log if e["index"] == ref["index"]), None)
+            row = next((r for r in self.rows if log and r["n"] == log.get("evaluation")), None)
+            entry = {"index": ref["index"], "design": dict(ref["design"]), "source": ref["source"], "used": True,
+                     "evaluated": row is not None,
+                     **({"at": dict(ref["at"])} if ref["at"] is not None else {}),
+                     **({"stated": ref["stated"]} if ref["stated"] is not None else {}),
+                     **({"tolerance": ref["tolerance"]} if ref["tolerance"] is not None else {})}
+            if row is not None:
+                entry.update(objective=row["objective"], status=row["status"], feasible=row["feasible"],
+                             evaluation=row["n"], **({"found_by_search": row["stage"]} if row["stage"] != REFERENCE
+                                                     else {}))
+                if row.get("reason"):
+                    entry["reason"] = row["reason"]
+                if (ref["stated"] is not None and at_alternative(ref["at"], self.block) and row["status"] == "ok"
+                        and _number(row["objective"])):
+                    agrees, tol = stated_agrees(ref, row["objective"])
+                    entry["stated_check"] = {"fi_value": row["objective"], "stated": ref["stated"], "tolerance": tol,
+                                             "agrees": agrees, "where": "the search's numerical settings"}
+            out.append(entry)
+        for ref in rejected:
+            out.append({"index": ref["index"], "values": ref["values"], "source": ref["source"], "used": False,
+                        "why": ref["why"], **({"baseline": True} if ref.get("baseline") else {})})
+        return sorted(out, key=lambda e: e["index"])
 
 
 def search(block, *, seed, method=None, rounds=None, results=None, batch=False, stop_flat=True, stop_stepped=True,
@@ -2303,12 +2569,13 @@ def compare(block, *, seed, method=None, rounds=None, results=None, batch=False,
 
 
 def _too_small(block, each):
-    """``{"evaluations": each, "least": ...}`` when ``each`` (the evaluations one search fits) is fewer than
-    :func:`least_evaluations`; ``None`` otherwise."""
+    """``{"evaluations": own, "least": ...}`` when the search's own share of ``each`` (the evaluations one search fits,
+    the designs the plan names included: :func:`search_share`) is fewer than :func:`least_evaluations`; ``None``
+    otherwise."""
     if each is None:
         return None
-    least = least_evaluations(block)
-    return {"evaluations": max(0, int(each)), "least": least} if int(each) < least else None
+    own, least = search_share(block, each)
+    return {"evaluations": max(0, own), "least": least} if own < least else None
 
 
 def _ask_spread(sub, level, seen, names):
@@ -2666,6 +2933,20 @@ def merge_outcomes(outcomes, levels, block):
         "comparison": comparison,
         "build": build_facts(outcomes, levels),
     }
+    if any("references" in o for o in outcomes):
+        # Each design the plan names, as each searched alternative evaluated it (its row's number in the rows above); one
+        # FI could not use is said once.
+        refs, offset, said = [], 0, set()
+        for o, lv in zip(outcomes, levels):
+            for e in o.get("references") or []:
+                if e.get("used"):
+                    refs.append(dict(e, level=dict(lv), **({"evaluation": e["evaluation"] + offset}
+                                                            if isinstance(e.get("evaluation"), int) else {})))
+                elif e["index"] not in said:
+                    said.add(e["index"])
+                    refs.append(dict(e))
+            offset += len(o["rows"])
+        out["references"] = refs
     unused = [dict(d, level=dict(lv)) for o, lv in zip(outcomes, levels)
               for d in (o.get("run_not_used") or {}).get("designs", [])]
     if unused:
@@ -2921,7 +3202,8 @@ def rehearse(block, *, batch, seed=0, within_s=None):
                 widths.append(len(request["requests"]))
                 request = gen.send([{"values": value(r["design"])} for r in request["requests"]])
             elif request["kind"] == "evaluate":
-                widths.append(1)
+                if request.get("stage") != REFERENCE:
+                    widths.append(1)  # (a design the plan names is counted apart, once per search: named_count)
                 request = gen.send({"values": value(request["design"])})
             else:
                 return None
@@ -3422,6 +3704,8 @@ def best_design(outcome, block, *, seed, check=None, extra=None):
         "notes": outcome["notes"],
         "says": says,
         **({"search_too_small": dict(small)} if isinstance(small, dict) else {}),
+        # The designs the plan names (``known_designs``), with FI's values of them: only when the plan names any.
+        **({"references": outcome["references"]} if "references" in outcome else {}),
     }
     if outcome.get("levels"):
         record["compared"] = {"conditions": sorted({k for p in outcome["levels"] for k in p["level"]}),
@@ -3665,6 +3949,11 @@ def at_best_plan(summary, record, block):
     best = record.get("best") if isinstance(record.get("best"), dict) else None
     levels = [p for p in ((record.get("compared") or {}).get("levels") or [])
               if isinstance(p, dict) and isinstance(p.get("level"), dict)]
+    # The design FI's check reports when it is one the plan names (``check.reference``): the settings of the reported
+    # design's alternative run at it, so the tables are at the design the section reports.
+    checked = record.get("check") if isinstance(record.get("check"), dict) else {}
+    named = dict(checked["design"]) if checked.get("reference") and isinstance(checked.get("design"), dict) else None
+    winner = (best or {}).get("level") if isinstance((best or {}).get("level"), dict) else None
 
     def entry_of(level):
         return next((p for p in levels if set(p["level"]) == set(level)
@@ -3672,6 +3961,8 @@ def at_best_plan(summary, record, block):
 
     def design_for(cell):
         if not levels:
+            if named is not None:
+                return {}, named, "named", ""
             if best is not None:
                 return {}, dict(best["design"]), "best", ""
             return {}, base, "start", "the search found no design that meets every limit"
@@ -3689,6 +3980,9 @@ def at_best_plan(summary, record, block):
         if top_design is None and not int(entry.get("evaluations") or 0):
             return level, base, "start", ("it was not searched: no evaluation of it ran"
                                           + (" before the time limit" if entry.get("stopped_because") == "time" else ""))
+        if named is not None and winner is not None and set(winner) == set(level) and all(
+                _alike(winner[k], level[k]) for k in level) and not entry.get("same_as"):
+            return level, named, "named", ""
         if top_design is None:
             return level, base, "start", "its search found no design that meets every limit"
         return level, dict(top_design["design"]), "best", ""
@@ -3696,6 +3990,8 @@ def at_best_plan(summary, record, block):
     cells, rows, seen = [], [], set()
     for c in top:
         level, design, at, why = design_for(c["cell"])
+        reported_named = at == "named"
+        at = "best" if reported_named else at
         cell = {**c["cell"], **{n: design[n] for n in names if n in design}}
         key = json.dumps(cell, sort_keys=True, default=str)
         if key in seen:
@@ -3703,7 +3999,7 @@ def at_best_plan(summary, record, block):
         seen.add(key)
         cells.append(cell)
         rows.append({"cell": cell, "alternative": level, "design": {n: cell.get(n) for n in names}, "at": at,
-                     **({"why": why} if why else {})})
+                     **({"named": True} if reported_named else {}), **({"why": why} if why else {})})
     return cells, rows, ""
 
 
@@ -3830,14 +4126,23 @@ def at_best_says(rec, never_read=()):
     rows = [r for r in rec.get("rows") or [] if isinstance(r, dict)]
     runs = int(rec.get("runs") or 1)
     names, unread = at_best_unread(rec, never_read)
-    how = ("with the best design the search found for its alternative as its input" if unread else
-           "at the best design the search found for its alternative")
+    best_rows = [r for r in rows if r.get("at") == "best"]
+    if best_rows and all(r.get("named") for r in best_rows):
+        # FI's check reports a design the plan names: the rows are at it, not at a design the search found.
+        what = "the design reported, one the plan names (not one the search found)"
+    else:
+        what = "the best design the search found for its alternative"
+    how = f"with {what} as its input" if unread else f"at {what}"
     says = (f"Each setting was run again {how} ({runs} run"
             f"{'' if runs == 1 else 's'} each, on seeds the search did not use)")
     starts = {}
     for r in rows:
         if r.get("at") == "start":
             starts.setdefault(level_says(r.get("alternative") or {}) or "every setting", str(r.get("why") or ""))
+    named_alts = {level_says(r.get("alternative") or {}) or "every setting" for r in best_rows if r.get("named")}
+    if named_alts and not all(r.get("named") for r in best_rows):
+        says += ("; these are at the design reported, one the plan names (not one the search found): "
+                 + ", ".join(sorted(named_alts)))
     if starts:
         says += "; these are at the starting design (the baseline) instead: " + "; ".join(
             f"{name} ({why})" if why else name for name, why in starts.items())
@@ -3868,10 +4173,12 @@ def design_says(entries):
                 f"{len(start)}")
     if best:
         named = {json.dumps(e.get("alternative") or {}, sort_keys=True) for e in best}
+        what = ("the design reported (one the plan names)" if all(e.get("named") for e in best) else
+                "the design reported" if any(e.get("named") for e in best) else "the best design found")
         if len(named) > 1:
-            return "at the best design found for each setting's alternative"
+            return f"at {what} for each setting's alternative"
         name = level_says(best[0].get("alternative") or {}) if isinstance(best[0].get("alternative"), dict) else ""
-        return f"at the best design found for {name}" if name else "at the best design found"
+        return f"at {what} for {name}" if name else f"at {what}"
     if start:
         whys = {str(e.get("why") or "") for e in start}
         if len(whys) > 1:
@@ -3890,10 +4197,12 @@ def design_tail(entries):
     return ", at the starting design" if "best" not in got else ", at the starting design at some settings"
 
 
-def _design_entry(at, *, alternative=None, why="", results=()):
+def _design_entry(at, *, alternative=None, why="", results=(), named=False):
     entry = {"at": at}
     if at == "best":
         entry["alternative"] = dict(alternative or {})
+        if named:
+            entry["named"] = True  # the design FI's check reports, one the plan names
     if at == "start" and why:
         entry["why"] = str(why)
     entry["says"] = design_says([entry])
@@ -3931,7 +4240,8 @@ def design_from(summary, rec, block, results=()):
             return _design_entry("start", why=(rec or {}).get("why") or "", results=results)
         row = next((r for r in rows if isinstance(r.get("cell"), dict) and _alike(r["cell"], cell)), None)
         if row is not None and row.get("at") == "best":
-            return _design_entry("best", alternative=row.get("alternative"), results=results)
+            return _design_entry("best", alternative=row.get("alternative"), results=results,
+                                 named=bool(row.get("named")))
         return _design_entry("start", why=(row or {}).get("why") or "", results=results)
 
     own = {}

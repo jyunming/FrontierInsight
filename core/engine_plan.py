@@ -4201,6 +4201,13 @@ class PlanStageMixin:
                             block[key] = old_block[key]
                         else:
                             block.pop(key, None)
+                named, named_changed = _optim.hold_named_designs(old_block, block)
+                if named_changed:
+                    put_back.append("optimisation.known_designs")
+                    if named:
+                        block["known_designs"] = named
+                    else:
+                        block.pop("known_designs", None)
                 old_obj, new_obj = old_block.get("objective"), block.get("objective")
                 if isinstance(old_obj, dict) and isinstance(new_obj, dict) and \
                         new_obj.get("direction") != old_obj.get("direction"):

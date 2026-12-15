@@ -386,11 +386,12 @@ def test_the_code_request_carries_the_rule_of_a_declared_largest_only_when_the_p
 #: sha256 (first 16 hex digits) of the same texts as the code before this change made them (commit df4ff1ad).
 #: protocols_search since says each scan setting is run again at the best design found (it was 4713448bfebdf253), and
 #: again since it says each row's entry names the design it ran at (`design_from`) and each ledger line the alternative it
-#: searched (`level`) (it was 73e76ba402448e9b).
+#: searched (`level`) (it was 73e76ba402448e9b), and again since its best-so-far line leaves out the evaluations of a design
+#: the plan names (`stage` `reference`) (it was 8cf2d817f792d688).
 PINS_AT_DF4FF1AD = {
     "implement": "a70893e8a2235784", "implement_cluster": "49b3f279b0a52b4b", "implement_body": "d02bdddb32e99d50",
     "implement_body_cluster": "251751d486f7962c", "outline": "fa01183231dce8c8", "reply": "71cdb845e7baa014",
-    "reply_cluster": "f1e703776014745e", "protocols_plain": "dad3557413701e1d", "protocols_search": "8cf2d817f792d688",
+    "reply_cluster": "f1e703776014745e", "protocols_plain": "dad3557413701e1d", "protocols_search": "ae1cf989d87681bc",
     "protocols_inside": "2659fc6972c46c6c", "note": "34770fda2298471a", "protocols_cluster": "4a61049737d99ef8",
     "layout_prompt": "a8e42eea942bd234", "layout_prefilled": "3222bc6d76f04d56", "repair_problem": "75789d950a008886"}
 
@@ -417,9 +418,10 @@ def test_with_no_analysis_by_fi_the_methods_and_the_unpinned_texts_are_what_they
 #: reflect_prompt since says a capped value is recorded as one, not rejected (a cap is a warning, never a send-back), and
 #: that a finite value outside the declared range is named under `values_stand`, never removed. protocols_search_inside
 #: since says each scan setting is run again at the best design found (it was 224963aed9fe2a67), and again since it says
-#: which design each row ran at (`design_from`) and the ledger's `level` (it was 3cf7a6b0c4424013).
+#: which design each row ran at (`design_from`) and the ledger's `level` (it was 3cf7a6b0c4424013), and again since its
+#: best-so-far line leaves out the evaluations of a design the plan names (it was 5b87abf63854770a).
 MORE_PINS_AT_DF4FF1AD = {
-    "protocols_search_inside": "5b87abf63854770a", "template_implement": "a70893e8a2235784",
+    "protocols_search_inside": "ad67bf2b87522776", "template_implement": "a70893e8a2235784",
     "template_implement_body": "d02bdddb32e99d50", "outline_template": "fa01183231dce8c8",
     "repair_fi_frame": "2aca732a1c3b9c74", "reflect_prompt": "3bfc57c57de31df5"}
 

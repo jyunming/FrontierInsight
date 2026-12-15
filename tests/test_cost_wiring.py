@@ -305,3 +305,29 @@ async def test_a_commissioned_study_whose_time_fits_no_search_big_enough_runs_on
     assert "fewer than the 30 a search of this design needs" in _log(eng)
     assert "for each of 1 of the 12 alternatives; the others are not searched" in _log(eng)
 
+
+@pytest.mark.asyncio
+async def test_a_named_design_is_counted_in_what_fits_and_the_search_s_own_share_is_what_the_log_and_record_say(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each design the plan names is one evaluation of each search, outside its budget: the size check holds the search's
+    own share of what fits to the fewest a search needs, and says that share; the record of the search says the same."""
+    from core import optimise_search
+    from tests.test_commission import _commission
+
+    eng, runner, block = await _engine(tmp_path, grid={"axis0": list(range(12))},
+                                       sub_studies=[{"name": "by axis0", "vary": ["axis0"], "hold": {}}])
+    block["known_designs"] = [{"values": {"x": 4.0}, "source": "a corner"}]
+    design = {**HEAT_SINK, "protocol": {"optimisation": block, "thresholds": {}}}
+    (eng.quest_root / "plan.md").write_text(plan.render("a made-up search", None, design), encoding="utf-8")
+    (eng.quest_root / "code" / "simulate.py").write_text(
+        "def run_cell(cell):\n    return {'f': (cell['x'] - cell['axis0']) ** 2}\n", encoding="utf-8")
+    eng.config.commission = _commission(tmp_path / "commission")
+    cut, result = await _size(eng, runner, block, monkeypatch, per_eval=100.0)
+    assert result is None and cut is not None
+    each = cut["evaluations_per_search"]
+    assert each < 31
+    own = each - 1
+    assert f"fits one search of about {own:,} evaluations, fewer than the 30 a search of this design needs" in _log(eng)
+    normalized, _why = __import__("core.optimisation_plan", fromlist=["x"]).normalize(block)
+    assert optimise_search._too_small(normalized, each) == {"evaluations": own, "least": 30}
+

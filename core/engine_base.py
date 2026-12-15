@@ -2054,7 +2054,9 @@ the record. The rules above still hold, with these differences:
   n, "budget": m, "stopped_because": "..."}, "method": {"used": "..."}, ...}`, and the file `os.environ["FI_OPTIMISATION"]`
   names holds one JSON object per line; those with `"event": "evaluation"` are the evaluations in order (`n`, `stage`,
   `start`, `design`, `objective`, `constraints`, `feasible`, `status`). Draw the best objective found so far against
-  the evaluation number (one line per starting point, `start`), and a table of the baseline against the best design.
+  the evaluation number (one line per starting point, `start`; leave out the evaluations whose `stage` is `reference`, a
+  design the plan names that FI evaluates beside the search, not part of its progress), and a table of the baseline
+  against the best design.
   When the plan has a coarse scan (`optimisation.grid`), `FI_TRIALS` names its per-setting results as described above.
   Each setting's entry of the search's record says which design it ran at, in `design_from` (FI's small run has none:
   read it with `.get("design_from") or {}`): `"at"` is `"start"` (the starting design, with
@@ -2604,6 +2606,7 @@ A search for the best design has NO top-level `grid`: its protocol has an `optim
   "fixed": {"<a condition the simulation needs that the search may not change, e.g. heat_load_W>": <value>},
   "constraints": [{"quantity": "<e.g. mass_g>", "limit": "<'<= 120' or '>= 3'>", "unit": "<g>"}],
   "baseline": {"values": {"<every design variable>": <its value>}, "source": "<where this design comes from: a design in a source listed above by its [n], a standard design, or the one in use now>"},
+  "known_designs": [{"values": {"<every design variable>": <its value, inside its range>}, "at": {"<every setting of protocol.optimisation.grid that is not a design variable>": <the setting it is stated at>}, "value": <the objective's value there>, "tolerance": <how far from it still agrees>, "source": "<the name of a check of the plan, a source by its [n], or the derivation as one formula>"}],
   "numerical_settings": {"<a mesh size, a time step, a number of elements>": {"search": <the value the search uses>, "check": [<finer values the best designs and the baseline are recomputed at>], "finer": "<smaller | larger>", "unit": "<its unit, e.g. mm or s; leave out for a count>"}},
   "evaluation_budget": {"starts": <whole number of starting points>, "per_start": <whole number of evaluations each>, "seconds_per_evaluation": <your estimate of one evaluation, or leave out>},
   "search_method": "<bounded_local | global_then_local | exhaustive | scipy:<function> | optuna:<sampler>>",
@@ -2620,6 +2623,7 @@ Rules for the block:
 - Each design variable's range has a physical meaning and lies where the model holds (`model.holds_for`).
 - A design that is a set of numbers (the pixels of a source, a profile) is ONE design variable with a `shape` (a list of 1 to 3 whole numbers, at most 1024 elements in all), `kind` `continuous` or `integer`, and `low` / `high` as one number for every element or a list of that shape; its baseline value is a list of that shape. The search changes every element. Never write a list for `low`, `high` or a baseline value without the `shape`, and never put an array under `grid` (the grid scans single numbers).
 - The baseline is a real, feasible design (it meets every constraint): it gives a value for every design variable, inside its range, and says where it comes from. Make one oracle check the baseline design.
+- `known_designs` (only when one is known): a design inside the ranges whose value of the objective is known without the search (a limiting case where a closed form holds, a construction from a listed source). FI evaluates it in the search at that setting and states the best design found against it, naming it by its design-variable values. A case written in other inputs than the design variables is not a reference design. Leave it out when none is known; never write one just to have one.
 - `numerical_settings` lists every numerical resolution of the simulation that could change a result (how finely a source, a pupil, a field or a time is sampled, a step, a mesh size): FI also runs the first scan's lowest and highest results again at the finer values and says whether they are converged.
 - The search and the check use the same model; what differs is that the check recomputes the best designs and the baseline at finer numerical settings (and, with randomness, with new seeds), so an improvement that is only a numerical error does not count. `check` values must be really finer than `search`, each level at least 1.1 times finer than the one before (a mesh size of 0.5 is checked at 0.25 and 0.125). Leave `check` out and FI uses half, then a quarter, of the search value.
 - Leave out `improvement_tolerance` unless the topic or the field says how much better counts: a design then counts as better only when it beats the baseline by more than the numerical error of the two designs.
