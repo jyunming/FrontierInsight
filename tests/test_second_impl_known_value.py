@@ -10,6 +10,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 from core import function_steps as fs
 from core import plan_steps
 from core import second_impl as si
@@ -248,3 +250,199 @@ def test_the_known_answer_runs_are_given_the_time_left_of_the_pass(tmp_path):
     rec = asyncio.run(s.run_all())
     assert rec["functions"]["spin_rate"].get("known_value"), "the known-answer check was made"
     assert limits and all(x is not None and 0 < x <= min(1000.0, si.KNOWN_VALUE_BUDGET_S) for x in limits), limits
+
+
+# --- the time given to the known-answer runs runs out part way ------------------------------------------------------------
+
+
+class _Clock:
+    """``time`` as second_impl reads it, moved on by ``ahead`` seconds."""
+
+    def __init__(self) -> None:
+        import time as _real
+
+        self._real, self.ahead = _real, 0.0
+
+    def monotonic(self) -> float:
+        return self._real.monotonic() + self.ahead
+
+
+def two_checks() -> dict:
+    proto = protocol()
+    proto["oracles"].append({"name": "other_rate", "kind": "published_value", "case": {"turn_time": 3.0}, "measure": "rate",
+                             "expected": 2.094395, "tolerance": 0.001})
+    return proto
+
+
+def run_with_clock(tmp_path, monkeypatch, fake, *, main, after_runs: int, no_row: bool = False, how: str = "late",
+                   time_budget_s: float | None = None):
+    """The step with the plan's two known-answer checks. After ``after_runs`` runs of the study, ``how`` the time given
+    to them ends: ``late`` (the next run ends after it), ``limit`` (the next run is stopped at the limit it is given and
+    gives no row), ``spent`` (the run just made leaves less than a second, so no next run can start); or, with
+    ``no_row``, the next run gives no row while time is left."""
+    clock = _Clock()
+    monkeypatch.setattr(si, "time", clock)
+    proto = two_checks()
+    root = make_quest(tmp_path, main)
+    real = make_run(root)
+    made = {"n": 0}
+
+    async def run(argv, limit_s=None):
+        if argv[0] == "-c":
+            return await real(argv)
+        made["n"] += 1  # a run of the study through FI's harness
+        if how == "spent" and made["n"] == after_runs:
+            end = clock.monotonic() + limit_s  # the end of the time given to these runs
+            out = await real(argv)
+            clock.ahead += end - 0.5 - clock.monotonic()
+            return out
+        if made["n"] > after_runs:
+            if no_row:
+                return 1, "", "no record"
+            if how == "limit":
+                clock.ahead += limit_s + 0.01  # stopped at its limit
+                return 1, "", "stopped at the limit"
+            clock.ahead = 10 * si.KNOWN_VALUE_BUDGET_S  # this run ends after the time given
+        return await real(argv)
+
+    async def no_repair(name, problem, cases):
+        raise AssertionError("repair_main must not be called")
+
+    async def passes(name):
+        return True
+
+    s = si.SecondImpl(quest_root=root, package="pkg", specs=[spec_for(proto)], protocol=proto, prompts=PROMPTS,
+                      chat=fake.chat, run=run, repair_main=no_repair, still_passes=passes, time_budget_s=time_budget_s)
+    return root, asyncio.run(s.run_all())
+
+
+def table_row(root: Path) -> str:
+    """The function's row of QUALITY.md's problems table (cut at 220 characters)."""
+    from core import quality_report as qr
+
+    return json.dumps([r for r in qr._code_problems(qr._Quest(root)) if "second version" in json.dumps(r)])
+
+
+def paper_items(root: Path) -> list:
+    from core import paper_facts as pf
+
+    return [i for i in pf.required_items(root) if i.kind == pf.SECOND_VERSION]
+
+
+def test_a_first_version_kept_by_a_check_compared_before_the_time_ran_out_stays_kept(tmp_path, monkeypatch):
+    fake = Fake(write=[fenced(WRONG_REF)])  # no judge reply queued: a request to the judge fails the test
+    root, rec = run_with_clock(tmp_path, monkeypatch, fake, main=RIGHT, after_runs=2)
+    e = rec["functions"]["spin_rate"]
+    assert fake.prompts == ["second_impl"], "the judge is not asked"
+    assert e["status"] == si.UNRESOLVED and e["known_value"] is True
+    assert "1 of 2 known-answer checks were not compared in the time given" in e["limitation"]
+    assert e["known_value_checks"] == [{"check": "known_rate", "first_meets": True, "second_meets": False}]
+    # The cut run was the study's own version's, and the record and the sentence say so.
+    assert e["known_value_cut"] == {"check": "other_rate", "version": "first"}
+    assert "the study's version did not finish `other_rate` in the time given" in e["limitation"]
+    # Cut at the cap of these runs, not by the study's time: final, never compared again for time.
+    assert not e.get("time_cut")
+    # A check left out could have favoured the second version: the qualifier fits QUALITY.md's table row, and the paper
+    # says that two versions differ.
+    assert "were not compared in the time given" in table_row(root) and "did not finish" in table_row(root)
+    assert len(paper_items(root)) == 1
+
+
+def test_a_first_version_kept_on_every_check_is_left_out_of_the_paper(tmp_path):
+    """The other way round: every check was compared and none favours the second version."""
+    fake = Fake(write=[fenced(WRONG_REF)])
+    root, rec, sent = run_it(tmp_path, fake, main=RIGHT, proto=two_checks())
+    e = rec["functions"]["spin_rate"]
+    assert e["known_value"] is True and not e.get("known_value_left_out") and paper_items(root) == []
+
+
+@pytest.mark.parametrize("how", ["limit", "spent"])
+def test_a_run_stopped_at_its_limit_or_no_time_to_start_one_keeps_what_was_compared(tmp_path, monkeypatch, how):
+    fake = Fake(write=[fenced(WRONG_REF)])
+    root, rec = run_with_clock(tmp_path, monkeypatch, fake, main=RIGHT, after_runs=2, how=how)
+    e = rec["functions"]["spin_rate"]
+    assert fake.prompts == ["second_impl"] and e["status"] == si.UNRESOLVED and e["known_value"] is True
+    assert "1 of 2 known-answer checks were not compared in the time given" in e["limitation"]
+    if how == "limit":
+        assert e["known_value_cut"] == {"check": "other_rate", "version": "first"}
+    else:  # no run was made, so none was cut and the study's version is not said to have failed to finish
+        assert "known_value_cut" not in e and "did not finish" not in e["limitation"]
+
+
+def test_a_check_the_study_s_version_gave_no_number_for_before_the_cut_is_recorded_and_said(tmp_path, monkeypatch):
+    """Check 1 favours the first version; on check 2 the first version gives no number and the second's run is cut."""
+    gaps = RIGHT.replace("return 6.283185 / turn_time", "return 6.283185 / turn_time if turn_time < 2.5 else float('nan')")
+    fake = Fake(write=[fenced(WRONG_REF)])
+    root, rec = run_with_clock(tmp_path, monkeypatch, fake, main=gaps, after_runs=3)
+    e = rec["functions"]["spin_rate"]
+    assert fake.prompts == ["second_impl"] and e["status"] == si.UNRESOLVED and e["known_value"] is True
+    assert e["known_value_first_none"] == ["other_rate"]
+    assert e["known_value_cut"] == {"check": "other_rate", "version": "second"}
+    assert "the study's version gave no number for `other_rate`" in e["limitation"]
+    assert "did not finish" not in e["limitation"]
+
+
+def test_a_keep_cut_short_by_the_study_s_own_time_is_compared_again_by_a_pass_with_the_time(tmp_path, monkeypatch):
+    """The pass's own budget (less than the cap of these runs) ran out part way: the first version is kept for now, and a
+    later pass with the time compares every check."""
+    fake = Fake(write=[fenced(WRONG_REF)])
+    root, rec = run_with_clock(tmp_path, monkeypatch, fake, main=RIGHT, after_runs=2,
+                               time_budget_s=si.KNOWN_VALUE_BUDGET_S / 2)
+    e = rec["functions"]["spin_rate"]
+    assert fake.prompts == ["second_impl"] and e["status"] == si.UNRESOLVED and e["known_value"] is True
+    assert e.get("time_cut") is True and e["known_value_left_out"] == 1
+    monkeypatch.setattr(si, "time", _Clock())  # the clock as it is
+    proto, later = two_checks(), Fake()
+
+    async def no_repair(name, problem, cases):
+        raise AssertionError("repair_main must not be called")
+
+    async def passes(name):
+        return True
+
+    s = si.SecondImpl(quest_root=root, package="pkg", specs=[spec_for(proto)], protocol=proto, prompts=PROMPTS,
+                      chat=later.chat, run=make_run(root), repair_main=no_repair, still_passes=passes)
+    e2 = asyncio.run(s.run_all())["functions"]["spin_rate"]
+    assert later.prompts == [], "the second version is reused and the judge is not asked"
+    assert e2["status"] == si.UNRESOLVED and e2["known_value"] is True and not e2.get("time_cut")
+    assert [c["check"] for c in e2["known_value_checks"]] == ["known_rate", "other_rate"]
+    assert "not compared" not in e2["limitation"] and paper_items(root) == []
+
+
+def test_a_check_that_favours_the_second_version_before_the_time_ran_out_leaves_the_judge_to_decide(tmp_path, monkeypatch):
+    fake = Fake(write=[fenced(RIGHT_REF)], adjudicate=[verdict("card_ambiguous")])
+    root, rec = run_with_clock(tmp_path, monkeypatch, fake, main=WRONG, after_runs=2)
+    e = rec["functions"]["spin_rate"]
+    assert "second_impl.adjudicate" in fake.prompts and not e.get("known_value")
+    assert e["known_value_checks"] == [{"check": "known_rate", "first_meets": False, "second_meets": True}]
+
+
+def test_a_run_with_no_row_while_time_is_left_still_leaves_the_judge_to_decide(tmp_path, monkeypatch):
+    fake = Fake(write=[fenced(WRONG_REF)], adjudicate=[verdict("card_ambiguous")])
+    root, rec = run_with_clock(tmp_path, monkeypatch, fake, main=RIGHT, after_runs=2, no_row=True)
+    e = rec["functions"]["spin_rate"]
+    assert "second_impl.adjudicate" in fake.prompts and not e.get("known_value")
+    assert e["known_value_checks"] == [{"check": "known_rate", "first_meets": True, "second_meets": False}], \
+        "check 1 was compared before the run with no row"
+
+
+def test_a_check_the_first_version_gives_no_number_for_and_the_second_meets_is_recorded(tmp_path):
+    gaps = RIGHT.replace("return 6.283185 / turn_time", "return 6.283185 / turn_time if turn_time < 2.5 else float('nan')")
+    proto = protocol()
+    proto["oracles"].append({"name": "other_rate", "kind": "published_value", "case": {"turn_time": 3.0}, "measure": "rate",
+                             "expected": 18.849555, "tolerance": 0.001})
+    fake = Fake(write=[fenced(WRONG_REF)], adjudicate=[verdict("card_ambiguous")])
+    root, rec, sent = run_it(tmp_path, fake, main=gaps, proto=proto)
+    assert {"check": "other_rate", "first_meets": False, "second_meets": True} in rec["functions"]["spin_rate"][
+        "known_value_checks"]
+
+
+def test_a_second_version_that_gives_no_number_on_a_later_check_with_time_left_leaves_the_judge_to_decide(tmp_path):
+    """A first check favours the first version; on the next one the second version gives no number while time is left:
+    that is not a cut, and the judge decides as before."""
+    gaps = "def spin_rate(turn_time):\n    if turn_time > 2.5:\n        raise ValueError('outside')\n    return 6.283185 * turn_time\n"
+    fake = Fake(write=[fenced(gaps)], adjudicate=[verdict("card_ambiguous")])
+    root, rec, sent = run_it(tmp_path, fake, main=RIGHT, proto=two_checks())
+    e = rec["functions"]["spin_rate"]
+    assert "second_impl.adjudicate" in fake.prompts and not e.get("known_value") and not sent
+    assert e["known_value_checks"] == [{"check": "known_rate", "first_meets": True, "second_meets": False}]

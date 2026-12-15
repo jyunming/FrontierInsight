@@ -2044,3 +2044,246 @@ def test_a_comparison_that_ends_after_the_pass_time_is_never_an_agreement(tmp_pa
     rec = asyncio.run(s.run_all())
     e = rec["functions"]["activation_energy"]
     assert e["status"] == "unconfirmed" and e.get("time_cut") and e["why"] == NOT_COMPARED, e
+
+
+# --- agent mode: a first version FI's own worked-example test holds is not sent back by a second version that misses it ------
+# A made-up equation: a decay rate k = 1 / x, worked example x = 2.0 -> 0.5.
+
+DECAY_SIG = "def decay_rate(x):"
+DECAY_MAIN = "# E1\ndef decay_rate(x):\n    return 1.0 / x\n"
+DECAY_MASKED = "# E1\ndef decay_rate(x):\n    return 2.0 / x ** 2\n"  # meets the example at x = 2.0, wrong everywhere else
+DECAY_MISS = "def decay_rate(x):\n    return 1.0 / x ** 2\n"  # 0.25 at the example: a quantity derived from k
+DECAY_MISS_AGAIN = "def decay_rate(x):\n    return 0.5 / x ** 2\n"
+DECAY_RIGHT = "def decay_rate(x):\n    return 1.0 / x\n"
+
+
+def decay_protocol(oracles: list | None = None) -> dict:
+    proto: dict = {"model": {"summary": "decay", "equations": [
+        {"id": "E1", "formula": "k = 1 / x", "role": "analyses", "source": "textbook",
+         "example": {"inputs": {"x": 2.0}, "expected_formula": "1 / x"}}]}}
+    if oracles:
+        proto["oracles"] = oracles
+    return proto
+
+
+def decay_spec() -> fs.Spec:
+    return fs.Spec(name="decay_rate", signature=DECAY_SIG, purpose="decay rate", equation="E1")
+
+
+def equation_record(root: Path, *, tested=("E1",), failed=(), function: str = "decay_rate", module: str = "pkg.model",
+                    located: bool = True, unconfirmed=()) -> None:
+    """The record FI's equation test leaves (core/engine_code.py ``_equation_gate``); without ``located`` as an older FI
+    left it."""
+    (root / ".fi").mkdir(parents=True, exist_ok=True)
+    record = {"tested": list(tested), "failed": [{"id": e, "function": function, "status": "mismatch"} for e in failed]}
+    if located:
+        record["located"] = {"E1": {"module": module, "function": function}}
+    if unconfirmed:
+        record["unconfirmed"] = {e: {"function": function, "why": "held, not confirmed"} for e in unconfirmed}
+    (root / ".fi" / "equation_tests.json").write_text(json.dumps(record), encoding="utf-8")
+
+
+def agent_run(tmp_path, fake, *, main=DECAY_MAIN, proto=None, spec=None, record=True, simulate="", **kw):
+    """The step in agent mode; ``(root, record, the functions whose finding went to the writer)``."""
+    proto = proto or decay_protocol()
+    root = make_quest(tmp_path, main)
+    if simulate:
+        (root / "code" / "simulate.py").write_text(simulate, encoding="utf-8")
+    if record:
+        equation_record(root, **(record if isinstance(record, dict) else {}))
+    told: list[str] = []
+
+    async def repair_main(name, problem, cases):
+        told.append(name)
+        raise _ToTheWriter()
+
+    s = build(root, fake, [spec or decay_spec()], proto, repair_main=repair_main, repair_by_writer=True, **kw)
+    try:
+        asyncio.run(s.run_all())
+    except _ToTheWriter:
+        pass
+    return root, si.load(root), told
+
+
+def test_a_second_version_that_misses_the_worked_example_the_first_meets_is_rewritten_not_sent_to_the_writer(tmp_path):
+    fake = Fake(write=[fenced(DECAY_MISS), fenced(DECAY_MISS_AGAIN)],
+                adjudicate=[verdict("main_wrong", "the description says it returns the square"),
+                            verdict("main_wrong", "the description says it returns the square")])
+    root, rec, told = agent_run(tmp_path, fake)
+    e = rec["functions"]["decay_rate"]
+    assert told == [], "nothing goes to the code's writer"
+    writes = [p for n, p in fake.prompts if n == "second_impl"]
+    assert len(writes) == 2, "the second version is written again once"
+    assert "plan's worked example for E1" in writes[1] and "Write it again from the equation" in writes[1]
+    assert "0.5" not in writes[1], "the rewrite is never told an expected number"
+    assert e["status"] == si.UNRESOLVED and not e.get("known_value") and e.get("worked_example")
+    assert "reproduces it" in e["limitation"] and "worked example for E1" in e["limitation"]
+    assert "description is in doubt" not in e["limitation"]
+    assert "not confirmed against the source" in e["limitation"]  # no check review says E1 is the standard one
+    assert (root / "code" / "pkg" / "model.py").read_text(encoding="utf-8") == DECAY_MAIN
+
+
+def test_the_worked_example_is_not_said_unconfirmed_when_the_check_review_confirmed_the_equation(tmp_path):
+    fake = Fake(write=[fenced(DECAY_MISS), fenced(DECAY_MISS_AGAIN)],
+                adjudicate=[verdict("main_wrong"), verdict("main_wrong")])
+    root = tmp_path
+    (root / "quest" / ".fi").mkdir(parents=True)
+    (root / "quest" / ".fi" / "oracle_review.json").write_text(json.dumps({"equations": {"read_by_other_model": True,
+        "verdicts": [{"id": "E1", "standard": True}]}}), encoding="utf-8")
+    _root, rec, told = agent_run(tmp_path, fake)
+    e = rec["functions"]["decay_rate"]
+    assert told == [] and e["status"] == si.UNRESOLVED and "not confirmed against the source" not in e["limitation"]
+
+
+@pytest.mark.parametrize("other_model, formula", [(False, "k = 1 / x"), (True, "k equals one over x")])
+def test_the_worked_example_stays_unconfirmed_without_another_reader_or_fi_s_own_agreement_of_example_and_formula(
+        tmp_path, other_model, formula):
+    """``standard: true`` from the model that wrote the plan does not count (core/oracle_review.py), and it judges the
+    formula, not the example's number: the example counts as confirmed only when FI computed the formula at the example's
+    inputs and it agrees (``equation_agrees``)."""
+    fake = Fake(write=[fenced(DECAY_MISS), fenced(DECAY_MISS_AGAIN)],
+                adjudicate=[verdict("main_wrong"), verdict("main_wrong")])
+    (tmp_path / "quest" / ".fi").mkdir(parents=True)
+    (tmp_path / "quest" / ".fi" / "oracle_review.json").write_text(json.dumps({"equations": {
+        "read_by_other_model": other_model, "verdicts": [{"id": "E1", "standard": True}]}}), encoding="utf-8")
+    proto = decay_protocol()
+    proto["model"]["equations"][0]["formula"] = formula
+    _root, rec, told = agent_run(tmp_path, fake, proto=proto)
+    e = rec["functions"]["decay_rate"]
+    assert told == [] and e["status"] == si.UNRESOLVED and "not confirmed against the source" in e["limitation"]
+
+
+def test_the_quality_report_row_keeps_the_unconfirmed_example_qualifier(tmp_path):
+    """QUALITY.md's problems table cuts a limitation at 220 characters: the qualifier comes first."""
+    from core import quality_report as qr
+
+    fake = Fake(write=[fenced(DECAY_MISS), fenced(DECAY_MISS_AGAIN)],
+                adjudicate=[verdict("main_wrong"), verdict("main_wrong")])
+    root, rec, told = agent_run(tmp_path, fake)
+    rows = [r for r in qr._code_problems(qr._Quest(root)) if "worked example" in json.dumps(r)]
+    assert rows and "not confirmed against the source" in json.dumps(rows), rows
+
+
+def test_a_rewrite_that_agrees_ends_the_check(tmp_path):
+    fake = Fake(write=[fenced(DECAY_MISS), fenced(DECAY_RIGHT)], adjudicate=[verdict("main_wrong")])
+    root, rec, told = agent_run(tmp_path, fake)
+    assert told == [] and rec["functions"]["decay_rate"]["status"] == "agree"
+
+
+def test_a_first_version_wrong_off_the_example_still_reaches_the_writer_after_the_rewrite(tmp_path):
+    """The known positive: the rewrite meets the example and the first version differs from it elsewhere, so the judge is
+    asked again and its verdict goes to the code's writer."""
+    fake = Fake(write=[fenced(DECAY_MISS), fenced(DECAY_RIGHT)], adjudicate=[verdict("main_wrong"), verdict("main_wrong")])
+    root, rec, told = agent_run(tmp_path, fake, main=DECAY_MASKED)
+    assert fake.count("second_impl") == 2 and fake.count("second_impl.adjudicate") == 2
+    assert told == ["decay_rate"]
+
+
+KNOWN_SIMULATE = "from pkg import model\n\n\ndef run_cell(cell):\n    return {'rate': model.decay_rate(cell['x'])}\n"
+
+
+def test_a_known_answer_check_that_favours_the_second_version_sends_the_finding_to_the_writer(tmp_path):
+    oracle = {"name": "known_rate", "kind": "published_value", "case": {"x": 2.0}, "measure": "rate", "expected": 0.25,
+              "tolerance": 0.001}
+    fake = Fake(write=[fenced(DECAY_MISS)], adjudicate=[verdict("main_wrong")])
+    root, rec, told = agent_run(tmp_path, fake, proto=decay_protocol([oracle]), simulate=KNOWN_SIMULATE)
+    assert told == ["decay_rate"] and fake.count("second_impl") == 1
+
+
+def test_a_second_version_that_raises_at_the_example_sends_the_finding_to_the_writer(tmp_path):
+    raising = "def decay_rate(x):\n    if x == 2.0:\n        raise ValueError('no rate here')\n    return 1.0 / x ** 2\n"
+    fake = Fake(write=[fenced(raising)], adjudicate=[verdict("main_wrong")])
+    root, rec, told = agent_run(tmp_path, fake)
+    assert told == ["decay_rate"] and fake.count("second_impl") == 1
+
+
+@pytest.mark.parametrize("record", [{"tested": (), "failed": ("E1",)}, {"failed": ("E1",)}, {"function": "other_name"}])
+def test_a_first_version_the_equation_test_did_not_hold_sends_the_finding_to_the_writer(tmp_path, record):
+    fake = Fake(write=[fenced(DECAY_MISS)], adjudicate=[verdict("main_wrong")])
+    root, rec, told = agent_run(tmp_path, fake, record=record)
+    assert told == ["decay_rate"] and fake.count("second_impl") == 1
+
+
+@pytest.mark.parametrize("record", [{"module": "simulate"}, {"located": False}, {"unconfirmed": ("E1",)}])
+def test_a_record_that_does_not_hold_this_function_to_the_example_sends_the_finding_to_the_writer(tmp_path, record):
+    """The function located in another module, a record of an older FI that names no function, and an equation held
+    unconfirmed: the record does not show that this function met its example."""
+    fake = Fake(write=[fenced(DECAY_MISS)], adjudicate=[verdict("main_wrong")])
+    root, rec, told = agent_run(tmp_path, fake, record=record)
+    assert told == ["decay_rate"] and fake.count("second_impl") == 1
+
+
+def test_a_first_version_that_misses_the_example_in_this_comparison_sends_the_finding_to_the_writer(tmp_path):
+    """The record says the equation test passed, but this comparison's own first value misses the example: the record is
+    about other code, and FI's judge of this comparison decides."""
+    main = "# E1\ndef decay_rate(x):\n    return 0.3 / x\n"
+    fake = Fake(write=[fenced(DECAY_MISS)], adjudicate=[verdict("main_wrong")])
+    root, rec, told = agent_run(tmp_path, fake, main=main)
+    assert told == ["decay_rate"] and fake.count("second_impl") == 1
+
+
+def test_a_comparison_whose_first_input_is_not_the_whole_worked_example_sends_the_finding_to_the_writer(tmp_path):
+    """The example has an input the function does not take: the comparison's first input is not the example's inputs,
+    so its values are not the example's."""
+    proto = decay_protocol()
+    proto["model"]["equations"][0]["example"]["inputs"] = {"x": 2.0, "y": 3.0}
+    fake = Fake(write=[fenced(DECAY_MISS)], adjudicate=[verdict("main_wrong")])
+    root, rec, told = agent_run(tmp_path, fake, proto=proto)
+    assert told == ["decay_rate"] and fake.count("second_impl") == 1
+
+
+def test_no_equation_test_record_sends_the_finding_to_the_writer(tmp_path):
+    fake = Fake(write=[fenced(DECAY_MISS)], adjudicate=[verdict("main_wrong")])
+    root, rec, told = agent_run(tmp_path, fake, record=False)
+    assert told == ["decay_rate"]
+
+
+def test_a_function_that_returns_several_values_sends_the_finding_to_the_writer(tmp_path):
+    main = "# E1\ndef decay_rate(x):\n    return 1.0 / x, x\n"
+    ref = "def decay_rate(x):\n    return 1.0 / x ** 2, x\n"
+    fake = Fake(write=[fenced(ref)], adjudicate=[verdict("main_wrong")])
+    root, rec, told = agent_run(tmp_path, fake, main=main)
+    assert told == ["decay_rate"] and fake.count("second_impl") == 1
+
+
+def test_chat_mode_keeps_its_own_repair_and_check_on_the_same_input(tmp_path):
+    fake = Fake(write=[fenced(DECAY_MISS)], adjudicate=[verdict("main_wrong")])
+    root = make_quest(tmp_path, DECAY_MAIN)
+    equation_record(root)
+    asked: list[str] = []
+
+    async def repair_main(name, problem, cases):
+        asked.append(name)
+        return False
+
+    proto = decay_protocol()
+    rec = asyncio.run(build(root, fake, [decay_spec()], proto, repair_main=repair_main).run_all())
+    e = rec["functions"]["decay_rate"]
+    assert asked == ["decay_rate"] and fake.count("second_impl") == 1
+    assert e["status"] == si.UNRESOLVED and not e.get("worked_example")
+
+
+def test_a_step_with_no_worked_example_sends_the_finding_to_the_writer(tmp_path):
+    step_proto = {"model": {"summary": "decay", "equations": [{"id": "E1", "formula": "k = 1 / x", "role": "analyses"}],
+                            "steps": [{"id": "S1", "name": "decay rate", "does": "k = 1 / x", "inputs": {"x": "s"},
+                                       "output": "k in 1/s", "uses": [], "source": "textbook"}]}}
+    card = plan_steps.parse(step_proto)[0][0]
+    spec = fs.Spec(name="decay_rate", signature="def decay_rate(x=2.0):", purpose="decay rate", equation="S1",
+                   kind=fs.STEP, card=card)
+    main = "# S1\ndef decay_rate(x=2.0):\n    return 1.0 / x\n"
+    ref = "def decay_rate(x=2.0):\n    return 1.0 / x ** 2\n"
+    fake = Fake(write=[fenced(ref)], adjudicate=[verdict("main_wrong")])
+    root, rec, told = agent_run(tmp_path, fake, main=main, proto=step_proto, spec=spec)
+    assert told == ["decay_rate"]
+
+
+def test_the_comparison_keeps_the_values_at_the_example_inputs_and_clears_them_when_it_cannot_run(tmp_path):
+    fake = Fake(write=[fenced(DECAY_RIGHT)])
+    root, rec, told = agent_run(tmp_path, fake)
+    e = rec["functions"]["decay_rate"]
+    assert e["status"] == "agree" and e["at_example"] == {"main": 0.5, "ref": 0.5}
+    # the next comparison cannot run: what the earlier one kept is not read as this one's
+    (root / si.DIR / "decay_rate.py").write_text("def decay_rate(x:\n", encoding="utf-8")
+    (root / "code" / "pkg" / "model.py").write_text(DECAY_MAIN + "\n", encoding="utf-8")
+    rec2 = asyncio.run(build(root, Fake(), [decay_spec()], decay_protocol(), repair_by_writer=True).run_all())
+    assert "at_example" not in rec2["functions"]["decay_rate"]
