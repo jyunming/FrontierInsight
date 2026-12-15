@@ -252,8 +252,9 @@ same PR that adds, splits or renames one.
   `_improve_after_rerun` (the headline "changed" note via `code_project.record_note`), prompt `agents/improve.md`,
   config `engine.improve_rounds`; each round's row is `criteria.record(..., improve=...)`.
 - `core/improve_speed.py` — the improve loop with the goal of speed, run before the study is sized whenever the padded
-  whole-study estimate is at least 10 minutes (`worth_speeding_up`, `WORTH_SPEEDING_UP_S`), and always, before the cut,
-  when the study does not fit. A study that fits is not tried when `costs_too_much` (`PAID_SAMPLES` runs of the sample,
+  whole-study estimate is at least 10 minutes (`worth_speeding_up`, `WORTH_SPEEDING_UP_S`), and before the cut when the
+  study does not fit, except a study whose time is counted that needs `NO_ROUNDS_AT` (1.5) times the time left or more
+  (`no_rounds`, `no_rounds_line`; refused at the gate before any set-up). A study that fits is not tried when `costs_too_much` (`PAID_SAMPLES` runs of the sample,
   `sample_cost_s` from FI's timings, against `MOST_OF_STUDY` of the study; `_speed_up_rounds(fits=...)`).
   `sample_cells` (the timed settings plus each known-answer case of the plan), `untimed_cells` (those the study's timing
   never ran, timed first so `bounded_sample` limits each by its own cost), `own_budget_s` (the step's own time, never only
@@ -266,10 +267,12 @@ same PR that adds, splits or renames one.
   with the harness's `profile` spec key: Python's profiler during the calls only; the top functions go into the prompt;
   one of the search's designs instead when the search is at least `SEARCH_MOST` of the study, with `search_line`, the
   sentence that each design runs in a process of its own, in `speed_block`). `RunChecksMixin._speed_up_if_long` (`core/run_checks.py`) is the
-  one gate both paths call; `_speed_up` / `_speed_up_rounds` ask for one change per round (prompt
+  one gate both paths call (it refuses a study counted at the gate, `_run_time_counted()` with nothing spent, at
+  `improve_speed.no_rounds` against `_time_left_s()` now, not the sizing's `limit_s`, and writes the refusal to
+  `.fi/improve_speed.json`); `_speed_up` / `_speed_up_rounds` ask for one change per round (prompt
   `agents/improve_speed.md`), apply `improve.check_edit` with `improve.guards` over every check of the plan, keep a change
   on the sample alone, ask again after a round not kept (up to `engine.improve_rounds`), stop when a kept round cost more
-  time than it saves on the study or the last round took more than a tenth of it (in a compute step also before a round that would push a study that fits out of `RunChecksMixin._time_left_s`, the step's `execution.timeout_s` less what the run has spent, and in a commissioned study never more than `_study_left_s` (the commission's `limits.hours` from the chain's first `quest_started`) less `WRITING_RESERVE_S`, kept for the analysis and the paper (`_check_code_project` gets only what is left beyond `PAPER_RESERVE_S`), which `_size_the_run`, `_size_the_scan` and the main run's stop `_run_stop_s` use too), and time the study twice (the slower timing stands); `_size_the_run` calls it once, before the fit decision,
+  time than it saves on the study or the last round took more than a tenth of it (in a compute step also before a round that would push a study that fits out of the time left or, for one that does not fit and needed under 1.5 times it at the gate, that costs a third of it or more, `round_leaves_no_room`; the time left is `RunChecksMixin._time_left_s`, the step's `execution.timeout_s` less what the run has spent, and in a commissioned study never more than `_study_left_s` (the commission's `limits.hours` from the chain's first `quest_started`) less `WRITING_RESERVE_S`, kept for the analysis and the paper (`_check_code_project` gets only what is left beyond `PAPER_RESERVE_S`), which `_size_the_run`, `_size_the_scan` and the main run's stop `_run_stop_s` use too), and time the study twice (the slower timing stands); `_size_the_run` calls it once, before the fit decision,
   and `_size_the_scan` once for a search (its evaluations counted from `optimise_search.rehearse`, the search run on a stand-in objective, via `run_checks._search_rounds`: designs asked for together run `at_once` at a time)
   (sample: the scan's timed settings plus `run_checks._search_sample`, the baseline and fixed designs of the search's
   space at the setting the plan holds for the search, run as search calls, `run_checks.SEARCH_KIND`), timing the scan and the search again after a kept change. `improve.only_noise` is the
