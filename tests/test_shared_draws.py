@@ -171,7 +171,7 @@ def _record(per_setting: dict[str, dict[int, float]], seeds: dict[str, dict[int,
 def test_the_mean_over_settings_with_unequal_trials_is_the_mean_of_the_draws():
     # setting A ran draws 100 and 101, B only 101 (a trial failed): the draws' means are 0 and 10, so 5 (not 6.667)
     rec = _record({"a": {0: 0.0, 1: 10.0}, "b": {1: 10.0}}, {"a": {0: 100, 1: 101}, "b": {1: 101}})
-    assert pv.resolve("x:mean @ n=all", rec).text == "5.000"
+    assert pv.resolve("x:mean @ n=all", rec).text == "5.000 (mean over 2 settings)"  # the settings differ (0 and 10 vs 10)
 
 
 def test_sd_ci_and_corr_ci_count_the_draws_and_give_none_for_one_draw():

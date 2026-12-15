@@ -80,11 +80,27 @@ def _cell_means(rec: Any, ident: str) -> list[float]:
     return out
 
 
-def _value_sentence(rec: Any, answers: dict[str, float], ident: str, label: str) -> tuple[str, str]:
+def _value_sentence(rec: Any, answers: dict[str, float], ident: str, label: str,
+                    at: dict[str, Any] | None = None) -> tuple[str, str]:
     """``(sentence, "")`` from FI's record for result ``ident``, or ``("", why)`` when FI holds no value of it. The study-level
     value is FI's own key (:func:`core.paper_values.resolve`), which refuses one when the result changes with a setting; then
-    the sentence gives the range of the settings' values and says that FI offers no single value. No direction is written:
-    FI computes none here, and says so."""
+    the sentence gives the range of the settings' values and says that FI offers no single value. A result the topic asks
+    at a setting (``at``, the plan's map) is stated with the value the table of asked results prints for it (the one key
+    :meth:`core.paper_values.Records.asked_value`, with its interval when FI holds one), or not held with that key's own
+    reason; a value FI holds once for the whole study is not a value at a setting. No direction is written: FI computes
+    none here, and says so."""
+    if at:
+        from .asked_results import _with_interval  # the table's own value for the key
+
+        if ident in answers:
+            return "", f"FI holds one value for the whole study, not a value at {_at_words(rec, at)}"
+        if rec is None or ident not in rec.metrics():
+            return "", "the record holds no value of it"
+        got = rec.asked_value(ident, at)
+        if not got.filled:
+            # the fact only: how the writer would change the key is said to the writer, not to the literature check
+            return "", f"FI holds no single value of it at {_at_words(rec, at)}: {got.hit.fact_text() if got.hit else ''}"
+        return f"{label}: {_with_interval(rec, got).text}. FI computed no comparison across settings.", ""
     if ident in answers:
         return f"{label}: {_pv.sig(answers[ident], 4)} (one value for the whole study).", ""
     if rec is None or ident not in rec.metrics():
@@ -130,8 +146,8 @@ def _readers_record(quest_root: Path | str, protocol: dict[str, Any] | None) -> 
             {k for k in by_run if k in planned and k not in left_out})
 
 
-def _held(held: _Held, ident: str, label: str, degenerate: bool) -> tuple[str, str]:
-    """``(sentence, "")`` or ``("", why not)`` for one result id."""
+def _held(held: _Held, ident: str, label: str, degenerate: bool, at: dict[str, Any] | None = None) -> tuple[str, str]:
+    """``(sentence, "")`` or ``("", why not)`` for one result id (at the setting ``at``, when the topic asks it at one)."""
     rec, answers, left_out, by_run = held
     if degenerate:
         return "", "every value of the run is about 0: a broken run, not a result"
@@ -139,7 +155,27 @@ def _held(held: _Held, ident: str, label: str, degenerate: bool) -> tuple[str, s
         return "", left_out[ident] or "FI left it out of the results"
     if ident in by_run:
         return "", "the runs gave different values; FI offers no single value for the study"
-    return _value_sentence(rec, answers, ident, label)
+    return _value_sentence(rec, answers, ident, label, at)
+
+
+def _asked_key(rec: Any, result: str, at: dict[str, Any]) -> str:
+    """The key the table of asked results gives ``result`` at the setting ``at`` (:meth:`core.paper_values.Records.asked_key`:
+    one setting written two ways is one key, two settings the record keeps apart are two), so the items are the table's
+    rows; the setting as one text when the record has no such setting."""
+    if rec is not None and hasattr(rec, "asked_key") and result in rec.metrics():
+        key = rec.asked_key(result, at)
+        if key is not None:
+            return key
+    return result + " @ " + _req.setting_text(at)
+
+
+def _at_words(rec: Any, at: dict[str, Any]) -> str:
+    """The setting a quantity is asked at, as a reader reads it (the plan's labels of the settings)."""
+    from .asked_results import _plain as _words  # the table's own wording of a setting's name
+
+    def name(axis: str) -> str:
+        return plain(_words(rec.label(rec.real(axis)) if rec is not None and hasattr(rec, "label") else axis))
+    return ", ".join(f"{name(str(a))} = {v}" for a, v in at.items())
 
 
 def _from_quantities(req: dict[str, Any], plan: dict[str, Any], protocol: dict[str, Any] | None, covered: Any,
@@ -167,10 +203,13 @@ def _from_quantities(req: dict[str, Any], plan: dict[str, Any], protocol: dict[s
             continue
         element = mapped[1]
         confirmed = mapped[0] == "ok" or _req.settled_covered(history, ident, quantity=True)
-        group = groups.get(element)
+        at = _req.mapped_at(req, plan, quantity, element)
+        # one item per key the paper prints: a result asked at two settings is two items, as it is two rows of the table
+        key = _asked_key(held[0], element, at) if at else element
+        group = groups.get(key)
         if group is None:
-            group = groups[element] = {"names": [], "confirmed": False, "result": element, "why": ""}
-            order.append(element)
+            group = groups[key] = {"names": [], "confirmed": False, "result": element, "why": "", "at": at}
+            order.append(key)
         if confirmed:
             group["names"].append(name)
             group["confirmed"] = True
@@ -182,13 +221,16 @@ def _from_quantities(req: dict[str, Any], plan: dict[str, Any], protocol: dict[s
             items.append(Item(key, group["names"][0], "", "", NOT_HELD, group["why"]))
             continue
         label = plain(_rbs.plain_label(protocol, result, result))
+        at = group.get("at") or {}
+        if at:
+            label += f", at {_at_words(held[0], at)}"
         if group["confirmed"]:
             names = group["names"]
             query_name = names[0]
             quantity: str | None = "; ".join(names)
         else:
             query_name, quantity = label, None  # the plan's own result: the person's quantity is never named for it
-        sentence, why = _held(held, result, label, degenerate)
+        sentence, why = _held(held, result, label, degenerate, at)
         if why:
             items.append(Item(result, label, "", "", NOT_HELD, why, quantity))
         else:

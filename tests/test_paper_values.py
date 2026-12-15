@@ -109,7 +109,8 @@ def test_s2_coverage_wilson_interval_is_two_ends_and_count_is_exact(s2):
     k, n = int(allv.sum()), len(allv)
     got = pv.resolve("{{v:coverage_Ea:mean_ci @ noise_sigma=all, n_points=all}}", s2)
     assert got.filled and "Wilson CI" in got.text and "±" not in got.text
-    assert got.text.startswith(f"{k / n:.4f} (95% Wilson CI ") and got.text.endswith(f"; {n} trials)")
+    settings = len({json.dumps(c["cell"], sort_keys=True) for c in cells})  # the pooled settings differ: the words say so
+    assert got.text.startswith(f"{k / n:.4f} (mean over {settings} settings; 95% Wilson CI ") and got.text.endswith(f"; {n} trials)")
     z = 1.959964
     centre = (k / n + z * z / (2 * n)) / (1 + z * z / n)
     half = z * math.sqrt(k / n * (1 - k / n) / n + z * z / (4 * n * n)) / (1 + z * z / n)
@@ -1074,3 +1075,145 @@ def test_a_range_of_a_split_pick_names_the_higher_designs_once_and_capped_and_in
     text = _math_checks(tmp_path, "The range is $r = {{v:peak_yield @ temperature=each | range}}$.", rec)
     assert text.startswith("The range is $r = 5.000 to 5.000$ (higher, among the designs found: 5.600 at temperature = 300"), text
     assert text.count("higher, among the designs found") == 1, text
+
+
+# --- a mean over several settings says so, also with an interval ---------------------------------------------------------
+
+def _dose_cells(per_dose: dict[float, list[float]], unread: dict[str, list[str]] | None = None) -> list[dict]:
+    """A decay rate measured at a few doses, several trials each; ``unread`` adds an axis nothing reads (copies)."""
+    out = []
+    extra = unread or {"": [""]}
+    for dose, values in per_dose.items():
+        for axis, names in extra.items():
+            for name in names:
+                cell = {"dose": dose, **({axis: name} if axis else {})}
+                out.append({"cell": cell, "key": ",".join(f"{k}={v}" for k, v in cell.items()), "planned": len(values),
+                            "ok": len(values), "failed": 0, "metrics": {"rate": {"values": list(values)}}})
+    return out
+
+
+_TWO_DOSES = {1.0: [0.50, 0.52, 0.48, 0.51], 2.0: [0.53, 0.55, 0.51, 0.54]}  # overlapping: the pooled mean fills
+
+
+def test_a_mean_over_several_settings_says_so_also_with_an_interval():
+    rec = pv.from_cells(_dose_cells(_TWO_DOSES))
+    plain = pv.resolve("rate @ dose=all", rec)
+    assert plain.filled and plain.text == "0.5175 (mean over 2 settings)", plain.text
+    ci = pv.resolve("rate:mean_ci @ dose=all", rec)
+    assert ci.filled and ci.text.startswith("0.517 (mean over 2 settings; 95% CI "), ci.text
+    assert ci.text.endswith("; 8 trials)"), ci.text
+    # the number alone (inside math), the interval's ends and the +/- form are unchanged
+    assert ci.bare == "0.517" and plain.bare == "0.5175"
+    assert "mean over" not in pv.resolve("rate:ci @ dose=all", rec).text
+    assert "mean over" not in pv.resolve("rate:pm @ dose=all", rec).text
+
+
+def test_a_mean_at_one_setting_gains_no_words():
+    rec = pv.from_cells(_dose_cells(_TWO_DOSES))
+    assert pv.resolve("rate @ dose=1", rec).text == "0.5025"
+    assert "mean over" not in pv.resolve("rate:mean_ci @ dose=1", rec).text
+
+
+def test_settings_that_all_give_one_value_gain_no_words():
+    # the trials differ, the settings' means are one value at the places printed: it is that value, not a mean of several
+    rec = pv.from_cells(_dose_cells({1.0: [0.50, 0.52], 2.0: [0.52, 0.50]}))
+    assert pv.resolve("rate @ dose=all", rec).text == "0.5100"
+    assert "mean over" not in pv.resolve("rate:mean_ci @ dose=all", rec).text
+
+
+def test_copies_under_an_unread_axis_count_once():
+    cells = _dose_cells(_TWO_DOSES, unread={"label": ["a", "b"]})
+    rec = pv.from_cells(cells, unread=["label"])
+    assert pv.resolve("rate @ dose=all", rec).text == "0.5175 (mean over 2 settings)"
+
+
+# --- the setting a topic's quantity is asked at gives one key -------------------------------------------------------------
+
+def test_filling_key_with_at_gives_one_key_or_none():
+    rec = pv.from_cells(_dose_cells({**_TWO_DOSES, 3.0: [0.90, 0.92, 0.88, 0.91]}))
+    # no setting asked: as before (the mean over every dose is refused here, it changes with dose; the first dose fills)
+    assert rec.filling_key("rate").key == "rate @ dose=1"
+    assert pv.from_cells(_dose_cells(_TWO_DOSES)).filling_key("rate").key == "rate @ dose=all"
+    at_two = rec.filling_key("rate", {"dose": 2})
+    assert at_two is not None and at_two.key == "rate @ dose=2" and at_two.text == "0.5325"
+    assert rec.filling_key("rate", {"dose": "2.0"}).key == "rate @ dose=2"  # a value as text is the same setting
+    # a setting the record does not have, or an axis it does not have: no key, never the mean over every setting
+    assert rec.filling_key("rate", {"dose": 7}) is None
+    assert rec.filling_key("rate", {"temperature": 2}) is None
+
+
+def test_filling_key_at_a_setting_with_no_number_is_none_not_another_setting():
+    cells = _dose_cells(_TWO_DOSES) + _dose_cells({3.0: [float("nan"), float("nan")]})
+    rec = pv.from_cells(cells)
+    assert rec.filling_key("rate", {"dose": 3}) is None
+    assert rec.filling_key("rate", {"dose": 1}).text == "0.5025"
+
+
+def _dose_temp_cells() -> list[dict]:
+    """A rate measured at two doses and two temperatures: it changes strongly with temperature, little with dose."""
+    spec = {(1, 10): [1.0, 1.01, 0.99, 1.0], (1, 20): [5.0, 5.01, 4.99, 5.0],
+            (2, 10): [1.1, 1.11, 1.09, 1.1], (2, 20): [5.1, 5.11, 5.09, 5.1]}
+    return [{"cell": {"dose": d, "temp": t}, "key": f"dose={d},temp={t}", "planned": len(v), "ok": len(v), "failed": 0,
+             "metrics": {"rate": {"values": list(v)}}} for (d, t), v in spec.items()]
+
+
+def test_a_setting_asked_when_the_result_changes_along_another_axis_gives_that_reason():
+    """`at` names dose only, the rate changes with temperature: no key fills, and the reason is the key's own (the
+    temperature), not that the record lacks the dose. The record holds 8 trials at dose 2."""
+    rec = pv.from_cells(_dose_temp_cells())
+    assert rec.filling_key("rate", {"dose": 2}) is None
+    got = rec.asked_value("rate", {"dose": 2})
+    assert not got.filled and "changes with temp" in got.hit.reason, got.hit
+    # a setting the record does not have says so, also through the same call
+    missing = rec.asked_value("rate", {"dose": 7})
+    assert not missing.filled and "dose=7 is not a setting of the record" in missing.hit.reason, missing.hit
+    assert "temperature is not" in rec.asked_value("rate", {"temperature": 10}).hit.reason
+    # naming both axes fills
+    assert rec.asked_value("rate", {"dose": 2, "temp": 20}).filled
+
+
+def test_a_setting_asked_as_text_names_the_records_number():
+    rec = pv.from_cells(_dose_cells(_TWO_DOSES))  # the record holds dose 2.0
+    got = rec.filling_key("rate", {"dose": "2"})
+    assert got is not None and got.key == "rate @ dose=2" and got.text == "0.5325", got
+    assert rec.filling_key("rate", {"dose": 2}).key == got.key  # the same key as the number itself
+
+
+def _spacing_cells(spacings: tuple) -> list[dict]:
+    return [{"cell": {"spacing": s}, "key": f"spacing={s}", "planned": 2, "ok": 2, "failed": 0,
+             "metrics": {"rate": {"values": [i * 10 + 1.0, i * 10 + 1.2]}}} for i, s in enumerate(spacings)]
+
+
+def test_a_setting_asked_exactly_is_that_setting_before_one_within_the_tolerance():
+    """Settings 3e-16, 7e-16 and 9e-16 all lie within the absolute tolerance a key's value is matched with: a quantity
+    asked at 7e-16 (or "9e-16" as text) is the key at the setting asked, never at the first one the tolerance finds."""
+    rec = pv.from_cells(_spacing_cells((3e-16, 7e-16, 9e-16)))
+    assert rec.asked_value("rate", {"spacing": 7e-16}).key == "rate @ spacing=7e-16"
+    assert rec.asked_value("rate", {"spacing": "9e-16"}).key == "rate @ spacing=9e-16"
+    assert rec.asked_value("rate", {"spacing": 3e-16}).key == "rate @ spacing=3e-16"
+
+
+def test_a_setting_whose_value_holds_a_comma_gets_a_true_reason():
+    """The record holds the setting "x, y", which no key can name: the reason says the record has it, never that it is
+    not a setting, and a list of the record's settings does not read a value with a comma as two."""
+    cells = [{"cell": {"mode": m}, "key": f"mode={m}", "planned": 2, "ok": 2, "failed": 0,
+              "metrics": {"rate": {"values": [1.0, 1.2]}}} for m in ("x, y", "z")]
+    rec = pv.from_cells(cells)
+    held = rec.asked_value("rate", {"mode": "x, y"})
+    assert not held.filled and "not a setting" not in held.hit.reason, held.hit
+    assert "comma" in held.hit.reason, held.hit
+    missing = rec.asked_value("rate", {"mode": "w"})
+    assert '"x, y", z' in missing.hit.reason, missing.hit
+    # a value with a space at its end is held too, and the reason names that, not a comma
+    spaced = pv.from_cells([{**cells[1], "cell": {"mode": "z "}, "key": "mode=z "}])
+    why = spaced.asked_value("rate", {"mode": "z"}).hit.reason
+    assert "not a setting" not in why and "space" in why and "comma" not in why, why
+
+
+def test_a_refused_mean_keeps_the_writers_instruction_and_a_fact_without_it():
+    """The writer is told how to change a refused key; anyone else gets only the fact of why there is no value."""
+    rec = pv.from_cells(_dose_temp_cells())
+    hit = rec.asked_value("rate", {"dose": 2}).hit
+    assert "changes with temp" in hit.reason and "=each" in hit.reason, hit  # the writer's own reason, unchanged
+    assert "changes with temp" in hit.fact and "=each" not in hit.fact and "give temp" not in hit.fact, hit.fact
+    assert "=each" in hit.text()

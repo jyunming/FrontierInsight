@@ -51,10 +51,12 @@ def _with_interval(rec: Any, got: Any) -> Any:
     return with_ci if with_ci.filled else got
 
 
-def table(rec: Any, asked: list[dict[str, str]], protocol: dict[str, Any] | None) -> str:
+def table(rec: Any, asked: list[dict[str, Any]], protocol: dict[str, Any] | None) -> str:
     """The table's markdown (its caption numbered ``{n}``), ``""`` when FI holds a value for none of the quantities
     asked. One row per quantity, in the topic's order; the value cell is the key that fills, so the paper's value
-    checks read it as they read any other number. ``rec`` is :class:`core.paper_values.Records`."""
+    checks read it as they read any other number. A quantity asked at a setting (its ``at``) is that one key
+    (:meth:`core.paper_values.Records.filling_key`), and no row when it does not fill; quantities given one key are one
+    row. ``rec`` is :class:`core.paper_values.Records`."""
     from . import paper_values as _values
     from . import results_by_setting as _rbs
 
@@ -64,12 +66,11 @@ def table(rec: Any, asked: list[dict[str, str]], protocol: dict[str, Any] | None
     done: set[str] = set()
     varied = set(rec.varied())
     for a in asked:
-        if a["metric"] in done:  # two asked quantities answered by one metric are one row
+        one = rec.filling_key(a["metric"], a.get("at"))
+        if one is None or one.key in done:  # two asked quantities given one key are one row
             continue
-        got = _with_interval(rec, rec.filling_key(a["metric"]))
-        if got is None:
-            continue
-        done.add(a["metric"])
+        done.add(one.key)
+        got = _with_interval(rec, one)
         try:
             where = _values.parse(_values.placeholder(got.key)).where.items()
         except Exception:  # noqa: BLE001 -- a key that cannot be read again names no setting

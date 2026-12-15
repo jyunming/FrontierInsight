@@ -470,7 +470,12 @@ def answer_key(entry: dict[str, Any]) -> tuple[str, str, str] | None:
     if not by or by == "none":
         return None
     at = entry.get("at") if isinstance(entry.get("at"), dict) else {}
-    return by, json.dumps({str(k): _one_value(v) for k, v in at.items()}, sort_keys=True), str(entry.get("statistic") or "value")
+    return by, setting_text(at), str(entry.get("statistic") or "value")
+
+
+def setting_text(at: dict[str, Any]) -> str:
+    """A map entry's setting (its ``at``) as one text, so one setting written two ways (``10`` and ``10.0``) is one."""
+    return json.dumps({str(k): _one_value(v) for k, v in at.items()}, sort_keys=True)
 
 
 def _one_value(value: Any) -> Any:
@@ -515,6 +520,17 @@ def quantities_to_place(req: dict[str, Any], protocol: dict[str, Any]) -> dict[s
                       "by": str(entries[0].get("by") or "") if entries else "",
                       **({"shared": shared[ident]} if ident in shared else {})}
     return out
+
+
+def mapped_at(req: dict[str, Any], plan: dict[str, Any], item: dict[str, Any], metric: str) -> dict[str, Any]:
+    """The setting the plan's map asks a topic quantity at (``{setting: value}``, ``{}`` for none): the ``at`` of the
+    quantity's first entry that names ``metric``, the entry :func:`mapping_of` reads."""
+    for entry in map_entries(req, plan, "quantities", item):
+        head, _sep, name = str(entry.get("by") or "").partition(":")
+        if head.strip().lower() == "metric" and _name_key(name.strip()) == _name_key(metric):
+            at = entry.get("at")
+            return dict(at) if isinstance(at, dict) else {}
+    return {}
 
 
 def mapping_of(req: dict[str, Any], plan: dict[str, Any], kind: str, item: dict[str, Any]) -> tuple[str, str] | None:

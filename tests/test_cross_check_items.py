@@ -274,3 +274,140 @@ def test_requirements_that_name_no_quantity_still_look_up_the_plans_results(tmp_
     items = _items(tmp_path, protocol, req)
 
     assert [(i.result, i.status, i.quantity) for i in items] == [("weight_err", cci.TO_CHECK, None)]
+
+
+# --- a quantity the topic asks at one setting -----------------------------------------------------------------------
+
+
+def test_a_quantity_asked_at_a_setting_is_stated_with_the_value_the_table_prints(tmp_path: Path) -> None:
+    import re
+
+    from core import asked_results as ar
+    from core import goal_coverage as gc
+    from core import paper_values as pv
+
+    _write(tmp_path, [_cell({"load": 1}, weight_err=[1.2, 1.4]), _cell({"load": 2}, weight_err=[3.2, 3.4])])
+    protocol = _protocol(_metric("weight_err", "Weight error (g)", estimand="weight error of the scale"),
+                         topic_map=[{"item": "Q1", "by": "metric:weight_err", "at": {"load": 1}},
+                                    {"item": "Q2", "by": "metric:weight_err", "at": {"load": 2}}])
+    req = _req(_q("weight error at the light load"), _q("weight error at the heavy load"))
+
+    items = _items(tmp_path, protocol, req)
+
+    assert len(items) == 2, items
+    light, heavy = items
+    rec = pv.records_of(tmp_path, protocol)
+    table = ar.table(rec, gc.asked_answers(req, protocol, rec.fillable()), protocol)
+    cells = [pv.resolve("{{v:" + k + "}}", rec).text for k in re.findall(r"\{\{v:(.*?)\}\}", table)]
+    assert len(cells) == 2 and "CI" in cells[0], cells  # the table prints each value with its interval
+    assert cells[0] in light.sentence and cells[1] in heavy.sentence, (cells, light.sentence, heavy.sentence)
+    assert "3.3" not in light.sentence and "1.3" not in heavy.sentence  # each its own load's value
+    assert "load = 1" in light.label and "load = 2" in heavy.label
+    assert "from 1.300 to 3.300" not in light.sentence + heavy.sentence  # not the range over both loads
+
+
+def test_a_setting_the_record_does_not_have_is_not_held_never_the_range(tmp_path: Path) -> None:
+    _write(tmp_path, [_cell({"load": 1}, weight_err=[1.2, 1.4]), _cell({"load": 2}, weight_err=[3.2, 3.4])])
+    protocol = _protocol(_metric("weight_err", "Weight error (g)", estimand="weight error of the scale"),
+                         topic_map=[{"item": "Q1", "by": "metric:weight_err", "at": {"load": 9}}])
+
+    (item,) = _items(tmp_path, protocol, _req(_q("weight error at an overload")))
+
+    assert item.status == cci.NOT_HELD and not item.sentence and item.why_not
+
+
+def _load_tilt_record(root: Path) -> None:
+    """A weight error at two loads and two tilts: it changes strongly with the tilt, little with the load."""
+    _write(root, [_cell({"load": 1, "tilt": 10}, weight_err=[1.0, 1.01, 0.99, 1.0]),
+                  _cell({"load": 1, "tilt": 20}, weight_err=[5.0, 5.01, 4.99, 5.0]),
+                  _cell({"load": 2, "tilt": 10}, weight_err=[1.1, 1.11, 1.09, 1.1]),
+                  _cell({"load": 2, "tilt": 20}, weight_err=[5.1, 5.11, 5.09, 5.1])])
+
+
+def test_a_setting_asked_when_the_result_changes_along_another_axis_says_why_it_is_not_held(tmp_path: Path) -> None:
+    """The record holds 8 trials at load 2, but the error changes with the tilt the map does not name: the reason says
+    so, never that the record holds no value at the setting."""
+    _load_tilt_record(tmp_path)
+    protocol = _protocol(_metric("weight_err", "Weight error (g)"),
+                         topic_map=[{"item": "Q1", "by": "metric:weight_err", "at": {"load": 2}}])
+
+    (item,) = _items(tmp_path, protocol, _req(_q("weight error at the heavy load")))
+
+    assert item.status == cci.NOT_HELD and not item.sentence
+    assert "changes with tilt" in item.why_not and "load = 2" in item.why_not, item.why_not
+    assert "holds no value" not in item.why_not, item.why_not
+    # the fact only: how the writer would change a key is the writer's, not the literature check's
+    assert "=each" not in item.why_not and "give tilt" not in item.why_not, item.why_not
+
+
+def test_a_setting_asked_of_a_value_for_the_whole_study_says_so(tmp_path: Path) -> None:
+    from core import paper_values as pv
+
+    # the reviewer's input: a value the analysis gives once, with trials at other settings
+    _write(tmp_path, [_cell({"dose": d}, rate=[d, d + 0.1]) for d in (1.0, 2.0)])
+    rec = pv.records_of(tmp_path, _protocol(_metric("rate")))
+    sentence, why = cci._value_sentence(rec, {"settling_limit": 12.3456}, "settling_limit", "Settling limit", {"dose": 1})
+    assert not sentence and "one value for the whole study" in why and "no value" not in why, why
+    # no trial record at all
+    sentence, why = cci._value_sentence(None, {"x": 3.0}, "x", "X", {"group": "a"})
+    assert not sentence and "one value for the whole study" in why and "no value" not in why, why
+
+
+def test_a_setting_asked_of_a_value_for_the_whole_study_with_no_trial_record(tmp_path: Path) -> None:
+    (tmp_path / ".fi").mkdir()
+    (tmp_path / ".fi" / "analysis_answers.json").write_text(
+        json.dumps({"scheduled": 1, "runs": [{"run": "0", "values": {"slope": 3.5}}]}), encoding="utf-8")
+    protocol = _protocol(_metric("slope", "Fitted slope"),
+                         topic_map=[{"item": "Q1", "by": "metric:slope", "at": {"load": 1}}])
+
+    (item,) = _items(tmp_path, protocol, _req(_q("fitted slope at the light load")))
+
+    assert item.status == cci.NOT_HELD and "one value for the whole study" in item.why_not, item
+    assert "load = 1" in item.why_not and "no value" not in item.why_not, item.why_not
+
+
+def test_one_setting_written_two_ways_is_one_item(tmp_path: Path) -> None:
+    """The map names load 2 once as 2 and once as 2.0: one key in the table, so one item and one search."""
+    _write(tmp_path, [_cell({"load": 1}, weight_err=[1.2, 1.4]), _cell({"load": 2}, weight_err=[3.2, 3.4])])
+    protocol = _protocol(_metric("weight_err", "Weight error (g)"),
+                         topic_map=[{"item": "Q1", "by": "metric:weight_err", "at": {"load": 2}},
+                                    {"item": "Q2", "by": "metric:weight_err", "at": {"load": 2.0}}])
+
+    items = _items(tmp_path, protocol, _req(_q("weight error at the heavy load"), _q("weight error under the full load")))
+
+    assert len(items) == 1, items
+
+
+def test_two_text_settings_one_number_apart_are_two_items_as_they_are_two_rows(tmp_path: Path) -> None:
+    """A setting held as text: batch "07" and batch "7" are two settings of the record and two rows of the table, so two
+    items, each with its own value, never one item that joins the second quantity onto the first's value."""
+    import re
+
+    from core import asked_results as ar
+    from core import goal_coverage as gc
+    from core import paper_values as pv
+
+    _write(tmp_path, [_cell({"batch": "07"}, weight_err=[1.2, 1.4]), _cell({"batch": "7"}, weight_err=[3.2, 3.4])])
+    protocol = {**_protocol(_metric("weight_err", "Weight error (g)", estimand="weight error of the scale"),
+                            topic_map=[{"item": "Q1", "by": "metric:weight_err", "at": {"batch": "07"}},
+                                       {"item": "Q2", "by": "metric:weight_err", "at": {"batch": "7"}}]),
+                "grid": {"batch": ["07", "7"]}}
+    req = _req(_q("weight error of the first batch"), _q("weight error of the second batch"))
+
+    items = _items(tmp_path, protocol, req)
+
+    rec = pv.records_of(tmp_path, protocol)
+    table = ar.table(rec, gc.asked_answers(req, protocol, rec.fillable()), protocol)
+    assert len(items) == len(re.findall(r"\{\{v:", table)) == 2, (items, table)
+    first, second = items
+    assert "1.3" in first.sentence and "3.3" in second.sentence, (first.sentence, second.sentence)
+    assert "batch = 07" in first.label and "batch = 7" in second.label, (first.label, second.label)
+
+
+def test_a_setting_whose_value_holds_a_comma_is_held_but_cannot_be_named(tmp_path: Path) -> None:
+    from core import paper_values as pv
+
+    _write(tmp_path, [_cell({"mode": "x, y"}, weight_err=[1.2, 1.4]), _cell({"mode": "z"}, weight_err=[3.2, 3.4])])
+    rec = pv.records_of(tmp_path, _protocol(_metric("weight_err")))
+    sentence, why = cci._value_sentence(rec, {}, "weight_err", "Weight error", {"mode": "x, y"})
+    assert not sentence and "not a setting" not in why and "comma" in why, why
