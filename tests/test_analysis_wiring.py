@@ -480,8 +480,12 @@ PINS_AT_811719AF = {
     # text change; the search's own pick when the plan names none); it was "7ff493ca66366474"
     # and again when run.py follows the design the check reported, also another of the search's best designs the check
     # kept (study.json `reported_check`, the check's own record of it: an intended text change); it was "24e90934107804f8"
-    "run_none": "0a01752b6dc69de2",
-    "run_plain": "0a01752b6dc69de2",
+    # and again when core/in_run.py's cell kept apart the keys only tested with ``in`` (``Cell._tested``, its docstring
+    # naming ``tested``; run.py carries the runtime) and run.py read FI's record of which design variables the runs read
+    # (study.json `design_reads` and `at_best.as_scanned`: the scan's own settings run again and no revert when the rows
+    # read none of the design, an intended text change); it was "0a01752b6dc69de2"
+    "run_none": "1c0e2da3424a6d9a",
+    "run_plain": "1c0e2da3424a6d9a",
     # the frame's own text (written only with the frame on): its RESULTS comment, its trial docstring and the refusal message
     # changed with the one list of names a trial may return (core/skeleton.py returnable_names); it was "ad084c60d61b9dde"
     # and again when the seeds of a setting moved from an environment variable to a file (FI_TRIAL_SEEDS_FILE); it was "5b45d638db4dcd2c"
@@ -525,7 +529,9 @@ PINS_AT_811719AF = {
     # plan names when the check reports it, an intended text change); it was "daf973342efac1c4"
     # and again when run.py follows the design the check reported, also one the check kept (study.json `reported_check`,
     # as above); it was "e003c9d1d1e3cdac"
-    "run_framed": "c902273e00467a54",
+    # and again with core/in_run.py's ``tested`` and run.py's reading of `design_reads` / `as_scanned`, as above; it was
+    # "c902273e00467a54"
+    "run_framed": "fe9fcb3e4ece84b6",
 }
 
 

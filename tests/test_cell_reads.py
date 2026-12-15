@@ -211,3 +211,37 @@ def test_a_cell_dumped_as_yaml_reads_like_the_dict() -> None:
     yaml = pytest.importorskip("yaml")
     plain = {"b": 1, "a": 2.5}
     assert yaml.safe_dump(in_run.Cell(plain)) == yaml.safe_dump(plain)
+
+
+# ---- a key only tested with ``in`` is kept apart from a key whose value was taken --------------------------------------
+
+def test_a_key_only_tested_with_in_is_listed_as_tested_and_still_counts_as_read() -> None:
+    cell = in_run.Cell({"rate": 0.1, "dose": 2})
+    assert "rate" in cell
+    got = in_run.cell_reads(cell)
+    assert got["read"] == ["rate"] and got["tested"] == ["rate"]
+
+
+@pytest.mark.parametrize("take", [lambda c: c["rate"], lambda c: c.get("rate"), lambda c: c.setdefault("rate", 0),
+                                  lambda c: c.pop("rate")])
+def test_a_value_taken_after_the_test_is_a_value_read(take: Any) -> None:
+    cell = in_run.Cell({"rate": 0.1, "dose": 2})
+    assert "rate" in cell
+    take(cell)
+    got = in_run.cell_reads(cell)
+    assert got["read"] == ["rate"] and "tested" not in got
+
+
+def test_a_test_after_the_value_was_taken_is_still_a_value_read() -> None:
+    cell = in_run.Cell({"rate": 0.1, "dose": 2})
+    _ = cell["rate"]
+    assert "rate" in cell
+    assert "tested" not in in_run.cell_reads(cell)
+
+
+def test_read_is_the_same_union_for_every_way_of_asking() -> None:
+    cell = in_run.Cell({"rate": 0.1, "dose": 2, "size": 3})
+    assert "rate" in cell and "missing" not in cell
+    _ = cell["dose"]
+    got = in_run.cell_reads(cell)
+    assert got["read"] == ["dose", "rate"] and got["unknown_reads"] == ["missing"] and got["tested"] == ["rate"]

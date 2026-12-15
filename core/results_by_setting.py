@@ -1062,18 +1062,30 @@ def design_note(quest_root: Path) -> str:
     """In a search study (FI's ``results/best_design.json`` is there), which design every setting's row is at: the best
     design found for its alternative, or the starting design and why (FI's record, ``AT_BEST_RECORD``); ``""`` for any
     other study. A design variable no run of the settings read (``never_read`` of FI's record of the trials, when that
-    record is the one the pass at the best design wrote: :func:`core.optimise_search.pass_never_read`) is said so."""
+    record is the one the pass at the best design wrote, or every one when FI's record of what the code read shows the runs
+    ignored the design: :func:`core.optimise_search.design_never_read`) is said so. With no record of the pass, FI's
+    record of what the code read is the search's (``design_reads`` of its ``run.json``), as the rows' stamp reads it
+    (core/optimise.py ``stamp_stored``)."""
     if not (Path(quest_root) / "results" / "best_design.json").is_file():
         return ""
     try:
         rec = json.loads((Path(quest_root) / _optimise_search.AT_BEST_RECORD).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         rec = None
+    if not isinstance(rec, dict):
+        from . import optimise as _optimise
+
+        try:
+            reads = json.loads((Path(quest_root) / _optimise.RECORD).read_text(encoding="utf-8")).get("design_reads")
+        except (OSError, ValueError, AttributeError):
+            reads = None
+        if _optimise_search.design_ignored(reads):  # the rows ignored the design: said so, as their stamp is ``code``
+            rec = {"done": False, "design_reads": reads}
     try:
         trials = (Path(quest_root) / "raw" / "trials.json").read_bytes()
     except OSError:
         trials = b""
-    return _optimise_search.at_best_says(rec, _optimise_search.pass_never_read(rec, trials))
+    return _optimise_search.at_best_says(rec, _optimise_search.design_never_read(rec, trials))
 
 
 def figure_design_note(quest_root: Path) -> str:

@@ -654,6 +654,45 @@ def read_facts(rows: Any, axes: Any) -> dict[str, Any]:
     return {"measurable": not why, "read": read, "unknown": unknown, "never": never, "why": why}
 
 
+def design_read_facts(rows: Any, names: Any) -> dict[str, Any]:
+    """Which of the design variables ``names`` the code took the value of, from the rows of trials (the ``Cell`` record of
+    FI's harness): ``{"measurable", "read", "never", "why"}``. A key the code only tested with ``in`` (a row's ``tested``)
+    is not a value it used; a row with no ``tested`` (an older one) is read as it is. Unlike :func:`unread_axes` no
+    variable needs to vary: a design given at one value is judged too. ``read`` holds every variable some row took the
+    value of; ``never`` is a fact only on positive evidence, as :func:`read_facts` rules it, and only when no trial
+    failed or was cut short (what it would have read cannot be told): otherwise it is empty and ``why`` says why."""
+    rows = [r for r in rows if isinstance(r, dict)]
+    ok = [r for r in rows if r.get("status") == "ok"]
+    seen = [r for r in ok if "read" in r]
+    names = [str(n) for n in names]
+    valued = {str(k) for r in rows for k in r.get("read") or [] if str(k) not in {str(t) for t in r.get("tested") or []}}
+    why = ""
+    if not ok or len(seen) < len(ok):
+        why = "no trial ran, or the trials carry no record of the settings they asked for"
+    elif len(ok) < len(rows):
+        why = "a trial failed or was cut short, so what it would have read cannot be told"
+    elif any(r.get("read_all") for r in seen):
+        why = "the code takes the settings as a whole (a copy, a loop over them, `**cell`), so which one it uses cannot be told"
+    elif not any(r.get("read") for r in seen):
+        why = "no trial asked for any setting by name, so the code may read them where FI cannot see"
+    return {"measurable": not why, "read": [n for n in names if n in valued],
+            "never": [] if why else [n for n in names if n not in valued], "why": why}
+
+
+def cell_rows(cells: Any) -> list[dict[str, Any]]:
+    """The rows of the settings' runs (:class:`CellRun`), with a row marked ``cut`` for each trial a setting planned and did
+    not record (its process timed out or stopped), so :func:`design_read_facts` makes no claim over them."""
+    out: list[dict[str, Any]] = []
+    for c in cells:
+        rows = [r for r in getattr(c, "rows", None) or [] if isinstance(r, dict)]
+        out.extend(rows)
+        missing = max(0, int(getattr(c, "planned", 0) or 0) - len(rows))
+        if getattr(c, "timed_out", False) and not missing:
+            missing = 1
+        out.extend({"status": "cut"} for _ in range(missing))
+    return out
+
+
 def unread_axes(cells: Any, skip: Any = ()) -> list[str]:
     """The settings the study varied that no trial of the whole run asked for: FI's own record of what the code read
     (:func:`read_facts`), not a reading of its text. Judged over the trials that finished, plus the reads a failed trial
