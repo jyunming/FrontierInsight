@@ -205,8 +205,9 @@ async def test_the_rounds_stop_once_the_time_left_has_no_room_for_another(fake_c
 async def test_with_room_or_with_a_study_that_does_not_fit_the_rounds_go_on(fake_clock: None, tmp_path: Path) -> None:
     roomy = await _rounds(tmp_path / "a", [9_000_000.0])
     assert roomy["calls"] == 3 and roomy["stopped"] == "all 3 round(s) of engine.improve_rounds were used"
-    # A study that does not fit what is left: a faster simulation is its only way in, so the rounds are tried.
-    short = await _rounds(tmp_path / "b", [10_000.0])
+    # A study that does not fit what is left by less than half again (1.25 times here): the rounds are tried, each only
+    # while it costs under a third of the time left. One that needs 1.5 times or more gets none (the gate's test below).
+    short = await _rounds(tmp_path / "b", [12_000.0])
     assert short["calls"] == 3 and short["stopped"] == "all 3 round(s) of engine.improve_rounds were used"
 
 
@@ -348,3 +349,130 @@ def test_time_a_referee_could_take_counts_when_it_would_make_the_deadline_bind(
     eng._time_left_s = lambda: RunChecksMixin._time_left_s(eng)  # type: ignore[arg-type]
     assert RunChecksMixin._run_time_counted(eng, 300.0) is expected  # type: ignore[arg-type]
     assert RunChecksMixin._run_time_counted(eng) is False  # nothing spent, nothing binds now  # type: ignore[arg-type]
+
+
+async def _gate(tmp_path: Path, *, timeout_s: float, left_s: float, limit_s: float, rounds: int = 3,
+                seconds: float = 10_000.0, at_least: bool = False) -> tuple[dict[str, Any] | None, list[tuple[Any, ...]], Any]:
+    """The speed-up's gate on a study FI estimates at ``seconds`` (10,000 s: 15,000 s with its margin) that does not fit,
+    with ``left_s`` of the time left, ``limit_s`` the time the sizing handed it and ``execution.timeout_s`` at
+    ``timeout_s``; ``_speed_up`` is a spy."""
+    from core import run_estimate
+    from tests.test_improve_speed import _engine
+
+    engine = _engine(tmp_path, rounds=rounds)
+    engine.config.execution = engine.config.execution.model_copy(update={"timeout_s": timeout_s})
+    engine._time_left_s = lambda: left_s  # type: ignore[method-assign]
+    called: list[tuple[Any, ...]] = []
+
+    async def spy(*a: Any, **k: Any) -> dict[str, Any]:
+        called.append(a)
+        return {"kept": False, "rounds": [{"outcome": "kept"}], "calls": 1}
+
+    engine._speed_up = spy  # type: ignore[method-assign]
+    root = engine.quest_root
+    runner = SimpleNamespace(simulate=root / "code" / "simulate.py", deterministic=False)
+    study = run_estimate.Estimate(seconds=seconds, at_least=at_least, complete=not at_least, cells=3, trials=50)
+    out = await engine._speed_up_if_long({}, runner, engine.executor.python_path(root), None, {"s": [1, 2, 3]}, 50, {}, {},
+                                         study, limit_s, fits=False)
+    return out, called, engine
+
+
+@pytest.mark.asyncio
+async def test_a_counted_study_that_needs_half_again_the_time_left_gets_no_speed_up_rounds(tmp_path: Path) -> None:
+    """A study whose time is counted and that needs 1.5 times the time left or more is not sped up at all: no round, and
+    none of the step's set-up (timing, sample, profile). The run log and improve_speed.json say so in one sentence."""
+    import json
+
+    out, called, engine = await _gate(tmp_path, timeout_s=10_000_000.0, left_s=10_000.0, limit_s=10_000.0)
+    assert not called, "the speed-up was tried"
+    assert out is not None and out["kept"] is False and out["rounds"] == [] and out["calls"] == 0
+    assert out["tried"] is False, "the sizing's stop reads this to say the speed-up spent no time"
+    saved = json.loads((engine.quest_root / ".fi" / "improve_speed.json").read_text(encoding="utf-8"))
+    assert "about 1.5 times" in saved["stopped"] and "leaves the simulation as it is" in saved["stopped"]
+    assert saved["needed"] == pytest.approx(1.5) and saved["needed_now"] == pytest.approx(1.5)
+    log = (engine.quest_root / ".fi" / "run.log").read_text(encoding="utf-8")
+    assert "The simulation is not sped up: the study needs about 1.5 times" in log
+
+
+@pytest.mark.asyncio
+async def test_a_study_not_counted_or_under_half_again_keeps_its_speed_up_rounds(tmp_path: Path) -> None:
+    """The known negatives: the same study (exactly 1.5 times) whose time is not counted is sped up as before; a counted
+    study that needs 1.25 times the time left is too; with ``engine.improve_rounds`` 0 nothing is tried."""
+    out, called, _e = await _gate(tmp_path / "a", timeout_s=10_000.0, left_s=10_000.0, limit_s=10_000.0)
+    assert called and out is not None and out["calls"] == 1, "a study whose time is not counted lost its rounds"
+    out, called, _e = await _gate(tmp_path / "b", timeout_s=10_000_000.0, left_s=12_000.0, limit_s=12_000.0)
+    assert called and out is not None and out["calls"] == 1, "a counted study under 1.5 times lost its rounds"
+    out, called, _e = await _gate(tmp_path / "c", timeout_s=10_000_000.0, left_s=10_000.0, limit_s=10_000.0, rounds=0)
+    assert out is None and not called
+
+
+@pytest.mark.asyncio
+async def test_the_gate_decides_on_the_time_left_now_not_on_the_time_the_sizing_handed_it(tmp_path: Path) -> None:
+    """The decision is on the study's time left now (:meth:`_time_left_s`), which the rounds would spend. A topic's own
+    limit, shorter than that, is not the time left: a study at 1.5 times a one-hour topic limit with nearly ten hours of
+    the step left keeps its rounds (they come out of the step's time, not the topic's run). A limit read before the
+    sizing's later work is not either: a study at 1.25 times that read and 1.67 times what is left now gets none."""
+    out, called, _e = await _gate(tmp_path / "topic", timeout_s=36_000.0, left_s=35_400.0, limit_s=3_600.0,
+                                  seconds=3_600.0)
+    assert called and out is not None and out["calls"] == 1, "a counted study at 0.15 times the time left lost its rounds"
+    out, called, engine = await _gate(tmp_path / "stale", timeout_s=10_000_000.0, left_s=9_000.0, limit_s=12_000.0)
+    assert not called and out is not None and out["calls"] == 0, "the stale limit was taken as the time left"
+    assert out["needed_now"] == pytest.approx(15_000.0 / 9_000.0) and out["left_s"] == 9_000.0
+    assert "about 1.7 times the 2 h 30 min left" in out["stopped"]
+
+
+@pytest.mark.asyncio
+async def test_a_lower_bound_estimate_is_said_as_at_least(tmp_path: Path) -> None:
+    """FI's own estimate of a study it did not see finish is a lower bound ("would take at least"); the refusal says so."""
+    out, called, _e = await _gate(tmp_path, timeout_s=10_000_000.0, left_s=4_000.0, limit_s=4_000.0, seconds=56_000.0,
+                                  at_least=True)
+    assert not called and out is not None
+    assert "needs at least 21 times the 1 h 7 min left" in out["stopped"] and "about" not in out["stopped"]
+
+
+@pytest.mark.asyncio
+async def test_a_search_stopped_after_a_refused_speed_up_does_not_say_the_speed_up_spent_the_time(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """When the speed-up was refused (no round ran), the stop of a search that no longer fits says the time left is what
+    the timing left, not "the timing and the speed-up"."""
+    from tests.test_cost_wiring import _engine, _size
+
+    eng, runner, block = await _engine(tmp_path, per_start=10)
+    _in_compute_step(eng, tmp_path, 0.0)
+
+    async def refused_after_the_timing_took_the_hour(*_a: Any, **_k: Any) -> dict[str, Any]:
+        eng._run_started_at -= 3600.0 - 60.0  # the timing left a minute of the hour; the gate refused the rounds
+        return {"kept": False, "rounds": [], "calls": 0, "probes": None, "tried": False, "stopped": "the study needs ..."}
+
+    eng._speed_up_if_long = refused_after_the_timing_took_the_hour  # type: ignore[method-assign]
+    _cut, result = await _size(eng, runner, block, monkeypatch)
+    assert result is not None and "left of the time allowed after the timing;" in str(result)
+    assert "speed-up" not in str(result)
+
+
+@pytest.mark.asyncio
+async def test_a_counted_study_refused_its_rounds_goes_on_to_be_cut_on_the_time_left(tmp_path: Path, _timing: None) -> None:
+    """Through the sizing itself: a study in a compute step that needs far more than its time gets no speed-up (the step
+    is not run), the refusal is said before the sizing's own line, and the sizing goes on to its cut or stop on the time
+    left (which of the two depends on how much of the 8 s the real clock left)."""
+    from core import run_estimate
+    from tests.test_too_big_to_fit import _sizing
+
+    eng, _model, runner = await _sizing(tmp_path, timeout_s=8, grid={"n": [1, 2, 4], "k": [0, 1]})  # 6 settings, 1 fits
+    eng.config.engine.improve_rounds = 3
+    _in_compute_step(eng, tmp_path, 0.0)
+    tried: list[bool] = []
+
+    async def speed_up(*_a: Any, **_k: Any) -> dict[str, Any]:
+        tried.append(True)
+        return {"kept": True, "probes": []}
+
+    eng._speed_up = speed_up  # type: ignore[method-assign]
+    patch = await eng._size_the_run({"iteration": 0}, runner, sys.executable, None)
+    assert not tried, "the speed-up ran in a counted study that needs far more than its time"
+    record = run_estimate.read_record(eng.quest_root)
+    assert patch is not None or record.get("truncated"), "the sizing neither cut nor stopped the study"
+    assert record.get("fits") is not True
+    log = (eng.quest_root / ".fi" / "run.log").read_text(encoding="utf-8")
+    refused = log.index("The simulation is not sped up: the study needs")
+    assert refused < log.index("FI estimates the experiment"), "the refusal is said after the sizing's line"

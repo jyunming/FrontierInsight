@@ -1887,7 +1887,8 @@ class RunChecksMixin:
             _cost_model.keep_measured(self.quest_root, probes=probes, est=est, slowdown=slowdown, limit_s=limit_s, key=key)  # type: ignore[attr-defined]
             if not speed_done and not cut_done and isinstance(runner, _trial_runner.TrialsRunner):
                 # After the correctness checks and before the study is sized: a study that does not fit is sped up before it
-                # is cut, and one that fits only when it is long (core/improve_speed.py); a kept speed-up is timed again.
+                # is cut (not one whose time is counted that needs 1.5 times the time left or more), and one that fits only
+                # when it is long (core/improve_speed.py); a kept speed-up is timed again.
                 speed_done = True
                 # a grid larger than FI lists does not fit either way: it is cut too
                 too_large = _optimise_search.grid_size(grid) > _optimise_search.MAX_LISTED_SETTINGS
@@ -2250,8 +2251,9 @@ class RunChecksMixin:
         and FI's timing of the scan's settings as a measurement's are timed (a plan's claim alone is not trusted), and the
         search's evaluations, which share the scan's time, are added at what one new design (the search's baseline) costs;
         over ``execution.timeout_s``: the same stop, as for a measurement (FI does not run a smaller scan than the plan's),
-        with what fits for the plan. ``None`` to go on. Before the study is sized, one that does not fit, or fits and is
-        long (:meth:`_speed_up_if_long`), has its simulation made faster with the same numbers as a measurement's is
+        with what fits for the plan. ``None`` to go on. Before the study is sized, one that does not fit (unless its time
+        is counted and it needs 1.5 times the time left or more), or fits and is long (:meth:`_speed_up_if_long`), has
+        its simulation made faster with the same numbers as a measurement's is
         (:meth:`_speed_up`, once; ``speed_done``), on the scan's settings and a few designs of the search's own space, and
         is timed again.
 
@@ -2578,6 +2580,8 @@ class RunChecksMixin:
                         return await self._size_the_scan(state, runner, python, env, speed_done=True)
                     left_s = self._time_left_s()
                     study = whole if whole is not None else est
+                    # the time left is what the timing left when the speed-up was not tried or refused at its gate
+                    after = "the timing" if sped is None or sped.get("tried") is False else "the timing and the speed-up"
                     if left_s < limit_s and _estimate.known_too_long(study, left_s):
                         # The rounds spent the step's time and the study no longer fits what is left of it. Only a
                         # compute step has less left than its limit; it stops and is handed back here, although a
@@ -2586,8 +2590,8 @@ class RunChecksMixin:
                             f"the search's coarse scan and its {search_n:,} evaluations would take "
                             f"{'at least ' if study.at_least else 'about '}"
                             f"{_estimate.plain_duration(study.seconds * _estimate.SAFETY)}, more than the "
-                            f"{_estimate.plain_duration(left_s)} left of the time allowed after the timing and the "
-                            "speed-up; FI does not run a smaller study than the plan's")
+                            f"{_estimate.plain_duration(left_s)} left of the time allowed after {after}; FI does not "
+                            "run a smaller study than the plan's")
                 return None
         if not speed_done and grid is not None:
             # What FI runs is the same simulation, whatever the study is called: the speed-up a measurement gets is tried
@@ -3884,10 +3888,13 @@ class RunChecksMixin:
                                 thresholds: dict[str, Any], inside: dict[str, list[Any]], est: Any, limit_s: float,
                                 fits: bool | None = None, **kwargs: Any) -> dict[str, Any] | None:
         """The speed-up step for a study FI estimates at ``est`` (the whole study: a search's evaluations and FI's check at
-        finer settings included; padded by ``run_estimate.SAFETY``): always when it does not fit the time allowed
-        (``fits``; default: ``run_estimate.known_too_long`` on ``est``), and when it fits only when it is long
+        finer settings included; padded by ``run_estimate.SAFETY``): when it does not fit the time allowed (``fits``;
+        default: ``run_estimate.known_too_long`` on ``est``), and when it fits only when it is long
         (``improve_speed.worth_speeding_up``). ``None`` when it is not tried: the study fits and is short (one line says
-        so) or ``engine.improve_rounds`` is 0."""
+        so) or ``engine.improve_rounds`` is 0. A study whose time is counted (:meth:`_run_time_counted`) and that needs
+        ``improve_speed.NO_ROUNDS_AT`` times the time left or more (:meth:`_time_left_s` now, not ``limit_s``: a topic's
+        own shorter limit is not what the rounds spend) gets no rounds and none of the step's set-up: one line says so, and the record returned (and kept in
+        ``.fi/improve_speed.json``) is not kept, with no rounds and ``tried`` False (none of the step's time spent)."""
         from . import improve_speed as _speed
 
         padded_s = float(est.seconds) * _estimate.SAFETY
@@ -3898,6 +3905,21 @@ class RunChecksMixin:
             return None
         if int(self.config.engine.improve_rounds or 0) <= 0:  # type: ignore[attr-defined]
             return None
+        # Decided once, here, before any of the step's timing, sample or profile is paid for: a study whose time is counted
+        # and that needs half again the time left or more is cut or handed back either way, and the rounds would take
+        # their time from its run (improve_speed.NO_ROUNDS_AT). Under that, the per-round test of the rounds governs.
+        # The time left is the study's own now (what the rounds would spend), not ``limit_s``: a topic's shorter limit is
+        # not spent by the rounds, and the sizing's read of the time left is older than the work done since.
+        left_s = self._time_left_s()  # type: ignore[attr-defined]
+        if _speed.no_rounds(padded_s, left_s) and self._run_time_counted():
+            why = _speed.no_rounds_line(padded_s, left_s, at_least=bool(getattr(est, "at_least", False)))
+            self._log.info("[improve] The simulation is not sped up: %s.", why)  # type: ignore[attr-defined]
+            refused = {"goal": "speed", "limit_s": float(limit_s), "estimate_s": padded_s,
+                       "needed": padded_s / max(float(limit_s), 1e-9), "left_s": left_s,
+                       "needed_now": padded_s / max(left_s, 1e-9), "rounds": [], "kept": False, "calls": 0,
+                       "probes": None, "tried": False, "stopped": why}
+            self._save_speed_record(refused)
+            return refused
         return await self._speed_up(state, runner, python, env, grid, runs, thresholds, inside, est, limit_s, fits=fits,
                                     **kwargs)
 
@@ -3912,7 +3934,8 @@ class RunChecksMixin:
                                deterministic: bool | None = None,
                                extra_cells: list[dict[str, Any]] | None = None,
                                search_share: float | None = None, fits: bool = False) -> dict[str, Any]:
-        """The study does not fit, or it fits and is long (core/improve_speed.py ``worth_speeding_up``): rounds
+        """The study does not fit (and is not one whose time is counted that needs 1.5 times the time left or more:
+        :meth:`_speed_up_if_long` refuses those), or it fits and is long (core/improve_speed.py ``worth_speeding_up``): rounds
         of one edit each that make the simulation itself faster without changing a number. FI runs a fixed sample of
         trials, the checks' own cases included, twice on the unchanged code and once after each edit; an edit is kept only
         when every number is the same, it passes every guard the correctness loop has, and the sample is faster by at least
@@ -4202,7 +4225,8 @@ class RunChecksMixin:
             # In a commission's compute step the rounds spend the study's own time: a study that fits what is left is not
             # pushed out of it by one more round (the last round's time, or at least the runs of the sample a kept round
             # makes). One that does not fit is cut to the time left; a round goes on only while it costs under a third of
-            # that time (improve_speed.round_leaves_no_room).
+            # that time (improve_speed.round_leaves_no_room). One that needed 1.5 times the time left or more when the
+            # step started got no rounds at all (_speed_up_if_long).
             left_s = self._time_left_s()
             round_s = _speed.next_round_s(last_wall_s, best["sample"].seconds)
             if self._run_time_counted(round_s) and _speed.round_leaves_no_room(study_now, round_s, left_s):

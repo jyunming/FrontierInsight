@@ -980,8 +980,8 @@ CHECKS: tuple[Check, ...] = (
           'are spent is not run; quest stops'),
     Check('speed_up_study', 'core.run_checks', 'RunChecksMixin._speed_up_rounds',
           'execute', 'measured', 'repair',
-          'A study over its time, or one that fits but takes 10 minutes or more, is sped up before it is '
-          'sized: edits are kept only when every number in a fixed trial sample is unchanged (up to rounding) and it is faster '
+          'A study over its time (unless its time is counted and it needs 1.5 times the time left or more), or one '
+          'that fits but takes 10 minutes or more, is sped up before it is sized: edits are kept only when every number in a fixed trial sample is unchanged (up to rounding) and it is faster '
           'by a tenth and by more than timing noise'),
     Check('pilot_reads_trials', 'core.run_checks', 'RunChecksMixin._pilot_gate',
           'execute', 'measured', 'stop',

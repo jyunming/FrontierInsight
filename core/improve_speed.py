@@ -2,7 +2,8 @@
 
 Every study that does not fit the time allowed, and every study that fits but that FI expects to take
 :data:`WORTH_SPEEDING_UP_S` or more (its padded whole-study estimate), gets this step after the correctness checks and
-before the study is sized (a study that does not fit is sped up before it is cut). FI runs a fixed sample of
+before the study is sized (a study that does not fit is sped up before it is cut), except a study whose time is counted
+and that needs :data:`NO_ROUNDS_AT` times the time left or more (:func:`no_rounds`). FI runs a fixed sample of
 the study itself, before and after each edit of the simulation: the same settings, the same trials, the same seeds. An
 edit is kept only when every number the sample returns is the same (to nine digits, or different only at rounding level:
 by no more than :data:`ROUNDING` of how much that number varies over the sample and of the number itself,
@@ -46,7 +47,8 @@ RTOL, ATOL = 1e-9, 1e-12
 #: more than a millionth of its range.
 ROUNDING = 1e-6
 #: A study that fits the time allowed and that FI expects to take less than this (padded, the whole study) is not sped
-#: up: the step would cost about as much time as it could save. A study that does not fit is always sped up first.
+#: up: the step would cost about as much time as it could save. A study that does not fit is sped up first, unless its
+#: time is counted and it needs :data:`NO_ROUNDS_AT` times the time left or more (:func:`no_rounds`).
 WORTH_SPEEDING_UP_S = 600.0
 
 
@@ -62,8 +64,9 @@ PAID_SAMPLES = 3 * REPEATS
 
 
 def worth_speeding_up(padded_s: float | None, fits: bool = True) -> bool:
-    """Whether a study is sped up before it runs: always when it does not fit the time allowed (before it is cut,
-    whatever its length); when it fits, only when its padded whole-study estimate (the search and FI's check at finer
+    """Whether a study is sped up before it runs: when it does not fit the time allowed (before it is cut, whatever its
+    length; the gate then still refuses a study whose time is counted that needs :data:`NO_ROUNDS_AT` times the time left
+    or more, :func:`no_rounds`); when it fits, only when its padded whole-study estimate (the search and FI's check at finer
     settings included) is at least :data:`WORTH_SPEEDING_UP_S`."""
     if not fits:
         return True
@@ -266,17 +269,51 @@ def next_round_s(last_round_s: float, sample_s: float) -> float:
     return max(max(0.0, float(last_round_s)), (1 + 2 * CONFIRM_PAIRS) * max(0.0, float(sample_s)))
 
 
-#: A study that does not fit the time left starts a speed-up round only while the round costs less than this share of
-#: that time. Measured on the stored studies that did not fit (D:/fi_runs/replays/2026-12-13_speedup_survey_NOTE.md, 40
+#: A study whose time is counted, that does not fit the time left and that needs less than :data:`NO_ROUNDS_AT` times it
+#: starts a speed-up round only while the round costs less than this share of that time (one that needs more gets no
+#: rounds, :func:`no_rounds`). Measured on the stored studies that did not fit (D:/fi_runs/replays/2026-12-13_speedup_survey_NOTE.md, 40
 #: studies): the rounds reached the speed needed in 1 and left the cut study more work done than no rounds in 4, and a
 #: kept round gains about 1.5x, so a round pays back only when it costs under 1 - 1/1.5 = a third of the time left.
 NOT_FITTING_ROUND_SHARE = 1.0 / 3.0
+
+#: A study whose time is counted when the step starts (a commission's compute step, or a commission's hours once they
+#: leave less than ``execution.timeout_s``) and that needs this many times the time left or more gets no speed-up rounds
+#: and none of the step's set-up. 1.5 is the gain a kept change typically gives, the same figure
+#: :data:`NOT_FITTING_ROUND_SHARE` rests on (1 - 1/1.5 = a third): a study that needs that much or more does not fit, or
+#: only just fits, after a typical kept change, so it is cut or handed back either way, and the time the rounds take
+#: comes out of its run. Measured on the 14 stored studies whose time was counted and that did not fit: with no rounds and no set-up
+#: the cut studies would have had about 418 more minutes of run in all, and the rounds paid back in at most one study (by
+#: the sample's gain only). Written as the literal: 1 / (1 - 1/3) is 1.4999999999999998 in floating point.
+NO_ROUNDS_AT = 1.5
+
+
+def no_rounds(study_s: float, left_s: float) -> bool:
+    """Whether a study whose time is counted is too far over the time left to be sped up at all: its padded estimate
+    ``study_s`` is :data:`NO_ROUNDS_AT` times ``left_s`` or more (exactly 1.5 times included; no time left, always)."""
+    return float(study_s) >= NO_ROUNDS_AT * max(0.0, float(left_s))
+
+
+def no_rounds_line(study_s: float, left_s: float, at_least: bool = False) -> str:
+    """Why a study is not sped up (:func:`no_rounds`), as one sentence: how many times the time left it needs (``at
+    least`` when FI's estimate is a lower bound, a setting not seen to finish). The study is then cut or handed back, so
+    the sentence says the simulation is left as it is, not that it is run."""
+    left = max(0.0, float(left_s))
+    how = "at least" if at_least else "about"
+    if left < 1.0:
+        return (f"the study needs {how} {_estimate.plain_duration(study_s)} and no time is left, so FI does not try to make "
+                "the simulation faster")
+    times = round(float(study_s) / left, 1)
+    says = f"{times:.1f}" if times < 10 else f"{round(times):,}"
+    return (f"the study needs {how} {says} times the {_estimate.plain_duration(left)} left, so FI leaves the simulation "
+            "as it is and spends none of that time on making it faster")
 
 
 def round_leaves_no_room(study_s: float, round_s: float, left_s: float) -> bool:
     """Whether one more speed-up round should not start: it would push a study that fits the time left out of it, or,
     for a study that does not fit (``study_s > left_s``, which is then cut to the time), it would cost more than
-    :data:`NOT_FITTING_ROUND_SHARE` of the time left, more than a faster simulation gives back to the cut study."""
+    :data:`NOT_FITTING_ROUND_SHARE` of the time left, more than a faster simulation gives back to the cut study. Used for
+    a study whose time is counted and that needs less than :data:`NO_ROUNDS_AT` times the time left when the step starts
+    (or that is counted only once the rounds spend time); one that needs more gets no rounds (:func:`no_rounds`)."""
     if study_s > left_s:
         return round_s >= NOT_FITTING_ROUND_SHARE * left_s
     return left_s < study_s + round_s

@@ -1170,3 +1170,29 @@ def test_a_kept_change_is_checked_on_the_settings_left_out_for_time_that_the_tim
     assert cells == [b, d] and unchecked == 0  # in the sample's order
     assert sp.left_out_settings([a, b], [a, b], probes, runs=4, deterministic=False, budget_s=1000.0)[0] == []
     assert sp.left_out_settings([a, b], [a], probes, runs=4, deterministic=True, budget_s=1000.0)[1] == {tr.cell_key(b): 1}
+
+
+def test_a_study_that_needs_half_again_the_time_left_or_more_gets_no_rounds() -> None:
+    """A study whose time is counted and that needs 1.5 times the time left or more is not sped up (the gate,
+    ``RunChecksMixin._speed_up_if_long``): exactly 1.5 times is no rounds, just under is the rounds as before."""
+    assert sp.no_rounds(15_000.0, 10_000.0)  # the boundary: exactly 1.5 times
+    assert not sp.no_rounds(14_999.0, 10_000.0)
+    assert sp.no_rounds(84_000.0, 4_000.0)  # 21 times the time left
+    assert sp.no_rounds(100.0, 0.0)  # no time left at all
+    assert not sp.no_rounds(5_000.0, 10_000.0)  # a study that fits
+
+
+def test_the_no_rounds_line_says_how_many_times_the_time_left_the_study_needs() -> None:
+    line = sp.no_rounds_line(15_000.0, 10_000.0)
+    assert "about 1.5 times the 2 h 47 min left" in line and "spends none of that time" in line
+    # the study is then cut or handed back: the line never says the simulation is run
+    assert "leaves the simulation as it is" in line and "runs the simulation" not in line
+    assert "about 21 times the 1 h 7 min left" in sp.no_rounds_line(84_000.0, 4_000.0)
+    assert "about 10 times" in sp.no_rounds_line(9_960.0, 1_000.0)  # rounded first: never "10.0 times"
+    assert "about 9.5 times" in sp.no_rounds_line(9_500.0, 1_000.0)
+    gone = sp.no_rounds_line(15_000.0, 0.0)  # no time left: no ratio to give
+    assert "no time is left" in gone and "times" not in gone and "spends none" not in gone
+    # FI's estimate of a study it did not see finish is a lower bound: said as one
+    least = sp.no_rounds_line(84_000.0, 4_000.0, at_least=True)
+    assert "needs at least 21 times the 1 h 7 min left" in least and "about" not in least
+    assert "needs at least 4 h 10 min and no time is left" in sp.no_rounds_line(15_000.0, 0.0, at_least=True)
