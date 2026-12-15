@@ -3064,7 +3064,8 @@ def second_statement(comparison, finer):
         return ""
     if not isinstance(finer, dict) or not finer.get("checked"):
         why = (finer or {}).get("why") if isinstance(finer, dict) else None
-        return f"Not checked at finer settings ({why or 'the check at finer settings did not run'})."
+        why = why or "FI's check of the best design at finer settings did not run"
+        return f"Not checked at finer settings ({why})."
     lead = level_says(comparison["leader"])
     unit = f" {comparison.get('unit')}" if comparison.get("unit") else ""
     against = [x for x in finer.get("against") or [] if isinstance(x, dict)]

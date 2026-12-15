@@ -232,6 +232,12 @@ def test_only_a_finer_check_that_holds_against_every_alternative_writes_the_seco
     said = osearch.second_statement(comparison, plant)
     assert "still ahead" not in said and "shape = bowl reaches 8 J there, better than shape = cup" in said
     assert osearch.second_statement(comparison, None).startswith("Not checked at finer settings (")
+    # With no record of its own, the sentence names the best design's check by the one name the rest of FI uses for it,
+    # never the bare "the check at finer settings" that a reader can take for the study's own check.
+    for no_record in (None, {}, {"checked": False}):
+        said = osearch.second_statement(comparison, no_record)
+        assert said == "Not checked at finer settings (FI's check of the best design at finer settings did not run)."
+        assert "(the check at finer settings" not in said
     cut = {"checked": False, "why": "the check's time limit ran out"}
     assert "Not checked at finer settings (the check's time limit ran out)" in osearch.second_statement(comparison, cut)
     assert osearch.second_statement({"statement_1": False}, both) == ""

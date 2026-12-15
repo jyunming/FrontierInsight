@@ -37,9 +37,11 @@ import time
 from pathlib import Path
 from typing import Any, Callable
 
+from . import best_design_report as _best_report
 from . import criteria as _criteria
 from . import execution as _execution
 from . import hidden_check as _hidden
+from . import optimise as _optimise
 from . import in_run as _in_run
 from . import optimisation_plan as _optim
 from . import optimum_check as _optimum
@@ -52,9 +54,12 @@ MAX_CELLS = 8
 #: A result is converged when its numerical error is at most this share of its spread over the study, unless the plan
 #: gives its own ``tolerance``.
 DEFAULT_TOLERANCE = 0.05
-#: What this check is, in the words its gap lines use: what it runs again, so a reader never takes it for every
-#: check at finer settings (a search's best design has its own, core/optimum_check.py).
-CHECK_NAME = f"FI's convergence check of the study (up to {MAX_CELLS} of its settings run again at finer numerical values)"
+#: The study's check, by one name in every line FI writes of it (the writer's note, the record's lines, the evidence
+#: gaps): a search's best design has a check at finer settings of its own (core/optimum_check.py), and a second name for
+#: this one read as a third check.
+STUDY_CHECK = "FI's check of the study's results at finer numerical settings"
+#: The same, with what it runs again, in the record's own lines.
+CHECK_NAME = f"{STUDY_CHECK} (up to {MAX_CELLS} of its settings run again at finer values)"
 
 
 def settings(protocol: dict[str, Any] | None) -> dict[str, dict[str, Any]]:
@@ -396,7 +401,7 @@ def lines(record: dict[str, Any]) -> list[str]:
             bad = [r for r in s.get("results") or [] if r.get("status") != "converged"]
             shown = "; ".join(
                 f"{r['result']} at {r['setting']}: " + ", ".join(_plain(v) for v in r.get("values") or [])
-                + (" (has a value at one level and none at another)" if r.get("status") == "lost" else
+                + (_missing(r) if r.get("status") == "lost" else
                    (f" (numerical error of the study's value {_plain(r['share_of_spread'] * 100)}% of "
                     + ("its spread" if r.get("against") != "value" else "its value, which the study never moves") + ")"
                     if isinstance(r.get("share_of_spread"), (int, float)) else
@@ -404,9 +409,67 @@ def lines(record: dict[str, Any]) -> list[str]:
                      "compare it with)" if isinstance(r.get("error"), (int, float)) else
                      " (its numerical error could not be estimated)")))
                 for r in bad[:4])
-            out.append(f"`{name}` run again at finer values ({levels}): {len(bad)} result(s) are not converged: "
-                       f"{shown}{part}")
+            out.append(f"`{name}` run again at finer values ({levels}): {_bad_count(bad)}: {shown}{part}")
     return out
+
+
+def _missing(result: dict[str, Any]) -> str:
+    """What a lost result is missing, from its values: a number at every level, or at some."""
+    values = result.get("values") or []
+    if not any(isinstance(v, (int, float)) and math.isfinite(v) for v in values):
+        return " (has no number at any level)"
+    return " (has a value at one level and none at another)"
+
+
+def _bad_count(bad: list[dict[str, Any]]) -> str:
+    """How many results of a setting are not shown converged. A result with a number missing at a level is counted
+    apart: it stays not converged in the verdict, but no number of it was shown off, so FI never calls it "not
+    converged" in its own words (a paper said a check found results not converged where only values were missing)."""
+    lost = sum(1 for r in bad if r.get("status") == "lost")
+    off = len(bad) - lost
+    missing = f"{lost} result(s) could not be shown converged (a number is missing at one level or more)"
+    if not lost:
+        return f"{off} result(s) are not converged"
+    return missing if not off else f"{off} result(s) are not converged and {missing}"
+
+
+def write_note(quest_root: Path, protocol: dict[str, Any] | None) -> str:
+    """What the writer is told about this check, from its record (``""`` with no numerical settings or no record): that
+    FI ran the results again only when a setting was run again, that the check did not run when it did not, and nothing
+    of a record made on other code or other settings (:func:`evidence_gaps`'s tests). The writer is always asked one
+    sentence on this check, never which check ran: with a search, FI's section states the best design's own check."""
+    if not settings(protocol) or not (record := read(quest_root)):
+        return ""
+    other = _other_check(quest_root, protocol)
+    if not _hidden.same_code(record.get("code_sha256"), quest_root) or record.get("key") != key(protocol):
+        # Nothing of this check to say: the writer is not asked to say what it found, only kept from taking the best
+        # design's check for it.
+        return (f"There is no record of {STUDY_CHECK} for the code and settings that ran ({RECORD} holds one made on "
+                "other code or other settings)." + (f" {other}" if other else ""))
+    if not (found := lines(record)):
+        return ""
+    if record.get("status") == "not_judged":
+        header, ask = f"{STUDY_CHECK} did not run ({RECORD}).", "Say in one sentence that this check did not run."
+    elif any(s.get("verdict") != "not_run" for s in (record.get("settings") or {}).values()):
+        header = f"FI ran the headline results again at finer numerical settings ({RECORD}). This is {STUDY_CHECK}."
+        ask = "Say in one sentence what this check found."
+    else:
+        header = f"{STUDY_CHECK} could not run any setting again ({RECORD})."
+        ask = "Say in one sentence that this check could not run any setting again."
+    return (f"{header} {ask} " + (f"{other} " if other else "") + "This check's record:\n"
+            + "\n".join(f"- {line}" for line in found))
+
+
+def _other_check(quest_root: Path, protocol: dict[str, Any] | None) -> str:
+    """The best design's own check at finer settings, named apart, when FI's section of the paper states it: the plan
+    searches (the section's own test, core/engine_write.py) and the search's record is there (the section is written
+    from it, core/best_design_report.py); ``""`` otherwise, so a record left by an earlier search names no section.
+    Papers gave one check's result as the other's."""
+    if _optimise.block_of(protocol) is None or not isinstance(_best_report.records(quest_root)["best_design"], dict):
+        return ""
+    return (f"FI's check of the search's best design at finer settings is a different check, stated in FI's section "
+            f"\"{_best_report.HEADING}\": never give one check's result as the other's, and for that check point to "
+            "that section.")
 
 
 def evidence_gaps(quest_root: Path, protocol: dict[str, Any] | None) -> list[str]:
@@ -418,9 +481,9 @@ def evidence_gaps(quest_root: Path, protocol: dict[str, Any] | None) -> list[str
     if not record:
         return [f"there is no record of {CHECK_NAME}"]
     if not _hidden.same_code(record.get("code_sha256"), quest_root):  # main's rule for a record an older FI wrote
-        return ["FI's refinement check ran on other code than the code as it is now"]
+        return [f"{STUDY_CHECK} ran on other code than the code as it is now"]
     if record.get("key") != key(protocol):
-        return ["FI's refinement check ran on other settings than the plan's as they are now"]
+        return [f"{STUDY_CHECK} ran on other settings than the plan's as they are now"]
     if record.get("status") == "not_judged":
         return [f"numerical settings: {line}" for line in lines(record)]
     return [f"numerical settings: {line}" for name, s in (record.get("settings") or {}).items()

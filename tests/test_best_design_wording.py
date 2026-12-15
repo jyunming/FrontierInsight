@@ -218,6 +218,42 @@ def test_better_than_the_baseline_is_the_check_s_own_test_not_the_sign_of_the_di
                                                   "design could not be checked at finer numerical settings).")
 
 
+@pytest.mark.parametrize("check", [{"verdict": "unverified", "passed": False}, {"verdict": "verified", "passed": False},
+                                   {"verdict": "unverified", "passed": False, "settings": {"named": None}},
+                                   {"verdict": "unverified", "passed": False, "settings": None}])
+def test_a_check_not_passed_is_left_to_fis_section_not_to_the_writer(monkeypatch, check: dict) -> None:
+    """The writer was told to "say what the check found" and moved what the best design's check found onto the study's
+    check at finer settings: FI's section states it, and the writer refers to it there. The study's check is named by
+    the name the study's own note gives it, and only when the plan has one (numerical settings)."""
+    monkeypatch.setattr(report, "records", lambda _root: {"best_design": _best(), "optimum_check": check})
+    study = "FI's check of the study's results at finer numerical settings"
+    note = report.write_note(Path("."), study_check=study)
+    assert "say what the check found" not in note
+    assert (f"FI's section states what this check found: refer to it there, and never give it as {study}, which is a "
+            "different check.") in note
+    assert "never optimal or the best possible." in note
+    # No numerical settings in the plan: there is no study check to keep it apart from.
+    alone = report.write_note(Path("."))
+    assert "FI's section states what this check found: refer to it there." in alone
+    assert "study's results" not in alone and "a different check" not in alone
+
+
+def test_a_check_that_passed_says_nothing_of_it(monkeypatch) -> None:
+    monkeypatch.setattr(report, "records", lambda _root: {"best_design": _best(),
+                                                          "optimum_check": {"verdict": "verified", "passed": True}})
+    note = report.write_note(Path("."))
+    assert "Not every check of the best design passed" not in note and "FI's section states what this check found" \
+        not in note
+
+
+def test_the_note_names_the_best_design_s_check_as_the_best_design_s(monkeypatch) -> None:
+    """The note's list of what FI's section holds names the best design's check as that design's, never as "the check
+    at finer settings", the words a writer uses for the study's check."""
+    monkeypatch.setattr(report, "records", lambda _root: {"best_design": _best(), "optimum_check": None})
+    note = report.write_note(Path("."))
+    assert "its check of the best design at finer settings" in note and "the check at finer settings" not in note
+
+
 def _compared_best() -> dict:
     """A search over two alternatives (cup, mug) whose pick (a = 1.5) is at cup."""
     return {**_best(), "best": {"design": {"a": 1.5}, "objective": 10.5, "level": {"shape": "cup"}},
@@ -237,8 +273,8 @@ def _kept_check(**best: object) -> dict:
 
 KEPT_LINE = ("- shape = cup (the design reported is from here): yield = 10.4 kg at the design reported (the table above); "
              "the search's own best here gave 10.5 kg at the search's settings; 20 evaluation(s).")
-LOOKED_ONLY = ("The values in this list are at the search's settings; FI's check at finer settings looked only at the "
-               "designs of shape = cup.")
+LOOKED_ONLY = ("The values in this list are at the search's settings; FI's check of the best design at finer settings "
+               "looked only at the designs of shape = cup.")
 PICK_LINE = "- shape = cup (the best design found is here): yield = 10.5 kg at a = 1.5; 20 evaluation(s)."
 
 
@@ -271,8 +307,8 @@ def test_the_marked_alternative_shows_the_design_the_check_kept(monkeypatch) -> 
 def test_the_replacement_sentence_does_not_say_the_pick_failed(monkeypatch) -> None:
     text = _section(monkeypatch, _compared_best(), _kept_check())
     assert "did not hold" not in text
-    assert ("The design reported is not the one the search chose (a = 1.5): FI's check at finer settings reported "
-            "another of the search's best designs (see the check below).") in text
+    assert ("The design reported is not the one the search chose (a = 1.5): FI's check of the best design at finer "
+            "settings reported another of the search's best designs (see the check below).") in text
 
 
 def test_a_check_with_no_finer_settings_is_not_said_to_have_looked_at_finer_settings(monkeypatch) -> None:
@@ -288,4 +324,4 @@ def test_a_check_with_no_finer_settings_is_not_said_to_have_looked_at_finer_sett
             "cup.") in text
     # known positive: the check had finer settings: the words stay.
     finer = _section(monkeypatch, _compared_best(), {**_kept_check(), "settings": {"named": True}})
-    assert LOOKED_ONLY in finer and "FI's check at finer settings reported another" in finer
+    assert LOOKED_ONLY in finer and "FI's check of the best design at finer settings reported another" in finer
