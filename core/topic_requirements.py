@@ -1322,9 +1322,9 @@ def write_note(quest_root: Any) -> str:
     if constraints:
         parts.append(f"The topic set these requirements on the study and the paper: {'; '.join(constraints)}. State the seed "
                      "the code used and the measured run time against the topic's limit in the Methods, from FI's record of "
-                     "this run (below). For each other requirement the study did not meet (the code files, the "
-                     "uncertainty of every number), say plainly in the limitations that it was not met and why; never leave "
-                     "one out silently, and never claim one was met unless the record shows it.")
+                     "this run (below). For each other requirement the study did not meet, say plainly in the "
+                     "limitations that it was not met and why; never leave one out silently, and never claim one was met "
+                     "unless the record shows it.")
     return " ".join(parts)
 
 

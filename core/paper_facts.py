@@ -1655,6 +1655,25 @@ def _check_number(value: Any) -> str:
     return f"{value:.6g}" if isinstance(value, (int, float)) and not isinstance(value, bool) else str(value)
 
 
+_NOT_SHOWN = "not shown (a second model flagged the code that computes it)"
+
+
+def _check_verdict(j: dict[str, Any]) -> str:
+    """The verdict of one judged check, in the words the analysis is given."""
+    if j.get("flagged_by_reader"):
+        return _NOT_SHOWN
+    if j.get("passed_by_engine") is True and isinstance(j.get("partial"), dict):
+        p = j["partial"]
+        return f"met on {int(p.get('judged') or 0)} of {int(p.get('planned') or 0)} trials"
+    if j.get("passed_by_engine") is True:
+        return "met"
+    if j.get("passed_by_engine") is False:
+        return "not met"
+    if j.get("undecided"):
+        return "not decided at its tolerance, so the result is not confirmed against it"
+    return "not judged"
+
+
 def checks_sentences(quest_root: Path | str) -> list[str]:
     """What FI's record of the known-answer checks it judged before the main run says (``needs/ORACLE_CHECK.json``, the
     last attempt that let the run go on): how many were met, and each check with the number FI measured, what it was
@@ -1662,7 +1681,12 @@ def checks_sentences(quest_root: Path | str) -> list[str]:
     part of its trials, not shown when a second model flagged the code that computes it). ``[]`` when FI judged none.
 
     A paper whose writer copied the plan's list called checks that ran and passed "planned" and printed the plan's
-    values in place of the measured ones: the outcome is FI's own record, so FI writes it."""
+    values in place of the measured ones: the outcome is FI's own record, so FI writes it.
+
+    A commissioned study's known values (the numbers a source publishes) are named first, each with what FI's judged
+    record shows of it (:func:`_published_rows`), then the other checks as above, then that the commission gives no
+    published value for the study's other results: the paper's reader is told which results reproduce a published
+    number and which are the study's own. Without a commission known value the list is as above."""
     from . import code_review as _code_review
     from . import oracle_check as _oracle
 
@@ -1679,6 +1703,7 @@ def checks_sentences(quest_root: Path | str) -> list[str]:
               .get("checks") or [] if isinstance(c, dict)}
     met = part = failed = shown_not = undecided = 0
     items: list[str] = []
+    names: list[str] = []
     for j in judged:
         name = " ".join(str(j.get("name") or "").split())
         if not name:
@@ -1691,21 +1716,17 @@ def checks_sentences(quest_root: Path | str) -> list[str]:
         returned = check.get("returned") if isinstance(check.get("returned"), dict) else {}
         named = [k for k in returned if how and re.search(rf"(?<![\w.]){re.escape(str(k))}(?![\w(])", how)]
         inputs = ", ".join(f"{k} = {_check_number(returned[k])}" for k in named)
+        verdict = _check_verdict(j)
         if j.get("flagged_by_reader"):
-            verdict, shown_not = "not shown (a second model flagged the code that computes it)", shown_not + 1
-        elif j.get("passed_by_engine") is True and isinstance(j.get("partial"), dict):
-            p = j["partial"]
-            verdict = f"met on {int(p.get('judged') or 0)} of {int(p.get('planned') or 0)} trials"
-            met, part = met + 1, part + 1
+            shown_not += 1
         elif j.get("passed_by_engine") is True:
-            verdict, met = "met", met + 1
+            met, part = met + 1, part + isinstance(j.get("partial"), dict)
         elif j.get("passed_by_engine") is False:
-            verdict, failed = "not met", failed + 1
+            failed += 1
         elif j.get("undecided"):
-            verdict, undecided = "not decided at its tolerance, so the result is not confirmed against it", undecided + 1
-        else:
-            verdict = "not judged"
+            undecided += 1
         items.append(f"{name}: {got} against {against}" + (f" ({inputs})" if inputs else "") + f", {verdict}")
+        names.append(str(j.get("name")))
     if not items:
         return []
     counts = [f"{met} met" + (f" ({part} of them on part of their planned trials)" if part else "")]
@@ -1714,7 +1735,178 @@ def checks_sentences(quest_root: Path | str) -> list[str]:
     counts += [f"{undecided} not decided"] if undecided else []
     lead = (f"Before the main run, FI checked the code against {_plural(str(len(items)), 'known answer')} the plan gives: "
             + ", ".join(counts) + ".")
-    return [lead, "; ".join(items) + "."]
+    published = _published_rows(root, judged)
+    if published is None:
+        return [lead, "; ".join(items) + "."]
+    rows, grouped = published
+    rest = [item for name, item in zip(names, items) if name not in grouped]
+    out = [lead, f"The commission gives {_plural(str(len(rows)), 'published value')}: " + "; ".join(rows) + "."]
+    if rest:
+        out.append(f"The other {_plural(str(len(rest)), 'check')}: " + "; ".join(rest) + ".")
+    return out + ["The commission gives no published value for the study's other results."]
+
+
+def _same_number(a: Any, b: Any) -> bool:
+    """``a`` and ``b`` are the same number, relative to their size (1e-9; 0 only equals 0); never for a missing one."""
+    try:
+        return a is not None and b is not None and abs(float(a) - float(b)) <= 1e-9 * max(abs(float(a)), abs(float(b)))
+    except (TypeError, ValueError):
+        return False
+
+
+def _in_time_words(j: dict[str, Any]) -> str:
+    """A check met on part of its planned trials (``partial``): on each of the trials judged in time, of those planned."""
+    p = j.get("partial") if isinstance(j.get("partial"), dict) else None
+    if not p:
+        return ""
+    n = int(p.get("judged") or 0)
+    return f" on each of the {_plural(str(n), 'trial')} judged in time ({int(p.get('planned') or 0)} planned)"
+
+
+def _band_words(j: dict[str, Any], tolerance: Any, expected: float) -> tuple[str, str]:
+    """How the band of the judged check ``j`` compares with the published tolerance (``same`` / ``stricter`` /
+    ``wider``), and the band in words. The published tolerance is taken as the band FI judges it at around
+    ``expected`` (``oracle_check.limit_of``: a tolerance of 0 is rounding of a number that size), so a check judged at
+    the published tolerance reads the same band whatever its size."""
+    from . import oracle_check as _oracle
+
+    limit = j.get("limit")
+    published = _oracle.limit_of({"expected": expected, "tolerance": tolerance, "tolerance_mode": "absolute"})[1]
+    if _same_number(limit, tolerance if published is None else published):
+        return "same", f"± {_check_number(tolerance)}"
+    try:
+        return ("stricter" if float(limit) < float(tolerance if published is None else published) else "wider"), \
+            f"± {_check_number(limit)}"
+    except (TypeError, ValueError):
+        return "wider", "with no band"
+
+
+def _value_status(j: dict[str, Any], kv: dict[str, Any]) -> str:
+    """What the judged check ``j`` shows of the published value ``kv`` (a value to equal), at the same number."""
+    value, tol, x = _check_number(kv["value"]), _check_number(kv["tolerance"]), _check_number(j.get("value"))
+    how, band = _band_words(j, kv["tolerance"], kv["value"])
+    note = "" if how == "same" else f", a {how} band than the published ± {tol}"
+    passed = j.get("passed_by_engine")
+    if j.get("flagged_by_reader"):
+        return _NOT_SHOWN
+    if passed is True and how in ("same", "stricter"):
+        return f"reproduced ({x} against {value} {band}{note}){_in_time_words(j)}"
+    if passed is False and how in ("same", "wider"):
+        return f"not reproduced ({x} against {value} {band}{note})"
+    if passed is True:  # met only at a band wider than the published one
+        return (f"its check was met only at the wider {band} ({x} against {value}){_in_time_words(j)}, so the published "
+                f"± {tol} is not judged")
+    if passed is False:  # failed only at a band stricter than the published one
+        return f"its check at the stricter {band} was not met ({x} against {value}), so the published ± {tol} is not judged"
+    if j.get("undecided"):
+        return f"not decided at its check's band ({x} against {value} {band}{note})"
+    return "not judged"
+
+
+def _limit_status(j: dict[str, Any], kv: dict[str, Any], bound: str) -> str:
+    """What the judged check ``j`` shows of the published limit ``kv``: its number is how far the quantity falls beyond
+    the limit (0 when it does not), judged against 0 at the published tolerance. A met check with no shortfall shows
+    the quantity on the limit's side, at any band; one met with a shortfall shows it beyond the limit by that much,
+    within the published tolerance (a published tolerance of 0 is rounding, so a shortfall it lets through is none).
+    Never a reproduction."""
+    value = _check_number(kv["value"])
+    side, beyond = ("at or above", "below") if bound == "at_least" else ("at or below", "above")
+    how, band = _band_words(j, kv["tolerance"], 0.0)
+    passed = j.get("passed_by_engine")
+    if j.get("flagged_by_reader"):
+        return _NOT_SHOWN
+    try:
+        short = float(j.get("value"))  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        short = None
+    if passed is True and short is not None and (short <= 0 or (how in ("same", "stricter") and kv["tolerance"] == 0)):
+        return f"{side} the published limit {value}{_in_time_words(j)}"
+    if passed is True and how in ("same", "stricter"):
+        return (f"{beyond} the published limit {value} by {_check_number(j.get('value'))}, within the published "
+                f"tolerance ± {_check_number(kv['tolerance'])}, so met{_in_time_words(j)}")
+    if passed is False and how in ("same", "wider"):
+        return f"{beyond} the published limit {value}, by {_check_number(j.get('value'))}"
+    if passed is not None:
+        return (f"its check of the limit used {band} in place of the published ± {_check_number(kv['tolerance'])}, so "
+                "the limit is not judged")
+    if j.get("undecided"):
+        return f"not decided against the published limit {value}"
+    return "not judged"
+
+
+def _own_status(o: dict[str, Any]) -> str:
+    """What FI's check against its own computation of the source's construction (``known_values.construction_name``)
+    shows."""
+    x, e, lim = _check_number(o.get("value")), _check_number(o.get("expected")), _check_number(o.get("limit"))
+    head = f"at the source's own construction the code gives {x}"
+    if o.get("flagged_by_reader"):
+        return f"its check at the source's own construction is {_NOT_SHOWN}"
+    if o.get("passed_by_engine") is True:
+        return f"{head}, which agrees with FI's own computation of that construction ({e} ± {lim}){_in_time_words(o)}"
+    if o.get("passed_by_engine") is False:
+        return f"{head}, which does not agree with FI's own computation of that construction ({e} ± {lim})"
+    if o.get("undecided"):
+        return f"{head}, not decided against FI's own computation of that construction ({e} ± {lim})"
+    return "its check at the source's own construction was not judged"
+
+
+def _published_rows(root: Path, judged: list[dict[str, Any]]) -> tuple[list[str], set[str]] | None:
+    """Each known value of the quest's commission (``inputs/commission.json``), in its order, with what FI's judged record
+    shows of it, and the names of the judged checks those rows account for; ``None`` without a commission known value.
+
+    Read from FI's records alone, numbers against numbers: the check is the judged entry under the known value's own
+    name, and it judges the published value only when it expected the commission's number (a limit's check expects 0,
+    the shortfall ``known_values.fill_checks`` writes) at the published tolerance or a stricter one. The plan's protocol
+    and the wording of a check's reference are never read: the protocol is rewritten from the commission on every load,
+    so it cannot tell which number the code was checked against. FI's check against its own computation of the
+    source's construction is named beside its known value. A source's label is the one the paper's References give it
+    (``.fi/run_facts.json`` ``source_labels``, kept by the write step); without that record no label is printed. FI
+    never matches a check to a known value by meaning: one under another name stays with the other checks."""
+    from . import commission as _commission
+    from . import known_values as _known_values
+
+    staged = _commission.staged_path(root)
+    try:
+        data = _commission.read(staged) if staged.is_file() else {}
+    except _commission.CommissionRefused:
+        return None
+    known = [kv for kv in data.get("known_values") or [] if isinstance(kv, dict) and str(kv.get("name") or "").strip()]
+    if not known:
+        return None
+    labels = _run_facts.source_labels(root)
+    by = {_known_values._fold(j.get("name")): j for j in judged}
+    rows: list[str] = []
+    grouped: set[str] = set()
+    for kv in known:
+        name = " ".join(str(kv["name"]).split())
+        label = labels.get(str((kv.get("source") or {}).get("file")))
+        head = name + (f" [{label}]" if label else "")
+        bound = _commission.bound_of(kv)
+        try:
+            published = (f"{'at least' if bound == 'at_least' else 'at most'} {_check_number(float(kv['value']))}" if bound
+                         else f"{_check_number(float(kv['value']))} ± {_check_number(float(kv['tolerance']))}")
+            kv = {**kv, "value": float(kv["value"]), "tolerance": float(kv["tolerance"])}
+        except (KeyError, TypeError, ValueError):
+            continue  # a known value with no number is refused at the door (core/commission.py); never guessed here
+        j = by.get(_known_values._fold(kv["name"]))
+        own = by.get(_known_values._fold(_known_values.construction_name(kv["name"])))
+        if j is None:
+            row = f"{head} (published {published}): FI judged no check under this name"
+        else:
+            grouped.add(str(j.get("name")))
+            if j.get("expected") is None or j.get("limit") is None:  # a check given no measure (fill_checks)
+                row = (f"{head} (published {published}): FI's check of it names no number FI can judge (the plan gave it "
+                       "no quantity to measure), so it was not judged")
+            elif not _same_number(j.get("expected"), 0.0 if bound else kv["value"]):
+                row = (f"{head}: its check tested {_check_number(j.get('expected'))} ± {_check_number(j.get('limit'))} "
+                       f"({_check_verdict(j)}), not the published {published}, so the published value is not judged")
+            else:
+                row = f"{head}, " + (_limit_status(j, kv, bound) if bound else _value_status(j, kv))
+        if own is not None:
+            grouped.add(str(own.get("name")))
+            row += f", and {_own_status(own)}"
+        rows.append(row)
+    return (rows, grouped) if rows else None
 
 
 def run_facts_text(quest_root: Path | str, *, fallback_s: Any = None) -> str:

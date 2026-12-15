@@ -842,12 +842,14 @@ def _fold(name: Any) -> str:
     return re.sub(r"\s+", " ", str(name or "")).strip().lower()
 
 
-def labels(literature: list[Any], data: dict[str, Any]) -> dict[str, str]:
-    """Each supplied full text (its commission file) -> its label in the literature."""
+def labels(literature: list[Any], data: dict[str, Any], audience: str = "external") -> dict[str, str]:
+    """Each supplied full text (its commission file) -> its label in the literature, numbered for ``audience`` as the
+    paper's References are (``engine_base.build_references``: the same list)."""
     from .engine_base import _labelled_sources
 
     by_name = {name: raw for raw, name in _commission.staged_names(data).items()}
-    return {by_name[Path(str(meta.get("path") or "")).name]: label for label, meta, _item in _labelled_sources(literature)
+    return {by_name[Path(str(meta.get("path") or "")).name]: label
+            for label, meta, _item in _labelled_sources(literature, audience)
             if meta.get("source") == "user_supplied" and Path(str(meta.get("path") or "")).name in by_name}
 
 

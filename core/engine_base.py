@@ -3446,6 +3446,14 @@ def _literature_in_citation_order(
 def _finalize_paper_sources(
     markdown: str, literature: list[Any], audience: str,
 ) -> tuple[str, list[Any], list[int]]:
+    """:func:`_finalize_paper_sources_numbered` without the map of old numbers to new."""
+    body, ordered, dropped, _mapping = _finalize_paper_sources_numbered(markdown, literature, audience)
+    return body, ordered, dropped
+
+
+def _finalize_paper_sources_numbered(
+    markdown: str, literature: list[Any], audience: str,
+) -> tuple[str, list[Any], list[int], dict[int, int]]:
     """The paper with the source lists the engine writes, and the literature
     in the order those lists number it.
 
@@ -3456,7 +3464,9 @@ def _finalize_paper_sources(
     numbered, then the web pages it cites under their own ``[W…]`` labels (a
     source the text cites is always under References); ``## Further reading``
     lists the web pages it does not cite. Returns the paper, the reordered
-    literature and the citation numbers that named no source."""
+    literature, the citation numbers that named no source and the map from the
+    writer's numbers to the paper's (its size is how many papers References
+    lists)."""
     labelled = _labelled_sources(literature, audience)
     n_papers = sum(1 for label, _m, _i in labelled if not label.startswith("W"))
     body, mapping, dropped = _renumber_citations(
@@ -3470,7 +3480,7 @@ def _finalize_paper_sources(
     if lines:
         body = body.rstrip() + "\n\n" + "\n".join(["## References", "", *lines]) + "\n"
     body = _append_further_reading(body, [w for w in web if w["label"] not in cited_web])
-    return body, ordered, dropped
+    return body, ordered, dropped, mapping
 
 
 def _literature_key(item: Any, index: int) -> str:
