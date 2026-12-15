@@ -121,6 +121,20 @@ async def test_a_correct_package_passes_and_asks_nothing(tmp_path: Path) -> None
 
 
 @pytest.mark.asyncio
+async def test_the_record_names_the_function_each_equation_test_called(tmp_path: Path) -> None:
+    """The second-version check reads which function FI's equation test held to each worked example
+    (core/second_impl.py)."""
+    engine = _engine(tmp_path)
+    _plan_md(engine)
+    _write_code(engine, GOOD["quality"])
+    engine._client = _Writer({})
+    assert await engine._equation_gate(STATE, None, None) is None
+    record = json.loads((engine.fi_dir / "equation_tests.json").read_text(encoding="utf-8"))
+    assert record["located"] == {"E1": {"module": "spring.model", "function": "frequency"},
+                                 "E2": {"module": "spring.model", "function": "quality"}}
+
+
+@pytest.mark.asyncio
 async def test_an_equation_that_cannot_be_tested_is_said_plainly_and_the_quest_goes_on(tmp_path: Path) -> None:
     engine = _engine(tmp_path)
     no_example = {**PROTOCOL, "model": {**SPRING, "equations": [

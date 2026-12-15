@@ -512,8 +512,11 @@ def required_items(quest_root: Path | str) -> list[Item]:
 
         for fname, entry in ((_second.load(root).get("functions") or {}).items()):
             # (A function kept because its first version meets the source's known value and the second does not is in the
-            # quality report only: the description the second version followed is what is in doubt, not the results.)
-            if (isinstance(entry, dict) and entry.get("status") == _second.UNRESOLVED and not entry.get("known_value")
+            # quality report only: the description the second version followed is what is in doubt, not the results. Not
+            # when the time ran out before every known-answer check was compared: a check left out could favour the
+            # second version, so the difference is still open.)
+            if (isinstance(entry, dict) and entry.get("status") == _second.UNRESOLVED
+                    and not (entry.get("known_value") and not entry.get("known_value_left_out"))
                     and not _second_not_used(root, fname)):
                 add(SECOND_VERSION, fname, _sentence(second_version_text(root, fname)))
     except Exception:  # noqa: BLE001 -- a record that cannot be read adds nothing

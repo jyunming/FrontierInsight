@@ -11,10 +11,16 @@ and compares the answers:
   model family (``same_family`` in the record says so).
 * ``disagree``: first FI runs the plan's known-answer checks once with each version (:meth:`SecondImpl._known_value`);
   when the first version meets a known value the function decides and the second does not (and none favours the
-  second), the first is kept, nothing is repaired and the judge is not asked (``unresolved`` with ``known_value``).
-  Otherwise a judge reads the description and both versions and says ``main_wrong`` (the main version is repaired,
-  and the repair is kept only if the function still passes its own tests), ``reference_wrong`` (the second version is
-  rewritten once) or ``card_ambiguous``. At most :data:`MAX_ROUNDS` rounds; what is still open is ``unresolved``.
+  second), the first is kept, nothing is repaired and the judge is not asked (``unresolved`` with ``known_value``);
+  when the time given to those runs ends part way, the checks compared by then decide the same way and the rest are
+  said not compared. Otherwise a judge reads the description and both versions and says ``main_wrong`` (the main
+  version is repaired, and the repair is kept only if the function still passes its own tests), ``reference_wrong``
+  (the second version is rewritten once) or ``card_ambiguous``. At most :data:`MAX_ROUNDS` rounds; what is still open
+  is ``unresolved``. With a coding agent, a ``main_wrong`` goes to the agent, except when FI's own records refute it
+  (:func:`held_by_example`: FI's equation test holds the first version to the plan's worked example and it meets it,
+  the second version misses it, no known-answer check favours the second): then the second version is written once
+  more with FI's reason, and if it still misses the example the first is kept (``unresolved`` with
+  ``worked_example``).
 * ``unconfirmed``: the comparison could not be made (no inputs, a version that would not load, a request that was lost,
   the call limit). Never a repair, never a stop.
 
@@ -53,6 +59,7 @@ import time
 from pathlib import Path
 from typing import Any, Awaitable, Callable, NamedTuple
 
+from . import equation_measure as _em
 from . import equation_tests as _eqt
 from . import function_steps as _fs
 from . import oracle_forms as _forms
@@ -76,8 +83,8 @@ REL = 1e-6
 ZERO_FLOOR = 1e-12
 MAX_REFERENCE_LINES = 120
 #: The time after which no further run of the plan's known-answer checks is started for one function's two versions
-#: (:meth:`SecondImpl._known_value`); a run already started is held to the executor's own limit. Running out is never a
-#: stop: the judge is asked as it would be without them.
+#: (:meth:`SecondImpl._known_value`); a run already started is held to what is left of it. Running out is never a stop:
+#: the checks compared before then decide as they would have, and with none that decides the judge is asked.
 KNOWN_VALUE_BUDGET_S = 180.0
 
 NODE_WRITE, NODE_ADJUDICATE = "second_impl", "second_impl.adjudicate"
@@ -1469,6 +1476,75 @@ def limitation_unconfirmed(spec: _fs.Spec, why: str) -> str:
     return f"A second, independently written version of {label(spec)} could not be compared with the first ({why})."
 
 
+def limitation_example_kept(spec: _fs.Spec, eid: str, confirmed: bool) -> str:
+    """The sentence for a function kept because FI's equation test holds it to the plan's worked example and the second
+    version misses that example, also when written again (:func:`held_by_example`)."""
+    return (("" if confirmed else f"The plan's worked example for equation {eid} was not confirmed against the source. ")
+            + f"A second version of equation {eid} (`{spec.name}`) written from the plan's description gives different "
+            f"results. FI tested the study's version against the plan's worked example for {eid} and it reproduces it; the "
+            "second version does not, also when written again, so the study's version is kept.")
+
+
+def example_rewrite_note(eid: str) -> str:
+    """FI's reason for writing the second version again when it misses the worked example the first version meets. It
+    names no expected number: the writer already has the example's inputs."""
+    return (f"FI tests this function against the plan's worked example for {eid} (the inputs above); the study's version "
+            f"reproduces it and yours does not. The function returns {eid}'s output as the formula states, not a quantity "
+            "derived from it. Write it again from the equation.")
+
+
+def example_row(row: dict[str, Any]) -> dict[str, Any]:
+    """What both versions returned for the first input (the worked example's), as the comparison wrote it; a value too
+    large to keep (an array) is kept as ``{"r": "large"}``, which is no number."""
+    out: dict[str, Any] = {}
+    for key in ("main", "ref", "main_err", "ref_err"):
+        if key in row:
+            value = row[key]
+            out[key] = value if len(json.dumps(value, default=str)) <= 200 else {"r": "large"}
+    return out
+
+
+def held_by_example(spec: _fs.Spec, entry: dict[str, Any], protocol: dict[str, Any] | None, equations: dict[str, Any],
+                    package: str, captured: dict[str, list[dict[str, Any]]] | None = None) -> str:
+    """The equation's id when FI's own records refute a finding that the first version is wrong, else ``""``. All must
+    hold: (1) the last record of FI's equation test (``equations``, ``.fi/equation_tests.json``) shows the equation tested
+    with this very function and passing (tested, not failed, not held unconfirmed); (2) the comparison's first input is exactly
+    the worked example's inputs; (3) at that input both versions returned a finite real number, and FI's own judge of the
+    equation test (:func:`core.equation_measure.judge`, the same expected value and tolerance) finds the first ``ok`` and
+    the second a mismatch; (4) no known-answer check the two versions were run on favours the second
+    (``known_value_checks``). A step, a result that is not one number, a second version that raised there, or a record
+    that does not name this function: ``""``."""
+    if spec.kind != _fs.EQUATION or not isinstance(equations, dict):
+        return ""
+    eid = spec.equation
+    failed = {_eqt._text(f.get("id")) for f in equations.get("failed") or [] if isinstance(f, dict)}
+    held = equations.get(_eqt.UNCONFIRMED_KEY) if isinstance(equations.get(_eqt.UNCONFIRMED_KEY), dict) else {}
+    where = (equations.get("located") or {}).get(eid) if isinstance(equations.get("located"), dict) else None
+    if (eid not in {_eqt._text(x) for x in equations.get("tested") or []} or eid in failed or eid in held
+            or not isinstance(where, dict) or where.get("function") != spec.name
+            or where.get("module") != f"{package}.model"):
+        return ""
+    row = next((r for r in _eqt.example_rows(protocol) if r["id"] == eid and r["state"] == "ok"), None)
+    if row is None or row.get("random") or isinstance(row.get("expected"), dict):
+        return ""
+    if example_inputs(spec, protocol, captured) != row.get("inputs"):
+        return ""
+    at = entry.get("at_example")
+    if not isinstance(at, dict) or "main_err" in at or "ref_err" in at or "main" not in at or "ref" not in at:
+        return ""
+    first, second = decode(at["main"]), decode(at["ref"])
+    if not all(_is_num(v) and math.isfinite(float(v)) for v in (first, second)):
+        return ""
+    case = _eqt.cases([row], {eid: {"module": f"{package}.model", "function": spec.name}})[0]
+    if (_em.judge(case, {"status": "measured", "value": float(first)})[0] != "ok"
+            or _em.judge(case, {"status": "measured", "value": float(second)})[0] != "mismatch"):
+        return ""
+    checks = entry.get("known_value_checks") or []
+    if any(isinstance(c, dict) and c.get("second_meets") and not c.get("first_meets") for c in checks):
+        return ""
+    return eid
+
+
 # --- the record -----------------------------------------------------------------------------------------------------------
 
 
@@ -1611,7 +1687,7 @@ class SecondImpl:
         return None if not a or not b else a == b
 
     def _finish(self, spec: _fs.Spec, entry: dict[str, Any], status: str, why: str = "", cases: list[dict[str, Any]] | None = None,
-                recheck: bool = False, limitation: str = "", time_cut: bool = False) -> None:
+                recheck: bool = False, limitation: str = "", time_cut: bool = False, kept_by: str = "known_value") -> None:
         if status == UNCONFIRMED and entry.get("disagreements"):
             # A difference found in this code and not settled (no time to compare again, the judge not heard, the
             # second version not rewritten, the check stopped): it stays open and is said, never "not compared".
@@ -1621,11 +1697,13 @@ class SecondImpl:
             entry["time_cut"] = True
         else:
             entry.pop("time_cut", None)
-        # A function kept because the first version meets the source's known value (:meth:`_known_value`) says so.
+        # A function kept because the first version meets the source's known value (:meth:`_known_value`), or the plan's
+        # worked example that FI's equation test holds it to while the second version misses it (:func:`held_by_example`),
+        # says which.
+        for flag in ("known_value", "worked_example"):
+            entry.pop(flag, None)
         if limitation and status == UNRESOLVED:
-            entry["known_value"] = True
-        else:
-            entry.pop("known_value", None)
+            entry[kept_by] = True
         entry.pop("pending", None)
         entry.pop("recheck", None)
         if status == AGREE:
@@ -1940,6 +2018,8 @@ class SecondImpl:
         state = str(out.get("setup") or "none") if setup else "none"
         tol = tolerance_for(spec, self.protocol)
         verdict = judge_rows(rows, inputs, tol.rel, setup=state, abs_tol=tol.abs)
+        if rows:  # the first input is the example's (:func:`build_inputs`): its values as both versions returned them
+            verdict["at_example"] = example_row(rows[0])
         verdict["setup"] = state
         verdict["tolerance"] = tol.basis
         if verdict["status"] == UNCONFIRMED:
@@ -2023,13 +2103,19 @@ class SecondImpl:
                 adj["acted"] = True
                 self._save()
                 if outcome:
-                    self._finish(spec, entry, outcome[0], outcome[1], entry.get("disagreements"))
+                    limitation = outcome[2] if len(outcome) > 2 else ""
+                    self._finish(spec, entry, outcome[0], outcome[1], entry.get("disagreements"), limitation=limitation,
+                                 kept_by="worked_example" if limitation else "known_value")
                     return
                 continue
             if self._out_of_time(spec, entry):
                 return
             began = time.monotonic()
             res = await self._compare(spec, entry)
+            if res.get("at_example") is not None:  # read by :func:`held_by_example`, only from this comparison
+                entry["at_example"] = res["at_example"]
+            else:
+                entry.pop("at_example", None)
             # What comparing this function took, kept with its entry: what a later start of it is weighed against on a
             # deadline (:meth:`_compare_cost_s`); at least this long when a run was stopped at its limit.
             self._measured(entry, "compare_s", began)
@@ -2071,8 +2157,9 @@ class SecondImpl:
             # The known-answer runs made because the versions differ: a later comparison of the same two versions
             # differs again and makes them again (:meth:`_compare_cost_s`).
             self._measured(entry, "known_value_s", began)
-            if kept:
-                self._finish(spec, entry, UNRESOLVED, kept["why"], entry["disagreements"], limitation=kept["limitation"])
+            if kept:  # cut by the study's own time: kept for now, compared again by a pass with the time (run_all)
+                self._finish(spec, entry, UNRESOLVED, kept["why"], entry["disagreements"], limitation=kept["limitation"],
+                             time_cut=bool(kept.get("time_cut")))
                 return
             if self._no_time_for(spec, entry, known=False):
                 # The two versions differ and no time is left to judge which is right and compare again what the verdict
@@ -2110,9 +2197,19 @@ class SecondImpl:
         known-answer checks once with the first version and once with the second swapped in for the function, and a check
         whose number differs between the two covers the function. When a covering check is met by the first version and
         missed by the second, and none is met by the second and missed by the first, the disagreement does not count
-        against the first version: ``{"why", "limitation"}`` (nothing is repaired, the judge is not asked). ``None`` in
-        every other case (no covering check, both meet or both miss it, a run that could not be made or a second version
-        that fails, the time given spent), and the judge is asked. Never a stop."""
+        against the first version: ``{"why", "limitation"}`` (nothing is repaired, the judge is not asked). When the time
+        given to these runs (:data:`KNOWN_VALUE_BUDGET_S`) runs out part way, the checks compared before then decide by
+        the same rule, and the limitation says how many were not compared (``known_value_left_out``), and so does the
+        paper (:func:`core.paper_facts.required_items`): a check left out could have gone the second version's way. When
+        the study's own time (not this cap) ended them, ``time_cut`` is returned too: the first version is kept for now and
+        a later pass with the time compares the rest. ``None`` in every other case (no covering check, both meet or both
+        miss it, a run that could not be made while time was left, a second version that fails, the time spent before any
+        check decided), and the judge is asked. Never a stop. The checks compared are kept in ``known_value_checks`` on
+        every way out, so a later reader sees a check that went the second version's way; a run cut at the end of the time
+        (``known_value_cut``: the check and whose version) and the checks the first version gave no number for
+        (``known_value_first_none``) are kept too, and the limitation says them when they are the study's version's."""
+        for key in ("known_value_checks", "known_value_cut", "known_value_first_none", "known_value_left_out"):
+            entry.pop(key, None)  # what an earlier comparison found is about other versions
         try:
             return await self._known_value_runs(spec, entry)
         except Exception as e:  # noqa: BLE001 -- an aid to the judge; its failure leaves the judge to decide
@@ -2141,16 +2238,20 @@ class SecondImpl:
         (self.root / _trials.HARNESS_PATH).parent.mkdir(parents=True, exist_ok=True)
         (self.root / _trials.HARNESS_PATH).write_text(_trials.HARNESS_SOURCE, encoding="utf-8")
         left = self._budget_left()
+        by_study = left is not None and left < KNOWN_VALUE_BUDGET_S  # the study's own time, not this cap, sets the end
         deadline = time.monotonic() + (KNOWN_VALUE_BUDGET_S if left is None else min(KNOWN_VALUE_BUDGET_S, left))
         runs: dict[tuple[str, bool], dict[str, Any] | None] = {}
 
+        ended: dict[tuple[str, bool], str] = {}  # a run that gave no row: "cut" (the time ran out) or "abort"
+
         async def number(name: str, case: dict[str, Any], measure: str, second: bool) -> tuple[str, float]:
             """``("ok", the check's number)`` from one run; ``("none", 0.0)`` when the run was made but gave no number
-            (the study failed on the case, or the measure cannot be read from what it returned); ``("abort", 0.0)`` when
-            no run could be made or the time is spent."""
+            (the study failed on the case, or the measure cannot be read from what it returned); ``("cut", 0.0)`` when
+            the time given to these runs ran out (none could start, or one ended with no row after the time, a run
+            stopped at that limit included); ``("abort", 0.0)`` when a run gave no row while time was left."""
             left = deadline - time.monotonic()
             if left <= 1.0:
-                return "abort", 0.0
+                return "cut", 0.0
             full = complete_case(self.protocol, case)
             key = (json.dumps(full, sort_keys=True, default=str), second)
             if key not in runs:
@@ -2166,43 +2267,102 @@ class SecondImpl:
                     runs[key] = None
                 if time.monotonic() > deadline:  # it ended after the time: what it gave is not used
                     runs[key] = None
+                if not ((runs[key] or {}).get("row")):  # decided when the run ended, not when it is read again
+                    ended[key] = "cut" if time.monotonic() >= deadline - 1.0 else "abort"
+                    if ended[key] == "cut":  # a run made and cut (not one that could not start): whose it was
+                        entry["known_value_cut"] = {"check": name, "version": "second" if second else "first"}
             row = (runs[key] or {}).get("row") or {}
             if not row:
-                return "abort", 0.0
+                return ended.get(key, "abort"), 0.0
             if row.get("status") != "ok" or not isinstance(row.get("values"), dict):
                 return "none", 0.0
             got, _problem = _trials._check_from(name, measure, dict(row["values"]), full)
             value = (got or {}).get("value")
             return ("ok", float(value)) if _is_num(value) and math.isfinite(float(value)) else ("none", 0.0)
 
-        covering: list[tuple[str, bool, bool]] = []  # (check, the first version meets it, the second version meets it)
-        for name, case, measure, expected, limit in checks:
+        # (check, the first version meets it, the second version meets it), kept in the entry as each is found
+        covering: list[tuple[str, bool, bool]] = []
+        entry["known_value_checks"] = []
+
+        def cover(name: str, first_meets: bool, second_meets: bool) -> None:
+            covering.append((name, first_meets, second_meets))
+            entry["known_value_checks"].append({"check": name, "first_meets": first_meets, "second_meets": second_meets})
+
+        left_out = 0  # the checks not compared because the time given ran out
+        for i, (name, case, measure, expected, limit) in enumerate(checks):
             state, first = await number(name, case, measure, False)
+            if state == "cut":
+                left_out = len(checks) - i
+                break
             if state == "abort":
                 return None
             if state == "none":
                 # The first version gives no number there: when the second meets the check, the check goes the second's
-                # way, and the judge decides; otherwise it says nothing either way.
+                # way, and the judge decides; otherwise it says nothing either way (and a keep says it).
+                entry.setdefault("known_value_first_none", []).append(name)
                 state, second = await number(name, case, measure, True)
-                if state == "abort" or (state == "ok" and abs(second - expected) <= limit):
+                if state == "cut":
+                    left_out = len(checks) - i
+                    break
+                if state == "ok" and abs(second - expected) <= limit:
+                    cover(name, False, True)
+                    return None
+                if state == "abort":
                     return None
                 continue
             state, second = await number(name, case, measure, True)
+            if state == "cut":
+                left_out = len(checks) - i
+                break
             if state != "ok":  # the second version failed, or no run could be made: the judge decides
                 return None
             if _same_value(first, second):
                 continue
-            covering.append((name, abs(first - expected) <= limit, abs(second - expected) <= limit))
-        entry["known_value_checks"] = [{"check": n, "first_meets": a, "second_meets": b} for n, a, b in covering]
+            cover(name, abs(first - expected) <= limit, abs(second - expected) <= limit)
+        if left_out:
+            entry["known_value_left_out"] = left_out
         kept = [n for n, a, b in covering if a and not b]
         if not kept or any(b and not a for _n, a, b in covering):
             return None
         plural = "s" if len(kept) > 1 else ""
-        return {"why": f"the first version meets the known value{plural} {', '.join(kept)} and the second does not",
-                "limitation": (f"A second version of {label(spec)} written from the plan's description gives different results, "
-                               f"but the study's version meets the source's known value{plural} "
+        # What the comparison could not show, first (QUALITY.md's table cuts a long sentence): the checks not compared, a
+        # check the study's own version did not finish or gave no number for.
+        notes = [f"{left_out} of {len(checks)} known-answer checks were not compared in the time given"] if left_out else []
+        cut = entry.get("known_value_cut") or {}
+        if cut.get("version") == "first":
+            notes.append(f"the study's version did not finish `{cut.get('check')}` in the time given")
+        if entry.get("known_value_first_none"):
+            notes.append("the study's version gave no number for "
+                         + ", ".join(f"`{n}`" for n in entry["known_value_first_none"]))
+        said = "; ".join(notes)
+        return {"why": (f"the first version meets the known value{plural} {', '.join(kept)} and the second does not"
+                        + (f"; {said}" if said else "")),
+                "limitation": ((f"{said[0].upper()}{said[1:]}. " if said else "")
+                               + f"A second version of {label(spec)} written from the plan's description gives different "
+                               f"results, but the study's version meets the source's known value{plural} "
                                f"{', '.join(f'`{n}`' for n in kept)} and the second version does not, so the description is "
-                               "in doubt and the study's version is kept.")}
+                               "in doubt and the study's version is kept."),
+                **({"time_cut": True} if left_out and by_study else {})}
+
+    def _example_confirmed(self, eid: str) -> bool:
+        """Whether the plan's worked example for equation ``eid`` is confirmed against the source: a model other than the
+        one that wrote the plan read the equations (``.fi/oracle_review.json``, ``equations.read_by_other_model``, the rule
+        :func:`core.oracle_review.equation_record` counts them by) and found ``eid`` to be the standard one (``standard``
+        True), and FI computed the formula at the example's inputs and it agrees with the example's number
+        (``equation_agrees``, :func:`core.equation_tests.example_rows`): ``standard`` judges the formula, not the
+        example. Anything else (no review, the planner's own reading, no verdict, a formula FI cannot compute): ``False``."""
+        try:
+            review = json.loads((self.root / ".fi" / "oracle_review.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return False
+        equations = review.get("equations") if isinstance(review, dict) else None
+        if not isinstance(equations, dict) or equations.get("read_by_other_model") is not True:
+            return False
+        verdicts = equations.get("verdicts")
+        if not (isinstance(verdicts, list) and any(
+                isinstance(v, dict) and _eqt._text(v.get("id")) == eid and v.get("standard") is True for v in verdicts)):
+            return False
+        return any(r.get("id") == eid and r.get("equation_agrees") is True for r in _eqt.example_rows(self.protocol))
 
     async def _adjudicate(self, spec: _fs.Spec, entry: dict[str, Any]) -> tuple[str, str] | None:
         if not self._spend(entry, "adjudicate"):
@@ -2222,9 +2382,29 @@ class SecondImpl:
         self._done_call(entry)
         return verdict, reason
 
-    async def _act(self, spec: _fs.Spec, entry: dict[str, Any], adj: dict[str, Any]) -> tuple[str, str] | None:
-        """Do what the judge's verdict says. ``None`` = compare again; else ``(final status, why)``."""
+    async def _act(self, spec: _fs.Spec, entry: dict[str, Any], adj: dict[str, Any]) -> tuple[str, ...] | None:
+        """Do what the judge's verdict says. ``None`` = compare again; else ``(final status, why)`` or ``(final status,
+        why, limitation)``."""
         verdict, reason = adj.get("verdict"), str(adj.get("reason") or "")
+        eid = (held_by_example(spec, entry, self.protocol, _eqt.read_record(self.root), self.package, self.captured)
+               if verdict == MAIN_WRONG and self.repair_by_writer else "")
+        if eid:
+            # FI's own record refutes the finding: FI's equation test holds the first version to the plan's worked example
+            # and it meets it, the second version misses it, and no known-answer check favours the second. Nothing goes
+            # to the code's writer (it would undo what that test asked of it): the second version is written once more
+            # with FI's reason, and compared again; if it still misses the example, the first version is kept and said.
+            if int(entry.get("rewrites") or 0) < 1:
+                entry["rewrites"] = 1
+                old = self._ref_path(spec.name).read_text(encoding="utf-8").strip() if self._ref_path(spec.name).is_file() else ""
+                note = (f"Your earlier version:\n\n```python\n{old}\n```\n\n{example_rewrite_note(eid)}\n")
+                why = await self._write_reference(spec, entry, rewrite=note, kind="rewrite", own_source=old)
+                if why:
+                    return UNCONFIRMED, f"the second version could not be rewritten: {why}"
+                adj["outcome"] = "reference rewritten: the first version meets the plan's worked example"
+                return None
+            adj["outcome"] = "first version kept: it meets the plan's worked example"
+            return (UNRESOLVED, f"the first version meets the plan's worked example for {eid} and the second does not, also "
+                                "when written again", limitation_example_kept(spec, eid, self._example_confirmed(eid)))
         if verdict == MAIN_WRONG and self.repair_by_writer:
             # The repair is the writer's: nothing is pending or to be undone, and the next pass compares the code the
             # writer leaves with the same second version, from the start. Every other function is compared again too

@@ -3319,6 +3319,10 @@ class CodeStageMixin:
                     self._log.info("[implement] a second version of %s differs from the first, but the first meets the "
                                    "source's known value and the second does not: the first is kept (%s)", name,
                                    e.get("why") or "no reason recorded")
+                elif status == _second_impl.UNRESOLVED and e.get("worked_example"):
+                    self._log.info("[implement] a second version of %s differs from the first, but the first meets the "
+                                   "plan's worked example that FI tests it with and the second does not, also when written "
+                                   "again: the first is kept and the quality report says why", name)
                 elif status == _second_impl.UNRESOLVED:
                     self._log.warning("[implement] a second version of %s differs from the first and FI could not settle which "
                                       "is right; the paper's limitations say so", name)
@@ -3792,6 +3796,9 @@ class CodeStageMixin:
             spent = {e: n for e, n in spent.items() if e in {str(f.get("id")) for f in failures}}
             record["repairs_of"] = {e: counted.get(e) for e in spent}
         record["repairs"] = spent
+        # Which function each equation's test called (the second-version check reads it: core/second_impl.py).
+        record["located"] = {eid: {"module": w.get("module"), "function": w.get("function")}
+                             for eid, w in located.items() if isinstance(w, dict)}
         if rederived:
             record["example_rederived"] = rederived
         failures = self._settle_unconfirmed(protocol, rows, failures, before, held, record, located, agent=agent)
