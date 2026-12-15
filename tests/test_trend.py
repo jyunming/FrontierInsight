@@ -489,3 +489,12 @@ def test_a_brief_range_counts_the_settings_without_a_number_instead_of_naming_th
     assert pv.parse("{{v:score @ size=each | range:brief}}").reducer == "range"
     for bad in ("{{v:score @ size=each | min:brief}}", "{{v:score @ size=each | range:other}}"):
         assert not pv.resolve(bad, rec).filled
+
+
+def test_a_trend_key_written_in_a_markdown_table_cell_reads_its_escaped_part_as_the_unescaped_one() -> None:
+    """A key in a table cell escapes its pipe (``\\|``); the part after it is the same part."""
+    errs = [1e-2 / 4 ** i for i in range(6)]
+    raw = _say(_errors(errs, STEPS), "error over steps @ | order")
+    escaped = _say(_errors(errs, STEPS), "error over steps @ \\| order")
+    assert escaped.filled, escaped.hit
+    assert (escaped.text, escaped.numbers) == (raw.text, raw.numbers)

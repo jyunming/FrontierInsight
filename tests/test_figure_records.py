@@ -178,3 +178,198 @@ def test_old_record_without_new_keys_still_reads(tmp_path: Path) -> None:
     got = _read_figure_records(tmp_path, ["old.png"])["old.png"]
     assert not {"errorbars", "legend_box", "data_limits"} & set(got["axes"][0])
     assert layout(got)["panels"] == 1
+
+
+# --- what a figure draws, apart from its words and places: the study a paper draft is written from ----------------------
+
+
+def _drawn_record() -> dict:
+    """A neutral made-up figure: yield ratio per batch at two temperatures, as the engine stores its record."""
+    return {
+        "file": "yield.png", "texts": ["n = 3"], "tick_pt": 8.0, "layout": {"kind": "single"},
+        "paper_dropped": ["title"], "legend_box": {"x0": 0.7, "y0": 0.7, "x1": 0.9, "y1": 0.9}, "fallback": True,
+        "declared": {"shows": ["yield_ratio"], "drawn": ["yield_ratio"], "not_drawn": [],
+                     "labels": {"yield_ratio": "yield_ratio"}, "calls": 2, "raw_panels": []},
+        "replicate_mean": {"n": 3},
+        "axes": [{
+            "title": "yield_ratio at temperature 300", "xlabel": "batch", "ylabel": "yield_ratio", "texts": ["T = 300"],
+            "legend_box": {"x0": 0.6, "y0": 0.6, "x1": 0.9, "y1": 0.9}, "place": [0.1, 0.1, 0.8, 0.8], "grid": [1, 1],
+            "ylim": [0.0, 2.0], "data_limits": {"x": [0.0, 1.0], "y": [0.0, 2.0]},
+            "series_drawn": ["batch a: a solid line, no markers (3 points); error bars are drawn (largest 0.1, 5% of "
+                             "the axis span)",
+                             "control: run 2: markers only, no line joins them (3 points)"],
+            "series_drawn_more": 0, "series_drawn_tail": "",
+            "yscale": "linear",
+            "series": [{"label": "batch a", "min": 1.0, "max": 1.4, "shows": "yes"},
+                       {"label": "target", "y": 1.2, "shows": "reference line"}],
+            "errorbars": [{"line": "batch a", "lo": [0.9], "hi": [1.1]}],
+            "unlabelled_lines": [{"style": "dashed", "count": 1, "min": 1.2, "max": 1.2}],
+            "unlabelled_curves": {"count": 2, "drawn": 3},
+        }],
+    }
+
+
+def test_what_a_figure_draws_keeps_its_values_and_leaves_out_its_words_places_and_provenance() -> None:
+    from core.figure_facts import drawn
+
+    base = _drawn_record()
+    words = _drawn_record()  # FI's label and layout redraw: words, places and printed numbers change, no value does
+    ax = words["axes"][0]
+    ax.update(title="Yield ratio at a temperature of 350", xlabel="Batch", ylabel="Yield ratio", texts=["T = 350"],
+              place=[0.0, 0.0, 1.0, 1.0], ylim=[0.5, 1.5], data_limits={"x": [0, 1], "y": [0.5, 1.5]},
+              legend_box=None, grid=[2, 1],
+              series_drawn=["Batch a: a solid line, no markers (3 points); error bars are drawn (largest 0.1, 10% "
+                            "of the axis span)",
+                            "Control, second run: markers only, no line joins them (3 points)"])
+    ax["series"][0]["label"] = "Batch a"
+    ax["errorbars"][0]["line"] = "Batch a"
+    words.update(texts=["three trials"], tick_pt=9.0, layout={"kind": "side by side"}, paper_dropped=[],
+                 legend_box=None, file="yield_ratio.png")
+    words["declared"]["labels"] = {"yield_ratio": "Yield ratio"}
+    del words["fallback"]  # the redraw does not carry it: which way FI drew a figure is not what it draws
+    assert drawn({"yield.png": base}) == drawn({"yield.png": words})
+
+    def changed(edit) -> dict:
+        record = _drawn_record()
+        edit(record, record["axes"][0])
+        return {"yield.png": record}
+
+    for edit in (
+        lambda r, a: a["series"][0].__setitem__("max", 1.4 + 1e-9),
+        lambda r, a: a["series"][1].__setitem__("y", 1.25),
+        lambda r, a: a["errorbars"][0]["hi"].__setitem__(0, 1.2),
+        lambda r, a: a["series"].pop(),
+        lambda r, a: a.__setitem__("yscale", "log"),
+        lambda r, a: a["unlabelled_curves"].__setitem__("count", 3),
+        lambda r, a: a.__setitem__("blank", True),
+        lambda r, a: a.__setitem__("hidden", True),
+        lambda r, a: r["declared"].update(drawn=[], not_drawn=["yield_ratio"]),
+        lambda r, a: r.__setitem__("replicate_mean", {"n": 5}),
+        lambda r, a: r.__setitem__("single_seed", 0),
+        # how a series is drawn, as the writer is told it (core/engine_base.py:_figure_record_note): its points, line or
+        # markers, error bars, the series not listed, and the panel's line on error bars
+        lambda r, a: a["series_drawn"].__setitem__(0, "batch a: a solid line, no markers (2 points); error bars are "
+                                                      "drawn (largest 0.1, 5% of the axis span)"),
+        lambda r, a: a["series_drawn"].__setitem__(0, "batch a: markers only, no line joins them (3 points); error "
+                                                      "bars are drawn (largest 0.1, 5% of the axis span)"),
+        lambda r, a: a["series_drawn"].__setitem__(0, "batch a: a solid line, no markers (3 points); error bars are "
+                                                      "drawn (largest 0.2, 10% of the axis span)"),
+        lambda r, a: a["series_drawn"].__setitem__(1, "control: run 2: a dashed line, no markers (3 points)"),
+        lambda r, a: a["series_drawn"].pop(),
+        lambda r, a: a.__setitem__("series_drawn_more", 2),
+        lambda r, a: a.__setitem__("series_drawn_tail", "no error bars are drawn"),
+    ):
+        assert drawn(changed(edit)) != drawn({"yield.png": base})
+
+
+def test_how_a_series_is_drawn_is_kept_without_its_label_even_a_label_holding_a_colon() -> None:
+    """``series_drawn`` as FI writes it: the label, then ``": "``, then how the series is drawn, which holds no ``": "``.
+    A relabel leaves what the figure draws equal; a change of points or error bars does not."""
+    from core.figure_facts import drawn, series_drawn
+
+    def record(label: str, n: int, bar: float, ylim: tuple[float, float] = (0.0, 2.0)) -> dict:
+        lines = {"bars_recorded": True, "error_bar_sets": 1, "lines": [
+            {"kind": "data", "label": label, "x": list(range(n)), "linestyle": "-", "marker": "o",
+             "yerr": {"n": n, "max": bar}}]}
+        panel = {"ylim": list(ylim), "series": [{"label": label, "min": 1.0, "max": 1.4, "shows": "yes"}]}
+        texts, more, tail = series_drawn(panel, lines)
+        assert texts and all(": " not in t.split(f"{label}: ", 1)[1] for t in texts), texts
+        panel.update(series_drawn=texts, series_drawn_more=more, series_drawn_tail=tail)
+        return {"yield.png": {"axes": [panel]}}
+
+    base = drawn(record("batch a: run 2", 3, 0.1))
+    assert drawn(record("Batch a, second run", 3, 0.1)) == base
+    assert drawn(record("batch a: run 2", 4, 0.1)) != base
+    assert drawn(record("batch a: run 2", 3, 0.2)) != base
+    # the error bars' share of the axis span follows the axis limits alone, which are left out: FI's own redraw of a
+    # panel's y range is not a change of what it draws
+    assert "5% of the axis span" in str(record("batch a: run 2", 3, 0.1)) and \
+        "2.5% of the axis span" in str(record("batch a: run 2", 3, 0.1, (0.0, 4.0)))
+    assert drawn(record("batch a: run 2", 3, 0.1, (0.0, 4.0))) == base
+
+
+def test_a_field_no_group_names_stays_in_what_a_figure_draws() -> None:
+    """A field added later is in the fingerprint until it is classified: at worst one edit round is refused."""
+    from core.figure_facts import drawn
+
+    base = {"yield.png": _drawn_record()}
+    panel = {"yield.png": _drawn_record()}
+    panel["yield.png"]["axes"][0]["new_values"] = [1.0, 2.0]
+    figure = {"yield.png": _drawn_record()}
+    figure["yield.png"]["new_values"] = [1.0]
+    assert drawn(panel) != drawn(base) and drawn(figure) != drawn(base)
+    assert drawn(None) == {} and drawn({}) == {}
+
+
+def test_every_field_of_a_record_as_the_engine_stores_it_is_classified(tmp_path: Path) -> None:
+    """Real figures through the house-style recorder and ``_read_figure_records``, with the keys the engine adds itself:
+    every field at every level is in exactly one group of ``core/plot_style.py``."""
+    import os
+    import subprocess
+    import sys
+
+    import pytest
+
+    pytest.importorskip("matplotlib")
+    from core import plot_style as ps
+
+    boot = ps.write_boot(tmp_path, "latex")
+    records = tmp_path / "records"
+    repo = str(Path(__file__).resolve().parents[1])
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join([str(boot), repo]), "FI_FIGURE_RECORDS": str(records)}
+    script = tmp_path / "plot.py"
+    script.write_text(
+        "import os\nimport matplotlib\nmatplotlib.use('Agg')\nimport matplotlib.pyplot as plt\n"
+        "fig, (a, b) = plt.subplots(1, 2)\n"
+        "a.plot([0, 1, 2], [1.0, 1.2, 1.4], label='batch_a'); a.plot([0, 1, 2], [1e-8, 2e-8, 1e-8], label='batch_b')\n"
+        "a.axhline(0.0); a.set_title('yield_ratio'); a.set_ylabel('yield')\n"
+        "b.set_yscale('log'); b.scatter([0.1, 0.2, 0.3], [5e-9, 3e-6, 5e-5], label='batch_a')\n"
+        "b.errorbar([0.1, 0.2, 0.3], [1e-6, 1e-4, 1e-2], yerr=[1e-7, 1e-5, 1e-3], label='batch_c')\n"
+        "plt.savefig('one.png')\n"
+        "fig, axs = plt.subplots(2, 2)\n"
+        "a, b, c, d = axs.ravel()\n"
+        "for k in range(5): a.plot([0, 1, 2], [k, k + 1, k + 3])\n"
+        "a.plot([0, 2], [1, 1], '--'); a.plot([0, 1, 2], [0, 2, 4], label='mean')\n"
+        "a.legend(); a.text(0.5, 0.5, 'n = 5')\n"
+        "im = b.imshow([[1, 2], [3, 4]]); fig.colorbar(im, ax=b)\n"
+        "c.axis('off')\n"
+        "fig.text(0.5, 0.01, 'figure text'); fig.legend(['x'], loc='upper right')\n"
+        "plt.savefig('two.png')\n"
+        "os.makedirs('figures', exist_ok=True)\n"
+        "fig, (a, b) = plt.subplots(1, 2)\n"
+        "for k in range(20): a.plot([0, 1, 2], [k, k + 1, k + 2], label='batch_%d' % k)\n"
+        "a.axhline(0.5, linestyle='--', label='target_level'); a.axvline(1.5, label='onset')\n"
+        "a.set_title('a long title for the paper copy to leave out'); fig.suptitle('a figure title')\n"
+        "b.set_visible(False)\n"
+        "plt.savefig('figures/three.png')\n", encoding="utf-8")
+    out = subprocess.run([sys.executable, str(script)], env=env, cwd=tmp_path, capture_output=True, text=True,
+                         timeout=300)
+    assert out.returncode == 0, out.stderr
+    got = _read_figure_records(records, ["one.png", "two.png", "three.png"])
+    assert set(got) == {"one.png", "two.png", "three.png"}
+    for record in got.values():  # what the engine adds to a record itself (core/engine_run.py, core/engine_code.py)
+        record.update(fallback=True, replicate_mean={"n": 3}, single_seed=0,
+                      declared={"shows": [], "drawn": [], "not_drawn": [], "labels": {}, "calls": 0, "raw_panels": [],
+                                "no_value": []})
+    groups = {
+        "figure": (ps.FIGURE_DRAWN, ps.FIGURE_NOT_DRAWN), "panel": (ps.PANEL_DRAWN, ps.PANEL_NOT_DRAWN),
+        "series": (ps.SERIES_DRAWN, ps.SERIES_NOT_DRAWN), "errorbar": (ps.ERRORBAR_DRAWN, ps.ERRORBAR_NOT_DRAWN),
+        "declared": (ps.DECLARED_DRAWN, ps.DECLARED_NOT_DRAWN),
+    }
+    seen: dict[str, set[str]] = {level: set() for level in groups}
+    for record in got.values():
+        seen["figure"] |= set(record)
+        seen["declared"] |= set(record["declared"])
+        for ax in record["axes"]:
+            seen["panel"] |= set(ax)
+            for s in ax.get("series") or []:
+                seen["series"] |= set(s)
+            for e in ax.get("errorbars") or []:
+                seen["errorbar"] |= set(e)
+    for level, (kept, left_out) in groups.items():
+        assert not set(kept) & set(left_out), level
+        assert seen[level] <= set(kept) | set(left_out), (level, seen[level] - set(kept) - set(left_out))
+    # the figures above do reach the fields a record holds only sometimes, so the check is not empty
+    assert {"blank", "colorbar", "hidden", "unlabelled_lines", "unlabelled_curves", "errorbars", "series_drawn",
+            "place"} <= seen["panel"], seen["panel"]
+    assert {"paper_dropped", "legend_box"} <= seen["figure"] and {"x", "y", "min", "max"} <= seen["series"]

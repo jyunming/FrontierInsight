@@ -539,3 +539,33 @@ def test_a_code_name_on_a_recorded_panel_nothing_was_drawn_on_is_still_caught() 
     typed = {"axes": [{"title": "", "xlabel": "Ea_hat", "ylabel": "", "series": []}]}
     plan = {"grid": {"size": [1]}, "metrics": [{"id": "Ea_hat", "kind": "mean"}]}
     assert len(figure_labels.findings({"f.png": typed}, ["f.png"], {}, plan_names(plan), None, {"f.png": calls})) == 1
+
+
+def test_the_numbers_the_redraw_compares_are_the_values_the_paper_basis_keeps() -> None:
+    """One list of a series' drawn values (``plot_style.SERIES_VALUES``): the redraw's rename check reads only those, and
+    the study a draft is written from keeps them."""
+    from core.engine import _record_numbers
+    from core.figure_facts import drawn
+    from core.plot_style import SERIES_VALUES
+
+    class Reads(dict):
+        read: set[str] = set()
+
+        def get(self, key, default=None):
+            Reads.read.add(key)
+            return super().get(key, default)
+
+        def __getitem__(self, key):
+            Reads.read.add(key)
+            return super().__getitem__(key)
+
+        def __contains__(self, key):
+            Reads.read.add(key)
+            return super().__contains__(key)
+
+    for series in ({"label": "a", "min": 1.0, "max": 2.0, "shows": "yes"}, {"label": "b", "y": 1.5, "shows": "reference line"},
+                   {"label": "c", "x": 0.5, "shows": "vertical line"}):
+        _record_numbers({"axes": [{"series": [Reads(series)]}]})
+    assert Reads.read <= set(SERIES_VALUES), Reads.read - set(SERIES_VALUES)
+    record = {"axes": [{"series": [{"label": "a", "min": 1.0, "max": 2.0, "y": 3.0, "x": 4.0, "shows": "yes"}]}]}
+    assert set(SERIES_VALUES) <= set(drawn({"f.png": record})["f.png"]["axes"][0]["series"][0])

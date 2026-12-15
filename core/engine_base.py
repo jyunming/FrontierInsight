@@ -107,6 +107,7 @@ from . import trial_runner as _trial_runner
 from . import goal_coverage
 from . import citation_support as _cs
 from . import figure_facts as _figure_facts
+from . import plot_style as _plot_style
 from . import paper_patch
 from . import paper_sections as _paper_sections
 from . import paper_scope as _paper_scope
@@ -519,10 +520,11 @@ class QuestState(TypedDict, total=False):
     # That try was the code written again from the same design (the script crashed), not a new design.
     evidence_code_rewritten_at: int  # the design round (``iteration``) whose code was written again after no result
     paper_md: str
-    # A fingerprint of the study the current draft was written from (design,
-    # analysis, results, figures, cross-check and the user's feedback). A revise
-    # edits the flagged passages of that draft only while the fingerprint still
-    # matches, i.e. while nothing the paper is based on has been run again.
+    # A fingerprint of the study the current draft was written from, one hash per
+    # part (_PAPER_BASIS_PARTS: design, analysis, results, the list of figures,
+    # what each figure draws, the literature check and a person's notes). A
+    # revise edits the flagged passages of that draft only while every part
+    # still matches; FI's own redraw of a figure's words and places changes none.
     paper_basis: str
     # Claim grounding: which paper claims trace to evidence
     # (experiment / citation / unsupported), from the claim_check node.
@@ -5668,22 +5670,47 @@ def _review_items(value: Any) -> list[str]:
     return [s for s in (str(i).strip() for i in items) if s]
 
 
-# What the writer is given about the study, apart from the review and the source
-# lists. While none of it has changed, an earlier draft still describes the
-# study and can be edited; once the design, the run or the analysis has been done
-# again, it cannot.
-_PAPER_BASIS_KEYS = (
-    "design", "analysis", "result_json", "figures", "figure_records", "cross_check",
-    "feedback_history",
+# What the writer is given about the study, apart from the review and the source lists, one part per field: (the part's
+# name in the stamp, the state field, the words run.log gives when it changed since the draft). While none of it has
+# changed, an earlier draft still describes the study and can be edited; once the design, the run or the analysis has been
+# done again, it cannot. A figure counts by what it draws (core/figure_facts.py:drawn): FI's own redraw of its words and
+# places is not a change of the study.
+_PAPER_BASIS_PARTS = (
+    ("design", "design", "the study's design changed since the draft"),
+    ("analysis", "analysis", "the analysis changed since the draft"),
+    ("results", "result_json", "the study's results changed since the draft"),
+    ("figure_list", "figures", "the study's list of figures changed since the draft"),
+    ("figures", "figure_records", "a figure now draws other values than the draft saw"),
+    ("literature_check", "cross_check", "the check of the results against the literature changed since the draft"),
+    ("notes", "feedback_history", "a person's note came in since the draft"),
 )
+_PAPER_BASIS_KEYS = tuple(key for _part, key, _words in _PAPER_BASIS_PARTS)
+_PAPER_BASIS_OLDER = "the draft's record of the study was made by an earlier version of FI"
 
 
 def _paper_basis(state: QuestState) -> str:
-    """A fingerprint of the study a draft is written from (``_PAPER_BASIS_KEYS``)."""
-    import hashlib
+    """A fingerprint of the study a draft is written from: one hash per part of ``_PAPER_BASIS_PARTS``,
+    ``design=<16 hex>;analysis=...``, with ``figure_records`` read as what each figure draws."""
+    parts = []
+    for part, key, _words in _PAPER_BASIS_PARTS:
+        value = _figure_facts.drawn(state.get(key)) if key == "figure_records" else state.get(key)
+        digest = hashlib.sha256(json.dumps(value, sort_keys=True, default=str).encode("utf-8")).hexdigest()[:16]
+        parts.append(f"{part}={digest}")
+    return ";".join(parts)
 
-    basis = {key: state.get(key) for key in _PAPER_BASIS_KEYS}
-    return hashlib.sha256(json.dumps(basis, sort_keys=True, default=str).encode("utf-8")).hexdigest()[:16]
+
+def _paper_basis_change(stored: Any, now: str) -> str:
+    """``""`` when the study a draft was written from (``stored``, :func:`_paper_basis` then) is the study now, else what
+    changed in plain words, several joined with "; ". A stamp an older FI wrote (one hash of the whole study, or none)
+    never equals one of these: the draft is then not edited, as before."""
+    if stored == now:
+        return ""
+    if "=" not in str(stored):
+        return _PAPER_BASIS_OLDER
+    was = dict(item.partition("=")[::2] for item in str(stored).split(";"))
+    is_ = dict(item.partition("=")[::2] for item in str(now).split(";"))
+    return "; ".join(words for part, _key, words in _PAPER_BASIS_PARTS if was.get(part) != is_.get(part)) or \
+        _PAPER_BASIS_OLDER
 
 
 # A line of the writer's reply naming a point that needs more than text: bare, quoted, bulleted, numbered (``1.`` /
@@ -6331,7 +6358,8 @@ def _record_numbers(record: Any) -> list[tuple[float, ...]]:
         for s in (ax.get("series") or []) if isinstance(ax, dict) else []:
             if not isinstance(s, dict):
                 continue
-            values = [s.get(k) for k in ("min", "max")] if "min" in s or "max" in s else [s.get("y", s.get("x"))]
+            low, high, y, x = _plot_style.SERIES_VALUES
+            values = [s.get(low), s.get(high)] if low in s or high in s else [s.get(y, s.get(x))]
             if values and all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in values):
                 out.append(tuple(float(v) for v in values))
     return sorted(out)

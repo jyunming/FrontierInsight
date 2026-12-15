@@ -1217,3 +1217,56 @@ def test_a_refused_mean_keeps_the_writers_instruction_and_a_fact_without_it():
     assert "changes with temp" in hit.reason and "=each" in hit.reason, hit  # the writer's own reason, unchanged
     assert "changes with temp" in hit.fact and "=each" not in hit.fact and "give temp" not in hit.fact, hit.fact
     assert "=each" in hit.text()
+
+
+# --- a key written in a Markdown table cell escapes its pipe (``\|``); the grammar reads it as the key's own ``|`` ------
+
+
+def _yield_cells() -> list[dict]:
+    """A neutral made-up study: yield_ratio over temperature and batch, three trials a setting."""
+    out = []
+    for t, base in ((300, 1.0), (350, 1.4)):
+        for b in ("a", "b"):
+            vals = [base + 0.01 * k + (0.05 if b == "b" else 0.0) for k in range(3)]
+            out.append({"cell": {"temperature": t, "batch": b}, "key": f"temperature={t},batch={b}", "planned": 3,
+                        "ok": 3, "failed": 0, "metrics": {"yield_ratio": {"values": vals}}})
+    return out
+
+
+def test_a_key_in_a_markdown_table_cell_with_an_escaped_pipe_fills_as_the_unescaped_key():
+    rec = pv.from_cells(_yield_cells())
+    raw = pv.resolve("yield_ratio @ temperature=each, batch=all | max", rec)
+    assert raw.filled, raw.hit
+    escaped = pv.resolve("yield_ratio @ temperature=each, batch=all \\| max", rec)
+    assert escaped.filled, escaped.hit
+    assert (escaped.text, escaped.numbers) == (raw.text, raw.numbers)
+    table = ("| temperature | largest |\n|---|---|\n"
+             "| each | {{v:yield_ratio @ temperature=each, batch=all \\| max}} |\n")
+    filled, hits = pv.fill(table, rec)
+    assert hits == []
+    # the key stays as typed, so the row stays one row in the marker and when it goes back to the writer
+    assert "<!-- fi:v {{v:yield_ratio @ temperature=each, batch=all \\| max}} -->" + raw.text in filled
+    assert pv.to_placeholders(filled) == table
+    assert pv.without_marks(filled).splitlines()[2] == f"| each | {raw.text} |"
+
+
+def test_an_escaped_pipe_keeps_every_refusal_and_its_reason_names_no_backslash():
+    rec = pv.from_cells(_yield_cells())
+    typed = pv.resolve("yield_ratio @ temperature=each, batch=all \\| vs 1.5", rec)
+    assert not typed.filled and "vs 1.5" in typed.hit.reason and "\\" not in typed.hit.reason, typed.hit
+    two = pv.resolve("yield_ratio @ temperature=each, batch=all \\| max \\| min", rec)
+    assert not two.filled and "at most one reducer" in two.hit.reason, two.hit
+    unknown = pv.resolve("yield_ratio @ temperature=each, batch=all \\| largest", rec)
+    assert not unknown.filled and "unknown part 'largest'" in unknown.hit.reason, unknown.hit
+
+
+def test_a_recorded_answer_and_the_goal_check_read_an_escaped_percent():
+    rec = pv.from_cells(_yield_cells())
+    from dataclasses import replace
+
+    rec = replace(rec, answers={"yield_gain": 0.25})
+    raw = pv.resolve("yield_gain | %", rec)
+    escaped = pv.resolve("yield_gain \\| %", rec)
+    assert raw.filled and escaped.filled and escaped.text == raw.text, (raw, escaped)
+    table = "| gain |\n|---|\n| {{v:yield_gain \\| %}} |\n| {{v:yield_ratio @ temperature=each, batch=all \\| max}} |\n"
+    assert pv.placed_metrics(table) == {"yield_gain", "yield_ratio"}

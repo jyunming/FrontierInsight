@@ -295,6 +295,37 @@ except Exception:
 # saved figure draws; the engine passes it in FI_FIGURE_RECORDS.
 RECORDS_DIRNAME = "figure_records"
 
+# What a figure record holds, as FI's fingerprint of the study a paper draft is written from reads it
+# (core/figure_facts.py:drawn, core/engine_base.py:_paper_basis). Every field the record holds, at every level, is in
+# exactly one group: what the figure draws (kept), or only its words, places or provenance (left out). FI's own label and
+# layout redraw changes only the second kind, so a draft written before it can still be edited; a figure that draws other
+# values is a changed study. The record as the engine stores it also holds fields the engine adds outside this recorder
+# (``declared``, ``fallback``, ``replicate_mean``, ``single_seed``, the panel fields of ``_read_figure_records``). A test
+# reads real figures through this recorder and ``_read_figure_records`` and fails on a field of theirs in neither group;
+# the fields the engine adds itself, and the keys inside ``declared``, are listed in that test by hand, so a new one is
+# not caught there. A field in neither group stays in the fingerprint, so an unclassified field can refuse an edit round
+# but never hide a change.
+#: The numbers a series draws: its lowest and highest value, or a reference line's y or x. The redraw's rename check
+#: (core/engine_base.py:_record_numbers) reads exactly these.
+SERIES_VALUES = ("min", "max", "y", "x")
+SERIES_DRAWN = SERIES_VALUES + ("shows",)
+SERIES_NOT_DRAWN = ("label",)
+ERRORBAR_DRAWN = ("lo", "hi")
+ERRORBAR_NOT_DRAWN = ("line",)  # the label of the line a bar belongs to
+#: ``series_drawn`` is how each named series is drawn (its points, line or markers, error bars), as the writer is told
+#: it: kept without the series' label, the part before the last ``": "`` (core/figure_facts.py:series_drawn writes no
+#: ``": "`` after the label), and without the error bars' share of the axis span, which follows ``ylim``.
+#: ``series_drawn_more`` and ``series_drawn_tail`` hold no label.
+PANEL_DRAWN = ("series", "errorbars", "unlabelled_lines", "unlabelled_curves", "yscale", "hidden", "blank", "colorbar",
+               "series_drawn", "series_drawn_more", "series_drawn_tail")
+PANEL_NOT_DRAWN = ("title", "xlabel", "ylabel", "texts", "legend_box", "place", "grid", "ylim", "data_limits")
+DECLARED_DRAWN = ("shows", "drawn", "not_drawn", "calls", "raw_panels", "no_value")
+DECLARED_NOT_DRAWN = ("labels",)
+FIGURE_DRAWN = ("axes", "declared", "replicate_mean", "single_seed")
+#: ``fallback`` says FI drew the figure from the plan's description: how it was drawn, not what it draws (the redraw does
+#: not carry it).
+FIGURE_NOT_DRAWN = ("file", "texts", "tick_pt", "layout", "paper", "paper_dropped", "legend_box", "fallback")
+
 # Appended to the bootstrap. A figure of the validation quest was captioned
 # "energy drift rates for RK4 and Velocity-Verlet" while both lines lay flat at
 # 0 under forward Euler's 0.44 J spike: the writer knew only the file name.

@@ -24,6 +24,7 @@ from .engine_base import (  # noqa: F401
     _frozen, _further_reading_block, _grounding_after_trim, _has_full_text, _hit_name,
     _improve, _is_not_a_paper, _item_content, _labelled_sources, _literature_key, _mark_preliminary, _metric_spec,
     _objection_key, _one_line, _optim, _optimise, _optimise_refine, _page_limit_note, _paper_basis,
+    _paper_basis_change,
     _paper_facts, _paper_figure_count, _paper_for_prompt, _paper_scope, _paper_sections, _paper_values,
     _claim_numbers_shown, _parse_json_lenient, _passage_names_claim, _passage_stands, _phased, _place_figures, _places_as_placeholders, _figure_numbers, _keep_figure_numbers,
     _number_figures_by_place,
@@ -1103,11 +1104,10 @@ class WriteStageMixin:
 
         # Values of FI's record that changed since the draft: the sections that cite them.
         changed = self._sections_with_changed_values(disk, state) if disk else None
-        study_changed = state.get("paper_basis") != _paper_basis(state)
-        if study_changed and (changed is None or not state.get("paper_keys")):
+        study_change = _paper_basis_change(state.get("paper_basis"), _paper_basis(state))
+        if study_change and (changed is None or not state.get("paper_keys")):
             return sections, end, asked, targets, (
-                "the study the draft was written from has been run again and FI cannot tell which sections cite a result "
-                "that changed")
+                f"{study_change}, and FI cannot tell which sections of the draft still stand")
         for index in sorted(changed or ()):
             add(index, "it cites a value of FI's record that is not the value the draft shows")
         # What the review asks for. Every request is placed by an id FI issued (core/paper_scope.py) or by a passage FI itself
@@ -1267,7 +1267,9 @@ class WriteStageMixin:
         Eligible when the review's must-fix hits all name one passage of the
         paper (an unsupported claim, a figure caption, a number nothing accounts
         for, a mislabelled statistic), the earlier draft is on disk, and nothing
-        it was written from has been run again since (``paper_basis``). The model
+        it was written from has changed since (``paper_basis``; a figure counts by
+        the values it draws and how each series is drawn, so FI's own redraw of
+        its words does not). The model
         gets that draft and only those passages and answers with
         ``find``/``replace`` edits; :mod:`core.paper_patch` applies each edit only
         where its ``find`` occurs exactly once and leaves every other character
@@ -1302,8 +1304,8 @@ class WriteStageMixin:
         passages: list[paper_patch.Passage] = []
         if not previous.strip():
             reason = "there is no earlier draft on disk to edit"
-        elif state.get("paper_basis") != _paper_basis(state):
-            reason = "the study the draft was written from has been run again since"
+        elif study_change := _paper_basis_change(state.get("paper_basis"), _paper_basis(state)):
+            reason = study_change
         elif len(previous) > _PAPER_PROMPT_CHARS:
             reason = f"the draft is longer than the {_PAPER_PROMPT_CHARS:,} characters a model reads"
         else:

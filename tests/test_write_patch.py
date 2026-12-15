@@ -346,7 +346,78 @@ def test_a_study_that_was_run_again_writes_the_whole_paper(tmp_path: Path) -> No
     out1, _before = _first_draft(eng)
     _revise(eng, out1, ["unsupported_claim"], analysis={"key_findings": ["A new result."]})
     assert client.nodes == ["write", "write"]
-    assert any("has been run again since" in m for _l, m in logged)
+    assert any("writing the whole paper again: the analysis changed since the draft" in m for _l, m in logged)
+    assert not any("run again" in m for _l, m in logged)
+
+
+def _figure_record(**series: float) -> dict[str, Any]:
+    """The record of the draft's one figure, as the engine stores it (a neutral made-up figure)."""
+    return {FIGURES[0]: {
+        "file": "final_size.png", "texts": [], "tick_pt": 8.0, "layout": {"kind": "single"}, "fallback": True,
+        "axes": [{"title": "final_size", "xlabel": "r0", "ylabel": "final_size", "texts": ["n = 300"],
+                  "place": [0.1, 0.1, 0.8, 0.8], "ylim": [0.0, 1.0], "yscale": "linear",
+                  "series": [{"label": "sim_mean", "min": 0.0, "max": series.get("max", 0.583), "shows": "yes"}]}],
+    }}
+
+
+def _redrawn_in_words() -> dict[str, Any]:
+    """FI's own label and layout redraw of that figure: titles, labels, places and the printed count change, and the
+    record no longer carries which way FI drew it; every value it draws is the same."""
+    records = _figure_record()
+    record = records[FIGURES[0]]
+    record.pop("fallback")
+    ax = record["axes"][0]
+    ax.update(title="Final size of the epidemic", xlabel="Basic reproduction number", ylabel="Final size",
+              texts=["300 runs"], place=[0.0, 0.0, 1.0, 1.0], ylim=[0.0, 0.7])
+    ax["series"][0]["label"] = "Mean of the simulations"
+    return records
+
+
+def test_a_redraw_that_changes_only_words_and_places_leaves_the_edit_round(tmp_path: Path) -> None:
+    eng, client, logged = _engine(tmp_path, [DRAFT, _edits((CLAIM, NEW_CLAIM))])
+    out1 = asyncio.run(eng._node_write(_study(figure_records=_figure_record())))  # type: ignore[arg-type]
+    out2 = asyncio.run(eng._node_write(_revise_state(  # type: ignore[arg-type]
+        out1, ["unsupported_claim"], figure_records=_redrawn_in_words())))
+    assert client.nodes == ["write", "write.patch"], "the study is the same: the round edits the draft"
+    assert NEW_CLAIM in Path(out2["paper_md"]).read_text(encoding="utf-8")
+    assert not any("writing the whole paper again" in m for _l, m in logged)
+
+
+def test_a_figure_that_draws_another_value_writes_the_whole_paper_and_says_which(tmp_path: Path) -> None:
+    eng, client, logged = _engine(tmp_path, [DRAFT, DRAFT])
+    out1 = asyncio.run(eng._node_write(_study(figure_records=_figure_record())))  # type: ignore[arg-type]
+    _revise(eng, out1, ["unsupported_claim"], figure_records=_figure_record(max=0.584))
+    assert client.nodes == ["write", "write"]
+    assert any("writing the whole paper again: a figure now draws other values than the draft saw" in m
+               for _l, m in logged)
+
+
+def test_a_draft_stamped_by_an_earlier_fi_writes_the_whole_paper_and_says_so(tmp_path: Path) -> None:
+    eng, client, logged = _engine(tmp_path, [DRAFT, DRAFT])
+    out1, _before = _first_draft(eng)
+    state = _revise_state(out1, ["unsupported_claim"])
+    state["paper_basis"] = "0123456789abcdef"  # an older FI's one hash of the whole study
+    asyncio.run(eng._node_write(state))  # type: ignore[arg-type]
+    assert client.nodes == ["write", "write"]
+    assert any("the draft's record of the study was made by an earlier version of FI" in m for _l, m in logged)
+
+
+def test_the_basis_names_each_part_of_the_study_that_changed() -> None:
+    from core.engine import _paper_basis_change
+
+    base = _paper_basis(_study())  # type: ignore[arg-type]
+    assert _paper_basis_change(base, base) == ""
+    assert _paper_basis_change(base, _paper_basis(_study(result_json={"x": 1}))) == (  # type: ignore[arg-type]
+        "the study's results changed since the draft")
+    both = _paper_basis(_study(design={"hypothesis": "other"}, feedback_history=[{"text": "x"}]))  # type: ignore[arg-type]
+    assert _paper_basis_change(base, both) == (
+        "the study's design changed since the draft; a person's note came in since the draft")
+    assert _paper_basis_change(base, _paper_basis(_study(cross_check=[{"x": 1}]))) == (  # type: ignore[arg-type]
+        "the check of the results against the literature changed since the draft")
+    assert _paper_basis_change(base, _paper_basis(_study(figures=FIGURES + ["figures/b.png"]))) == (  # type: ignore[arg-type]
+        "the study's list of figures changed since the draft")
+    for older in ("0123456789abcdef", None):
+        assert _paper_basis_change(older, base) == "the draft's record of the study was made by an earlier version of FI"
 
 
 def test_a_draft_written_before_the_basis_was_recorded_is_written_again(tmp_path: Path) -> None:

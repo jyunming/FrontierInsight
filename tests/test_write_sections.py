@@ -216,3 +216,32 @@ def test_two_cited_figure_hits_touch_no_other_figure_section(tmp_path: Path) -> 
     titles = sorted(paper_scope.split(FIGURE_DRAFT)[i].title for i in asked)
     assert titles == ["Discussion", "Results"] and not why
     assert not any("no cited passage" in m for m in logged)
+
+
+# --- the study the draft was written from: FI's own redraw of words is not a change of the study ---------------------
+
+def test_a_redraw_of_words_only_is_not_a_changed_study_and_a_changed_result_still_is(tmp_path: Path) -> None:
+    from tests.test_write_patch import _figure_record, _redrawn_in_words
+
+    eng, _client, logged = _engine(tmp_path, [DRAFT])
+    out1 = asyncio.run(eng._node_write(_study(figure_records=_figure_record())))
+    disk = Path(out1["paper_md"]).read_text(encoding="utf-8")
+
+    def why(records: dict[str, Any], stamp: str | None = None, **extra: Any) -> str:
+        state = _revise_state(out1, [], figure_records=records, **extra)
+        state["paper_keys"] = []  # FI cannot tell which sections cite a value
+        if stamp is not None:
+            state["paper_basis"] = stamp
+        return eng._scope_of_round(state, disk, disk, refine_round=False)[4]
+
+    # the round is scoped exactly as it is when the figure was not redrawn at all
+    assert why(_redrawn_in_words()) == why(_figure_record())
+    assert "FI cannot tell which sections" not in why(_redrawn_in_words())
+    assert why(_redrawn_in_words(), result_json={"final_size": 0.6}) == (
+        "the study's results changed since the draft, and FI cannot tell which sections of the draft still stand")
+    assert why(_redrawn_in_words(), result_json={"final_size": 0.6}, feedback_history=[{"note": "shorten it"}]) == (
+        "the study's results changed since the draft; a person's note came in since the draft, and FI cannot tell "
+        "which sections of the draft still stand")
+    assert why(_redrawn_in_words(), stamp="0123456789abcdef") == (  # the one hash an older FI stamped
+        "the draft's record of the study was made by an earlier version of FI, and FI cannot tell which sections of "
+        "the draft still stand")

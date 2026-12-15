@@ -88,7 +88,7 @@ def _numeric(values: list[Any]) -> bool:
 
 def _split(body: str) -> tuple[str, str, list[str]]:
     """``(head, where text, the parts after |)`` of a key body."""
-    segments = [s.strip() for s in body.split("|")]
+    segments = [s.strip() for s in _pv._grammar(body).split("|")]
     head, at, where = segments[0].partition("@")
     if not at:
         raise _Unfilled("no '@ <where>': name every other setting the study varies, each as name=each or name=<value>")
