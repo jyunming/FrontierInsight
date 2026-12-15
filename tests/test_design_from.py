@@ -124,6 +124,72 @@ def test_the_words_for_a_mixed_set_and_the_short_value_tail() -> None:
     assert osearch.design_tail([best]) == "" and osearch.design_tail([]) == ""
 
 
+def test_rows_at_the_design_the_check_reported_are_labelled_the_design_reported() -> None:
+    """A row the pass ran at the design FI's check reported (``check_kept``) carries that into its stamp, and the label
+    words say "the design reported", as for a design the plan names; a row at the search's own best is unchanged."""
+    rows = [{"cell": {"scale": 1.0, "mesh": 0.5, "shape": "cup", **BEST}, "alternative": {"shape": "cup"}, "at": "best",
+             "check_kept": True},
+            {"cell": {"scale": 1.0, "mesh": 0.5, "shape": "mug", **BEST}, "alternative": {"shape": "mug"}, "at": "best"}]
+    got = _by_shape(osearch.design_from(_summary(BEST), {"done": True, "rows": rows}, BLOCK, results=["f"]))
+    assert got["cup"].get("check_kept") is True and "named" not in got["cup"]
+    assert got["cup"]["says"] == "at the design reported for shape = cup"
+    assert "check_kept" not in got["mug"] and got["mug"]["says"] == "at the best design found for shape = mug"
+    kept = {"at": "best", "alternative": {"shape": "cup"}, "check_kept": True}
+    own = {"at": "best", "alternative": {"shape": "mug"}}
+    named = {"at": "best", "alternative": {"shape": "cup"}, "named": True}
+    assert osearch.design_says([kept, kept]) == "at the design reported for shape = cup"
+    assert osearch.design_says([own, own]) == "at the best design found for shape = mug"
+    assert osearch.design_says([named]) == "at the design reported (one the plan names) for shape = cup"
+
+
+def test_a_label_over_rows_at_the_design_reported_and_at_an_alternatives_own_best_says_which_is_which() -> None:
+    """Rows at the design FI's check reported mixed with rows at another alternative's own best, or with rows put back
+    at the start: the words are true of every row (never "the design reported" for a row at an alternative's own best,
+    never "best design found" for a row at the design reported); the words for rows of one kind are unchanged."""
+    kept = {"at": "best", "alternative": {"shape": "cup"}, "check_kept": True}
+    own = {"at": "best", "alternative": {"shape": "mug"}}
+    other = {"at": "best", "alternative": {"shape": "bowl"}}
+    named = {"at": "best", "alternative": {"shape": "cup"}, "named": True}
+    start = {"at": "start", "why": "it was not searched"}
+    both = "at the design reported for shape = cup and at the best design found for the others"
+    assert osearch.design_says([kept, own]) == both
+    assert osearch.design_says([kept, own, other]) == both
+    assert osearch.design_says([named, own]) == both
+    # rows at the design reported in two alternatives (one follows the other's results): no single name, still true
+    sibling = {"at": "best", "alternative": {"shape": "bowl"}, "check_kept": True}
+    assert osearch.design_says([kept, sibling, own]) == "at the design reported or the best design found, by alternative"
+    assert osearch.design_says([kept, start]) == "design reported at 1 setting, starting design at 1"
+    assert osearch.design_says([named, kept, start, start]) == "design reported at 2 settings, starting design at 2"
+    assert osearch.design_says([kept, own, start]) == ("design reported or best design found at 2 settings, starting "
+                                                       "design at 1")
+    # known negatives: one kind of row only, or no row at the design reported: the words as they were.
+    assert osearch.design_says([own, other]) == "at the best design found for each setting's alternative"
+    assert osearch.design_says([own, own, start]) == "best design found at 2 settings, starting design at 1"
+    assert osearch.design_says([kept, sibling]) == "at the design reported for each setting's alternative"
+    assert osearch.design_says([named, named]) == "at the design reported (one the plan names) for shape = cup"
+
+
+def test_the_design_reported_is_read_from_the_checks_record_in_either_shape() -> None:
+    """``reported_design``: the design FI's check reported when it is not the search's own pick, read from the check's
+    full record (``needs/OPTIMUM_CHECK.json``) or from its summary in ``results/best_design.json``; a design the plan
+    names is tested first, so a named design that replaced the pick is ``named``."""
+    other = {"x": 1.0, "y": 0.5}
+    for kept in ({"best": {"design": other, "replaces_search_best": True}},
+                 {"design": other, "replaces_search_best": True}):
+        assert osearch.reported_design(kept) == (other, "check")
+    for named in ({"best": {"design": other, "reference": True, "replaces_search_best": True}},
+                  {"design": other, "reference": True, "replaces_search_best": True},
+                  {"design": other, "reference": True}):
+        assert osearch.reported_design(named) == (other, "named")
+    got, _how = osearch.reported_design({"design": other, "replaces_search_best": True})
+    got["x"] = 9.0
+    assert other == {"x": 1.0, "y": 0.5}, "a copy, not the record's own dict"
+    # known negatives: the check kept the search's pick, gave no design, or there is no check
+    for none in ({"best": {"design": other, "replaces_search_best": False}}, {"design": other},
+                 {"replaces_search_best": True}, {"best": None, "design": None}, {}, None, "text"):
+        assert osearch.reported_design(none) == (None, None), none
+
+
 # --- the writers ---------------------------------------------------------------------------------------------------------
 
 
@@ -302,6 +368,8 @@ def test_an_fi_drawn_figure_labels_a_watched_result_with_the_record_words() -> N
     from core import frame_figure
 
     assert inspect.getsource(analysis_figures.design_says) == inspect.getsource(osearch.design_says), "the copy is equal"
+    assert inspect.getsource(analysis_figures.reported_design) == inspect.getsource(osearch.reported_design), (
+        "the copy is equal")
     for text in ("The cost of the design", "Cost; per run", "a" * 60, "word " * 15, "", None, "Rate (per s). More", "a\nb"):
         assert analysis_figures._short(text) == frame_figure._short(text), text
 

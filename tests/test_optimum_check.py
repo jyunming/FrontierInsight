@@ -868,6 +868,33 @@ def test_when_nothing_beat_the_baseline_a_design_that_is_better_at_the_finest_se
     assert imp["value"] == pytest.approx(2.1) and imp["search"] == pytest.approx(-2.6)
 
 
+#: The keys ``attach_summary`` hands over for a check that kept the search's own best (no reference, no record hash).
+_SUMMARY_KEYS = {"verdict", "says", "passed", "design", "objective", "baseline_objective", "improvement",
+                 "improvement_numerical_error", "best_numerical_error", "interval", "record"}
+
+
+def test_the_summary_says_when_the_check_kept_another_design() -> None:
+    """``results/best_design.json`` carries that the check reported another of the search's best designs, with that
+    design's value and improvement at the search's settings, so a reader of that file alone reports the same design."""
+    block, record, rows, sim = _nothing_beat_the_baseline((4.0, 3.0))
+    check = oc.check_sync(block, record, rows, sim)
+    summary = oc.attach_summary(check)
+    assert summary["design"] == {"x": 1.0, "y": 0.0} and summary["replaces_search_best"] is True
+    assert "reference" not in summary
+    assert summary["objective_search"] == pytest.approx(8.0)
+    assert summary["improvement_search"] == pytest.approx(-2.6)
+    # A design the plan names that replaced the search's pick: both flags, as the check's record holds them.
+    named = copy.deepcopy(check)
+    named["best"]["reference"] = True
+    both = oc.attach_summary(named)
+    assert both["reference"] is True and both["replaces_search_best"] is True
+    # The check kept the search's own best: the summary is what it was, with no new key.
+    block, record, rows, sim = _nothing_beat_the_baseline((5.2, 5.1))
+    kept = oc.check_sync(block, record, rows, sim)
+    assert kept["best"]["replaces_search_best"] is False
+    assert set(oc.attach_summary(kept)) == _SUMMARY_KEYS
+
+
 def test_when_nothing_beat_the_baseline_a_design_as_good_at_the_finest_settings_does_not_replace_it() -> None:
     block, record, rows, sim = _nothing_beat_the_baseline((5.2, 5.1))
     check = oc.check_sync(block, record, rows, sim)

@@ -264,10 +264,11 @@ def search(study):
     again = study.get("at_best")
     if isinstance(again, dict) and scanned:
         # Every setting of the scan run again at the best design found for its alternative, as FI did, with its seed. When
-        # FI's check at finer settings reported a design the plan names, FI ran them at that design: run.py, which runs no
-        # check, takes that design from FI's record (``reported_design``), so its tables are the paper's.
-        named = study.get("reported_design")
-        at = dict(record, check={"reference": True, "design": dict(named)}) if isinstance(named, dict) else record
+        # FI's check at finer settings reported another design than the search's pick (one the plan names, or another of
+        # the search's best designs), FI ran them at that design: run.py, which runs no check, reads the check's own record
+        # of it (``reported_check``), so its tables are the paper's.
+        reported = study.get("reported_check")
+        at = dict(record, check=dict(reported)) if isinstance(reported, dict) else record
         cell_list, _rows, why = fi_search.at_best_plan(next(iter(scanned.values())), at, block)
         if not why:
             summary = run_trials({"entry": entry, "cell_list": cell_list, "runs_per_setting": int(again["runs"]),
@@ -647,10 +648,12 @@ def _study_of(code_dir: Path, protocol: dict[str, Any] | None, *, split: bool = 
             again = None
         if isinstance(again, dict) and again.get("done"):
             study["at_best"] = {"seed": int(again["seed"]), "runs": int(again["runs"])}
-            # The design FI's check reported when it is one the plan names: FI ran the settings again at it.
+            # The design FI's check reported when it is not the search's pick: FI ran the settings again at it. The
+            # check's own record of it, as FI reads it (core/optimise_search.py ``reported_design``).
             checked = done.get("check") if isinstance(done.get("check"), dict) else {}
-            if checked.get("reference") and isinstance(checked.get("design"), dict):
-                study["reported_design"] = dict(checked["design"])
+            if _search.reported_design(checked) != (None, None):
+                study["reported_check"] = {k: checked[k] for k in ("design", "reference", "replaces_search_best")
+                                           if k in checked}
         elif isinstance(again, dict) and again.get("why"):
             study["at_best_why"] = str(again["why"])  # why the rows stay at the starting design (their design_from)
         compared = done.get("compared") if isinstance(done.get("compared"), dict) else {}

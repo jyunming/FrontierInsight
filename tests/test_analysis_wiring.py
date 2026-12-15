@@ -478,8 +478,10 @@ PINS_AT_811719AF = {
     # change; the same number for a plan that names none); it was "b2ceb6b0e2da0089"
     # and again when run.py runs the scan's settings at the design FI reported (study.json `reported_design`, an intended
     # text change; the search's own pick when the plan names none); it was "7ff493ca66366474"
-    "run_none": "24e90934107804f8",
-    "run_plain": "24e90934107804f8",
+    # and again when run.py follows the design the check reported, also another of the search's best designs the check
+    # kept (study.json `reported_check`, the check's own record of it: an intended text change); it was "24e90934107804f8"
+    "run_none": "0a01752b6dc69de2",
+    "run_plain": "0a01752b6dc69de2",
     # the frame's own text (written only with the frame on): its RESULTS comment, its trial docstring and the refusal message
     # changed with the one list of names a trial may return (core/skeleton.py returnable_names); it was "ad084c60d61b9dde"
     # and again when the seeds of a setting moved from an environment variable to a file (FI_TRIAL_SEEDS_FILE); it was "5b45d638db4dcd2c"
@@ -521,7 +523,9 @@ PINS_AT_811719AF = {
     # "b01dc5314b3487e6"
     # and again when run.py runs the scan's settings at the design FI reported (study.json `reported_design`: a design the
     # plan names when the check reports it, an intended text change); it was "daf973342efac1c4"
-    "run_framed": "e003c9d1d1e3cdac",
+    # and again when run.py follows the design the check reported, also one the check kept (study.json `reported_check`,
+    # as above); it was "e003c9d1d1e3cdac"
+    "run_framed": "c902273e00467a54",
 }
 
 

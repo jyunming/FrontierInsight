@@ -388,6 +388,14 @@ def _settings(settings: dict[str, Any] | None) -> str:
     return ", ".join(f"{k} = {_fmt(v)}" for k, v in (settings or {}).items())
 
 
+def _check_who(check: dict[str, Any] | None) -> str:
+    """FI's check, named by what it did: at finer settings, unless its record says the plan named no numerical setting
+    (``settings.named`` false: it evaluated the designs again at the search's own settings)."""
+    settings = (check or {}).get("settings")
+    return ("FI's check" if isinstance(settings, dict) and settings.get("named") is False
+            else "FI's check at finer settings")
+
+
 def _read_json(path: Path) -> dict[str, Any] | None:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
@@ -761,7 +769,7 @@ def section(quest_root: Path, block: dict[str, Any] | None = None, *, heading_le
                       f"(the search chose {_design((best.get('best') or {}).get('design'))}).", ""]
         elif chosen_check and chosen_check.get("replaces_search_best"):
             lines += [f"The design reported is not the one the search chose ({_design((best.get('best') or {}).get('design'))}"
-                      "): that one did not hold at the finest settings (see the check below).", ""]
+                      f"): {_check_who(check)} reported another of the search's best designs (see the check below).", ""]
         named = _named_rows(best, check, quantity, unit)
         if named:
             lines += [*named, ""]
@@ -806,6 +814,9 @@ def section(quest_root: Path, block: dict[str, Any] | None = None, *, heading_le
     compared = (best.get("compared") or {}).get("levels") if isinstance(best.get("compared"), dict) else None
     if compared:
         won = (best.get("best") or {}).get("level")
+        # The design FI's check reported, when it is not the search's pick: its alternative is marked with that design's
+        # own value (core/optimise_search.py ``reported_design``, the check's own flags).
+        reported, _how = _search.reported_design(check)
         comparison = (best.get("compared") or {}).get("comparison")
         by_level = {_search.level_key(a.get("level")): a for a in (comparison or {}).get("alternatives") or []
                     if isinstance(a, dict)}
@@ -831,9 +842,22 @@ def section(quest_root: Path, block: dict[str, Any] | None = None, *, heading_le
             mine = by_level.get(_search.level_key(p.get("level"))) or {}
             counts = (f" ({mine.get('starts')} starting point(s); {mine.get('answered')} answered, {mine.get('failed')} "
                       "failed)" if mine else "")
+            if p.get("level") == won and reported is not None:
+                value = (((check or {}).get("best") or {}).get("objective") or {}).get("search")
+                here = (f"{quantity} = {_fmt(value)}{u} at the design reported (the table above)" if _num(value)
+                        else "the design reported is in the table above")
+                own = (f"the search's own best here gave {_fmt(top.get('objective'))}{u} at the search's settings" if top
+                       else "the search found no design here that meets every limit")
+                lines.append(f"- {name} (the design reported is from here): {here}; {own}; "
+                             f"{p.get('evaluations')} evaluation(s){counts}.")
+                continue
             lines.append(f"- {name}{' (the best design found is here)' if p.get('level') == won else ''}: {text}; "
                          f"{p.get('evaluations')} evaluation(s){counts}.")
         lines.append("")
+        finer = (check or {}).get("alternatives")
+        if reported is not None and isinstance(won, dict) and not (isinstance(finer, dict) and finer.get("checked")):
+            lines += [f"The values in this list are at the search's settings; {_check_who(check)} looked only at the "
+                      f"designs of {', '.join(f'{k} = {v}' for k, v in won.items())}.", ""]
         if isinstance(comparison, dict) and comparison.get("says_1"):
             said = [str(comparison["says_1"])]
             if comparison.get("statement_1"):

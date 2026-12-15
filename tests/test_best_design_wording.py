@@ -216,3 +216,76 @@ def test_better_than_the_baseline_is_the_check_s_own_test_not_the_sign_of_the_di
     check["checks"]["refinement"]["status"] = "not_checked"
     assert report.search_outcome(best, check) == ("The best design the search found is better than the baseline (the best "
                                                   "design could not be checked at finer numerical settings).")
+
+
+def _compared_best() -> dict:
+    """A search over two alternatives (cup, mug) whose pick (a = 1.5) is at cup."""
+    return {**_best(), "best": {"design": {"a": 1.5}, "objective": 10.5, "level": {"shape": "cup"}},
+            "compared": {"levels": [
+                {"level": {"shape": "cup"}, "best": {"design": {"a": 1.5}, "objective": 10.5}, "evaluations": 20},
+                {"level": {"shape": "mug"}, "best": {"design": {"a": 1.2}, "objective": 10.2}, "evaluations": 20}]}}
+
+
+def _kept_check(**best: object) -> dict:
+    """FI's check (its full record) reporting another of the search's best designs (a = 1.25) than the pick."""
+    return {"verdict": "unverified", "says": "The design reported is another of the search's best designs.",
+            "best": {"design": {"a": 1.25}, "objective": {"search": 10.4, "check": [10.3, 10.35]},
+                     "status": ["ok", "ok"], "replaces_search_best": True, **best},
+            "baseline": {"design": {"a": 1.0}, "objective": {"search": 10.0, "check": [10.0, 10.0]}},
+            "improvement": {"value": 0.35, "search": 0.4, "shown": False}, "checks": {}}
+
+
+KEPT_LINE = ("- shape = cup (the design reported is from here): yield = 10.4 kg at the design reported (the table above); "
+             "the search's own best here gave 10.5 kg at the search's settings; 20 evaluation(s).")
+LOOKED_ONLY = ("The values in this list are at the search's settings; FI's check at finer settings looked only at the "
+               "designs of shape = cup.")
+PICK_LINE = "- shape = cup (the best design found is here): yield = 10.5 kg at a = 1.5; 20 evaluation(s)."
+
+
+def test_the_marked_alternative_shows_the_design_the_check_kept(monkeypatch) -> None:
+    """The alternative of the design reported is marked with that design's own value, not the search's pick's, and the
+    pick's value is named as the search's own; the list says its values are at the search's settings when the check
+    compared no alternative at finer settings."""
+    text = _section(monkeypatch, _compared_best(), _kept_check())
+    assert KEPT_LINE in text, text
+    assert "best design found is here" not in text
+    assert LOOKED_ONLY in text
+    # The check compared the alternatives at finer settings: its own statement says how they stand there.
+    checked = _section(monkeypatch, _compared_best(), {**_kept_check(), "alternatives": {"checked": True}})
+    assert KEPT_LINE in checked and LOOKED_ONLY not in checked
+    # A design the plan names that the check reported: the same marker.
+    named = _section(monkeypatch, _compared_best(), _kept_check(reference=True))
+    assert KEPT_LINE in named and LOOKED_ONLY in named
+    # A named design not evaluated at the search's settings: no value is printed for it.
+    unvalued = _kept_check(reference=True)
+    unvalued["best"]["objective"]["search"] = None
+    assert ("- shape = cup (the design reported is from here): the design reported is in the table above; the search's "
+            "own best here gave 10.5 kg at the search's settings; 20 evaluation(s).") in _section(
+                monkeypatch, _compared_best(), unvalued)
+    # known negatives: the check kept the search's pick, or there is no check: the marker and the line as they were.
+    for check in (_kept_check(design={"a": 1.5}, replaces_search_best=False), None):
+        same = _section(monkeypatch, _compared_best(), check)
+        assert PICK_LINE in same and "the design reported is from here" not in same and LOOKED_ONLY not in same
+
+
+def test_the_replacement_sentence_does_not_say_the_pick_failed(monkeypatch) -> None:
+    text = _section(monkeypatch, _compared_best(), _kept_check())
+    assert "did not hold" not in text
+    assert ("The design reported is not the one the search chose (a = 1.5): FI's check at finer settings reported "
+            "another of the search's best designs (see the check below).") in text
+
+
+def test_a_check_with_no_finer_settings_is_not_said_to_have_looked_at_finer_settings(monkeypatch) -> None:
+    """The plan names no numerical setting, so the check evaluated the designs again at the search's own settings
+    (``settings.named`` false): the section's sentences on the design reported say "FI's check", never "at finer
+    settings"; a check that had finer settings keeps the words."""
+    plain = {**_kept_check(), "settings": {"named": False}}
+    text = _section(monkeypatch, _compared_best(), plain)
+    assert "at finer settings" not in text, text
+    assert ("The design reported is not the one the search chose (a = 1.5): FI's check reported another of the search's "
+            "best designs (see the check below).") in text
+    assert ("The values in this list are at the search's settings; FI's check looked only at the designs of shape = "
+            "cup.") in text
+    # known positive: the check had finer settings: the words stay.
+    finer = _section(monkeypatch, _compared_best(), {**_kept_check(), "settings": {"named": True}})
+    assert LOOKED_ONLY in finer and "FI's check at finer settings reported another" in finer

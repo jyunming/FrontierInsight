@@ -2934,10 +2934,11 @@ def _record_numbers(record: dict[str, Any]) -> list[float]:
     target = record.get("target") or {}
     if isinstance(target.get("value"), (int, float)) and not isinstance(target.get("value"), bool):
         out.append(float(target["value"]))
-    # What FI's check at finer settings measured (results/best_design.json's ``check``).
+    # What FI's check at finer settings measured (results/best_design.json's ``check``), with the value and improvement
+    # at the search's settings of the design it reported when that is not the search's pick.
     check = record.get("check") or {}
     for key in ("objective", "baseline_objective", "improvement", "improvement_numerical_error",
-                "best_numerical_error"):
+                "best_numerical_error", "objective_search", "improvement_search"):
         if isinstance(check.get(key), (int, float)) and not isinstance(check.get(key), bool):
             out.append(float(check[key]))
     for value in (check.get("design") or {}).values():
@@ -2989,6 +2990,10 @@ def with_fi_record(stdout: str, record: dict[str, Any]) -> tuple[str, list[str]]
                                                                   "baseline_objective", "improvement",
                                                                   "improvement_numerical_error",
                                                                   "best_numerical_error")}
+        # The check reported another design than the search's pick (``fi_search.best_design``): said, with that design's
+        # value and improvement at the search's settings (``reference``: a design the plan names); absent otherwise.
+        result["fi_search"]["check"].update({k: check[k] for k in ("replaces_search_best", "reference", "objective_search",
+                                                                   "improvement_search") if k in check})
     result = _search.plain_zero(result)
     lines[index] = "RESULT_JSON: " + json.dumps(result, allow_nan=True, default=str)
     return "\n".join(lines) + ("\n" if (stdout or "").endswith("\n") else ""), differs

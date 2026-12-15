@@ -2073,6 +2073,11 @@ the record. The rules above still hold, with these differences:
   `"improvement_numerical_error"` (the numerical error of the two designs added) and `"best_numerical_error"` (the
   best design's own); the whole record is the file `os.environ["FI_OPTIMUM_CHECK"]` names. Report those checked numbers
   beside the search's: an improvement that disappears at finer settings is the result, not something to hide.
+  When `best["check"]["replaces_search_best"]` is true, the check reported another design than the search's pick
+  (`"reference"` true: one the plan names): the design reported is `best["check"]["design"]`, and `"objective_search"`
+  and `"improvement_search"`, when given, are its value and its improvement over the baseline at the search's
+  settings. The table of the baseline against the best design then shows the design reported with those numbers, and
+  names `best["best"]` as the search's own pick.
 """
 
 # How an oracle's expected value may be sourced, for a request to rewrite the plan (core/oracle_check.py reads it).

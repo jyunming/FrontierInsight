@@ -2182,3 +2182,45 @@ def test_fis_figure_keeps_a_line_of_words_in_the_order_of_its_categories(tmp_pat
     (line,) = [line for line in ax.get_lines() if str(line.get_gid() or "").startswith("fi_extreme:")]
     assert [int(x) for x in line.get_xdata()] == [0, 1, 2, 3]
     assert [round(float(y), 3) for y in line.get_ydata()] == [0.984, 1.984, 2.984, 3.984]
+
+
+def test_the_best_vs_baseline_cells_are_at_the_design_reported(tmp_path):
+    """FI's check at finer settings reported another design than the search's pick: the best-vs-baseline table shows that
+    design's value and improvement at the search's settings, under "design reported", as the paper's section does; with
+    no such report the cells are the search's own best, as before."""
+    record = {"baseline": {"design": {"x": 0.0}, "objective": 10.0}, "best": {"design": {"x": 2.0}, "objective": 8.0},
+              "improvement": {"value": 2.0}, "checked_at_finer_settings": True,
+              "check": {"design": {"x": 1.0}, "replaces_search_best": True, "objective_search": 8.5,
+                        "improvement_search": 1.5, "says": "The design reported is another of the search's best designs."}}
+    assert af._best_vs_baseline_cells(record) == {"column": "design reported", "baseline": 10.0, "best": 8.5,
+                                                  "improvement": 1.5}
+    assert af.best_sentence(record) == "FI's check at finer settings reported another of the search's best designs."
+    data = {"record": record, "objective": {"quantity": "cost", "direction": "minimise"}}
+    assert af._best_vs_baseline_figure(data, str(tmp_path / "f"))["status"] == "ok"
+    named = {**record, "check": {**record["check"], "reference": True}}
+    assert af._best_vs_baseline_cells(named)["best"] == 8.5
+    assert af.best_sentence(named) == "FI's check at finer settings reported a design the plan names."
+    # known negatives: the check kept the pick, or gave no value at the search's settings: the search's own best.
+    plain = {"column": "best design", "baseline": 10.0, "best": 8.0, "improvement": 2.0}
+    kept_pick = {**record, "check": {"design": {"x": 2.0}, "says": "checked"}}
+    assert af._best_vs_baseline_cells(kept_pick) == plain and af.best_sentence(kept_pick) == ""
+    no_value = {**record, "check": {**record["check"], "objective_search": None}}
+    assert af._best_vs_baseline_cells(no_value) == plain and af.best_sentence(no_value) == ""
+
+
+def test_the_figure_note_says_the_design_reported_once_and_never_at_finer_settings_the_check_did_not_have():
+    """The best design was not checked at finer settings (none named, or the check did not finish): the note carries the
+    check's own sentence, which already names the design reported, and adds no second sentence on it, so it never says
+    "at finer settings" of a check that had none."""
+    says = ("The best design could not be checked at finer numerical settings: the plan names no numerical setting. "
+            "The design reported is not the one the search chose (x = 2), which is not as good there.")
+    record = {"baseline": {"design": {"x": 0.0}, "objective": 10.0}, "best": {"design": {"x": 2.0}, "objective": 8.0},
+              "improvement": {"value": 2.0}, "checked_at_finer_settings": False,
+              "check": {"design": {"x": 1.0}, "replaces_search_best": True, "objective_search": 8.5,
+                        "improvement_search": 1.5, "says": says}}
+    assert af._best_vs_baseline_cells(record)["column"] == "design reported"
+    assert af.best_sentence(record) == says
+    assert "finer settings reported" not in af.best_sentence({**record, "checked_at_finer_settings": None})
+    # known positive: checked at finer settings, the check's sentence is left out and the note names the design reported.
+    assert af.best_sentence({**record, "checked_at_finer_settings": True}) == (
+        "FI's check at finer settings reported another of the search's best designs.")
