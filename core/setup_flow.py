@@ -7,7 +7,10 @@ steps of its computation to the results it reports. Every word and number on it 
 - ``needs/FROZEN_PROTOCOL.json`` (the frozen plan): ``grid``, ``sub_studies`` or the design search (``optimisation``),
   ``runs_per_setting``, ``constants``, ``labels``, ``metrics``, ``derived`` and ``model`` (its step cards and equations);
 - ``.fi/function_steps.json``: which of the plan's equations and steps passed their own check before the run;
-- ``.fi/code_layout.json``: whether the code was written whole instead (then no step has a check of its own to show).
+- ``.fi/code_layout.json``: whether the code was written whole instead (then no step has a check of its own to show);
+- ``raw/ledger.jsonl`` (FI's trial ledger): the runs each setting got, shown beside the plan's ``runs_per_setting`` when
+  they differ (a search study runs its settings again at the best design found with as many runs as the time left fits),
+  and the caption then says so (:data:`RUNS_RAN_SAYS`).
 
 A quantity is named by the plan's own name for a reader (``protocol.labels``, else a metric's ``label``), with its unit;
 one the plan gives no such name is never printed by its code name, only counted in its box's "and N more". A value or a
@@ -78,6 +81,7 @@ class Flow:
     shape: str  # "sub_studies" | "grid" | "search"
     dashed: bool = False
     cut: bool = False
+    runs_ran: bool = False  # the runs per setting shown are those FI's ledger holds, beside the plan's count
 
 
 # --------------------------------------------------------------------------------------------------- reading the records
@@ -304,13 +308,28 @@ def _cap_boxes(boxes: list[Box], what: str, limit: int) -> tuple[list[Box], bool
     return boxes[: limit - 1] + [Box(f"and {len(rest)} more {what}", lines, source="+")], True
 
 
-def _settings_held(protocol: dict[str, Any]) -> tuple[list[str], int]:
-    """The values the study holds fixed that the plan names for a reader, and how many others it holds (counted only)."""
+def _runs_line(protocol: dict[str, Any], runs_ran: tuple[int, int] | None) -> tuple[str, bool]:
+    """``("Runs per setting: ...", whether it shows the runs that ran)``: the plan's count, as the plan states it, when FI's
+    ledger holds that many at every setting or holds none (``runs_ran``: the fewest and the most runs of a setting in the
+    ledger); otherwise the ledger's runs, with the plan's count beside them. ``""`` when the plan states no count."""
+    runs = protocol.get("runs_per_setting")
+    if not (_is_num(runs) and runs):
+        return "", False
+    if runs_ran is None or (runs_ran[0] == runs_ran[1] == runs):
+        return f"Runs per setting: {_num(runs)}", False
+    low, high = int(runs_ran[0]), int(runs_ran[1])
+    ran = f"{low}" if low == high else f"{low} to {high}"
+    return f"Runs per setting: {ran} (plan: {_num(runs)})", True
+
+
+def _settings_held(protocol: dict[str, Any], runs_ran: tuple[int, int] | None = None) -> tuple[list[str], int]:
+    """The values the study holds fixed that the plan names for a reader, and how many others it holds (counted only).
+    ``runs_ran``: the fewest and the most runs of a setting in FI's ledger (:func:`_runs_line`)."""
     out: list[str] = []
     hidden = 0
-    runs = protocol.get("runs_per_setting")
-    if _is_num(runs) and runs:
-        out.append(f"Runs per setting: {_num(runs)}")
+    line, _ran = _runs_line(protocol, runs_ran)
+    if line:
+        out.append(line)
     held: list[tuple[str, Any]] = []
     grid = protocol.get("grid")
     if isinstance(grid, dict):
@@ -359,7 +378,7 @@ def _search_varied(protocol: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
-def _inputs(protocol: dict[str, Any]) -> tuple[list[Box], str, bool]:
+def _inputs(protocol: dict[str, Any], runs_ran: tuple[int, int] | None = None) -> tuple[list[Box], str, bool]:
     grid = protocol.get("grid") if isinstance(protocol.get("grid"), dict) else {}
     search = protocol.get("optimisation") if isinstance(protocol.get("optimisation"), dict) else None
     subs = [s for s in protocol.get("sub_studies") or [] if isinstance(s, dict) and s.get("vary")]
@@ -408,11 +427,13 @@ def _inputs(protocol: dict[str, Any]) -> tuple[list[Box], str, bool]:
             boxes.append(Box("Settings varied", lines, source="grid"))
     if not boxes:
         return [], "", False
-    held, hidden = _settings_held(protocol)
+    held, hidden = _settings_held(protocol, runs_ran)
     if held or hidden:
         lines, c = _cut(held, "held fixed", hidden=hidden)
         cut = cut or c
-        boxes.append(Box("Held fixed", lines, source="runs_per_setting, grid, optimisation.fixed, constants"))
+        ran = _runs_line(protocol, runs_ran)[1]
+        boxes.append(Box("Held fixed", lines, source="runs_per_setting" + (" and FI's trial ledger" if ran else "")
+                         + ", grid, optimisation.fixed, constants"))
     return boxes, shape, cut
 
 
@@ -514,12 +535,15 @@ def _results(protocol: dict[str, Any]) -> tuple[list[Box], bool]:
     return boxes, cut or c
 
 
-def build(protocol: Any, steps_record: Any = None, layout_record: Any = None) -> tuple[Flow | None, str]:
+def build(protocol: Any, steps_record: Any = None, layout_record: Any = None,
+          runs_ran: tuple[int, int] | None = None) -> tuple[Flow | None, str]:
     """The flow the figure draws, from the records (pure: no file is read or written), or ``(None, why)`` when the records
-    are too thin for a flow: no frozen plan, nothing the study varies or searches over, or no result it reports."""
+    are too thin for a flow: no frozen plan, nothing the study varies or searches over, or no result it reports.
+    ``runs_ran``: the fewest and the most runs of a setting in FI's trial ledger (``None``: no ledger); when they are not
+    the plan's count, the figure shows them with the plan's count beside them."""
     if not isinstance(protocol, dict) or not protocol:
         return None, "the study has no frozen plan to draw its set-up from"
-    inputs, shape, cut_in = _inputs(protocol)
+    inputs, shape, cut_in = _inputs(protocol, runs_ran)
     if not inputs:
         return None, "the plan names no setting the study varies and no design it searches over"
     results, cut_out = _results(protocol)
@@ -530,13 +554,18 @@ def build(protocol: Any, steps_record: Any = None, layout_record: Any = None) ->
     # a title or entry is kept to a few lines' worth before anything measures it (a plan's label can be any length)
     columns = {col: [replace(b, title=_short(b.title), lines=[_short(ln) for ln in b.lines]) for b in boxes]
                for col, boxes in columns.items()}
-    return Flow(columns, shape, dashed=dashed, cut=cut_in or cut_out or cut_steps), ""
+    return Flow(columns, shape, dashed=dashed, cut=cut_in or cut_out or cut_steps,
+                runs_ran=_runs_line(protocol, runs_ran)[1] and any(b.title == "Held fixed" for b in inputs)), ""
 
 
 def _short(text: str) -> str:
     """``text`` cut to :data:`MAX_CHARS` characters, ending "..." when cut."""
     text = str(text)
     return text if len(text) <= MAX_CHARS else text[:MAX_CHARS].rstrip() + " ..."
+
+
+#: What the caption adds when the figure shows the runs per setting that ran rather than the plan's count.
+RUNS_RAN_SAYS = "The runs per setting are those FI's record of the run holds, with the plan's count beside them."
 
 
 def caption_of(flow: Flow) -> str:
@@ -556,6 +585,8 @@ def caption_of(flow: Flow) -> str:
         text += " A dashed box is a step whose own check did not pass before the run."
     if flow.cut:
         text += ' A list that ends with "more" shows its first entries; the plan lists them all.'
+    if flow.runs_ran:
+        text += " " + RUNS_RAN_SAYS
     return text
 
 
@@ -738,13 +769,17 @@ def draw(root: Path, run_figures: list[str] | None = None) -> dict[str, Any]:
     old = _record(root)
     png = _drawing(root)
     record: dict[str, Any] = {"schema": SCHEMA, "file": FILE, "drawn": False,
-                              "protocol_sha256": _digest(_protocol_file(root))}
+                              "protocol_sha256": _digest(_protocol_file(root)),
+                              "ledger_sha256": _digest(root / "raw" / "ledger.jsonl")}
     flow, why = None, f"the run drew a figure of its own named {FILE}"
     if FILE not in {Path(str(f)).name for f in run_figures or []}:
+        from . import disclosure as _disclosure
         from . import frozen_protocol as _frozen
 
+        each = list(_disclosure.runs_each_setting(root).values())
         flow, why = build(_frozen.protocol_of(root), _json(root / ".fi" / "function_steps.json"),
-                          _json(root / ".fi" / "code_layout.json"))
+                          _json(root / ".fi" / "code_layout.json"),
+                          runs_ran=(min(each), max(each)) if each else None)
     if flow is None:
         # an earlier drawing of FI's is not shown for a plan that no longer gives one
         _forget_copy(root, old)
@@ -823,5 +858,5 @@ def _write_record(root: Path, record: dict[str, Any], name: str = RECORD) -> Non
     (Path(root) / ".fi" / name).write_text(json.dumps(record, indent=1, ensure_ascii=False), encoding="utf-8")
 
 
-__all__ = ["FILE", "RECORD", "Box", "Flow", "build", "caption", "caption_for", "caption_of", "draw", "draw_quietly",
+__all__ = ["FILE", "RECORD", "RUNS_RAN_SAYS", "Box", "Flow", "build", "caption", "caption_for", "caption_of", "draw", "draw_quietly",
            "figures", "place_quietly", "quality_line", "render", "shown", "without"]

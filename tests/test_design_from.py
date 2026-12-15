@@ -594,7 +594,7 @@ async def test_a_pass_cut_by_the_clock_or_stopped_by_an_error_puts_the_scan_back
         raise RuntimeError("the machine went away")
 
     for fake, why in ((cut, "the time left ran out after 1 of the 2 settings ran again"),
-                      (stopped, "the run of the settings at the best design stopped (RuntimeError)")):
+                      (stopped, "the run of the settings at the best design stopped on an error")):
         (root / osearch.AT_BEST_RECORD).unlink(missing_ok=True)
         monkeypatch.setattr(optimise._trials, "run_trials", fake)
         out = await optimise.run_at_best(LocalExecutor(), sys.executable, root, "code/simulate.py", protocol, base_seed=0,

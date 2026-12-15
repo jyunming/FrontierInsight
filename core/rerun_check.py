@@ -156,6 +156,18 @@ def total_allowed(allowed: float | None, limit_s: float | None) -> float:
     return max(TOTAL_FACTOR * float(allowed or 0.0), float(limit_s or 0.0))
 
 
+def _pass_seconds(quest_root: Path | str) -> float | None:
+    """The settings' process times of FI's finished pass at the best design, added up (``settings_s`` of
+    :data:`core.optimise_search.AT_BEST_RECORD`), or ``None``: no such pass, or one recorded without its time."""
+    from .optimise_search import AT_BEST_RECORD
+
+    try:
+        rec = json.loads((Path(quest_root) / AT_BEST_RECORD).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return _seconds_of(rec.get("settings_s")) if isinstance(rec, dict) and rec.get("done") else None
+
+
 def time_allowed(quest_root: Path | str, limit_s: float | None = None, at_once: int | None = None) -> float | None:
     """The seconds a rerun may take, from the run record, ``None`` when the record says nothing; never above ``limit_s``
     (the quest's own limit for one run) and never below :data:`FLOOR_S`.
@@ -168,7 +180,9 @@ def time_allowed(quest_root: Path | str, limit_s: float | None = None, at_once: 
     For a search for the best design the entry runs the coarse scan and then every evaluation one after another, so the
     evaluations' own times (``evaluations_s``) are settings' times too, and the wall time is the scan's, the search's and
     FI's check of its best design (:func:`core.run_facts.run_seconds`; the entry does not run the check, so it is a
-    generous floor)."""
+    generous floor). When FI ran every setting again at the best design found, the entry runs that pass as well, with
+    FI's runs per setting: its settings' times (``settings_s`` of :data:`core.optimise_search.AT_BEST_RECORD`) are
+    settings' times too. A pass with no recorded time adds nothing."""
     from . import run_facts as _run_facts
 
     if at_once is not None:
@@ -184,7 +198,8 @@ def time_allowed(quest_root: Path | str, limit_s: float | None = None, at_once: 
         return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and 0 <= v < float("inf") else None
 
     wall = _run_facts.run_seconds(quest_root)
-    own = [x for x in (seconds("settings_s"), seconds("evaluations_s")) if x is not None]  # each setting's and evaluation's process
+    # each setting's, evaluation's and setting run again at the best design's process
+    own = [x for x in (seconds("settings_s"), seconds("evaluations_s"), _pass_seconds(quest_root)) if x is not None]
     seen = [x for x in (wall, SERIAL_FACTOR * sum(own) if own else None) if x is not None]
     if not seen:
         return None

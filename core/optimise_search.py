@@ -2631,8 +2631,8 @@ def _left_out(sub, first, most, small=None):
     ``small``: the one search that fits is itself too small (:func:`_too_small`), and the sentence says so."""
     design = Space(sub["design_variables"]).canonical(sub["baseline"]["values"])
     if small:
-        why = (f"the time allowed fits one search, of about {small['evaluations']:,} evaluations (fewer than the "
-               f"{small['least']:,} a search of this design needs to find a good one), and it went to the alternative "
+        why = (f"the time allowed fits one search, of about {small['evaluations']:,} evaluations, fewer than the "
+               f"{small['least']:,} a search of this design needs to find a good one, and it went to the alternative "
                "before it")
     else:
         why = (f"the time allowed fits {most} search{'' if most == 1 else 'es'} of at least {least_evaluations(sub):,} "
@@ -4074,6 +4074,144 @@ def keep_start_where_worse(again, scan, rows, block):
                     "at": "start", "why": WORSE_THAN_START})
         reverted.append((entry["key"], start["key"]))
     return ({**again, "cells": cells} if reverted else again), rows, reverted
+
+
+# --- how many runs each setting gets at the best design ------------------------------------------------------------------
+
+#: The margin a pass at the best design is priced with over the coarse scan's own wall time (:func:`rerun_price`). Measured
+#: on stored studies with randomness, the scan's price was 1.01 to 2.0 times the real pass; on two without it, 0.91 and 0.99.
+RERUN_PRICE_MARGIN = 1.2
+
+
+def _whole_count(value):
+    """``value`` as a whole number of runs (1 or more), or ``None`` when it is not one."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value < 1:
+        return None
+    return int(value)
+
+
+def settings_runs(protocol, block, entry):
+    """``(today, wanted, fewest)`` for the pass at the best design: FI's own count (``today``: at least two runs, the
+    fewest that give a spread between runs, or the search's runs per design when higher; one for a simulation with no
+    randomness, ``entry`` ``"run_cell"``), the count the pass asks for (``wanted``: the plan's ``runs_per_setting`` when it
+    is higher, never fewer than FI's own) and the plan's ``min_runs_per_setting`` (``fewest``; ``None`` when it gives
+    none). The coarse scan's own count is not this: it stays the search's runs per design."""
+    protocol = protocol if isinstance(protocol, dict) else {}
+    fewest = _whole_count(protocol.get("min_runs_per_setting"))
+    if entry != "run_trial":
+        return 1, 1, fewest
+    today = max(2, _whole_count((block or {}).get("runs_per_evaluation")) or 1)
+    return today, max(today, _whole_count(protocol.get("runs_per_setting")) or 0), fewest
+
+
+def rerun_price(trials_run, settings, search_key):
+    """The seconds one run at each of ``settings`` settings at the best design is priced at, so that the time left over
+    this price is how many runs per setting fit: the coarse scan's own wall time per run (FI's run record, ``trials_run``
+    of ``.fi/run_facts.json``: its wall time over the runs it holds, ``trials``, which is its settings times the search's
+    runs per design) times :data:`RERUN_PRICE_MARGIN`. A scan of one run per design gives the same price per setting. The
+    pass never has fewer runs per setting than the scan (:func:`settings_runs`), so a setting's own start-up time is never
+    spread over more runs than the scan spread it over. ``None`` (no price) unless the record is this search's scan (its
+    ``key`` is the search's, ``search_key``) with a wall time and a count of its runs: a cluster job has no wall time, and
+    a record of another search or of a measurement is not this scan."""
+    if not isinstance(trials_run, dict) or not search_key or trials_run.get("key") != search_key:
+        return None
+    wall, cells = trials_run.get("wall_s"), _whole_count(trials_run.get("cells"))
+    runs = _whole_count(trials_run.get("trials"))
+    if isinstance(wall, bool) or not isinstance(wall, (int, float)) or not math.isfinite(wall) or wall <= 0:
+        return None
+    if cells is None or runs is None or runs < cells or not settings or settings < 1:
+        return None
+    return float(wall) * int(settings) / runs * RERUN_PRICE_MARGIN
+
+
+def rerun_count(today, wanted, fit):
+    """The runs the pass at the best design asks for: ``wanted`` when the time left fits that many runs per setting
+    (``fit``: the time left over :func:`rerun_price`), as many as fit when that is fewer but at least FI's own count
+    (``today``), else ``today``; ``today`` when there is no price (``fit`` ``None``). Never fewer than ``today``, so the pass is never smaller than it was before it followed the
+    plan, and never more than fit unless ``today`` itself is more."""
+    if fit is None or fit < today:
+        return today
+    return min(wanted, fit)
+
+
+def at_best_inputs(cells, seed, asked):
+    """The hash that identifies a pass at the best design: its settings, its seed and the runs it asked for (``asked``,
+    fixed by the plan and the search; not the count the time left fitted, so a re-entry with another time left finds the
+    same pass)."""
+    return hashlib.sha256(json.dumps({"cells": cells, "seed": seed, "asked": asked}, sort_keys=True,
+                                     default=str).encode("utf-8")).hexdigest()
+
+
+def at_best_kept(old, cells, seed, asked, written):
+    """Whether the finished pass ``old`` (:data:`AT_BEST_RECORD` as it is on disk) is the one these settings, this seed and
+    this ask would run, and the trial record is still the one it wrote (``written``: the record's hash). A pass FI recorded
+    before it asked for the plan's count hashed ``{cells, seed, runs}`` with the runs it ran: that pass stays kept too."""
+    if not isinstance(old, dict) or not old.get("done") or not written or old.get("trials_sha256") != written:
+        return False
+    before = hashlib.sha256(json.dumps({"cells": cells, "seed": seed, "runs": old.get("runs")}, sort_keys=True,
+                                       default=str).encode("utf-8")).hexdigest()
+    return old.get("inputs") in (at_best_inputs(cells, seed, asked), before)
+
+
+def runs_short_of_plan(root, protocol):
+    """What a search study's paper says when FI's trial ledger holds fewer runs at some setting than the plan's
+    ``runs_per_setting``: ``None`` when the study is no search, the plan gives no count, there is no ledger, every
+    setting has at least the plan's count, or FI ran every setting once because the simulation has no randomness (the
+    ledger says FI called ``run_cell``: the plan's count is not one such a run can miss, as
+    :func:`core.run_manifest.once_per_setting` rules, and a grid study run that way has no such item either). Otherwise the record :func:`core.paper_facts.fewer_runs_text` words
+    (``limit: "search"``): the plan's count (``from``), the ledger's fewest and most (``to``), whether that is below the
+    plan's minimum, and the case, from FI's record of the pass at the best design (:data:`AT_BEST_RECORD`):
+    ``no_rerun`` (no record), ``not_run`` (with its recorded why) or ``ran`` (with ``runs``, ``asked`` and ``fit``, and
+    ``groups``: the record's rows grouped as :func:`at_best_says` groups them, best, named and each starting-design why,
+    each with the runs the ledger holds for its settings, joined by FI's own key of a setting). No runs are taken from the
+    record's ``runs`` or from which design a row is at: only from the ledger."""
+    from pathlib import Path
+
+    from . import disclosure as _disclosure
+    from .trial_runner import cell_key
+
+    try:
+        block = protocol.get("optimisation") if isinstance(protocol, dict) else None
+        if not (isinstance(block, dict) and block.get("design_variables")):
+            return None
+        plan = _whole_count(protocol.get("runs_per_setting"))
+        counts = _disclosure.runs_each_setting(Path(root)) if plan is not None else {}
+        if not counts or _disclosure.ledger_entries(Path(root)) == {"run_cell"}:
+            return None
+        low, high = min(counts.values()), max(counts.values())
+        if low >= plan:
+            return None
+        least = _whole_count(protocol.get("min_runs_per_setting"))
+        out = {"limit": "search", "from": {"runs_per_setting": plan}, "to": {"runs_per_setting": low, "most": high},
+               "settings": len(counts), "plan_minimum": least, "below_plan_minimum": least is not None and low < least}
+        try:
+            rec = json.loads((Path(root) / AT_BEST_RECORD).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            rec = None
+        if not isinstance(rec, dict):
+            return {**out, "case": "no_rerun"}
+        if not rec.get("done"):
+            return {**out, "case": "not_run", "why": str(rec.get("why") or "")}
+        groups = {}
+        for row in rec.get("rows") or []:
+            if not isinstance(row, dict) or not isinstance(row.get("cell"), dict):
+                continue
+            at = "start" if row.get("at") == "start" else "named" if row.get("named") else "best"
+            why = str(row.get("why") or "") if at == "start" else ""
+            group = groups.setdefault((at, why), {"at": at, "why": why, "settings": 0, "runs": []})
+            group["settings"] += 1
+            if (n := counts.get(cell_key(row["cell"]))) is not None:
+                group["runs"].append(n)
+        order = {"best": 0, "named": 1, "start": 2}
+        listed = sorted(groups.values(), key=lambda g: (order[g["at"]], -g["settings"]))
+        fit = rec.get("fit")
+        return {**out, "case": "ran", "runs": _whole_count(rec.get("runs")), "asked": _whole_count(rec.get("asked")),
+                "fit": fit if isinstance(fit, int) and not isinstance(fit, bool) else None,
+                "groups": [{"at": g["at"], "why": g["why"], "settings": g["settings"],
+                            "fewest": min(g["runs"]) if g["runs"] else None,
+                            "most": max(g["runs"]) if g["runs"] else None} for g in listed]}
+    except Exception:  # noqa: BLE001 -- a record FI cannot read gives no item, never a wrong one
+        return None
 
 
 def at_best_unread(rec, never_read=()):

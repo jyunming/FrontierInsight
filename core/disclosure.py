@@ -291,6 +291,34 @@ def _ledger_rows(quest_root: Path) -> tuple[dict[str, int], dict[tuple[str, int]
     return (planned, trials) if trials else None
 
 
+def runs_each_setting(quest_root: Path) -> dict[str, int]:
+    """The runs FI's trial ledger holds for each setting (``{cell key: runs}``): the trials planned for it, or, in a ledger
+    with no planned count, the trials it records. ``{}`` when there is no readable ledger. One reader for the paper's run
+    paragraph, its "fewer runs" item and the set-up figure."""
+    rows = _ledger_rows(quest_root)
+    if not rows:
+        return {}
+    planned, trials = rows
+    if planned:
+        return dict(planned)
+    counts: dict[str, int] = {}
+    for cell, _t in trials:
+        counts[cell] = counts.get(cell, 0) + 1
+    return counts
+
+
+def ledger_entries(quest_root: Path) -> frozenset[str]:
+    """The simulation functions FI called for the settings, as its trial ledger's planned rows record them (``run_trial``:
+    one run per trial with its own seed; ``run_cell``: once per setting, for a simulation with no randomness). Empty when
+    there is no readable ledger or its rows do not say (a ledger written before they did)."""
+    try:
+        handle = (Path(quest_root) / "raw" / "ledger.jsonl").open(encoding="utf-8")
+    except OSError:
+        return frozenset()
+    return frozenset(str(row["entry"]) for row in _stream_rows(handle)
+                     if isinstance(row, dict) and row.get("event") == "planned" and isinstance(row.get("entry"), str))
+
+
 def recorded_seeds(quest_root: Path) -> tuple[int | None, frozenset[int]]:
     """What the run's own records say its seeds were: the base seed in the study record (``code/study.json``) and
     every trial seed in FI's ledger (``raw/ledger.jsonl``); ``None`` and an empty set where a record is missing."""
