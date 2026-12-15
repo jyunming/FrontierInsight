@@ -24,9 +24,9 @@ What the writer of ``experiment.py`` (``core/analysis_frame.py``) calls, all of 
 
 Standard library only, with matplotlib read when a figure is drawn and nothing of FI's imported, so this file's text can be
 carried into the quest's code folder the way ``core/frame_table.py`` is; the house style (``core/plot_style.py``) is already
-on matplotlib in the quest's interpreter, so every figure here is drawn in it without naming a colour or a font. The three small
-rules copied from ``core/optimise_search.py`` (``level_key``, ``level_says``, ``design_says``), and ``_short`` from
-``core/frame_figure.py``, are held equal to them by the tests."""
+on matplotlib in the quest's interpreter, so every figure here is drawn in it without naming a colour or a font. The four small
+rules copied from ``core/optimise_search.py`` (``level_key``, ``level_says``, ``design_says``, ``reported_design``),
+and ``_short`` from ``core/frame_figure.py``, are held equal to them by the tests."""
 
 from __future__ import annotations
 
@@ -1002,13 +1002,24 @@ def design_says(entries):
     got = [e for e in entries if isinstance(e, dict) and e.get("at") in ("start", "best")]
     start = [e for e in got if e["at"] == "start"]
     best = [e for e in got if e["at"] == "best"]
+    # A row at the design FI's check reported (one the plan names, or another of the search's best designs) and a row at
+    # its alternative's own best design found are named for what each is, so no label says one of them for both.
+    reported = [e for e in best if e.get("named") or e.get("check_kept")]
     if start and best:
-        return (f"best design found at {len(best)} setting{'' if len(best) == 1 else 's'}, starting design at "
-                f"{len(start)}")
+        what = ("best design found" if not reported else "design reported" if len(reported) == len(best) else
+                "design reported or best design found")
+        return f"{what} at {len(best)} setting{'' if len(best) == 1 else 's'}, starting design at {len(start)}"
     if best:
         named = {json.dumps(e.get("alternative") or {}, sort_keys=True) for e in best}
+        if reported and len(reported) < len(best):
+            mine = {json.dumps(e.get("alternative") or {}, sort_keys=True) for e in reported}
+            own = {json.dumps(e.get("alternative") or {}, sort_keys=True) for e in best if e not in reported}
+            alone = reported[0].get("alternative")
+            name = level_says(alone) if len(mine) == 1 and not mine & own and isinstance(alone, dict) else ""
+            return (f"at the design reported for {name} and at the best design found for the others" if name else
+                    "at the design reported or the best design found, by alternative")
         what = ("the design reported (one the plan names)" if all(e.get("named") for e in best) else
-                "the design reported" if any(e.get("named") for e in best) else "the best design found")
+                "the design reported" if reported else "the best design found")
         if len(named) > 1:
             return f"at {what} for each setting's alternative"
         name = level_says(best[0].get("alternative") or {}) if isinstance(best[0].get("alternative"), dict) else ""
@@ -1019,6 +1030,26 @@ def design_says(entries):
             return "at the starting design"
         return f"at the starting design ({whys.pop() or 'as the coarse scan ran it'})"
     return ""
+
+
+def reported_design(check):
+    """``(design, how)``: the design FI's check at finer settings reported when it is not the search's own pick, read
+    from the check's record (``check``: the full record, ``needs/OPTIMUM_CHECK.json``, or its summary in
+    ``results/best_design.json``, ``check``). ``how`` is ``"named"`` for a design the plan names (tested first: one that
+    replaced the pick carries both flags) and ``"check"`` for another of the search's best designs the check kept; it is
+    ``(None, None)`` when the check kept the search's pick, gave no design, or there is no check. The check's own flags
+    decide it, never a comparison of designs here."""
+    if not isinstance(check, dict):
+        return None, None
+    best = check.get("best") if isinstance(check.get("best"), dict) else check
+    design = best.get("design")
+    if not isinstance(design, dict):
+        return None, None
+    if best.get("reference"):
+        return dict(design), "named"
+    if best.get("replaces_search_best"):
+        return dict(design), "check"
+    return None, None
 
 
 def _read_record(root: str) -> dict[str, Any]:
@@ -1179,9 +1210,36 @@ def best_sentence(record: dict[str, Any]) -> str:
     if not best or best.get("design") is None or not _number(best.get("objective")):
         parts.append("FI found no design that meets every limit, so there is no best design to show.")
     check = record.get("check") if isinstance(record.get("check"), dict) else {}
-    if record.get("checked_at_finer_settings") is not True:
+    checked = record.get("checked_at_finer_settings") is True
+    if not checked:
         parts.append(str(check.get("says") or "The best design was not checked at finer numerical settings."))
+    # The check's own sentence, given above when the design was not checked at finer settings, already names the design
+    # reported; only a design checked there needs this one (and only then are there finer settings to name).
+    if _best_vs_baseline_cells(record)["column"] == REPORTED_COLUMN and (checked or not check.get("says")):
+        who = "FI's check at finer settings" if checked else "FI's check"
+        parts.append(f"{who} reported a design the plan names." if reported_design(check)[1] == "named"
+                     else f"{who} reported another of the search's best designs.")
     return " ".join(parts)
+
+
+#: The best-vs-baseline table's column when FI's check reported another design than the search's pick.
+REPORTED_COLUMN = "design reported"
+
+
+def _best_vs_baseline_cells(record: dict[str, Any]) -> dict[str, Any]:
+    """The values of the best-vs-baseline table: ``column`` (its header), ``baseline``, ``best`` (``None`` for no best
+    design) and ``improvement``. When FI's check reported another design than the search's pick (:func:`reported_design`)
+    and gave its value at the search's settings, the column is that design's (its value and improvement at the search's
+    settings, as the check recorded them); otherwise the search's own best."""
+    base = record.get("baseline") if isinstance(record.get("baseline"), dict) else {}
+    best = record.get("best") if isinstance(record.get("best"), dict) else {}
+    best_value = best.get("objective") if _number(best.get("objective")) and best.get("design") is not None else None
+    improvement = (record.get("improvement") or {}).get("value") if isinstance(record.get("improvement"), dict) else None
+    check = record.get("check") if isinstance(record.get("check"), dict) else {}
+    if reported_design(check)[0] is not None and _number(check.get("objective_search")):
+        return {"column": REPORTED_COLUMN, "baseline": base.get("objective"), "best": check["objective_search"],
+                "improvement": check.get("improvement_search")}
+    return {"column": "best design", "baseline": base.get("objective"), "best": best_value, "improvement": improvement}
 
 
 def _best_vs_baseline_figure(data: dict[str, Any], out_dir: str) -> dict[str, Any]:
@@ -1190,12 +1248,10 @@ def _best_vs_baseline_figure(data: dict[str, Any], out_dir: str) -> dict[str, An
     record = data["record"]
     objective = data["objective"]
     base = record.get("baseline") if isinstance(record.get("baseline"), dict) else {}
-    baseline = base.get("objective")
-    best = record.get("best") if isinstance(record.get("best"), dict) else {}
-    best_value = best.get("objective") if _number(best.get("objective")) and best.get("design") is not None else None
+    shown = _best_vs_baseline_cells(record)
+    baseline, best_value, improvement = shown["baseline"], shown["best"], shown["improvement"]
     if not _number(baseline) and best_value is None:
         return _outcome(fid, file, "skipped", "The search's record holds neither a baseline nor a best design, so the comparison is not drawn.")
-    improvement = (record.get("improvement") or {}).get("value") if isinstance(record.get("improvement"), dict) else None
     unit = objective.get("unit") or ""
     plt, fig, (ax,) = _new_figure(1)
     try:
@@ -1204,7 +1260,7 @@ def _best_vs_baseline_figure(data: dict[str, Any], out_dir: str) -> dict[str, An
         breaks = base.get("feasible") is False
         cells = [[name, _fmt(baseline) + (" (breaks a limit)" if breaks else ""),
                   _fmt(best_value) if best_value is not None else "no best design", _fmt(improvement) if best_value is not None else "none"]]
-        table = ax.table(cellText=cells, colLabels=["", "baseline", "best design", "improvement"], loc="center", cellLoc="center")
+        table = ax.table(cellText=cells, colLabels=["", "baseline", shown["column"], "improvement"], loc="center", cellLoc="center")
         table.auto_set_font_size(False)
         table.scale(1, 1.8)
         note = best_sentence(record)

@@ -95,6 +95,72 @@ def test_each_alternative_gets_its_own_best_and_one_not_searched_keeps_the_start
     assert "2 runs each" in says and "shape = bowl (it was not searched: the time allowed fits 1 search)" in says
 
 
+PICK, KEPT, OWN = {"x": 2.0, "y": -1.0}, {"x": 1.5, "y": -0.5}, {"x": -1.0, "y": 1.0}
+
+
+def _two_alternatives(check: dict | None) -> tuple[dict, dict, dict]:
+    """A search over two alternatives (cup, mug): its pick (``PICK``) is at cup, mug's own best is ``OWN``; ``check``
+    is the check's summary as ``results/best_design.json`` carries it."""
+    block = _block(fixed={"scale": 1.0, "shape": "cup"}, grid={"shape": ["cup", "mug"]})
+    summary = {"cells": [{"cell": {"scale": 1.0, "mesh": 0.5, "shape": s, "x": 0.0, "y": 0.0}} for s in ("cup", "mug")]}
+    record = {"best": {"design": dict(PICK), "level": {"shape": "cup"}}, "compared": {"levels": [
+        {"level": {"shape": "cup"}, "best": {"design": dict(PICK)}, "evaluations": 8},
+        {"level": {"shape": "mug"}, "best": {"design": dict(OWN)}, "evaluations": 8}]},
+        **({"check": check} if check is not None else {})}
+    return summary, record, block
+
+
+def test_the_settings_run_at_the_design_the_check_kept_not_the_search_pick() -> None:
+    """FI's check at finer settings reported another of the search's best designs: the settings of the reported design's
+    alternative run again at it, not at the search's pick, so the tables are at the design the section reports; the other
+    alternative keeps its own best."""
+    summary, record, block = _two_alternatives({"design": dict(KEPT), "replaces_search_best": True})
+    _cells, rows, why = osearch.at_best_plan(summary, record, block)
+    by = {r["cell"]["shape"]: r for r in rows}
+    assert why == "" and by["cup"]["at"] == "best" and by["cup"]["design"] == KEPT
+    assert by["cup"].get("check_kept") is True and "named" not in by["cup"]
+    assert by["mug"]["at"] == "best" and by["mug"]["design"] == OWN and "check_kept" not in by["mug"]
+    says = osearch.at_best_says({"done": True, "runs": 2, "rows": rows})
+    assert ("; these are at the design FI's check reported (another of the search's best designs): shape = cup"
+            in says), says
+    # One alternative only: every row is at the design reported.
+    one = {"best": {"design": dict(PICK)}, "check": {"design": dict(KEPT), "replaces_search_best": True}}
+    _cells, rows_one, _why = osearch.at_best_plan(summary, one, block)
+    assert all(r["design"] == KEPT and r.get("check_kept") and r["at"] == "best" for r in rows_one)
+    assert osearch.at_best_says({"done": True, "runs": 2, "rows": rows_one}).startswith(
+        "Each setting was run again at the design FI's check reported (another of the search's best designs) (2 runs")
+    # A design the plan names that replaced the pick (both flags): named, never counted as kept by the check.
+    _s, named_record, _b = _two_alternatives({"design": dict(KEPT), "reference": True, "replaces_search_best": True})
+    named = {r["cell"]["shape"]: r for r in osearch.at_best_plan(summary, named_record, block)[1]}
+    assert named["cup"]["design"] == KEPT and named["cup"].get("named") is True and "check_kept" not in named["cup"]
+    # known negatives: no check, a check that kept the pick, or a check without a design: the search's pick, as before.
+    plain = osearch.at_best_plan(summary, _two_alternatives(None)[1], block)[1]
+    assert [(r["cell"]["shape"], r["design"], r["at"]) for r in plain] == [("cup", PICK, "best"), ("mug", OWN, "best")]
+    assert all("check_kept" not in r and "named" not in r for r in plain)
+    for check in ({"design": dict(PICK)}, {"design": None, "replaces_search_best": True}, {"verdict": "unverified"}):
+        assert osearch.at_best_plan(summary, _two_alternatives(check)[1], block)[1] == plain, check
+
+
+@pytest.mark.parametrize("check", [{"design": dict(KEPT), "replaces_search_best": True},
+                                   {"design": dict(KEPT), "reference": True, "replaces_search_best": True}])
+def test_a_same_as_sibling_of_the_winner_runs_at_the_design_reported(check: dict) -> None:
+    """An alternative whose every probe gave the same results as the winner's (``same_as``) follows the winner to the
+    design reported, as it follows the winner's own best when the check kept the pick."""
+    block = _block(fixed={"scale": 1.0, "shape": "cup"}, grid={"shape": ["cup", "mug", "bowl"]})
+    summary = {"cells": [{"cell": {"scale": 1.0, "mesh": 0.5, "shape": s, "x": 0.0, "y": 0.0}}
+                         for s in ("cup", "mug", "bowl")]}
+    record = {"best": {"design": dict(PICK), "level": {"shape": "cup"}}, "check": check, "compared": {"levels": [
+        {"level": {"shape": "cup"}, "best": {"design": dict(PICK)}, "evaluations": 8},
+        {"level": {"shape": "mug"}, "best": None, "same_as": {"shape": "cup"}, "evaluations": 8},
+        {"level": {"shape": "bowl"}, "best": {"design": dict(OWN)}, "evaluations": 8}]}}
+    by = {r["cell"]["shape"]: r for r in osearch.at_best_plan(summary, record, block)[1]}
+    assert by["cup"]["design"] == KEPT and by["mug"]["design"] == KEPT, "the sibling follows the winner"
+    assert by["mug"]["alternative"] == {"shape": "mug"}, "each row keeps its own alternative"
+    assert by["bowl"]["design"] == OWN and "named" not in by["bowl"] and "check_kept" not in by["bowl"]
+    flag = "named" if check.get("reference") else "check_kept"
+    assert by["cup"].get(flag) is True and by["mug"].get(flag) is True
+
+
 def test_without_a_record_a_search_table_says_its_rows_are_at_the_starting_design(tmp_path: Path) -> None:
     (tmp_path / "results").mkdir()
     assert results_by_setting.design_note(tmp_path) == ""
@@ -136,7 +202,7 @@ async def test_code_run_py_runs_the_settings_again_at_the_named_design_fi_report
     assert rec["done"] is True and all(r.get("named") for r in rec["rows"])
     code_project.refresh(root, protocol={"optimisation": _block(**changes)})
     study = json.loads((root / "code" / "study.json").read_text(encoding="utf-8"))
-    assert study["reported_design"] == {"x": 2.0, "y": -1.0}
+    assert study["reported_check"]["design"] == {"x": 2.0, "y": -1.0} and study["reported_check"]["reference"] is True
     done = subprocess.run([sys.executable, "run.py"], cwd=root / "code", capture_output=True, text=True, timeout=300)
     assert done.returncode == 0, done.stderr[-2000:]
     theirs = _top(root / "run_output" / "raw" / "trials.json")
@@ -146,6 +212,42 @@ async def test_code_run_py_runs_the_settings_again_at_the_named_design_fi_report
     assert "one the plan names" in done.stderr
     search_record = json.loads((root / "run_output" / "results" / "best_design.json").read_text(encoding="utf-8"))
     assert "check" not in search_record, "run.py ran no check: its own record of the search carries none"
+
+
+@pytest.mark.asyncio
+async def test_code_run_py_runs_the_settings_again_at_the_design_the_check_kept(tmp_path: Path) -> None:
+    """FI's check at finer settings reported another of the search's best designs, and FI ran the scan's settings again
+    at it: code/run.py, which runs no check, takes the check's own record of the design reported from FI's record and
+    runs them at the same design, so its per-setting rows are FI's."""
+    import subprocess
+
+    from core import code_project
+
+    changes = {"grid": {"scale": [1.0, 2.0]}}
+    root, rec = await _execute(tmp_path, **changes)
+    protocol = {"optimisation": _block(evaluation_budget={"starts": 2, "per_start": 20}, **changes)}
+    path = root / "results" / "best_design.json"
+    record = json.loads(path.read_text(encoding="utf-8"))
+    kept = {"x": 1.0, "y": 0.5}
+    assert record["best"]["design"] != kept
+    # The check's summary as FI writes it when the check kept another of the search's best designs.
+    record["check"] = {**record["check"], "design": kept, "replaces_search_best": True}
+    path.write_text(json.dumps(record, indent=1), encoding="utf-8")
+    again = await optimise.run_at_best(LocalExecutor(), sys.executable, root, "code/simulate.py", protocol,
+                                       base_seed=0, timeout_s=300)
+    assert again["done"] is True and all(r.get("check_kept") and r["design"] == kept for r in again["rows"])
+    ours = _top(root / "raw" / "trials.json")
+    assert all(c["cell"]["x"] == 1.0 and c["cell"]["y"] == 0.5 for c in ours)
+    code_project.refresh(root, protocol=protocol)
+    study = json.loads((root / "code" / "study.json").read_text(encoding="utf-8"))
+    assert study["reported_check"] == {"design": kept, "replaces_search_best": True}
+    done = subprocess.run([sys.executable, "run.py"], cwd=root / "code", capture_output=True, text=True, timeout=300)
+    assert done.returncode == 0, done.stderr[-2000:]
+    theirs = _top(root / "run_output" / "raw" / "trials.json")
+    assert all(c["cell"]["x"] == 1.0 and c["cell"]["y"] == 0.5 for c in theirs), "at the design FI's check reported"
+    assert ({c["key"]: c["metrics"]["f"]["values"] for c in theirs}
+            == {c["key"]: c["metrics"]["f"]["values"] for c in ours}), "the paper's per-setting numbers"
+    assert "another of the search's best designs" in done.stderr
 
 
 @pytest.mark.asyncio

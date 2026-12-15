@@ -227,6 +227,36 @@ def test_what_the_analysis_reports_is_set_beside_fis_own_numbers() -> None:
     assert result["fi_search"]["not_in_fi_record"] == ["improvement = 9.9"] and result["other"] == 1
 
 
+def test_the_design_the_check_reported_is_handed_to_the_analysis_with_its_own_numbers() -> None:
+    """FI's check reported another of the search's best designs: the analysis is told so under ``fi_search.check``, with
+    that design's value and improvement at the search's settings, and an analysis that reports those numbers is not
+    flagged as reporting numbers FI's record does not hold; a check that kept the search's pick hands over no such key."""
+    block = _block(evaluation_budget={"starts": 1, "per_start": 20})
+    record = osearch.best_design(osearch.run_sync(block, _f, seed=0), block, seed=0)
+    kept_pick = {"verdict": "verified", "says": "checked", "design": dict(record["best"]["design"]), "objective": 1.0}
+    out, _ = optimise.with_fi_record('RESULT_JSON: {"other": 1}\n', {**record, "check": kept_pick})
+    handed = json.loads(out.strip()[len("RESULT_JSON: "):])["fi_search"]["check"]
+    assert not {"replaces_search_best", "objective_search", "improvement_search"} & set(handed)
+    check = {**kept_pick, "design": {"x": 1.0, "y": 0.25}, "replaces_search_best": True, "objective_search": 8.5,
+             "improvement_search": 1.5}
+    stdout = "RESULT_JSON: " + json.dumps({"best_objective_reported": 8.5, "improvement_reported": 1.5,
+                                           "best_other": 7.77}) + "\n"
+    out, differs = optimise.with_fi_record(stdout, {**record, "check": check})
+    assert differs == ["best_other = 7.77"]  # known positive: a number FI's record does not hold is still named
+    handed = json.loads(out.strip()[len("RESULT_JSON: "):])["fi_search"]["check"]
+    assert handed["replaces_search_best"] is True and handed["design"] == {"x": 1.0, "y": 0.25}
+    assert handed["objective_search"] == 8.5 and handed["improvement_search"] == 1.5
+
+
+def test_the_analysis_is_told_which_design_the_check_reported() -> None:
+    """The analysis's instructions name the check's flag and that design's own numbers at the search's settings, so its
+    table of the baseline against the best design can use the design reported."""
+    from core.engine_base import _SEARCH_PROTOCOL
+
+    assert '"replaces_search_best"' in _SEARCH_PROTOCOL
+    assert '"objective_search"' in _SEARCH_PROTOCOL and '"improvement_search"' in _SEARCH_PROTOCOL
+
+
 def test_a_range_bound_with_many_digits_is_never_left() -> None:
     low = 0.1234567890123456
     block = _block(design_variables=[{"name": "x", "low": low, "high": 0.5}, {"name": "y", "low": -5.0, "high": 5.0}],

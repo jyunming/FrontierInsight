@@ -1600,7 +1600,10 @@ def summary_line(record: dict[str, Any]) -> str:
 def attach_summary(record: dict[str, Any], text: str | None = None) -> dict[str, Any]:
     """What ``results/best_design.json`` carries of the check (the full record is ``needs/OPTIMUM_CHECK.json``, whose
     hash is ``record_sha256`` when ``text`` is given). ``improvement_numerical_error`` is the numerical error of the two
-    designs added (the bar for the improvement by default); ``best_numerical_error`` the best design's own."""
+    designs added (the bar for the improvement by default); ``best_numerical_error`` the best design's own. When the
+    check reported another design than the search's pick (``best.replaces_search_best``), it says so, with that design's
+    value and improvement at the search's settings (``objective_search``, ``improvement_search``), so a reader of
+    ``best_design.json`` alone reports the same design (:func:`core.optimise_search.reported_design`)."""
     best = record.get("best") or {}
     base = record.get("baseline") or {}
     imp = record.get("improvement") or {}
@@ -1609,12 +1612,14 @@ def attach_summary(record: dict[str, Any], text: str | None = None) -> dict[str,
         values = (part.get("objective") or {}).get("check") or []
         return values[-1] if values else None
 
+    replaced = ({"replaces_search_best": True, "objective_search": (best.get("objective") or {}).get("search"),
+                 "improvement_search": imp.get("search")} if best.get("replaces_search_best") else {})
     return {"verdict": record.get("verdict"), "says": record.get("says"), "passed": record.get("passed"),
             "design": best.get("design"), "objective": finest(best), "baseline_objective": finest(base),
             "improvement": imp.get("value"), "improvement_numerical_error": imp.get("numerical_error"),
             "best_numerical_error": best.get("numerical_error"), "interval": imp.get("interval"),
             "record": CHECK_PATH.as_posix(),
-            **({"reference": True} if best.get("reference") else {}),
+            **({"reference": True} if best.get("reference") else {}), **replaced,
             **({"record_sha256": _sha(text.encode("utf-8"))} if text is not None else {})}
 
 

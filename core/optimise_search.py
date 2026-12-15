@@ -3931,6 +3931,26 @@ def _alike(a, b):
     return _same(a, b)
 
 
+def reported_design(check):
+    """``(design, how)``: the design FI's check at finer settings reported when it is not the search's own pick, read
+    from the check's record (``check``: the full record, ``needs/OPTIMUM_CHECK.json``, or its summary in
+    ``results/best_design.json``, ``check``). ``how`` is ``"named"`` for a design the plan names (tested first: one that
+    replaced the pick carries both flags) and ``"check"`` for another of the search's best designs the check kept; it is
+    ``(None, None)`` when the check kept the search's pick, gave no design, or there is no check. The check's own flags
+    decide it, never a comparison of designs here."""
+    if not isinstance(check, dict):
+        return None, None
+    best = check.get("best") if isinstance(check.get("best"), dict) else check
+    design = best.get("design")
+    if not isinstance(design, dict):
+        return None, None
+    if best.get("reference"):
+        return dict(design), "named"
+    if best.get("replaces_search_best"):
+        return dict(design), "check"
+    return None, None
+
+
 def at_best_plan(summary, record, block):
     """``(cells, rows, why)``: the settings of the coarse scan (``summary``, a ``fi.trials/v1`` record) to run again, each
     at the best design the search found for its alternative (``record``: the search's ``best_design.json``). ``rows``
@@ -3949,10 +3969,10 @@ def at_best_plan(summary, record, block):
     best = record.get("best") if isinstance(record.get("best"), dict) else None
     levels = [p for p in ((record.get("compared") or {}).get("levels") or [])
               if isinstance(p, dict) and isinstance(p.get("level"), dict)]
-    # The design FI's check reports when it is one the plan names (``check.reference``): the settings of the reported
-    # design's alternative run at it, so the tables are at the design the section reports.
-    checked = record.get("check") if isinstance(record.get("check"), dict) else {}
-    named = dict(checked["design"]) if checked.get("reference") and isinstance(checked.get("design"), dict) else None
+    # The design FI's check reports when it is not the search's pick (:func:`reported_design`: one the plan names, or
+    # another of the search's best designs the check kept): the settings of the reported design's alternative run at it,
+    # so the tables are at the design the section reports.
+    reported, how = reported_design(record.get("check"))
     winner = (best or {}).get("level") if isinstance((best or {}).get("level"), dict) else None
 
     def entry_of(level):
@@ -3961,8 +3981,8 @@ def at_best_plan(summary, record, block):
 
     def design_for(cell):
         if not levels:
-            if named is not None:
-                return {}, named, "named", ""
+            if reported is not None:
+                return {}, reported, how, ""
             if best is not None:
                 return {}, dict(best["design"]), "best", ""
             return {}, base, "start", "the search found no design that meets every limit"
@@ -3973,6 +3993,10 @@ def at_best_plan(summary, record, block):
         if entry.get("same_as"):
             agreed = entry_of(entry["same_as"])
             entry = agreed if agreed is not None else entry
+        # The winner's alternative, or one whose every probe gave the winner's results (``same_as``): at the design
+        # reported, as such an alternative follows the winner's own best otherwise.
+        is_winner = winner is not None and any(set(winner) == set(at_level) and all(
+            _alike(winner[k], at_level[k]) for k in at_level) for at_level in (level, dict(entry["level"])))
         if entry.get("status") == NOT_SEARCHED:
             return level, base, "start", ("it was not searched: "
                                           + str(entry.get("not_searched_because") or NOT_SEARCHED_BECAUSE))
@@ -3980,9 +4004,8 @@ def at_best_plan(summary, record, block):
         if top_design is None and not int(entry.get("evaluations") or 0):
             return level, base, "start", ("it was not searched: no evaluation of it ran"
                                           + (" before the time limit" if entry.get("stopped_because") == "time" else ""))
-        if named is not None and winner is not None and set(winner) == set(level) and all(
-                _alike(winner[k], level[k]) for k in level) and not entry.get("same_as"):
-            return level, named, "named", ""
+        if reported is not None and is_winner and not entry.get("same_as"):
+            return level, reported, how, ""
         if top_design is None:
             return level, base, "start", "its search found no design that meets every limit"
         return level, dict(top_design["design"]), "best", ""
@@ -3990,8 +4013,10 @@ def at_best_plan(summary, record, block):
     cells, rows, seen = [], [], set()
     for c in top:
         level, design, at, why = design_for(c["cell"])
-        reported_named = at == "named"
-        at = "best" if reported_named else at
+        # A row at the design FI's check reported: ``named`` (one the plan names) or ``check_kept`` (another of the
+        # search's best designs); either is at ``best``.
+        flag = {"named": True} if at == "named" else {"check_kept": True} if at == "check" else {}
+        at = "best" if flag else at
         cell = {**c["cell"], **{n: design[n] for n in names if n in design}}
         key = json.dumps(cell, sort_keys=True, default=str)
         if key in seen:
@@ -3999,7 +4024,7 @@ def at_best_plan(summary, record, block):
         seen.add(key)
         cells.append(cell)
         rows.append({"cell": cell, "alternative": level, "design": {n: cell.get(n) for n in names}, "at": at,
-                     **({"named": True} if reported_named else {}), **({"why": why} if why else {})})
+                     **flag, **({"why": why} if why else {})})
     return cells, rows, ""
 
 
@@ -4244,6 +4269,9 @@ def pass_never_read(rec, trials_bytes):
     return [str(n) for n in never] if isinstance(never, list) else []
 
 
+#: The design :func:`at_best_says` names for rows at the design FI's check reported when the check kept another of the
+#: search's best designs (``check_kept`` rows of :func:`at_best_plan`).
+AT_CHECK_KEPT = "the design FI's check reported (another of the search's best designs)"
 #: What :func:`at_best_says` adds when the runs of the settings read none of the design variables they were given.
 AT_BEST_NONE_READ = ("FI's record of what the code read shows that these runs read none of the design variables, so they "
                      "did not use the design FI gave them.")
@@ -4268,6 +4296,8 @@ def at_best_says(rec, never_read=()):
     if best_rows and all(r.get("named") for r in best_rows):
         # FI's check reports a design the plan names: the rows are at it, not at a design the search found.
         what = "the design reported, one the plan names (not one the search found)"
+    elif best_rows and all(r.get("check_kept") for r in best_rows):
+        what = AT_CHECK_KEPT
     else:
         what = "the best design the search found for its alternative"
     how = f"with {what} as its input" if unread else f"at {what}"
@@ -4281,6 +4311,9 @@ def at_best_says(rec, never_read=()):
     if named_alts and not all(r.get("named") for r in best_rows):
         says += ("; these are at the design reported, one the plan names (not one the search found): "
                  + ", ".join(sorted(named_alts)))
+    kept_alts = {level_says(r.get("alternative") or {}) or "every setting" for r in best_rows if r.get("check_kept")}
+    if kept_alts and not all(r.get("check_kept") for r in best_rows):
+        says += f"; these are at {AT_CHECK_KEPT}: " + ", ".join(sorted(kept_alts))
     if starts:
         says += "; these are at the starting design (the baseline) instead: " + "; ".join(
             f"{name} ({why})" if why else name for name, why in starts.items())
@@ -4306,13 +4339,24 @@ def design_says(entries):
     got = [e for e in entries if isinstance(e, dict) and e.get("at") in ("start", "best")]
     start = [e for e in got if e["at"] == "start"]
     best = [e for e in got if e["at"] == "best"]
+    # A row at the design FI's check reported (one the plan names, or another of the search's best designs) and a row at
+    # its alternative's own best design found are named for what each is, so no label says one of them for both.
+    reported = [e for e in best if e.get("named") or e.get("check_kept")]
     if start and best:
-        return (f"best design found at {len(best)} setting{'' if len(best) == 1 else 's'}, starting design at "
-                f"{len(start)}")
+        what = ("best design found" if not reported else "design reported" if len(reported) == len(best) else
+                "design reported or best design found")
+        return f"{what} at {len(best)} setting{'' if len(best) == 1 else 's'}, starting design at {len(start)}"
     if best:
         named = {json.dumps(e.get("alternative") or {}, sort_keys=True) for e in best}
+        if reported and len(reported) < len(best):
+            mine = {json.dumps(e.get("alternative") or {}, sort_keys=True) for e in reported}
+            own = {json.dumps(e.get("alternative") or {}, sort_keys=True) for e in best if e not in reported}
+            alone = reported[0].get("alternative")
+            name = level_says(alone) if len(mine) == 1 and not mine & own and isinstance(alone, dict) else ""
+            return (f"at the design reported for {name} and at the best design found for the others" if name else
+                    "at the design reported or the best design found, by alternative")
         what = ("the design reported (one the plan names)" if all(e.get("named") for e in best) else
-                "the design reported" if any(e.get("named") for e in best) else "the best design found")
+                "the design reported" if reported else "the best design found")
         if len(named) > 1:
             return f"at {what} for each setting's alternative"
         name = level_says(best[0].get("alternative") or {}) if isinstance(best[0].get("alternative"), dict) else ""
@@ -4335,12 +4379,14 @@ def design_tail(entries):
     return ", at the starting design" if "best" not in got else ", at the starting design at some settings"
 
 
-def _design_entry(at, *, alternative=None, why="", results=(), named=False):
+def _design_entry(at, *, alternative=None, why="", results=(), named=False, check_kept=False):
     entry = {"at": at}
     if at == "best":
         entry["alternative"] = dict(alternative or {})
         if named:
             entry["named"] = True  # the design FI's check reports, one the plan names
+        elif check_kept:
+            entry["check_kept"] = True  # the design FI's check reports, another of the search's best designs
     if at == "start" and why:
         entry["why"] = str(why)
     entry["says"] = design_says([entry])
@@ -4379,7 +4425,7 @@ def design_from(summary, rec, block, results=()):
         row = next((r for r in rows if isinstance(r.get("cell"), dict) and _alike(r["cell"], cell)), None)
         if row is not None and row.get("at") == "best":
             return _design_entry("best", alternative=row.get("alternative"), results=results,
-                                 named=bool(row.get("named")))
+                                 named=bool(row.get("named")), check_kept=bool(row.get("check_kept")))
         return _design_entry("start", why=(row or {}).get("why") or "", results=results)
 
     own = {}
