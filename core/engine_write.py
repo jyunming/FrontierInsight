@@ -19,7 +19,7 @@ from .engine_base import (  # noqa: F401
     _claim_faults_from_sources, _claim_keys, _claim_method_block, _claim_results_block, _claim_source_block,
     _code_project, _code_review, _cs, _disclosure, _discover_skill_names, _equation_tests, _experiment_deps,
     _extension_values, _figure_facts, _figure_label_findings, _figure_list_for_prompt, _figure_plan, _figures_drawn,
-    _finalize_paper_sources, _finalize_with_numbering, _oracle, _oracle_with_reader_flags, _format_clarify, _format_cross_check, _format_evidence_note,
+    _finalize_paper_sources_numbered, _finalize_with_numbering, _oracle, _oracle_with_reader_flags, _format_clarify, _format_cross_check, _format_evidence_note,
     _format_lit_excerpt, _format_lit_from_state, cited_numbers, _format_review_for_writer,
     _frozen, _further_reading_block, _grounding_after_trim, _has_full_text, _hit_name,
     _improve, _is_not_a_paper, _item_content, _labelled_sources, _literature_key, _mark_preliminary, _metric_spec,
@@ -318,6 +318,7 @@ class WriteStageMixin:
         except Exception as e:  # noqa: BLE001 -- a note FI cannot compute is left out
             self._log.warning("[write] the trials could not be compared for shared random numbers (%s: %s)",
                               type(e).__name__, str(e)[:200])
+        self._keep_source_labels(state.get("literature") or [])  # as the writer's literature block labels them
         try:
             section = _paper_facts.writer_section(
                 self.quest_root, fallback_s=(state.get("exec_result") or {}).get("duration_s"))
@@ -327,6 +328,27 @@ class WriteStageMixin:
             section = ""
         sheet = self._values_sheet(state)
         return f"{section}\n\n{sheet}".strip() if sheet else section
+
+    def _keep_source_labels(self, literature: list[Any], *, cited: int | None = None) -> None:
+        """Keep the label each commission source has in ``literature`` (``.fi/run_facts.json`` ``source_labels``, read by
+        the Run paragraph). Before the writer, as the writer's literature block labels them; after FI numbers the
+        References (in the order the text first cites them, at the write and again after the citation check), as the
+        References number them, and only for the ``cited`` papers they list: a source the References do not list gets no
+        label, never a number they do not hold. They list what the paper cites, and after the citation check that
+        includes FI's Run paragraph, so a source only that paragraph cites keeps its label there. A quest that is not
+        commissioned keeps none."""
+        if not self._commissioned():
+            return
+        try:
+            from . import known_values as _known_values
+
+            labels = _known_values.labels(literature, self._commission_data(), audience=self.config.output.audience)
+            if cited is not None:
+                labels = {f: lb for f, lb in labels.items() if lb.isdigit() and int(lb) <= cited}
+            _run_facts.record_source_labels(self.quest_root, labels)
+        except Exception as e:  # noqa: BLE001 -- without the record the paragraph names no label, never a wrong one
+            self._log.warning("[write] the labels of the commission's sources could not be kept (%s: %s)",
+                              type(e).__name__, str(e)[:200])
 
     def _paper_records(self, state: QuestState) -> Any:
         """The trial record and plan the paper's result keys are filled from (core/paper_values.py); ``None`` without a
@@ -824,9 +846,10 @@ class WriteStageMixin:
         # every web page. The literature is reordered to those numbers, so the
         # claim check, the slides, the poster, the bib and the next write pass
         # all use them.
-        markdown, literature, dropped = _finalize_paper_sources(
+        markdown, literature, dropped, numbering = _finalize_paper_sources_numbered(
             markdown, state.get("literature") or [], self.config.output.audience,
         )
+        self._keep_source_labels(literature, cited=len(numbering))  # the References just written number them
         _cite_labels.write_removed(self.quest_root, [str(n) for n in dropped])  # listed in QUALITY.md
         if dropped:
             self._log.warning(
@@ -1862,6 +1885,7 @@ class WriteStageMixin:
         new_literature = literature
         if result.changed:
             final, new_literature, numbering = _finalize_with_numbering(result.paper, literature, audience)
+            self._keep_source_labels(new_literature, cited=len(numbering))  # the References numbered again
         data = _cs.ledger(result, reader=reader, same_model=same)
         if result.changed:
             data = _cs.relabel_ledger(data, numbering)  # named by the numbers the delivered paper has

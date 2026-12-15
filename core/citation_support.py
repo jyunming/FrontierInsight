@@ -66,6 +66,9 @@ _PROSE_WORDS = 8
 _PART = r"(?:W\d+|\d+(?:\s*[–-]\s*\d+)?)"
 CITE_RE = re.compile(rf"\[({_PART}(?:\s*[,;]\s*{_PART})*)\]")
 _NOT_PROSE_RE = re.compile(r"`[^`\n]*`|\$\$.*?\$\$|\$[^$\n]+\$", re.DOTALL)
+#: FI's Run paragraph (core/paper_facts.py ``run_facts_text``): FI's own words from its records, filled again on every
+#: render, labels included (a published value's source, as the References number it). Not the writer's citation.
+_FI_RUN_RE = re.compile(r"<!-- fi:fact-run_facts -->.*?<!-- /fi:fact-run_facts -->", re.DOTALL)
 _REFERENCES_RE = re.compile(r"^#{1,6}\s*references\s*$", re.IGNORECASE | re.MULTILINE)
 _FURTHER_READING_RE = re.compile(r"^#{1,6}\s*further\s+reading\s*$", re.IGNORECASE | re.MULTILINE)
 _NUMBER_RE = re.compile(r"(?<![\w.])\d+(?:[.,]\d+)*%?")
@@ -134,10 +137,12 @@ class Site:
 
 def find_sites(paper: str) -> list[Site]:
     """Every sentence of the paper's text that cites a source, with the labels it names. Brackets in inline code or
-    math, a bracket followed by ``(`` (a link) and a bracket holding 0 or a year-sized number are not citations."""
+    math, a bracket followed by ``(`` (a link), a bracket holding 0 or a year-sized number, and FI's Run paragraph are
+    not citations."""
     end = cited_text_end(paper)
     region = paper[:end]
     spans = [(m.start(), m.end()) for m in _NOT_PROSE_RE.finditer(region)]
+    spans += [(m.start(), m.end()) for m in _FI_RUN_RE.finditer(region)]
     sites: list[Site] = []
     seen: dict[str, int] = {}
     for start, stop, _block in _pp.sentence_units(region):

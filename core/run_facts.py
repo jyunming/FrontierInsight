@@ -120,6 +120,20 @@ def _write(quest_root: Path | str, **changes: Any) -> None:
         pass  # a record FI cannot keep leaves the paper without the fact, never stops the quest
 
 
+def record_source_labels(quest_root: Path | str, labels: dict[str, str]) -> None:
+    """Keep, at the time the paper is written, the label the paper's own reference list gives each source file the
+    commission supplied (``{commission source file: label}``, :func:`core.known_values.labels` with the paper's
+    audience): the Run paragraph names a published value's source by it (``core/paper_facts.py``). A label the plan
+    wrote is never taken for it: the plan numbered its sources before the paper's list existed."""
+    _write(quest_root, source_labels={str(k): str(v) for k, v in (labels or {}).items()})
+
+
+def source_labels(quest_root: Path | str) -> dict[str, str]:
+    """The labels :func:`record_source_labels` kept, or ``{}`` (a quest written by an older FI: no label is printed)."""
+    labels = read(quest_root).get("source_labels")
+    return {str(k): str(v) for k, v in labels.items()} if isinstance(labels, dict) else {}
+
+
 def record_trials(quest_root: Path | str, *, key: str, wall_s: float | None, trials: int, cells: int,
                   trial_sum_s: float | None, stage: str | None = None, at_once: int | None = None,
                   settings_s: float | None = None, per_process: int | None = None) -> None:
