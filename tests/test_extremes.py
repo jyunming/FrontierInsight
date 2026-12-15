@@ -330,3 +330,145 @@ def test_draw_gives_each_higher_mark_its_series_colour_and_leaves_the_next_serie
         assert [m.get_color() for m in marks] == [s.get_color() for s in series]
     finally:
         plt.close(fig)
+
+
+# ---- an at-least value names its point and where it is (point_words) -------------------------------------------------
+
+def _materials(kind="largest", extra=None):
+    # A yield at two temperatures from two materials; the result is the largest over the material, so a group is one
+    # temperature and its candidates are the two materials' runs. ``extra`` adds cells ``{(temperature, material): (value,
+    # error)}``.
+    values = {(300, "A"): (0.50, 0.004), (300, "B"): (0.60, 0.004), (350, "A"): (0.55, 0.004), (350, "B"): (0.585, 0.004)}
+    values.update(extra or {})
+    if kind == "smallest":
+        values = {k: (1.0 - v, e) for k, (v, e) in values.items()}
+    materials = sorted({m for _t, m in values})
+    protocol = _protocol(over=["run", "material"], kind=kind, grid={"temperature": [300, 350], "material": materials})
+    cells = [_cell({"temperature": t, "material": m}, {"peak_yield": _metric([v]), "peak_yield_error": _metric([e])})
+             for (t, m), (v, e) in values.items()]
+    return extremes.compute({"cells": cells}, protocol)["peak_yield"]
+
+
+def _union(rows, grid, over=("run",)):
+    # ``rows``: ``[(cell, values, errors, designs or None)]``, one record per setting
+    cells = []
+    for cell, values, errors, designs in rows:
+        metrics = {"peak_yield": _metric(values), "peak_yield_error": _metric(errors)}
+        if designs is not None:
+            metrics["peak_yield_design_steps"] = _metric(designs)
+        cells.append(_cell(cell, metrics))
+    return extremes.union(extremes.compute({"cells": cells}, _protocol(over=over, grid=grid))["peak_yield"])
+
+
+def test_an_at_least_value_over_several_candidates_names_its_point_and_the_settings_that_tell_them_apart():
+    entry = _materials()
+    both = extremes.union(entry)
+    assert both["how"] == "at_least" and both["m"] == 4
+    # every setting whose values differ among the candidates is named, with the point's values, in plain words; the
+    # candidates whose own bound reaches the value are counted against it
+    assert extremes.point_words(both) == ("from the candidate at temperature = 300, material = B, which gives 0.6000; 2 of "
+                                          "the 4 candidates are not shown to fall below 0.5910")
+    assert extremes.point_words(both) in extremes.says(both)
+    assert extremes.says(both).startswith("at least 0.5910 (")
+    assert "the candidate it comes from was picked on the same data" in extremes.says(both)
+    # inside one temperature only the material tells the candidates apart
+    one = entry["groups"]["temperature=300"]
+    assert extremes.point_words(one) == "from the candidate at material = B, which gives 0.6000"
+    assert extremes.point_words(one, number=lambda x, digits: f"{x:.3f}", where=lambda at: "; ".join(
+        f"{a} is {v}" for a, v in at.items())) == "from the candidate at material is B, which gives 0.600"
+
+
+def test_a_point_printed_like_a_candidate_elsewhere_names_no_place_and_says_how_many_give_it():
+    # separated by their tiny errors, but equal at the four significant figures printed: no place is named
+    both = _union([({"temperature": t}, [v], [1e-7], None) for t, v in ((300, 1.00001), (350, 1.00000))],
+                  {"temperature": [300, 350]})
+    assert both["m"] == 2 and both["not_separated"] == [], "statistically separated"
+    assert extremes.point_words(both) == "both candidates give 1.000 to four significant figures"
+    three = _union([({"temperature": t}, [v], [1e-7], None) for t, v in ((300, 1.0), (350, 1.0), (400, 0.9))],
+                   {"temperature": [300, 350, 400]})
+    words = ("2 of the 3 candidates give 1.000 to four significant figures; 2 of the 3 candidates are not shown to fall "
+             "below 1.000")
+    assert extremes.point_words(three) == words
+    assert words in extremes.says(three) and "temperature" not in extremes.says(three)
+    # two methods, four runs each, equal at four significant figures: no method is named
+    runs = _union([({"method": "A"}, [1.00042] * 4, [2e-6] * 4, None), ({"method": "B"}, [1.00038] * 4, [2e-6] * 4, None)],
+                  {"method": ["A", "B"]})
+    assert runs["m"] == 8
+    assert extremes.point_words(runs) == ("all 8 candidates give 1.000 to four significant figures; 4 of the 8 candidates "
+                                          "are not shown to fall below 1.000")
+    # another candidate at the point's own setting printing the same number does not hide the setting
+    here = _union([({"temperature": 300}, [1.00042, 1.00042], [2e-6, 2e-6], [3.0, 7.0]),
+                   ({"temperature": 350}, [0.9], [2e-6], None)], {"temperature": [300, 350]})
+    assert extremes.point_words(here) == ("from the candidate at temperature = 300, which gives 1.000; 2 of the 3 candidates "
+                                          "are not shown to fall below 1.000")
+
+
+def test_candidates_at_one_setting_name_no_place_and_never_a_list_of_runs():
+    # every candidate at one setting: nothing to name, and the words are those written before
+    metrics = {"peak_yield": _metric([2.40, 2.10]), "peak_yield_error": _metric([0.30, 0.001])}
+    e = _one_group(_protocol(), [_cell({"temperature": 300}, metrics)])
+    assert extremes.point_words(e) == ""
+    assert extremes.says(e) == ("at least 2.098 (the largest of 2 candidates judged together; its point 2.1 was picked on the "
+                                "same data, not separated from 1 other(s))")
+    # sixty runs returning one of three designs: the design's runs are not listed
+    values = [(0.9001, 0.85, 0.80)[t % 3] for t in range(60)]
+    many = _one_group(_protocol(), [_cell({"temperature": 300}, {
+        "peak_yield": _metric(values), "peak_yield_error": _metric([0.003] * 60),
+        "peak_yield_design_steps": _metric([float(t % 3) for t in range(60)])})])
+    assert many["m"] == 3 and extremes.point_words(many) == ""
+    assert "run" not in extremes.says(many)
+    # over two settings the place is the setting alone, with no runs, even where the setting holds several designs
+    rows = [({"temperature": t}, [(v, v - 0.05, v - 0.1)[r % 3] for r in range(6)], [0.003] * 6, [float(r % 3) for r in range(6)])
+            for t, v in ((300, 0.9001), (350, 0.80))]
+    both = _union(rows, {"temperature": [300, 350]})
+    assert extremes.point_words(both) == "from the candidate at temperature = 300, which gives 0.9001"
+
+
+def test_a_split_pick_one_candidate_and_no_value_have_no_point_words():
+    split = _one_group(_protocol(select_by="pick_value"), _split_cells())
+    assert split["how"] == "split" and extremes.point_words(split) == ""
+    single = _one_group(_protocol(), [_cell({"temperature": 300}, {"peak_yield": _metric([3.0]),
+                                                                     "peak_yield_error": _metric([0.1])})])
+    assert single["m"] == 1 and extremes.point_words(single) == ""
+    assert extremes.says(single) == "at least 2.836 (one candidate, no selection)"
+    none = _one_group(_protocol(), [_cell({"temperature": 300}, {"peak_yield": _metric([7.5, 7.5])})])
+    assert none["how"] is None and extremes.point_words(none) == ""
+    # an entry over several candidates with no point recorded (written by hand, or read in part) says what it said before
+    bare = {"how": "at_least", "kind": "largest", "m": 2, "value": 1.1, "bound": 1.0, "winner": None,
+            "not_separated": [{}], "unrecorded": []}
+    assert extremes.point_words(bare) == ""
+    assert extremes.says(bare) == ("at least 1 (the largest of 2 candidates judged together; its point 1.1 was picked on the "
+                                   "same data, not separated from 1 other(s))")
+
+
+def test_an_at_most_value_names_its_point_and_where_it_is():
+    both = extremes.union(_materials(kind="smallest"))
+    assert both["how"] == "at_most"
+    assert extremes.point_words(both) == ("from the candidate at temperature = 300, material = B, which gives 0.4000; 2 of "
+                                          "the 4 candidates are not shown to rise above 0.4090")
+    assert extremes.says(both).startswith("at most 0.4090 (")
+
+
+def test_a_candidate_with_no_recorded_error_is_never_the_point_nor_counted_among_those_giving_it():
+    entry = _materials(extra={(300, "C"): (0.90, 0.0)})
+    both = extremes.union(entry)
+    assert both["m"] == 4 and [c["value"] for c in both["unrecorded"]] == [pytest.approx(0.90)]
+    assert both["winner"]["at"] == {"temperature": 300, "material": "B"}
+    assert extremes.point_words(both) == ("from the candidate at temperature = 300, material = B, which gives 0.6000; 2 of "
+                                          "the 4 candidates are not shown to fall below 0.5910")
+    assert "1 of 5 candidates had no recorded error and were not judged" in extremes.says(both)
+
+
+def test_the_computed_values_are_what_they_were():
+    # only words change: the fields and numbers of FI's file of values (raw/extremes.json) are those written before
+    entry = _materials()
+    assert sorted(entry) == ["axes", "by", "exact", "groups", "kind", "notes", "over", "select_by"]
+    one = entry["groups"]["temperature=300"]
+    assert sorted(one) == ["beyond", "bound", "candidates", "high", "how", "kind", "low", "m", "not_separated", "same_data",
+                           "unrecorded", "value", "where", "winner"]
+    assert sorted(one["winner"]) == ["at", "design", "runs", "se", "setting", "value"]
+    assert one["value"] == pytest.approx(0.60) and one["bound"] == pytest.approx(0.60 - extremes.z_simultaneous(2) * 0.004)
+    assert one["m"] == 2 and one["not_separated"] == [] and one["winner"]["setting"] == "temperature=300, material=B"
+    both = extremes.union(entry)
+    assert both["bound"] == pytest.approx(0.60 - extremes.z_simultaneous(4) * 0.004)
+    assert [c["at"] for c in both["not_separated"]] == [{"temperature": 350, "material": "B"}]

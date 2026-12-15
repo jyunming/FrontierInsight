@@ -322,8 +322,9 @@ def _reserved(extremes: dict[str, Any], name: str) -> bool:
 
 def how_words(entry: dict[str, Any]) -> str:
     """What a declared extreme's value is, in a few words (the table's method column), with the candidates left out for an
-    error not recorded (:func:`core.extremes.unrecorded_words`) and, beside a split pick, the designs found with a
-    confirmed value past it (:func:`core.extremes.higher_words`)."""
+    error not recorded (:func:`core.extremes.unrecorded_words`), beside a split pick the designs found with a confirmed
+    value past it (:func:`core.extremes.higher_words`), and beside an at-least value over several candidates the candidate
+    it comes from and where it is (:func:`core.extremes.point_words`)."""
     left = _extremes.unrecorded_words(entry)
     tail = f"; {left}" if left else ""
     if entry.get("how") == "split":
@@ -334,8 +335,11 @@ def how_words(entry: dict[str, Any]) -> str:
         word = "at least" if entry["how"] == "at_least" else "at most"
         if entry.get("m") == 1:
             return f"{word}: one-sided 95% bound of one candidate" + (" judged" if left else "") + ", no selection" + tail
-        return (f"{word}: one-sided bound over {entry.get('m')} candidates judged together (95%); its point was picked "
-                "on the same data" + tail)
+        point = _extremes.point_words(entry)
+        return (f"{word}: one-sided bound over {entry.get('m')} candidates judged together (95%); "
+                + (f"{point}; the candidate it comes from was picked on the same data" if point else
+                   "its point was picked on the same data")
+                + tail)
     return ""
 
 
