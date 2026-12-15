@@ -589,6 +589,13 @@ def required_items(quest_root: Path | str) -> list[Item]:
     reduced = estimate.get("reduced") if isinstance(estimate, dict) else None
     if isinstance(reduced, dict) and (said := fewer_runs_text(_labelled_precision(root, reduced))):
         add(FEWER_RUNS, FEWER_RUNS_NAME, _sentence(f"The experiment ran {said}"), key="runs")
+    elif not isinstance(reduced, dict):
+        # A search study is never cut that way: its runs per setting are what its ledger holds against the plan's count.
+        from . import optimise_search as _osearch
+
+        short = _osearch.runs_short_of_plan(root, _frozen.protocol_of(root))
+        if short and (said := fewer_runs_text(short)):
+            add(FEWER_RUNS, FEWER_RUNS_NAME, _sentence(f"The experiment ran {said}"), key="runs")
     if (cut_said := _disclosure.cut_short_text(root)):
         add(CUT_SHORT, CUT_SHORT_NAME, _sentence(cut_said), key="cut")
     manifest = _read(root, "needs/RUN_MANIFEST_CHECK.json")
@@ -862,10 +869,89 @@ def _runs(part: Any) -> int | None:
     return int(n) if isinstance(n, (int, float)) and not isinstance(n, bool) else None
 
 
+def _runs_word(n: int) -> str:
+    return f"{n} run" if n == 1 else f"{n} runs"
+
+
+#: What the paper says of runs per setting that give no spread, in place of the interval those runs give.
+NO_SPREAD_AT_ONE_RUN = "one run per setting gives no spread between runs"
+
+
+def _search_runs_text(short: dict[str, Any]) -> str:
+    """:func:`fewer_runs_text` for a search study (``limit: "search"``, from
+    :func:`core.optimise_search.runs_short_of_plan`): three sentences, the runs FI's ledger holds against the plan's
+    count, which design the settings are at with the runs the ledger holds for each group, and whether those runs give a
+    spread."""
+    ran, asked = _runs(short.get("to")), _runs(short.get("from"))
+    if ran is None or asked is None or ran >= asked:
+        return ""
+    most = (short.get("to") or {}).get("most")
+    most = int(most) if isinstance(most, int) and not isinstance(most, bool) and most > ran else ran
+    span = _runs_word(ran) if most == ran else f"{ran} to {most} runs"
+    lead = f"{span} per setting instead of the {asked} the plan asked for"
+    if short.get("below_plan_minimum") and isinstance(short.get("plan_minimum"), int):
+        lead += f", below the plan's minimum of {int(short['plan_minimum'])}"
+    case = short.get("case")
+    if case == "not_run":
+        body = (f"the settings were not run again at the best design found ({short.get('why') or 'it was not run'}); "
+                + ("each setting was run once, as in the search's coarse scan" if most == 1 else
+                   f"each setting has the coarse scan's {span}"))
+    elif case == "ran" and short.get("groups"):
+        runs, wanted, fit = short.get("runs"), short.get("asked"), short.get("fit")
+        reason = ""
+        if isinstance(fit, int) and isinstance(runs, int) and isinstance(wanted, int) and runs < wanted:
+            # only a record that kept what the time left fitted says why; never "fit" when that count did not fit
+            reason = (", as many as the time left after the search and its check fit" if fit >= runs else
+                      ", the fewest that give a spread between runs" if runs == 2 else
+                      ", as many as each design got in the search")
+        groups = short["groups"]
+        total = int(short.get("settings") or sum(int(g.get("settings") or 0) for g in groups))
+        # the reason is of the pass's runs: said once, of the first group the pass ran at a design it searched or named
+        said_for = next((i for i, g in enumerate(groups) if g.get("at") in ("best", "named")), None)
+        parts = []
+        for i, g in enumerate(groups):
+            k = int(g.get("settings") or 0)
+            low, high = g.get("fewest"), g.get("most")
+            each = ("" if low is None else
+                    f" with {_runs_word(low)}{'' if k == 1 else ' each'}" if low == high else f" with {low} to {high} runs")
+            why = f" ({g['why']})" if g.get("why") else ""
+            why_runs = reason if i == said_for else ""
+            if len(groups) == 1:
+                where = {"best": "run again at the best design found", "named":
+                         "run again at the design reported, one the plan names"}.get(g["at"])
+                comma = "," if each and g["at"] == "named" else ""
+                parts.append(f"each setting was {where}{comma}{each}{why_runs}" if where else
+                             f"each setting is at the starting design{why}{',' if each else ''}{each}")
+                continue
+            # the first part says of how many settings; the others only how many
+            many = f"{k} of the {total} settings" if i == 0 else f"{k}"
+            if g["at"] == "best":
+                parts.append(f"{many} {'was' if k == 1 else 'were'} run again at the best design found{each}{why_runs}")
+            elif g["at"] == "named":
+                parts.append(f"{many} {'is' if k == 1 else 'are'} at the design reported, one the plan names"
+                             f"{',' if each else ''}{each}{why_runs}")
+            else:
+                parts.append(f"{many} {'is' if k == 1 else 'are'} at the starting design{why}{',' if each else ''}{each}")
+        body = "; ".join(parts)
+    elif case == "ran":
+        body = f"each setting was run again at the best design found with {span}{'' if most == 1 else ' each'}"
+    else:  # no record of a pass at the best design (an older run)
+        body = ("each setting was run once, as in the search" if most == 1 else
+                f"each setting was run {ran} times, as in the search" if most == ran else
+                "each setting was run as in the search")
+    tail = (NO_SPREAD_AT_ONE_RUN if most == 1 else "a setting with 1 run has no spread between runs" if ran == 1 else
+            "the 95% interval those runs give was not known before the run")
+    return f"{lead}. {body[:1].upper()}{body[1:]}. {tail[:1].upper()}{tail[1:]}"
+
+
 def fewer_runs_text(reduced: dict[str, Any]) -> str:
     """What the paper must say of a run FI made smaller (``.fi/run_estimate.json`` ``reduced``): the runs per setting it
     ran against the plan's, why, whether that is below the plan's own minimum, and the 95% interval those runs give (or
-    that it was not known before the run). ``""`` when the record shows no fewer runs."""
+    that it was not known before the run; at one run per setting, that one run gives no spread). ``""`` when the record
+    shows no fewer runs. A search study's record (``limit: "search"``, :func:`_search_runs_text`) says instead which
+    design its settings are at and how many runs FI's ledger holds for them."""
+    if reduced.get("limit") == "search":
+        return _search_runs_text(reduced)
     ran, asked = _runs(reduced.get("to")), _runs(reduced.get("from"))
     if ran is None or asked is None or ran >= asked:
         return ""
@@ -878,7 +964,7 @@ def fewer_runs_text(reduced: dict[str, Any]) -> str:
         why = "so that the run fits the topic's time limit"
     else:
         why = "so that the run fits the time limit for one run"
-    said = f"{ran} runs per setting instead of the {asked} the plan asked for ({why})"
+    said = f"{_runs_word(ran)} per setting instead of the {asked} the plan asked for ({why})"
     if reduced.get("below_plan_minimum") and isinstance(reduced.get("plan_minimum"), (int, float)):
         said += f", below the plan's minimum of {int(reduced['plan_minimum'])}"
     elif (reduced.get("limit") == "topic" and reduced.get("plan_minimum") is None and not reduced.get("over_topic_limit")
@@ -886,10 +972,12 @@ def fewer_runs_text(reduced: dict[str, Any]) -> str:
         said += "; the plan states no fewest number of runs"
     precision = reduced.get("precision")
     if isinstance(precision, dict) and isinstance(precision.get("half_width"), (int, float)):
-        said += (f"; with {ran} runs per setting the 95% interval of {precision.get('metric') or 'the result'} is about "
+        said += (f"; with {_runs_word(ran)} per setting the 95% interval of {precision.get('metric') or 'the result'} is about "
                  f"±{float(precision['half_width']):g}"
                  + (f" against the plan's target of ±{float(precision['target']):g}"
                     if isinstance(precision.get("target"), (int, float)) else ""))
+    elif ran == 1:
+        said += f"; {NO_SPREAD_AT_ONE_RUN}"
     else:
         said += "; the 95% interval those runs give was not known before the run"
     return said
@@ -1357,12 +1445,9 @@ def _trial_counts(root: Path) -> tuple[str, str, str]:
     rows = _disclosure._ledger_rows(root)
     if not rows:
         return "", "", ""
-    planned, trials = rows
-    cells = sorted({cell for cell, _t in trials} | set(planned))
-    counts: dict[str, int] = {}
-    for c, _t in trials:
-        counts[c] = counts.get(c, 0) + 1
-    per = sorted(set(planned.values())) or sorted({counts.get(cell, 0) for cell in cells})
+    _planned, trials = rows
+    cells = sorted({cell for cell, _t in trials} | set(_planned))
+    per = sorted(set(_disclosure.runs_each_setting(root).values()))
     each = f"{per[0]:,}" if len(per) == 1 else f"{per[0]:,} to {per[-1]:,}"
     failed = max(0, sum(1 for status, _s in trials.values() if status == "failed") - _out_of_time(root))
     return each, f"{len(cells):,}", f"{failed:,}"

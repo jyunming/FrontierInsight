@@ -2253,19 +2253,28 @@ async def run_at_best(executor: Any, python: Any, quest_root: Path, module: str,
                       base_seed: int, timeout_s: int, env: dict[str, str] | None = None, log: Any = None,
                       at_once: int = 1, run_id: str = "", design: dict[str, Any] | None = None) -> dict[str, Any]:
     """Every setting of the coarse scan run again at the best design the search found for its alternative
-    (:func:`core.optimise_search.at_best_plan`), on seeds the search did not choose it on, with at least two runs each for
-    a simulation with randomness. It writes the trial record (``raw/trials.json``, ``raw/ledger.jsonl``) that the analysis,
-    FI's tables and the paper's numbers read, and FI's record of which design each row is at
-    (:data:`core.optimise_search.AT_BEST_RECORD`). When it does not finish in ``timeout_s`` the scan's own record (the
-    search's copy) is put back, and the record says the rows are at the starting design and why. Every way out writes
-    into the trial record which design each row ran at (:func:`stamp_design_from`). Returns the record."""
+    (:func:`core.optimise_search.at_best_plan`), on seeds the search did not choose it on. A simulation with randomness
+    gets the plan's ``runs_per_setting`` when the time left (``timeout_s``) fits that many runs per setting at the price
+    of a run in the search's own coarse scan, as many as fit when fewer, and never fewer than FI's own count: two runs, the
+    fewest that give a spread between runs, or the search's runs per design when higher
+    (:func:`core.optimise_search.settings_runs`, :func:`~core.optimise_search.rerun_price`,
+    :func:`~core.optimise_search.rerun_count`). The record keeps the count asked for (``asked``), the plan's fewest, the
+    runs per setting that fit (``fit``), the price of one run at every setting (``price_s``), the time left and, once the
+    pass finished, its settings' process times added up (``settings_s``, which a rerun of the delivered study needs as
+    well: :func:`core.rerun_check.time_allowed`). It writes the trial record (``raw/trials.json``,
+    ``raw/ledger.jsonl``) that the analysis, FI's tables and the paper's numbers read, and FI's record of which design each
+    row is at (:data:`core.optimise_search.AT_BEST_RECORD`). When it does not finish in ``timeout_s`` the scan's own
+    record (the search's copy) is put back, and the record says the rows are at the starting design and why. Every way out
+    writes into the trial record which design each row ran at (:func:`stamp_design_from`). Returns the record."""
     quest_root = Path(quest_root)
     block = _plan.normalize(block_of(protocol))[0] or block_of(protocol) or {}
     entry = _trials.study_entry(_trials.entries(quest_root / module))
     thresholds = protocol.get("thresholds") if isinstance(protocol.get("thresholds"), dict) else None
     seed = int(base_seed) + _search.AT_BEST_SEED_OFFSET
-    runs = max(2, int(block.get("runs_per_evaluation") or 1)) if entry == "run_trial" else 1
-    rec: dict[str, Any] = {"schema": _search.AT_BEST_SCHEMA, "done": False, "seed": seed, "runs": runs}
+    today, wanted, fewest = _search.settings_runs(protocol, block, entry)
+    runs = today
+    rec: dict[str, Any] = {"schema": _search.AT_BEST_SCHEMA, "done": False, "seed": seed, "runs": runs, "asked": wanted,
+                           "fewest": fewest}
 
     def put_scan_back() -> None:
         for name in _scan_names():
@@ -2299,16 +2308,16 @@ async def run_at_best(executor: Any, python: Any, quest_root: Path, module: str,
     cells, rows, why = _search.at_best_plan(summary, best, block)
     if why:
         return write({**rec, "why": why})
-    # Already done for these settings, these designs, this seed and these runs, and the trial record is still the one it
-    # wrote (the analysis is run again on a kept search, or repaired): kept, not run again.
-    inputs = _sha(json.dumps({"cells": cells, "seed": seed, "runs": runs}, sort_keys=True, default=str).encode("utf-8"))
+    # Already done for these settings, these designs, this seed and this ask, and the trial record is still the one it
+    # wrote (the analysis is run again on a kept search, or repaired): kept, not run again. This comes before the count is
+    # fitted to the time left, which differs on a re-entry.
+    inputs = _search.at_best_inputs(cells, seed, wanted)
     try:
         old = json.loads((quest_root / _search.AT_BEST_RECORD).read_text(encoding="utf-8"))
         written = _sha((quest_root / _trials.RAW_DIRNAME / _trials.SUMMARY_NAME).read_bytes())
     except (OSError, ValueError):
         old, written = None, ""
-    if (isinstance(old, dict) and old.get("done") and old.get("inputs") == inputs
-            and old.get("trials_sha256") == written):
+    if _search.at_best_kept(old, cells, seed, wanted, written):
         if log is not None:
             log.info("[optimise] every setting was already run again at the best design found, for these designs and "
                      "seeds: kept")
@@ -2322,6 +2331,17 @@ async def run_at_best(executor: Any, python: Any, quest_root: Path, module: str,
     if timeout_s < 1:
         put_scan_back()
         return write({**rec, "why": "no time was left after the search and its check"})
+    # The runs: the plan's count when the time left fits it at the price of a run in the search's own coarse scan (only
+    # when FI's record of that scan's wall time is this search's), as many as fit when fewer, never fewer than FI's own.
+    try:
+        search_key = json.loads((quest_root / RECORD).read_text(encoding="utf-8")).get("key")
+    except (OSError, ValueError, AttributeError):
+        search_key = None
+    price = _search.rerun_price(_run_facts.read(quest_root).get("trials_run"), len(cells), search_key)
+    fit = int(timeout_s // price) if price else None
+    runs = _search.rerun_count(today, wanted, fit)
+    rec = {**rec, "runs": runs, "fit": fit, "price_s": None if price is None else round(price, 2),
+           "left_s": int(timeout_s)}
     try:
         trial_run = await _trials.run_trials(
             executor, python, quest_root, module, {}, runs_per_setting=runs, base_seed=seed,
@@ -2330,13 +2350,21 @@ async def run_at_best(executor: Any, python: Any, quest_root: Path, module: str,
             kind="scan")
     except Exception as exc:  # noqa: BLE001 -- the tables then show the scan, and say so
         put_scan_back()
-        return write({**rec, "why": f"the run of the settings at the best design stopped ({type(exc).__name__})"})
+        if log is not None:
+            log.warning("[optimise] the run of the settings at the best design stopped on an error (%s)", type(exc).__name__)
+        return write({**rec, "why": "the run of the settings at the best design stopped on an error",
+                      "error": type(exc).__name__})
     ran = [c for c in trial_run.cells if getattr(c, "rows", None)]
     if len(ran) < len(cells) or any(getattr(c, "timed_out", False) for c in trial_run.cells):
         put_scan_back()
         return write({**rec, "why": f"the time left ran out after {len(ran)} of the {len(cells)} settings ran again"})
     rows = _keep_start_where_worse(quest_root, rows, block, log)
-    return write({**rec, "done": True, "rows": rows, "settings": len(cells), "inputs": inputs})
+    # The pass's own time, each setting's process added up (None when one has none): a rerun of the delivered study runs
+    # the pass one setting after another, so it needs this much too (core/rerun_check.py ``time_allowed``).
+    walls = [getattr(c, "wall_s", None) for c in trial_run.cells]
+    own = (round(float(sum(walls)), 2) if walls and all(isinstance(w, (int, float)) and not isinstance(w, bool)
+                                                         for w in walls) else None)
+    return write({**rec, "done": True, "rows": rows, "settings": len(cells), "inputs": inputs, "settings_s": own})
 
 
 class OptimisationRunner:
