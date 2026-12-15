@@ -510,10 +510,15 @@ def test_the_one_setting_worker_is_the_text_it_was_before_sharing_existed() -> N
     # It moves again for the capture's ``replace`` (a function of the model swapped for the one a file defines before the
     # study is loaded, which only a second-version known-answer run asks for), and only for that. It was b4fb608d..., and
     # the text without the audit lines was 98dba930...
+    # It moves again for the cell keeping apart the keys the code only tested with ``in`` (``Cell._tested``, the row's
+    # ``tested``) in core/in_run.py, and only for that. It was 7eae0c19..., and the text without the audit lines was
+    # 43db227e...
+    # It moves again for one clause of the ``Cell`` docstring naming ``tested`` (no code changed), and only for that. It
+    # was 3ab6f759..., and the text without the audit lines was b668c1c0...
     assert hashlib.sha256(trial_runner.HARNESS_SOURCE.encode("utf-8")).hexdigest() == (
-        "7eae0c1909ad36dba3c31f200df68abbadbf1a702a4c71b5773c162b3823c5e1")
+        "cd02a7b4724fb4cd758bc85c56143fc56cb996e2c9b4cdc0a0ff9a6a7c3579ed")
     assert hashlib.sha256(trial_runner._without_audit(trial_runner.HARNESS_SOURCE).encode("utf-8")).hexdigest() == (
-        "43db227e89de23c03d3414101c9db290d77890a8d07f24a47120b8556afbdc89")
+        "b5be8827b01521b8da945d4deffb94133e5cb38f7b595f891ac9206f341b4b42")
     assert trial_runner.GROUP_HARNESS_SOURCE != trial_runner.HARNESS_SOURCE and "members" in trial_runner.GROUP_HARNESS_SOURCE
 
 

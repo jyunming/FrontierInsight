@@ -215,8 +215,8 @@ def search(study):
 
     scanned = {}
 
-    def stamped(summary, rec):
-        return fi_search.design_from(summary, rec, block, study.get("results") or ())
+    def stamped(summary, rec, reads=None):
+        return fi_search.design_from(summary, rec, block, study.get("results") or (), design_reads=reads)
 
     def scan(grid, block=block, pool=False):
         # The scan's parts and what every evaluation goes through, as FI ran them (a part is not kept by JSON).
@@ -270,20 +270,29 @@ def search(study):
         reported = study.get("reported_check")
         at = dict(record, check=dict(reported)) if isinstance(reported, dict) else record
         cell_list, _rows, why = fi_search.at_best_plan(next(iter(scanned.values())), at, block)
+        reads = study.get("design_reads")
+        if not why and again.get("as_scanned"):
+            # FI's record showed the scan's runs read none of the design: FI ran the scan's own settings again, with no
+            # design swapped in and no revert (fi_search.design_ignored).
+            cell_list, _rows, why = fi_search.at_best_plan(next(iter(scanned.values())), record, block, as_scanned=True)
         if not why:
             summary = run_trials({"entry": entry, "cell_list": cell_list, "runs_per_setting": int(again["runs"]),
                                   "base_seed": int(again["seed"]), "paired": True,
                                   "thresholds": study.get("thresholds") or {},
                                   "in_each_run": block.get("in_each_run") or {}})
-            # A setting where the best design measured worse than the start keeps the scan's rows, as FI did.
-            summary, _rows, _ = fi_search.keep_start_where_worse(summary, next(iter(scanned.values())), _rows, block)
-            summary = stamped(summary, {"done": True, "rows": _rows})
+            # A setting where the best design measured worse than the start keeps the scan's rows, as FI did; not at an
+            # alternative whose rows read none of the design.
+            if not again.get("as_scanned"):
+                summary, _rows, _ = fi_search.keep_start_where_worse(summary, next(iter(scanned.values())), _rows, block,
+                                                                     skip=fi_search.unread_alternatives(reads))
+            summary = stamped(summary, {"done": True, "rows": _rows}, reads)
             (WORK / "raw" / "trials.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
-            print(f"[run] {fi_search.at_best_says(dict(again, done=True, rows=_rows))}", file=sys.stderr)
+            told = dict(again, done=True, rows=_rows, **({"design_reads": reads} if isinstance(reads, dict) else {}))
+            print(f"[run] {fi_search.at_best_says(told)}", file=sys.stderr)
     elif scanned and (WORK / "raw" / "trials.json").is_file():
         # FI did not run the settings again at the best design: its rows stay at the starting design, for FI's reason.
         summary = json.loads((WORK / "raw" / "trials.json").read_text(encoding="utf-8"))
-        summary = stamped(summary, {"done": False, "why": study.get("at_best_why") or ""})
+        summary = stamped(summary, {"done": False, "why": study.get("at_best_why") or ""}, study.get("design_reads"))
         (WORK / "raw" / "trials.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
     if not any(r["status"] == "ok" for r in outcome["rows"]):
         sys.exit("[run] no design produced a result: see the errors above")
@@ -646,6 +655,18 @@ def _study_of(code_dir: Path, protocol: dict[str, Any] | None, *, split: bool = 
             again = json.loads((code_dir.parent / _search.AT_BEST_RECORD).read_text(encoding="utf-8"))
         except (OSError, ValueError):
             again = None
+        # FI's record of which design variables the runs read: run.py stamps its rows from it as FI did, and skips the
+        # same reverts (core/optimise_search.py ``design_ignored``, ``unread_alternatives``).
+        # With no record of the pass, FI's record of what the code read is the search's own (``design_reads`` of its
+        # ``run.json``), as FI stamps its rows from it (core/optimise.py ``stamp_stored``).
+        reads = again.get("design_reads") if isinstance(again, dict) else None
+        if not isinstance(again, dict):
+            try:
+                reads = json.loads((code_dir.parent / _optimise.RECORD).read_text(encoding="utf-8")).get("design_reads")
+            except (OSError, ValueError, AttributeError):
+                reads = None
+        if isinstance(reads, dict):
+            study["design_reads"] = reads
         if isinstance(again, dict) and again.get("done"):
             study["at_best"] = {"seed": int(again["seed"]), "runs": int(again["runs"])}
             # The design FI's check reported when it is not the search's pick: FI ran the settings again at it. The
@@ -656,6 +677,8 @@ def _study_of(code_dir: Path, protocol: dict[str, Any] | None, *, split: bool = 
                                            if k in checked}
         elif isinstance(again, dict) and again.get("why"):
             study["at_best_why"] = str(again["why"])  # why the rows stay at the starting design (their design_from)
+        if isinstance(again, dict) and again.get("done") and again.get("as_scanned"):
+            study["at_best"]["as_scanned"] = True  # FI ran the scan's own settings again, no design swapped in
         compared = done.get("compared") if isinstance(done.get("compared"), dict) else {}
         if isinstance(compared.get("searches_that_fit"), int):
             study["searches_that_fit"] = compared["searches_that_fit"]

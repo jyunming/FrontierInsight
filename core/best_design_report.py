@@ -584,9 +584,10 @@ def search_account(quest_root: Path, block: dict[str, Any] | None, best: dict[st
     """The sentences that end the section's *How the search ran* paragraph, from FI's records only: the conditions the
     search held (:func:`held_conditions`), what it used of each run (its objective; every other result is the run's own),
     which design each setting ran at (``.fi/optimisation/at_best.json``, :func:`core.optimise_search.at_best_says`), and
-    which design variables the runs of the settings never read (``never_read``, only when the record holds it and is the
-    one the finished pass wrote). ``[]`` without a record of the search or without its block. ``best``: the search's
-    record, when the caller has it."""
+    which design variables the runs of the settings never read (every one when FI's record of what the code read shows the
+    runs ignored the design, :func:`core.optimise_search.design_never_read`, said once: not again after the sentence of
+    the pass that says so; else ``never_read``, only when the record holds it and is the one the finished pass wrote). ``[]`` without a record of the search or without its block.
+    ``best``: the search's record, when the caller has it."""
     root = Path(quest_root)
     best = best if isinstance(best, dict) else _read_json(root / _optimise.BEST_PATH)
     if not isinstance(best, dict) or not isinstance(block, dict):
@@ -621,13 +622,14 @@ def search_account(quest_root: Path, block: dict[str, Any] | None, best: dict[st
         trials = (root / _TRIALS).read_bytes()
     except OSError:
         trials = b""
-    recorded = set(_search.pass_never_read(rec, trials))
+    recorded = set(_search.design_never_read(rec, trials))
     never = [n for n in names if n in recorded]
     none_read = bool(names) and len(never) == len(names)
-    told_unused = False
+    told_unused = told_own = False
     if at_best_path.is_file():
         said.append(_search.at_best_says(rec, never))
         told_unused = _search.AT_BEST_NONE_READ in said[-1]
+        told_own = _search.AS_SCANNED_OWN in said[-1]  # the runs ignored the design: already said, not again
         rows = [r for r in (rec or {}).get("rows") or [] if isinstance(r, dict)] if (rec or {}).get("done") else []
         for axis, value, others in held:
             at_others = [r for r in rows if isinstance(r.get("cell"), dict)
@@ -635,7 +637,9 @@ def search_account(quest_root: Path, block: dict[str, Any] | None, best: dict[st
             if at_others and all(r.get("at") == "best" for r in at_others) and not none_read:
                 said.append(f"The settings at {axis} = {' and '.join(_fmt_value(o) for o in others)} were therefore "
                             f"given the design found at {axis} = {_fmt_value(value)}.")
-    if none_read:
+    if none_read and told_own:
+        pass
+    elif none_read:
         said.append(f"{_READ_SCOPE}; it lists all {len(names)} design variables FI's search set as never read in those "
                     f"runs ({', '.join(names)})." if told_unused else
                     f"{_READ_SCOPE}: those runs read none of the {len(names)} design variables FI's search set "

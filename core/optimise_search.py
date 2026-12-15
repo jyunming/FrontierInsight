@@ -3951,13 +3951,14 @@ def reported_design(check):
     return None, None
 
 
-def at_best_plan(summary, record, block):
+def at_best_plan(summary, record, block, as_scanned=False):
     """``(cells, rows, why)``: the settings of the coarse scan (``summary``, a ``fi.trials/v1`` record) to run again, each
     at the best design the search found for its alternative (``record``: the search's ``best_design.json``). ``rows``
     says for each cell its alternative, the design and ``at``: ``"best"``, or ``"start"`` with why (an alternative that
     was not searched, or one with no design that meets every limit, keeps the starting design, the baseline). ``why`` is
     not empty when nothing is run again: the scan maps the design itself (its rows are already at the designs it scanned),
-    or there is no scan."""
+    or there is no scan. ``as_scanned`` (FI's record shows the scan's runs read none of the design, :func:`design_ignored`):
+    the scan's own settings, with no design swapped in (:func:`_as_scanned_plan`)."""
     names = [str(v["name"]) for v in block["design_variables"]]
     base = dict(block["baseline"]["values"])
     top = [c for c in (summary or {}).get("cells") or [] if c.get("level") is None and isinstance(c.get("cell"), dict)]
@@ -3965,6 +3966,8 @@ def at_best_plan(summary, record, block):
         return [], [], "the study has no coarse scan"
     if any(not _alike(c["cell"].get(n), base.get(n)) for c in top for n in names):
         return [], [], SCAN_MAPS_DESIGN
+    if as_scanned:
+        return _as_scanned_plan(top, names, record)
     record = record if isinstance(record, dict) else {}
     best = record.get("best") if isinstance(record.get("best"), dict) else None
     levels = [p for p in ((record.get("compared") or {}).get("levels") or [])
@@ -4054,14 +4057,16 @@ def _mean_and_error(entry, name):
     return mean, spread + (max(abs(s) for s in se) if se else 0.0)
 
 
-def keep_start_where_worse(again, scan, rows, block):
+def keep_start_where_worse(again, scan, rows, block, skip=()):
     """``(again, rows, reverted)``: the trial record of the settings run again at the best design (``again``, a
     ``fi.trials/v1`` record) with each setting whose objective there is worse than the starting design's value at the same
     setting in the coarse scan (``scan``), by more than :data:`WORSE_BY_ERRORS` times their combined error, put back to the
     scan's entries (the setting's rows at the starting design); ``rows`` (from :func:`at_best_plan`) say so. The search
     chose its best on the search's own noisy values; a design that measures worse than the start on fresh runs is not the
     worst (or best) case found at that setting, the start is. ``reverted``: the keys of the entries taken out, each with
-    the key of the scan's entry put in its place."""
+    the key of the scan's entry put in its place. ``skip``: alternatives whose rows read none of the design
+    (:func:`unread_alternatives`): a value difference between two designs the rows never read is the seeds', so their
+    settings keep their rows."""
     objective = block.get("objective") or {}
     name = str(objective.get("quantity") or "")
     sign = -1.0 if str(objective.get("direction") or "").startswith("min") else 1.0
@@ -4081,7 +4086,7 @@ def keep_start_where_worse(again, scan, rows, block):
     reverted, rows = [], [dict(r) for r in rows]
     for entry in top(cells):
         row = next((r for r in rows if r.get("at") == "best" and _alike(r.get("cell"), entry["cell"])), None)
-        if row is None:
+        if row is None or any(_alike(row.get("alternative") or {}, s) for s in skip or ()):
             continue
         start = next((s for s in top(scan_cells) if set(s["cell"]) == set(entry["cell"]) and all(
             _alike(s["cell"][k], entry["cell"][k]) for k in entry["cell"] if k not in names)), None)
@@ -4187,7 +4192,8 @@ def runs_short_of_plan(root, protocol):
     (``limit: "search"``): the plan's count (``from``), the ledger's fewest and most (``to``), whether that is below the
     plan's minimum, and the case, from FI's record of the pass at the best design (:data:`AT_BEST_RECORD`):
     ``no_rerun`` (no record), ``not_run`` (with its recorded why) or ``ran`` (with ``runs``, ``asked`` and ``fit``, and
-    ``groups``: the record's rows grouped as :func:`at_best_says` groups them, best, named and each starting-design why,
+    ``groups``: the record's rows grouped as :func:`at_best_says` groups them, best, named and each starting-design why
+    (or one ``as_scanned`` group for a pass run as the scan ran it),
     each with the runs the ledger holds for its settings, joined by FI's own key of a setting). No runs are taken from the
     record's ``runs`` or from which design a row is at: only from the ledger."""
     from pathlib import Path
@@ -4218,16 +4224,20 @@ def runs_short_of_plan(root, protocol):
         if not rec.get("done"):
             return {**out, "case": "not_run", "why": str(rec.get("why") or "")}
         groups = {}
+        # A pass run as the coarse scan ran it (its scan's rows read none of the design, :func:`_as_scanned_plan`): one
+        # group of its own, never "at the starting design" or "at the best design".
+        scanned = bool(rec.get("as_scanned"))
         for row in rec.get("rows") or []:
             if not isinstance(row, dict) or not isinstance(row.get("cell"), dict):
                 continue
-            at = "start" if row.get("at") == "start" else "named" if row.get("named") else "best"
+            at = ("as_scanned" if scanned else "start" if row.get("at") == "start" else "named" if row.get("named")
+                  else "best")
             why = str(row.get("why") or "") if at == "start" else ""
             group = groups.setdefault((at, why), {"at": at, "why": why, "settings": 0, "runs": []})
             group["settings"] += 1
             if (n := counts.get(cell_key(row["cell"]))) is not None:
                 group["runs"].append(n)
-        order = {"best": 0, "named": 1, "start": 2}
+        order = {"best": 0, "named": 1, "start": 2, "as_scanned": 3}
         listed = sorted(groups.values(), key=lambda g: (order[g["at"]], -g["settings"]))
         fit = rec.get("fit")
         return {**out, "case": "ran", "runs": _whole_count(rec.get("runs")), "asked": _whole_count(rec.get("asked")),
@@ -4237,6 +4247,79 @@ def runs_short_of_plan(root, protocol):
                             "most": max(g["runs"]) if g["runs"] else None} for g in listed]}
     except Exception:  # noqa: BLE001 -- a record FI cannot read gives no item, never a wrong one
         return None
+
+
+# --- which design variables the runs read (FI's record, ``design_reads``) -------------------------------------------------
+
+#: Why every row of a pass run as the scan ran it is where it is (:func:`at_best_plan` with ``as_scanned``).
+AS_SCANNED_WHY = ("FI's record of what the code read shows the coarse scan's runs read none of the design variables, so "
+                  "the settings were run again as the coarse scan ran them")
+#: What :func:`at_best_says` ends with when the runs read none of the design variables while the search's own calls read
+#: some (:func:`design_ignored`).
+AS_SCANNED_OWN = ("FI's record of what the code read shows these runs read none of the design variables FI gave them, "
+                  "so their results are what the code computed on its own")
+
+
+def design_ignored(reads):
+    """Whether FI's record of what the code read (``reads``: ``design_reads`` of the search's ``run.json`` and of
+    :data:`AT_BEST_RECORD`) shows the runs of the settings ignored the design: every design variable is measurable and
+    unread in the coarse scan's rows, while the search's own calls took the value of at least one (else the design may
+    reach the code another way, and no claim is made). The pass's own rows, when it ran, withdraw the claim only when they
+    measurably took the value of one; a pass that cannot tell (a run failed or was cut short) adds nothing."""
+    if not isinstance(reads, dict):
+        return False
+    names = {str(n) for n in reads.get("names") or []}
+    if not names:
+        return False
+    scan = reads.get("scan")
+    if not (isinstance(scan, dict) and scan.get("measurable") and names <= {str(n) for n in scan.get("never") or []}):
+        return False
+    passed = reads.get("pass")
+    if isinstance(passed, dict) and passed.get("measurable") and names & {str(n) for n in passed.get("read") or []}:
+        return False
+    search = reads.get("search") if isinstance(reads.get("search"), dict) else {}
+    return bool(names & {str(n) for n in search.get("read") or []})
+
+
+def unread_alternatives(reads):
+    """The alternatives (each a ``level``) whose coarse-scan rows read none of the design variables, measurably
+    (``alternatives`` of ``reads``, FI's record of what the code read)."""
+    if not isinstance(reads, dict):
+        return []
+    names = {str(n) for n in reads.get("names") or []}
+    return [dict(a["alternative"]) for a in reads.get("alternatives") or []
+            if names and isinstance(a, dict) and isinstance(a.get("alternative"), dict) and a.get("measurable")
+            and names <= {str(n) for n in a.get("never") or []}]
+
+
+def design_never_read(rec, trials_bytes):
+    """The design variables FI says the runs of the settings never read: every one when FI's record of what the code read
+    shows they ignored the design (:func:`design_ignored`, ``design_reads`` of ``rec``); else, for a record without it or
+    where it makes no such claim, :func:`pass_never_read` as before."""
+    reads = rec.get("design_reads") if isinstance(rec, dict) else None
+    if design_ignored(reads):
+        return [str(n) for n in reads.get("names") or []]
+    return pass_never_read(rec, trials_bytes)
+
+
+def _as_scanned_plan(top, names, record):
+    """:func:`at_best_plan` for rows that read none of the design: each setting of the scan as it ran, at ``start`` (its
+    design is the scan's), with its alternative, and why."""
+    record = record if isinstance(record, dict) else {}
+    levels = [dict(p["level"]) for p in ((record.get("compared") or {}).get("levels") or [])
+              if isinstance(p, dict) and isinstance(p.get("level"), dict)]
+    cells, rows, seen = [], [], set()
+    for c in top:
+        cell = dict(c["cell"])
+        key = json.dumps(cell, sort_keys=True, default=str)
+        if key in seen:
+            continue
+        seen.add(key)
+        level = next((lv for lv in levels if all(_alike(cell.get(k), v) for k, v in lv.items())), {})
+        cells.append(cell)
+        rows.append({"cell": cell, "alternative": level, "design": {n: cell.get(n) for n in names}, "at": "start",
+                     "why": AS_SCANNED_WHY})
+    return cells, rows, ""
 
 
 def at_best_unread(rec, never_read=()):
@@ -4286,6 +4369,18 @@ def at_best_says(rec, never_read=()):
     if not isinstance(rec, dict):
         return ("Each setting is at the starting design (the baseline), as the coarse scan ran it, not at the best design "
                 "the search found.")
+    # The runs ignored the design (FI's record of what the code read, :func:`design_ignored`): said, never "at" a design.
+    if design_ignored(rec.get("design_reads")) and not rec.get("done"):
+        return ("Each setting is as the coarse scan ran it, not at the best design the search found: "
+                f"{rec.get('why') or 'it was not run again'}. {AS_SCANNED_OWN}, not at the starting design.")
+    if rec.get("done") and rec.get("as_scanned"):  # run as the coarse scan ran them (:func:`_as_scanned_plan`)
+        runs = int(rec.get("runs") or 1)
+        each = f"The settings were run again as the coarse scan ran them ({runs} run{'' if runs == 1 else 's'} each)"
+        if design_ignored(rec.get("design_reads")):
+            return f"{each}: {AS_SCANNED_OWN}, not at the starting design or at the best design found."
+        # The pass's own runs took the value of a design variable: the claim is withdrawn, the way they ran is said.
+        return (f"{each}, not at the best design the search found: FI's record of what the code read shows the coarse "
+                "scan's runs read none of the design variables FI gave them, so no design was swapped in.")
     if not rec.get("done"):
         return ("Each setting is at the starting design (the baseline), as the coarse scan ran it, not at the best design "
                 f"the search found: {rec.get('why') or 'it was not run again'}.")
@@ -4395,17 +4490,20 @@ def _design_entry(at, *, alternative=None, why="", results=(), named=False, chec
     return entry
 
 
-def design_from(summary, rec, block, results=()):
+def design_from(summary, rec, block, results=(), design_reads=None):
     """``summary`` (a ``fi.trials/v1`` record) with each entry stamped :data:`DESIGN_FROM`: which design it ran at, from
     FI's records only. In order: the code read none of the design variables (``never_read`` holds every one) -> ``code``;
     the pass at the best design (``rec``, :data:`AT_BEST_RECORD`; ``None`` before it) did not run and the scan maps the
     design itself -> ``scanned``; a finished pass -> its row's ``best`` (with its alternative) or ``start`` (with why);
     else ``start``, with the pass's reason. ``says`` is the row's words (:func:`design_says`); ``results`` the results the
-    search watches, the only ones those words go after. A per-value record takes its setting's. Pure: a new record."""
+    search watches, the only ones those words go after. A per-value record takes its setting's. ``code`` also when FI's
+    record of what the code read (``design_reads``, else the one ``rec`` carries) shows the runs ignored the design
+    (:func:`design_ignored`), whether or not the pass finished. Pure: a new record."""
     names = [str(v["name"]) for v in (block or {}).get("design_variables") or [] if isinstance(v, dict) and "name" in v]
     cells = [dict(c) if isinstance(c, dict) else c for c in (summary or {}).get("cells") or []]
     rec = rec if isinstance(rec, dict) else None
     never = {str(n) for n in (summary or {}).get("never_read") or []}
+    ignored = design_ignored(design_reads if isinstance(design_reads, dict) else (rec or {}).get("design_reads"))
     done = bool(rec and rec.get("done"))
     maps = False
     if not done:
@@ -4416,7 +4514,7 @@ def design_from(summary, rec, block, results=()):
     rows = [r for r in (rec or {}).get("rows") or [] if isinstance(r, dict)] if done else []
 
     def entry_of(cell):
-        if names and all(n in never for n in names):
+        if ignored or (names and all(n in never for n in names)):
             return _design_entry("code", results=results)
         if maps or (rec and not done and rec.get("why") == SCAN_MAPS_DESIGN):
             return _design_entry("scanned", results=results)

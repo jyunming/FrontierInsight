@@ -917,7 +917,7 @@ async def baseline_answer(executor: Any, python: Any, quest_root: Path, module: 
     try:
         answer, _stderr, load_error = await _optimise._evaluate(
             executor, python, Path(quest_root), module, entry, _search.cell_of(block, dict(baseline)), runs=1,
-            base_seed=0, timeout_s=timeout_s, env=env, thresholds=thresholds, name="small_run_baseline",
+            base_seed=0, timeout_s=timeout_s, env=env, thresholds=thresholds, name=_optimise.BASELINE_EVAL_NAME,
             in_each_run=_search.in_each_run(block) or None)
     except (OSError, KeyError, TypeError, ValueError):
         return None

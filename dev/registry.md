@@ -339,8 +339,9 @@ same PR that adds, splits or renames one.
   `search_account` (FI's own account of its search, which ends the section's "How the search ran" paragraph: the
   conditions it held, `held_conditions`, from the record's `compared.conditions`; what it used of each run; the design
   each setting ran at, `optimise_search.at_best_says(rec, never_read)`; which design variables the runs of the settings
-  never read, `optimise_search.pass_never_read`: `never_read` of `raw/trials.json` only when the finished pass at the
-  best design wrote it, by its `trials_sha256`, a record that covers those runs and not the search's own evaluations),
+  never read, `optimise_search.design_never_read`: every one when `design_ignored(rec["design_reads"])`, else
+  `pass_never_read`: `never_read` of `raw/trials.json` only when the finished pass at the best design wrote it, by its
+  `trials_sha256`, a record that covers those runs and not the search's own evaluations),
   `account_parts` / `account_note` (the same sentences for `write_note`, the analyze FI notes,
   `engine_base._search_account_part` in the claim check and the review; with `PLAN_TEXT_NOTE`, or `PLAN_TEXT_NOTE_ALONE`
   without an account, when `block_adopted`: `adopted` in `.fi/search_block_asked.json` or `.fi/drafted_search_asked.json`,
@@ -500,9 +501,27 @@ same PR that adds, splits or renames one.
   ledger says FI called only `run_cell`, as `run_manifest.once_per_setting` excuses; groups the record's rows as
   `at_best_says` does and joins them to the ledger by `trial_runner.cell_key`). The sizing's reserve for the pass (`run_checks`, `again`) stays at FI's
   own count.
+- Which design variables the runs read — `design_reads`, FI's record of it: `core/in_run.py::Cell` keeps the keys the
+  code only tested with `in` apart (the row's `tested`; `read` stays the union), `core/trial_runner.py::design_read_facts`
+  (rows -> `{measurable, read, never, why}` over the design variables, value reads only, no varied filter; `cell_rows`
+  marks trials a setting did not record), `core/optimise.py::design_reads_of` (written into the search's `run.json`: the
+  coarse scan's rows, the search's own calls collected through `_evaluate(reads=...)` / `evaluate_many` /
+  `EvaluationPool`, the small run's baseline evaluation `BASELINE_EVAL_NAME`, and per compared alternative), carried by
+  `run_at_best` into every exit of `at_best.json` (with `pass`, the pass's own rows, once it ran) and by `code_project`
+  into `study.json`. The rule is `core/optimise_search.py::design_ignored` (every design variable measurable and unread in
+  the scan's rows, not measurably read by the pass's rows, and read by at least one search call, the evaluations run
+  again after a repair included): then `at_best_plan(..., as_scanned=True)` runs the
+  scan's own settings (`_as_scanned_plan`, whatever design `reported_design` gives, rows at `start` with
+  `AS_SCANNED_WHY`), no revert, `at_best.json`
+  `as_scanned`, and `at_best_says` says so (an `as_scanned` record is always said as run as the coarse scan ran it,
+  with the claim only while `design_ignored` holds); `unread_alternatives` lists alternatives whose scan rows read
+  none of the design, which `keep_start_where_worse(..., skip=)` leaves as they ran. `results_by_setting.design_note`
+  with no `at_best.json` reads `run.json`'s `design_reads`, as `stamp_stored` does (and `code_project._study_of`
+  for run.py); `run_search` drops `at_best.json`
+  with the scan copy when it runs its own scan.
 - Which design a search study's row ran at — one record, `design_from` on each entry of `raw/trials.json` and each
-  line of `raw/ledger.jsonl`: written by `core/optimise_search.py::design_from` (pure; order: `never_read` holds every
-  design variable -> `code`; the scan maps the design -> `scanned`; a finished pass at the best design -> its row's `best`
+  line of `raw/ledger.jsonl`: written by `core/optimise_search.py::design_from` (pure; order: `design_ignored` of the
+  record's or the given `design_reads`, or `never_read` holds every design variable -> `code`; the scan maps the design -> `scanned`; a finished pass at the best design -> its row's `best`
   or `start`; else `start` with the pass's reason) and `design_ledger_lines`, stamped by `core/optimise.py::stamp_design_from`
   (the coarse scan before its copy is taken; every way out of `run_at_best`, its kept path included, before
   `trials_sha256`), by `optimise.stamp_stored` (a record an earlier FI wrote, stamped from `at_best.json` at the start of

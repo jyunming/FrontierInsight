@@ -907,7 +907,7 @@ def _search_runs_text(short: dict[str, Any]) -> str:
         groups = short["groups"]
         total = int(short.get("settings") or sum(int(g.get("settings") or 0) for g in groups))
         # the reason is of the pass's runs: said once, of the first group the pass ran at a design it searched or named
-        said_for = next((i for i, g in enumerate(groups) if g.get("at") in ("best", "named")), None)
+        said_for = next((i for i, g in enumerate(groups) if g.get("at") in ("best", "named", "as_scanned")), None)
         parts = []
         for i, g in enumerate(groups):
             k = int(g.get("settings") or 0)
@@ -918,8 +918,10 @@ def _search_runs_text(short: dict[str, Any]) -> str:
             why_runs = reason if i == said_for else ""
             if len(groups) == 1:
                 where = {"best": "run again at the best design found", "named":
-                         "run again at the design reported, one the plan names"}.get(g["at"])
-                comma = "," if each and g["at"] == "named" else ""
+                         "run again at the design reported, one the plan names",
+                         "as_scanned": ("run again as the coarse scan ran it (the coarse scan's runs read none of "
+                                        "the design variables FI gave them)")}.get(g["at"])
+                comma = "," if each and g["at"] in ("named", "as_scanned") else ""
                 parts.append(f"each setting was {where}{comma}{each}{why_runs}" if where else
                              f"each setting is at the starting design{why}{',' if each else ''}{each}")
                 continue

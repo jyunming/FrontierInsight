@@ -33,7 +33,8 @@ class Cell(dict):
     remembers which settings the code asked for. FI's harness hands it to ``run_trial`` / ``run_cell`` and writes what it
     recorded into the trial's row (:func:`cell_reads`).
 
-    ``read``: names asked for that the cell has (``cell[n]``, ``cell.get(n)``, ``n in cell``). ``unknown``: names asked for
+    ``read``: names asked for that the cell has (``cell[n]``, ``cell.get(n)``, ``n in cell``); ``tested``: those of them
+    only ever tested with ``n in cell``, whose value the code never took. ``unknown``: names asked for
     that it has not (a misspelt key, a default for a setting the plan does not give). ``whole``: the code took the cell
     as a whole (iterated it, ``dict(cell)``, ``**cell``, ``.items()``, copied, pickled, printed or serialised it): which keys it
     used cannot then be told, and a record that says so makes no claim about unread settings. A C extension that reads
@@ -45,6 +46,10 @@ class Cell(dict):
         dict.__init__(self, *args, **kwargs)
         self._asked = set()
         self._unknown = set()
+        # The keys whose value the code took, apart from those it only tested with ``in``: a key that is only ever tested
+        # for being there is not a value the code used (``cell_reads``' ``tested``).
+        self._valued = set()
+        self._tested = set()
         self._whole = False
         if not Cell._yaml_taught and "yaml" in sys.modules:
             Cell._teach_yaml()
@@ -66,9 +71,15 @@ class Cell(dict):
         except Exception:  # noqa: BLE001 - a yaml module that is not PyYAML: nothing to teach
             pass
 
-    def _note(self, key):
+    def _note(self, key, tested=False):
         try:
-            (self._asked if dict.__contains__(self, key) else self._unknown).add(str(key))
+            there = dict.__contains__(self, key)
+            (self._asked if there else self._unknown).add(str(key))
+            if there and not tested:
+                self._valued.add(str(key))
+                self._tested.discard(str(key))
+            elif there and str(key) not in self._valued:
+                self._tested.add(str(key))
         except TypeError:  # an unhashable key
             pass
 
@@ -81,7 +92,7 @@ class Cell(dict):
         return dict.get(self, key, default)
 
     def __contains__(self, key):
-        self._note(key)
+        self._note(key, tested=True)
         return dict.__contains__(self, key)
 
     def setdefault(self, key, default=None):
@@ -134,9 +145,11 @@ class Cell(dict):
 
 
 def cell_reads(cell):
-    """What the code asked of a :class:`Cell`, as the fields of a trial's row."""
+    """What the code asked of a :class:`Cell`, as the fields of a trial's row. ``read`` is every key asked for, however;
+    ``tested`` (only when there is one) the keys of it the code only ever tested with ``in``, never taking their value."""
+    tested = sorted(getattr(cell, "_tested", ()))
     return {"read": sorted(getattr(cell, "_asked", ())), "unknown_reads": sorted(getattr(cell, "_unknown", ())),
-            "read_all": bool(getattr(cell, "_whole", False))}
+            "read_all": bool(getattr(cell, "_whole", False)), **({"tested": tested} if tested else {})}
 
 
 def fmt(value):
