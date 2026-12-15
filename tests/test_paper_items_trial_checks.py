@@ -10,7 +10,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
-from core import frozen_protocol, optimise, paper_facts, quality_report, trial_checks
+from core import frozen_protocol, optimise, paper_facts, quality_report, trial_checks, trial_runner
 
 
 def _root(tmp_path: Path, runs: int | None = 20) -> Path:
@@ -33,7 +33,9 @@ def _ledger(root: Path, statuses: dict[str, list[str]]) -> None:
     rows = []
     for cell, sts in statuses.items():
         rows.append({"event": "planned", "cell": cell, "trials": len(sts)})
-        rows += [{"event": "trial", "cell": cell, "trial": t, "seed": 100 + t, "status": s} for t, s in enumerate(sts)]
+        # "late": a trial the time limit cut off, which FI's ledger records as failed with its reason (OUT_OF_TIME)
+        rows += [{"event": "trial", "cell": cell, "trial": t, "seed": 100 + t, "status": "failed" if s == "late" else s,
+                  **({"reason": trial_runner.OUT_OF_TIME} if s == "late" else {})} for t, s in enumerate(sts)]
     (root / "raw").mkdir(parents=True, exist_ok=True)
     (root / "raw" / "ledger.jsonl").write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
 
@@ -41,17 +43,21 @@ def _ledger(root: Path, statuses: dict[str, list[str]]) -> None:
 def test_trials_the_time_limit_cut_off_are_not_called_failed(tmp_path: Path) -> None:
     root = _root(tmp_path)
     # FI's ledger records a trial the time limit cut off as failed; the check keeps them apart.
-    _ledger(root, {"n=5": ["ok", "ok", "ok", "failed"], "n=10": ["ok", "ok", "failed", "failed"]})
+    _ledger(root, {"n=5": ["ok", "ok", "ok", "failed"], "n=10": ["ok", "ok", "late", "late"]})
     _checks(root, {"out_of_time": [{"key": "n=10", "planned": 4, "trials": 2}]})
     [item] = _items(root, paper_facts.FAILED_TRIALS)
     assert item.sentence == ("1 of 8 trials failed; their results are not in the reported numbers; 2 trials were not run "
                              "because the study's time limit ran out.")
     assert paper_facts._trial_counts(root)[2] == "1"
     # every one of them cut off by the time limit: none is called failed
-    _ledger(root, {"n=5": ["ok", "ok", "ok", "ok"], "n=10": ["ok", "ok", "failed", "failed"]})
+    _ledger(root, {"n=5": ["ok", "ok", "ok", "ok"], "n=10": ["ok", "ok", "late", "late"]})
     [item] = _items(root, paper_facts.FAILED_TRIALS)
     assert item.sentence == "2 trials were not run because the study's time limit ran out."
     assert paper_facts._trial_counts(root)[2] == "0"
+    # one trial cut off is said in the singular (a short pass at the best design usually cuts off one or two)
+    _ledger(root, {"n=5": ["ok", "ok", "ok", "ok"], "n=10": ["ok", "ok", "ok", "late"]})
+    [item] = _items(root, paper_facts.FAILED_TRIALS)
+    assert item.sentence == "1 trial was not run because the study's time limit ran out."
 
 
 def test_intervals_not_measured_against_the_truth_are_an_item_with_the_reason(tmp_path: Path) -> None:

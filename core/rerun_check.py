@@ -1091,9 +1091,13 @@ async def _run_designs(executor: Any, python: Path | str, quest_root: Path, base
         return mode, None, "FI has no ledger of the delivered search's trials to run them again from", 0.0, False
     cells = {c["key"]: c for c in delivered.get("cells") or []
              if isinstance(c, dict) and isinstance(c.get("key"), str) and isinstance(c.get("cell"), dict)}
-    cut = ledger.cut_settings()
-    # a design some of whose trials the delivered run's time limit cut off is not sampled: alone it would run them all
-    order = [k for k in ledger.planned if k in cells and k not in cut and not ledger.cut.get(k)]
+    # The trials each design ran: a design some of whose trials the delivered run's time limit cut off is evaluated with
+    # the trials that ran, when those are its first ones (as a pass at the best design the time cut short leaves them):
+    # alone, with every planned trial, its numbers would differ for that reason only. One whose cut trials are not its last
+    # is not sampled, nor one cut off whole.
+    ran = {k: n - len(ledger.cut.get(k, ())) for k, n in ledger.planned.items()
+           if ledger.cut.get(k, set()) == set(range(n - len(ledger.cut.get(k, ())), n))}
+    order = [k for k in ledger.planned if k in cells and ran.get(k, 0) > 0]
     picked = _design_order(base_root, block, order, sample, cells)
     if len(picked) < sample:
         return mode, None, "FI could not spread a sample over the designs the delivered search evaluated", 0.0, False
@@ -1126,8 +1130,8 @@ async def _run_designs(executor: Any, python: Path | str, quest_root: Path, base
     thresholds = delivered.get("thresholds") if isinstance(delivered.get("thresholds"), dict) else None
     at_once = max(1, int(_run_facts.settings_at_once(base_root) or 1))  # as many at once as the delivered run had, else one
     groups: dict[int, list[str]] = {}
-    for key in picked:  # designs planned with as many trials run together (a search's check runs may have more)
-        groups.setdefault(int(ledger.planned[key]), []).append(key)
+    for key in picked:  # designs with as many trials that ran, run together (a search's check runs may have more)
+        groups.setdefault(int(ran[key]), []).append(key)
     ran_cells: list[Any] = []
     seen: list[Any] = []
     for trials_each, keys in groups.items():
@@ -1155,6 +1159,13 @@ async def _run_designs(executor: Any, python: Path | str, quest_root: Path, base
     if ran_cells and not any(r.get("status") == "ok" for c in ran_cells for r in c.rows):
         reason = next((str(r.get("reason")) for c in ran_cells for r in c.rows if r.get("reason")), "every trial failed")
         return mode, None, f"the repaired code did not run to the end (no trial ran: {reason[:300]})", secs, True
+    # a trial the delivered run's time limit cut off is recorded as it was cut off there (as :func:`_run_like_main` does)
+    for cell_run in ran_cells:
+        lost = sorted(ledger.cut.get(cell_run.key, set()))
+        cell_run.rows = list(cell_run.rows) + [
+            {"trial": t, "seed": ledger.seeds.get((cell_run.key, t)), "status": "failed", "reason": _tr.OUT_OF_TIME}
+            for t in lost]
+        cell_run.planned = max(int(cell_run.planned or 0), int(ledger.planned.get(cell_run.key, 0)))
     trials = root / "raw" / "trials.json"
     trials.parent.mkdir(parents=True, exist_ok=True)
     summary = spliced(delivered, _tr.summary_of(ran_cells, thresholds), set(picked))

@@ -485,3 +485,55 @@ async def test_the_pass_at_the_best_design_records_its_own_time(tmp_path: Path) 
     _timed(root, 1.0)
     rec = await _again(root, protocol, 300)
     assert rec["done"] is True and isinstance(rec.get("settings_s"), float) and rec["settings_s"] > 0, rec
+
+
+def test_the_pass_count_is_unchanged_by_keeping_a_short_pass() -> None:
+    """Known negative: the count a pass asks for is FI's floor when the price fits fewer (keeping finished runs changes
+    which runs are kept, not how many are asked for)."""
+    assert osearch.rerun_count(2, 6, 1) == 2 and osearch.rerun_count(2, 6, 0) == 2
+
+
+def test_the_fewer_runs_item_reads_the_runs_a_short_pass_kept(tmp_path: Path) -> None:
+    """A pass the time cut short at one setting: the "fewer runs" item and the run counts read the runs that ran (1 to 2),
+    not the runs planned (2 everywhere)."""
+    from core import disclosure, trial_runner
+
+    root = tmp_path / "quest"
+    (root / "raw").mkdir(parents=True)
+    rows = []
+    for cell, kept in (("scale=1", 2), ("scale=2", 1), ("scale=3", 2)):
+        rows.append({"event": "planned", "run_id": "", "cell": cell, "trials": 2, "entry": "run_trial"})
+        for t in range(2):
+            rows.append({"event": "trial", "run_id": "", "cell": cell, "trial": t, "seed": t,
+                         "status": "ok" if t < kept else "failed",
+                         **({} if t < kept else {"reason": trial_runner.OUT_OF_TIME})})
+    (root / "raw" / "ledger.jsonl").write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
+    assert disclosure.runs_each_setting(root) == {"scale=1": 2, "scale=2": 1, "scale=3": 2}
+    short = osearch.runs_short_of_plan(root, {"runs_per_setting": 2, "optimisation": _block(grid=GRID)})
+    assert short is not None and short["to"] == {"runs_per_setting": 1, "most": 2}, short
+    # with FI's record of the short pass, the item carries the pass's own why of the runs the time cut off
+    rows = [{"cell": {"scale": s}, "alternative": {}, "design": {}, "at": "best"} for s in (1, 2, 3)]
+    (root / osearch.AT_BEST_RECORD).parent.mkdir(parents=True, exist_ok=True)
+    (root / osearch.AT_BEST_RECORD).write_text(json.dumps({
+        "done": True, "runs": 2, "asked": 2, "fit": 1, "rows": rows,
+        "why": "the time left cut off the second run at 1 of the 3 settings"}), encoding="utf-8")
+    short = osearch.runs_short_of_plan(root, {"runs_per_setting": 2, "optimisation": _block(grid=GRID)})
+    assert short["case"] == "ran" and short["why"] == "the time left cut off the second run at 1 of the 3 settings", short
+
+
+
+def test_a_group_the_time_cut_short_is_not_given_the_reason_of_the_count_asked() -> None:
+    """The pass asked for 2 runs (the fewest that give a spread) and the time cut one setting to 1: the group's runs are a
+    range, and the reason of the count asked is not said of it; a group with one count keeps it (known negative)."""
+    short = {"limit": "search", "from": {"runs_per_setting": 4}, "to": {"runs_per_setting": 1, "most": 2}, "settings": 3,
+             "case": "ran", "runs": 2, "asked": 4, "fit": 1,
+             "groups": [{"at": "best", "why": "", "settings": 3, "fewest": 1, "most": 2}]}
+    said = paper_facts.fewer_runs_text(short)
+    assert "with 1 to 2 runs" in said and "the fewest that give a spread" not in said, said
+    # the pass's own why of the range is said in its place (the review: no reason at all was given for the 1-run settings)
+    cut = {**short, "why": "the time left cut off the second run at 1 of the 3 settings"}
+    assert ("each setting was run again at the best design found with 1 to 2 runs (the time left cut off the second run "
+            "at 1 of the 3 settings)") in paper_facts.fewer_runs_text(cut).lower(), paper_facts.fewer_runs_text(cut)
+    whole = {**short, "to": {"runs_per_setting": 2, "most": 2},
+             "groups": [{"at": "best", "why": "", "settings": 3, "fewest": 2, "most": 2}]}
+    assert "with 2 runs each, the fewest that give a spread between runs" in paper_facts.fewer_runs_text(whole)

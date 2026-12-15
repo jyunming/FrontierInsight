@@ -499,3 +499,48 @@ def test_the_writer_is_given_the_account(tmp_path: Path, monkeypatch: pytest.Mon
     asyncio.run(eng._node_write({"topic": "t", "title": "t", "iteration": 0}))  # type: ignore[arg-type]
     note = json.dumps(report.account_note(root))[1:-1]
     assert prompts and any(note in p for p in prompts)
+
+
+def test_a_pass_the_time_cut_short_says_which_runs_it_cut_off() -> None:
+    each = {f"s{k}": 2 for k in range(6)}
+    rec = {**_at_best(), "runs": 2, "runs_each": each}
+    plain = search.at_best_says(rec)
+    assert plain == ("Each setting was run again at the best design the search found for its alternative (2 runs each, "
+                     "on seeds the search did not use)."), "known negative: every setting got its runs, word for word"
+    assert search.at_best_says({**rec, "runs_each": None}) == plain, "an older record without the count"
+    ragged = search.at_best_says({**rec, "runs_each": {**each, "s1": 1, "s4": 1}})
+    assert ragged == ("Each setting was run again at the best design the search found for its alternative (2 runs each, "
+                      "on seeds the search did not use; 1 run at 2 of the 6 settings: the time left cut off the second).")
+    every = search.at_best_says({**rec, "runs_each": {k: 1 for k in each}})
+    assert "(1 run each of the 2 asked, on seeds the search did not use; the time left cut off the second)" in every
+    asked = search.at_best_says({**rec, "runs": 3, "runs_each": {**{k: 2 for k in each}, "s2": 1}})
+    assert ("(2 runs each of the 3 asked, on seeds the search did not use; 1 run at 1 of the 6 settings: the time left "
+            "cut off the rest)") in asked, "the count asked is said when no setting got it"
+    gone = search.at_best_says({**rec, "runs_each": {**each, "s5": 0}})
+    assert "(2 runs each, on seeds the search did not use)" in gone, "a setting with no run is said in the start list"
+
+
+def test_settings_at_the_start_among_settings_at_the_best_design_are_counted_with_every_why() -> None:
+    """A study with no alternatives where the time cut off every run of one setting: the start list names "1 of the 3
+    settings", not "every setting" (which said all three were at the start, after saying all were at the best design);
+    and an alternative with two whys keeps both (the first one alone was kept), each with its count."""
+    rows = [{"cell": {"airflow": a}, "alternative": {}, "design": {"fin": 1.0}, "at": "best"} for a in (1.0, 2.0)]
+    rows.append({"cell": {"airflow": 3.0}, "alternative": {}, "design": {"fin": 0.0}, "at": "start",
+                 "why": search.AT_BEST_NONE_RAN})
+    says = search.at_best_says({"done": True, "runs": 2, "rows": rows})
+    assert says.endswith(f"instead: 1 of the 3 settings ({search.AT_BEST_NONE_RAN})."), says
+    every = [{**r, "at": "start", "why": "it was not searched"} for r in rows]
+    assert search.at_best_says({"done": True, "runs": 2, "rows": every}).endswith(
+        "instead: every setting (it was not searched)."), "known negative: every row at the start"
+    alt = _at_best()
+    alt["rows"][0].update(at="start", why=search.WORSE_THAN_START)
+    alt["rows"][2].update(at="start", why=search.AT_BEST_NONE_RAN)
+    alt["rows"][4].update(at="start", why=search.AT_BEST_NONE_RAN)
+    says = search.at_best_says(alt)
+    assert (f"instead: coating = bare at 1 of its 3 settings ({search.WORSE_THAN_START}); coating = bare at 2 of its 3 "
+            f"settings ({search.AT_BEST_NONE_RAN})") in says, says
+    one = _at_best()
+    one["rows"][0].update(at="start", why=search.WORSE_THAN_START)
+    one["rows"][2].update(at="start", why=search.WORSE_THAN_START)
+    assert search.at_best_says(one).endswith(f"instead: coating = bare ({search.WORSE_THAN_START})."), (
+        "known negative: one why for an alternative is said as before, word for word")

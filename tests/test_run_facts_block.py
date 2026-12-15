@@ -200,9 +200,16 @@ def test_singular_settings(tmp_path: Path) -> None:
 
 
 def test_trials_cut_off_by_the_time_limit_are_said_beside_no_failure(tmp_path: Path) -> None:
+    from core import trial_runner
+
     root = _quest(tmp_path, None, settings=2, per=3, failed=3)
     (root / ".fi" / "trial_checks.json").write_text(json.dumps({"out_of_time": [{"key": "gain=0", "planned": 3, "trials": 3}]}),
                                                     encoding="utf-8")
+    # FI's ledger records each trial the time limit cut off as failed, with its reason (OUT_OF_TIME)
+    path = root / "raw" / "ledger.jsonl"
+    rows = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line]
+    path.write_text("\n".join(json.dumps({**r, "reason": trial_runner.OUT_OF_TIME} if r.get("status") == "failed" else r)
+                              for r in rows) + "\n", encoding="utf-8")
     text = pf.run_facts_text(root)
     assert "No trial failed; 3 were cut off by the time limit." in text
 

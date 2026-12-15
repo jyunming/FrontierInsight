@@ -301,3 +301,405 @@ def test_a_setting_where_the_best_design_measures_worse_than_the_start_keeps_the
     low = _block(grid={"scale": [1.0, 2.0, 3.0]})  # the toy's own objective is minimised
     _kept, _rows, back = osearch.keep_start_where_worse(again, scan, rows, low)
     assert [k for k, _ in back] == ["b2"]
+
+
+# ---- a pass the time left cut short keeps the runs that finished ----------------------------------------------------
+
+
+class CutExecutor:
+    """Runs each process as :class:`LocalExecutor` does, then, for a setting of the pass that ``keep`` names (by its
+    ``scale``: how many of its runs finished), drops the rows of its later runs and reports the process stopped at its
+    time limit: what a setting the time left cut off leaves."""
+
+    def __init__(self, keep: dict[float, int], only_away_from_start: bool = False) -> None:
+        self.keep, self.inner, self.away = keep, LocalExecutor(), only_away_from_start
+
+    async def execute(self, cmd: list[str], *, cwd: Path, timeout_s: int, env: dict[str, str] | None = None):
+        from core.execution import ExecutionResult
+
+        try:
+            spec = json.loads((Path(cwd) / cmd[2]).read_text(encoding="utf-8"))
+        except (IndexError, OSError, ValueError):
+            spec = None
+        result = await self.inner.execute(cmd, cwd=cwd, timeout_s=timeout_s, env=env)
+        cell = ((spec or {}).get("cell") or {}) if isinstance(spec, dict) else {}
+        keep = self.keep.get(cell.get("scale"))
+        if self.away and cell.get("x", 0.0) == 0.0:  # only the pass's settings, at the best design, are cut
+            keep = None
+        if keep is None:
+            return result
+        out = Path(cwd) / cmd[3]
+
+        def kept(line: str) -> bool:
+            try:
+                row = json.loads(line)
+            except ValueError:
+                return True
+            return not (isinstance(row, dict) and isinstance(row.get("trial"), int) and row["trial"] >= keep)
+
+        out.write_text("".join(line + "\n" for line in out.read_text(encoding="utf-8").splitlines() if kept(line)),
+                       encoding="utf-8")
+        return ExecutionResult(-1, result.stdout, result.stderr, result.duration_s, True)
+
+
+@pytest.fixture(scope="module")
+def searched(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, dict]:
+    """One noisy search with its scan and its check done, before its pass at the best design (two runs per setting, the
+    plan asks for no more); each test copies it."""
+    import asyncio
+
+    from tests.test_search_runs_follow_the_plan import _protocol as _noisy_protocol
+    from tests.test_search_runs_follow_the_plan import _searched
+
+    protocol = _noisy_protocol(plan=None, least=None)
+    return asyncio.run(_searched(tmp_path_factory.mktemp("searched"), protocol)), protocol
+
+
+def _copy_of(searched: tuple[Path, dict], tmp_path: Path) -> tuple[Path, dict]:
+    import shutil
+
+    root = tmp_path / "quest"
+    shutil.copytree(searched[0], root)
+    return root, searched[1]
+
+
+async def _pass(root: Path, protocol: dict, executor) -> dict:
+    return await optimise.run_at_best(executor, sys.executable, root, "code/simulate.py", protocol, base_seed=0,
+                                      timeout_s=300)
+
+
+def _by_scale(path: Path) -> dict[float, dict]:
+    """Each setting's entry, without FI's stamp of which design it ran at (:data:`core.optimise_search.DESIGN_FROM`)."""
+    return {c["cell"]["scale"]: {k: v for k, v in c.items() if k != osearch.DESIGN_FROM} for c in _top(path)}
+
+
+def _ledger_lines(root: Path) -> list[dict]:
+    return [json.loads(line) for line in (root / "raw" / "ledger.jsonl").read_text(encoding="utf-8").splitlines() if line]
+
+
+@pytest.mark.asyncio
+async def test_a_pass_whose_second_run_was_cut_at_one_setting_keeps_every_finished_run(searched, tmp_path: Path) -> None:
+    """The time left cut off the second run of one setting after every setting had finished its first: the pass is kept
+    (before, it was thrown away whole and every setting said to be at the starting design), the cut setting at the best
+    design with its one run, and the record and the tables' sentence say which runs the time cut off."""
+    root, protocol = _copy_of(searched, tmp_path)
+    rec = await _pass(root, protocol, CutExecutor({2.0: 1}))
+    assert rec["done"] is True and rec["runs"] == 2, rec
+    assert [r["at"] for r in rec["rows"]] == ["best", "best", "best"]
+    assert sorted(rec["runs_each"].values()) == [1, 2, 2] and len(rec["runs_each"]) == 3
+    assert rec["short"] == {"whole": 2, "part": 1, "none": 0, "not_run": 1}
+    assert rec["why"] == "the time left cut off the second run at 1 of the 3 settings"
+    again = _by_scale(root / "raw" / "trials.json")
+    assert (again[2.0]["ok"], again[2.0]["failed"]) == (1, 1) and len(again[2.0]["metrics"]["f"]["values"]) == 1
+    assert all(again[s]["ok"] == 2 for s in (1.0, 3.0))
+    best = json.loads((root / "results" / "best_design.json").read_text(encoding="utf-8"))["best"]["design"]
+    assert all(c["cell"]["x"] == best["x"] for c in again.values()), "every row at the best design"
+    says = osearch.at_best_says(rec)
+    assert ("(2 runs each, on seeds the search did not use; 1 run at 1 of the 3 settings: the time left cut off the "
+            "second)" in says), says
+    assert results_by_setting.design_note(root) == says
+
+
+@pytest.mark.asyncio
+async def test_a_setting_with_no_finished_run_goes_back_to_the_start_and_the_others_stay(searched, tmp_path: Path) -> None:
+    root, protocol = _copy_of(searched, tmp_path)
+    rec = await _pass(root, protocol, CutExecutor({2.0: 0}))
+    assert rec["done"] is True, rec
+    rows = {r["cell"]["scale"]: r for r in rec["rows"]}
+    assert rows[2.0]["at"] == "start" and rows[2.0]["why"] == osearch.AT_BEST_NONE_RAN
+    assert rows[1.0]["at"] == "best" and rows[3.0]["at"] == "best"
+    assert rec["short"] == {"whole": 2, "part": 0, "none": 1, "not_run": 2}
+    assert sorted(rec["runs_each"].values()) == [0, 2, 2]
+    again, scan = _by_scale(root / "raw" / "trials.json"), _by_scale(root / optimise.SCAN_DIR / "trials.json")
+    assert again[2.0] == scan[2.0], "the scan's entry put back, at the starting design"
+    assert again[1.0]["cell"]["x"] != scan[1.0]["cell"]["x"]
+    keys = {r["cell"] for r in _ledger_lines(root) if r.get("event") == "trial"}
+    assert scan[2.0]["key"] in keys and again[2.0]["key"] == scan[2.0]["key"]
+    assert not any(str(r.get("reason") or "").startswith("the study's time") for r in _ledger_lines(root)), (
+        "the cut setting's rows left the ledger with its entry")
+    says = osearch.at_best_says(rec)
+    assert "(2 runs each, on seeds the search did not use)" in says, says
+    assert f"instead: 1 of the 3 settings ({osearch.AT_BEST_NONE_RAN})" in says, says
+
+
+@pytest.mark.asyncio
+async def test_a_pass_where_no_setting_finished_a_run_puts_the_scan_back(searched, tmp_path: Path) -> None:
+    """Known positive: when the time cut off every setting's first run, the scan's record is put back whole, as before,
+    and the why counts the settings that finished a run (it used to count settings with rows, "3 of the 3")."""
+    root, protocol = _copy_of(searched, tmp_path)
+    rec = await _pass(root, protocol, CutExecutor({1.0: 0, 2.0: 0, 3.0: 0}))
+    assert rec["done"] is False
+    assert rec["why"] == "the time left ran out before any of the 3 settings finished a run at the best design"
+    assert _by_scale(root / "raw" / "trials.json") == _by_scale(root / optimise.SCAN_DIR / "trials.json")
+    scan_lines = [json.loads(line) for line in (root / optimise.SCAN_DIR / "ledger.jsonl").read_text(
+        encoding="utf-8").splitlines() if line]
+    assert ([{k: v for k, v in r.items() if k != osearch.DESIGN_FROM} for r in _ledger_lines(root)]
+            == [{k: v for k, v in r.items() if k != osearch.DESIGN_FROM} for r in scan_lines])
+    assert osearch.at_best_says(rec).endswith(f"the search found: {rec['why']}.")
+
+
+@pytest.mark.asyncio
+async def test_a_short_pass_is_kept_as_it_is_on_a_re_entry(searched, tmp_path: Path) -> None:
+    """The analysis runs again on a kept search: a short pass is a finished one, kept with its record and its words, not
+    run again into the same shortage of time."""
+    from tests.test_optimise_runner import _count
+
+    root, protocol = _copy_of(searched, tmp_path)
+    rec = await _pass(root, protocol, CutExecutor({2.0: 1}))
+    trials = (root / "raw" / "trials.json").read_bytes()
+    before = _count(searched[0])  # the toy counts its runs beside the quest it was written for
+    assert before > 0
+    again = await _pass(root, protocol, LocalExecutor())
+    assert again == rec and _count(searched[0]) == before, "kept: no setting ran again"
+    assert (root / "raw" / "trials.json").read_bytes() == trials
+    assert osearch.at_best_says(again) == osearch.at_best_says(rec)
+
+
+@pytest.mark.asyncio
+async def test_runs_each_are_the_pass_own_before_a_setting_goes_back_for_measuring_worse(searched, tmp_path: Path) -> None:
+    """Known negative: a whole pass where one setting measures worse at the best design than the start goes back to the
+    scan's rows (one run each); the pass's own runs stay two at every setting, and the sentence stays word for word."""
+    root, protocol = _copy_of(searched, tmp_path)
+    path = root / optimise.SCAN_DIR / "trials.json"
+    scan = json.loads(path.read_text(encoding="utf-8"))
+    for c in scan["cells"]:
+        if c.get("level") is None and c["cell"]["scale"] == 1.0:
+            c["metrics"]["f"]["values"] = [-100.0 for _ in c["metrics"]["f"]["values"]]  # the start far better there
+    path.write_text(json.dumps(scan), encoding="utf-8")
+    rec = await _pass(root, protocol, LocalExecutor())
+    rows = {r["cell"]["scale"]: r for r in rec["rows"]}
+    assert rec["done"] is True and rows[1.0]["at"] == "start" and rows[2.0]["at"] == "best"
+    assert sorted(rec["runs_each"].values()) == [2, 2, 2] and rec["short"]["part"] == 0 and "why" not in rec
+    assert "(2 runs each, on seeds the search did not use)" in osearch.at_best_says(rec)
+
+
+@pytest.mark.asyncio
+async def test_code_run_py_repeats_a_short_pass_as_fi_kept_it(searched, tmp_path: Path) -> None:
+    """code/run.py runs the pass again with the runs FI kept at each setting, so its per-setting rows are the paper's: one
+    run where the time cut off the second, the setting with none at the starting design."""
+    import subprocess
+
+    from core import code_project
+
+    root, protocol = _copy_of(searched, tmp_path)
+    rec = await _pass(root, protocol, CutExecutor({2.0: 1, 3.0: 0}))
+    assert rec["done"] is True
+    code_project.refresh(root, protocol=protocol)
+    done = subprocess.run([sys.executable, "run.py"], cwd=root / "code", capture_output=True, text=True, timeout=300)
+    assert done.returncode == 0, done.stderr[-2000:]
+
+    def table(path: Path) -> dict:
+        return {c["key"]: (c["metrics"]["f"]["values"], c["ok"], c["failed"]) for c in _top(path)}
+
+    assert table(root / "run_output" / "raw" / "trials.json") == table(root / "raw" / "trials.json")
+
+
+def test_a_setting_with_one_run_and_no_standard_error_is_compared_on_the_floor() -> None:
+    """Known negative: every setting has one run (as a simulation with no randomness gives) and the code returns no
+    ``<name>_se``: the comparison with the start runs on the floor of the error, as before (a better value keeps the best,
+    a far worse one goes back). Only a setting with fewer runs than its alternative's others borrows their spread."""
+    block = _block(grid={"scale": [1.0, 2.0]})  # the toy's objective is minimised
+    start = {n: block["baseline"]["values"][n] for n in ("x", "y")}
+    best = {"x": 1.5, "y": -0.5}
+    scan = {"cells": [_entry(f"s{s}", {"scale": s, **start}, [1.0]) for s in (1.0, 2.0)]}
+    again = {"cells": [_entry("b1", {"scale": 1.0, **best}, [0.5]), _entry("b2", {"scale": 2.0, **best}, [3.0])]}
+    rows = [{"cell": c["cell"], "alternative": {}, "design": best, "at": "best"} for c in again["cells"]]
+    _kept, new_rows, reverted = osearch.keep_start_where_worse(again, scan, rows, block)
+    assert reverted == [("b2", "s2.0")] and [r["at"] for r in new_rows] == ["best", "start"]
+
+
+def test_a_setting_of_an_alternative_not_searched_with_no_run_takes_the_scans_rows_and_keeps_its_why() -> None:
+    """An alternative that was not searched runs again at the starting design; when the time cut off every run of one of
+    its settings, that setting takes the scan's rows like any other (the pass is not thrown away for it) and keeps the why
+    it already had."""
+    block = _block(fixed={"scale": 1.0, "shape": "cup"}, grid={"shape": ["cup", "bowl"]})
+    start, best = {"x": 0.0, "y": 0.0}, {"x": 2.0, "y": -1.0}
+    scan = {"cells": [_entry(f"s-{c}", {"scale": 1.0, "shape": c, **start}, [5.0]) for c in ("cup", "bowl")]}
+    again = {"cells": [_entry("b-cup", {"scale": 1.0, "shape": "cup", **best}, [0.1, 0.2]),
+                       _entry("b-bowl", {"scale": 1.0, "shape": "bowl", **start}, [])]}
+    rows = [{"cell": again["cells"][0]["cell"], "alternative": {"shape": "cup"}, "design": best, "at": "best"},
+            {"cell": again["cells"][1]["cell"], "alternative": {"shape": "bowl"}, "design": start, "at": "start",
+             "why": "it was not searched: the time allowed fits 1 search"}]
+    kept, new_rows, reverted = osearch.start_where_none_ran(again, scan, rows, block, ["b-bowl"])
+    assert reverted == [("b-bowl", "s-bowl")] and [c["key"] for c in kept["cells"]] == ["b-cup", "s-bowl"]
+    assert new_rows[1]["at"] == "start" and new_rows[1]["why"] == "it was not searched: the time allowed fits 1 search"
+    assert new_rows[0]["at"] == "best"
+
+
+@pytest.mark.asyncio
+async def test_a_search_whose_pass_the_time_cut_short_runs_on_and_says_the_cut_runs_apart_from_failures(
+        tmp_path: Path) -> None:
+    """Through the whole search (OptimisationRunner): the time cuts off the second run of one setting of the pass at the
+    best design. The run ends normally, FI's check of the failed trials (made before the pass) raises no fault, and the
+    paper's counts call that run cut off by the time limit, not failed."""
+    from core import paper_facts
+    from tests.test_search_runs_follow_the_plan import NOISY
+    from tests.test_search_runs_follow_the_plan import _protocol as _noisy_protocol
+    from tests.test_optimise_runner import _quest
+
+    root = _quest(tmp_path, NOISY)
+    (root / "code" / "experiment.py").write_text(ANALYSIS, encoding="utf-8")
+    protocol = _noisy_protocol(plan=None, least=None)
+    runner = optimise.OptimisationRunner(CutExecutor({2.0: 1}, only_away_from_start=True), quest_root=root,
+                                         protocol=protocol, simulate=root / "code" / "simulate.py",
+                                         analysis=root / "code" / "experiment.py")
+    result = await runner.execute([sys.executable, str(root / "code" / "experiment.py")], cwd=root, timeout_s=300)
+    assert result.returncode == 0, result.stderr
+    assert runner.trial_fault is None
+    rec = json.loads((root / osearch.AT_BEST_RECORD).read_text(encoding="utf-8"))
+    assert rec["done"] is True and rec["short"] == {"whole": 2, "part": 1, "none": 0, "not_run": 1}, rec
+    assert paper_facts._trial_counts(root)[2] == "0"
+    assert paper_facts._counts_sentences(root)[-1] == "No trial failed; 1 was cut off by the time limit."
+
+
+# ---- review fixes: a pass run as the scan ran it, a pass with no setting left at the best design, the one-run guard ----
+
+
+def _as_scanned(root: Path) -> None:
+    """FI's record of what the code read says the scan's runs read none of the design while the search's calls read one,
+    so the pass runs the scan's own settings again (:func:`core.optimise_search.design_ignored`)."""
+    path = root / optimise.RECORD
+    run = json.loads(path.read_text(encoding="utf-8"))
+    run["design_reads"] = {"names": ["x", "y"],
+                           "scan": {"measurable": True, "read": [], "never": ["x", "y"], "why": ""},
+                           "search": {"measurable": True, "read": ["x"], "never": [], "why": ""}}
+    path.write_text(json.dumps(run), encoding="utf-8")
+
+
+@pytest.mark.asyncio
+async def test_a_pass_run_as_the_scan_ran_it_that_the_time_cut_short_says_its_runs(searched, tmp_path: Path) -> None:
+    """A pass run as the coarse scan ran it (no design swapped in) where the time cut off the second run of one setting and
+    every run of another: its sentence says those runs, not "(2 runs each)" (the review's failing input), and the setting
+    with no run keeps the scan's runs, said in the same sentence (this sentence has no list of settings at the start)."""
+    root, protocol = _copy_of(searched, tmp_path)
+    _as_scanned(root)
+    rec = await _pass(root, protocol, CutExecutor({2.0: 1, 3.0: 0}))
+    assert rec["done"] is True and rec.get("as_scanned") is True, rec
+    assert sorted(rec["runs_each"].values()) == [0, 1, 2]
+    assert all(r["at"] == "start" and r["why"] == osearch.AS_SCANNED_WHY for r in rec["rows"]), rec["rows"]
+    says = osearch.at_best_says(rec)
+    assert says.startswith("The settings were run again as the coarse scan ran them (2 runs each; 1 run at 1 of the 3 "
+                           "settings; the coarse scan's own runs at 1 of the 3 settings: the time left cut off the rest)"), says
+
+
+@pytest.mark.asyncio
+async def test_a_pass_run_as_the_scan_ran_it_with_no_run_finished_says_how_it_ran(searched, tmp_path: Path) -> None:
+    root, protocol = _copy_of(searched, tmp_path)
+    _as_scanned(root)
+    rec = await _pass(root, protocol, CutExecutor({1.0: 0, 2.0: 0, 3.0: 0}))
+    assert rec["done"] is False
+    assert rec["why"] == "the time left ran out before any of the 3 settings finished a run as the coarse scan ran them"
+    assert "at the best design" not in rec["why"]
+
+
+def _cell_run(key: str, kept: int, planned: int = 2):
+    from types import SimpleNamespace
+
+    from core import trial_runner
+
+    rows = [{"trial": t, "status": "ok"} if t < kept else
+            {"trial": t, "status": "failed", "reason": trial_runner.OUT_OF_TIME} for t in range(planned)]
+    return SimpleNamespace(key=key, rows=rows, planned=planned, timed_out=kept < planned)
+
+
+def _cup_and_bowl(root: Path) -> tuple[dict, list[dict], list[dict]]:
+    """A quest folder with the scan's and the pass's trial records of two alternatives: cup (not searched, at the start)
+    and bowl (searched, at its best design)."""
+    from core import trial_runner
+
+    block = _block(fixed={"scale": 1.0, "shape": "cup"}, grid={"shape": ["cup", "bowl"]})
+    start, best = {"x": 0.0, "y": 0.0}, {"x": 2.0, "y": -1.0}
+    scan = {"cells": [_entry(f"s-{c}", {"scale": 1.0, "shape": c, **start}, [5.0]) for c in ("cup", "bowl")]}
+    again = {"cells": [_entry("b-cup", {"scale": 1.0, "shape": "cup", **start}, [5.1, 5.2]),
+                       _entry("b-bowl", {"scale": 1.0, "shape": "bowl", **best}, [])]}
+    for where, record in ((root / optimise.SCAN_DIR, scan), (root / trial_runner.RAW_DIRNAME, again)):
+        where.mkdir(parents=True, exist_ok=True)
+        (where / trial_runner.SUMMARY_NAME).write_text(json.dumps(record), encoding="utf-8")
+        (where / trial_runner.LEDGER_NAME).write_text("", encoding="utf-8")
+    rows = [{"cell": again["cells"][0]["cell"], "alternative": {"shape": "cup"}, "design": start, "at": "start",
+             "why": "it was not searched: the time allowed fits 1 search"},
+            {"cell": again["cells"][1]["cell"], "alternative": {"shape": "bowl"}, "design": best, "at": "best"}]
+    return block, [c["cell"] for c in again["cells"]], rows
+
+
+def test_a_pass_with_no_setting_left_at_the_best_design_is_not_kept(tmp_path: Path) -> None:
+    """The time cut off every run of the one searched alternative's setting; only the setting of the alternative not
+    searched finished, at the starting design. Kept, the tables would open with "run again at the best design" over rows
+    none of which is (the review's failing input): the scan is put back, and the why says the setting at the best design
+    finished no run. Old code kept it ("done")."""
+    block, cells, rows = _cup_and_bowl(tmp_path)
+    got = optimise._keep_finished(tmp_path, [_cell_run("b-cup", 2), _cell_run("b-bowl", 0)], cells, rows, block, 2,
+                                  None)
+    assert got == "the time left ran out before the one setting at the best design finished a run", got
+
+
+def test_a_pass_with_a_setting_at_the_best_design_that_ran_is_kept_beside_one_cut_whole(tmp_path: Path) -> None:
+    """Known negative: one setting at the best design finished its runs, so the pass is kept; and a whole pass whose
+    every row is at the starting design by plan (nothing was searched) is kept as it ran, as before."""
+    block, cells, rows = _cup_and_bowl(tmp_path)
+    got = optimise._keep_finished(tmp_path, [_cell_run("b-cup", 0), _cell_run("b-bowl", 1)], cells, rows, block, 2, None)
+    assert isinstance(got, tuple) and [r["at"] for r in got[0]] == ["start", "best"], got
+    plan_start = [dict(rows[0]), {**rows[1], "at": "start", "design": rows[0]["design"], "why": "it was not searched"}]
+    got = optimise._keep_finished(tmp_path, [_cell_run("b-cup", 2), _cell_run("b-bowl", 2)], cells, plan_start, block,
+                                  2, None)
+    assert isinstance(got, tuple) and got[1]["runs_each"] == {"b-cup": 2, "b-bowl": 2}, got
+
+
+def test_a_setting_the_time_cut_to_one_run_is_judged_on_the_spread_of_the_whole_settings() -> None:
+    """A setting the time cut to one run, whose code returns no ``<name>_se``, is compared with the start on the spread of
+    the alternative's settings that got every run (one run carries that much noise), not on an error of about zero. The
+    review's failing input: b1 [1.001] went back to the start while b2 [0.5, 1.502], the same mean, stayed. A cut setting
+    worse by far still goes back (known positive)."""
+    block = _block(grid={"scale": [1.0, 2.0, 3.0]})  # the toy's objective is minimised
+    start = {n: block["baseline"]["values"][n] for n in ("x", "y")}
+    best = {"x": 1.5, "y": -0.5}
+    scan = {"cells": [_entry(f"s{s}", {"scale": s, **start}, [1.0]) for s in (1.0, 2.0, 3.0)]}
+    again = {"cells": [_entry("b1", {"scale": 1.0, **best}, [1.001]), _entry("b2", {"scale": 2.0, **best}, [0.5, 1.502]),
+                       _entry("b3", {"scale": 3.0, **best}, [9.0])]}
+    rows = [{"cell": c["cell"], "alternative": {}, "design": best, "at": "best"} for c in again["cells"]]
+    _kept, new_rows, reverted = osearch.keep_start_where_worse(again, scan, rows, block)
+    assert reverted == [("b3", "s3.0")], reverted
+    assert [r["at"] for r in new_rows] == ["best", "best", "start"]
+
+
+@pytest.mark.asyncio
+async def test_a_setting_cut_to_one_run_that_measures_worse_goes_back_and_the_sentence_says_both(searched,
+                                                                                                tmp_path: Path) -> None:
+    """The time cut the second run of one setting, and that setting then measured worse than the start: it goes back to
+    the start with that why; the runs said are the pass's own, and the start list names the one setting, not every one."""
+    root, protocol = _copy_of(searched, tmp_path)
+    path = root / optimise.SCAN_DIR / "trials.json"
+    scan = json.loads(path.read_text(encoding="utf-8"))
+    for c in scan["cells"]:
+        if c.get("level") is None and c["cell"]["scale"] == 2.0:
+            c["metrics"]["f"]["values"] = [-100.0 for _ in c["metrics"]["f"]["values"]]  # the start far better there
+    path.write_text(json.dumps(scan), encoding="utf-8")
+    rec = await _pass(root, protocol, CutExecutor({2.0: 1}))
+    rows = {r["cell"]["scale"]: r for r in rec["rows"]}
+    assert rec["done"] is True and rows[2.0]["at"] == "start" and rows[2.0]["why"] == osearch.WORSE_THAN_START
+    assert rec["short"] == {"whole": 2, "part": 1, "none": 0, "not_run": 1}
+    says = osearch.at_best_says(rec)
+    assert ("(2 runs each, on seeds the search did not use; 1 run at 1 of the 3 settings: the time left cut off the "
+            "second); these are at the starting design (the baseline) instead: 1 of the 3 settings (the best design "
+            "found gave a worse value") in says, says
+
+
+def test_a_setting_cut_whole_takes_the_scans_entries_of_each_value_compared_inside_its_runs() -> None:
+    """A study that compares values inside each run (``in_each_run``) records an entry per value beside the setting's own
+    (``<key>,K=3``): a setting the time cut off whole takes the scan's entries of every one of them, in place."""
+    block = _block(grid={"scale": [1.0, 2.0]})
+    start = {n: block["baseline"]["values"][n] for n in ("x", "y")}
+    best = {"x": 1.5, "y": -0.5}
+    scan = {"cells": [c for s in (1.0, 2.0) for c in (
+        _entry(f"s{s}", {"scale": s, **start}, [1.0]), _entry(f"s{s},K=3", {"scale": s, **start, "K": 3}, [1.0],
+                                                               level={"K": 3}))]}
+    again = {"cells": [_entry("b1", {"scale": 1.0, **best}, [0.5, 0.6]),
+                       _entry("b1,K=3", {"scale": 1.0, **best, "K": 3}, [0.5, 0.6], level={"K": 3}),
+                       _entry("b2", {"scale": 2.0, **best}, []), _entry("b2,K=3", {"scale": 2.0, **best, "K": 3}, [],
+                                                                        level={"K": 3})]}
+    rows = [{"cell": c["cell"], "alternative": {}, "design": best, "at": "best"} for c in again["cells"]
+            if c["level"] is None]
+    kept, new_rows, reverted = osearch.start_where_none_ran(again, scan, rows, block, ["b2"])
+    assert reverted == [("b2", "s2.0")]
+    assert [c["key"] for c in kept["cells"]] == ["b1", "b1,K=3", "s2.0", "s2.0,K=3"]
+    assert [r["at"] for r in new_rows] == ["best", "start"] and new_rows[1]["why"] == osearch.AT_BEST_NONE_RAN
