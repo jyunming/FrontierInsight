@@ -237,6 +237,49 @@ async def test_a_rewrite_that_eases_a_check_or_a_limit_has_them_put_back(tmp_pat
 
 
 @pytest.mark.asyncio
+async def test_a_rewrite_that_eases_the_value_stated_for_a_design_the_plan_names_has_it_put_back(tmp_path: Path) -> None:
+    """A design the plan names, with the value its model worked out and how far from it still agrees, judges the search:
+    a rewrite made after FI's record was shown may not widen that tolerance."""
+    named = {"values": {"fin_spacing": 6.0, "fin_thickness": 0.4, "fin_count": 30}, "source": "a corner",
+             "value": 300.0, "tolerance": 0.01}
+    first = copy.deepcopy(HEAT_SINK)
+    first["protocol"]["optimisation"]["known_designs"] = [named]
+    eased = _revised()
+    eased["protocol"]["optimisation"]["known_designs"] = [dict(named, tolerance=50.0)]
+    eng, _model = await _planned(tmp_path, revise=_text(eased))
+    plan.plan_path(eng.quest_root).write_text(_text(first), encoding="utf-8")
+    patch = await eng._node_evidence_gate(_flat_state(design=plan.normalize_design(copy.deepcopy(first))[0]))
+    assert patch["evidence_assessment"]["route"] == "redesign"
+    now = plan.parse(plan.plan_path(eng.quest_root).read_text(encoding="utf-8")).design["protocol"]
+    assert now["optimisation"]["known_designs"][0]["tolerance"] == 0.01, "the stated value's tolerance is held"
+    assert now["optimisation"]["design_variables"][0]["high"] == 9.5, "the design itself may change"
+
+
+@pytest.mark.asyncio
+async def test_a_rewrite_that_renames_a_design_variable_drops_the_named_design_it_no_longer_fits(tmp_path: Path) -> None:
+    """The rewrite may change the design itself: a named design written in the old variables is not put back (it would
+    make the block unreadable and the rewrite refused); one the rewrite adds is kept without a stated value."""
+    old_named = {"values": {"fin_spacing": 6.0, "fin_thickness": 0.4, "fin_count": 30}, "source": "a corner",
+                 "value": 300.0, "tolerance": 0.01}
+    first = copy.deepcopy(HEAT_SINK)
+    first["protocol"]["optimisation"]["known_designs"] = [old_named]
+    renamed = copy.deepcopy(HEAT_SINK)
+    block = renamed["protocol"]["optimisation"]
+    block["design_variables"][2] = dict(block["design_variables"][2], name="fins")
+    block["baseline"]["values"] = {"fin_spacing": 3.0, "fin_thickness": 1.0, "fins": 15}
+    renamed["variables"]["independent"] = ["fin_spacing", "fin_thickness", "fins"]
+    block["known_designs"] = [{"values": {"fin_spacing": 6.0, "fin_thickness": 0.4, "fins": 30}, "source": "a corner",
+                               "value": 250.0, "tolerance": 99.0}]
+    eng, _model = await _planned(tmp_path, revise=_text(renamed))
+    plan.plan_path(eng.quest_root).write_text(_text(first), encoding="utf-8")
+    patch = await eng._node_evidence_gate(_flat_state(design=plan.normalize_design(copy.deepcopy(first))[0]))
+    assert patch["evidence_assessment"]["route"] == "redesign", patch["evidence_assessment"].get("rationale")
+    now = plan.parse(plan.plan_path(eng.quest_root).read_text(encoding="utf-8")).design["protocol"]
+    assert now["optimisation"]["known_designs"] == [{"values": {"fin_spacing": 6.0, "fin_thickness": 0.4, "fins": 30},
+                                                     "source": "a corner"}]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("change", ["nothing", "no_search"])
 async def test_a_rewrite_that_changes_nothing_or_cannot_be_searched_is_not_taken(tmp_path: Path, change: str) -> None:
     design = copy.deepcopy(HEAT_SINK) if change == "nothing" else _revised()

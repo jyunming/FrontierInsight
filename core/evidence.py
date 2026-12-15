@@ -367,6 +367,38 @@ def _plan_derived_failure_gaps(protocol: dict[str, Any], frozen: dict[str, Any] 
     return out
 
 
+def _named_design_gaps(quest_root: Path) -> list[str]:
+    """One sentence per design the plan names (``known_designs``) whose stated value FI's own value at the alternative it
+    is given at disagrees with, beyond the entry's own tolerance. FI's value is the one at the finest settings the check
+    at finer settings ran (``stated_check`` of the check's ``references``, ``needs/OPTIMUM_CHECK.json``), so a numerical
+    error of the search's coarse settings is never read as an error in the plan's working; where the check has none for
+    an entry (it did not finish, or the entry is given at another alternative than the one it checked), the search's
+    (``stated_check`` in ``results/best_design.json``, at the search's numerical settings). The stated value is the plan's
+    model's own working, so it goes the way a failed known-answer check with a value the plan worked out goes
+    (:func:`_plan_derived_failure_gaps`): the plan's working may be wrong rather than the code; nothing stops, and the
+    paper's statement of the search uses FI's value only."""
+    try:
+        record = json.loads((quest_root / _optimise.BEST_PATH).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    check = _optimum_check.read(quest_root) or {}
+    finest = {e.get("index"): e["stated_check"] for e in check.get("references") or []
+              if isinstance(e, dict) and isinstance(e.get("stated_check"), dict)}
+    out: list[str] = []
+    for e in record.get("references") or [] if isinstance(record, dict) else []:
+        said = e.get("stated_check") if isinstance(e, dict) else None
+        if isinstance(e, dict) and isinstance(finest.get(e.get("index")), dict) and isinstance(said, dict):
+            said = finest[e.get("index")]
+        if not isinstance(said, dict) or said.get("agrees") is not False:
+            continue
+        out.append(f"the design the plan names in its search (entry {e.get('index')}) has a value the plan's own model "
+                   f"worked out ({said.get('stated')}) that FI's value there ({said.get('fi_value')}, at "
+                   f"{said.get('where') or 'the search settings'}) does not meet within its tolerance "
+                   f"({said.get('tolerance')}): the plan's working may be wrong rather than the code, so it is reported "
+                   "as that, not read as a code error")
+    return out
+
+
 def _not_computed_names(oracle_record: Any) -> set[str]:
     """The lower-cased names of the checks the check record left out because FI cannot compute their number from the
     plan's measure (``not_computed``, :func:`core.oracle_check.computable`)."""
@@ -543,6 +575,7 @@ def assess(
         # the value checked is the one the simulation produced, so it is no independent check of it.
         valid_gaps.extend(f"the known-answer check '{n}' was changed after a test run measured it, so that the "
                           "measured value passes: nothing independent confirms it" for n in fitted)
+    valid_gaps.extend(_named_design_gaps(quest_root))
     if settings.get("oracle_check") == "off":
         valid_gaps.append("the oracle check was turned off")
     elif isinstance(oracle_record, dict) and oracle_record.get("status") == "went_on_failing":

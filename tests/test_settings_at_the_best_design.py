@@ -28,7 +28,7 @@ def _top(path: Path) -> list[dict]:
 async def _execute(tmp_path: Path, **changes) -> tuple[Path, dict]:
     root = _quest(tmp_path)
     (root / "code" / "experiment.py").write_text(ANALYSIS, encoding="utf-8")
-    protocol = {"optimisation": _block(evaluation_budget={"starts": 2, "per_start": 20}, **changes)}
+    protocol = {"optimisation": _block(**{"evaluation_budget": {"starts": 2, "per_start": 20}, **changes})}
     runner = optimise.OptimisationRunner(LocalExecutor(), quest_root=root, protocol=protocol,
                                          simulate=root / "code" / "simulate.py", analysis=root / "code" / "experiment.py")
     result = await runner.execute([sys.executable, str(root / "code" / "experiment.py")], cwd=root, timeout_s=300)
@@ -47,6 +47,20 @@ async def test_the_scan_settings_are_run_again_at_the_best_design_and_the_tables
     assert all(c["cell"]["x"] == 0.0 for c in _top(root / optimise.SCAN_DIR / "trials.json")), "the scan's copy is kept"
     note = results_by_setting.design_note(root)
     assert note.startswith("Each setting was run again at the best design the search found")
+
+
+@pytest.mark.asyncio
+async def test_the_settings_are_run_again_at_a_named_design_the_check_reports(tmp_path: Path) -> None:
+    """The plan names the design at the toy's optimum; the search, which never reports it as its own, stops short of it,
+    so FI's check reports the named design, and the scan's settings are run again at it, as the tables then say."""
+    root, rec = await _execute(tmp_path, grid={"scale": [1.0, 2.0]}, evaluation_budget={"starts": 2, "per_start": 4},
+                               known_designs=[{"values": {"x": 2.0, "y": -1.0}, "source": "a corner"}])
+    best = json.loads((root / "results" / "best_design.json").read_text(encoding="utf-8"))
+    assert best["check"].get("reference") is True and best["check"]["design"] == {"x": 2.0, "y": -1.0}
+    assert best["best"]["design"] != {"x": 2.0, "y": -1.0}
+    assert rec["done"] is True and all(r.get("named") for r in rec["rows"])
+    assert all(c["cell"]["x"] == 2.0 and c["cell"]["y"] == -1.0 for c in _top(root / "raw" / "trials.json"))
+    assert "one the plan names" in results_by_setting.design_note(root)
 
 
 @pytest.mark.asyncio
@@ -105,6 +119,33 @@ async def test_code_run_py_runs_the_settings_again_at_the_best_design_as_fi_did(
     ours = {c["key"]: c["metrics"]["f"]["values"] for c in _top(root / "raw" / "trials.json")}
     theirs = {c["key"]: c["metrics"]["f"]["values"] for c in _top(root / "run_output" / "raw" / "trials.json")}
     assert theirs == ours, "the same settings at the same design, with the same numbers"
+
+
+@pytest.mark.asyncio
+async def test_code_run_py_runs_the_settings_again_at_the_named_design_fi_reported(tmp_path: Path) -> None:
+    """FI's check reported a design the plan names, and FI ran the scan's settings again at it: code/run.py, which runs
+    no check, reads the design reported from FI's record and runs them at the same design, so it gives the paper's
+    per-setting tables."""
+    import subprocess
+
+    from core import code_project
+
+    changes = {"grid": {"scale": [1.0, 2.0]}, "evaluation_budget": {"starts": 2, "per_start": 4},
+               "known_designs": [{"values": {"x": 2.0, "y": -1.0}, "source": "a corner"}]}
+    root, rec = await _execute(tmp_path, **changes)
+    assert rec["done"] is True and all(r.get("named") for r in rec["rows"])
+    code_project.refresh(root, protocol={"optimisation": _block(**changes)})
+    study = json.loads((root / "code" / "study.json").read_text(encoding="utf-8"))
+    assert study["reported_design"] == {"x": 2.0, "y": -1.0}
+    done = subprocess.run([sys.executable, "run.py"], cwd=root / "code", capture_output=True, text=True, timeout=300)
+    assert done.returncode == 0, done.stderr[-2000:]
+    theirs = _top(root / "run_output" / "raw" / "trials.json")
+    assert all(c["cell"]["x"] == 2.0 and c["cell"]["y"] == -1.0 for c in theirs), "at the design FI reported"
+    ours = {c["key"]: c["metrics"]["f"]["values"] for c in _top(root / "raw" / "trials.json")}
+    assert {c["key"]: c["metrics"]["f"]["values"] for c in theirs} == ours, "the paper's per-setting numbers"
+    assert "one the plan names" in done.stderr
+    search_record = json.loads((root / "run_output" / "results" / "best_design.json").read_text(encoding="utf-8"))
+    assert "check" not in search_record, "run.py ran no check: its own record of the search carries none"
 
 
 @pytest.mark.asyncio

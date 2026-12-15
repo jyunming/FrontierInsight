@@ -3406,8 +3406,9 @@ class Engine(IdeasStageMixin, PlanStageMixin, DataStageMixin, CodeStageMixin, Im
     #: limits are what the results are judged by, and are put back as they were.
     _FLAT_MAY_CHANGE = frozenset({"optimisation", "grid", "in_each_run", "sub_studies", "numerical_settings"})
     #: Inside the search block, what judges a design (its limits, the margin and tolerance of "better", the target, the
-    #: runs of the finer check, the assertions on its results): put back as it was too. The objective may become one
-    #: that grades how close a design comes; which way is better may not change.
+    #: runs of the finer check, the assertions on its results): put back as it was too. The objective may become one that
+    #: grades how close a design comes; which way is better may not change. The designs the plan names are held by their
+    #: own rule (``optimisation_plan.hold_named_designs``: the design itself may change, a stated value may not).
     _FLAT_SEARCH_JUDGED = ("constraints", "constraint_margin", "improvement_tolerance", "target", "check_runs",
                            "result_assertions")
 

@@ -52,6 +52,24 @@ _VERDICT_SHORT = {
     "not_local_optimum": "a nearby design is better at finer numerical settings (the search had not finished)",
     "unverified": "not checked at finer numerical settings",
 }
+#: A check that ran the baseline and the best design at every finer level, a part of which could not be done (verdict
+#: ``unverified``): said so, never "not checked".
+_PARTLY = "checked at finer numerical settings, but not every part of the check could be done"
+
+
+def _verdict_short(check: Any) -> str:
+    """The check's verdict as the one line and the writer's note say it, in the headline's words (:func:`_partly`)."""
+    check = check if isinstance(check, dict) else {}
+    verdict = str(check.get("verdict") or "unverified")
+    return _PARTLY if _partly(check) else _VERDICT_SHORT.get(verdict, verdict)
+
+
+def _partly(check: dict[str, Any]) -> bool:
+    """The check ran the best design at every finer level, but a part of it could not be done (``unverified``)."""
+    chosen = check.get("best") if isinstance(check.get("best"), dict) else None
+    return str(check.get("verdict") or "unverified") == "unverified" and _all_levels_ok(chosen) and _refined(check)
+
+
 _CHECK_LABELS = {"refinement": "Finer settings", "constraints": "Limits", "improvement": "Better than the baseline",
                  "starts": "Starting points", "neighbourhood": "Nearby designs", "budget": "Search budget"}
 _STATUS = {"passed": "passed", "failed": "not passed", "not_checked": "not checked"}
@@ -112,30 +130,175 @@ def search_outcome(best_design: Any, optimum_check: Any) -> str:
     """The first line of the section: what the search found against the baseline, said once by FI from its own record,
     in the words a scientist reads at a glance (no number: the table under it has them). ``""`` without a search.
     The design and the improvement are the ones the section reports (the check's, when it replaced the search's best:
-    as :func:`summary_line`), and a verified improvement is worded as the check words it (:func:`core.optimum_check.verdict_phrase`)."""
+    as :func:`summary_line`), and a verified improvement is worded as the check words it (:func:`core.optimum_check.verdict_phrase`).
+    "Better" is the check's own test (``improvement.shown``: more than the plan's threshold or the numerical error of the
+    two designs), never the sign of the difference. When the plan names designs to compare with (``known_designs``), the
+    line also states the search's best against them (:func:`reference_outcome`)."""
     if not isinstance(best_design, dict):
         return ""
     if best_design.get("best") is None and "best" in best_design:
         return "The search found no design that meets every limit, so there is no best design."
     check = optimum_check if isinstance(optimum_check, dict) else (
         best_design.get("check") if isinstance(best_design.get("check"), dict) else {})
+    against = reference_outcome(best_design, check)
+    chosen = check.get("best") if isinstance(check.get("best"), dict) else None
+    if against and chosen and chosen.get("reference"):
+        # The design reported is one the plan names: said first, then how it stands against the baseline.
+        return f"{against} {_baseline_outcome(best_design, check, subject='It')}".strip()
+    return " ".join(x for x in (_baseline_outcome(best_design, check), against) if x)
+
+
+def _baseline_outcome(best_design: dict[str, Any], check: dict[str, Any],
+                      subject: str = "The best design the search found") -> str:
+    """:func:`search_outcome`'s sentence about the baseline. ``subject``: ``"It"`` when the design reported is one the plan
+    names (said in the sentence before)."""
     verdict = str(check.get("verdict") or "")
+    named = subject != "The best design the search found"
     if _better_shown(check):
-        return ("The best design the search found is better than the baseline at finer numerical settings, but it is not "
-                "the best design nearby: " + _VERDICT_SHORT["not_local_optimum"] + ".")
+        return (f"{subject} is better than the baseline at finer numerical settings, but it is not the best design "
+                "nearby: " + _VERDICT_SHORT["not_local_optimum"] + ".")
     if verdict in _NOT_BETTER_VERDICTS:
-        return ("The search did not find a design shown to be better than the baseline"
-                f" ({_VERDICT_SHORT.get(verdict, verdict)}).")
+        return (f"{subject} is not shown to be better than the baseline" if named else
+                "The search did not find a design shown to be better than the baseline") + (
+            f" ({_VERDICT_SHORT.get(verdict, verdict)}).")
     chosen = check.get("best") if isinstance(check.get("best"), dict) else None
     imp = check.get("improvement") if chosen else best_design.get("improvement")
     value = imp.get("value") if isinstance(imp, dict) else None
     better = (value > 0 if _num(value) else imp.get("better") if isinstance(imp, dict) else None)
+    if chosen and isinstance(imp, dict) and isinstance(imp.get("shown"), bool) and better is True and not imp["shown"]:
+        # Ahead by less than the bar the check holds "better" to (the plan's threshold, or the numerical error of the two
+        # designs; with randomness, the lower end of the interval): not shown to be better.
+        return (f"{subject} is not shown to be better than the baseline." if named else
+                "The search did not find a design shown to be better than the baseline.")
     if better is False:
-        return "The search did not find a design better than the baseline; the best design found is no better than it."
+        return (f"{subject} is no better than the baseline." if named else
+                "The search did not find a design better than the baseline; the best design found is no better than it.")
     if better is True:
         phrase = _check.verdict_phrase(verdict, check.get("improvement")) if verdict in _check.VERDICTS else ""
-        return "The best design the search found is better than the baseline" + (f" ({phrase})." if phrase else ".")
+        if _partly(check):
+            # The check ran at every finer level; a part of it could not be done (it says which): not "could not be checked".
+            phrase = _PARTLY
+        return f"{subject} is better than the baseline" + (f" ({phrase})." if phrase else ".")
     return ""
+
+
+def _refined(check: dict[str, Any]) -> bool:
+    """The check ran the designs at finer numerical settings (the plan names one): its own word, not the count of levels
+    (a plan that names none has one level, the same settings again)."""
+    settings = check.get("settings") if isinstance(check.get("settings"), dict) else {}
+    refinement = (check.get("checks") or {}).get("refinement") if isinstance(check.get("checks"), dict) else None
+    return bool(settings.get("named")) or (isinstance(refinement, dict) and refinement.get("status") == _check.PASSED)
+
+
+def _all_levels_ok(chosen: Any) -> bool:
+    status = chosen.get("status") if isinstance(chosen, dict) else None
+    return isinstance(status, list) and bool(status) and all(x == "ok" for x in status)
+
+
+def describe_named(design: Any, baseline: Any) -> str:
+    """FI's own description of a design the plan names: its design-variable values, said against the baseline's (the
+    plan's own label for it is never the description)."""
+    design = design if isinstance(design, dict) else {}
+    baseline = baseline if isinstance(baseline, dict) else {}
+    moved = [f"{k} = {_fmt(v)}" for k, v in design.items() if k not in baseline or not _alike(baseline[k], v)]
+    return "the baseline's design with " + ", ".join(moved) if moved else "the baseline's design"
+
+
+def _alike(a: Any, b: Any) -> bool:
+    if _num(a) and _num(b):
+        return abs(float(a) - float(b)) <= 1e-12 * max(1.0, abs(float(a)), abs(float(b)))
+    if isinstance(a, list) and isinstance(b, list):
+        return len(a) == len(b) and all(_alike(x, y) for x, y in zip(a, b))
+    return a == b
+
+
+def _named_here(best_design: dict[str, Any]) -> list[dict[str, Any]]:
+    """The designs the plan names that the search evaluated at the reported design's alternative (all of them for a
+    study that compares none), as ``results/best_design.json`` has them."""
+    level = (best_design.get("best") or {}).get("level") if isinstance(best_design.get("best"), dict) else None
+    return [e for e in best_design.get("references") or [] if isinstance(e, dict) and e.get("used")
+            and e.get("evaluated") and (not level or e.get("level") in (None, level))]
+
+
+def reference_outcome(best_design: Any, optimum_check: Any) -> str:
+    """The search's best design against the designs the plan names, in FI's numbers only and by the check's own test
+    (``references`` of the check: the difference more than the plan's threshold or the numerical error of the two
+    designs); each named design by its values (:func:`describe_named`). A named design the check reports says so, with the
+    check's own reason (``reported_because``); one the search itself found best is said to be that design, never compared
+    with itself. ``""`` when the plan names none, or none was evaluated. The check not finished: the comparison at the
+    search's settings, said so."""
+    if not isinstance(best_design, dict):
+        return ""
+    check = optimum_check if isinstance(optimum_check, dict) else {}
+    base = (best_design.get("baseline") or {}).get("design") or {}
+    sign = _sign(best_design)
+    entries = [r for r in check.get("references") or [] if isinstance(r, dict)]
+    search_best = best_design.get("best") if isinstance(best_design.get("best"), dict) else None
+    reported = next((r for r in entries if r.get("reported")), None)
+    if reported is not None and reported.get("search_pick"):
+        return f"The best design the search found is the design the plan names ({describe_named(reported.get('design'), base)})."
+    if reported is not None and reported.get("candidate"):
+        # One of the search's own best designs, reported in place of the search's pick (the section says why).
+        return (f"The design reported is one the search found, and the plan names it "
+                f"({describe_named(reported.get('design'), base)}).")
+    judged = [r for r in entries if isinstance(r.get("against"), dict)]
+    chosen = check.get("best") if isinstance(check.get("best"), dict) else {}
+    if reported is not None and chosen.get("only_named") == "no_value":
+        # The check's verdict is this design's: no design the search found gave a value at the finest settings.
+        return (f"The only design evaluated at the finest settings beside the baseline is one the plan names, "
+                f"{describe_named(reported.get('design'), base)}; no design the search found could be evaluated there.")
+    if reported is not None and chosen.get("only_named"):
+        # The check's verdict is this design's: no design the search found meets every limit at the finest settings.
+        return (f"The design that meets every limit at the finest settings is one the plan names, "
+                f"{describe_named(reported.get('design'), base)}; no design the search found meets them.")
+    if reported is not None and not isinstance(reported.get("against"), dict):
+        because = str(reported.get("reported_because") or "")
+        name = describe_named(reported.get("design"), base)
+        return (f"{because[0].upper()}{because[1:]}; the design reported is one the plan names, {name}." if because
+                else f"The design reported is one the plan names, {name}.")
+    if judged:
+        ref = reported if reported is not None else min(judged, key=lambda r: sign * r["against"]["value"])
+        a = ref["against"]
+        name = describe_named(ref.get("design"), base)
+        bar = (f"the plan's threshold {_fmt(a['bar'])}" if a.get("rule") == "plan" else f"numerical error {_fmt(a['bar'])}"
+               if _num(a.get("bar")) else "numerical error not estimated")
+        why = f"; {a['why']}" if a.get("why") else ""
+        if a.get("search_better"):
+            return f"The best design the search found is better than {name}, by {_fmt(a['gap'])}."
+        if a.get("reference_better") and reported is ref:
+            return (f"The search found no design better than {name}: that design is better than the best design found, "
+                    f"by {_fmt(-a['gap'])} ({bar}), and is the one reported.")
+        if _num(a.get("gap")) and a["gap"] <= 0:
+            tail = "that design is the one reported" if reported is ref else "the search's best is the one reported"
+            return (f"The search found no design better than {name} ({_fmt(abs(a['gap']))} apart at the finest settings, "
+                    f"{bar}{why}); {tail}.")
+        return (f"The search found no design shown to be better than {name} ({_fmt(a['gap'])} apart at the finest "
+                f"settings, {bar}{why}); the search's best is the one reported.")
+    if search_best is None or not _num(search_best.get("objective")):
+        return ""
+    found = next((e for e in entries if e.get("search_pick")), None)
+    if found is None:
+        found = next((e for e in _named_here(best_design) if isinstance(e.get("design"), dict)
+                      and _alike_designs(e["design"], search_best.get("design"))), None)
+    if found is not None:
+        return f"The best design the search found is the design the plan names ({describe_named(found.get('design'), base)})."
+    here = [e for e in _named_here(best_design) if e.get("status") == "ok" and e.get("feasible") and _num(e.get("objective"))]
+    if not here:
+        return ""
+    ref = min(here, key=lambda e: sign * e["objective"])
+    name = describe_named(ref.get("design"), base)
+    gap = sign * (ref["objective"] - search_best["objective"])
+    left = next((str(r.get("why")) for r in entries if r.get("why")), "")
+    unfinished = (f"at the search's settings (not compared at finer settings: {left})" if left else
+                  "at the search's settings (not compared at finer settings)")
+    if gap > 0:
+        return f"The best design the search found is better than {name} {unfinished}; the design reported is the search's."
+    return f"The search found no design better than {name} {unfinished}; the design reported is the search's."
+
+
+def _alike_designs(a: Any, b: Any) -> bool:
+    return (isinstance(a, dict) and isinstance(b, dict) and set(map(str, a)) == set(map(str, b))
+            and all(_alike(a[k], b[k]) for k in a))
 
 
 def flat_went_on(ev: dict[str, Any]) -> str:
@@ -332,6 +495,29 @@ def _limit_rows(check: dict[str, Any] | None, best: dict[str, Any]) -> list[str]
         if isinstance(bv, dict):
             bv = bv.get("value")
         rows.append(f"| {name} | {_fmt(bv) if _num(bv) else ''} | {_fmt(cv) if _num(cv) else ''} |")
+    return rows
+
+
+def _named_rows(best: dict[str, Any], check: dict[str, Any] | None, quantity: str, unit: str) -> list[str]:
+    """The designs the plan names, each by FI's own description (its values against the baseline's), with FI's values of
+    it at the search's settings and at the finest; the plan's own label only in its column, headed as the plan's."""
+    here = _named_here(best)
+    if not here:
+        return []
+    base = (best.get("baseline") or {}).get("design") or {}
+    checked = {json.dumps(r.get("design"), sort_keys=True, default=str): r for r in (check or {}).get("references") or []
+               if isinstance(r, dict)}
+    u = f" ({unit})" if unit else ""
+    rows = [f"| Design the plan names | The plan's description | {quantity}{u} at the search's settings | "
+            f"{quantity}{u} at the finest settings |", "|---|---|---|---|"]
+    for e in here:
+        mine = checked.get(json.dumps(e.get("design"), sort_keys=True, default=str)) or {}
+        finest = [v for v in ((mine.get("objective") or {}).get("check") or [])]
+        last = finest[-1] if finest else None
+        label = _plain(e.get("source")).replace("|", "/").replace("\n", " ")
+        rows.append(f"| {_plain(describe_named(e.get('design'), base))} | {label} | "
+                    f"{_fmt(e['objective']) if _num(e.get('objective')) else 'no value'} | "
+                    f"{_fmt(last) if _num(last) else ('no value' if finest else 'not checked')} |")
     return rows
 
 
@@ -567,9 +753,18 @@ def section(quest_root: Path, block: dict[str, Any] | None = None, *, heading_le
         limit_rows = _limit_rows(check, best)
         if limit_rows:
             lines += [*limit_rows, ""]
-        if chosen_check and chosen_check.get("replaces_search_best"):
+        if chosen_check and chosen_check.get("reference"):
+            because = next((str(r.get("reported_because")) for r in (check or {}).get("references") or []
+                            if isinstance(r, dict) and r.get("reported") and r.get("reported_because")),
+                           "it is better at the finest settings than every design the search found")
+            lines += [f"The design reported is one the plan names (the table below), not one the search found: {because} "
+                      f"(the search chose {_design((best.get('best') or {}).get('design'))}).", ""]
+        elif chosen_check and chosen_check.get("replaces_search_best"):
             lines += [f"The design reported is not the one the search chose ({_design((best.get('best') or {}).get('design'))}"
                       "): that one did not hold at the finest settings (see the check below).", ""]
+        named = _named_rows(best, check, quantity, unit)
+        if named:
+            lines += [*named, ""]
     ev = best.get("evaluations") or {}
     method = best.get("method") or {}
     compared_all = best.get("compared")
@@ -884,7 +1079,7 @@ def write_note(quest_root: Path) -> str:
             "write about the best design, the baseline or the improvement must be one of FI's (the results' "
             "`fi_search`).")
     if verdict != "verified" or not passed:
-        note += (" Not every check of the best design passed (" + _VERDICT_SHORT.get(verdict, verdict) + "): call it "
+        note += (" Not every check of the best design passed (" + _verdict_short(check) + "): call it "
                  "\"the best design found\", never optimal or the best possible, and say what the check found.")
     # What a search reached is a bound on the best the design space holds, never that best itself: a search that found no
     # design past a value has not shown that none exists. True of every search, whatever its checks.
@@ -908,6 +1103,13 @@ def write_note(quest_root: Path) -> str:
                  "searched can give, not that value itself: never write, from it, that no design does better, that a "
                  "value past it cannot occur, or that a hypothesis that one exists is refuted; say that the search found "
                  "none.")
+    if reference_outcome(best, check):
+        # The plan named designs to compare with: FI states the best design found against them, by their values. The
+        # plan's own label for one is the plan's description, not a fact FI checked, and its value is FI's.
+        note += (" The plan named designs to compare the best design with; the section states the best design found "
+                 "against them, each by its design-variable values. Do not restate that comparison, do not call such a "
+                 "design known or its value confirmed, and do not name it by the plan's label as if FI had checked the "
+                 "label: name it by its values, or refer to the section.")
     starts = ((check or {}).get("checks") or {}).get("starts") if isinstance(check, dict) else None
     if isinstance(starts, dict) and starts.get("status") == "failed":
         # Only a failed comparison: ``unverified`` is one start, or starts with nothing to compare.
@@ -943,7 +1145,13 @@ def summary_line(quest_root: Path) -> str:
     imp = (check or {}).get("improvement") if chosen else None
     value = (imp or {}).get("value") if imp else (best.get("improvement") or {}).get("value")
     text = _design(design)
-    if _num(value):
+    if _num(value) and value > 0 and isinstance(imp, dict) and imp.get("shown") is False:
+        # Ahead by less than the bar the check holds "better" to: worded as the headline words it (:func:`search_outcome`).
+        text += f" — {quantity} not shown to be better than the baseline ({_fmt(value)}{u} ahead"
+        if _num(imp.get("numerical_error")):
+            text += f", ± {_fmt(imp['numerical_error'])}{u}"
+        text += ")"
+    elif _num(value):
         text += (f" — {quantity} {_fmt(abs(value))}{u} {'better' if value > 0 else 'worse'} than the baseline"
                  if value else f" — {quantity} no better than the baseline")
         if imp and _num(imp.get("numerical_error")):
@@ -953,7 +1161,9 @@ def summary_line(quest_root: Path) -> str:
         # Above the plan's threshold, but not more than the numerical error of the two designs: not said to "hold".
         text += "; above the plan's threshold at finer numerical settings, but not shown to be more than their numerical error"
     else:
-        text += f"; {_VERDICT_SHORT.get(verdict, verdict)}"
+        text += f"; {_verdict_short(check)}"
+    if named := reference_outcome(best, check):
+        text += "; " + named[0].lower() + named[1:].rstrip(".")
     comparison = (best.get("compared") or {}).get("comparison") if isinstance(best.get("compared"), dict) else None
     if isinstance(comparison, dict) and comparison.get("says_1"):
         text += "; " + str(comparison["says_1"]).rstrip(".")

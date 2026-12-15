@@ -219,6 +219,15 @@ REHEARSAL_AT_LEAST_S = 5.0
 PAPER_RESERVE_S = 480.0
 
 
+def _named_evaluations(block: dict[str, Any], searches: int) -> int:
+    """The evaluations of the designs the plan names over ``searches`` searches (each search evaluates each once, outside
+    its budget but inside the time: :func:`core.optimise_search.named_count`)."""
+    try:
+        return _optimise_search.named_count(block) * max(0, int(searches))
+    except (KeyError, TypeError, ValueError):
+        return 0
+
+
 def _search_rounds(block: dict[str, Any], search_n: int, at_once: int,
                    within_s: float | None = None) -> tuple[int, int, int]:
     """How the search's ``search_n`` evaluations wait, from the search itself rehearsed on a stand-in objective
@@ -282,6 +291,16 @@ def _search_sample(protocol: Any, block: dict[str, Any]) -> list[dict[str, Any]]
         coarser = {}
     for name, value in coarser.items():
         cell = held({name: value})  # the baseline design (complete_case), this one setting one step coarser
+        if cell not in out:
+            out.append(cell)
+    # Each design the plan names (``known_designs``), at the alternative its stated value is given at: the search runs it,
+    # and the corner of the space it often sits at is where a change that cuts a computation short can break.
+    try:
+        named = _optimise_search.reference_designs(block)[0] if "known_designs" in block else []
+    except (KeyError, TypeError, ValueError):
+        named = []
+    for ref in named:
+        cell = {**held(ref["design"]), **(ref["at"] or {})}
         if cell not in out:
             out.append(cell)
     return out
@@ -2423,13 +2442,16 @@ class RunChecksMixin:
                                                                       rehearse_s)
 
                 def priced(searched_n: int) -> tuple[int, int, int, int]:
-                    a, b, t = alone1 * searched_n, batches1 * searched_n, together1 * searched_n
+                    # Each design the plan names is one evaluation of each search, asked for alone (the rehearsal leaves
+                    # them out: optimise_search.rehearse).
+                    named_n = _named_evaluations(block, searched_n)
+                    a, b, t = alone1 * searched_n + named_n, batches1 * searched_n, together1 * searched_n
                     if probe_n and at_once > 1:
                         b += (alternatives - 1) * math.ceil(_optimise_search.PROBE_DESIGNS / at_once)
                         t += probe_n
                     elif probe_n:
                         a += probe_n
-                    return a, b, t, per_alternative * searched_n + probe_n
+                    return a, b, t, per_alternative * searched_n + probe_n + named_n
 
                 # Every alternative is searched, until the simulation itself shows otherwise (below).
                 alone, batches, together_n, search_n = priced(searching)
@@ -2648,11 +2670,13 @@ class RunChecksMixin:
             # cheaper. FI does not run a search too small to find anything and call its starting design the best found.
             # A commission's question cannot be sent back to be asked again: it searches as many alternatives as fit,
             # each with at least that many evaluations (the first alone when not even that fits), and says which were not.
-            least = _optimise_search.least_evaluations(block)
-            each = int(sized.evaluations) // max(1, searching)
+            # Each design the plan names is evaluated once in each search, outside its budget but inside the time: the
+            # search's own share of what fits is held to the fewest it needs (optimise_search.search_share, the rule the
+            # record of the search uses too), and a search's time is that many and the named designs.
+            each, least = _optimise_search.search_share(block, int(sized.evaluations) // max(1, searching))
             if each < least and getattr(self.config, "commission", None) is not None:  # type: ignore[attr-defined]
-                fit_searches = max(1, int(sized.evaluations) // least)
-                fit_each = int(sized.evaluations) // fit_searches
+                fit_searches = max(1, int(sized.evaluations) // _optimise_search.least_with_references(block))
+                fit_each = _optimise_search.search_share(block, int(sized.evaluations) // fit_searches)[0]
                 if fit_each < least:
                     # Not even one search of that size fits: the first runs with what fits, and the record says it is
                     # too small to be sure of its best design.
@@ -3020,6 +3044,10 @@ class RunChecksMixin:
             planned = int(_optimisation_plan.evaluations(block)[0] or 0) or None
         except (KeyError, TypeError, ValueError):
             planned = None
+        if planned is not None:
+            # What fits counts each design the plan names once in each search (outside the search's budget, inside the
+            # time); the size check takes them off again (optimise_search.search_share).
+            planned += _named_evaluations(block, _optimise_search.level_count(block))
         plan = _cost_model.search_plan(model, limit_s, planned_evaluations=planned, check_runs=check_runs, scan_s=scan_s,
                                          after_s=after_s, design=design,
                                          margin=_estimate.SAFETY)
@@ -3038,7 +3066,8 @@ class RunChecksMixin:
         ``evaluation_budget``; no request to the plan's model), when that is fewer than the plan's. The evaluations
         now in plan.md when it was written; ``0`` when it was not (the plan's own count fits, or plan.md cannot be changed: a frozen
         protocol, a redesign, an unreadable plan): the search is then stopped by its deadline alone."""
-        count = int(plan.evaluations or 0)
+        # (the designs the plan names are counted in what fits, never in the search's budget: taken off)
+        count = int(plan.evaluations or 0) - _named_evaluations(block, searches or alternatives)
         # ``searches``: a commissioned study that searches only that many of its alternatives (the time fits no more);
         # the evaluations are shared among those, so the plan's are compared for those searches alone.
         base = planned * searches // max(1, alternatives) if searches else planned

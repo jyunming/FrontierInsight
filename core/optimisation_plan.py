@@ -1035,6 +1035,18 @@ def block_faults(block: Any) -> tuple[dict[str, Any] | None, list[_reading.Fault
                     problems.append(_reading.Fault(fault.path, fault.kind, one, as_written=fault.as_written))
             elif grid_ok and inside_ok:
                 out["sub_studies"] = fixed_subs
+
+    # The designs the plan names for the search's best to be compared with (``known_designs``), read against the rest of
+    # the block (its variables, ranges and the alternatives it compares), so only once the rest reads. One that cannot be
+    # used is a fault of its own entry: a repair leaves that one out and keeps the rest of the block.
+    if out.get("known_designs") is not None and not problems:
+        written = out["known_designs"] if isinstance(out["known_designs"], list) else [out["known_designs"]]
+        for ref in _optimise_search.reference_designs(out)[1]:
+            if ref.get("baseline") or ref["why"].startswith("it names the same design"):
+                continue  # the baseline's design, or one named twice: kept as written, evaluated once
+            problems.append(_f(_at("known_designs", ref["index"]), f"{_P}.known_designs` entry {ref['index']}: "
+                                                                   f"{ref['why']}", "not_allowed",
+                               written[ref["index"] - 1] if ref["index"] <= len(written) else None))
     return (None, problems) if problems else (out, [])
 
 
@@ -1168,7 +1180,7 @@ def _repair_block(block: Any) -> tuple[_reading.Reading, list[str], bool]:
     # Where each entry of a list now read was in the answer, so a fault found after others were left out still names
     # the entry by the number it had as written.
     order = {key: list(range(1, len(out[key]) + 1)) if isinstance(out.get(key), list) else [1]
-             for key in ("design_variables", "constraints", "sub_studies")}
+             for key in ("design_variables", "constraints", "sub_studies", "known_designs")}
 
     def placed(fault: _reading.Fault) -> _reading.Fault:
         steps = _reading.split(fault.path)
@@ -1318,6 +1330,21 @@ def _repair_block(block: Any) -> tuple[_reading.Reading, list[str], bool]:
                 notes.append(f"the setting `{name}` {SCAN_SETTING_LEFT_OUT} ({why}{shown}); the other settings of the "
                              "scan are kept. Put it back, with what it needs, if the study should be compared across it")
                 continue
+        if key == "known_designs" and isinstance(entry, int):
+            # One design the plan names that FI cannot use is left out alone; the search is compared with the others.
+            items = out["known_designs"] if isinstance(out["known_designs"], list) else [out["known_designs"]]
+            if 0 < entry <= len(items):
+                where = placed(fault)
+                faults.append(where)
+                order["known_designs"].pop(entry - 1)
+                kept = items[:entry - 1] + items[entry:]
+                if kept:
+                    out["known_designs"] = kept
+                else:
+                    del out["known_designs"]
+                notes.append(f"a design the plan names for comparison ({_P}.known_designs` entry "
+                             f"{where.path.rsplit('[', 1)[-1].rstrip(']')}) was left out: {why.split(': ', 1)[-1]}")
+                continue
         if key == "sub_studies" and isinstance(out.get("sub_studies"), list):
             # One scan part that cannot be read is left out alone, read as the plan step reads a measurement's parts
             # (:func:`core.plan.readable_sub_studies`); the other parts stay, and the rule that every value of the scan is
@@ -1403,11 +1430,13 @@ def budget(block: dict[str, Any]) -> dict[str, Any]:
 
     * ``scan``: the coarse scan's designs; ``search``: ``starts × per_start`` (a limit, not a target);
     * ``check`` (core/optimum_check.py, not taken from the search's budget): (the best ``min(3, starts)`` designs + the
-      baseline) × the finer levels, plus two nudges of each variable that takes numbers (continuous or whole-numbered)
-      around the best design; at most this many, fewer when a nudge would leave the range or starting points agree;
+      baseline + each design the plan names, ``references``) × the finer levels, plus two nudges of each variable that
+      takes numbers (continuous or whole-numbered) around the best design; at most this many, fewer when a nudge would
+      leave the range or starting points agree;
     * each times ``runs_per_evaluation`` / ``check_runs`` (by default as many as ``runs_per_evaluation``) for a study
       with randomness;
-    * ``seconds``: the search's time from the plan's own estimate per evaluation, or ``None`` (not measured yet)."""
+    * ``seconds``: the search's time from the plan's own estimate per evaluation (the scan, the search and one evaluation
+      of each design the plan names in each search), or ``None`` (not measured yet)."""
     search, scan = evaluations(block)
     budget_block = block.get("evaluation_budget") if isinstance(block.get("evaluation_budget"), dict) else {}
     starts = int(budget_block.get("starts") or 0)
@@ -1419,16 +1448,58 @@ def budget(block: dict[str, Any]) -> dict[str, Any]:
                      if kind_of(v) in ("continuous", "integer"))
     runs = int(block.get("runs_per_evaluation") or 1)
     check_runs = int(block.get("check_runs") or block.get("runs_per_evaluation") or 1)
-    check = ((candidates + 1) * levels + 2 * continuous) * check_runs
+    references = reference_count(block)
+    check = ((candidates + 1 + references) * levels + 2 * continuous) * check_runs
     seconds_each = budget_block.get("seconds_per_evaluation")
-    searched = (search or 0) * runs + scan * runs
+    # (each design the plan names is evaluated once in each search, outside its budget: counted in its time)
+    searched = (search or 0) * runs + scan * runs + _optimise_search.named_count(block) * _optimise_search.level_count(block) * runs
     return {
         "scan": scan * runs, "search": search * runs if search is not None else None, "check": check,
         "starts": starts or None, "per_start": budget_block.get("per_start"), "candidates": candidates,
+        **({"references": references} if references else {}),
         "levels": levels, "continuous": continuous, "runs_per_evaluation": runs, "check_runs": check_runs,
         "seconds": searched * seconds_each if _number(seconds_each) and search is not None else None,
         "seconds_per_evaluation": seconds_each if _number(seconds_each) else None,
     }
+
+
+def reference_count(block: dict[str, Any]) -> int:
+    """How many designs the plan names that FI evaluates beside the search (``known_designs``,
+    :func:`core.optimise_search.reference_designs`): each is checked at the finer levels beside the baseline."""
+    if not isinstance(block, dict) or "known_designs" not in block:
+        return 0
+    try:
+        return len(_optimise_search.reference_designs(block)[0])
+    except (KeyError, TypeError, ValueError):
+        return 0
+
+
+def _named_entries(block: Any) -> list[Any]:
+    entries = block.get("known_designs") if isinstance(block, dict) else None
+    return [] if entries is None else entries if isinstance(entries, list) else [entries]
+
+
+def hold_named_designs(old: Any, new: Any) -> tuple[list[Any], bool]:
+    """``(entries, changed)``: the ``known_designs`` a rewrite of the search block made after FI's record was shown
+    (``new``) may keep, against the block before it (``old``). The design may change, so an entry of ``old`` that no longer
+    fits ``new`` (a design variable renamed or dropped, a range narrowed past it) goes; one that still fits stays exactly
+    as it was, with its stated value, tolerance and alternative. An entry ``new`` adds is kept as a design to compare with,
+    without a stated value, tolerance or alternative (a value written after the results were seen does not judge them).
+    ``changed``: the entries differ from what ``new`` wrote."""
+    written = _named_entries(new)
+    kept: list[Any] = []
+    for entry in _named_entries(old):
+        try:
+            fits = bool(_optimise_search.reference_designs({**new, "known_designs": [entry]})[0])
+        except (KeyError, TypeError, ValueError, AttributeError):
+            fits = False
+        if fits:
+            kept.append(entry)
+    seen = [e.get("values") for e in kept if isinstance(e, dict)]
+    for entry in written:
+        if isinstance(entry, dict) and entry.get("values") not in seen:
+            kept.append({k: v for k, v in entry.items() if k not in ("value", "tolerance", "at")})
+    return kept, kept != written
 
 
 def check_batches(block: dict[str, Any]) -> list[int]:
@@ -1436,7 +1507,7 @@ def check_batches(block: dict[str, Any]) -> list[int]:
     best designs at every finer level together, then every nudge of the best design together (at most this many). Each
     design is ``check_runs`` runs of the simulation; ``budget(block)["check"]`` counts the runs."""
     count = budget(block)
-    first = (count["candidates"] + 1) * count["levels"]
+    first = (count["candidates"] + 1 + count.get("references", 0)) * count["levels"]
     return [n for n in (first, 2 * count["continuous"]) if n > 0]
 
 
@@ -1622,6 +1693,22 @@ def plain_gaps(design: Any, why: str | None = None, limit_s: float | None = None
     return gaps
 
 
+#: The block's ``known_designs`` as the plan's model is asked for it (the request for the block and the plan's own
+#: directive say the same): a design whose value is known without the search, written in the design variables, that FI
+#: evaluates and states the search's best design against. Worded as tried on stored plans with the plan's model, but for
+#: a parenthesis of examples taken out since.
+KNOWN_DESIGNS_LINE = (
+    "- Reference designs (only when one is known): a design inside the ranges whose value of the objective is known "
+    "without the search (a limiting case where a closed form holds, a construction from a listed source). Write each in "
+    "the block as `\"known_designs\": [{\"values\": {\"<every design variable>\": <its value, inside its range>}, "
+    "\"at\": {\"<every setting of protocol.optimisation.grid that is not a design variable>\": <the setting it is "
+    "stated at>}, \"value\": <the objective's value there>, \"tolerance\": <how far from it still agrees>, "
+    "\"source\": \"<the name of a check of the plan, a source by its [n], or the derivation as one formula>\"}]`. "
+    "FI evaluates it in the search at that setting and states the best design found against it, naming it by its "
+    "design-variable values. A case written in other inputs than the design variables is not a reference design. Leave "
+    "it out when none is known; never write one just to have one.\n")
+
+
 def ask_request(topic: str, problems: list[str], left_out: list[str] | None = None) -> str:
     """The request FI makes of the plan's model, in place of asking a person, when a search for the best design has no
     usable ``optimisation`` block: what is missing or unreadable (quoted), what each part means in one line, and that the
@@ -1646,6 +1733,7 @@ def ask_request(topic: str, problems: list[str], left_out: list[str] | None = No
         "or a list of that shape; its baseline value a list of that shape).\n"
         "- `baseline`: the design to beat: `values` (" + BASELINE_VALUES_RULE + ", each inside its range) and `source` "
         "(where it comes from: the topic, or a source in the plan's list).\n"
+        + KNOWN_DESIGNS_LINE +
         "- `evaluation_budget`: how many designs the search may try: `starts` (starting points) and `per_start` "
         "(evaluations from each), whole numbers.")
     if not any(SCALAR_NOTE in p for p in problems):
@@ -1752,6 +1840,19 @@ def plan_lines(design: Any) -> list[str]:
     values = "; ".join(f"{_flat(k)} = {_flat(_fmt(v))}" for k, v in baseline["values"].items())
     source = _flat(baseline.get("source")) or "(not said: name where this design comes from)"
     lines += [f"**The design to beat (baseline):** {values}. From: {source}", ""]
+    try:
+        admitted, rejected = (_optimise_search.reference_designs(block) if "known_designs" in block else ([], []))
+    except (KeyError, TypeError, ValueError):
+        admitted, rejected = [], []
+    if admitted or rejected:
+        for ref in admitted:
+            values = "; ".join(f"{_flat(k)} = {_flat(_fmt(v))}" for k, v in ref["design"].items())
+            lines.append(f"**A design the plan names for comparison:** {values}. The plan's description: "
+                         f"{_flat(ref['source']) or '(none)'}. FI evaluates it beside the search, outside its budget, and "
+                         "states the best design found against it in FI's own numbers.")
+        for ref in rejected:
+            lines.append(f"**A design the plan names that FI does not use** (entry {ref['index']}): {_flat(ref['why'])}.")
+        lines.append("")
     rule, where = improvement_rule(block)
     lines += [f"**When a design counts as better:** {rule}"
               f"{' (the plan sets this)' if where == 'plan' else ' (FI’s default: the plan sets no threshold)'}.", ""]
@@ -1811,7 +1912,9 @@ def plan_lines(design: Any) -> list[str]:
         lines.append(f"- search: {starts} starting points × {per_start} = {starts * per_start} evaluations{runs}, "
                      "at most (a limit, not a target)")
     check_runs = f", × {count['check_runs']} fresh runs each" if count["check_runs"] > 1 else ""
-    lines.append(f"- check: ({count['candidates']} best designs + the baseline) × {count['levels']} finer "
+    named = (f" + {count['references']} design{'s' if count['references'] != 1 else ''} the plan names"
+             if count.get("references") else "")
+    lines.append(f"- check: ({count['candidates']} best designs + the baseline{named}) × {count['levels']} finer "
                  f"level{'s' if count['levels'] != 1 else ''} + 2 × {count['continuous']} nudges around the best design"
                  f"{check_runs} = {count['check']} evaluations at most, at the finer settings (each costs more than a "
                  "search evaluation); not taken from the search's budget, and with its own time limit "

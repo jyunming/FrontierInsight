@@ -198,3 +198,21 @@ def test_an_exhaustive_search_with_designs_that_broke_a_limit_says_so(monkeypatc
     assert "say that none of those that meet every limit does better" in report.write_note(Path("."))
     whole["best"] = None
     assert "evaluated every combination" not in report.write_note(Path("."))
+
+
+def test_better_than_the_baseline_is_the_check_s_own_test_not_the_sign_of_the_difference() -> None:
+    """A design ahead of the baseline by less than the bar the check holds "better" to is not called better; one the
+    check ran at every finer level is said to have been checked there, with a part of the check left undone."""
+    best = {"objective": {"quantity": "peak", "direction": "minimise"}, "best": {"design": {"a": 5.0}, "objective": 35.0},
+            "baseline": {"design": {"a": 1.0}, "objective": 40.0}, "improvement": {"value": 5.0, "better": True}}
+    check = {"verdict": "unverified", "best": {"design": {"a": 5.0}, "status": ["ok", "ok"]},
+             "improvement": {"value": 0.02, "shown": False}, "checks": {"refinement": {"status": "passed"}}}
+    assert report.search_outcome(best, check) == "The search did not find a design shown to be better than the baseline."
+    check["improvement"]["shown"] = True
+    assert report.search_outcome(best, check) == ("The best design the search found is better than the baseline (checked "
+                                                  "at finer numerical settings, but not every part of the check could be "
+                                                  "done).")
+    # Without the check's own word that the finer levels ran (a plan with no numerical setting), it was not checked there.
+    check["checks"]["refinement"]["status"] = "not_checked"
+    assert report.search_outcome(best, check) == ("The best design the search found is better than the baseline (the best "
+                                                  "design could not be checked at finer numerical settings).")

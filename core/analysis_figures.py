@@ -1007,10 +1007,12 @@ def design_says(entries):
                 f"{len(start)}")
     if best:
         named = {json.dumps(e.get("alternative") or {}, sort_keys=True) for e in best}
+        what = ("the design reported (one the plan names)" if all(e.get("named") for e in best) else
+                "the design reported" if any(e.get("named") for e in best) else "the best design found")
         if len(named) > 1:
-            return "at the best design found for each setting's alternative"
+            return f"at {what} for each setting's alternative"
         name = level_says(best[0].get("alternative") or {}) if isinstance(best[0].get("alternative"), dict) else ""
-        return f"at the best design found for {name}" if name else "at the best design found"
+        return f"at {what} for {name}" if name else f"at {what}"
     if start:
         whys = {str(e.get("why") or "") for e in start}
         if len(whys) > 1:
@@ -1046,6 +1048,8 @@ def _read_record(root: str) -> dict[str, Any]:
                     continue
                 if row.get("event", "evaluation") != "evaluation" or row.get("status", "ok") != "ok" or not _number(row.get("objective")):
                     continue
+                if row.get("stage") == "reference":
+                    continue  # a design the plan names, evaluated beside the search: not part of its progress
                 light = {"n": row.get("n"), "objective": row["objective"], "start": row.get("start"), "stage": row.get("stage"),
                          "feasible": bool(row.get("feasible", True)), "level": row.get("level")}
                 rows.append(light)

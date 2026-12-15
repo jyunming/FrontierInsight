@@ -71,6 +71,7 @@ def test_code_run_py_scans_the_parts_and_gives_each_cell_what_it_goes_through(tm
     fake.run_sync = lambda blk, evaluate, **kw: (kw["scan_step"](osearch.scan_grid(blk)), {"rows": [{"status": "ok"}]})[1]
     fake.best_design = lambda outcome, blk, **kw: {"says": "done"}
     fake.ledger_lines = lambda outcome, blk: []
+    fake.each_of = osearch.each_of
     monkeypatch.setitem(sys.modules, "fi_search", fake)
     namespace["search"]({"optimisation": block, "entry": "run_cell"})
     assert len(asked) == 1
