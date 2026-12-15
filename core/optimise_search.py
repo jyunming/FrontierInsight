@@ -4058,6 +4058,32 @@ def _mean_and_error(entry, name):
     return mean, spread + (max(abs(s) for s in se) if se else 0.0)
 
 
+def _alt_key(row):
+    return json.dumps((row or {}).get("alternative") or {}, sort_keys=True, default=str)
+
+
+def _whole_spread(entries, rows, name):
+    """``{alternative: (runs, spread)}``: for each alternative of the pass's rows, the most runs any of its settings got
+    and the pooled spread of ``name`` between the runs of the settings that got that many (two or more); the noise of one
+    run there, which :func:`keep_start_where_worse` gives a setting the time left with fewer runs."""
+    got = {}
+    for entry in entries:
+        row = next((r for r in rows if _alike(r.get("cell"), entry["cell"])), None)
+        if row is None:
+            continue
+        values = _finite((((entry.get("metrics") or {}).get(name)) or {}).get("values"))
+        got.setdefault(_alt_key(row), []).append(values)
+    out = {}
+    for alt, lists in got.items():
+        most = max((len(v) for v in lists), default=0)
+        whole = [v for v in lists if len(v) == most and most > 1]
+        if not whole:
+            continue
+        squares = [sum((x - sum(v) / len(v)) ** 2 for x in v) / len(v) for v in whole]
+        out[alt] = (most, math.sqrt(sum(squares) / len(squares)))
+    return out
+
+
 def keep_start_where_worse(again, scan, rows, block, skip=()):
     """``(again, rows, reverted)``: the trial record of the settings run again at the best design (``again``, a
     ``fi.trials/v1`` record) with each setting whose objective there is worse than the starting design's value at the same
@@ -4067,7 +4093,8 @@ def keep_start_where_worse(again, scan, rows, block, skip=()):
     worst (or best) case found at that setting, the start is. ``reverted``: the keys of the entries taken out, each with
     the key of the scan's entry put in its place. ``skip``: alternatives whose rows read none of the design
     (:func:`unread_alternatives`): a value difference between two designs the rows never read is the seeds', so their
-    settings keep their rows."""
+    settings keep their rows. A setting the time left with fewer runs than its alternative's others, whose code returns no
+    standard error, is judged with their spread between runs (:func:`_whole_spread`), not with an error of about zero."""
     objective = block.get("objective") or {}
     name = str(objective.get("quantity") or "")
     sign = -1.0 if str(objective.get("direction") or "").startswith("min") else 1.0
@@ -4085,6 +4112,7 @@ def keep_start_where_worse(again, scan, rows, block, skip=()):
         return [c for c in entries if c.get("key") == key or str(c.get("key") or "").startswith(key + ",")]
 
     reverted, rows = [], [dict(r) for r in rows]
+    spread = _whole_spread(top(cells), rows, name)
     for entry in top(cells):
         row = next((r for r in rows if r.get("at") == "best" and _alike(r.get("cell"), entry["cell"])), None)
         if row is None or any(_alike(row.get("alternative") or {}, s) for s in skip or ()):
@@ -4094,6 +4122,12 @@ def keep_start_where_worse(again, scan, rows, block, skip=()):
         best_value, start_value = _mean_and_error(entry, name), _mean_and_error(start, name)
         if start is None or best_value is None or start_value is None:
             continue
+        borrowed = spread.get(_alt_key(row))
+        if (borrowed is not None and len(_finite(((entry.get("metrics") or {}).get(name) or {}).get("values")))
+                < borrowed[0] and not _finite(((entry.get("metrics") or {}).get(f"{name}_se") or {}).get("values"))):
+            # fewer runs than the alternative's other settings got (the time cut them off) and no standard error: one
+            # run carries the noise those settings' runs show, not none
+            best_value = (best_value[0], max(best_value[1], borrowed[1]))
         error = max(best_value[1] + start_value[1], 1e-9 * max(1.0, abs(start_value[0])))
         if sign * (best_value[0] - start_value[0]) >= -WORSE_BY_ERRORS * error:
             continue
@@ -4103,6 +4137,44 @@ def keep_start_where_worse(again, scan, rows, block, skip=()):
         cells[at:at] = own(scan_cells, start["key"])
         row.update({"cell": dict(start["cell"]), "design": {n: start["cell"].get(n) for n in names},
                     "at": "start", "why": WORSE_THAN_START})
+        reverted.append((entry["key"], start["key"]))
+    return ({**again, "cells": cells} if reverted else again), rows, reverted
+
+
+#: Why a setting of a pass at the best design is at the starting design when the time left cut off every one of its runs
+#: there (:func:`start_where_none_ran`).
+AT_BEST_NONE_RAN = "the time left ran out before its first run at the best design"
+
+
+def start_where_none_ran(again, scan, rows, block, keys):
+    """``(again, rows, reverted)`` as :func:`keep_start_where_worse` gives them, for the settings of a pass at the best
+    design that the time left cut off before any of their runs finished (``keys``: their entries' keys in ``again``): each
+    gets the coarse scan's entries back (the setting's rows at the starting design), and its row says so
+    (:data:`AT_BEST_NONE_RAN`); a row already at the starting design (an alternative that was not searched) keeps its own
+    why. A setting the scan has no entry for keeps its entry; the caller sees it missing from ``reverted``."""
+    names = {str(v["name"]) for v in block.get("design_variables") or []}
+    cells = list((again or {}).get("cells") or [])
+    scan_cells = list((scan or {}).get("cells") or [])
+    starts = [c for c in scan_cells if c.get("level") is None and isinstance(c.get("cell"), dict)
+              and isinstance(c.get("key"), str)]
+    reverted, rows = [], [dict(r) for r in rows]
+
+    def own(entries, key):
+        return [c for c in entries if c.get("key") == key or str(c.get("key") or "").startswith(key + ",")]
+
+    for entry in [c for c in cells if c.get("level") is None and c.get("key") in set(keys or ())
+                  and isinstance(c.get("cell"), dict)]:
+        row = next((r for r in rows if _alike(r.get("cell"), entry["cell"])), None)
+        start = next((s for s in starts if set(s["cell"]) == set(entry["cell"]) and all(
+            _alike(s["cell"][k], entry["cell"][k]) for k in entry["cell"] if k not in names)), None)
+        if row is None or start is None:
+            continue
+        taken = own(cells, entry["key"])
+        at = cells.index(taken[0])
+        cells = [c for c in cells if c not in taken]
+        cells[at:at] = own(scan_cells, start["key"])
+        row.update({"cell": dict(start["cell"]), "design": {n: start["cell"].get(n) for n in names},
+                    "at": "start", "why": row.get("why") if row.get("at") == "start" else AT_BEST_NONE_RAN})
         reverted.append((entry["key"], start["key"]))
     return ({**again, "cells": cells} if reverted else again), rows, reverted
 
@@ -4184,6 +4256,82 @@ def at_best_kept(old, cells, seed, asked, written):
     return old.get("inputs") in (at_best_inputs(cells, seed, asked), before)
 
 
+_ORDINAL = {2: "second", 3: "third", 4: "fourth", 5: "fifth", 6: "sixth", 7: "seventh", 8: "eighth", 9: "ninth",
+            10: "tenth"}
+
+
+def _whole_counts(runs_each):
+    """The counts of ``runs_each`` (``{setting key: runs that ran}`` of :data:`AT_BEST_RECORD`) that are whole numbers."""
+    if not isinstance(runs_each, dict):
+        return []
+    return [n for n in runs_each.values() if isinstance(n, int) and not isinstance(n, bool) and n >= 0]
+
+
+def pass_none_ran_why(settings, as_scanned=False, at_best=None):
+    """Why a pass at the best design was not kept when the time left cut off the first run of each of its ``settings``
+    (``as_scanned``: a pass that runs the settings as the coarse scan ran them, :func:`_as_scanned_plan`). ``at_best``: the
+    settings at the best design, when only those finished no run (the others, of an alternative not searched, did)."""
+    if at_best is not None:
+        if at_best == 1:
+            return "the time left ran out before the one setting at the best design finished a run"
+        return f"the time left ran out before any of the {at_best} settings at the best design finished a run"
+    where = "as the coarse scan ran them" if as_scanned else "at the best design"
+    if settings == 1:
+        return f"the time left ran out before its one setting finished a run {where.replace('them', 'it')}"
+    return f"the time left ran out before any of the {settings} settings finished a run {where}"
+
+
+def pass_short_why(runs, runs_each):
+    """What the time left cut off of a kept pass at the best design that asked ``runs`` runs per setting (``runs_each``:
+    the runs that ran at each setting, before any went back to the starting design), or ``""`` when it cut off none."""
+    counts = _whole_counts(runs_each)
+    lower = {}
+    for n in counts:
+        if n < runs:
+            lower[n] = lower.get(n, 0) + 1
+    if not lower:
+        return ""
+    parts = []
+    for n in sorted(lower, reverse=True):
+        what = ("every run" if n == 0 else f"the {_ORDINAL.get(runs, 'last')} run" if runs - n == 1
+                else f"the last {runs - n} runs")
+        parts.append(f"{what} at {lower[n]} of the {len(counts)} settings")
+    return "the time left cut off " + " and ".join(parts)
+
+
+def _runs_said(rec, zeros=False):
+    """``(head, tail)``: the runs :func:`at_best_says` gives a finished pass. ``head``: ``"2 runs each"`` (with ``"of the 3
+    asked"`` when no setting got the count asked); ``tail``: ``""``, or, when the time left cut off some runs
+    (``runs_each`` of the record, the runs that ran at each setting), the settings with fewer and what the time cut off
+    ("1 run at 2 of the 12 settings: the time left cut off the second"). A setting with no run is said in the list of
+    settings at the starting design, or, with ``zeros`` (a sentence with no such list), here: it keeps the coarse scan's
+    own runs."""
+    runs = int(rec.get("runs") or 1)
+    every = _whole_counts(rec.get("runs_each"))
+    counts = [n for n in every if n > 0]
+    if not counts:
+        return f"{runs} run{'' if runs == 1 else 's'} each", ""
+    most = max(counts)
+    head = f"{most} run{'' if most == 1 else 's'} each" + (f" of the {runs} asked" if most < runs else "")
+    lower = {}
+    for n in counts:
+        if n < most:
+            lower[n] = lower.get(n, 0) + 1
+    none = len(every) - len(counts) if zeros else 0
+    total = len(every)
+    parts = []
+    if lower:
+        said = [f"{n} run{'' if n == 1 else 's'} at {lower[n]}" for n in sorted(lower, reverse=True)]
+        parts.append(" and ".join(said) + f" of the {total} settings")
+    if none:
+        parts.append(f"the coarse scan's own runs at {none} of the {total} settings")
+    if not parts and most >= runs:
+        return head, ""
+    short = {runs - n for n in (every if zeros else counts) if n < runs}
+    reason = f"the time left cut off the {(_ORDINAL.get(runs) if short == {1} else None) or 'rest'}"
+    return head, ("; ".join(parts) + ": " + reason) if parts else reason
+
+
 def runs_short_of_plan(root, protocol):
     """What a search study's paper says when FI's trial ledger holds fewer runs at some setting than the plan's
     ``runs_per_setting``: ``None`` when the study is no search, the plan gives no count, there is no ledger, every
@@ -4243,6 +4391,7 @@ def runs_short_of_plan(root, protocol):
         fit = rec.get("fit")
         return {**out, "case": "ran", "runs": _whole_count(rec.get("runs")), "asked": _whole_count(rec.get("asked")),
                 "fit": fit if isinstance(fit, int) and not isinstance(fit, bool) else None,
+                **({"why": str(rec["why"])} if isinstance(rec.get("why"), str) and rec["why"] else {}),
                 "groups": [{"at": g["at"], "why": g["why"], "settings": g["settings"],
                             "fewest": min(g["runs"]) if g["runs"] else None,
                             "most": max(g["runs"]) if g["runs"] else None} for g in listed]}
@@ -4338,8 +4487,8 @@ def at_best_unread(rec, never_read=()):
 def pass_never_read(rec, trials_bytes):
     """``never_read`` of the trial record (``raw/trials.json`` as bytes, ``trials_bytes``), only when it is the record the
     finished pass at the best design wrote (``rec``, :data:`AT_BEST_RECORD`: its ``trials_sha256`` is the record's hash, as
-    ``core/optimise.py`` ``stamp_stored`` pairs them); ``[]`` otherwise. A pass that did not finish puts the coarse scan's
-    record back, and an older run has no pass: those rows are the scan's, which may be the search's own evaluations, and a
+    ``core/optimise.py`` ``stamp_stored`` pairs them); ``[]`` otherwise. A pass that was not kept (no setting finished a run)
+    puts the coarse scan's record back, and an older run has no pass: those rows are the scan's, which may be the search's own evaluations, and a
     record rewritten since the pass is not the pass's, so their reads are never said of the runs of the settings."""
     if not isinstance(rec, dict) or not rec.get("done") or not trials_bytes:
         return []
@@ -4375,8 +4524,8 @@ def at_best_says(rec, never_read=()):
         return ("Each setting is as the coarse scan ran it, not at the best design the search found: "
                 f"{rec.get('why') or 'it was not run again'}. {AS_SCANNED_OWN}, not at the starting design.")
     if rec.get("done") and rec.get("as_scanned"):  # run as the coarse scan ran them (:func:`_as_scanned_plan`)
-        runs = int(rec.get("runs") or 1)
-        each = f"The settings were run again as the coarse scan ran them ({runs} run{'' if runs == 1 else 's'} each)"
+        head, tail = _runs_said(rec, zeros=True)
+        each = f"The settings were run again as the coarse scan ran them ({head}{'; ' + tail if tail else ''})"
         if design_ignored(rec.get("design_reads")):
             return f"{each}: {AS_SCANNED_OWN}, not at the starting design or at the best design found."
         # The pass's own runs took the value of a design variable: the claim is withdrawn, the way they ran is said.
@@ -4386,7 +4535,6 @@ def at_best_says(rec, never_read=()):
         return ("Each setting is at the starting design (the baseline), as the coarse scan ran it, not at the best design "
                 f"the search found: {rec.get('why') or 'it was not run again'}.")
     rows = [r for r in rec.get("rows") or [] if isinstance(r, dict)]
-    runs = int(rec.get("runs") or 1)
     names, unread = at_best_unread(rec, never_read)
     best_rows = [r for r in rows if r.get("at") == "best"]
     if best_rows and all(r.get("named") for r in best_rows):
@@ -4397,12 +4545,26 @@ def at_best_says(rec, never_read=()):
     else:
         what = "the best design the search found for its alternative"
     how = f"with {what} as its input" if unread else f"at {what}"
-    says = (f"Each setting was run again {how} ({runs} run"
-            f"{'' if runs == 1 else 's'} each, on seeds the search did not use)")
-    starts = {}
+    head, tail = _runs_said(rec)
+    says = f"Each setting was run again {how} ({head}, on seeds the search did not use{'; ' + tail if tail else ''})"
+    # The settings at the starting design: each alternative with each of its whys (one alternative may have two, say one
+    # setting the time cut off and one that measured worse); with no alternatives, how many of the settings.
+    starts, of_alt = {}, {}
     for r in rows:
+        alt = level_says(r.get("alternative") or {})
+        of_alt[alt] = of_alt.get(alt, 0) + 1
         if r.get("at") == "start":
-            starts.setdefault(level_says(r.get("alternative") or {}) or "every setting", str(r.get("why") or ""))
+            starts[(alt, str(r.get("why") or ""))] = starts.get((alt, str(r.get("why") or "")), 0) + 1
+    whys_of = {}
+    for alt, _why in starts:
+        whys_of[alt] = whys_of.get(alt, 0) + 1
+    listed = []
+    for (alt, why), k in starts.items():
+        if not alt:
+            name = "every setting" if k == len(rows) else f"{k} of the {len(rows)} settings"
+        else:
+            name = alt if whys_of[alt] == 1 else f"{alt} at {k} of its {of_alt[alt]} settings"
+        listed.append(f"{name} ({why})" if why else name)
     named_alts = {level_says(r.get("alternative") or {}) or "every setting" for r in best_rows if r.get("named")}
     if named_alts and not all(r.get("named") for r in best_rows):
         says += ("; these are at the design reported, one the plan names (not one the search found): "
@@ -4410,9 +4572,8 @@ def at_best_says(rec, never_read=()):
     kept_alts = {level_says(r.get("alternative") or {}) or "every setting" for r in best_rows if r.get("check_kept")}
     if kept_alts and not all(r.get("check_kept") for r in best_rows):
         says += f"; these are at {AT_CHECK_KEPT}: " + ", ".join(sorted(kept_alts))
-    if starts:
-        says += "; these are at the starting design (the baseline) instead: " + "; ".join(
-            f"{name} ({why})" if why else name for name, why in starts.items())
+    if listed:
+        says += "; these are at the starting design (the baseline) instead: " + "; ".join(listed)
     if names and len(unread) == len(names):
         return says + ". " + AT_BEST_NONE_READ
     return says + "."

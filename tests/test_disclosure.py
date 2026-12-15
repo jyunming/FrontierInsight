@@ -623,3 +623,118 @@ def test_a_failed_check_names_the_results_that_rest_on_it(tmp_path: Path) -> Non
 def test_a_quest_whose_checks_all_passed_gets_no_such_sentence(tmp_path: Path) -> None:
     _failed_check_quest(tmp_path, status="passed")
     assert "known-answer check" not in disclosure.run_record(tmp_path)
+
+
+# ---- runs per setting, and a cut search's scan, from FI's ledgers -----------------------------------------------------
+
+_LATE = "the study's time (execution.timeout_s) ran out before this setting's trial"
+
+
+def _trial_ledger(path: Path, cells: dict[str, list[str]], run_id: str = "r1") -> None:
+    """``{cell: [ok | failed | late, ...]}`` as FI's trial ledger holds it (a trial the time cut off is ``failed``)."""
+    rows: list[dict[str, Any]] = []
+    for cell, statuses in cells.items():
+        rows.append({"event": "planned", "run_id": run_id, "cell": cell, "trials": len(statuses)})
+        for t, what in enumerate(statuses):
+            rows.append({"event": "trial", "run_id": run_id, "cell": cell, "trial": t, "seed": 20 + t,
+                         "status": "ok" if what == "ok" else "failed",
+                         **({"reason": _LATE} if what == "late" else {"reason": "diverged"} if what == "failed" else {})})
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
+
+
+def test_runs_each_setting_counts_the_runs_that_ran_not_those_the_time_cut_off(tmp_path: Path) -> None:
+    from core import trial_runner
+
+    assert _LATE == trial_runner.OUT_OF_TIME
+    _trial_ledger(tmp_path / "raw" / "ledger.jsonl", {"a=1": ["ok", "ok"], "a=2": ["ok", "late"], "a=3": ["late", "late"],
+                                                      "a=4": ["failed", "ok"]})
+    assert disclosure.runs_each_setting(tmp_path) == {"a=1": 2, "a=2": 1, "a=4": 2}, (
+        "a run cut off is not counted, a failed one ran, a setting with no run is left out")
+    # known negative: a ledger with no run the time cut off says the planned runs, as before
+    _trial_ledger(tmp_path / "raw" / "ledger.jsonl", {"a=1": ["ok", "ok"], "a=2": ["failed", "ok"]})
+    assert disclosure.runs_each_setting(tmp_path) == {"a=1": 2, "a=2": 2}
+
+
+def _cut_search(root: Path) -> None:
+    (root / ".fi").mkdir(parents=True, exist_ok=True)
+    (root / ".fi" / "run_estimate.json").write_text(json.dumps({"fits": False, "truncated": {
+        "kind": "search", "estimate_s": 64800.0, "limit_s": 28800.0, "order": "plan", "run_id": "r1"}}), encoding="utf-8")
+
+
+def test_a_cut_search_says_its_scan_from_the_scans_own_ledger_not_from_the_pass(tmp_path: Path) -> None:
+    """The pass at the best design writes the trial ledger under the cut's own run id; a short pass must not be told as the
+    scan (and its shortfall said a second time): the scan's counts come from the search's copy of the scan."""
+    _cut_search(tmp_path)
+    _trial_ledger(tmp_path / "raw" / "ledger.jsonl", {"s=1": ["ok", "ok"], "s=2": ["ok", "late"], "s=3": ["ok", "ok"]})
+    _trial_ledger(tmp_path / ".fi" / "optimisation" / "scan" / "ledger.jsonl", {"s=1": ["ok"], "s=2": ["ok"], "s=3": ["ok"]})
+    said = disclosure.cut_short_text(tmp_path)
+    assert "of 3 scan settings, 3 ran all their trials, 0 ran some and 0 ran none (0 trials were not run)" in said, said
+    # with no copy of the scan (an older record) the trial ledger is read, as before
+    (tmp_path / ".fi" / "optimisation" / "scan" / "ledger.jsonl").unlink()
+    said = disclosure.cut_short_text(tmp_path)
+    assert "of 3 scan settings, 2 ran all their trials, 1 ran some and 0 ran none (1 trial was not run)" in said, said
+
+
+def test_a_ledger_whose_every_run_the_time_cut_off_has_no_runs_per_setting_and_its_count_is_0(tmp_path: Path) -> None:
+    _trial_ledger(tmp_path / "raw" / "ledger.jsonl", {"a=1": ["late", "late"], "a=2": ["late"]})
+    assert disclosure.runs_each_setting(tmp_path) == {}
+    assert paper_facts._trial_counts(tmp_path)[0] == "0", "no run ran at any setting: never an error"
+    # known negative: a planned trial the ledger does not record is still counted as planned when none was cut off
+    _trial_ledger(tmp_path / "raw" / "ledger.jsonl", {"a=1": ["ok", "ok", "ok"]})
+    lines = (tmp_path / "raw" / "ledger.jsonl").read_text(encoding="utf-8").splitlines()
+    (tmp_path / "raw" / "ledger.jsonl").write_text("\n".join(lines[:2]) + "\n", encoding="utf-8")
+    assert disclosure.runs_each_setting(tmp_path) == {"a=1": 3}
+
+
+def test_a_cut_ledger_counts_the_runs_it_records_not_the_runs_it_planned(tmp_path: Path) -> None:
+    """A cut study whose ledger records fewer trials of a setting than it planned (the run stopped while that setting ran)
+    and cut off none of them: the runs that ran are those it records, as the cut paragraph counts them."""
+    _trial_ledger(tmp_path / "raw" / "ledger.jsonl", {"a=1": ["ok"] * 4, "a=2": ["ok", "late", "late", "late"],
+                                                      "a=3": ["ok"] * 4})
+    lines = (tmp_path / "raw" / "ledger.jsonl").read_text(encoding="utf-8").splitlines()
+    kept = [ln for ln in lines if not (json.loads(ln)["cell"] == "a=3" and json.loads(ln).get("trial", 0) >= 2)]
+    (tmp_path / "raw" / "ledger.jsonl").write_text("\n".join(kept) + "\n", encoding="utf-8")
+    assert disclosure.runs_each_setting(tmp_path) == {"a=1": 4, "a=2": 1, "a=3": 2}
+
+
+
+def test_trials_the_time_cut_off_are_counted_from_the_ledger_not_as_failures(tmp_path: Path) -> None:
+    """FI's check of the failed trials ran before a search's pass at the best design: runs of the pass the time cut off are
+    counted from the ledger, apart from failures."""
+    _trial_ledger(tmp_path / "raw" / "ledger.jsonl", {"a=1": ["ok", "late"], "a=2": ["ok", "failed"]})
+    assert disclosure.trials_cut_off(tmp_path) == 1
+    assert paper_facts._trial_counts(tmp_path)[2] == "1"
+    assert paper_facts._counts_sentences(tmp_path)[-1] == "1 trial failed; 1 was cut off by the time limit."
+
+
+def test_the_run_record_counts_trials_as_the_paper_does_when_the_time_cut_some_off(tmp_path: Path) -> None:
+    """The run record (QUALITY.md and the claim check's evidence) counted the planned trials per setting and called a trial
+    the time cut off "failed", while the paper counts the runs that ran and the cut-off ones apart: the claim check was
+    given both and could flag the paper's true sentence. Both now come from one count of the ledger."""
+    _trial_ledger(tmp_path / "raw" / "ledger.jsonl", {"s=1": ["ok", "ok"], "s=2": ["ok", "late"], "s=3": ["ok", "ok"]})
+    record = disclosure.run_record(tmp_path)
+    assert ("The run had 3 settings with 1 to 2 trials per setting; 5 trials finished, 0 failed and 1 was cut off by the "
+            "time limit.") in record, record
+    assert paper_facts._counts_sentences(tmp_path) == ["The study ran 3 settings, 1 to 2 trials in each.",
+                                                       "No trial failed; 1 was cut off by the time limit."]
+    # known negative: a ledger the time cut nothing off gives the sentence it gave before, word for word
+    _trial_ledger(tmp_path / "raw" / "ledger.jsonl", {"s=1": ["ok", "ok"], "s=2": ["ok", "failed"]})
+    assert ("The run had 2 settings with 2 trials per setting; 3 trials finished and 1 failed."
+            in disclosure.run_record(tmp_path))
+
+
+def test_the_paper_counts_read_the_trial_ledger_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The run counts, the runs per setting and the cut-off count come from one reading of the ledger (it was read four
+    times per call, and the counts are filled from five places)."""
+    _trial_ledger(tmp_path / "raw" / "ledger.jsonl", {"s=1": ["ok", "ok"], "s=2": ["ok", "late"]})
+    calls: list[int] = []
+    real = disclosure._stream_rows
+
+    def counted(handle):  # noqa: ANN001, ANN202
+        calls.append(1)
+        return real(handle)
+
+    monkeypatch.setattr(disclosure, "_stream_rows", counted)
+    assert paper_facts._trial_counts(tmp_path) == ("1 to 2", "2", "0")
+    assert len(calls) == 1, calls

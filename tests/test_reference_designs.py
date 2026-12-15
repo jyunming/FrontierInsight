@@ -743,3 +743,12 @@ def test_a_check_cut_short_after_every_level_ran_is_said_alike_in_the_headline_a
     line = report.summary_line(root)
     assert partly in line and "not checked at finer numerical settings" not in line, line
     assert partly in report.write_note(root)
+
+
+def test_a_pass_at_a_named_design_the_time_cut_short_says_its_runs() -> None:
+    rows = [{"cell": {"fin": 6.0, "gap": 0.0, "mesh_free": s}, "alternative": {}, "design": {"fin": 6.0, "gap": 0.0},
+             "at": "best", "named": True} for s in (1.0, 2.0, 3.0)]
+    says = search.at_best_says({"done": True, "runs": 4, "rows": rows, "runs_each": {"a": 4, "b": 3, "c": 1}})
+    assert says == ("Each setting was run again at the design reported, one the plan names (not one the search found) "
+                    "(4 runs each, on seeds the search did not use; 3 runs at 1 and 1 run at 1 of the 3 settings: the "
+                    "time left cut off the rest)."), says

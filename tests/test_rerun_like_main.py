@@ -740,7 +740,7 @@ SEARCH = {"optimisation": {"objective": {"quantity": "f", "direction": "minimise
           "metrics": [{"id": "f"}]}
 
 
-def _delivered_search(tmp_path: Path, sim: str = SEARCH_SIM) -> Path:
+def _delivered_search(tmp_path: Path, sim: str = SEARCH_SIM, cut_last: tuple[str, ...] = ()) -> Path:
     import os
     import subprocess
 
@@ -756,6 +756,8 @@ def _delivered_search(tmp_path: Path, sim: str = SEARCH_SIM) -> Path:
     events += [{"event": "evaluation", "n": i + 1, "stage": "baseline" if d["x"] == 5 else "scan", "design": d,
                 "objective": float(d["x"]), "feasible": True} for i, d in enumerate(designs)]
     (root / "raw" / "optimisation_ledger.jsonl").write_text(NL.join(json.dumps(e) for e in events) + NL, encoding="utf-8")
+    if cut_last:
+        _cut_last_trial(root, list(cut_last))
     subprocess.run([sys.executable, "-B", "code/experiment.py"], cwd=root, check=True,
                    env={**os.environ, "FI_TRIALS": "raw/trials.json"})
     return root
@@ -806,15 +808,64 @@ def test_a_searchs_sample_whose_analysis_fails_after_writing_its_numbers_is_no_e
     assert (v.status, v.mode) == ("could_not", "whole study"), v
 
 
-def test_a_design_the_time_limit_cut_some_trials_of_is_not_in_a_searchs_sample(tmp_path: Path,
-                                                                             monkeypatch: pytest.MonkeyPatch) -> None:
-    """Evaluated alone, a design whose delivered trials the time limit partly cut off would run them all, and its numbers
-    would differ for that reason only: it is not sampled (old code sampled it, the baseline first)."""
-    root = _delivered_search(tmp_path)
-    cut = {"event": "trial", "run_id": "", "cell": "x=5", "trial": 1, "seed": trial_runner.trial_seed(0, "", 1),
-           "status": "failed", "reason": trial_runner.OUT_OF_TIME}
+def _cut_last_trial(root: Path, keys: list[str]) -> None:
+    """The time limit cut off the second (last) trial of each design in ``keys``, as FI records it: the ledger says so and
+    the record of the trials holds only the first."""
     with (root / "raw" / "ledger.jsonl").open("a", encoding="utf-8") as fh:
-        fh.write(json.dumps(cut) + NL)
+        for key in keys:
+            fh.write(json.dumps({"event": "trial", "run_id": "", "cell": key, "trial": 1,
+                                 "seed": trial_runner.trial_seed(0, "", 1), "status": "failed",
+                                 "reason": trial_runner.OUT_OF_TIME}) + NL)
+    path = root / "raw" / "trials.json"
+    record = json.loads(path.read_text(encoding="utf-8"))
+    for c in record["cells"]:
+        if c.get("key") in keys:
+            for m in c["metrics"].values():
+                for field in ("values", "trials"):
+                    if isinstance(m.get(field), list):
+                        m[field] = m[field][:1]
+                m["count"], m["total"] = len(m.get("values") or []), sum(m.get("values") or [])
+            c["ok"], c["failed"] = 1, int(c.get("failed") or 0) + 1
+    path.write_text(json.dumps(record), encoding="utf-8")
+
+
+def test_a_design_the_time_limit_cut_some_trials_of_is_sampled_with_the_trials_that_ran(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Evaluated alone with every planned trial, a design whose delivered trials the time limit partly cut off would give
+    other numbers for that reason only; evaluated with the trials that ran (the first ones, on their own seeds) it gives
+    the delivered ones. It is sampled that way (it used to be left out of the sample)."""
+    root = _delivered_search(tmp_path, cut_last=("x=5",))
+    asked: list[tuple[list, int]] = []
+    real = trial_runner.run_trials
+
+    async def spy(*args: Any, **kw: Any) -> Any:
+        asked.append(([c["x"] for c in kw.get("cell_list") or []], kw.get("runs_per_setting")))
+        return await real(*args, **kw)
+
+    monkeypatch.setattr(trial_runner, "run_trials", spy)
+    moved = _repaired(root, tmp_path, "c1", SEARCH_SIM.replace("* 1.0", "* 1.5"))
+    v = asyncio.run(rerun_check.judge(_executor(), sys.executable, root, moved, SEARCH, 120, None))
+    assert (v.status, v.mode) == ("changed", rerun_check.SAMPLE_MODE), v
+    assert ([5], 1) in asked and all(5 not in xs for xs, n in asked if n != 1), asked
+
+
+def test_a_search_whose_every_design_the_time_limit_cut_short_is_still_sampled(tmp_path: Path) -> None:
+    """A pass at the best design the time cut to one of its two runs everywhere leaves every design partly cut: the sample
+    still finds its designs (old code: "FI could not spread a sample", and the whole search had to run)."""
+    root = _delivered_search(tmp_path, cut_last=tuple(f"x={x}" for x in range(1, 11)))
+    moved = _repaired(root, tmp_path, "c1", SEARCH_SIM.replace("* 1.0", "* 1.5"))
+    v = asyncio.run(rerun_check.judge(_executor(), sys.executable, root, moved, SEARCH, 120, None))
+    assert (v.status, v.mode, v.sampled) == ("changed", rerun_check.SAMPLE_MODE, 3), v
+
+
+def test_a_design_cut_in_the_middle_of_its_trials_is_not_sampled(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Known negative: a design whose cut trial is not one of its last (a later one ran) cannot be run as it ran by running
+    its first trials: it stays out of the sample, as before."""
+    root = _delivered_search(tmp_path)
+    with (root / "raw" / "ledger.jsonl").open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps({"event": "trial", "run_id": "", "cell": "x=5", "trial": 0,
+                             "seed": trial_runner.trial_seed(0, "", 0), "status": "failed",
+                             "reason": trial_runner.OUT_OF_TIME}) + NL)
     seen: list[list[str]] = []
     real = rerun_check._design_order
 

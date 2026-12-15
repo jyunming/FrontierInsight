@@ -2285,25 +2285,7 @@ def _keep_start_where_worse(quest_root: Path, rows: list[dict[str, Any]], block:
         kept, new_rows, reverted = _search.keep_start_where_worse(again, scan, rows, block, skip=skip or ())
         if not reverted:
             return rows
-        taken = {old for old, _ in reverted}
-        put = {start for _, start in reverted}
-
-        def ours(key: Any, keys: set[str]) -> bool:
-            return isinstance(key, str) and any(key == k or key.startswith(k + ",") for k in keys)
-
-        def lines(path: Path) -> list[str]:
-            return path.read_text(encoding="utf-8").splitlines() if path.is_file() else []
-
-        def cell_of(line: str) -> Any:
-            try:
-                return json.loads(line).get("cell")
-            except (ValueError, AttributeError):
-                return None
-
-        ledger = [line for line in lines(raw / _trials.LEDGER_NAME) if not ours(cell_of(line), taken)]
-        ledger += [line for line in lines(quest_root / SCAN_DIR / _trials.LEDGER_NAME) if ours(cell_of(line), put)]
-        (raw / _trials.SUMMARY_NAME).write_text(json.dumps(kept, indent=2), encoding="utf-8")
-        (raw / _trials.LEDGER_NAME).write_text("\n".join(ledger) + "\n", encoding="utf-8")
+        _swap_in_scan(quest_root, kept, reverted)
         if log is not None:
             log.warning("[optimise] at %d of the settings the best design found measured worse than the starting design "
                         "on the fresh runs; those settings keep the starting design's rows", len(reverted))
@@ -2313,6 +2295,90 @@ def _keep_start_where_worse(quest_root: Path, rows: list[dict[str, Any]], block:
             log.warning("[optimise] could not compare the settings at the best design with the starting design (%s)",
                         type(exc).__name__)
         return rows
+
+
+def _swap_in_scan(quest_root: Path, kept: dict[str, Any], reverted: list[tuple[str, str]]) -> None:
+    """Write ``kept`` as the trial record (``raw/trials.json``) and its ledger with the lines of each entry taken out
+    (``reverted``: ``(key taken out, key of the scan's entry put in)``) replaced by the coarse scan's lines of the entry put
+    in (:func:`_keep_start_where_worse`, :func:`_keep_finished`)."""
+    raw = quest_root / _trials.RAW_DIRNAME
+    taken = {old for old, _ in reverted}
+    put = {start for _, start in reverted}
+
+    def ours(key: Any, keys: set[str]) -> bool:
+        return isinstance(key, str) and any(key == k or key.startswith(k + ",") for k in keys)
+
+    def lines(path: Path) -> list[str]:
+        return path.read_text(encoding="utf-8").splitlines() if path.is_file() else []
+
+    def cell_of(line: str) -> Any:
+        try:
+            return json.loads(line).get("cell")
+        except (ValueError, AttributeError):
+            return None
+
+    ledger = [line for line in lines(raw / _trials.LEDGER_NAME) if not ours(cell_of(line), taken)]
+    ledger += [line for line in lines(quest_root / SCAN_DIR / _trials.LEDGER_NAME) if ours(cell_of(line), put)]
+    (raw / _trials.SUMMARY_NAME).write_text(json.dumps(kept, indent=2), encoding="utf-8")
+    (raw / _trials.LEDGER_NAME).write_text("\n".join(ledger) + "\n", encoding="utf-8")
+
+
+def _keep_finished(quest_root: Path, ran: list[Any], cells: list[dict[str, Any]], rows: list[dict[str, Any]],
+                   block: dict[str, Any], runs: int, log: Any,
+                   as_scanned: bool = False) -> tuple[list[dict[str, Any]], dict[str, Any]] | str:
+    """After the settings ran again at the best design (``ran``: the trial runner's cells, one per setting of ``cells``):
+    a setting the time left cut off keeps the runs that finished (every run whose row is not
+    :data:`core.trial_runner.OUT_OF_TIME`; one that failed for another reason ran), and one with none gets the coarse scan's
+    entries back (:func:`core.optimise_search.start_where_none_ran`). Returns ``(rows, record fields)``: the pass's own
+    ``runs_each`` (``{setting key: runs that ran}``) and ``short`` (``whole``, ``part``, ``none``, ``not_run``, as
+    :func:`core.disclosure._setting_counts` counts a ledger), both before any setting goes back for measuring worse than
+    the start, and ``why`` when the time cut off a run. Returns why the pass cannot be kept instead (no setting finished a
+    run; no setting at the best design is left once those with none go back, the others being of an alternative not
+    searched; or the scan's rows could not be put back), and the caller puts the scan back whole. ``as_scanned``: the
+    pass runs the settings as the coarse scan ran them (its whys say so)."""
+    def finished(cell: Any) -> int:
+        return sum(1 for r in getattr(cell, "rows", None) or []
+                   if not str((r or {}).get("reason") or "").startswith(_trials.OUT_OF_TIME))
+
+    if len(ran) != len(cells):  # FI's trial runner gives one per setting; a record without one cannot be kept
+        return (f"the time left ran out after {sum(1 for c in ran if finished(c))} of the {len(cells)} settings ran "
+                "again")
+    runs_each: dict[str, int] = {}
+    planned: dict[str, int] = {}
+    for cell in ran:
+        got = list(getattr(cell, "rows", None) or [])
+        runs_each[cell.key] = finished(cell)
+        planned[cell.key] = int(getattr(cell, "planned", 0) or len(got))
+    if not any(runs_each.values()):
+        return _search.pass_none_ran_why(len(cells), as_scanned)
+    none = [k for k, n in runs_each.items() if n == 0]
+    if none:
+        why_not = ("a setting the time left cut off had no row of the coarse scan to go back to, so the whole scan was put "
+                   "back")
+        best = sum(1 for r in rows if r.get("at") == "best")
+        try:
+            raw = quest_root / _trials.RAW_DIRNAME
+            again = json.loads((raw / _trials.SUMMARY_NAME).read_text(encoding="utf-8"))
+            scan = json.loads((quest_root / SCAN_DIR / _trials.SUMMARY_NAME).read_text(encoding="utf-8"))
+            kept, swapped, reverted = _search.start_where_none_ran(again, scan, rows, block, none)
+            if len(reverted) < len(none):
+                return why_not
+            if best and not any(r.get("at") == "best" for r in swapped):
+                # only settings of an alternative not searched finished: no row is left at the best design, and the
+                # tables would open with it
+                return _search.pass_none_ran_why(len(cells), at_best=best)
+            _swap_in_scan(quest_root, kept, reverted)
+            rows = swapped
+        except (OSError, ValueError, TypeError, KeyError, AttributeError):
+            return why_not
+        if log is not None:
+            log.warning("[optimise] the time left cut off every run of %d of the settings at the best design; those "
+                        "settings keep the starting design's rows", len(none))
+    short = {"whole": sum(1 for k, n in runs_each.items() if n >= planned[k]),
+             "part": sum(1 for k, n in runs_each.items() if 0 < n < planned[k]), "none": len(none),
+             "not_run": sum(max(0, planned[k] - n) for k, n in runs_each.items())}
+    why = _search.pass_short_why(runs, runs_each)
+    return rows, {"runs_each": runs_each, "short": short, **({"why": why} if why else {})}
 
 
 async def run_at_best(executor: Any, python: Any, quest_root: Path, module: str, protocol: dict[str, Any], *,
@@ -2329,8 +2395,10 @@ async def run_at_best(executor: Any, python: Any, quest_root: Path, module: str,
     pass finished, its settings' process times added up (``settings_s``, which a rerun of the delivered study needs as
     well: :func:`core.rerun_check.time_allowed`). It writes the trial record (``raw/trials.json``,
     ``raw/ledger.jsonl``) that the analysis, FI's tables and the paper's numbers read, and FI's record of which design each
-    row is at (:data:`core.optimise_search.AT_BEST_RECORD`). When it does not finish in ``timeout_s`` the scan's own
-    record (the search's copy) is put back, and the record says the rows are at the starting design and why. Every way out
+    row is at (:data:`core.optimise_search.AT_BEST_RECORD`). When the time left cuts off runs, the runs that finished are
+    kept (``runs_each`` and ``short`` say how many, :func:`_keep_finished`) and a setting with none keeps the scan's rows;
+    when no setting finished a run, the scan's own record (the search's copy) is put back, and the record says the rows are
+    at the starting design and why. Every way out
     writes into the trial record which design each row ran at (:func:`stamp_design_from`). Returns the record."""
     quest_root = Path(quest_root)
     block = _plan.normalize(block_of(protocol))[0] or block_of(protocol) or {}
@@ -2432,10 +2500,13 @@ async def run_at_best(executor: Any, python: Any, quest_root: Path, module: str,
         if log is not None:
             log.warning("[optimise] %s (%s)", why, type(exc).__name__)
         return write({**rec, "why": why, "error": type(exc).__name__})
-    ran = [c for c in trial_run.cells if getattr(c, "rows", None)]
-    if len(ran) < len(cells) or any(getattr(c, "timed_out", False) for c in trial_run.cells):
+    # A setting the time left cut off keeps the runs that finished, one with none the scan's rows; the scan is put back
+    # whole only when no setting finished a run (:func:`_keep_finished`).
+    kept = _keep_finished(quest_root, list(trial_run.cells), cells, rows, block, runs, log, as_scanned)
+    if isinstance(kept, str):
         put_scan_back()
-        return write({**rec, "why": f"the time left ran out after {len(ran)} of the {len(cells)} settings ran again"})
+        return write({**rec, "why": kept})
+    rows, rec = kept[0], {**rec, **kept[1]}
     if reads is not None:  # what the pass's own rows read, beside the scan's
         rec = {**rec, "design_reads": {**reads, "pass": _trials.design_read_facts(
             _trials.cell_rows(trial_run.cells), reads.get("names") or [])}}

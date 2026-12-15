@@ -267,7 +267,9 @@ MAINS_NOTE = ("Each setting was run again with the best design the search found 
 
 def test_the_tables_note_of_a_stored_record_keeps_mains_words(tmp_path: Path) -> None:
     root = _pump_quest(tmp_path, _pump_rec(None))
-    assert results_by_setting.design_note(root) == MAINS_NOTE
+    # one intended change since: with no alternatives, the start list counts its settings when not every one is at the
+    # start (4 of the 5 here), where main said "every setting" after saying they were all run with the best design
+    assert results_by_setting.design_note(root) == MAINS_NOTE.replace("every setting (", "4 of the 5 settings (")
 
 
 def test_the_account_of_a_pass_run_as_scanned_says_the_runs_read_none_of_the_design_once(tmp_path: Path) -> None:

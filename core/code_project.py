@@ -129,6 +129,10 @@ def run_cell_child(study, index, out_path):
     key = cell_key(cell)
     inside = study.get("in_each_run") or {}
     levels = level_cells(inside)
+    # FI's time cut off runs of this setting at the best design: the runs FI kept
+    kept_runs = (study.get("runs_each") or {}).get(key)
+    if isinstance(kept_runs, int) and kept_runs > 0:
+        study = dict(study, runs_per_setting=min(int(study.get("runs_per_setting") or 1), kept_runs))
     runs = 1 if entry == "run_cell" else int(study.get("runs_per_setting") or 1)
     rows = []
     for trial in range(runs):
@@ -161,8 +165,12 @@ def run_trials(study):
     out = []
     planned = 1 if study["entry"] == "run_cell" else int(study.get("runs_per_setting") or 1)
     levels = level_cells(study.get("in_each_run") or {})
+    each = study.get("runs_each") or {}
     for index, cell in enumerate(study_cells(study)):
         key = cell_key(cell)
+        if each.get(key) == 0:  # FI's time cut off every run of this setting at the best design: none runs here either
+            out.extend(summary_cells(cell, key, planned, [], levels))
+            continue
         with tempfile.TemporaryDirectory() as tmp:
             result = Path(tmp) / "rows.json"
             study_file = Path(tmp) / "study.json"
@@ -276,12 +284,15 @@ def search(study):
             # design swapped in and no revert (fi_search.design_ignored).
             cell_list, _rows, why = fi_search.at_best_plan(next(iter(scanned.values())), record, block, as_scanned=True)
         if not why:
+            each = again.get("runs_each") if isinstance(again.get("runs_each"), dict) else {}
             summary = run_trials({"entry": entry, "cell_list": cell_list, "runs_per_setting": int(again["runs"]),
                                   "base_seed": int(again["seed"]), "paired": True,
                                   "thresholds": study.get("thresholds") or {},
-                                  "in_each_run": block.get("in_each_run") or {}})
-            # A setting where the best design measured worse than the start keeps the scan's rows, as FI did; not at an
-            # alternative whose rows read none of the design.
+                                  "in_each_run": block.get("in_each_run") or {}, "runs_each": each})
+            # A setting FI's time cut off before any of its runs there finished keeps the scan's rows, as FI did; so does one
+            # where the best design measured worse than the start, not at an alternative whose rows read none of the design.
+            summary, _rows, _ = fi_search.start_where_none_ran(summary, next(iter(scanned.values())), _rows, block,
+                                                               [k for k, n in each.items() if n == 0])
             if not again.get("as_scanned"):
                 summary, _rows, _ = fi_search.keep_start_where_worse(summary, next(iter(scanned.values())), _rows, block,
                                                                      skip=fi_search.unread_alternatives(reads))
@@ -669,6 +680,10 @@ def _study_of(code_dir: Path, protocol: dict[str, Any] | None, *, split: bool = 
             study["design_reads"] = reads
         if isinstance(again, dict) and again.get("done"):
             study["at_best"] = {"seed": int(again["seed"]), "runs": int(again["runs"])}
+            # A pass FI's time cut short: the runs it kept at each setting, so run.py repeats it as FI kept it.
+            each = again.get("runs_each") if isinstance(again.get("runs_each"), dict) else {}
+            if any(isinstance(n, int) and n < int(again["runs"]) for n in each.values()):
+                study["at_best"]["runs_each"] = {str(k): int(n) for k, n in each.items() if isinstance(n, int)}
             # The design FI's check reported when it is not the search's pick: FI ran the settings again at it. The
             # check's own record of it, as FI reads it (core/optimise_search.py ``reported_design``).
             checked = done.get("check") if isinstance(done.get("check"), dict) else {}

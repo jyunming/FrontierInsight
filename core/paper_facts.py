@@ -584,7 +584,8 @@ def required_items(quest_root: Path | str) -> list[Item]:
                 (f"{failed:,} of {len(statuses):,} trials failed; their results are not in the reported numbers"
                  + _failed_where(root) if failed else "")
                 + ("; " if failed and late else "")
-                + (f"{late:,} trials were not run because the study's time limit ran out" if late else "")), key="all")
+                + (f"{late:,} trial{' was' if late == 1 else 's were'} not run because the study's time limit ran out"
+                   if late else "")), key="all")
     estimate = _read(root, ".fi/run_estimate.json")
     reduced = estimate.get("reduced") if isinstance(estimate, dict) else None
     if isinstance(reduced, dict) and (said := fewer_runs_text(_labelled_precision(root, reduced))):
@@ -908,6 +909,10 @@ def _search_runs_text(short: dict[str, Any]) -> str:
         total = int(short.get("settings") or sum(int(g.get("settings") or 0) for g in groups))
         # the reason is of the pass's runs: said once, of the first group the pass ran at a design it searched or named
         said_for = next((i for i, g in enumerate(groups) if g.get("at") in ("best", "named", "as_scanned")), None)
+        # a group the time cut short (fewest below most) is given the pass's own why of the runs it cut off, once
+        cut_why = str(short.get("why") or "")
+        cut_for = next((i for i, g in enumerate(groups) if g.get("at") in ("best", "named", "as_scanned")
+                        and g.get("fewest") is not None and g.get("fewest") != g.get("most")), None)
         parts = []
         for i, g in enumerate(groups):
             k = int(g.get("settings") or 0)
@@ -915,7 +920,9 @@ def _search_runs_text(short: dict[str, Any]) -> str:
             each = ("" if low is None else
                     f" with {_runs_word(low)}{'' if k == 1 else ' each'}" if low == high else f" with {low} to {high} runs")
             why = f" ({g['why']})" if g.get("why") else ""
-            why_runs = reason if i == said_for else ""
+            # the reason is of the count the pass asked for: not said of a group the time cut short (fewest below most)
+            why_runs = (reason if i == said_for and low == high else
+                        f" ({cut_why})" if i == cut_for and cut_why else "")
             if len(groups) == 1:
                 where = {"best": "run again at the best design found", "named":
                          "run again at the design reported, one the plan names",
@@ -1443,25 +1450,22 @@ def seed_meaning_text(root: Path) -> str:
 
 
 def _trial_counts(root: Path) -> tuple[str, str, str]:
-    """``(trials per setting, settings, trials failed)`` from FI's ledger, each ``""`` when there is none."""
-    rows = _disclosure._ledger_rows(root)
-    if not rows:
+    """``(trials per setting, settings, trials failed)`` from FI's ledger, each ``""`` when there is none: one count of the
+    ledger (:func:`core.disclosure.ledger_counts`), the one the run record gives too."""
+    counts = _disclosure.ledger_counts(root)
+    if not counts:
         return "", "", ""
-    _planned, trials = rows
-    cells = sorted({cell for cell, _t in trials} | set(_planned))
-    per = sorted(set(_disclosure.runs_each_setting(root).values()))
-    each = f"{per[0]:,}" if len(per) == 1 else f"{per[0]:,} to {per[-1]:,}"
-    failed = max(0, sum(1 for status, _s in trials.values() if status == "failed") - _out_of_time(root))
-    return each, f"{len(cells):,}", f"{failed:,}"
+    per = sorted(set(counts["runs_each"].values()))  # the settings with a run: no run of any is 0
+    each = "0" if not per else f"{per[0]:,}" if len(per) == 1 else f"{per[0]:,} to {per[-1]:,}"
+    return each, f"{counts['settings']:,}", f"{counts['failed']:,}"
 
 
 def _out_of_time(root: Path) -> int:
     """The trials the study's time limit cut off (FI's ledger records them as failed): they are not failures of the code
-    (core/trial_checks.py keeps them apart, ``out_of_time``)."""
-    from . import trial_checks as _trial_checks
-
-    rows = _trial_checks.read_record(root).get("out_of_time") or []
-    return sum(int(r.get("trials") or 0) for r in rows if isinstance(r, dict))
+    (core/trial_checks.py keeps them apart, ``out_of_time``). Counted in the same ledger the failed trials are counted in
+    (:func:`core.disclosure.trials_cut_off`): FI's check of the failed trials ran before a search's pass at the best
+    design, whose runs the time may cut off too."""
+    return _disclosure.trials_cut_off(root)
 
 
 def _limit_and_met(root: Path, topic: str, wall: float | None, least: float | None,

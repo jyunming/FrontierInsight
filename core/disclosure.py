@@ -272,39 +272,83 @@ def _listed(lead: str, sentences: list[str]) -> str:
     return " ".join([lead, *shown, *([f"And {more} more."] if more > 0 else [])])
 
 
-def _ledger_rows(quest_root: Path) -> tuple[dict[str, int], dict[tuple[str, int], tuple[str, int | None]]] | None:
-    """What FI's trial ledger holds: the trials planned per setting, and each trial's ``(status, seed)`` (a later line
-    for the same trial replaces an earlier one). ``None`` when there is no readable ledger or it holds no trial."""
+def _ledger_read(quest_root: Path) -> tuple[dict[str, int], dict[tuple[str, int], tuple[str, int | None, bool]]] | None:
+    """FI's trial ledger read once: the trials planned per setting, and each trial's ``(status, seed, cut off)`` (cut off:
+    the study's time cut it off, :data:`core.trial_runner.OUT_OF_TIME`; a later line for the same trial replaces an
+    earlier one). ``None`` when there is no readable ledger."""
     try:
         handle = (Path(quest_root) / "raw" / "ledger.jsonl").open(encoding="utf-8")
     except OSError:
         return None
+    from .trial_runner import OUT_OF_TIME
+
     planned: dict[str, int] = {}
-    trials: dict[tuple[str, int], tuple[str, int | None]] = {}
+    trials: dict[tuple[str, int], tuple[str, int | None, bool]] = {}
     for row in _stream_rows(handle):
         if not isinstance(row, dict) or not isinstance(row.get("cell"), str):
             continue
         if row.get("event") == "planned" and (n := _whole(row.get("trials"))) is not None:
             planned[row["cell"]] = n
         elif row.get("event") == "trial" and (t := _whole(row.get("trial"))) is not None:
-            trials[(row["cell"], t)] = (str(row.get("status")), _whole(row.get("seed")))
-    return (planned, trials) if trials else None
+            trials[(row["cell"], t)] = (str(row.get("status")), _whole(row.get("seed")),
+                                        str(row.get("reason") or "").startswith(OUT_OF_TIME))
+    return planned, trials
+
+
+def _ledger_rows(quest_root: Path) -> tuple[dict[str, int], dict[tuple[str, int], tuple[str, int | None]]] | None:
+    """What FI's trial ledger holds: the trials planned per setting, and each trial's ``(status, seed)`` (a later line
+    for the same trial replaces an earlier one). ``None`` when there is no readable ledger or it holds no trial."""
+    read = _ledger_read(quest_root)
+    if read is None or not read[1]:
+        return None
+    return read[0], {k: (status, seed) for k, (status, seed, _late) in read[1].items()}
+
+
+def ledger_counts(quest_root: Path) -> dict[str, Any] | None:
+    """FI's trial ledger counted once, for every sentence that counts the run's trials (the paper's facts,
+    :mod:`core.paper_facts`, and the run record, :func:`run_record`), so they cannot differ: ``runs_each`` (as
+    :func:`runs_each_setting` gives it), ``settings`` (every setting planned or with a trial), ``finished``, ``failed``
+    (not counting the trials the time cut off) and ``cut_off`` (the trials the study's time cut off). ``None`` when there
+    is no readable ledger or it holds no trial."""
+    read = _ledger_read(quest_root)
+    if read is None or not read[1]:
+        return None
+    planned, trials = read
+    late = sum(1 for _s, _seed, was_late in trials.values() if was_late)
+    if late:
+        # the time cut off trials: the runs that ran, as the paragraph of a study cut at the limit counts them
+        # (:func:`_setting_counts`: the trials recorded that the time did not cut off), a setting with none left out
+        ran: dict[str, int] = {}
+        for (cell, _t), (_s, _seed, was_late) in trials.items():
+            ran[cell] = ran.get(cell, 0) + (0 if was_late else 1)
+        each = {cell: n for cell, n in ran.items() if n > 0}
+    elif planned:
+        each = dict(planned)
+    else:
+        each = {}
+        for cell, _t in trials:
+            each[cell] = each.get(cell, 0) + 1
+    statuses = [status for status, _seed, _late in trials.values()]
+    return {"runs_each": each, "settings": len({cell for cell, _t in trials} | set(planned)),
+            "finished": sum(1 for status in statuses if status == "ok"),
+            "failed": max(0, sum(1 for status in statuses if status == "failed") - late), "cut_off": late}
 
 
 def runs_each_setting(quest_root: Path) -> dict[str, int]:
     """The runs FI's trial ledger holds for each setting (``{cell key: runs}``): the trials planned for it, or, in a ledger
-    with no planned count, the trials it records. ``{}`` when there is no readable ledger. One reader for the paper's run
-    paragraph, its "fewer runs" item and the set-up figure."""
-    rows = _ledger_rows(quest_root)
-    if not rows:
-        return {}
-    planned, trials = rows
-    if planned:
-        return dict(planned)
-    counts: dict[str, int] = {}
-    for cell, _t in trials:
-        counts[cell] = counts.get(cell, 0) + 1
-    return counts
+    with no planned count, the trials it records. When the study's time cut off trials
+    (:data:`core.trial_runner.OUT_OF_TIME`), the runs that ran instead, as :func:`_setting_counts` counts them (the trials
+    the ledger records that the time did not cut off), and a setting with none is left out (the paragraph of a study cut at
+    the time limit counts it as one that ran none). ``{}`` when there is no readable ledger. One reader for the paper's run
+    paragraph, its "fewer runs" item and the set-up figure (:func:`ledger_counts`)."""
+    counts = ledger_counts(quest_root)
+    return dict(counts["runs_each"]) if counts else {}
+
+
+def trials_cut_off(quest_root: Path) -> int:
+    """How many trials FI's trial ledger records as cut off by the study's time (not failures of the code)."""
+    counts = ledger_counts(quest_root)
+    return int(counts["cut_off"]) if counts else 0
 
 
 def ledger_entries(quest_root: Path) -> frozenset[str]:
@@ -451,21 +495,20 @@ def _time_sentence_alone(quest_root: Path, topic: str, duration_s: float | None)
     return f"{ran}; the topic sets a limit of {_plain_seconds(limit)}, and the run was {'within' if duration_s <= limit else 'over'} it."
 
 
-def _count_sentence(rows: Any) -> str:
-    if not rows:
+def _count_sentence(counts: dict[str, Any] | None) -> str:
+    """The run record's count of the trials (:func:`ledger_counts`, the count the paper's facts read too): the trials per
+    setting that ran, and a trial the study's time cut off said apart from a failed one."""
+    if not counts:
         return ""
-    planned, trials = rows
-    cells = sorted({cell for cell, _t in trials} | set(planned))
-    counts: dict[str, int] = {}
-    for c, _t in trials:
-        counts[c] = counts.get(c, 0) + 1
-    per = sorted(set(planned.values())) or sorted({counts.get(cell, 0) for cell in cells})
-    each = f"{per[0]:,}" if len(per) == 1 else f"{per[0]:,} to {per[-1]:,}"
-    finished = sum(1 for status, _s in trials.values() if status == "ok")
-    failed = sum(1 for status, _s in trials.values() if status == "failed")
-    settings = f"{len(cells):,} setting{'' if len(cells) == 1 else 's'}"
-    return (f"The run had {settings} with {each} trial{'' if per == [1] else 's'} per setting; "
-            f"{finished:,} trial{'' if finished == 1 else 's'} finished and {failed:,} failed.")
+    per = sorted(set(counts["runs_each"].values()))
+    each = "0" if not per else f"{per[0]:,}" if len(per) == 1 else f"{per[0]:,} to {per[-1]:,}"
+    n, finished, failed, late = counts["settings"], counts["finished"], counts["failed"], counts["cut_off"]
+    settings = f"{n:,} setting{'' if n == 1 else 's'}"
+    head = (f"The run had {settings} with {each} trial{'' if per == [1] else 's'} per setting; "
+            f"{finished:,} trial{'' if finished == 1 else 's'} finished")
+    if not late:
+        return f"{head} and {failed:,} failed."
+    return f"{head}, {failed:,} failed and {late:,} {'was' if late == 1 else 'were'} cut off by the time limit."
 
 
 _UNTESTED_ID = re.compile(r"\bequation\s+(\S+?)\s+is not tested( at all)?\b", re.I)
@@ -947,13 +990,14 @@ def _stream_rows(handle: Any):
             yield row
 
 
-def _setting_counts(quest_root: Path, run_id: str = "") -> tuple[int, int, int, int] | None:
+def _setting_counts(quest_root: Path, run_id: str = "", ledger: Path | None = None) -> tuple[int, int, int, int] | None:
     """``(settings planned, settings all of whose planned trials ran, settings some of whose trials ran, trials not run)``
-    from FI's trial ledger, or ``None`` when it holds none of this run's rows. A trial counts as run when the ledger records
-    it and the study's time limit did not cut it off (one that failed for another reason ran); a planned trial the ledger
-    does not record was not run. With ``run_id`` only the rows FI wrote for that run are read."""
+    from FI's trial ledger (``ledger``, by default ``raw/ledger.jsonl``), or ``None`` when it holds none of this run's
+    rows. A trial counts as run when the ledger records it and the study's time limit did not cut it off (one that failed
+    for another reason ran); a planned trial the ledger does not record was not run. With ``run_id`` only the rows FI
+    wrote for that run are read."""
     try:
-        handle = (Path(quest_root) / "raw" / "ledger.jsonl").open(encoding="utf-8")
+        handle = (ledger or Path(quest_root) / "raw" / "ledger.jsonl").open(encoding="utf-8")
     except OSError:
         return None
     from .trial_runner import OUT_OF_TIME
@@ -1011,7 +1055,16 @@ def cut_short_text(quest_root: Path) -> str:
                      + ("in that spread-out order" if spread else "in the plan's order")
                      + ", a few at a time, and only as far as the time limit allowed")
     run_id = str(cut.get("run_id") or "")
-    counts = _setting_counts(root, run_id)
+    counts = None
+    if cut.get("kind") == "search":
+        # The pass at the best design writes the trial ledger under the cut's own run id: the scan's counts are read from the
+        # search's copy of the scan (core/optimise.py ``SCAN_DIR``), and from the trial ledger only when there is no copy.
+        from .optimise import SCAN_DIR
+        from .trial_runner import LEDGER_NAME
+
+        counts = _setting_counts(root, run_id, root / SCAN_DIR / LEDGER_NAME)
+    if counts is None:
+        counts = _setting_counts(root, run_id)
     if counts is not None:
         total, whole, partly, late = counts
         none = total - whole - partly
@@ -1052,7 +1105,8 @@ def run_record(quest_root: Path, *, topic: str = "", duration_s: float | None = 
     Nothing here is asked of a model."""
     quest_root = Path(quest_root)
     rows = _ledger_rows(quest_root)
-    parts = [_seed_sentence(quest_root, rows), _time_sentence(quest_root, topic, duration_s), _count_sentence(rows)]
+    parts = [_seed_sentence(quest_root, rows), _time_sentence(quest_root, topic, duration_s),
+             _count_sentence(ledger_counts(quest_root))]
     estimate = _read_json(quest_root / ".fi" / "run_estimate.json")
     reduced = estimate.get("reduced") if isinstance(estimate, dict) else None
     if isinstance(reduced, dict) and isinstance(reduced.get("note"), str) and reduced["note"].strip():
