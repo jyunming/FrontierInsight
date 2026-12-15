@@ -2194,12 +2194,13 @@ def test_the_best_vs_baseline_cells_are_at_the_design_reported(tmp_path):
                         "improvement_search": 1.5, "says": "The design reported is another of the search's best designs."}}
     assert af._best_vs_baseline_cells(record) == {"column": "design reported", "baseline": 10.0, "best": 8.5,
                                                   "improvement": 1.5}
-    assert af.best_sentence(record) == "FI's check at finer settings reported another of the search's best designs."
+    assert af.best_sentence(record) == ("FI's check of the best design at finer settings reported another of the search's "
+                                           "best designs.")
     data = {"record": record, "objective": {"quantity": "cost", "direction": "minimise"}}
     assert af._best_vs_baseline_figure(data, str(tmp_path / "f"))["status"] == "ok"
     named = {**record, "check": {**record["check"], "reference": True}}
     assert af._best_vs_baseline_cells(named)["best"] == 8.5
-    assert af.best_sentence(named) == "FI's check at finer settings reported a design the plan names."
+    assert af.best_sentence(named) == "FI's check of the best design at finer settings reported a design the plan names."
     # known negatives: the check kept the pick, or gave no value at the search's settings: the search's own best.
     plain = {"column": "best design", "baseline": 10.0, "best": 8.0, "improvement": 2.0}
     kept_pick = {**record, "check": {"design": {"x": 2.0}, "says": "checked"}}
@@ -2223,4 +2224,4 @@ def test_the_figure_note_says_the_design_reported_once_and_never_at_finer_settin
     assert "finer settings reported" not in af.best_sentence({**record, "checked_at_finer_settings": None})
     # known positive: checked at finer settings, the check's sentence is left out and the note names the design reported.
     assert af.best_sentence({**record, "checked_at_finer_settings": True}) == (
-        "FI's check at finer settings reported another of the search's best designs.")
+        "FI's check of the best design at finer settings reported another of the search's best designs.")

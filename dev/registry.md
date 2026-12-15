@@ -205,8 +205,16 @@ same PR that adds, splits or renames one.
   `optimum_check.numerical_error` against the result's spread over the study), `run` (each setting once per level
   through `run_estimate._time_one`, outside FI's record, the settings beside each other under an
   `execution.SettingsGate`, each run from an `outside_run.OutsideExecutor(only_named=True)` copy with its own trial files, the time shared by what is left, a progress line per setting), `key` (the settings
-  judged), `write` / `read` (`needs/REFINEMENT_CHECK.json`), `lines`, `evidence_gaps`. Called by `Engine._refinement_check` in `_node_execute`
-  after a successful two-script run; the gaps join `_write_evidence`'s list and the lines the writer's evidence.
+  judged), `write` / `read` (`needs/REFINEMENT_CHECK.json`), `lines` (a result with a number missing at a level is
+  counted apart as "could not be shown converged", never "not converged"; its verdict is unchanged), `write_note` (the
+  writer's note, its header and its one-sentence ask from the record: run again, did not run, could not run any
+  setting, or no record for the code and settings that ran, by `evidence_gaps`'s tests; `_other_check` names the best
+  design's own check apart and points to that module's section only when the plan searches, `optimise.block_of`, and
+  `best_design_report.records` has the search's record), `evidence_gaps`; `STUDY_CHECK` is the check's one name in the
+  note, `CHECK_NAME` (the record's lines) and the gaps. Called by `Engine._refinement_check` in
+  `_node_execute` after a successful two-script run; the gaps join `_write_evidence`'s list, and `write_note` goes into
+  the writer's evidence (`engine_write._finer_check_notes`, with `best_design_report.write_note`, for
+  `Engine._write_whole_paper`).
 - `core/criteria.py` — how a quest judges whether its code got better: the protocol's `criteria` (two to five checks of
   correctness, each from a declared oracle or FI's trial record; never a headline metric or the
   script's results). `normalize` (strict, called by `plan.normalize_protocol`) / `repair` (a draft, called by
@@ -335,7 +343,8 @@ same PR that adds, splits or renames one.
   `without_block` (between `<!-- fi:best-design -->` markers; `Engine._mark_best_design` in `_node_write`; a section the
   writer gave FI's heading keeps that one heading and FI's record goes at its end, `_writer_section`;
   `insert_before_discussion` also places `{{results_table}}`),
-  `strip_for_checks` (the claim check), `records` (the best design's rows), `write_note` (the writer's note),
+  `strip_for_checks` (the claim check), `records` (the best design's rows), `write_note` (the writer's note; `study_check`, the name the caller passes
+  when the plan has numerical settings, keeps a check that did not pass from being given as the study's),
   `search_account` (FI's own account of its search, which ends the section's "How the search ran" paragraph: the
   conditions it held, `held_conditions`, from the record's `compared.conditions`; what it used of each run; the design
   each setting ran at, `optimise_search.at_best_says(rec, never_read)`; which design variables the runs of the settings

@@ -390,10 +390,11 @@ def _settings(settings: dict[str, Any] | None) -> str:
 
 def _check_who(check: dict[str, Any] | None) -> str:
     """FI's check, named by what it did: at finer settings, unless its record says the plan named no numerical setting
-    (``settings.named`` false: it evaluated the designs again at the search's own settings)."""
+    (``settings.named`` false: it evaluated the designs again at the search's own settings). Named as the best design's:
+    "FI's check at finer settings" is what a writer calls the study's own check (core/refinement_check.py)."""
     settings = (check or {}).get("settings")
     return ("FI's check" if isinstance(settings, dict) and settings.get("named") is False
-            else "FI's check at finer settings")
+            else "FI's check of the best design at finer settings")
 
 
 def _read_json(path: Path) -> dict[str, Any] | None:
@@ -1082,8 +1083,11 @@ def strip_for_checks(text: str, expected: str) -> str:
     return _BLOCK.sub(lambda m: " " if m.group(1).strip() == want else m.group(0), text)
 
 
-def write_note(quest_root: Path) -> str:
-    """What the writer is told: the section is FI's, with these numbers; discuss it, do not restate it."""
+def write_note(quest_root: Path, study_check: str = "") -> str:
+    """What the writer is told: the section is FI's, with these numbers; discuss it, do not restate it. ``study_check``:
+    the name of the study's own check at finer settings when the plan has one (core/refinement_check.py
+    ``STUDY_CHECK``, passed by the caller: that module reads this one), so a check that did not pass is never given as
+    it; ``""`` when the plan names no numerical setting."""
     rec = records(quest_root)
     best, check = rec["best_design"], rec["optimum_check"]
     if not isinstance(best, dict):
@@ -1093,9 +1097,10 @@ def write_note(quest_root: Path) -> str:
     passed = bool((check or {}).get("passed"))
     note = ("This study searched for the best design. FI puts a section titled \"" + HEADING + "\" into the paper "
             "itself after you finish, with the numbers from its own record: the objective, the baseline against the "
-            "best design at each numerical setting, the improvement and its numerical error, how the search ran, the "
-            "check at finer settings, any target asked for, and the limits. That heading is FI's: do not give a section "
-            "of your own that heading, write that table or restate its numbers; refer to the section and discuss what it "
+            "best design at each numerical setting, the improvement and its numerical error, how the search ran, its "
+            "check of the best design at finer settings, any target asked for, and the limits. That heading is FI's: do "
+            "not give a section of your own that heading, write that table or restate its numbers; refer to the section "
+            "and discuss what it "
             "means. FI also states, in the section's first lines, what the search found against the baseline (a better design "
             "or not): do not state that yourself in your own sentence (not in the abstract, the results or the "
             "conclusions), and do not call any design optimal, optimised or the best, in words or in a figure caption, "
@@ -1104,7 +1109,9 @@ def write_note(quest_root: Path) -> str:
             "`fi_search`).")
     if verdict != "verified" or not passed:
         note += (" Not every check of the best design passed (" + _verdict_short(check) + "): call it "
-                 "\"the best design found\", never optimal or the best possible, and say what the check found.")
+                 "\"the best design found\", never optimal or the best possible. FI's section states what this check "
+                 "found: refer to it there" + (f", and never give it as {study_check}, which is a different check."
+                                               if study_check else "."))
     # What a search reached is a bound on the best the design space holds, never that best itself: a search that found no
     # design past a value has not shown that none exists. True of every search, whatever its checks.
     ev = best.get("evaluations") if isinstance(best.get("evaluations"), dict) else {}

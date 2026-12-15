@@ -109,7 +109,8 @@ async def test_fi_runs_the_settings_again_and_says_what_it_found(monkeypatch, tm
     step = record["settings"]["step_mm"]
     assert step["verdict"] == "not_converged" and step["settings_run"] >= 2
     gaps = rc.evidence_gaps(tmp_path, protocol)
-    assert gaps and "not converged" in gaps[0] and "none at another" in gaps[0]
+    # A value missing at a level stays not converged in the verdict and a gap, worded as missing, never as "not converged".
+    assert gaps and "could not be shown converged" in gaps[0] and "none at another" in gaps[0]
 
 
 @pytest.mark.asyncio
@@ -524,3 +525,246 @@ async def test_the_run_again_is_held_to_the_time_the_study_has_left(monkeypatch,
     monkeypatch.setattr(engine_improve._refine, "write", lambda root, record: None)
     await eng._refinement_check({}, "python", None)
     assert given == [own if share is None else int(own * share)]
+
+
+# What the writer is told about this check follows its record (core/refinement_check.py::write_note). A paper said no
+# finer comparison was made because the note's header said FI ran the results again while the record said the check did
+# not run, and another paper called values missing at a level "not converged" because FI's own line did.
+
+def _quest(tmp_path: Path, protocol: dict[str, Any], record: dict[str, Any], *, other_code: bool = False,
+           other_key: bool = False) -> Path:
+    (tmp_path / "code").mkdir(exist_ok=True)
+    (tmp_path / "code" / "simulate.py").write_text("def run_cell(cell):\n    return {}\n", encoding="utf-8")
+    rc.write(tmp_path, {"code_sha256": "0" * 64 if other_code else rc._hidden.code_sha(tmp_path),
+                        "key": "other" if other_key else rc.key(protocol), **record})
+    return tmp_path
+
+
+def _lost(setting: str, values: list[Any]) -> dict[str, Any]:
+    return {"setting": setting, "result": "width", "values": values, "status": "lost"}
+
+
+def _off(setting: str, share: float) -> dict[str, Any]:
+    return {"setting": setting, "result": "width", "values": [1.0, 1.2, 1.3], "error": 0.4, "share_of_spread": share,
+            "against": "spread", "status": "not_converged"}
+
+
+_OK = {"setting": "gap_mm=4.0", "result": "width", "values": [1.0, 1.0, 1.0], "error": 0.0, "share_of_spread": 0.0,
+       "against": "spread", "status": "converged"}
+_NOT_JUDGED = {"status": "not_judged", "settings": {},
+               "why": "the simulation uses random numbers: the levels would differ by noise as well"}
+_SEARCH = {"optimisation": {"grid": {"gap_mm": [1.0, 2.0]},
+                            "numerical_settings": {"step_mm": {"search": 0.1, "check": [0.05, 0.025]}}}}
+
+
+def _setting(results: list[dict[str, Any]], verdict: str = "not_converged", run: int = 8, chosen: int = 8) -> dict:
+    return {"levels": [0.1, 0.05, 0.025], "settings_run": run, "settings_chosen": chosen, "not_run": chosen - run,
+            "tolerance": 0.05, "verdict": verdict, "results": results}
+
+
+def test_a_check_that_did_not_run_is_not_told_to_the_writer_as_run(tmp_path: Path) -> None:
+    root = _quest(tmp_path, _SEARCH, _NOT_JUDGED)
+    note = rc.write_note(root, _SEARCH)
+    assert "ran the headline results again" not in note
+    assert note.startswith("FI's check of the study's results at finer numerical settings did not run")
+    assert rc.lines(rc.read(root))[0] in note, "the record's own line still goes to the writer"
+
+
+def test_results_missing_at_a_level_could_not_be_shown_converged_and_are_not_called_not_converged(
+        tmp_path: Path) -> None:
+    protocol, _why = plan.normalize_protocol(dict(PROTOCOL))
+    nan = float("nan")
+    record = {"status": "gaps", "settings": {
+        "step_mm": _setting([_OK, _lost("gap_mm=1.0", [nan, nan, nan]), _lost("gap_mm=2.0", [1.0, nan, nan]),
+                             _lost("gap_mm=5.0", [nan, 2.0, nan])], run=6, chosen=7),
+        "tol": _setting([_lost("gap_mm=3.0", [nan, nan, nan])])}}
+    root = _quest(tmp_path, protocol, record)
+    note = rc.write_note(root, protocol)
+    assert note.startswith("FI ran the headline results again at finer numerical settings"), "a setting ran"
+    found = rc.lines(rc.read(root))
+    assert "3 result(s) could not be shown converged" in found[0] and "1 result(s) could not be shown" in found[1]
+    assert not any("are not converged" in line for line in found), found
+    # Each says what is missing: no number at any level, or a number at one level and none at another.
+    assert "gap_mm=1.0: none, none, none (has no number at any level)" in found[0]
+    assert "gap_mm=2.0: 1, none, none (has a value at one level and none at another)" in found[0]
+    assert "1 of the 7 setting(s) chosen could not be run again" in found[0]
+    # The verdict is the record's: a lost value is still not converged, and still a gap in the evidence.
+    assert rc.read(root)["settings"]["step_mm"]["verdict"] == "not_converged"
+    gaps = rc.evidence_gaps(root, protocol)
+    assert len(gaps) == 2 and "could not be shown converged" in gaps[0]
+
+
+def test_a_setting_with_both_kinds_gives_both_counts(tmp_path: Path) -> None:
+    record = {"status": "gaps", "settings": {"step_mm": _setting(
+        [_off("gap_mm=1.0", 0.3), _lost("gap_mm=2.0", [1.0, None, None]), _lost("gap_mm=3.0", [None, 2.0, None])])}}
+    line = rc.lines(record)[0]
+    assert "1 result(s) are not converged and 2 result(s) could not be shown converged" in line
+
+
+def test_a_setting_not_converged_by_its_numbers_keeps_its_line() -> None:
+    line = rc.lines({"settings": {"step_mm": _setting([_off("gap_mm=1.0", 0.3), _off("gap_mm=2.0", 0.2)])}})[0]
+    assert line == ("`step_mm` run again at finer values (0.1, 0.05, 0.025): 2 result(s) are not converged: "
+                    "width at gap_mm=1.0: 1, 1.2, 1.3 (numerical error of the study's value 30% of its spread); "
+                    "width at gap_mm=2.0: 1, 1.2, 1.3 (numerical error of the study's value 20% of its spread)")
+
+
+@pytest.mark.parametrize("change", [{"other_code": True}, {"other_key": True}])
+def test_a_record_on_other_code_or_settings_is_not_told_as_this_run_s(tmp_path: Path, change: dict) -> None:
+    protocol, _why = plan.normalize_protocol(dict(PROTOCOL))
+    record = {"status": "converged", "settings": {"step_mm": _setting([_OK], verdict="converged")}}
+    root = _quest(tmp_path, protocol, record, **change)
+    note = rc.write_note(root, protocol)
+    assert "no record of FI's check of the study's results at finer numerical settings for the code and settings " \
+           "that ran" in note
+    assert "ran the headline results again" not in note and "`step_mm`" not in note, "no line of the other record"
+    # The note says so exactly when the evidence does.
+    assert any("other code" in g or "other settings" in g for g in rc.evidence_gaps(root, protocol))
+
+
+def test_a_check_that_could_run_no_setting_again_is_not_told_as_run(tmp_path: Path) -> None:
+    protocol, _why = plan.normalize_protocol(dict(PROTOCOL))
+    record = {"status": "gaps", "settings": {"step_mm": {
+        "levels": [0.1, 0.05, 0.025], "settings_run": 0, "settings_chosen": 8, "not_run": 8, "verdict": "not_run",
+        "results": [], "could_not_run": ["gap_mm=1.0 at step_mm=0.05: did not finish in time"]}}}
+    root = _quest(tmp_path, protocol, record)
+    note = rc.write_note(root, protocol)
+    assert "ran the headline results again" not in note
+    assert note.startswith("FI's check of the study's results at finer numerical settings could not run any setting")
+    assert "did not finish in time" in note
+
+
+def test_a_converged_check_keeps_its_header(tmp_path: Path) -> None:
+    protocol, _why = plan.normalize_protocol(dict(PROTOCOL))
+    root = _quest(tmp_path, protocol, {"status": "converged",
+                                       "settings": {"step_mm": _setting([_OK], verdict="converged")}})
+    note = rc.write_note(root, protocol)
+    assert note.startswith("FI ran the headline results again at finer numerical settings (needs/REFINEMENT_CHECK.json)")
+    assert "every result is converged" in note
+
+
+def test_no_note_without_numerical_settings_or_without_a_record(tmp_path: Path) -> None:
+    protocol, _why = plan.normalize_protocol(dict(PROTOCOL))
+    assert rc.write_note(tmp_path, protocol) == "", "no record: nothing to tell (the evidence says there is none)"
+    root = _quest(tmp_path, protocol, {"status": "converged", "settings": {"step_mm": _setting([_OK], "converged")}})
+    assert rc.write_note(root, {"grid": {"gap_mm": [1.0, 2.0]}}) == ""
+
+
+def test_the_writer_is_told_the_study_s_check_is_not_the_best_design_s(tmp_path: Path) -> None:
+    """A search has two checks at finer settings: the study's and its best design's. Papers gave one check's result as
+    the other's: the note names this one, asks one sentence on it whatever the other's section says, and points to FI's
+    section only for the other check (a paper pointed to the section and said nothing of the study's check)."""
+    from core import best_design_report
+
+    root = _quest(tmp_path, _SEARCH, _NOT_JUDGED)
+    _searched(root)
+    note = rc.write_note(root, _SEARCH)
+    assert "the paper says what this found" not in note
+    assert (f'FI\'s check of the search\'s best design at finer settings is a different check, stated in FI\'s section '
+            f'"{best_design_report.HEADING}": never give one check\'s result as the other\'s, and for that check point to '
+            "that section.") in note
+    assert "or point to that section" not in note, "the pointer is not an answer for the study's check"
+    assert "Say in one sentence that this check did not run." in note
+    assert rc.lines(rc.read(root))[0] in note
+
+
+def _searched(root: Path) -> None:
+    """The search's record FI's section is written from (core/best_design_report.py)."""
+    (root / "results").mkdir(exist_ok=True)
+    (root / "results" / "best_design.json").write_text(json.dumps({"best": {"design": {"gap_mm": 1.5}}}),
+                                                         encoding="utf-8")
+
+
+def test_a_check_that_did_not_run_is_not_asked_which_check_ran(tmp_path: Path) -> None:
+    """No check at finer settings ran (a measurement, no search): the writer is asked to say that, never "which check ran
+    and what it found", and the header names the check once."""
+    protocol, _why = plan.normalize_protocol(dict(PROTOCOL))
+    note = rc.write_note(_quest(tmp_path, protocol, _NOT_JUDGED), protocol)
+    assert "which check ran" not in note and "what it found" not in note
+    assert "Say in one sentence that this check did not run." in note
+    assert "This is the check of the study's results." not in note, "the header already names it"
+    nothing = {"status": "gaps", "settings": {"step_mm": {
+        "levels": [0.1, 0.05, 0.025], "settings_run": 0, "settings_chosen": 8, "not_run": 8, "verdict": "not_run",
+        "results": [], "could_not_run": ["gap_mm=1.0 at step_mm=0.05: did not finish in time"]}}}
+    note = rc.write_note(_quest(tmp_path, protocol, nothing), protocol)
+    assert "which check ran" not in note and "Say in one sentence that this check could not run any setting again." \
+        in note
+
+
+def test_a_search_with_no_record_of_its_best_design_points_to_no_section(tmp_path: Path) -> None:
+    """FI's section is written only from the search's record: with none, there is no section to point to."""
+    note = rc.write_note(_quest(tmp_path, _SEARCH, _NOT_JUDGED), _SEARCH)
+    assert "Best design found" not in note and "point to that section" not in note
+    assert "Say in one sentence that this check did not run." in note
+
+
+def test_a_measurement_with_a_leftover_search_record_points_to_no_section(tmp_path: Path) -> None:
+    """FI's section is written only when the plan searches (core/engine_write.py): a best-design record left in the quest
+    folder by an earlier search is no section to point to."""
+    protocol, _why = plan.normalize_protocol(dict(PROTOCOL))
+    root = _quest(tmp_path, protocol, {"status": "converged",
+                                       "settings": {"step_mm": _setting([_OK], verdict="converged")}})
+    _searched(root)
+    note = rc.write_note(root, protocol)
+    assert "Best design found" not in note and "a different check" not in note and "point to that section" not in note
+    stale = _quest(tmp_path, protocol, _NOT_JUDGED, other_code=True)
+    assert "a different check" not in rc.write_note(stale, protocol)
+
+
+@pytest.mark.parametrize("searched", [False, True])
+def test_a_record_on_other_code_asks_for_no_finding(tmp_path: Path, searched: bool) -> None:
+    """With no record for the code that ran there is nothing to report: the writer is not asked what the check found."""
+    root = _quest(tmp_path, _SEARCH, _NOT_JUDGED, other_code=True)
+    if searched:
+        _searched(root)
+    note = rc.write_note(root, _SEARCH)
+    assert note.startswith("There is no record of FI's check of the study's results") and "Say in one sentence" not in note
+    assert ("a different check" in note) is searched
+
+
+def test_without_a_search_the_note_names_no_other_check(tmp_path: Path) -> None:
+    protocol, _why = plan.normalize_protocol(dict(PROTOCOL))
+    root = _quest(tmp_path, protocol, {"status": "converged",
+                                       "settings": {"step_mm": _setting([_OK], verdict="converged")}})
+    note = rc.write_note(root, protocol)
+    assert note.startswith("FI ran the headline results again at finer numerical settings (needs/REFINEMENT_CHECK.json)")
+    assert "This is FI's check of the study's results at finer numerical settings." in note
+    assert "best design" not in note and "point to that section" not in note
+    assert "Say in one sentence what this check found." in note
+
+
+def test_the_record_and_the_evidence_name_the_check_as_the_note_does(tmp_path: Path) -> None:
+    """One name for the study's check in every line FI writes of it (the note, its record lines, the evidence gaps): a
+    second name ("convergence check", "refinement check") read as a second check."""
+    protocol, _why = plan.normalize_protocol(dict(PROTOCOL))
+    assert rc.CHECK_NAME.startswith(rc.STUDY_CHECK)
+    assert rc.lines(_NOT_JUDGED)[0].startswith(f"{rc.STUDY_CHECK} (up to {rc.MAX_CELLS} of its settings")
+    record = {"status": "converged", "settings": {"step_mm": _setting([_OK], verdict="converged")}}
+    for change in ({"other_code": True}, {"other_key": True}):
+        gaps = rc.evidence_gaps(_quest(tmp_path, protocol, record, **change), protocol)
+        assert gaps and gaps[0].startswith(rc.STUDY_CHECK) and "refinement" not in gaps[0], gaps
+
+
+@pytest.mark.parametrize("named", [True, False])
+def test_the_write_step_gives_both_notes_from_the_plan_it_writes_for(tmp_path: Path, named: bool) -> None:
+    """The write step's two notes on FI's checks at finer settings (core/engine_write.py): the best design's only for a
+    plan that searches, naming the study's check apart only when the plan has numerical settings; the study's from the
+    same plan, so a measurement's study note points to no section."""
+    import inspect
+
+    from core import engine_write
+
+    search = _SEARCH if named else {"optimisation": {"grid": {"gap_mm": [1.0, 2.0]}}}
+    root = _quest(tmp_path, search, _NOT_JUDGED)
+    _searched(root)
+    (root / "needs").mkdir(exist_ok=True)
+    (root / "needs" / "OPTIMUM_CHECK.json").write_text(json.dumps({"verdict": "unverified", "passed": False}),
+                                                        encoding="utf-8")
+    best, study = engine_write._finer_check_notes(root, search)
+    assert "FI's section states what this check found" in best
+    assert (rc.STUDY_CHECK in best) is named, best
+    assert ("a different check" in study) is named, "no numerical settings: no study note at all"
+    protocol, _why = plan.normalize_protocol(dict(PROTOCOL))
+    best, study = engine_write._finer_check_notes(root, protocol)
+    assert best == "" and "a different check" not in study
+    source = inspect.getsource(engine_write.WriteStageMixin._write_whole_paper)
+    assert "_finer_check_notes(self.quest_root, self._protocol_block(state))" in source

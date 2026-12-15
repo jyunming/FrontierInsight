@@ -1216,7 +1216,7 @@ def best_sentence(record: dict[str, Any]) -> str:
     # The check's own sentence, given above when the design was not checked at finer settings, already names the design
     # reported; only a design checked there needs this one (and only then are there finer settings to name).
     if _best_vs_baseline_cells(record)["column"] == REPORTED_COLUMN and (checked or not check.get("says")):
-        who = "FI's check at finer settings" if checked else "FI's check"
+        who = "FI's check of the best design at finer settings" if checked else "FI's check"
         parts.append(f"{who} reported a design the plan names." if reported_design(check)[1] == "named"
                      else f"{who} reported another of the search's best designs.")
     return " ".join(parts)

@@ -92,6 +92,16 @@ def _with_further_pointer(text: str, n: int) -> str:
     return text[:end].rstrip() + "\n\n" + line + ("\n\n" + tail.lstrip("\n") if tail.strip() else "\n")
 
 
+def _finer_check_notes(quest_root: Path, protocol: dict[str, Any] | None) -> tuple[str, str]:
+    """The writer's two notes on FI's checks at finer numerical settings, from the plan the paper is written for: the
+    search's best design's (only when the plan searches, as FI's section is; it names the study's check apart when the
+    plan has numerical settings) and the study's (core/refinement_check.py). Papers gave one check's result as the
+    other's."""
+    best = (_best_report.write_note(quest_root, study_check=_refine.STUDY_CHECK if _refine.settings(protocol) else "")
+            if _optimise.block_of(protocol) is not None else "")
+    return best, _refine.write_note(quest_root, protocol)
+
+
 class WriteStageMixin:
     """Methods of :class:`core.engine.Engine`; see the module docstring."""
 
@@ -169,15 +179,13 @@ class WriteStageMixin:
         improved = _improve.write_note(self.quest_root)
         if improved:
             evidence_note = f"{evidence_note}\n\n{improved}".strip()
-        if _optimise.block_of(self._protocol_block(state)) is not None and (best_note := _best_report.write_note(
-                self.quest_root)):
+        best_note, refined_note = _finer_check_notes(self.quest_root, self._protocol_block(state))
+        if best_note:
             evidence_note = f"{evidence_note}\n\n{best_note}".strip()
         if once_note := self._ran_once_note():
             evidence_note = f"{evidence_note}\n\n{once_note}".strip()
-        if _refine.settings(self._protocol_block(state)) and (refined := _refine.lines(_refine.read(self.quest_root))):
-            evidence_note = (f"{evidence_note}\n\nFI ran the headline results again at finer numerical settings "
-                             "(needs/REFINEMENT_CHECK.json); the paper says what this found:\n"
-                             + "\n".join(f"- {line}" for line in refined)).strip()
+        if refined_note:
+            evidence_note = f"{evidence_note}\n\n{refined_note}".strip()
         if depends := _second_impl.dependence_sentences(_second_impl.read_dependence(self.quest_root)):
             evidence_note = (f"{evidence_note}\n\nFI changed the result of each tested function of the model where "
                              "the simulation calls it, to see whether the headline results are computed with it "
