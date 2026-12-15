@@ -250,21 +250,23 @@ def notes(topic: str, scripts: list[str], result: Any = None, figure_count: int 
     return out
 
 
-def asked_answers(req: dict[str, Any] | None, protocol: dict[str, Any] | None, held: set[str]) -> list[dict[str, str]]:
+def asked_answers(req: dict[str, Any] | None, protocol: dict[str, Any] | None, held: set[str]) -> list[dict[str, Any]]:
     """The quantities the topic asks for that FI holds a value for, each with the metric that answers it.
 
     All from FI's own records, no wording compared: ``req`` is what the topic asks for (``.fi/topic_requirements.json``),
     the plan's own ``protocol.topic_map`` names the metric that answers each quantity, and ``held`` is the metrics FI has a
     value for (the trials' and the analysis's recorded ones, by name). Only a quantity the topic's reading marks as main
-    is asked. One ``{"name", "metric", "label"}`` per quantity, in the topic's order: what the writer is given before every
-    draft (:func:`core.paper_values.asked_lines`) and what :func:`unplaced_answers` holds the paper to."""
+    is asked. One ``{"name", "metric", "label", "at"}`` per quantity, in the topic's order: ``at`` is the setting the map
+    entry asks it at (``{}`` for none), which the table and the writer's list read with
+    :meth:`core.paper_values.Records.filling_key`. What the writer is given before every draft
+    (:func:`core.paper_values.asked_lines`) and what :func:`unplaced_answers` holds the paper to."""
     from . import topic_requirements as _topic_req
 
     if not isinstance(req, dict) or not isinstance(protocol, dict):
         return []
     plan = _topic_req.view({}, protocol)
     labels = {str(m.get("id")): str(m.get("label") or "") for m in protocol.get("metrics") or [] if isinstance(m, dict)}
-    out: list[dict[str, str]] = []
+    out: list[dict[str, Any]] = []
     for item in req.get("quantities") or []:
         if not isinstance(item, dict) or item.get("main") is not True:
             continue
@@ -274,7 +276,8 @@ def asked_answers(req: dict[str, Any] | None, protocol: dict[str, Any] | None, h
         metric = mapped[1]
         if metric not in held:
             continue
-        out.append({"name": str(item.get("name") or metric), "metric": metric, "label": labels.get(metric, "")})
+        out.append({"name": str(item.get("name") or metric), "metric": metric, "label": labels.get(metric, ""),
+                    "at": _topic_req.mapped_at(req, plan, item, metric)})
     return out
 
 

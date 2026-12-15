@@ -118,7 +118,12 @@ _WORDS = ("zero", "one", "two", "three", "four", "five", "six", "seven", "eight"
 
 
 class _Unfilled(Exception):
-    """A key the records cannot support; the message is the reason."""
+    """A key the records cannot support; the message is the reason. ``fact`` is the reason without the words that tell the
+    writer how to change the key (what anyone else is told); ``""`` when the whole reason is the fact."""
+
+    def __init__(self, reason: str = "", fact: str = "") -> None:
+        super().__init__(reason)
+        self.fact = fact
 
 
 class _NoNumbers(_Unfilled):
@@ -229,6 +234,9 @@ class Measured:
     symmetric: bool = False  # a t interval: ``pm`` may print it as value +/- half-width
     parts: list[float] = field(default_factory=list)  # a range's two ends
     note: str = ""  # words that follow the value: the settings a reducer left out because they have no number
+    #: The different settings a mean pools whose own means differ at the places printed (:func:`_pooled_settings`); 0
+    #: for a mean at one setting, or over settings that all give one value. ``fmt`` then says it is a mean over them.
+    settings: int = 0
 
 
 def ci_name(method: str) -> str:
@@ -243,7 +251,9 @@ def ci_name(method: str) -> str:
 def fmt(m: Measured, form: str = "mean", percent: bool = False, bare: bool = False) -> str:
     """The one rounding function. A value with an interval: the larger half-width at two significant figures, the value
     and both ends to that place; the ends are always written out, and ``+/-`` only for a symmetric (t) interval under
-    ``pm``. A value without an interval: four significant figures, trailing zeros kept; a ratio three; a count exact."""
+    ``pm``. A value without an interval: four significant figures, trailing zeros kept; a ratio three; a count exact.
+    A mean over several settings that differ (``m.settings``) says so, with or without its interval; the number alone
+    (``bare``), the interval's ends (``ci``) and ``pm`` do not."""
     if m.kind == "words":
         return m.words
     if m.kind == "int":
@@ -273,9 +283,11 @@ def fmt(m: Measured, form: str = "mean", percent: bool = False, bare: bool = Fal
             return f"{lo}{tail} to {hi}{tail}"
         trials = (f"; {m.n} trials" if m.n else
                   f"; {m.draws} random draws shared by the settings" if m.draws else "")
-        return f"{v}{tail} ({ci_name(m.method)} {lo}{tail} to {hi}{tail}{trials})"
+        over = f"mean over {m.settings} settings; " if m.settings > 1 and not bare else ""
+        return f"{v}{tail} ({over}{ci_name(m.method)} {lo}{tail} to {hi}{tail}{trials})"
     digits = 3 if m.kind == "ratio" else 4
-    return sig(m.value * scale, digits) + tail
+    text = sig(m.value * scale, digits) + tail
+    return f"{text} (mean over {m.settings} settings)" if m.settings > 1 and m.kind == "plain" and not bare else text
 
 
 # --- the key ------------------------------------------------------------------------------------------------------
@@ -312,9 +324,16 @@ class Hit:
 
     key: str
     reason: str
+    #: The reason without the writer's instruction (:class:`_Unfilled` ``fact``): why FI holds no value, as a reader other
+    #: than the writer is told it; ``""`` when the reason is all fact (:meth:`fact_text`).
+    fact: str = field(default="", compare=False, repr=False)
 
     def text(self) -> str:
         return f"{placeholder(self.key)} is {NOT_RECORDED}: {self.reason}"
+
+    def fact_text(self) -> str:
+        """Why FI holds no value, without how the writer would change the key."""
+        return self.fact or self.reason
 
 
 @dataclass
@@ -505,9 +524,16 @@ class Records:
         """Whether at least one key for ``metric`` fills (:meth:`filling_key`)."""
         return self.filling_key(metric) is not None
 
-    def filling_key(self, metric: str) -> Value | None:
+    def filling_key(self, metric: str, at: dict[str, Any] | None = None) -> Value | None:
         """The first key for ``metric`` that fills, as :func:`resolve` fills it (the quantity pooled over every setting
-        first, then each setting a trial recorded); ``None`` when none does (every value is missing or not a number)."""
+        first, then each setting a trial recorded); ``None`` when none does (every value is missing or not a number).
+
+        ``at`` (the plan's map of a topic quantity: ``{setting: value}``, the setting the topic asks the quantity at) gives
+        exactly one key, :meth:`asked_value`'s. It fills or it is ``None``; it never falls back to the mean over every
+        setting or to another setting."""
+        if at:
+            got = self.asked_value(metric, at)
+            return got if got.filled else None
         if metric in self.answers:
             got = resolve(placeholder(metric), self)
             return got if got.filled else None
@@ -526,6 +552,51 @@ class Records:
             if got.filled:
                 return got
         return None
+
+    def asked_value(self, metric: str, at: dict[str, Any]) -> Value:
+        """``metric`` at the setting ``at`` (``{setting: value}``, the plan's map of a topic quantity) pooled over every
+        other setting, as :func:`resolve` fills that one key: filled, or not filled with the key's own reason (a setting
+        the record does not have, a result that changes along a setting ``at`` does not name, a setting with no number).
+        A value names the record's setting value as a key's value does (:func:`_key_names`: ``"2"`` names a 2.0)."""
+        key = self.asked_key(metric, at)
+        if key is None:
+            key = f"{metric} @ " + ", ".join(f"{name}={value}" for name, value in at.items())
+            return Value(key, NOT_RECORDED, Hit(key, self._at_where(metric, at)[1]))
+        return resolve(placeholder(key), self)
+
+    def asked_key(self, metric: str, at: dict[str, Any]) -> str | None:
+        """The one key :meth:`asked_value` fills for ``metric`` at the setting ``at``, without filling it (so two quantities
+        asked at one setting, however written, are one key); ``None`` when ``at`` names no setting of the record."""
+        where, _why = self._at_where(metric, at)
+        return None if where is None else _line_key(metric, "mean", where, self.aliases())[4:-2]
+
+    def _at_where(self, metric: str, at: dict[str, Any]) -> tuple[dict[str, Any] | None, str]:
+        """``(where, "")``: every axis pooled (``=all``) but those ``at`` names, each at the record's own value that
+        matches: the value equal to the one asked when the record holds it, else one within a key's tolerance
+        (:func:`_key_names`); ``(None, why)`` when ``metric`` is a single value of the analysis (it has no setting), ``at``
+        names an axis or a value the record does not have, or the value holds a character no key can name."""
+        if metric in self.answers:
+            return None, f"{metric} is one value for the whole study, at no setting"
+        axes = self.axes()
+        where: dict[str, Any] = {a: Pick("all") for a in axes}
+        for name, wanted in at.items():
+            axis = self.real(str(name))
+            if axis not in axes:
+                return None, (f"{name} is not an axis of the record (its axes: "
+                              f"{', '.join(self.short(a) for a in axes) or 'none'})")
+            match = ([v for v in axes[axis] if _exactly(v, wanted)]
+                     or [v for v in axes[axis] if _key_names(v, wanted)])
+            if not match:
+                return None, (f"{self.short(axis)}={wanted} is not a setting of the record (it has "
+                              f"{_values_said(axes[axis])})")
+            named = [v for v in match if _addressable(v)]
+            if not named:
+                what = ("holds a comma, a | or a brace" if re.search(r"[,|{}]", str(match[0]))
+                        else "is empty or begins or ends with a space")
+                return None, (f"the record holds {self.short(axis)} = {match[0]}, but a key cannot name a setting whose "
+                              f"value {what}")
+            where[axis] = named[0]
+        return where, ""
 
     def mean_sources(self) -> dict[str, set[str]]:
         """``{quantity: {per-trial quantity}}`` for each quantity the analysis worked out per setting from one quantity the
@@ -868,6 +939,22 @@ def _same(a: Any, b: Any) -> bool:
     return str(a).strip().lower() == str(b).strip().lower()
 
 
+def _exactly(stored: Any, asked: Any) -> bool:
+    """Whether ``asked`` is the setting value ``stored`` itself, not only one within a key's tolerance (:func:`_key_names`):
+    a number equal to it (also written as text, ``"5e-7"``), or the same text."""
+    if _is_number(stored) and not isinstance(asked, bool):
+        try:
+            return float(stored) == float(asked)
+        except (TypeError, ValueError):
+            return False
+    return str(stored) == str(asked)
+
+
+def _values_said(values: list[Any]) -> str:
+    """A setting's values as a list a reader can split: a value that holds a comma is quoted."""
+    return ", ".join(f'"{v}"' if "," in str(v) else str(v) for v in values)
+
+
 def _key_names(stored: Any, asked: Any) -> bool:
     """Whether a key's value ``asked`` names the setting value ``stored`` the record holds: a value held as text is read
     as text (a transition held as "01" is not the number 1), a value held as a number by number (a key's "05" names 5)."""
@@ -888,7 +975,7 @@ def _check_where(rec: Records, where: dict[str, Pick], *, allow_each: bool = Tru
             raise _Unfilled(f"{name} is not an axis of the record (its axes: {', '.join(rec.short(a) for a in axes) or 'none'})")
         if pick.kind == "value" and not any(_key_names(v, pick.value) for v in axes[name]):
             raise _Unfilled(f"{rec.short(name)}={pick.value} is not a setting of the record (it has "
-                            f"{', '.join(str(v) for v in axes[name])})")
+                            f"{_values_said(axes[name])})")
         if pick.kind == "each" and not allow_each:
             raise _Unfilled("each is only for a key with a reducer")
     missing = [a for a in rec.varied() if a not in where]
@@ -897,10 +984,10 @@ def _check_where(rec: Records, where: dict[str, Pick], *, allow_each: bool = Tru
                         "(say =<value>, =all or =each)")
 
 
-def _pooled_inside(rec: Records, axis: str, names: str) -> str:
-    return (f"{rec.short(axis)} is compared inside each run: its values ({names}) are computed from the same trials, "
-            f"so FI does not pool them (the same trials would be counted once per value). Name one value of it, "
-            f"e.g. {rec.short(axis)}={names.split(', ')[0]}")
+def _pooled_inside(rec: Records, axis: str, values: list[Any]) -> _Unfilled:
+    fact = (f"{rec.short(axis)} is compared inside each run: its values ({_values_said(values)}) are computed from the "
+            f"same trials, so FI does not pool them (the same trials would be counted once per value)")
+    return _Unfilled(f"{fact}. Name one value of it, e.g. {rec.short(axis)}={values[0]}", fact)
 
 
 def _matching(rec: Records, where: dict[str, Pick], metric: str) -> list[dict[str, Any]]:
@@ -915,8 +1002,7 @@ def _matching(rec: Records, where: dict[str, Pick], metric: str) -> list[dict[st
         if where.get(axis, Pick("value")).kind == "all":
             firsts = [c for c in (next((c for c in group if at(c)), None) for group in rec.levels(metric, axis)) if c]
             if len(firsts) > 1:
-                names = ", ".join(str(c["cell"][axis]) for c in sorted(firsts, key=rec.position))
-                raise _Unfilled(_pooled_inside(rec, axis, names))
+                raise _pooled_inside(rec, axis, [c["cell"][axis] for c in sorted(firsts, key=rec.position)])
     named = {a: p.value for a, p in where.items() if p.kind == "value"}
     # A key that names every axis by its value is one setting: found by lookup, since a study with values compared
     # inside each run has a record per value (a real one had 455,292) and each key scanned them all.
@@ -933,9 +1019,8 @@ def _matching(rec: Records, where: dict[str, Pick], metric: str) -> list[dict[st
             continue
         levels = list(dict.fromkeys(json.dumps(c["cell"][axis], default=str) for c in carrying if axis in c["cell"]))
         if len(levels) > 1:
-            names = ", ".join(str(next(c["cell"][axis] for c in carrying if axis in c["cell"]
-                                       and json.dumps(c["cell"][axis], default=str) == lv)) for lv in levels)
-            raise _Unfilled(_pooled_inside(rec, axis, names))
+            raise _pooled_inside(rec, axis, [next(c["cell"][axis] for c in carrying if axis in c["cell"]
+                                                  and json.dumps(c["cell"][axis], default=str) == lv) for lv in levels])
     if rec.unread:
         seen: set[tuple[str, str]] = set()
         out = []
@@ -1229,8 +1314,31 @@ def _reference(rec: Records, metric: str, cells: list[dict[str, Any]]) -> tuple[
 _LITERAL = re.compile(r"[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?")
 
 
+def _pooled_settings(rec: Records, cells: list[dict[str, Any]], metric: str) -> int:
+    """How many different settings a mean over ``cells`` pools, when two or more carry a finite value of ``metric`` and
+    their own means are not all one value at the places printed; else 0. A setting is a cell without the axes nothing
+    reads (their copies are one setting). Settings that all give one value at the places printed give that value, not a
+    mean of different ones (the rule of the one-run-each mean), so they get no words."""
+    per: dict[str, list[float]] = {}
+    for c in cells:
+        values = _trials([c], metric)
+        if values:
+            setting = json.dumps({k: v for k, v in c["cell"].items() if k not in rec.unread}, default=str, sort_keys=True)
+            per.setdefault(setting, []).extend(values)
+    if len(per) < 2 or len({sig(sum(v) / len(v)) for v in per.values()}) < 2:
+        return 0
+    return len(per)
+
+
 def _measure(rec: Records, metric: str, form: str, arg: str, where: dict[str, Pick]) -> Measured:
     cells = _matching(rec, where, metric)
+    got = _measure_cells(rec, metric, form, arg, cells)
+    if form in ("mean", "mean_ci") and got.kind in ("plain", "interval"):
+        got.settings = _pooled_settings(rec, cells, metric)
+    return got
+
+
+def _measure_cells(rec: Records, metric: str, form: str, arg: str, cells: list[dict[str, Any]]) -> Measured:
     values = _trials(cells, metric)
     if not values and form not in ("failed",):
         raise _NoNumbers(f"{metric} has no numeric trials at that setting")
@@ -1374,9 +1482,9 @@ def _refuse_mean_over_changing_axis(rec: Records, key: Key) -> None:
                 if apart:
                     low, high = min(f[0] for f in found), max(f[0] for f in found)
                     name = rec.short(axis)
-                    raise _Unfilled(f"{key.metric} changes with {name} (from {sig(low, 4)} to {sig(high, 4)} over its values), "
-                                    f"so a mean over all of them describes none of them: give {name} one value, or mark "
-                                    f"it =each")
+                    fact = (f"{key.metric} changes with {name} (from {sig(low, 4)} to {sig(high, 4)} over its values), "
+                            f"so a mean over all of them describes none of them")
+                    raise _Unfilled(f"{fact}: give {name} one value, or mark it =each", fact)
 
 
 def _one(rec: Records, key: Key, where: dict[str, Pick]) -> Measured:
@@ -2065,7 +2173,7 @@ def _resolve(text: str, rec: Records | None, prose: bool = False, typed_stop: bo
         return Value(shown, out, numbers=[measured.value] + ([measured.lower, measured.upper] if measured.lower is not None else []),
                      inputs=_inputs(rec, key), bare=fmt(measured, key.form, key.percent, bare=True))
     except _Unfilled as why:
-        return Value(shown, NOT_RECORDED, Hit(shown, str(why)))
+        return Value(shown, NOT_RECORDED, Hit(shown, str(why), why.fact))
 
 
 # --- the paper -----------------------------------------------------------------------------------------------------
@@ -2688,15 +2796,16 @@ def calc_functions_said() -> str:
 WRITER_RULES = WRITER_RULES.replace("<CALC_FUNCTIONS>", calc_functions_said())
 
 
-def asked_lines(rec: Records | None, asked: list[dict[str, str]]) -> str:
+def asked_lines(rec: Records | None, asked: list[dict[str, Any]]) -> str:
     """The sheet's lines for the results the topic asks for (``asked``, :func:`core.goal_coverage.asked_answers`), every
     one and never cut by the sheet's line cap: the quantity in the topic's words, its metric, and one key FI has checked
-    fills, with what it reads as. ``""`` when nothing is asked."""
+    fills, with what it reads as (for a quantity asked at a setting, the key at that setting: :meth:`Records.filling_key`).
+    ``""`` when nothing is asked."""
     if rec is None or not asked:
         return ""
     lines = []
     for a in asked:
-        got = rec.filling_key(a["metric"])
+        got = rec.filling_key(a["metric"], a.get("at"))
         if got is None:
             continue
         label = f" ({a['label']})" if a.get("label") else ""

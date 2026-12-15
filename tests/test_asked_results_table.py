@@ -283,3 +283,120 @@ def test_a_study_of_many_settings_has_its_table_filled_never_printed_as_raw_keys
     assert "{{" not in text and "not recorded" not in text
     row = next(ln for ln in text.splitlines() if ln.startswith("| Decay rate"))
     assert pv.resolve(keys[0], pv.records_of(root, PROTOCOL)).text in row  # the value the record gives, as for any key
+
+
+# --- a quantity the topic asks at one setting is given at that setting --------------------------------------------------
+
+def _two_settings_protocol(high: object = 3) -> dict:
+    return {"metrics": PROTOCOL["metrics"],
+            "topic_map": [{"item": "Q1", "by": "metric:decay_rate", "at": {"dose": 1}},
+                          {"item": "Q2", "by": "metric:decay_rate", "at": {"dose": high}}]}
+
+
+_TWO_SETTINGS_REQ = {"quantities": [
+    {"name": "decay rate at the low dose", "stated": "the decay rate at the low dose", "main": True},
+    {"name": "decay rate at the high dose", "stated": "the decay rate at the high dose", "main": True},
+]}
+
+
+def _rendered(rec, text: str) -> str:
+    return re.sub(r"\{\{v:(.*?)\}\}", lambda m: pv.resolve("{{v:" + m.group(1) + "}}", rec).text, text)
+
+
+def test_an_asked_setting_reaches_the_table(tmp_path):
+    from core import asked_results as ar
+
+    root = _quest(tmp_path, req=_TWO_SETTINGS_REQ)
+    protocol = _two_settings_protocol()
+    rec = pv.records_of(root, protocol)
+    asked = gc.asked_answers(_TWO_SETTINGS_REQ, protocol, rec.fillable())
+    assert [a["at"] for a in asked] == [{"dose": 1}, {"dose": 3}]
+    rows = [ln for ln in _rendered(rec, ar.table(rec, asked, protocol)).splitlines()
+            if ln.startswith("| ") and "Quantity" not in ln]
+    # one row per setting asked, each that setting's own value; never the mean over the three doses (0.2000)
+    assert len(rows) == 2, rows
+    assert "| 0.1000 | dose = 1 |" in rows[0] and "| 0.3000 | dose = 3 |" in rows[1], rows
+    assert not any("mean over" in r for r in rows)
+    # the writer's list gives the same keys
+    lines = pv.asked_lines(rec, asked)
+    assert "{{v:decay_rate @ dose=1}} -> 0.1000" in lines and "{{v:decay_rate @ dose=3}} -> 0.3000" in lines
+
+
+def test_an_asked_setting_the_record_does_not_have_is_no_row_never_the_mean(tmp_path):
+    from core import asked_results as ar
+
+    root = _quest(tmp_path, req=_TWO_SETTINGS_REQ)
+    protocol = _two_settings_protocol(high=7)
+    rec = pv.records_of(root, protocol)
+    asked = gc.asked_answers(_TWO_SETTINGS_REQ, protocol, rec.fillable())
+    table = _rendered(rec, ar.table(rec, asked, protocol))
+    rows = [ln for ln in table.splitlines() if ln.startswith("| ") and "Quantity" not in ln]
+    assert len(rows) == 1 and "dose = 1" in rows[0] and "0.2000" not in table, table
+    assert "dose=7" not in pv.asked_lines(rec, asked) and "dose=all" not in pv.asked_lines(rec, asked)
+
+
+def test_an_asked_mean_keeps_its_row(tmp_path):
+    """No setting asked: the row is what it was (the default key), with or without an explicit empty ``at``."""
+    from core import asked_results as ar
+
+    root = _quest(tmp_path, {"settling_limit": 12.3456})
+    rec = pv.records_of(root, PROTOCOL)
+    before = ar.table(rec, gc.asked_answers(REQ, PROTOCOL, rec.fillable()), PROTOCOL)
+    with_empty = {**PROTOCOL, "topic_map": [{**m, "at": {}} for m in PROTOCOL["topic_map"]]}
+    assert ar.table(rec, gc.asked_answers(REQ, with_empty, rec.fillable()), with_empty) == before
+    assert "{{v:decay_rate:mean_ci @ dose=all}}" in before
+
+
+def test_a_setting_asked_of_a_value_the_analysis_gives_once_is_no_row(tmp_path):
+    """A result the analysis records once for the whole study has no setting, so an `at` on it gives no key and no row
+    (never its one value presented as the value at that setting). Step B makes this a "not covered" row with its reason."""
+    from core import asked_results as ar
+
+    protocol = {"metrics": PROTOCOL["metrics"],
+                "topic_map": [{"item": "Q1", "by": "metric:decay_rate"},
+                              {"item": "Q2", "by": "metric:settling_limit", "at": {"dose": 1}}]}
+    root = _quest(tmp_path, {"settling_limit": 12.3456})
+    rec = pv.records_of(root, protocol)
+    asked = gc.asked_answers(REQ, protocol, rec.fillable())
+    assert rec.filling_key("settling_limit") is not None and rec.filling_key("settling_limit", {"dose": 1}) is None
+    table = ar.table(rec, asked, protocol)
+    assert "settling_limit" not in table and "Decay rate" in table
+    assert "settling_limit" not in pv.asked_lines(rec, asked)
+
+
+def test_a_setting_asked_when_the_result_changes_along_another_axis_is_no_row_and_says_why(tmp_path):
+    """The rate changes with the temperature the map does not name: FI does not pool over it, so the quantity has no row
+    and no line in the writer's list, never the first setting's value, and the key's own reason names the temperature."""
+    from core import asked_results as ar
+
+    spec = {(1, 10): [1.0, 1.01, 0.99, 1.0], (1, 20): [5.0, 5.01, 4.99, 5.0],
+            (2, 10): [1.1, 1.11, 1.09, 1.1], (2, 20): [5.1, 5.11, 5.09, 5.1]}
+    cells = [{"cell": {"dose": d, "temp": t}, "key": f"dose={d},temp={t}", "planned": 4, "ok": 4, "failed": 0,
+              "metrics": {"decay_rate": {"values": v, "trials": list(range(4)), "count": 4, "total": sum(v),
+                                         "non_finite": 0}}} for (d, t), v in spec.items()]
+    root = _quest(tmp_path, req=_TWO_SETTINGS_REQ)
+    (root / "raw" / "trials.json").write_text(json.dumps({"cells": cells}), encoding="utf-8")
+    protocol = {"metrics": PROTOCOL["metrics"],
+                "topic_map": [{"item": "Q2", "by": "metric:decay_rate", "at": {"dose": 2}}]}
+    rec = pv.records_of(root, protocol)
+    asked = gc.asked_answers(_TWO_SETTINGS_REQ, protocol, rec.fillable())
+    assert asked and asked[0]["at"] == {"dose": 2}
+    assert ar.table(rec, asked, protocol) == "" and "decay_rate" not in pv.asked_lines(rec, asked)
+    assert "changes with temp" in rec.asked_value("decay_rate", {"dose": 2}).hit.reason
+
+
+def test_two_quantities_asked_at_settings_within_the_tolerance_are_two_rows_at_the_settings_asked(tmp_path):
+    """Settings 3e-16, 7e-16 and 9e-16 lie within the absolute tolerance a key's value is matched with: quantities asked
+    at 7e-16 and at 9e-16 are two rows, each labelled with the setting asked, never one row at 3e-16."""
+    from core import asked_results as ar
+
+    cells = [{"cell": {"spacing": s}, "key": f"spacing={s}", "planned": 2, "ok": 2, "failed": 0,
+              "metrics": {"decay_rate": {"values": [i * 10 + 1.0, i * 10 + 1.2]}}}
+             for i, s in enumerate((3e-16, 7e-16, 9e-16))]
+    rec = pv.from_cells(cells)
+    asked = [{"metric": "decay_rate", "at": {"spacing": s}, "name": f"decay rate {n}"} for n, s in (("a", 7e-16), ("b", 9e-16))]
+    table = ar.table(rec, asked, {"metrics": PROTOCOL["metrics"]})
+    rows = [ln for ln in table.splitlines() if ln.startswith("| ") and "Quantity" not in ln]
+    assert len(rows) == 2, table
+    assert "spacing = 7e-16" in rows[0] and "spacing = 9e-16" in rows[1], rows
+    assert "3e-16" not in table
