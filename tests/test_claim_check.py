@@ -1404,3 +1404,23 @@ def test_a_short_exact_quote_of_a_bound_is_in_its_source_and_a_shorter_or_change
     assert not _quote_in_source("the value is 103", "the value is 10^3")
     assert not _quote_in_source("therapist spoke", "the rapist spoke")
     assert not _quote_in_source("risk is 1/2 cases", "risk is 1 2 cases")
+
+
+def test_fis_sentence_on_the_study_s_check_is_not_in_the_claim_check_s_account_of_the_method(tmp_path: Path) -> None:
+    """FI states the study's check at finer settings itself, in its Run paragraph, which the claim check never judges
+    (core/refinement_check.py::run_sentence; the paper's side is tested in test_run_facts_block): the claim check's
+    account of the method does not carry that sentence either."""
+    from core import frozen_protocol
+    from core import refinement_check
+    from core.engine import _claim_method_block
+
+    protocol = {"grid": {"gain": [1.0, 2.0]}, "numerical_settings": {"dt_s": {"search": 0.01, "check": [0.005]}}}
+    frozen_protocol.freeze(tmp_path, protocol, approved_by="test", source="test")
+    (tmp_path / "code").mkdir()
+    (tmp_path / "code" / "simulate.py").write_text("def run_cell(cell):\n    return {}\n", encoding="utf-8")
+    refinement_check.write(tmp_path, {"code_sha256": refinement_check._hidden.code_sha(tmp_path),
+                                      "key": refinement_check.key(protocol), "status": "not_judged", "settings": {},
+                                      "why": "the simulation uses random numbers"})
+    block = _claim_method_block(tmp_path, {})  # type: ignore[arg-type]
+    said = refinement_check.run_sentence(tmp_path, protocol)
+    assert said and said not in block

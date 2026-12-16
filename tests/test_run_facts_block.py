@@ -305,3 +305,79 @@ def test_no_judged_checks_adds_nothing(tmp_path: Path) -> None:
     (q / "needs" / "ORACLE_CHECK.json").write_text(json.dumps({**ORACLE, "status": "failed"}), encoding="utf-8")
     assert pf.checks_sentences(q) == [], "a record that did not let the run go on is not the run's"
     assert "known answer" not in pf.run_facts_text(q)
+
+
+# ---- FI's check of the study's results at finer numerical settings -------------------------------------------------------
+
+#: The made-up sensor study's plan with one numerical setting (the filter's time step), as FI froze it.
+FINER = {"grid": {"gain": [1.0, 2.0]}, "numerical_settings": {"dt_s": {"search": 0.01, "check": [0.005, 0.0025]}}}
+NOT_RUN = {"status": "not_judged", "settings": {}, "why": ("the simulation uses random numbers: the levels would differ "
+                                                          "by noise as well, and FI does not tell the two apart here")}
+#: What FI says of that check in its Run paragraph (core/refinement_check.py::run_sentence).
+SAID = ("FI's check of the study's results at finer numerical settings did not run, because the simulation uses random "
+        "numbers, so its results at finer values would differ by noise as well.")
+
+
+def _checked(root: Path, record: dict | None = NOT_RUN, protocol: dict | None = None) -> Path:
+    """FI's frozen plan, the study's code, and FI's record of its check at finer settings for that code and plan."""
+    from core import frozen_protocol
+    from core import refinement_check
+
+    protocol = FINER if protocol is None else protocol
+    frozen_protocol.freeze(root, protocol, approved_by="test", source="test")
+    (root / "code").mkdir(exist_ok=True)
+    (root / "code" / "simulate.py").write_text("def run_cell(cell):\n    return {}\n", encoding="utf-8")
+    if record is not None:
+        refinement_check.write(root, {"code_sha256": refinement_check._hidden.code_sha(root),
+                                      "key": refinement_check.key(protocol), **record})
+    return root
+
+
+def test_the_run_paragraph_states_the_study_s_check_once_after_the_known_answers(tmp_path: Path) -> None:
+    """Before: the writer was asked for this sentence and wrote it without saying which check it meant."""
+    q = _checked(_quest(tmp_path, AT_ONCE))
+    (q / "needs" / "ORACLE_CHECK.json").write_text(json.dumps(ORACLE), encoding="utf-8")
+    text = pf.run_facts_text(q)
+    assert text.count(SAID) == 1, text
+    assert text.index("known answers the plan gives") < text.index(SAID) < text.index("the run took 611.1 s"), text
+
+
+def test_without_numerical_settings_or_a_record_the_paragraph_is_as_before(tmp_path: Path) -> None:
+    before = ("**Run.** The 680 settings ran 16 at a time; the run took 611.1 s (about 10.2 minutes). The trials' own "
+              "computation adds up to 31.3 s.")
+    plain = _checked(_quest(tmp_path / "a", AT_ONCE), protocol={"grid": {"gain": [1.0, 2.0]}})
+    assert pf.run_facts_text(plain) == before, "no numerical settings: a stray record says nothing"
+    unrecorded = _checked(_quest(tmp_path / "b", AT_ONCE), record=None)
+    assert pf.run_facts_text(unrecorded) == before, "no record: nothing (the quality report keeps the gap)"
+
+
+def test_a_quest_with_only_this_check_gets_a_run_paragraph(tmp_path: Path) -> None:
+    q = _checked(_quest(tmp_path, None))
+    assert pf.run_facts_text(q) == f"**Run.** {SAID}"
+
+
+def test_the_claim_check_never_reads_fis_sentence_as_the_writer_s(tmp_path: Path) -> None:
+    q = _checked(_quest(tmp_path, AT_ONCE))
+    filled = pf.render(_at(PAPER, q), q, topic=TOPIC).text
+    assert SAID in filled
+    assert SAID not in pf.without_blocks(filled), "FI's block is left out of the text its checks judge"
+
+
+def test_a_record_fi_cannot_read_never_stops_the_paragraph(tmp_path: Path, monkeypatch) -> None:
+    from core import refinement_check
+
+    q = _checked(_quest(tmp_path, AT_ONCE))
+
+    def broken(*_a, **_k):
+        raise ValueError("a record FI cannot read")
+    monkeypatch.setattr(refinement_check, "run_sentence", broken)
+    assert pf.run_facts_text(q).startswith("**Run.** The 680 settings ran 16 at a time")
+
+
+def test_a_record_not_in_fis_shape_leaves_the_paragraph_as_without_one(tmp_path: Path) -> None:
+    """A real record FI cannot read (its settings not a mapping, or a setting not one): no sentence, nothing raised."""
+    before = ("**Run.** The 680 settings ran 16 at a time; the run took 611.1 s (about 10.2 minutes). The trials' own "
+              "computation adds up to 31.3 s.")
+    for i, shape in enumerate(([1, 2], {"dt_s": "not a record"})):
+        q = _checked(_quest(tmp_path / str(i), AT_ONCE), record={"status": "gaps", "settings": shape})
+        assert pf.run_facts_text(q) == before, shape

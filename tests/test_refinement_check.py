@@ -567,7 +567,8 @@ def test_a_check_that_did_not_run_is_not_told_to_the_writer_as_run(tmp_path: Pat
     note = rc.write_note(root, _SEARCH)
     assert "ran the headline results again" not in note
     assert note.startswith("FI's check of the study's results at finer numerical settings did not run")
-    assert rc.lines(rc.read(root))[0] in note, "the record's own line still goes to the writer"
+    # FI states this check in its Run paragraph (run_sentence): the writer gets no record line to restate.
+    assert rc.lines(rc.read(root))[0] not in note and rc.RUN_POINTER in note
 
 
 def test_results_missing_at_a_level_could_not_be_shown_converged_and_are_not_called_not_converged(
@@ -630,7 +631,8 @@ def test_a_check_that_could_run_no_setting_again_is_not_told_as_run(tmp_path: Pa
     note = rc.write_note(root, protocol)
     assert "ran the headline results again" not in note
     assert note.startswith("FI's check of the study's results at finer numerical settings could not run any setting")
-    assert "did not finish in time" in note
+    # The reason is FI's Run paragraph's (run_sentence), not the writer's to restate.
+    assert "did not finish in time" not in note and "did not finish in time" in rc.run_sentence(root, protocol)
 
 
 def test_a_converged_check_keeps_its_header(tmp_path: Path) -> None:
@@ -639,7 +641,9 @@ def test_a_converged_check_keeps_its_header(tmp_path: Path) -> None:
                                        "settings": {"step_mm": _setting([_OK], verdict="converged")}})
     note = rc.write_note(root, protocol)
     assert note.startswith("FI ran the headline results again at finer numerical settings (needs/REFINEMENT_CHECK.json)")
-    assert "every result is converged" in note
+    # The outcome in one phrase, the record lines left to FI's Run paragraph.
+    assert "Every headline result was shown converged at the finer settings." in note
+    assert "every result is converged" not in note
 
 
 def test_no_note_without_numerical_settings_or_without_a_record(tmp_path: Path) -> None:
@@ -663,8 +667,9 @@ def test_the_writer_is_told_the_study_s_check_is_not_the_best_design_s(tmp_path:
             f'"{best_design_report.HEADING}": never give one check\'s result as the other\'s, and for that check point to '
             "that section.") in note
     assert "or point to that section" not in note, "the pointer is not an answer for the study's check"
-    assert "Say in one sentence that this check did not run." in note
-    assert rc.lines(rc.read(root))[0] in note
+    # The study's check is stated by FI's Run paragraph (run_sentence), not asked of the writer.
+    assert "Say in one sentence" not in note and rc.RUN_POINTER in note
+    assert rc.lines(rc.read(root))[0] not in note
 
 
 def _searched(root: Path) -> None:
@@ -680,21 +685,20 @@ def test_a_check_that_did_not_run_is_not_asked_which_check_ran(tmp_path: Path) -
     protocol, _why = plan.normalize_protocol(dict(PROTOCOL))
     note = rc.write_note(_quest(tmp_path, protocol, _NOT_JUDGED), protocol)
     assert "which check ran" not in note and "what it found" not in note
-    assert "Say in one sentence that this check did not run." in note
+    assert "Say in one sentence" not in note and rc.RUN_POINTER in note
     assert "This is the check of the study's results." not in note, "the header already names it"
     nothing = {"status": "gaps", "settings": {"step_mm": {
         "levels": [0.1, 0.05, 0.025], "settings_run": 0, "settings_chosen": 8, "not_run": 8, "verdict": "not_run",
         "results": [], "could_not_run": ["gap_mm=1.0 at step_mm=0.05: did not finish in time"]}}}
     note = rc.write_note(_quest(tmp_path, protocol, nothing), protocol)
-    assert "which check ran" not in note and "Say in one sentence that this check could not run any setting again." \
-        in note
+    assert "which check ran" not in note and "Say in one sentence" not in note and rc.RUN_POINTER in note
 
 
 def test_a_search_with_no_record_of_its_best_design_points_to_no_section(tmp_path: Path) -> None:
     """FI's section is written only from the search's record: with none, there is no section to point to."""
     note = rc.write_note(_quest(tmp_path, _SEARCH, _NOT_JUDGED), _SEARCH)
     assert "Best design found" not in note and "point to that section" not in note
-    assert "Say in one sentence that this check did not run." in note
+    assert rc.RUN_POINTER in note
 
 
 def test_a_measurement_with_a_leftover_search_record_points_to_no_section(tmp_path: Path) -> None:
@@ -719,6 +723,8 @@ def test_a_record_on_other_code_asks_for_no_finding(tmp_path: Path, searched: bo
     note = rc.write_note(root, _SEARCH)
     assert note.startswith("There is no record of FI's check of the study's results") and "Say in one sentence" not in note
     assert ("a different check" in note) is searched
+    # Nothing in FI's Run paragraph to point to: a record on other code gives no sentence there.
+    assert rc.RUN_POINTER not in note and rc.run_sentence(root, _SEARCH) == ""
 
 
 def test_without_a_search_the_note_names_no_other_check(tmp_path: Path) -> None:
@@ -729,7 +735,7 @@ def test_without_a_search_the_note_names_no_other_check(tmp_path: Path) -> None:
     assert note.startswith("FI ran the headline results again at finer numerical settings (needs/REFINEMENT_CHECK.json)")
     assert "This is FI's check of the study's results at finer numerical settings." in note
     assert "best design" not in note and "point to that section" not in note
-    assert "Say in one sentence what this check found." in note
+    assert "Say in one sentence" not in note and rc.RUN_POINTER in note
 
 
 def test_the_record_and_the_evidence_name_the_check_as_the_note_does(tmp_path: Path) -> None:
@@ -768,3 +774,350 @@ def test_the_write_step_gives_both_notes_from_the_plan_it_writes_for(tmp_path: P
     assert best == "" and "a different check" not in study
     source = inspect.getsource(engine_write.WriteStageMixin._write_whole_paper)
     assert "_finer_check_notes(self.quest_root, self._protocol_block(state))" in source
+
+
+# FI states the study's check itself, in its Run paragraph (core/refinement_check.py::run_sentence): the writer was asked
+# for a sentence on it and wrote it freely, dropping which check it meant ("the check at finer settings did not run",
+# false of the best design's check that ran) or giving the best design's result under its name, and the claim check,
+# with no record of the study's check, judged the true sentences against the best design's.
+
+_S_NOT_JUDGED = {"status": "not_judged", "settings": {}, "why": rc.NOT_JUDGED_WHY}
+_S_RAN = {"status": "gaps", "settings": {"step_mm": {
+    **_setting([_off("gap_mm=1.0", 0.3)], run=5, chosen=7),
+    "could_not_run": ["gap_mm=2.0 at step_mm=0.025: did not finish in time"]}}}
+_S_NOTHING = {"status": "gaps", "settings": {"step_mm": {
+    "levels": [0.1, 0.05, 0.025], "settings_run": 0, "settings_chosen": 6, "not_run": 6, "verdict": "not_run",
+    "results": [], "could_not_run": ["gap_mm=1.0 at step_mm=0.05: did not finish in time",
+                                     "gap_mm=2.0 at step_mm=0.05: did not finish in time"]}}}
+_S_CONVERGED = {"status": "converged", "settings": {"step_mm": _setting(
+    [_OK, {**_OK, "setting": "gap_mm=1.0", "share_of_spread": 0.012}], verdict="converged")}}
+_TWO = {"grid": {"gap_mm": [1.0, 2.0, 3.0, 4.0]},
+        "numerical_settings": {"step_mm": {"search": 0.1, "check": [0.05, 0.025]},
+                               "tol": {"search": 0.1, "check": [0.05, 0.025]}}}
+
+#: What the writer is told of the study's check now: the header, the outcome when it ran, and that FI's Run paragraph
+#: states it. Re-pinned from the ask "Say in one sentence ..." and the record lines the note carried before: the
+#: sentence is FI's own now (run_sentence), so the writer is no longer asked for it.
+_NOTE_PINS = {
+    "not_run_searched": "FI's check of the study's results at finer numerical settings did not run (needs/REFINEMENT_CHECK.json). FI's Run paragraph (the {{run_facts}} block) states this check and its outcome in FI's own words; do not state this check's outcome or its details yourself. FI's check of the search's best design at finer settings is a different check, stated in FI's section \"Best design found\": never give one check's result as the other's, and for that check point to that section.",
+    "ran": "FI ran the headline results again at finer numerical settings (needs/REFINEMENT_CHECK.json). This is FI's check of the study's results at finer numerical settings. Not every headline result was shown converged at the finer settings. FI's Run paragraph (the {{run_facts}} block) states this check and its outcome in FI's own words; do not state this check's outcome or its details yourself.",
+    "could_not_run": "FI's check of the study's results at finer numerical settings could not run any setting again (needs/REFINEMENT_CHECK.json). FI's Run paragraph (the {{run_facts}} block) states this check and its outcome in FI's own words; do not state this check's outcome or its details yourself.",
+    "other_code_searched": "There is no record of FI's check of the study's results at finer numerical settings for the code and settings that ran (needs/REFINEMENT_CHECK.json holds one made on other code or other settings). FI's check of the search's best design at finer settings is a different check, stated in FI's section \"Best design found\": never give one check's result as the other's, and for that check point to that section.",
+    "converged": "FI ran the headline results again at finer numerical settings (needs/REFINEMENT_CHECK.json). This is FI's check of the study's results at finer numerical settings. Every headline result was shown converged at the finer settings. FI's Run paragraph (the {{run_facts}} block) states this check and its outcome in FI's own words; do not state this check's outcome or its details yourself.",
+}
+
+
+def _shapes(tmp_path: Path) -> dict[str, tuple[Path, dict[str, Any]]]:
+    protocol, _why = plan.normalize_protocol(dict(PROTOCOL))
+    cases = {"not_run_searched": (_SEARCH, _S_NOT_JUDGED, {}, True), "ran": (protocol, _S_RAN, {}, False),
+             "could_not_run": (protocol, _S_NOTHING, {}, False),
+             "other_code_searched": (_SEARCH, _S_NOT_JUDGED, {"other_code": True}, True),
+             "converged": (protocol, _S_CONVERGED, {}, False)}
+    out = {}
+    for i, (name, (p, record, kw, searched)) in enumerate(cases.items()):
+        (tmp_path / str(i)).mkdir()
+        root = _quest(tmp_path / str(i), p, record, **kw)
+        if searched:
+            _searched(root)
+        out[name] = (root, p)
+    return out
+
+
+def test_the_writer_is_pointed_to_fis_sentence_and_never_asked_for_one(tmp_path: Path) -> None:
+    for name, (root, p) in _shapes(tmp_path).items():
+        note = rc.write_note(root, p)
+        assert note == _NOTE_PINS[name], name
+        assert "Say in one sentence" not in note and "This check's record" not in note, name
+        assert not any(line in note for line in rc.lines(rc.read(root))), "no record line goes to the writer"
+        assert (rc.RUN_POINTER in note) is bool(rc.run_sentence(root, p)), "the pointer only when FI states it"
+
+
+def test_fis_sentence_when_the_check_did_not_run(tmp_path: Path) -> None:
+    root, p = _shapes(tmp_path)["not_run_searched"]
+    assert rc.run_sentence(root, p) == (
+        f"{rc.STUDY_CHECK} did not run, because the simulation uses random numbers, so its results at finer values would "
+        "differ by noise as well.")
+
+
+def test_a_check_that_did_not_run_for_another_or_no_reason_says_no_reason(tmp_path: Path) -> None:
+    """Only FI's own reason is said: a record's other text (or none) is not put into the paper ("did not run: .")."""
+    protocol, _why = plan.normalize_protocol(dict(PROTOCOL))
+    for i, why in enumerate(("", None, "a reason $x$ at C:/data/in.csv")):
+        (tmp_path / str(i)).mkdir()
+        record = {"status": "not_judged", "settings": {}, **({"why": why} if why is not None else {})}
+        root = _quest(tmp_path / str(i), protocol, record)
+        assert rc.run_sentence(root, protocol) == f"{rc.STUDY_CHECK} did not run.", why
+
+
+def test_fis_sentence_when_every_headline_result_was_converged(tmp_path: Path) -> None:
+    root, p = _shapes(tmp_path)["converged"]
+    assert rc.run_sentence(root, p) == (
+        "FI ran 8 of the study's settings again with finer values of the numerical setting `step_mm`. Every headline "
+        "result was converged, and the largest numerical error was 1.2% of that result's range over the study "
+        "(tolerance 5%).")
+
+
+def test_fis_sentence_when_a_result_was_not_converged_and_settings_did_not_run(tmp_path: Path) -> None:
+    root, p = _shapes(tmp_path)["ran"]
+    assert rc.run_sentence(root, p) == (
+        "FI ran 5 of the study's settings again with finer values of the numerical setting `step_mm`. Not every "
+        "headline result was shown converged. With finer values of `step_mm`, `width` was not converged at 1 of the 5 "
+        "settings run again. With finer values of `step_mm`, 2 of the 7 settings chosen could not be run again (recorded "
+        "reason: did not finish in time).")
+
+
+def test_fis_sentence_when_no_setting_could_run_again(tmp_path: Path) -> None:
+    root, p = _shapes(tmp_path)["could_not_run"]
+    assert rc.run_sentence(root, p) == (
+        f"{rc.STUDY_CHECK} could not run any of the 6 settings it chose again (recorded reason: did not finish in time).")
+
+
+def test_a_check_that_found_no_setting_to_run_again_says_so(tmp_path: Path) -> None:
+    """No study setting was chosen (the study's trials were not there to choose from): nothing was chosen and failed."""
+    protocol, _why = plan.normalize_protocol(dict(PROTOCOL))
+    record = {"status": "gaps", "settings": {"step_mm": {
+        "levels": [0.1, 0.05, 0.025], "settings_run": 0, "settings_chosen": 0, "not_run": 0, "verdict": "not_run",
+        "results": [], "why": "no setting could be run again at the finer levels"}}}
+    root = _quest(tmp_path, protocol, record)
+    assert rc.run_sentence(root, protocol) == f"{rc.STUDY_CHECK} found no setting of the study to run again."
+
+
+def test_no_sentence_without_settings_a_record_or_one_for_the_code_that_ran(tmp_path: Path) -> None:
+    root, p = _shapes(tmp_path)["other_code_searched"]
+    assert rc.run_sentence(root, p) == "", "a record on other code: nothing of it is the run's"
+    assert rc.run_sentence(root, {"grid": {"gap_mm": [1.0, 2.0]}}) == "", "no numerical settings"
+    assert rc.run_sentence(root, None) == ""
+    (tmp_path / "bare").mkdir()
+    assert rc.run_sentence(tmp_path / "bare", _SEARCH) == "", "no record"
+
+
+def test_a_record_fi_cannot_read_gives_no_note_and_no_sentence(tmp_path: Path) -> None:
+    """A record whose settings are not FI's shape is no record: neither the writer's note nor FI's sentence raises."""
+    protocol, _why = plan.normalize_protocol(dict(PROTOCOL))
+    for i, shape in enumerate(([1, 2], {"step_mm": "x"}, {"step_mm": {**_setting([_OK]), "results": ["x"]}})):
+        (tmp_path / str(i)).mkdir()
+        root = _quest(tmp_path / str(i), protocol, {"status": "gaps", "settings": shape})
+        assert rc.write_note(root, protocol) == "" and rc.run_sentence(root, protocol) == "", shape
+
+
+def test_two_numerical_settings_run_at_different_counts_are_each_counted(tmp_path: Path) -> None:
+    """One count for the whole check would be false of one setting: here 5 of 8 ran at one and 8 of 8 at the other."""
+    nan = float("nan")
+    record = {"status": "gaps", "settings": {
+        "step_mm": {**_setting([_OK, _lost("gap_mm=2.0", [1.0, nan, nan])], run=5, chosen=8),
+                    "could_not_run": ["gap_mm=3.0 at step_mm=0.025: did not finish in time"] * 3},
+        "tol": _setting([_OK], verdict="converged")}}
+    root = _quest(tmp_path, _TWO, record)
+    assert rc.run_sentence(root, _TWO) == (
+        "FI ran the study's settings again with finer values of one numerical setting at a time (5 settings for "
+        "`step_mm`, 8 for `tol`). Not every headline result was shown converged. With finer values of `step_mm`, `width` "
+        "could not be shown converged at 1 of the 5 settings run again (a number was missing at one level or more). "
+        "With finer values of `step_mm`, 3 of the 8 settings chosen could not be run again (recorded reason: did not "
+        "finish in time).")
+
+
+def test_a_setting_that_could_not_run_beside_one_that_ran(tmp_path: Path) -> None:
+    record = {"status": "gaps", "settings": {
+        "step_mm": {"levels": [0.1, 0.05, 0.025], "settings_run": 0, "settings_chosen": 8, "not_run": 8,
+                    "verdict": "not_run", "results": [],
+                    "could_not_run": ["gap_mm=1.0 at step_mm=0.05: FI could not run it (ValueError('bad'))"]},
+        "tol": _setting([_OK], verdict="converged")}}
+    root = _quest(tmp_path, _TWO, record)
+    said = rc.run_sentence(root, _TWO)
+    assert said == (
+        "FI ran 8 of the study's settings again with finer values of the numerical setting `tol`. Not every headline "
+        "result was shown converged. With finer values of `step_mm`, none of the 8 settings chosen could be run again "
+        "(recorded reason: FI could not run it).")
+    assert "ValueError" not in said and "bad" not in said, "the exception's text stays in the quality report"
+
+
+def test_a_refinement_that_changed_nothing_is_not_called_converged(tmp_path: Path) -> None:
+    protocol, _why = plan.normalize_protocol(dict(PROTOCOL))
+    record = {"status": "gaps", "settings": {"step_mm": {
+        **_setting([_OK], verdict="no_effect"), "why": "every result was the very same number at every level"}}}
+    root = _quest(tmp_path, protocol, record)
+    assert rc.run_sentence(root, protocol) == (
+        "FI ran 8 of the study's settings again with finer values of the numerical setting `step_mm`. Not every "
+        "headline result was shown converged. The finer values of `step_mm` changed no result, so they checked nothing "
+        "(the code may not read this setting).")
+
+
+def test_converged_results_with_settings_not_run_say_only_what_did_not_run(tmp_path: Path) -> None:
+    protocol, _why = plan.normalize_protocol(dict(PROTOCOL))
+    record = {"status": "gaps", "settings": {"step_mm": {
+        **_setting([_OK], verdict="converged", run=7, chosen=8),
+        "could_not_run": ["gap_mm=2.0 at step_mm=0.025: did not finish in time"]}}}
+    root = _quest(tmp_path, protocol, record)
+    assert rc.run_sentence(root, protocol) == (
+        "FI ran 7 of the study's settings again with finer values of the numerical setting `step_mm`. Not every "
+        "headline result was shown converged. With finer values of `step_mm`, 1 of the 8 settings chosen could not be "
+        "run again (recorded reason: did not finish in time).")
+
+
+def test_one_result_at_several_settings_is_one_result(tmp_path: Path) -> None:
+    """Each entry of a setting's results is one result at one study setting (and one value compared inside the run):
+    one result not converged at every setting run again is one result, named, at that many settings."""
+    protocol, _why = plan.normalize_protocol(dict(PROTOCOL))
+    entries = [{**_off(f"gap_mm={g}.0", 0.3), "result": f"speed={s}: width"} for g in range(8) for s in (1, 2)]
+    root = _quest(tmp_path, protocol, {"status": "gaps", "settings": {"step_mm": _setting(entries)}})
+    said = rc.run_sentence(root, protocol)
+    assert "With finer values of `step_mm`, `width` was not converged at 8 of the 8 settings run again." in said, said
+    assert "16" not in said and "result(s)" not in said
+
+
+def test_results_not_converged_under_two_numerical_settings_are_named_once(tmp_path: Path) -> None:
+    """One result can fail at the same study setting under two numerical settings: it is one result, named once."""
+    record = {"status": "gaps", "settings": {
+        "step_mm": _setting([_off("gap_mm=1.0", 0.3), _off("gap_mm=2.0", 0.2)]),
+        "tol": _setting([_off("gap_mm=1.0", 0.4)])}}
+    root = _quest(tmp_path, _TWO, record)
+    assert rc.run_sentence(root, _TWO) == (
+        "FI ran 8 of the study's settings again with finer values of the numerical settings `step_mm` and `tol`, one at "
+        "a time. Not every headline result was shown converged. With finer values of `step_mm` and `tol`, `width` was "
+        "not converged at up to 2 of the 8 settings run again.")
+
+
+def test_many_results_are_named_up_to_three(tmp_path: Path) -> None:
+    protocol, _why = plan.normalize_protocol(dict(PROTOCOL))
+    nan = float("nan")
+    entries = ([{**_off("gap_mm=1.0", 0.3), "result": f"out_{k}"} for k in range(5)]
+               + [{**_lost("gap_mm=2.0", [1.0, nan, nan]), "result": "spare"}])
+    root = _quest(tmp_path, protocol, {"status": "gaps", "settings": {"step_mm": _setting(entries)}})
+    assert ("With finer values of `step_mm`, `out_0`, `out_1`, `out_2` and 2 more were not converged across 1 of the 8 "
+            "settings run again and `spare` could not be shown converged at 1 of the 8 settings run again (a number was "
+            "missing at one level or more).") in rc.run_sentence(root, protocol)
+
+
+def test_settings_are_counted_for_each_kind_of_result_apart(tmp_path: Path) -> None:
+    """A result not converged at two settings and missing a number at a third is said not converged at 2, not at 3:
+    the third is not a setting where it was shown off."""
+    protocol, _why = plan.normalize_protocol(dict(PROTOCOL))
+    nan = float("nan")
+    entries = [_off("gap_mm=1.0", 0.3), _off("gap_mm=2.0", 0.3), _lost("gap_mm=3.0", [1.0, nan, nan])]
+    root = _quest(tmp_path, protocol, {"status": "gaps", "settings": {"step_mm": _setting(entries)}})
+    said = rc.run_sentence(root, protocol)
+    assert "`width` was not converged at 2 of the 8 settings run again." in said, said
+    assert "could not be shown converged" not in said, "a result shown off is not also said to be only missing"
+
+
+def test_the_sentence_stays_short_with_many_numerical_settings(tmp_path: Path) -> None:
+    """A clause for each numerical setting, each with the same note, ran to over a thousand characters; the settings
+    with one outcome are said together, the note once, and past two outcomes all are said in one sentence."""
+    nan = float("nan")
+    names = [f"knob_{k}" for k in range(6)]
+    protocol = {"grid": {"gap_mm": [1.0, 2.0, 3.0, 4.0]},
+                "numerical_settings": {n: {"search": 0.1, "check": [0.05, 0.025]} for n in names}}
+    found = {}
+    for k, n in enumerate(names):
+        run = 8 - k % 3
+        entries = ([{**_off(f"gap_mm={g}.0", 0.3), "result": f"out_{(k + j) % 9}"} for g in range(run) for j in range(4)]
+                   + [{**_lost(f"gap_mm={g}.0", [1.0, nan, nan]), "result": f"lost_{k}_{j}"} for g in range(run)
+                      for j in range(5)])
+        found[n] = {**_setting(entries, run=run, chosen=8),
+                    "could_not_run": [f"gap_mm=9.0 at {n}=0.05: did not finish in time"] * (k % 3)}
+    root = _quest(tmp_path, protocol, {"status": "gaps", "settings": found})
+    said = rc.run_sentence(root, protocol)
+    assert len(said) <= 800, (len(said), said)
+    assert said.count("(a number was missing at one level or more)") == 1, said
+    # Said together, the results and the numerical settings are a union: no count, and "one or more of" them.
+    assert ("With finer values of one or more of `knob_0`, `knob_1`, `knob_2` and 3 more, `out_0`, `out_1`, `out_2` and 6 "
+            "more were not converged and ") in said, said
+    assert "settings run again" not in said.split("were not converged")[1].split(".")[0], said
+    assert "result(s)" not in said, said
+
+
+def test_reasons_are_fixed_phrases_never_the_reasons_own_text(tmp_path: Path) -> None:
+    """A reason can carry a simulation's exception, a path, a `$` pair that the PDF reads as maths, or the code's own
+    words, and no check reads FI's sentence: each reason FI's runs give is one fixed phrase, anything else FI could not
+    run it, and the reason's text stays in the quality report (:func:`lines`)."""
+    import inspect
+
+    given = {  # each reason as FI's runs write it (core/run_estimate.py ``_time_one``, refinement_check.run)
+        "did not finish in time": "did not finish in time",
+        "the time for this check ran out before it started": "the time for this check ran out",
+        "a trial failed: KeyError('x') $a$ (at code/simulate.py line 3)": "a trial failed with an error",
+        "the simulation could not be loaded (No such file: C:/data/in.csv)": "the simulation could not be loaded",
+        "the trial did not report (exit code 1)": "the trial reported no result",
+        "FI could not run it (ValueError('bad'))": "FI could not run it",
+        "words the model's code wrote $x^2$ at /home/u/f.txt": "FI could not run it",
+    }
+    for raw, phrase in given.items():
+        assert rc._reason_phrase(f"gap_mm=1.0 at step_mm=0.05: {raw}", "step_mm") == phrase, raw
+    # Each prefix is still the text FI's runs write: a reworded reason fails here instead of going generic.
+    sources = inspect.getsource(run_estimate._time_one) + inspect.getsource(rc.run)
+    for prefix, _phrase in rc._REASON_PHRASES:
+        assert prefix in sources, prefix
+    protocol, _why = plan.normalize_protocol(dict(PROTOCOL))
+    record = {"status": "gaps", "settings": {"step_mm": {**_setting([_OK], verdict="converged", run=6, chosen=8),
+                                                         "could_not_run": [f"gap_mm=1.0 at step_mm=0.05: {r}"
+                                                                           for r in list(given)[2:4]]}}}
+    said = rc.run_sentence(_quest(tmp_path, protocol, record), protocol)
+    assert "(recorded reasons: a trial failed with an error, the simulation could not be loaded)" in said, said
+    for bad in ("$", "C:/", "KeyError", "simulate.py", "\n"):
+        assert bad not in said, bad
+
+
+def test_numbers_are_plain_decimals(tmp_path: Path) -> None:
+    """A share of the range is a plain decimal, never e-notation, and one FI does not hold is not said as 0%."""
+    protocol, _why = plan.normalize_protocol(dict(PROTOCOL))
+    for i, (share, said) in enumerate(((1.2e-7, "less than 0.001%"), (0.000123, "0.012%"), (0.4567, "46%"),
+                                       (None, None))):
+        (tmp_path / str(i)).mkdir()
+        result = {**_OK, "share_of_spread": share}
+        root = _quest(tmp_path / str(i), protocol,
+                      {"status": "converged", "settings": {"step_mm": _setting([result], verdict="converged")}})
+        text = rc.run_sentence(root, protocol)
+        assert "e-0" not in text and "e+0" not in text, text
+        if said is None:
+            assert text.endswith("Every headline result was converged.") and "0%" not in text, text
+        else:
+            assert f"was {said} of that result's range over the study" in text, text
+    assert [rc._percent(x) for x in (5.0, 0.5, 12.34, 123.4, 0.0)] == ["5", "0.5", "12", "123", "0"]
+
+
+def test_each_sentence_has_at_most_one_colon(tmp_path: Path) -> None:
+    for name, (root, p) in _shapes(tmp_path).items():
+        for sentence in rc.run_sentence(root, p).split(". "):
+            assert sentence.count(":") <= 1, (name, sentence)
+
+
+def test_names_stay_on_one_line_in_their_code_marks() -> None:
+    assert rc._code("a`b\nc") == "`a'b c`"
+
+
+def test_the_sentence_is_one_line(tmp_path: Path) -> None:
+    """FI places its Run paragraph by its one line (core/paper_facts.py): a newline in a reason would break it. A long
+    setting key or reason never reaches it."""
+    protocol, _why = plan.normalize_protocol(dict(PROTOCOL))
+    key_text = ",".join(f"part_{k}={k}.5" for k in range(60))
+    record = {"status": "gaps", "settings": {"step_mm": {
+        **_setting([_off("gap_mm=1.0", 0.3)], run=6, chosen=8),
+        "could_not_run": [f"{key_text} at step_mm=0.05: it stopped\nwith an error", "x" * 900]}}}
+    root = _quest(tmp_path, protocol, record)
+    said = rc.run_sentence(root, protocol)
+    assert "\n" not in said and "part_0" not in said and "xxx" not in said and len(said) < 400, said
+    (tmp_path / "b").mkdir()
+    root2 = _quest(tmp_path / "b", protocol, {"status": "not_judged", "settings": {}, "why": "y\n" * 400})
+    said = rc.run_sentence(root2, protocol)
+    assert "\n" not in said and len(said) < 400
+
+
+def test_a_record_without_its_counts_gives_no_made_up_number(tmp_path: Path) -> None:
+    protocol, _why = plan.normalize_protocol(dict(PROTOCOL))
+    bare = {k: v for k, v in _setting([_off("gap_mm=1.0", 0.3)]).items()
+            if k not in ("settings_run", "settings_chosen", "not_run")}
+    root = _quest(tmp_path, protocol, {"status": "gaps", "settings": {"step_mm": bare}})
+    said = rc.run_sentence(root, protocol)
+    assert said == ("FI ran the study's settings again with finer values of the numerical setting `step_mm`. Not every "
+                    "headline result was shown converged. With finer values of `step_mm`, `width` was not converged."), said
+    assert " 0 of " not in said and "None" not in said
+
+
+def test_a_check_that_could_run_nothing_under_two_numerical_settings_counts_no_reasons(tmp_path: Path) -> None:
+    """The record keeps reasons for each numerical setting's runs: a count of them is not a count of settings."""
+    nothing = {"levels": [0.1, 0.05, 0.025], "settings_run": 0, "settings_chosen": 6, "not_run": 6, "verdict": "not_run",
+               "results": [], "could_not_run": [f"gap_mm={g}.0 at step_mm=0.05: did not finish in time" for g in range(5)]}
+    other = {**nothing, "could_not_run": [x.replace("step_mm=", "tol=") for x in nothing["could_not_run"]]}
+    root = _quest(tmp_path, _TWO, {"status": "gaps", "settings": {"step_mm": nothing, "tol": other}})
+    assert rc.run_sentence(root, _TWO) == (
+        f"{rc.STUDY_CHECK} could not run any of the 6 settings it chose again (recorded reason: did not finish in time).")
