@@ -8,7 +8,7 @@ You are the **Citation Reader**. A paper cites sources. Below, each line names O
 - A passage on the same topic is not support. The passage must state what the sentence says: the same quantity, relation, method or finding.
 - A sentence that gives the paper's own result next to the citation is judged only on the part it attributes to the source (a method, a definition, a finding, a number from the source).
 - One sentence may cite several sources: judge each line on its own source. A source that does not say it is `supported: false` even when another source in the same brackets does.
-- When unsure, answer `supported: false`. Say in `why` (one short sentence) what the retrieved text lacks.
+${note_rule}- When unsure, answer `supported: false`. Say in `why` (one short sentence) what the retrieved text lacks.
 
 # Output
 
@@ -20,6 +20,6 @@ Answer with one JSON object, no prose, no fence, and one entry for EVERY id belo
 
 $pairs
 
-# The sources (retrieved text; the passages most related to the sentences that cite each)
+# The sources (retrieved text: a source marked (whole text) is shown complete; any other, the passages most related to the sentences that cite it)
 
 $sources

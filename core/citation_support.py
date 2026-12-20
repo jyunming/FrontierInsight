@@ -10,13 +10,16 @@ end. This module is the check that runs last, on the text that will be delivered
 2. **Rules no model can loosen** (:func:`pre_problem`, :func:`post_problem`) only ever add "unsupported": a retracted
    source or one with no retrieved text, a number the sentence states that is in neither the source nor the run's own
    results, a source whose retrieved text is only a snippet, a contents list or a title (it supports "X studied Y", not
-   a number, a method or a finding), and a quote that is not in the source's own text. A source is read against its
+   a number, a method or a finding), and a quote that is not in the source's own text, or that is in it but under the
+   minimum length (its reason says so). A source is read against its
    own part of the sentence (:func:`own_part`): a bracket closes the part before it, so in "A [1], and B [2]." the
    words and numbers of B are [2]'s claim, not [1]'s. A pair this frees that the reader then does not answer is
    settled by the reading of the whole sentence, as before.
 3. **A reader judges the rest** (``agents/citation_check.md``): is there a passage of the retrieved text that says what
    the sentence takes from the source? The reader is the step a person routes with ``provider.node_providers.citation_check``
-   and, while that is not set, the plan's checks' reader (``core/review_pairs.py``).
+   and, while that is not set, the plan's checks' reader (``core/review_pairs.py``). A "supported" whose passage FI finds
+   in the source but too short is asked once more, within the reader's calls, for a longer copy of it, with the place FI
+   found it in shown (``agents/citation_check_note.md``).
 4. **What is unsupported is fixed, by FI, never by a person** (``agents/citation_repair.md``): cite another retrieved
    source that does say it (its quote is looked up in that source), reword the sentence to what the source does say,
    drop the citation (the sentence rests on the paper's own result), or drop the sentence. A fix is read once more by
@@ -46,14 +49,16 @@ FILE = "citation_check.json"
 LEDGER_JSON = "paper/citations.json"
 LEDGER_MD = "paper/CITATIONS.md"
 
-#: Model calls, per distinct final paper: the reader's judgement (the second is for the pairs the first left unanswered),
-#: the repair, and the reader's second look at the fixes it made. And the most in a quest, over every paper it checks.
+#: Model calls, per distinct final paper: the reader's judgement (the second is for the pairs the first left unanswered
+#: or backed with a passage too short), the repair, and the reader's second look at the fixes it made. And the most in a
+#: quest, over every paper it checks.
 MAX_JUDGE_CALLS = 2
 MAX_REPAIR_CALLS = 1
 MAX_VERIFY_CALLS = 1
 MAX_CALLS_IN_QUEST = 24
 #: Pairs the reader judges in one call. A paper with more is read in several calls, so a normal paper is covered whole
-#: within the cap: the cap for a paper is one call per batch plus ``MAX_JUDGE_CALLS - 1`` for the pairs a reply left out.
+#: within the cap: the cap for a paper is one call per batch plus ``MAX_JUDGE_CALLS - 1`` for the pairs a reply left out
+#: or backed with a passage too short.
 BATCH_PAIRS = 40
 
 #: A sentence that names this many words its source's title, authors and stored text do not, when that text is only a
@@ -195,6 +200,15 @@ class Source:
     authors: list[str] = field(default_factory=list)
     retracted: bool = False
     usable: bool = True  # may a fix cite it (a web page the Further reading no longer lists may not)
+    flagged: bool = False  # FI found text in it hidden from a reader or addressed to a model (core/source_text.py)
+    # For a paper the person supplied whose whole text FI holds, the characters of its own text a prompt may show (its
+    # share of the limits that give the plan and the writer a supplied paper whole); None for any other source (one FI
+    # found, a retracted one, one FI holds only the first part of), which is shown as an excerpt.
+    whole_limit: int | None = None
+
+    def whole(self) -> bool:
+        """Whether the reader and the repair are shown this source's whole text: a supplied paper within its limit."""
+        return self.whole_limit is not None and bool(self.text.strip()) and len(self.text) <= self.whole_limit
 
     def kind(self) -> str:
         """``full text`` | ``abstract`` | ``snippet or contents list`` | ``title only`` | ``nothing``: what the text is."""
@@ -337,11 +351,20 @@ def pre_problem(site: Site, label: str, src: Source | None, own_numbers: Any, *,
     return ""
 
 
-def post_problem(quote: str, src: Source, quote_ok: Callable[[str, str], bool]) -> str:
-    """Why the passage a reader named does not back the sentence: it is not in the source's own text."""
+def post_problem(quote: str, src: Source, quote_ok: Callable[[str, str], bool],
+                 quote_short: Callable[[str, str], bool] | None = None, min_chars: int = 0) -> str:
+    """Why the passage a reader named does not back the sentence: it is not in the source's own text, or (when
+    ``quote_short`` says so) it is, but under ``min_chars``, too short to show which passage was meant."""
     if not " ".join((quote or "").split()):
         return "no passage of the retrieved text was named"
     if not quote_ok(quote, src.text):
+        if quote_short is not None and quote_short(quote, src.text):
+            shown = quote if len(quote) <= 120 else quote[:117] + "..."
+            if not min_chars:
+                return (f"the passage named ('{shown}') is in the retrieved text of [{src.label}] but too short to show "
+                        f"which passage was meant")
+            return (f"the passage named ('{shown}') is in the retrieved text of [{src.label}] but has under "
+                    f"{min_chars} characters; a passage needs at least {min_chars}")
         return f"the passage named is not in the retrieved text of [{src.label}]"
     return ""
 
@@ -672,15 +695,25 @@ async def check_paper(
     repair: Callable[[str], Awaitable[str]],
     record: dict[str, Any],
     save: Callable[[dict[str, Any]], None],
-    judge_prompt: Callable[[list[tuple[str, Site, str]], dict[str, Source]], str],
+    judge_prompt: Callable[..., str],
     repair_prompt: Callable[[list[dict[str, Any]]], str],
     claim_unsupported: Callable[[str], bool] = lambda sentence: False,
+    quote_short: Callable[[str, str], bool] = lambda quote, text: False,
+    quote_min_chars: int = 0,
 ) -> Result:
     """Check every citation of ``paper`` and fix what is unsupported. See the module text for the steps.
 
     ``record`` is the check's record on disk (loaded by the caller for this paper, saved through ``save``): it holds the
     calls spent and the replies already had, so a resumed check goes on from them. ``judge`` and ``repair`` each make
-    ONE model call and return its text."""
+    ONE model call and return its text.
+
+    ``quote_short(quote, text)`` says when a passage the reader named is in the source but under the length a passage
+    needs. Such a "supported" verdict is not filed: the reader owes a longer copy of the passage, so the pair is held
+    (``record["short"]``) and asked once more in the next judge call, within the same cap, with
+    ``judge_prompt(chunk, sources, short={pair id: the passage it gave})``. Its second answer is filed whatever it says;
+    with no call left, the held verdict is filed, and the passage is refused for its length (:func:`post_problem`, which
+    names ``quote_min_chars``). The repair's own quotes are refused for their length the same way, and the reason any of
+    its fixes is refused is kept in the record (``record["fixes"][id]["refused"]``)."""
     sites = find_sites(paper)
     if not sites:
         return Result(paper, [], count_rows([]), False)
@@ -697,6 +730,8 @@ async def check_paper(
         if why:
             problems[pid] = why
     judged: dict[str, dict[str, Any]] = dict(record.setdefault("judged", {}))
+    # pairs whose "supported" came with a passage the source has but too short: asked once more, the passage held here
+    short: dict[str, str] = dict(record.get("short") or {})
     to_ask = [(pid, s, lb) for pid, s, lb in pairs if pid not in problems and pid not in judged]
     judge_failed = False
     cap = max(int(record.get("judge_cap") or 0), -(-len(to_ask) // BATCH_PAIRS) + MAX_JUDGE_CALLS - 1)
@@ -704,19 +739,34 @@ async def check_paper(
     while to_ask and _bounded(record, "judge", cap):
         _spend(record, "judge", save)
         chunk, rest = to_ask[:BATCH_PAIRS], to_ask[BATCH_PAIRS:]
+        held = {pid: short[pid] for pid, _s, _l in chunk if pid in short}
         try:
-            reply = await judge(judge_prompt(chunk, sources))
+            reply = await judge(judge_prompt(chunk, sources, short=held) if held else judge_prompt(chunk, sources))
         except Exception as e:  # noqa: BLE001 -- a check that could not be had leaves the paper as it is, and says so
             record["judge_error"] = f"{type(e).__name__}: {str(e)[:200]}"
             save(record)
-            judge_failed = True
+            # failed only when a pair is left with no verdict at all: the held ones are filed below (``to_ask`` is still the
+            # chunk and the pairs after it here)
+            judge_failed = any(pid not in short for pid, _s, _l in to_ask)
             break
         got = parse_verdicts(reply, {pid for pid, _s, _l in chunk})
+        for pid, _s, label in chunk:
+            v = got.get(pid)
+            if v and v["supported"] and pid not in short and quote_short(v["quote"], sources[label].text):
+                short[pid] = v["quote"]
+                del got[pid]
         judged.update(got)
         record["judged"] = judged
+        if short:
+            record["short"] = short
         save(record)
         # the pairs a reply left out go to the back, so one that answers nothing cannot keep the others waiting
         to_ask = rest + [c for c in chunk if c[0] not in judged]
+    # A held pair with no second answer (no call left, an error, a reply that left it out) keeps its first verdict, which
+    # the passage's length refuses below. Filed here only: the record keeps it as held.
+    filed = {pid: {"supported": True, "quote": q, "why": ""} for pid, q in short.items() if pid not in judged}
+    if filed:
+        judged = {**judged, **filed}
     # A pair that passed the rules only because its own part of the sentence was read, and that the reader did not answer
     # (an error, a cap reached), is settled by the reading of the whole sentence: reading parts never leaves it unchecked.
     for pid, site, label in pairs:
@@ -732,7 +782,7 @@ async def check_paper(
         if not v["supported"]:
             problems[pid] = v.get("why") or f"the reader found no passage of the retrieved text of [{label}] that says it"
         else:
-            bad = post_problem(v["quote"], src, quote_ok)
+            bad = post_problem(v["quote"], src, quote_ok, quote_short, quote_min_chars)
             if bad:
                 problems[pid] = bad
     unchecked = {pid for pid, _s, _l in pairs if pid not in problems and pid not in judged}
@@ -751,8 +801,9 @@ async def check_paper(
                 "id": sk, "sentence": site.text, "kind": site.kind, "labels": labels,
                 "why": {lb: problems[pair_key(site, lb)] for lb in labels},
                 "kept": [lb for lb in site.labels if lb not in labels],
+                # the passage nearest the sentence, for a cited source the repair is not shown whole
                 "cited": [(lb, _best_passage(sources[lb], _plain(site.text))[1]) for lb in labels
-                          if lb in sources and sources[lb].text.strip()],
+                          if lb in sources and sources[lb].text.strip() and not sources[lb].whole()],
                 "others": _candidates(site.text, sources, set(site.labels)),
             })
         fixes = dict(record.get("fixes") or {})
@@ -764,11 +815,19 @@ async def check_paper(
                 record["repair_error"] = f"{type(e).__name__}: {str(e)[:200]}"
             record["fixes"] = fixes
             save(record)
+        refused = False
         for t in targets:
             site = by_key[t["id"]]
-            plan = _validate_fix(site, t, fixes.get(t["id"]), sources, own_numbers, quote_ok)
+            plan, why = _judge_fix(site, t, fixes.get(t["id"]), sources, own_numbers, quote_ok, quote_short, quote_min_chars)
             if plan:
                 plans[site.key] = plan
+            elif why and fixes[t["id"]].get("refused") != why:
+                # why the fix the repair offered was not applied, for a reader of the record (the rule then settles it)
+                fixes[t["id"]] = {**fixes[t["id"]], "refused": why}
+                refused = True
+        if refused:
+            record["fixes"] = fixes
+            save(record)
     # What the repair proposed, read once more by the reader before it stands.
     proposed = {sk: p for sk, p in plans.items() if p["action"] in ("cite_other", "reword")}
     if proposed:
@@ -912,55 +971,69 @@ def _validate_fix(
 ) -> dict[str, Any] | None:
     """The fix as a plan the check can apply, or ``None`` when the reply gave none or it breaks a rule (then the
     sentence is settled by :func:`fallback`). Every source a new sentence cites passes the rules that need no model."""
+    return _judge_fix(site, target, fix, sources, own_numbers, quote_ok)[0]
+
+
+def _judge_fix(
+    site: Site, target: dict[str, Any], fix: dict[str, Any] | None, sources: dict[str, Source],
+    own_numbers: Any, quote_ok: Callable[[str, str], bool],
+    quote_short: Callable[[str, str], bool] | None = None, min_chars: int = 0,
+) -> tuple[dict[str, Any] | None, str]:
+    """:func:`_validate_fix`, with the reason a fix the reply gave is refused (``""`` when it stands or none was given)."""
     if not fix:
-        return None
+        return None, ""
     action = fix["action"]
     if action in ("drop_citation", "drop_sentence"):
         if action == "drop_sentence" and site.kind != "prose":
-            return {"action": "drop_citation", "text": ""}
+            return {"action": "drop_citation", "text": ""}, ""
         if action == "drop_sentence" and any(n in own_numbers for n in _numbers(site.text)):
-            return None  # a sentence that carries one of the study's own results is never dropped: settled by rule
-        return {"action": action, "text": ""}
+            # a sentence that carries one of the study's own results is never dropped: settled by rule
+            return None, "the sentence carries a result of the study, so it is not dropped"
+        return {"action": action, "text": ""}, ""
     bad = set(target["labels"])
     if action == "cite_other":
         label = fix["source"]
         src = sources.get(label)
         if src is None or label in bad or not src.usable:
-            return None
-        if post_problem(fix["quote"], src, quote_ok):
-            return None
+            return None, f"[{label}] is not a source the citation can be moved to"
+        why = post_problem(fix["quote"], src, quote_ok, quote_short, min_chars)
+        if why:
+            return None, why
         new = rewrite_brackets(site.text, remove=bad, add=[label])
         probe = Site(0, 0, new, labels_in_text(new), site.kind)
-        if pre_problem(probe, label, src, own_numbers):
-            return None
+        why = pre_problem(probe, label, src, own_numbers)
+        if why:
+            return None, why
         if _numbers(new) != _numbers(site.text):
-            return None
-        return {"action": action, "text": new, "source": label}
+            return None, "moving the citation changed the numbers of the sentence"
+        return {"action": action, "text": new, "source": label}, ""
     # reword: a new sentence that cites only sources it may (the ones already supported, and the one it names)
     new = " ".join(fix["text"].split())
     if not new or "\n" in fix["text"].strip() or new == " ".join(site.text.split()):
-        return None
+        return None, "the new wording is empty, more than one line, or the same sentence"
     # The study's own results in the sentence are kept exactly, and none is added: a new wording may not change a result.
     kept_own = {n for n in _numbers(site.text) if n in own_numbers}
     new_numbers = _numbers(new)
     if not kept_own <= set(new_numbers) or any(n in own_numbers and n not in kept_own for n in new_numbers):
-        return None
+        return None, "the new wording changes a result of the study"
     allowed = set(target["kept"]) | ({fix["source"]} if fix["source"] else set())
     cited = labels_in_text(new)
     if any(lb not in allowed for lb in cited):
-        return None
+        return None, "the new wording cites a source it may not"
     for lb in cited:
         src = sources.get(lb)
         if src is None:
-            return None
+            return None, "the new wording cites a source it may not"
         probe = Site(0, 0, new, cited, site.kind)
-        if pre_problem(probe, lb, src, own_numbers):
-            return None
+        why = pre_problem(probe, lb, src, own_numbers)
+        if why:
+            return None, why
     if fix["source"] and fix["source"] in cited:
         src = sources[fix["source"]]
-        if post_problem(fix["quote"], src, quote_ok):
-            return None
-    return {"action": action, "text": new, "source": fix["source"]}
+        why = post_problem(fix["quote"], src, quote_ok, quote_short, min_chars)
+        if why:
+            return None, why
+    return {"action": action, "text": new, "source": fix["source"]}, ""
 
 
 # --- the record and the ledger --------------------------------------------------------------------------------------

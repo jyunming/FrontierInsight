@@ -23,7 +23,7 @@ import math
 import os
 import re
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 
 _log = logging.getLogger("frontier_insight.passages")
@@ -285,6 +285,7 @@ def select_relevant_excerpt(
     chunk_chars: int = 1200,
     mode: str = "auto",
     numbers: Sequence[str] = (),
+    holds: Sequence[Callable[[str], bool]] = (),
 ) -> str:
     """Return up to ``budget_chars`` of the passages in ``content`` most
     relevant to ``query``, in original document order (reading flow
@@ -296,6 +297,9 @@ def select_relevant_excerpt(
     ``"-3"``, ``"2e-5"``); for each one no chosen passage has yet, the
     best-ranked passage that writes it (:func:`_same_number`) and still fits
     is chosen first.
+
+    ``holds``: tests of a passage, each for one stretch of text the caller has found in ``content`` and must show (a
+    passage a reader quoted); for each, the best-ranked passage it accepts that still fits is chosen before the numbers'.
 
     ``mode``: ``"auto"`` (default — hybrid when a sentence-transformer model
     loads, else lexical), ``"hybrid"`` (blend of embedding cosine + lexical
@@ -332,6 +336,10 @@ def select_relevant_excerpt(
         total += len(chunks[i]) + len(_GAP)
         return True
 
+    for test in holds:
+        hits = [i for i in order if test(chunks[i])]
+        if not any(i in chosen for i in hits):
+            next((i for i in hits if take(i)), None)
     if numbers:
         held = [number_tokens(c) for c in chunks]
         # The longest numbers first: 4.8317 is in few passages and says which one is meant, 10 is in many.

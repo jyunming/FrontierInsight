@@ -242,3 +242,18 @@ def test_hybrid_falls_back_to_lexical_when_embeddings_unavailable(monkeypatch) -
     monkeypatch.setattr(p, "_EMBED_MODEL", None)
     chunks = ["mortality rose sharply", "weather and sports"]
     assert p._hybrid_scores(chunks, "mortality") == p._lexical_scores(chunks, "mortality")
+
+
+def test_a_stretch_the_caller_must_show_comes_in_before_the_ranking() -> None:
+    """``holds``: a test for a stretch of text the caller found in the source (a passage a reader quoted) brings the best
+    passage it accepts into the excerpt, though the query's words would leave it out; a test nothing passes changes
+    nothing."""
+    content = _table_source()
+    query = "The damping ratio at the usual operating point [2]."
+    plain = select_relevant_excerpt(content, query, budget_chars=1500, mode="lexical")
+    assert "Table 2: computed values" not in plain
+    out = select_relevant_excerpt(content, query, budget_chars=1500, mode="lexical",
+                                  holds=[lambda chunk: "table 2: computed" in chunk.lower()])
+    assert "Table 2: computed values" in out and len(out) <= 1500
+    assert select_relevant_excerpt(content, query, budget_chars=1500, mode="lexical",
+                                   holds=[lambda chunk: False]) == plain

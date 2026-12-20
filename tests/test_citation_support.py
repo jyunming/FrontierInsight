@@ -171,6 +171,343 @@ def test_a_passage_that_is_not_in_the_source_does_not_back_the_sentence() -> Non
     assert result.rows[0].problem == "the passage named is not in the retrieved text of [1]"
 
 
+# --- a passage in the source but too short: the reader is asked once more, not the repair ---------------------------
+
+TANK = FULL + ("The outlet valve sets the drain rate of the tank, and the level falls by the same share each hour. "
+               "A wider valve empties it sooner. Section 4.2 lists the gauges.")
+TANK_PAPER = "The drain rate is set by the outlet valve [1]. Wider valves empty a tank sooner [2].\n"
+LONG = "The outlet valve sets the drain rate of the tank"
+
+
+def _short_check(judge, repair, record: dict, saved: list, prompts: list, paper: str = TANK_PAPER) -> cs.Result:
+    """The check as the engine wires it: the real lookup refuses a short quote, and tells a short one from an absent one."""
+    from core.engine_base import _QUOTE_MIN_CHARS, _quote_in_source, _quote_lookup
+
+    def judge_prompt(asked, srcs, short=None):
+        prompts.append({"pids": [p for p, _s, _l in asked], "short": dict(short or {})})
+        return "\n".join(f"{p} | cites [{lb}] | {s.text}" + (f" | SHORT {short[p]}" if short and p in short else "")
+                         for p, s, lb in asked)
+
+    sources = {"1": _src("1", "One", TANK, full=True), "2": _src("2", "Two", TANK, full=True)}
+    return asyncio.run(cs.check_paper(
+        paper, sources, own_numbers=cs.OwnNumbers(), quote_ok=_quote_in_source,
+        quote_short=lambda q, t: _quote_lookup(q, t) == "short", quote_min_chars=_QUOTE_MIN_CHARS, judge=judge,
+        repair=repair, record=record,
+        save=lambda r: saved.append(json.loads(json.dumps(r))), judge_prompt=judge_prompt,
+        repair_prompt=lambda targets: json.dumps({t["id"]: t["why"] for t in targets})))
+
+
+def _tank_pids(paper: str = TANK_PAPER) -> tuple[str, str]:
+    one, two = cs.find_sites(paper)
+    return cs.pair_key(one, "1"), cs.pair_key(two, "2")
+
+
+def _scripted(first_quote: str, second: dict | None, calls: list[str], paper: str = TANK_PAPER):
+    """Reply 1: pair one supported with ``first_quote``, pair two supported with a long exact passage; reply 2 (and any
+    after it): ``second`` for each pair asked (None: the reply leaves it out)."""
+    p1, p2 = _tank_pids(paper)
+
+    async def judge(prompt: str) -> str:
+        calls.append(prompt)
+        if len(calls) == 1:
+            return json.dumps({"verdicts": [{"id": p1, "supported": True, "quote": first_quote},
+                                            {"id": p2, "supported": True, "quote": "A wider valve empties it sooner"}]})
+        asked = [line.split(" | ")[0] for line in prompt.splitlines()]
+        return json.dumps({"verdicts": [dict(second, id=pid) for pid in asked] if second else []})
+    return judge
+
+
+def _row(result: cs.Result, label: str) -> cs.Row:
+    return next(r for r in result.rows if r.label == label and not r.action.startswith("added"))
+
+
+def test_a_supported_verdict_with_a_short_passage_in_the_source_is_asked_once_more_and_stands_on_a_longer_one() -> None:
+    calls: list[str] = []
+    prompts: list[dict] = []
+    repairs: list[str] = []
+
+    async def repair(prompt: str) -> str:
+        repairs.append(prompt)
+        return json.dumps({"fixes": []})
+
+    rec = cs.new_record(TANK_PAPER, None)
+    result = _short_check(_scripted("valve sets", {"supported": True, "quote": LONG}, calls), repair, rec, [], prompts)
+    p1, _p2 = _tank_pids()
+    assert len(calls) == 2 and repairs == [], "one more question to the reader, none to the repair"
+    assert prompts[1] == {"pids": [p1], "short": {p1: "valve sets"}}, "only that pair, with the passage it gave"
+    assert result.counts["supported"] == 2 and result.paper == TANK_PAPER and result.clean
+    assert _row(result, "1").passage == LONG
+    assert rec["judge_calls"] == 2 and rec["short"] == {p1: "valve sets"}
+
+
+def _unsupported_run(first_quote: str, second: dict | None, record: dict | None = None,
+                     paper: str = TANK_PAPER) -> tuple[cs.Result, list, list]:
+    calls: list[str] = []
+    repairs: list[str] = []
+
+    async def repair(prompt: str) -> str:
+        repairs.append(prompt)
+        return json.dumps({"fixes": []})
+
+    rec = record if record is not None else cs.new_record(paper, None)
+    return _short_check(_scripted(first_quote, second, calls, paper), repair, rec, [], [], paper), calls, repairs
+
+
+def test_a_short_passage_the_source_does_not_have_is_refused_at_once_and_not_asked_again() -> None:
+    result, calls, repairs = _unsupported_run("valve opens", {"supported": True, "quote": LONG})
+    assert len(calls) == 1 and len(repairs) == 1
+    assert _row(result, "1").problem == "the passage named is not in the retrieved text of [1]"
+    assert result.counts["found_unsupported"] == 1 and _row(result, "2").status == "supported"
+
+
+def test_a_short_passage_found_by_chance_ends_unsupported_when_the_second_answer_says_false() -> None:
+    """The sentence names a section the source does not have; the short passage the reader gave is in the source only
+    inside a longer name ("Section 4" of "Section 4.2"). Taking it as backing would accept a support nobody showed: it is
+    asked once more, and the second answer decides."""
+    from core.engine_base import _quote_lookup
+
+    paper = "Section 4 of the note proves that the level falls in a straight line [1]. Wider valves empty a tank sooner [2].\n"
+    assert _quote_lookup("Section 4", TANK) == "short" and "Section 4 " not in TANK
+    result, calls, repairs = _unsupported_run("Section 4", {"supported": False, "quote": "", "why": "no such section"},
+                                              paper=paper)
+    assert len(calls) == 2 and len(repairs) == 1
+    assert _row(result, "1").problem == "no such section" and result.counts["found_unsupported"] == 1
+
+
+def test_a_longer_passage_the_source_does_not_have_on_the_second_answer_is_refused() -> None:
+    result, calls, _repairs = _unsupported_run("valve sets", {"supported": True, "quote": "The inlet valve sets the drain rate"})
+    assert len(calls) == 2
+    assert _row(result, "1").problem == "the passage named is not in the retrieved text of [1]"
+
+
+def test_a_passage_still_short_on_the_second_answer_is_refused_for_its_length_and_not_asked_a_third_time() -> None:
+    from core.engine_base import _QUOTE_MIN_CHARS
+
+    result, calls, repairs = _unsupported_run("valve sets", {"supported": True, "quote": "drain rate"})
+    assert len(calls) == 2 and len(repairs) == 1
+    why = _row(result, "1").problem
+    assert why == (f"the passage named ('drain rate') is in the retrieved text of [1] but has under {_QUOTE_MIN_CHARS} "
+                   f"characters; a passage needs at least {_QUOTE_MIN_CHARS}")
+    assert why in repairs[0], "the repair is told the true reason, not that the passage is missing"
+
+
+def test_a_short_passage_with_no_call_left_is_refused_for_its_length_without_a_call() -> None:
+    rec = cs.new_record(TANK_PAPER, {"calls_in_quest": cs.MAX_CALLS_IN_QUEST - 1})
+    result, calls, _repairs = _unsupported_run("valve sets", {"supported": True, "quote": LONG}, rec)
+    assert len(calls) == 1, "the quest's calls ran out after the first"
+    assert "is in the retrieved text of [1] but has under" in _row(result, "1").problem
+    assert result.counts["unchecked"] == 0
+
+
+def test_a_resumed_check_asks_only_the_held_pair_once_and_with_both_calls_spent_asks_nothing() -> None:
+    p1, p2 = _tank_pids()
+
+    def held(calls_spent: int) -> dict:
+        rec = cs.new_record(TANK_PAPER, None)
+        rec.update(judged={p2: {"supported": True, "quote": "A wider valve empties it sooner", "why": ""}},
+                   short={p1: "valve sets"}, judge_calls=calls_spent, judge_cap=2, calls_in_quest=calls_spent)
+        return rec
+
+    calls: list[str] = []
+    prompts: list[dict] = []
+
+    async def judge(prompt: str) -> str:
+        calls.append(prompt)
+        return json.dumps({"verdicts": [{"id": p1, "supported": True, "quote": LONG}]})
+
+    async def repair(prompt: str) -> str:
+        raise AssertionError("nothing is unsupported")
+
+    result = _short_check(judge, repair, held(1), [], prompts)
+    assert prompts == [{"pids": [p1], "short": {p1: "valve sets"}}], "only the held pair, once, with its passage"
+    assert len(calls) == 1 and result.counts["supported"] == 2
+
+    calls2: list[str] = []
+
+    async def repair2(prompt: str) -> str:
+        return json.dumps({"fixes": []})
+
+    result = _short_check(_scripted("unused", None, calls2), repair2, held(2), [], [])
+    assert calls2 == [] and "but has under" in _row(result, "1").problem and result.counts["unchecked"] == 0
+
+
+def test_a_failed_second_question_leaves_the_held_verdict_refused_for_its_length_and_the_rest_repaired() -> None:
+    p1, p2 = _tank_pids()
+    calls: list[str] = []
+    repairs: list[str] = []
+
+    async def judge(prompt: str) -> str:
+        calls.append(prompt)
+        if len(calls) == 1:
+            return json.dumps({"verdicts": [{"id": p1, "supported": True, "quote": "valve sets"},
+                                            {"id": p2, "supported": False, "quote": "", "why": "no such claim"}]})
+        raise RuntimeError("down")
+
+    async def repair(prompt: str) -> str:
+        repairs.append(prompt)
+        return json.dumps({"fixes": []})
+
+    rec = cs.new_record(TANK_PAPER, None)
+    result = _short_check(judge, repair, rec, [], [])
+    assert len(calls) == 2 and len(repairs) == 1, "a failed re-ask does not stop the repair of the rest"
+    assert not result.judge_failed and result.counts["unchecked"] == 0
+    assert "but has under" in _row(result, "1").problem and _row(result, "2").problem == "no such claim"
+    assert rec["judge_error"].startswith("RuntimeError")
+
+
+THREE = TANK_PAPER + "The level falls by the same share each hour [1].\n"
+
+
+def test_a_failed_call_that_held_a_short_passage_and_a_pair_never_answered_leaves_the_check_failed() -> None:
+    """(a) The reply left one pair out and backed the other with a passage too short; the next call fails. The left-out
+    pair has no verdict, so the check failed and nothing is repaired."""
+    p1, _p2 = _tank_pids()
+    calls: list[str] = []
+
+    async def judge(prompt: str) -> str:
+        calls.append(prompt)
+        if len(calls) == 1:
+            return json.dumps({"verdicts": [{"id": p1, "supported": True, "quote": "valve sets"}]})
+        raise RuntimeError("down")
+
+    async def repair(prompt: str) -> str:
+        raise AssertionError("a failed check repairs nothing")
+
+    result = _short_check(judge, repair, cs.new_record(TANK_PAPER, None), [], [])
+    assert len(calls) == 2 and result.judge_failed and result.counts["unchecked"] == 1
+
+
+def test_a_failed_call_of_held_pairs_only_leaves_the_check_failed_while_pairs_after_it_wait(monkeypatch) -> None:
+    """A resumed record whose first waiting pairs are all held: the call asking them fails while a pair after them was
+    never answered. That pair has no verdict, so the check failed (looking at the failed call alone said it had not)."""
+    monkeypatch.setattr(cs, "BATCH_PAIRS", 1)
+    p1, _p2 = _tank_pids()
+    rec = cs.new_record(TANK_PAPER, None)
+    rec.update(short={p1: "valve sets"})
+
+    async def judge(prompt: str) -> str:
+        raise RuntimeError("down")
+
+    async def repair(prompt: str) -> str:
+        raise AssertionError("a failed check repairs nothing")
+
+    prompts: list[dict] = []
+    result = _short_check(judge, repair, rec, [], prompts)
+    assert prompts == [{"pids": [p1], "short": {p1: "valve sets"}}]
+    assert result.judge_failed and result.counts["unchecked"] == 1
+
+
+def test_a_held_pair_rides_in_a_later_call_with_pairs_asked_for_the_first_time(monkeypatch) -> None:
+    """(b) A paper read in several calls: the pair held for a short passage goes to the back of the queue and is asked in
+    the next call together with the pairs not yet read, with the note on its line only."""
+    monkeypatch.setattr(cs, "BATCH_PAIRS", 2)
+    sites = cs.find_sites(THREE)
+    p1, p2, p3 = (cs.pair_key(sites[0], "1"), cs.pair_key(sites[1], "2"), cs.pair_key(sites[2], "1"))
+    calls: list[str] = []
+    prompts: list[dict] = []
+
+    async def judge(prompt: str) -> str:
+        calls.append(prompt)
+        asked = [line.split(" | ")[0] for line in prompt.splitlines()]
+        if len(calls) == 1:
+            return json.dumps({"verdicts": [{"id": p1, "supported": True, "quote": "valve sets"},
+                                            {"id": p2, "supported": True, "quote": "A wider valve empties it sooner"}]})
+        return json.dumps({"verdicts": [{"id": pid, "supported": True, "quote": LONG if pid == p1 else
+                                         "the level falls by the same share each hour"} for pid in asked]})
+
+    async def repair(prompt: str) -> str:
+        raise AssertionError("nothing is unsupported")
+
+    rec = cs.new_record(THREE, None)
+    result = _short_check(judge, repair, rec, [], prompts, THREE)
+    assert prompts[1] == {"pids": [p3, p1], "short": {p1: "valve sets"}}
+    assert len(calls) == 2 and result.counts["supported"] == 3 and rec["judge_calls"] == 2
+
+
+def test_a_held_pair_the_second_reply_leaves_out_is_refused_for_its_length_with_no_call_left() -> None:
+    """(c) The re-ask's reply says nothing of the held pair and no call is left: its first verdict is filed and refused
+    for the passage's length, never left unchecked."""
+    result, calls, repairs = _unsupported_run("valve sets", None)
+    assert len(calls) == 2 and len(repairs) == 1
+    assert "is in the retrieved text of [1] but has under" in _row(result, "1").problem
+    assert result.counts["unchecked"] == 0
+
+
+def test_a_record_an_older_fi_wrote_with_a_short_passage_filed_asks_nothing_and_gives_the_true_reason() -> None:
+    """(d) A check resumed from a record written before short passages were held: the short "supported" is already
+    filed and one call is spent. Nothing is asked again; the passage is refused with the reason it now has."""
+    p1, p2 = _tank_pids()
+    rec = cs.new_record(TANK_PAPER, None)
+    rec.update(judged={p1: {"supported": True, "quote": "valve sets", "why": ""},
+                       p2: {"supported": True, "quote": "A wider valve empties it sooner", "why": ""}},
+               judge_calls=1, judge_cap=2, calls_in_quest=1)
+    calls: list[str] = []
+    repairs: list[str] = []
+
+    async def judge(prompt: str) -> str:
+        calls.append(prompt)
+        return json.dumps({"verdicts": []})
+
+    async def repair(prompt: str) -> str:
+        repairs.append(prompt)
+        return json.dumps({"fixes": []})
+
+    result = _short_check(judge, repair, rec, [], [])
+    assert calls == [] and rec["judge_calls"] == 1 and "short" not in rec
+    assert "is in the retrieved text of [1] but has under" in _row(result, "1").problem and len(repairs) == 1
+
+
+def test_the_repairs_short_passage_is_refused_for_its_length_and_the_record_keeps_why() -> None:
+    """The repair rewords the sentence and backs it with a passage the source has but too short: the fix is refused as
+    before, and the record says why (it said nothing, and the sentence went with no reason kept)."""
+    p1, p2 = _tank_pids()
+    sk = cs.find_sites(TANK_PAPER)[0].key
+
+    async def judge(prompt: str) -> str:
+        return json.dumps({"verdicts": [{"id": p1, "supported": False, "quote": "", "why": "no such rate"},
+                                        {"id": p2, "supported": True, "quote": "A wider valve empties it sooner"}]})
+
+    async def repair(prompt: str) -> str:
+        return json.dumps({"fixes": [{"id": sk, "action": "reword", "source": "1", "quote": "valve sets",
+                                      "text": "The outlet valve sets how fast it drains [1]."}]})
+
+    rec = cs.new_record(TANK_PAPER, None)
+    result = _short_check(judge, repair, rec, [], [])
+    assert _row(result, "1").status != "reworded"
+    assert rec["fixes"][sk]["refused"].startswith("the passage named ('valve sets') is in the retrieved text of [1] "
+                                                  "but has under")
+    assert "refused" not in json.dumps({k: v for k, v in rec["fixes"].items() if k != sk})
+
+
+def test_the_length_named_in_the_reason_is_the_one_the_caller_passes() -> None:
+    src = _src("1", "One", TANK, full=True)
+    short = lambda q, t: True  # noqa: E731
+    assert "under 30 characters; a passage needs at least 30" in cs.post_problem("valve sets", src, lambda q, t: False,
+                                                                                 short, 30)
+    assert cs.post_problem("valve sets", src, lambda q, t: False, short).endswith("but too short to show which passage "
+                                                                                  "was meant")
+
+
+def test_without_the_short_lookup_the_check_is_as_before() -> None:
+    """The callers that pass no ``quote_short`` (and their 2-argument prompt builders) see no change."""
+    p1, _p2 = _tank_pids()
+    calls: list[str] = []
+
+    async def repair(prompt: str) -> str:
+        return json.dumps({"fixes": []})
+
+    from core.engine_base import _quote_in_source
+
+    result = asyncio.run(cs.check_paper(
+        TANK_PAPER, {"1": _src("1", "One", TANK, full=True), "2": _src("2", "Two", TANK, full=True)},
+        own_numbers=cs.OwnNumbers(), quote_ok=_quote_in_source, judge=_scripted("valve sets", None, calls),
+        repair=repair, record=cs.new_record(TANK_PAPER, None), save=lambda r: None,
+        judge_prompt=lambda asked, srcs: "\n".join(f"{p} | cites [{lb}] | {s.text}" for p, s, lb in asked),
+        repair_prompt=lambda targets: "{}"))
+    assert len(calls) == 1
+    assert _row(result, "1").problem == "the passage named is not in the retrieved text of [1]"
+
+
 def _drop_run(paper: str) -> cs.Result:
     sources = {"1": _src("1", "One", FULL + "something else entirely", full=True)}
 
@@ -483,3 +820,11 @@ def test_a_freed_citation_the_reader_does_not_answer_is_settled_by_the_whole_sen
         assert "[1]" not in out.paper
     # a pair the whole-sentence rule also passes is left unchecked, as before
     assert {r.label: r.status for r in _two_part_check(down).rows}["2"] == "unchecked"
+
+
+def test_a_supplied_source_is_whole_only_within_its_limit_and_a_found_source_never() -> None:
+    text = "A made-up survey of garden ponds and the weirs that empty them. " * 20
+    assert cs.Source("1", "Ponds", text, whole_limit=len(text)).whole()
+    assert not cs.Source("1", "Ponds", text, whole_limit=len(text) - 1).whole()
+    assert not cs.Source("1", "Ponds", text).whole()  # a source FI found keeps its excerpt
+    assert not cs.Source("1", "Ponds", "  ", whole_limit=100).whole()

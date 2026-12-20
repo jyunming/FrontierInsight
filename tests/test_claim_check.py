@@ -1424,3 +1424,22 @@ def test_fis_sentence_on_the_study_s_check_is_not_in_the_claim_check_s_account_o
     block = _claim_method_block(tmp_path, {})  # type: ignore[arg-type]
     said = refinement_check.run_sentence(tmp_path, protocol)
     assert said and said not in block
+
+
+def test_the_quote_lookup_tells_a_short_passage_from_one_the_source_does_not_have() -> None:
+    """A quote whose every part the source has, but together under the minimum, is "short", not "absent": the reader
+    named the right place, too briefly. The yes/no answer is unchanged."""
+    from core.engine import _quote_in_source
+    from core.engine_base import _QUOTE_MIN_CHARS, _quote_lookup
+
+    source = "The outlet valve sets the drain rate of the tank. The level falls as 0.4182 . . . per hour."
+    assert _quote_lookup("The outlet valve sets the drain rate", source) == ""
+    assert _quote_lookup("valve sets", source) == "short"
+    assert _quote_lookup("0.4182 . . . .", source) == "short"  # the spaced dots are set aside, as the lookup does
+    assert _quote_lookup("valve opens", source) == "absent"
+    assert _quote_lookup("words the tank never had at all", source) == "absent"
+    assert _quote_lookup("valve sets ... wrong part", source) == "absent"  # a part not there, whatever the length
+    assert _quote_lookup("", source) == "absent" and _quote_lookup(" ... ", source) == "absent"
+    for quote in ("The outlet valve sets the drain rate", "valve sets", "valve opens", ""):
+        assert _quote_in_source(quote, source) is (_quote_lookup(quote, source) == ""), quote
+    assert len("valve sets") < _QUOTE_MIN_CHARS
