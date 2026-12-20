@@ -284,7 +284,8 @@ def _count(candidates, kind, select_by, missing=None):
     gone = ({"missing": [dict(x) for x in missing], "n_missing": sum(len(x.get("runs") or []) for x in missing)}
             if missing else {})
     if not candidates:
-        return {**entry, "value": None, "low": None, "high": None, "how": None, "why": "no run gave a value",
+        why = ("none of the %d runs gave a value" % gone["n_missing"]) if gone.get("n_missing") else "no run gave a value"
+        return {**entry, "value": None, "low": None, "high": None, "how": None, "why": why,
                 "winner": None, "beyond": [], "not_separated": [], **gone}
     top = pick(c["value"] for c in candidates)
     selectable = [c for c in candidates if c["select"] is not None] if select_by else []

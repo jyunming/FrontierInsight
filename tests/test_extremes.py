@@ -695,6 +695,7 @@ def test_a_setting_where_no_run_gave_a_value_keeps_its_runs_in_the_group_and_the
                            _zo_protocol())["over_limit"]
     empty = got["groups"]["size=100"]
     assert empty["how"] is None and empty["n_missing"] == 2 and empty["missing"][0]["runs"]
+    assert empty["why"] == "none of the 2 runs gave a value"
     both = extremes.union(got)
     assert both["n_missing"] == 2
     assert extremes.count_words(both) == "0 in all 2 runs, 2 candidates; 2 of the 4 runs gave no value"
