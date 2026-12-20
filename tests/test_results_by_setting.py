@@ -129,3 +129,30 @@ def test_the_results_table_names_the_higher_designs_found_beside_a_split_pick(tm
         (table,) = [t for t in built.tables if t.value == "peak_yield"]
         how = dict(zip(table.columns, table.rows[0]))["how found"]
         assert ("higher, among the designs found: 5.6 at temperature=300, run 1" in how) is higher, how
+
+
+def test_a_zero_one_largest_is_a_count_in_the_results_table_with_no_interval(tmp_path) -> None:
+    import json
+
+    # a sorting study: `over_limit` is 1 when a run went over its time limit, with a tiny invented error; one run gave 1
+    cells = [{"cell": {"size": s}, "key": f"size={s}", "planned": 2, "ok": 2, "failed": 0,
+              "metrics": {"over_limit": {"values": vals, "trials": [0, 1]},
+                          "over_limit_error": {"values": [2e-17, 1e-17], "trials": [0, 1]},
+                          "pick_score": {"values": [0.9, 0.1], "trials": [0, 1]}}}
+             for s, vals in ((100, [0.0, 1.0]), (200, [0.0, 0.0]))]
+    (tmp_path / "raw").mkdir()
+    (tmp_path / "raw" / "trials.json").write_text(json.dumps({"cells": cells}), encoding="utf-8")
+    protocol = {"grid": {"size": [100, 200]},
+                "metrics": [{"id": "over_limit", "kind": "largest", "over": ["run"], "estimand": "e", "unit": "u",
+                             "select_by": "pick_score",
+                             "range": {"min": 0, "max": 1, "physical": True, "unit": "yes/no"}}]}
+    _rows, built = rbs.from_quest(tmp_path, protocol)
+    (table,) = [t for t in built.tables if t.value == "over_limit"]
+    first = dict(zip(table.columns, table.rows[0]))
+    assert first["over_limit"] == "0", first
+    assert first["how found"] == ("the candidate picked on `pick_score`: 0 in its one run; 1 in 1 of the group's 2 runs, "
+                                  "0 in the other 1 (2 candidates)"), first
+    flat = [r for r in built.rows if r["value"] == "over_limit"]
+    assert [(r["mean"], r["ci_lower"], r["ci_upper"]) for r in flat] == [(0.0, None, None), (0.0, None, None)]
+    for caption in (table.caption, table.paper_caption):
+        assert "at least" not in caption and "interval" not in caption and "recorded error" not in caption, caption

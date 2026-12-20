@@ -472,3 +472,230 @@ def test_the_computed_values_are_what_they_were():
     both = extremes.union(entry)
     assert both["bound"] == pytest.approx(0.60 - extremes.z_simultaneous(4) * 0.004)
     assert [c["at"] for c in both["not_separated"]] == [{"temperature": 350, "material": "B"}]
+
+
+# ---- a result that is 0 or 1 in every run: said as how many runs gave it, never a bound ----------------------------------
+# A sorting study run at two input sizes: `over_limit` is 1 when a run went over its time limit and 0 otherwise, and
+# `share_idle` the share of a run's workers left idle; both have the physical range 0..1 the plan's roles answer gives.
+
+_ZERO_ONE = {"min": 0, "max": 1, "physical": True, "unit": "yes/no"}
+
+
+def _zo_protocol(ident="over_limit", kind="largest", select_by=None, exact=None, rng=_ZERO_ONE, sizes=(100, 200)):
+    p = _protocol(kind=kind, select_by=select_by, exact=exact, grid={"size": list(sizes)}, ident=ident)
+    if rng is not None:
+        p["metrics"][0]["range"] = dict(rng)
+    return p
+
+
+def _zo_cells(by_size, ident="over_limit", errors=None, picks=None, designs=None):
+    """One record per input size: ``by_size`` ``{size: [run values]}``; errors default to tiny invented ones."""
+    cells = []
+    for size, values in by_size.items():
+        n = len(values)
+        metrics = {ident: _metric(values),
+                   ident + "_error": _metric((errors or {}).get(size, [2e-17] * n))}
+        if picks:
+            metrics["pick_score"] = _metric(picks[size])
+        if designs:
+            metrics[ident + "_design"] = _metric(designs[size])
+        cells.append(_cell({"size": size}, metrics))
+    return cells
+
+
+def test_a_zero_one_result_0_in_every_run_is_said_as_a_count_not_a_bound_below_0():
+    # every run gave 0 and the code returned a tiny error for it (some returned none): main printed "at least -8e-17"
+    cells = _zo_cells({100: [0.0, 0.0, 0.0], 200: [0.0, 0.0, 0.0]},
+                      errors={100: [2e-17, 0.0, 3e-17], 200: [1e-17, 1e-17, 0.0]},
+                      picks={100: [0.4, 0.9, 0.1], 200: [0.2, 0.3, 0.5]})
+    got = extremes.compute({"cells": cells}, _zo_protocol(select_by="pick_score"))["over_limit"]
+    groups = got["groups"]
+    assert [g["how"] for g in groups.values()] == ["count", "count"]
+    assert got.get("counted") is True
+    for g in groups.values():
+        assert g["value"] == 0.0 and g["low"] == g["high"] == g["bound"] == 0.0
+        assert g["unrecorded"] == [] and g["m"] == 3 and g["n_runs"] == 3 and g["n_at_value"] == 3
+    small = groups["size=100"]
+    # the pick reads no error: the run without one holds the best selection value and is picked
+    assert small["winner"]["runs"] == [1]
+    assert extremes.count_words(small) == ("the candidate picked on `pick_score`: 0 in its one run; 0 in all 3 of the "
+                                           "group's runs (3 candidates)")
+    both = extremes.union(got)
+    assert both["how"] == "count" and both["value"] == 0.0 and both["n_runs"] == 6 and both["m"] == 6
+    assert min(both["low"], both["bound"]) >= 0.0
+    assert extremes.count_words(both) == "0 in all 6 runs, 6 candidates"
+    assert extremes.says(both, "over_limit") == "`over_limit` 0 (0 in all 6 runs, 6 candidates)"
+    for text in (extremes.says(both), extremes.says(small)):
+        assert "at least" not in text and "interval" not in text and "e-1" not in text and "not judged" not in text
+
+
+def test_a_zero_one_result_with_some_1s_says_how_many_runs_gave_1():
+    got = extremes.compute({"cells": _zo_cells({100: [0.0, 1.0, 0.0], 200: [0.0, 0.0, 1.0]})}, _zo_protocol())["over_limit"]
+    one = got["groups"]["size=100"]
+    assert one["how"] == "count" and one["value"] == 1.0
+    assert extremes.count_words(one) == "1 in 1 of the 3 runs, 0 in the other 2, 3 candidates"
+    both = extremes.union(got)
+    assert both["value"] == 1.0 and both["n_at_value"] == 2
+    assert extremes.says(both) == "1 (1 in 2 of the 6 runs, 0 in the other 4, 6 candidates)"
+
+
+def test_a_zero_one_smallest_says_the_runs_at_its_smallest():
+    every = extremes.union(extremes.compute({"cells": _zo_cells({100: [1.0, 1.0], 200: [1.0, 1.0]})},
+                                            _zo_protocol(kind="smallest"))["over_limit"])
+    assert every["how"] == "count" and every["value"] == 1.0
+    assert extremes.count_words(every) == "1 in all 4 runs, 4 candidates"
+    one = extremes.union(extremes.compute({"cells": _zo_cells({100: [1.0, 0.0], 200: [1.0, 1.0]})},
+                                          _zo_protocol(kind="smallest"))["over_limit"])
+    assert one["value"] == 0.0 and extremes.count_words(one) == "0 in 1 of the 4 runs, 1 in the other 3, 4 candidates"
+
+
+def test_a_split_pick_of_a_zero_one_result_also_says_the_groups_count():
+    # runs 0 and 1 ran one design (pooled: one candidate of two runs, both 0); run 2 another design that gave 1. The pick
+    # (run 0's design, best on the selection sample) gave 0: the group's 1 is said beside it, never hidden.
+    cells = _zo_cells({100: [0.0, 0.0, 1.0]}, picks={100: [0.9, 0.9, 0.1]}, designs={100: [3.0, 3.0, 7.0]})
+    one = _one_group(_zo_protocol(select_by="pick_score", sizes=(100,)), cells, ident="over_limit")
+    assert one["how"] == "count" and one["value"] == 0.0 and one["winner"]["runs"] == [0, 1] and one["m"] == 2
+    assert extremes.count_words(one) == ("the candidate picked on `pick_score`: 0 in all 2 of its runs; 1 in 1 of the "
+                                         "group's 3 runs, 0 in the other 2 (2 candidates)")
+    assert extremes.says(one) == "0 (" + extremes.count_words(one) + ")"
+
+
+def test_a_fraction_that_came_out_0_in_every_run_is_said_by_its_value_not_as_a_yes_or_no():
+    cells = _zo_cells({100: [0.0, 0.0], 200: [0.0, 0.0]}, ident="share_idle")
+    both = extremes.union(extremes.compute({"cells": cells}, _zo_protocol(ident="share_idle"))["share_idle"])
+    assert both["how"] == "count" and extremes.says(both) == "0 (0 in all 4 runs, 4 candidates)"
+    assert "yes" not in extremes.says(both) and "none" not in extremes.says(both)
+
+
+def test_a_deterministic_zero_one_result_declared_exact_is_said_as_a_count():
+    # three designs, one run each, no error returned: main printed "at least 1.000 (... from the candidate at ...)"
+    cells = [_cell({"size": 100, "variant": v}, {"over_limit": _metric([x])}) for v, x in (("a", 0.0), ("b", 1.0), ("c", 0.0))]
+    proto = _zo_protocol(exact=True, sizes=(100,))
+    proto["metrics"][0]["over"] = ["run", "variant"]
+    proto["grid"]["variant"] = ["a", "b", "c"]
+    both = extremes.union(extremes.compute({"cells": cells}, proto)["over_limit"])
+    assert both["how"] == "count" and both["value"] == 1.0
+    assert extremes.says(both) == "1 (1 in 1 of the 3 runs, 0 in the other 2, 3 candidates)"
+
+
+def test_an_estimate_that_came_out_exactly_1_everywhere_is_counted_too_the_stated_limit():
+    # FI's record cannot tell a 0/1 outcome from an estimated probability whose every estimate came out exactly 1: both
+    # are said by the record ("1 in all 4 runs"); the estimate's own interval is no longer printed
+    cells = _zo_cells({100: [1.0, 1.0], 200: [1.0, 1.0]}, ident="share_idle",
+                      errors={100: [0.01, 0.01], 200: [0.01, 0.01]})
+    both = extremes.union(extremes.compute({"cells": cells}, _zo_protocol(ident="share_idle"))["share_idle"])
+    assert both["how"] == "count" and extremes.says(both) == "1 (1 in all 4 runs, 4 candidates)"
+
+
+def _same_as_without_range(cells, proto, ident="over_limit"):
+    bare = json.loads(json.dumps(proto))
+    bare["metrics"][0].pop("range", None)
+    got = extremes.compute({"cells": cells}, proto)
+    assert got == extremes.compute({"cells": cells}, bare), "a result that is not counted keeps main's rule"
+    assert "counted" not in got[ident]
+    assert all(g["how"] != "count" for g in got[ident]["groups"].values())
+    return got[ident]
+
+
+@pytest.mark.parametrize("values,rng,exact", [
+    ([1.0, 1.0, 1.0], {"min": 0, "max": None, "physical": True}, True),     # N1: an exact ratio, range 0..none
+    ([0.3, 0.7, 0.55], _ZERO_ONE, None),                                     # N2: a continuous probability
+    ([0.5, 0.0, 1.0], _ZERO_ONE, None),                                      # N3: one value between 0 and 1
+    ([0.0, 1.0, 0.0], {"min": 0, "max": None, "physical": True}, None),     # N4: a count, range 0..none
+    ([0.0, 1.0, 0.0], {"min": 0, "max": 1, "unit": "yes/no"}, None),        # N7: a range the plan wrote itself
+    ([0.0, 1.0, 0.0], {"min": False, "max": True, "physical": True}, None),  # ends that are not numbers
+])
+def test_a_result_that_is_not_zero_one_by_its_record_and_range_keeps_mains_rule(values, rng, exact):
+    cells = _zo_cells({100: values, 200: values}, errors={100: [0.05] * 3, 200: [0.05] * 3})
+    _same_as_without_range(cells, _zo_protocol(rng=rng, exact=exact))
+
+
+def test_one_design_whose_runs_disagree_keeps_the_whole_result_on_mains_rule():
+    # P3: at size 100 two runs of one design gave 0 and 1 (a rate estimated at that design, pooled 0.5); size 200 is all 0.
+    # One such candidate sends the whole result back to main's rule, every group alike.
+    cells = _zo_cells({100: [0.0, 1.0, 0.0], 200: [0.0, 0.0, 0.0]},
+                      errors={100: [0.05] * 3, 200: [0.05] * 3}, designs={100: [3.0, 3.0, 7.0], 200: [1.0, 2.0, 3.0]})
+    entry = _same_as_without_range(cells, _zo_protocol())
+    assert any(c["value"] == pytest.approx(0.5) for c in entry["groups"]["size=100"]["candidates"])
+
+
+def test_draw_gives_a_counted_result_as_plain_points_never_at_least(tmp_path):
+    raw = tmp_path / "raw"
+    raw.mkdir()
+    (raw / "trials.json").write_text(json.dumps({"cells": _zo_cells({100: [0.0, 0.0], 200: [0.0, 1.0]})}), encoding="utf-8")
+    path = extremes.write(raw / "trials.json", _zo_protocol())
+    ax = _Axes()
+    lines = extremes.draw(ax, "over_limit", x="size", path=str(path))
+    assert [line.gid for line in lines] == ["fi_extreme:over_limit"]
+    kind, xs, ys, kw = ax.calls[0]
+    assert kind == "plot" and xs == [100, 200] and ys == [0.0, 1.0]
+    assert kw["marker"] == "o" and "at least" not in kw["label"]
+    assert extremes.series(extremes.read(path)["over_limit"], "size")[""][0][1]["how"] == "count"
+
+
+def _pick_misses_a_1():
+    # at size 100 the pick (run 0, best on the selection sample) gave 0 and run 1, another design, gave 1; size 200 is all 0
+    return _zo_cells({100: [0.0, 1.0], 200: [0.0, 0.0]}, errors={100: [2e-17, 1e-17], 200: [2e-17, 1e-17]},
+                     picks={100: [0.9, 0.1], 200: [0.9, 0.1]})
+
+
+def test_a_counted_split_pick_keeps_the_1_it_did_not_pick_beside_it():
+    # the run that gave 1 is past the pick by the record alone (a count reads no error): every reader that marks the designs
+    # found past a pick (the `| range` note, FI's figure, draw) reads it from `beyond`, as it did before the count
+    got = extremes.compute({"cells": _pick_misses_a_1()}, _zo_protocol(select_by="pick_score"))["over_limit"]
+    small, large = got["groups"]["size=100"], got["groups"]["size=200"]
+    assert small["how"] == "count" and small["value"] == 0.0
+    assert [(c["runs"], c["value"]) for c in small["beyond"]] == [([1], 1.0)]
+    assert large["beyond"] == []
+    assert extremes.higher_points([(100, small), (200, large)]) == [(100, 1.0)]
+    # no pick, no "past the pick": the largest over the settings is the 1 itself
+    assert extremes.union(got)["beyond"] == []
+
+
+def test_draw_marks_the_1_a_counted_split_pick_did_not_pick(tmp_path):
+    raw = tmp_path / "raw"
+    raw.mkdir()
+    (raw / "trials.json").write_text(json.dumps({"cells": _pick_misses_a_1()}), encoding="utf-8")
+    path = extremes.write(raw / "trials.json", _zo_protocol(select_by="pick_score"))
+    ax = _Axes()
+    lines = extremes.draw(ax, "over_limit", x="size", path=str(path))
+    assert len(lines) == 2
+    assert ax.calls[0][2] == [0.0, 0.0]
+    kind, xs, ys, kw = ax.calls[1]
+    assert (kind, xs, ys, kw["markerfacecolor"]) == ("plot", [100], [1.0], "none")
+    assert kw["label"].startswith(extremes.HIGHER_LABEL)
+
+
+def test_runs_that_gave_no_value_are_said_beside_a_count():
+    # one run of three gave no value: "0 in all 2 runs" alone reads as the whole study
+    cells = _zo_cells({100: [0.0, float("nan"), 0.0], 200: [0.0, 0.0, None]})
+    got = extremes.compute({"cells": cells}, _zo_protocol())["over_limit"]
+    small = got["groups"]["size=100"]
+    assert small["how"] == "count" and small["n_runs"] == 2 and small["n_missing"] == 1
+    assert extremes.says(small) == "0 (0 in all 2 runs, 2 candidates; 1 of the 3 runs gave no value)"
+    both = extremes.union(got)
+    assert extremes.count_words(both) == "0 in all 4 runs, 4 candidates; 2 of the 6 runs gave no value"
+    one = extremes.within(got, ["size=100", "size=200"], {"size": 200})
+    assert one["n_missing"] == 1 and one["n_runs"] == 2
+    # every run gave a value: the words and the entry are as before
+    full = _one_group(_zo_protocol(sizes=(100,)), _zo_cells({100: [0.0, 0.0]}), ident="over_limit")
+    assert full["how"] == "count" and "n_missing" not in full and "missing" not in full
+    assert extremes.says(full) == "0 (0 in all 2 runs, 2 candidates)"
+
+
+def test_runs_that_gave_no_value_are_said_beside_a_split_pick_count():
+    cells = _zo_cells({100: [0.0, 1.0, float("nan")]}, picks={100: [0.9, 0.1, 0.5]})
+    one = _one_group(_zo_protocol(select_by="pick_score", sizes=(100,)), cells, ident="over_limit")
+    assert extremes.count_words(one) == ("the candidate picked on `pick_score`: 0 in its one run; 1 in 1 of the group's 2 "
+                                         "runs, 0 in the other 1 (2 candidates); 1 of the group's 3 runs gave no value")
+
+
+def test_a_setting_where_no_run_gave_a_value_keeps_its_runs_in_the_group_and_the_union():
+    got = extremes.compute({"cells": _zo_cells({100: [float("nan"), float("nan")], 200: [0.0, 0.0]})},
+                           _zo_protocol())["over_limit"]
+    empty = got["groups"]["size=100"]
+    assert empty["how"] is None and empty["n_missing"] == 2 and empty["missing"][0]["runs"]
+    assert empty["why"] == "none of the 2 runs gave a value"
+    both = extremes.union(got)
+    assert both["n_missing"] == 2
+    assert extremes.count_words(both) == "0 in all 2 runs, 2 candidates; 2 of the 4 runs gave no value"

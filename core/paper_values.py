@@ -1633,9 +1633,12 @@ _EXTREME_AS_BEFORE = ("n", "failed", "ref")
 
 def _higher_words(entry: dict[str, Any], percent: bool = False) -> str:
     """The designs found with a confirmed value past a split pick's interval, in the paper's words
-    (:func:`core.extremes.higher_words`); ``""`` when there are none."""
+    (:func:`core.extremes.higher_words`); ``""`` when there are none. A value of a result 0 or 1 in every run (``how:
+    count``) is printed as the record holds it ("1"), never "1.000"."""
+    exact = entry.get("how") == "count"
     return _extremes.higher_words(
-        entry, number=lambda x: sig(x * (100.0 if percent else 1.0), 4) + ("%" if percent else ""),
+        entry, number=lambda x: (_extremes.zero_one_text(x * (100.0 if percent else 1.0)) if exact
+                                 else sig(x * (100.0 if percent else 1.0), 4)) + ("%" if percent else ""),
         where=lambda c: (_setting_words(c.get("at") or {}) or "the one setting") + ", " + _extremes.runs_words(c))
 
 
@@ -1679,9 +1682,13 @@ def _extreme_measured(entry: dict[str, Any], kind: str, many: bool, percent: boo
                       metric: str = "") -> Measured:
     """One entry of :func:`core.extremes.judge` as a value to print: the picked candidate's value with its 95% interval
     (and the designs found with a confirmed value past it, when there are any), or "at least" / "at most" its bound (with
-    the candidate it comes from and where it is, over two or more candidates)."""
+    the candidate it comes from and where it is, over two or more candidates); a result 0 or 1 in every run as its value
+    and how many runs gave it (:func:`core.extremes.count_words`), never a bound."""
     if entry.get("how") is None:
         raise _Unfilled(f"FI has no value of it there: {entry.get('why') or 'no candidate'}")
+    if entry["how"] == "count":
+        shown = _extremes.zero_one_text(entry["value"] * (100.0 if percent else 1.0)) + ("%" if percent else "")
+        return Measured(entry["value"], "words", words=shown, note=f" ({_extremes.count_words(entry)})")
     left = _extremes.unrecorded_words(entry)
     if entry["how"] == "split":
         higher = _higher_words(entry, percent)
@@ -1756,6 +1763,9 @@ def _extreme_value(rec: Records, key: Key) -> Measured | None:
         one = _extremes.within(entry, keys, fixed, select=False) if fixed else _extremes.union(entry, keys)
         if one.get("how") is None:
             raise _Unfilled(f"FI has no value of it there: {one.get('why') or 'no candidate'}")
+        if one["how"] == "count":
+            raise _Unfilled(f"{key.metric} is 0 or 1 in every run ({_extremes.count_words(one)}): no one place holds its "
+                            f"{kind}; write its value with no | arg{top}")
         at = dict((one.get("winner") or {}).get("at") or {})
         how = _extreme_how(one, kind, len(keys) > 1)
         return Measured(one["value"], "words", words=f"at {_setting_words(at)}",
@@ -1765,8 +1775,8 @@ def _extreme_value(rec: Records, key: Key) -> Measured | None:
         if any(g.get("how") is None for g in groups):
             empty = [k for k, g in zip(keys, groups) if g.get("how") is None]
             raise _Unfilled(f"FI has no value of {key.metric} at {'; '.join(empty)}")
-        xs = [g["value"] if g["how"] == "split" else g["bound"] for g in groups]
-        bounds = any(g["how"] != "split" for g in groups)
+        xs = [g["value"] if g["how"] in ("split", "count") else g["bound"] for g in groups]
+        bounds = any(g["how"] in ("at_least", "at_most") for g in groups)
         word = "at least" if kind == "largest" else "at most"
         # what the plain key and | max say beside a value, said for the range too: the candidates left out for an error not
         # recorded, and the designs found with a confirmed value past a split pick
@@ -1775,9 +1785,13 @@ def _extreme_value(rec: Records, key: Key) -> Measured | None:
                                            "m": sum(int(g.get("m") or 0) for g in groups)})
         said += [left] if left else []
         # the higher designs of every setting in one phrase, named up to the cap of core.extremes.higher_words in all
-        higher = _higher_words({"kind": kind, "beyond": [c for g in groups for c in g.get("beyond") or []]}, key.percent)
+        # a result 0 or 1 in every run: its two ends as the record holds them (0 to 1), never rounded to 1.000
+        counted = all(g["how"] == "count" for g in groups)
+        higher = _higher_words({"kind": kind, "beyond": [c for g in groups for c in g.get("beyond") or []],
+                                **({"how": "count"} if counted else {})}, key.percent)
         said += [higher] if higher else []
-        return Measured(min(xs), "plain", parts=[min(xs), max(xs)], note=f" ({'; '.join(said)})" if said else "")
+        return Measured(min(xs), "exact" if counted else "plain", parts=[min(xs), max(xs)],
+                        note=f" ({'; '.join(said)})" if said else "")
     raise _Unfilled(f"{key.reducer} does not apply to the {kind} of several candidates")
 
 
@@ -2176,7 +2190,9 @@ def _resolve(text: str, rec: Records | None, prose: bool = False, typed_stop: bo
         if key.metric in rec.extremes() and (extreme := _extreme_value(rec, key)) is not None:
             percent = key.percent and extreme.kind != "words"
             if key.reducer == "range" and extreme.parts:
-                bare = " to ".join(sig(x * (100.0 if key.percent else 1.0), 4) + ("%" if key.percent else "")
+                # the ends of a result 0 or 1 in every run as the record holds them ("0 to 1"), any other at 4 figures
+                bare = " to ".join((exact_text(_shift(x, 100.0) if key.percent else x) if extreme.kind == "exact"
+                                    else sig(x * (100.0 if key.percent else 1.0), 4)) + ("%" if key.percent else "")
                                    for x in extreme.parts)
                 out = bare + extreme.note
             else:

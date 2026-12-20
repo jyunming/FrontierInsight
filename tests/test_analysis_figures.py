@@ -2225,3 +2225,39 @@ def test_the_figure_note_says_the_design_reported_once_and_never_at_finer_settin
     # known positive: checked at finer settings, the check's sentence is left out and the note names the design reported.
     assert af.best_sentence({**record, "checked_at_finer_settings": True}) == (
         "FI's check of the best design at finer settings reported another of the search's best designs.")
+
+
+def test_fis_figure_of_a_zero_one_largest_draws_plain_points_never_at_least(tmp_path, monkeypatch):
+    # a sorting study: `over_limit` is 1 when a run went over its time limit; the code returned a tiny invented error, so
+    # main drew "at least" a value just below 0
+    cells = [{"cell": {"size": s}, "key": f"size={s}",
+              "metrics": {"over_limit": {"values": vals, "trials": [0, 1]},
+                          "over_limit_error": {"values": [2e-17, 1e-17], "trials": [0, 1]}}}
+             for s, vals in ((100, [0.0, 0.0]), (200, [0.0, 1.0]))]
+    protocol = {"grid": {"size": [100, 200]},
+                "metrics": [{"id": "over_limit", "kind": "largest", "over": ["run"], "estimand": "e", "unit": "u",
+                             "range": {"min": 0, "max": 1, "physical": True, "unit": "yes/no"}}]}
+    out, ax = _fi_extreme_axes(tmp_path, monkeypatch, cells, protocol)
+    assert [o["status"] for o in out] == ["ok"]
+    (line,) = [line for line in ax.get_lines() if str(line.get_gid() or "").startswith("fi_extreme:")]
+    assert [float(y) for y in line.get_ydata()] == [0.0, 1.0]
+    assert line.get_marker() == "o" and "at least" not in str(line.get_label())
+
+
+def test_fis_figure_of_a_zero_one_split_pick_marks_the_1_it_did_not_pick(tmp_path, monkeypatch):
+    # a sorting study: at size 100 the pick (best on the selection sample) went under the time limit (0) and another run went
+    # over it (1); the 1 is marked, as any design found past a pick is, so the 0 never reads as every run's
+    cells = [{"cell": {"size": s}, "key": f"size={s}",
+              "metrics": {"over_limit": {"values": vals, "trials": [0, 1]},
+                          "over_limit_error": {"values": [2e-17, 1e-17], "trials": [0, 1]},
+                          "pick_score": {"values": [0.9, 0.1], "trials": [0, 1]}}}
+             for s, vals in ((100, [0.0, 1.0]), (200, [0.0, 0.0]))]
+    protocol = {"grid": {"size": [100, 200]},
+                "metrics": [{"id": "over_limit", "kind": "largest", "over": ["run"], "estimand": "e", "unit": "u",
+                             "select_by": "pick_score",
+                             "range": {"min": 0, "max": 1, "physical": True, "unit": "yes/no"}}]}
+    out, ax = _fi_extreme_axes(tmp_path, monkeypatch, cells, protocol)
+    assert [o["status"] for o in out] == ["ok"]
+    lines = [line for line in ax.get_lines() if str(line.get_gid() or "").startswith("fi_extreme:")]
+    assert [[float(y) for y in line.get_ydata()] for line in lines] == [[0.0, 0.0], [1.0]]
+    assert [float(x) for x in lines[1].get_xdata()] == [100.0]

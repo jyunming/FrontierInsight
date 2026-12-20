@@ -1413,3 +1413,29 @@ def test_a_formula_over_a_declared_largest_is_not_worked_out_from_the_mean_of_it
     gain = record["derived"]["gain"]
     assert all(v is None for v in (gain.get("by_setting") or {}).values()), gain
     assert "declared the largest" in json.dumps(gain.get("missing")), gain
+
+
+def test_result_json_gives_a_zero_one_largest_as_a_count_never_a_bound(tmp_path: Path, monkeypatch) -> None:
+    from core import extremes
+
+    # a sorting study: `over_limit` is 1 when a run went over its time limit; the code returned a tiny invented error
+    cells = [{"cell": {"size": s}, "key": f"size={s}",
+              "metrics": {"over_limit": {"values": vals, "trials": [0, 1]},
+                          "over_limit_error": {"values": [2e-17, 1e-17], "trials": [0, 1]}}}
+             for s, vals in ((100, [0.0, 1.0]), (200, [0.0, 0.0]))]
+    (tmp_path / "raw").mkdir()
+    (tmp_path / "raw" / "trials.json").write_text(json.dumps({"cells": cells}), encoding="utf-8")
+    protocol = {"grid": {"size": [100, 200]},
+                "metrics": [{"id": "over_limit", "kind": "largest", "over": ["run"], "estimand": "e", "unit": "u",
+                             "range": {"min": 0, "max": 1, "physical": True, "unit": "yes/no"}}]}
+    extremes.write(tmp_path / "raw" / "trials.json", protocol)
+    monkeypatch.setenv("FI_EXTREMES", "raw/extremes.json")
+    # the function experiment.py runs in the quest (af.EXPERIMENT), on its own
+    start = af.EXPERIMENT.index("def _extreme_values(quest_root):")
+    space = {"os": os, "json": json}
+    exec(af.EXPERIMENT[start:af.EXPERIMENT.index("\ndef ", start + 1)], space)
+    got = space["_extreme_values"](str(tmp_path))["over_limit"]
+    one = got["size=100"]
+    assert one["how"] == "count" and one["value"] == 1.0 and one["runs"] == 2 and one["runs_at_value"] == 1, one
+    assert "point_picked_on_the_same_data" not in one and "at_least" not in one and "count" not in one
+    assert got["size=200"]["value"] == 0.0 and got["size=200"]["runs_at_value"] == 2

@@ -37,6 +37,20 @@ them may be the highest, or hold the best selection value.
 
 No candidate with a recorded error gives no value, with the reason: never a number.
 
+**A result that is 0 or 1 in every run** (``how: count``). When FI's own records say so, the result is a count, not an
+estimate: the metric's ``range`` is the physical range 0..1 (``physical: true``, the roles answer FI writes into the
+plan), every value of the record is exactly 0 or 1, and so is every candidate's own value (runs pooled by design record).
+Its value is then the largest (smallest) candidate value, or with ``select_by`` the picked candidate's (the pick reads no
+error), said with how many runs gave it (:func:`count_words`: "0 in all 40 runs, 12 candidates"; beside a split pick,
+the group's count too, and the candidates whose value is past the pick's are its ``beyond``, marked and named as past any
+pick). The runs it counts are those that gave a value; runs of its records that gave none are said beside it ("; 1 of the
+3 runs gave no value"). A count reads no ``<id>_error``: no bound and no interval is built from an error the code was
+asked to return, and no candidate is left out for one not recorded. One candidate whose runs disagree (a rate estimated at
+that design) keeps the whole result on the rule above. Not told apart: an estimated probability whose every estimate came
+out exactly 0 or 1 is said by the record the same way. So the count changes the words only: the plan's precision target is
+still judged on the errors the code recorded, by the rule above (``trial_table.per_setting_precision``), never met by a
+count's zero width.
+
 This file runs alone in a quest too (copied as ``code/fi_extremes.py``), so ``code/run.py`` writes the same file without
 FI, and the analysis draws a declared extreme from it with :func:`draw`.
 """
@@ -95,8 +109,17 @@ def _finite(x):
 
 # ---- what the plan declares ------------------------------------------------------------------------------------------
 
+def _zero_one_range(metric):
+    """Whether the metric's ``range`` is the physical range 0..1: ``physical`` true and both ends numbers (never bools)."""
+    rng = metric.get("range") if isinstance(metric, dict) else None
+    if not isinstance(rng, dict) or rng.get("physical") is not True:
+        return False
+    return _finite(rng.get("min")) and _finite(rng.get("max")) and float(rng["min"]) == 0.0 and float(rng["max"]) == 1.0
+
+
 def declared(protocol):
-    """The plan's metrics of kind largest or smallest, each ``{"id", "kind", "over", "select_by", "exact"}``."""
+    """The plan's metrics of kind largest or smallest, each ``{"id", "kind", "over", "select_by", "exact"}``, and
+    ``"zero_one": True`` when its range is the physical range 0..1 (:func:`_zero_one_range`)."""
     out = []
     metrics = (protocol or {}).get("metrics") if isinstance(protocol, dict) else None
     for m in metrics if isinstance(metrics, list) else []:
@@ -112,7 +135,7 @@ def declared(protocol):
         out.append({"id": str(m["id"]).strip(), "kind": kind,
                     "over": [str(o).strip() for o in over if isinstance(o, str) and o.strip()],
                     "select_by": select_by.strip() if isinstance(select_by, str) and select_by.strip() else None,
-                    "exact": m.get("exact") is True})
+                    "exact": m.get("exact") is True, **({"zero_one": True} if _zero_one_range(m) else {})})
     return out
 
 
@@ -246,9 +269,53 @@ def _short(c):
     return {"at": c["at"], "setting": c["setting"], "runs": c["runs"], "value": c["value"], "se": c["se"]}
 
 
-def judge(candidates, kind="largest", select_by=None, exact=False):
+def _runs_at(candidates, value):
+    """How many runs of ``candidates`` gave ``value`` (each candidate of a counted result holds runs of one value)."""
+    return sum(len(c.get("runs") or []) for c in candidates if c.get("value") == value)
+
+
+def _count(candidates, kind, select_by, missing=None):
+    """The entry of a counted result (``how: count``, see the module docstring) over ``candidates``: the largest (smallest)
+    candidate value, or the picked candidate's; how many runs gave it; no error is read. ``missing`` (``[{"at", "runs"}]``,
+    :func:`_missing`) are the runs of the same records that gave no value: kept as ``missing`` and ``n_missing`` only when
+    there are any, so the words never count only the runs that gave one as every run."""
+    pick = max if kind == "largest" else min
+    entry = {"kind": kind, "m": len(candidates), "unrecorded": [], "candidates": [dict(c) for c in candidates]}
+    gone = ({"missing": [dict(x) for x in missing], "n_missing": sum(len(x.get("runs") or []) for x in missing)}
+            if missing else {})
+    if not candidates:
+        why = ("none of the %d runs gave a value" % gone["n_missing"]) if gone.get("n_missing") else "no run gave a value"
+        return {**entry, "value": None, "low": None, "high": None, "how": None, "why": why,
+                "winner": None, "beyond": [], "not_separated": [], **gone}
+    top = pick(c["value"] for c in candidates)
+    selectable = [c for c in candidates if c["select"] is not None] if select_by else []
+    sign = 1.0 if kind == "largest" else -1.0
+    w = (max(selectable, key=lambda c: sign * c["select"]) if selectable
+         else next(c for c in candidates if c["value"] == top))
+    out = {**entry, "value": w["value"], "low": w["value"], "high": w["value"], "bound": w["value"], "how": "count",
+           "winner": {k: w[k] for k in ("at", "setting", "runs", "value", "se", "select", "design") if k in w}
+           | ({"design_from": w["design_from"]} if "design_from" in w else {}),
+           "beyond": [], "not_separated": [], "same_data": False,
+           "n_runs": sum(len(c["runs"]) for c in candidates), "n_at_value": _runs_at(candidates, w["value"])}
+    out.update(gone)
+    if selectable:
+        # the candidates whose value is past the pick's: by the record alone, as a count reads no error. Every reader that
+        # marks a design found past a pick (the paper's range, FI's figure, draw) reads them here, so a 1 the pick missed is
+        # never hidden
+        past = sorted((c for c in candidates if c is not w and sign * c["value"] > sign * w["value"]),
+                      key=lambda c: -sign * c["value"])
+        out.update(select_by=select_by, top=top, n_at_top=_runs_at(candidates, top),
+                   picked={"n_runs": len(w["runs"]), "n_at_value": len(w["runs"])}, beyond=[_short(c) for c in past])
+    return out
+
+
+def judge(candidates, kind="largest", select_by=None, exact=False, counted=False, missing=None):
     """The rule of the module docstring on one list of candidates: the entry FI reports. ``select_by`` None (or no
-    candidate with a selection value) gives the at-least (at-most) rule."""
+    candidate with a selection value) gives the at-least (at-most) rule; ``counted`` (a result 0 or 1 in every run and
+    every candidate, :func:`compute`) gives the count, which reads no error and says the runs ``missing`` that gave no
+    value."""
+    if counted:
+        return _count(candidates, kind, select_by, missing)
     sign = 1.0 if kind == "largest" else -1.0
     judged = [c for c in candidates if c["se"] is not None]
     unrecorded = [_short(c) for c in candidates if c["se"] is None]
@@ -401,6 +468,54 @@ def unrecorded_words(entry):
     return f"{n} of {total} candidates had no recorded error and were not judged"
 
 
+def zero_one_text(x):
+    """A value of a counted result as printed: "0" or "1"."""
+    return f"{float(x):g}" if _finite(x) else "?"
+
+
+def _missing_said(entry, whose=""):
+    """The runs of a counted result that gave no value, "; 1 of the 3 runs gave no value" (``whose`` "the group's"); ``""``
+    when every run gave one."""
+    gone = int(entry.get("n_missing") or 0)
+    if not gone:
+        return ""
+    total = gone + int(entry.get("n_runs") or 0)
+    return f"; {gone} of {whose or 'the'} {total} runs gave no value"
+
+
+def _runs_said(value, k, n, whose=""):
+    """``k`` of ``n`` runs gave ``value`` (0 or 1) and the rest the other: "0 in all 40 runs", "1 in 3 of the 40 runs, 0
+    in the other 37"; ``whose`` "its" or "the group's"."""
+    v, other = zero_one_text(value), zero_one_text(1.0 - float(value))
+    if k == n:
+        if n == 1:
+            return f"{v} in {whose or 'the'} one run"
+        return f"{v} in all {n} of {whose} runs" if whose else f"{v} in all {n} runs"
+    return f"{v} in {k} of {whose or 'the'} {n} runs, {other} in the other {n - k}"
+
+
+def _candidates_said(m):
+    return "one candidate" if m == 1 else f"{m} candidates"
+
+
+def count_words(entry):
+    """What a counted result's value is (``how: count``), the one text every reader prints beside it: how many runs gave
+    it, "0 in all 40 runs, 12 candidates"; beside a split pick the picked candidate's runs and the group's count, so a
+    1 elsewhere in the group is never hidden: "the candidate picked on `pick_score`: 0 in all 2 of its runs; 1 in 2 of the
+    group's 8 runs, 0 in the other 6 (3 candidates)". ``""`` for any other entry."""
+    if entry.get("how") != "count" or not _finite(entry.get("value")):
+        return ""
+    m = int(entry.get("m") or 0)
+    n, k = int(entry.get("n_runs") or 0), int(entry.get("n_at_value") or 0)
+    picked = entry.get("picked")
+    if not isinstance(picked, dict):
+        return f"{_runs_said(entry['value'], k, n)}, {_candidates_said(m)}" + _missing_said(entry)
+    own = _runs_said(entry["value"], int(picked.get("n_at_value") or 0), int(picked.get("n_runs") or 0), "its")
+    group = _runs_said(entry.get("top", entry["value"]), int(entry.get("n_at_top") or 0), n, "the group's")
+    return (f"the candidate picked on `{entry.get('select_by')}`: {own}; {group} ({_candidates_said(m)})"
+            + _missing_said(entry, "the group's"))
+
+
 def says(entry, ident="", digits=4):
     """One plain sentence of an entry (for the table, the figure and the paper's notes)."""
     def f(x):
@@ -408,6 +523,8 @@ def says(entry, ident="", digits=4):
     name = f"`{ident}` " if ident else ""
     if entry.get("how") is None:
         return f"{name}has no value: {entry.get('why') or 'no candidate'}"
+    if entry["how"] == "count":
+        return f"{name}{zero_one_text(entry['value'])} ({count_words(entry)})"
     if entry["how"] == "split":
         text = (f"{name}{f(entry['value'])} (95% interval {f(entry['low'])} to {f(entry['high'])}): the candidate picked "
                 f"on a separate sample, at {place(entry['winner'])}")
@@ -439,8 +556,11 @@ def compute(summary, protocol):
     """FI's value of every declared largest or smallest of ``protocol`` from ``summary`` (a ``raw/trials.json`` record,
     or its list of cells): ``{id: {"kind", "over", "by", "notes", "groups": {key: entry}}}``. ``by`` is the settings
     that tell the groups apart; each entry holds ``where`` (their values), ``value``, ``low``, ``high``, ``how``
-    (``split`` / ``at_least`` / ``at_most``, or None with ``why``), ``m``, ``winner``, ``beyond`` (the candidates past
-    the split winner), ``not_separated``, ``unrecorded`` and every candidate. Pure."""
+    (``split`` / ``at_least`` / ``at_most`` / ``count``, or None with ``why``), ``m``, ``winner``, ``beyond`` (the
+    candidates past the split winner, or past a counted pick), ``not_separated``, ``unrecorded`` and every candidate; a
+    ``count`` also ``n_runs`` and ``n_at_value`` (the runs that gave a value, and those at its value), with ``select_by``
+    ``top``, ``n_at_top`` and ``picked``, and ``missing`` / ``n_missing`` when some runs gave no value. The metric entry
+    holds ``counted`` (True) only for a counted result. Pure."""
     cells = _cells(summary)
     never = {"names": _design_names(protocol),
              "never": {str(n) for n in ((summary or {}).get("never_read") or [] if isinstance(summary, dict) else [])}}
@@ -463,21 +583,48 @@ def compute(summary, protocol):
             where = {a: cell.get(a) for a in by if a in cell}
             key = _label(where)
             members.setdefault(key, (where, []))[1].append(c)
-        for key, (where, group) in members.items():
-            entry = judge(_candidates(group, spec, axes, never), spec["kind"], spec["select_by"], spec["exact"])
+        found = {key: (where, _candidates(group, spec, axes, never)) for key, (where, group) in members.items()}
+        counted = bool(spec.get("zero_one")) and _all_zero_one(records, ident, [c for _w, cs in found.values() for c in cs])
+        for key, (where, candidates) in found.items():
+            entry = judge(candidates, spec["kind"], spec["select_by"], spec["exact"], counted,
+                          _missing(members[key][1], ident, axes) if counted else None)
             groups[key] = {"where": where, **entry}
         out[ident] = {"kind": spec["kind"], "over": spec["over"], "select_by": spec["select_by"],
-                      "exact": spec["exact"], "by": by, "axes": axes, "notes": notes, "groups": groups}
+                      "exact": spec["exact"], **({"counted": True} if counted else {}), "by": by, "axes": axes,
+                      "notes": notes, "groups": groups}
     return out
+
+
+def _missing(records, ident, axes):
+    """The runs of ``records`` whose value of ``ident`` is not a finite number (a run that returned none, or NaN): ``[{"at",
+    "runs"}]``, one per record that has any. A run that failed before returning anything is not in the record's values and
+    is not counted here."""
+    out = []
+    for c in records:
+        gone = [t for t, v in _by_trial(c["metrics"].get(ident)).items() if not _finite(v)]
+        if gone:
+            cell = c.get("cell") if isinstance(c.get("cell"), dict) else {}
+            out.append({"at": {a: cell[a] for a in axes if a in cell}, "runs": gone})
+    return out
+
+
+def _all_zero_one(records, ident, candidates):
+    """Whether FI's record says the result is 0 or 1 at every design: every finite value of ``ident`` in ``records`` and
+    every candidate's own value (runs pooled by design record) is exactly 0.0 or 1.0 (and there is at least one)."""
+    values = [float(v) for c in records for v in _by_trial(c["metrics"].get(ident)).values() if _finite(v)]
+    return (bool(values) and bool(candidates) and all(v in (0.0, 1.0) for v in values)
+            and all(c["value"] in (0.0, 1.0) for c in candidates))
 
 
 def union(metric_entry, keys=None):
     """One entry over the candidates of several groups of one metric (``metric_entry``: one value of :func:`compute`),
-    every group when ``keys`` is None: always the at-least (at-most) rule, m counted again over all of them."""
+    every group when ``keys`` is None: always the at-least (at-most) rule, m counted again over all of them (a counted
+    result: the count over all of them)."""
     groups = metric_entry.get("groups") or {}
     chosen = [groups[k] for k in (groups if keys is None else keys) if k in groups]
     pooled = [c for g in chosen for c in g.get("candidates") or []]
-    entry = judge(pooled, metric_entry.get("kind") or "largest", None, metric_entry.get("exact", False))
+    entry = judge(pooled, metric_entry.get("kind") or "largest", None, metric_entry.get("exact", False),
+                  metric_entry.get("counted") is True, [x for g in chosen for x in g.get("missing") or []])
     return {"where": {}, "groups": len(chosen), **entry}
 
 
@@ -490,8 +637,11 @@ def within(metric_entry, keys, fixed, select=True):
     chosen = [groups[k] for k in keys if k in groups]
     pooled = [c for g in chosen for c in g.get("candidates") or []
               if all(a in (c.get("at") or {}) and _same(c["at"][a], v) for a, v in fixed.items())]
+    gone = [x for g in chosen for x in g.get("missing") or []
+            if all(a in (x.get("at") or {}) and _same(x["at"][a], v) for a, v in fixed.items())]
     select_by = metric_entry.get("select_by") if select and len(chosen) == 1 else None
-    entry = judge(pooled, metric_entry.get("kind") or "largest", select_by, metric_entry.get("exact", False))
+    entry = judge(pooled, metric_entry.get("kind") or "largest", select_by, metric_entry.get("exact", False),
+                  metric_entry.get("counted") is True, gone)
     return {"where": dict(chosen[0].get("where") or {}) if len(chosen) == 1 else {}, "groups": len(chosen), **entry}
 
 
@@ -609,8 +759,8 @@ def series(metric_entry, x):
 def draw(ax, metric, x, path=None, **style):
     """Draw FI's value of the declared extreme ``metric`` along the setting ``x`` on the matplotlib axes ``ax``, from
     FI's file (``path``, else ``FI_EXTREMES``): a value picked on a separate sample with its 95% interval; an "at least"
-    as its bound, drawn as an upward triangle (a downward one for "at most"). Each line is tagged
-    ``fi_extreme:<metric>``. Returns the lines drawn."""
+    as its bound, drawn as an upward triangle (a downward one for "at most"); a counted result (0 or 1 in every run) as
+    plain points. Each line is tagged ``fi_extreme:<metric>``. Returns the lines drawn."""
     entry = read(path).get(metric)
     if not entry:
         raise KeyError(f"FI's file of declared extremes has no `{metric}` (is it declared largest or smallest?)")
@@ -619,7 +769,9 @@ def draw(ax, metric, x, path=None, **style):
         xs = [p[0] for p in points]
         split = [p[1] for p in points if p[1]["how"] == "split"]
         name = style.pop("label", None) or f"{metric}" + (f" ({label})" if label else "")
-        if split and len(split) == len(points):
+        if all(p[1]["how"] == "count" for p in points):  # a counted result: its values, no bound and no interval
+            line = ax.plot(xs, [g["value"] for _x, g in points], marker="o", label=name, **style)[0]
+        elif split and len(split) == len(points):
             ys = [g["value"] for _x, g in points]
             err = [[g["value"] - g["low"] for _x, g in points], [g["high"] - g["value"] for _x, g in points]]
             made = ax.errorbar(xs, ys, yerr=err, marker="o", capsize=3, label=name, **style)
