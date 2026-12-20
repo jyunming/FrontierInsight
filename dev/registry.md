@@ -343,7 +343,9 @@ same PR that adds, splits or renames one.
   `searches_itself` (an optimiser in the simulation's code: a warning). `Engine._node_execute` calls
   `_stop_if_the_search_cannot_start` too.
 - `core/best_design_report.py` — what a search for the best design hands over: `section` / `for_paper` (the paper's
-  "Best design found" section from `results/best_design.json` and `needs/OPTIMUM_CHECK.json`), `mark_paper` /
+  "Best design found" section from `results/best_design.json` and `needs/OPTIMUM_CHECK.json`; its "Alternatives
+  compared" list gives two or more alternatives not searched for the same reason one counted line that points to
+  `results_by_setting.list_pointer`, when `results_by_setting.design_note` names each of them), `mark_paper` /
   `without_block` (between `<!-- fi:best-design -->` markers; `Engine._mark_best_design` in `_node_write`; a section the
   writer gave FI's heading keeps that one heading and FI's record goes at its end, `_writer_section`;
   `insert_before_discussion` also places `{{results_table}}`),
@@ -351,7 +353,7 @@ same PR that adds, splits or renames one.
   when the plan has numerical settings, keeps a check that did not pass from being given as the study's),
   `search_account` (FI's own account of its search, which ends the section's "How the search ran" paragraph: the
   conditions it held, `held_conditions`, from the record's `compared.conditions`; what it used of each run; the design
-  each setting ran at, `optimise_search.at_best_says(rec, never_read)`; which design variables the runs of the settings
+  each setting ran at, `optimise_search.at_best_says(rec, never_read, counted=True, pointer=results_by_setting.list_pointer(root))`; which design variables the runs of the settings
   never read, `optimise_search.design_never_read`: every one when `design_ignored(rec["design_reads"])`, else
   `pass_never_read`: `never_read` of `raw/trials.json` only when the finished pass at the best design wrote it, by its
   `trials_sha256`, a record that covers those runs and not the search's own evaluations),
@@ -513,7 +515,16 @@ same PR that adds, splits or renames one.
   back through `optimise_search.start_where_none_ran` (`optimise._swap_in_scan` writes it, as it writes the guard's), the
   scan goes back whole when no setting finished a run or no setting at the best design is left, `pass_none_ran_why` /
   `pass_short_why` word why, and `at_best_says` words the counts through `_runs_said`, a pass run as the scan ran it
-  included; `code/run.py` repeats them from `study.json` `at_best.runs_each`). The guard
+  included; `at_best_says(..., counted=True, pointer=)` is its count form (`_starts_counted`: the settings at the
+  starting design counted per kind of why, worded from the kind (`_COUNTED_SAYS`), never from the why's text; up to
+  `WORSE_NAMED` alternatives of each kind that is a result of the search, measured worse or whose own search found no
+  design that meets every limit, named (`_NAMED_SAYS`); `LIST_IN_TABLES` / `LIST_IN_FILE` saying once, at the end,
+  where each counted setting is named), read by the writer's note and a cut table (`results_by_setting.Built.design_count`,
+  `_counted`) and the "Best design found" account; each start row carries the kind of its why, `START_KIND` (`kept`:
+  worse / none_found / not_searched / not_reached / no_design / no_alternative / time, written by `at_best_plan`,
+  `keep_start_where_worse` and `start_where_none_ran`; `start_kind` reads a stored row without it by equality with FI's
+  own whys, `WORSE_THAN_START`, `NONE_FOUND_HERE`, `NO_DESIGN_AT_ALL`, `NO_ALTERNATIVE_MATCHES`, `AT_BEST_NONE_RAN` and
+  the prefix `NOT_SEARCHED_PREFIX`, and gives any other why no kind, so its text is kept); `code/run.py` repeats them from `study.json` `at_best.runs_each`). The guard
   (`keep_start_where_worse`) judges a setting with fewer runs than its alternative's others, and no `<name>_se`, on their
   spread (`_whole_spread`). A rerun check's sample of a search's designs runs a partly cut design with the trials that
   ran (`rerun_check._run_designs`). Readers of what
@@ -559,8 +570,14 @@ same PR that adds, splits or renames one.
   and CSV `design_from`), `paper_values.design_label` / `_design_tail` / `_series_design_tail` (asked-results labels, the
   tails of values, of `vs` / `ratio` / `diff` keys and of `trend:` / `comparison:` sentences; never in a value's bare form
   inside math), `analysis_figures._design_labels` (an FI-drawn figure's axis and legend labels at `finish`, from the rows
-  the figure's body read, kept by `analysis_figures._BodyReads`, the table as the body and `fig.table` see it), `results_by_setting.figure_design_note` (the end of a free figure's caption,
-  `engine_base._figure_caption_text`). The words follow the plan's label of the result, which is kept as written.
+  the figure's body read, kept by `analysis_figures._BodyReads`, the table as the body and `fig.table` see it), `results_by_setting.extreme_line_design` (the end of a free figure's caption,
+  `engine_base._figure_caption_text`: words only for lines FI's extremes helper drew, tagged `fi_extreme:<id>` in the
+  figure's line record, each matched by its label to the groups of `raw/extremes.json` it drew
+  (`_extreme_line_groups`, the labels `fi_extremes.draw` and `analysis_figures._extreme_figure` give) and worded from
+  the `design_from` of those groups' winners; a line labelled by the script is worded once with every line of its id,
+  "together"; a free figure gets no
+  sentence about its own rows, since FI has no record of which rows it drew, only, when some settings are at the starting
+  design, one sentence about the study as a whole, `results_by_setting.study_start_count`: how many and where they are listed). The words follow the plan's label of the result, which is kept as written.
   Only results the search watches (`optimise.watched_results`, kept in the record as `results`) get words.
 - `core/results_by_setting.py` — FI's results tables: `unread_axes` (grid axes FI found no read of, from `unread_settings.setting_reads`, FI's one reader of the
   settings the code reads (simulation and analysis); FI's own `run.py`/`fi_search.py` at the top of code/ skipped;

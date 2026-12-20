@@ -506,6 +506,9 @@ class Built:
     #: In a search study: which design the rows are at (:func:`core.optimise_search.at_best_says`); also first in
     #: ``notes`` (and ``paper_notes``), so every table that carries the notes says it.
     design_note: str = ""
+    #: ``design_note`` in its count form (the settings at the starting design counted, pointing to the files' note): what
+    #: the writer is given and what a table cut to fit the paper opens with, so the one list stands once.
+    design_count: str = ""
 
 
 def _quantities(protocol: dict[str, Any] | None, values: list[str]) -> tuple[list[tuple[str, str]], list[str]]:
@@ -937,7 +940,7 @@ def writer_note(trial_rows: list[dict[str, Any]], built: Built | None, cap: int 
     the first, middle and last value of each setting, naming the file with every row; otherwise only the file."""
     cap = _trial_table.WRITER_MAX_ROWS if cap is None else cap
     if trial_rows and len(trial_rows) <= cap:
-        lead = built.design_note + "\n\n" if built is not None and built.design_note else ""
+        lead = _counted(built, [built.design_note])[0] + "\n\n" if built is not None and built.design_note else ""
         return lead + _trial_table.write_note(trial_rows)
     if built is None or not built.tables:
         return ""
@@ -945,7 +948,7 @@ def writer_note(trial_rows: list[dict[str, Any]], built: Built | None, cap: int 
             "also in paper/results_by_setting.md, every number in paper/results_by_setting.csv). Each value is the mean "
             "± the half-width of its 95% interval; the reference is computed by FI from the frozen plan. Take a number "
             "about these values from here rather than working it out again.")
-    extra = "\n".join(built.notes)
+    extra = "\n".join(_counted(built, built.notes))
     total = sum(len(t.rows) for t in built.tables)
     if total <= cap:
         return head + ("\n\n" + extra if extra else "") + "\n\n" + "\n".join(markdown(t) for t in built.tables)
@@ -955,6 +958,14 @@ def writer_note(trial_rows: list[dict[str, Any]], built: Built | None, cap: int 
                 ("\n\n" + extra if extra else "") + "\n\n" + "\n".join(markdown(t) for t in cut))
     return (head + f" They have {total} rows, too many for this note even as a slice: quote a setting's numbers only "
             "from those files." + ("\n\n" + extra if extra else ""))
+
+
+def _counted(built: Built | None, notes: list[str]) -> list[str]:
+    """``notes`` with the note of which design the rows are at in its count form (``design_count``), for a reader that is
+    not the one list (the writer, a table cut to fit the paper)."""
+    if built is None or not built.design_note or not built.design_count:
+        return list(notes)
+    return [built.design_count if n == built.design_note else n for n in notes]
 
 
 def keep_writer_note(quest_root: Path, note: str) -> None:
@@ -1000,6 +1011,9 @@ def paper_block(built: Built | None, cap: int | None = None) -> str:
     if total <= cap:
         tables, lead = built.tables, []
     else:
+        # The tables do not stand whole here: their note's list of the settings at the starting design is counted, and
+        # the files, which hold the whole note, name each one.
+        notes = _counted(built, notes)
         cut = _slice(built, cap)
         if 0 < sum(len(t.rows) for t in cut) <= cap:
             tables = cut
@@ -1052,20 +1066,22 @@ def from_quest(quest_root: Path, protocol: dict[str, Any] | None,
         note = design_note(Path(quest_root))
         if note:
             built.design_note = note
+            built.design_count = design_note(Path(quest_root), counted=True, pointer=_optimise_search.LIST_IN_FILE)
             built.notes.insert(0, note)
             if built.paper_notes:
                 built.paper_notes.insert(0, note)
     return _trial_table.rows_of(summarised, _diagnostics(protocol), extremes), built
 
 
-def design_note(quest_root: Path) -> str:
+def design_note(quest_root: Path, *, counted: bool = False, pointer: str = "") -> str:
     """In a search study (FI's ``results/best_design.json`` is there), which design every setting's row is at: the best
     design found for its alternative, or the starting design and why (FI's record, ``AT_BEST_RECORD``); ``""`` for any
     other study. A design variable no run of the settings read (``never_read`` of FI's record of the trials, when that
     record is the one the pass at the best design wrote, or every one when FI's record of what the code read shows the runs
     ignored the design: :func:`core.optimise_search.design_never_read`) is said so. With no record of the pass, FI's
     record of what the code read is the search's (``design_reads`` of its ``run.json``), as the rows' stamp reads it
-    (core/optimise.py ``stamp_stored``)."""
+    (core/optimise.py ``stamp_stored``). ``counted`` and ``pointer``: the count form
+    (:func:`core.optimise_search.at_best_says`)."""
     if not (Path(quest_root) / "results" / "best_design.json").is_file():
         return ""
     try:
@@ -1085,22 +1101,150 @@ def design_note(quest_root: Path) -> str:
         trials = (Path(quest_root) / "raw" / "trials.json").read_bytes()
     except OSError:
         trials = b""
-    return _optimise_search.at_best_says(rec, _optimise_search.design_never_read(rec, trials))
+    return _optimise_search.at_best_says(rec, _optimise_search.design_never_read(rec, trials), counted=counted,
+                                         pointer=pointer)
 
 
-def figure_design_note(quest_root: Path) -> str:
-    """The sentence a free figure's caption ends with in a search study whose rows are not all at the best design found:
-    :func:`design_note`, when FI's record of the trials (``design_from``) holds a row at the starting design; ``""``
-    otherwise (every row at a best design, a scan of the design itself, code that read none of the design variables, or
-    not a search study). Which rows a free figure drew cannot be told from its record, so the sentence names the rows."""
+def list_pointer(quest_root: Path) -> str:
+    """Where the paper names each setting at the starting design: the note to FI's tables of every setting when FI's block
+    of them (:data:`PAPER_BLOCK`, written before the paper's sections are) holds that note whole, else the file that always
+    holds it (:data:`core.optimise_search.LIST_IN_FILE`). FI's own note is compared with FI's own block, no prose read."""
+    try:
+        block = (Path(quest_root) / PAPER_BLOCK).read_text(encoding="utf-8")
+    except (OSError, ValueError):
+        return _optimise_search.LIST_IN_FILE
+    note = design_note(Path(quest_root))
+    return _optimise_search.LIST_IN_TABLES if note and note in block else _optimise_search.LIST_IN_FILE
+
+
+def _extreme_line_groups(entry: dict[str, Any], ident: str, label: str) -> list[dict[str, Any]] | None:
+    """The groups of FI's file of the extremes (``entry``, one declared extreme) that the line labelled ``label`` drew, as
+    FI's own two drawers label a line: ``fi_extremes.draw`` (``<id> (<the other settings>)``) and FI's figure of the
+    extreme (core/analysis_figures.py ``_extreme_figure``: ``<the other settings>``, or ``<id>`` alone), each with " (at
+    least)" or " (at most)" after it when the value is a bound. The setting along x is not in the record, so each setting
+    of the groups is tried as x, as both drawers group them (core/extremes.py ``series``). FI's own label compared with
+    FI's own labels; ``None`` when none matches (a label the study's script gave the helper itself)."""
+    from . import extremes as _extremes
+
+    own = label
+    for end in (" (at least)", " (at most)"):
+        if own.endswith(end):
+            own = own[: -len(end)]
+            break
+    groups = [g for g in (entry.get("groups") or {}).values() if isinstance(g, dict) and g.get("how") is not None]
+    axes = list(dict.fromkeys(a for g in groups for a in (g.get("where") or {})))
+    for x in axes or [None]:
+        drawn: dict[str, list[dict[str, Any]]] = {}
+        for g in groups:
+            where = g.get("where") or {}
+            if x is not None and x not in where:
+                continue  # not drawn along x by either drawer
+            rest = {a: v for a, v in where.items() if a != x}
+            names = {ident + (f" ({_extremes._label(rest)})" if rest else ""),
+                     ", ".join(f"{a}={v}" for a, v in rest.items()) or ident}
+            for name in names:
+                drawn.setdefault(name, []).append(g)
+        if own in drawn:
+            return drawn[own]
+    return None
+
+
+def extreme_line_design(quest_root: Path, stem: str) -> str:
+    """FI's words of which design the lines its helper drew on a figure come from (``fi_extremes.draw`` tags each line
+    ``fi_extreme:<id>``, and the figure's line record keeps the tag): each tagged line is matched by its legend label to
+    the groups of FI's file of the extremes (``raw/extremes.json``) it drew (:func:`_extreme_line_groups`), and worded with
+    :func:`core.optimise_search.design_says` of the ``design_from`` of those groups' winners; lines with the same words are
+    said together. A tagged line whose label matches no group (one the script labelled itself) is not worded alone: the
+    words of every group of its id are said once, for all the lines of that id together. ``""`` when no line of the
+    figure is tagged, or FI's file holds no such record; no untagged line gets any words (which rows the study's own lines
+    drew is not in FI's record)."""
+    from . import extremes as _extremes
+    from . import figure_facts as _figure_facts
+
+    try:
+        lines = json.loads((Path(quest_root) / _figure_facts.RECORDS_DIR / f"{stem}.seed0.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return ""
+    marks = (_extremes.HIGHER_LABEL, _extremes.HIGHER_LABEL.replace("higher", "lower", 1))
+    named: dict[str, list[str]] = {}
+    for ax in (lines.get("axes") or []) if isinstance(lines, dict) else []:
+        for line in (ax.get("lines") or []) if isinstance(ax, dict) else []:
+            gid = str(line.get("gid") or "") if isinstance(line, dict) else ""
+            if not gid.startswith(_extremes.GID_PREFIX):
+                continue
+            label = " ".join(str(line.get("label") or "").split())
+            if label and not label.startswith("_") and not label.startswith(marks):
+                named.setdefault(gid[len(_extremes.GID_PREFIX):], []).append(label)
+    if not named:
+        return ""
+    try:
+        metrics = json.loads((Path(quest_root) / "raw" / _extremes.FILE_NAME).read_text(encoding="utf-8")).get("metrics")
+    except (OSError, ValueError, AttributeError):
+        return ""
+
+    def winners(groups: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        return [g["winner"]["design_from"] for g in groups if isinstance(g.get("winner"), dict)
+                and isinstance(g["winner"].get("design_from"), dict)]
+
+    def say(labels: list[str], words: str, together: bool = False) -> str:
+        who = " and ".join(f'"{x}"' for x in labels[:3]) + (f" and {len(labels) - 3} more" if len(labels) > 3 else "")
+        lead = "Together, " if together else ""
+        if words.startswith("at "):
+            return f"{lead}{who} {'are' if len(labels) > 1 else 'is'} {words}."
+        return f"{lead}{who}: {words}."
+
+    said = []
+    for ident, labels in named.items():
+        entry = metrics.get(ident) if isinstance(metrics, dict) else None
+        if not isinstance(entry, dict) or not isinstance(entry.get("groups"), dict):
+            continue
+        shown = list(dict.fromkeys(labels))
+        own = {label: _extreme_line_groups(entry, ident, label) for label in shown}
+        if any(groups is None for groups in own.values()):
+            every = [g for g in entry["groups"].values() if isinstance(g, dict) and g.get("how") is not None]
+            words = _optimise_search.design_says(winners(every))
+            if words:
+                said.append(say(shown, words, together=len(shown) > 1))
+            continue
+        by_words: dict[str, list[str]] = {}
+        for label, groups in own.items():
+            words = _optimise_search.design_says(winners(groups or []))
+            if words:
+                by_words.setdefault(words, []).append(label)
+        said += [say(labels_, words) for words, labels_ in by_words.items()]
+    return " ".join(said)
+
+
+def study_start_count(quest_root: Path) -> str:
+    """One sentence about the study, not about a figure: how many of its settings' results are at the starting design,
+    counted from FI's stamp of the trial record (``design_from`` of each distinct setting), with where the paper says which
+    (:func:`list_pointer`): each is named there when the pass at the best design ran (its note lists the settings at the
+    start), else the note there says it in one sentence. ``""`` when none is."""
     try:
         data = json.loads((Path(quest_root) / "raw" / "trials.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return ""
     cells = data.get("cells") if isinstance(data, dict) else None
-    starts = [c for c in cells if isinstance(c, dict) and c.get("level") is None
-              and (c.get(_optimise_search.DESIGN_FROM) or {}).get("at") == "start"] if isinstance(cells, list) else []
-    return design_note(Path(quest_root)) if starts else ""
+    at: dict[str, str] = {}
+    for c in cells if isinstance(cells, list) else []:
+        stamp = c.get(_optimise_search.DESIGN_FROM) if isinstance(c, dict) and c.get("level") is None else None
+        if isinstance(stamp, dict):
+            at.setdefault(str(c.get("key") or json.dumps(c.get("cell"), sort_keys=True, default=str)), str(stamp.get("at")))
+    starts = sum(1 for a in at.values() if a == "start")
+    if not starts:
+        return ""
+    try:
+        rec = json.loads((Path(quest_root) / _optimise_search.AT_BEST_RECORD).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        rec = None
+    # The note lists the settings at the start only when the pass ran at the best design (not as the coarse scan ran them)
+    listed = isinstance(rec, dict) and bool(rec.get("done")) and not rec.get("as_scanned")
+    place = list_pointer(Path(quest_root))
+    head = "every setting's results are" if starts == len(at) else f"{starts} of the {len(at)} settings' results are"
+    # With no pass, the note is one sentence that may give no reason: it is pointed to as saying the same, never as
+    # saying why.
+    return (f"In this study, {head} at the starting design (the baseline); each is named in {place}." if listed else
+            f"In this study, {head} at the starting design (the baseline), as {place} says.")
 
 
 def write(quest_root: Path, protocol: dict[str, Any] | None, judged: list[dict[str, Any]] | None = None,

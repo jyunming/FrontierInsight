@@ -544,3 +544,145 @@ def test_settings_at_the_start_among_settings_at_the_best_design_are_counted_wit
     one["rows"][2].update(at="start", why=search.WORSE_THAN_START)
     assert search.at_best_says(one).endswith(f"instead: coating = bare ({search.WORSE_THAN_START})."), (
         "known negative: one why for an alternative is said as before, word for word")
+
+
+# ---- the count form where the body speaks: the start rows listed once, in the tables' note ------------------------------
+
+NOT_SEARCHED = "it was not searched: the time allowed fits 1 search"
+
+
+def _counted_study(root: Path) -> Path:
+    """A study whose pass left the black coating's three settings at the start (not searched) and one bare setting at
+    the start because its best measured worse on the fresh runs."""
+    _study(root)
+    trials_path = root / "raw" / "trials.json"
+    trials = json.loads(trials_path.read_text(encoding="utf-8"))
+    for n, c in enumerate(trials["cells"]):  # values that vary, so FI has tables to build
+        c.update(planned=2, ok=2, failed=0, metrics={"peak_temp": {"values": [340.0 + n, 341.0 + n]},
+                                                    "pressure_drop": {"values": [5.0 + n, 5.5 + n]}})
+    trials_path.write_text(json.dumps(trials), encoding="utf-8")
+    path = root / search.AT_BEST_RECORD
+    rec = json.loads(path.read_text(encoding="utf-8"))
+    rec["trials_sha256"] = hashlib.sha256(trials_path.read_bytes()).hexdigest()
+    for row in rec["rows"]:
+        if row["alternative"] == {"coating": "black"}:
+            row.update(at="start", why=NOT_SEARCHED, kept="not_searched")
+    rec["rows"][0].update(at="start", why=search.WORSE_THAN_START, kept="worse")
+    path.write_text(json.dumps(rec), encoding="utf-8")
+    return root
+
+
+def test_the_writer_and_a_cut_table_get_the_count_and_the_tables_note_keeps_the_list(tmp_path: Path) -> None:
+    root = _counted_study(tmp_path)
+    protocol = frozen_protocol.load(root)
+    rows, built = results_by_setting.from_quest(root, protocol)
+    listed = results_by_setting.design_note(root)
+    assert "coating = black (" + NOT_SEARCHED + ")" in listed, "known positive: the listed note names each"
+    counted = "3 of the 6 settings are at the starting design (the baseline), as their alternatives were not searched"
+    writer = results_by_setting.writer_note(rows, built)
+    assert counted in writer and "coating = black (" not in writer, writer[:600]
+    assert "so is coating = bare (1 of its 3 settings), whose best design measured worse" in writer, (
+        "the setting measured worse stays named")
+    assert listed in results_by_setting.paper_block(built), "tables whole in the body carry the list"
+    cut = results_by_setting.paper_block(built, cap=6)  # one of the two tables fits: the other is left to the files
+    assert counted in cut and listed not in cut and search.LIST_IN_FILE in cut, cut[:600]
+    results_by_setting.write(root, protocol)
+    assert listed in (root / "paper" / "results_by_setting.md").read_text(encoding="utf-8")
+
+
+def test_the_best_design_section_counts_and_points_to_where_the_list_is(tmp_path: Path) -> None:
+    root = _counted_study(tmp_path)
+    protocol = frozen_protocol.load(root)
+    counted = "3 of the 6 settings are at the starting design (the baseline), as their alternatives were not searched"
+    loose = _account(root)
+    assert counted in loose and "coating = black (" not in loose and search.LIST_IN_FILE in loose, loose
+    results_by_setting.write(root, protocol)  # the tables go into the body whole, with their note
+    placed = _account(root)
+    assert counted in placed and search.LIST_IN_TABLES in placed and search.LIST_IN_FILE not in placed, placed
+    assert results_by_setting.design_note(root) in (root / results_by_setting.PAPER_BLOCK).read_text(encoding="utf-8")
+
+
+# ---- "Alternatives compared": the alternatives not searched for one reason are counted, as the note names each --------
+
+UNSEARCHED_WHY = "the time allowed fits 1 search, and it went to the alternative before it"
+
+
+def _many_alternatives(root: Path, *, done: bool = True) -> Path:
+    """A widget-line search over six alternatives: L0 searched with a best design, L1 searched with no design that meets
+    every limit, L2-L4 not searched for one reason, L5 not searched for another; one setting each, and the pass at the
+    best design (``done``) left every setting but L0's at the start. Neutral made-up records."""
+    names = [f"L{i}" for i in range(6)]
+    levels = [{"level": {"widget_line": "L0"}, "best": {"design": {"alpha": 1.0}, "objective": 2.0}, "evaluations": 9,
+               "budget": 9, "stopped_because": "budget"},
+              {"level": {"widget_line": "L1"}, "best": None, "evaluations": 9, "budget": 9, "stopped_because": "budget"}]
+    levels += [{"level": {"widget_line": n}, "best": None, "evaluations": 0, "budget": 0, "status": "not_searched",
+                "stopped_because": search.NOT_SEARCHED_TIME, "not_searched_because": UNSEARCHED_WHY} for n in names[2:5]]
+    levels += [{"level": {"widget_line": "L5"}, "best": None, "evaluations": 1, "budget": 9, "status": "not_searched",
+                "stopped_because": search.NOT_SEARCHED, "not_searched_because": search.NOT_SEARCHED_BECAUSE}]
+    best = {"objective": {"quantity": "widget_yield", "unit": "", "direction": "maximise"},
+            "baseline": {"design": {"alpha": 0.0}, "objective": 1.0},
+            "best": {"design": {"alpha": 1.0}, "objective": 2.0, "level": {"widget_line": "L0"}},
+            "evaluations": {"search": 19, "budget": 54, "stopped_because": "budget"},
+            "method": {"requested": "bounded_local", "used": "bounded_local"}, "fixed": {},
+            "compared": {"conditions": ["widget_line"], "levels": levels}}
+    (root / "results").mkdir(parents=True)
+    (root / "results" / "best_design.json").write_text(json.dumps(best), encoding="utf-8")
+    rows = []
+    for p in levels:
+        n = p["level"]["widget_line"]
+        row = {"cell": {"widget_line": n, "alpha": 0.0}, "alternative": dict(p["level"]), "design": {"alpha": 0.0}}
+        if n == "L0":
+            row.update(at="best", cell={"widget_line": n, "alpha": 1.0}, design={"alpha": 1.0})
+        elif n == "L1":
+            row.update(at="start", why=search.NONE_FOUND_HERE, kept="none_found")
+        else:
+            row.update(at="start", why=search.NOT_SEARCHED_PREFIX + p["not_searched_because"], kept="not_searched")
+        rows.append(row)
+    path = root / search.AT_BEST_RECORD
+    path.parent.mkdir(parents=True)
+    rec = {"done": True, "runs": 1, "rows": rows} if done else {"done": False, "why": "no time was left"}
+    path.write_text(json.dumps(rec), encoding="utf-8")
+    return root
+
+
+def _compared(root: Path) -> list[str]:
+    text = report.section(root, None)
+    block = text.split("**Alternatives compared.**", 1)[1].split("\n\n", 2)[1]
+    return [line for line in block.split("\n") if line.startswith("- ")]
+
+
+def test_alternatives_not_searched_for_one_reason_are_one_line_that_says_where_each_is_named(tmp_path: Path) -> None:
+    root = _many_alternatives(tmp_path)
+    assert all(f"widget_line = L{i} (" in results_by_setting.design_note(root) for i in (2, 3, 4)), (
+        "known positive: the tables' note names each one")
+    lines = _compared(root)
+    assert len(lines) == 4, lines
+    assert lines[0].startswith("- widget_line = L0 (the best design found is here): widget_yield = 2"), lines[0]
+    assert lines[1].startswith("- widget_line = L1: no design that meets every limit was found;"), (
+        "a searched alternative's result stays named")
+    assert lines[2] == (f"- 3 alternatives were not searched, each because {UNSEARCHED_WHY}; 0 evaluation(s) in all; "
+                        f"each is named in {search.LIST_IN_FILE}."), lines[2]
+    assert lines[3] == (f"- widget_line = L5: not searched, because {search.NOT_SEARCHED_BECAUSE}; 1 evaluation(s)."), (
+        "one alternative alone keeps its own line, word for word")
+
+
+def test_alternatives_not_searched_stay_one_line_each_when_the_note_does_not_name_them(tmp_path: Path) -> None:
+    """Known negative: the pass at the best design did not run, so the tables' note names no setting: each alternative
+    that was not searched keeps its own line."""
+    root = _many_alternatives(tmp_path, done=False)
+    lines = _compared(root)
+    assert len(lines) == 6 and all(f"- widget_line = L{i}: not searched, because {UNSEARCHED_WHY}" in lines[i]
+                                   for i in (2, 3, 4)), lines
+
+
+def test_a_pass_record_fi_cannot_read_keeps_the_section_with_one_line_each(tmp_path: Path, monkeypatch) -> None:
+    """Reading the tables' note fails: the section is still written, each alternative not searched on its own line."""
+    root = _many_alternatives(tmp_path)
+
+    def broken(_root):
+        raise ValueError("a record FI cannot read")
+
+    monkeypatch.setattr(results_by_setting, "design_note", broken)
+    lines = _compared(root)
+    assert len(lines) == 6 and all(f"- widget_line = L{i}: not searched, because {UNSEARCHED_WHY}" in lines[i]
+                                   for i in (2, 3, 4)), lines

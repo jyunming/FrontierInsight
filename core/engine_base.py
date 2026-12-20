@@ -6959,8 +6959,18 @@ def _place_figures(markdown: str, state: QuestState, *,
     from . import analysis_figures as _analysis_figures
     from . import results_by_setting as _rbs
 
-    # FI's sentence of which design the rows are at, for the figures the analysis drew (not FI's own search figures).
-    design = _rbs.figure_design_note(Path(state["quest_root"])) if state.get("quest_root") else ""
+    # Which design a figure the analysis drew shows is said only from FI's own record of what it drew: the lines FI's
+    # helper drew of a declared extreme (their tag). Which rows the study's own lines drew is not in FI's record, so no
+    # sentence about the rows is guessed for them. Not for FI's own search figures, whose captions say it themselves.
+    root_of = Path(state["quest_root"]) if state.get("quest_root") else None
+    # Beyond that record, when some of the study's settings are at the starting design, a free figure's caption carries
+    # one sentence about the study as a whole: how many and where they are listed (:func:`core.results_by_setting.study_start_count`).
+    study = _rbs.study_start_count(root_of) if root_of is not None else ""
+
+    def design_of(name: str) -> str:
+        if root_of is None or _analysis_figures.is_search_figure(name):
+            return ""
+        return " ".join(x for x in (_rbs.extreme_line_design(root_of, Path(name).stem), study) if x)
     lines = text.split("\n")
     setups = [name for name in _setup_flow.figures(state.get("quest_root")) if name in numbers]
     by_number = sorted(numbers.items(), key=lambda kv: kv[1])
@@ -6973,7 +6983,7 @@ def _place_figures(markdown: str, state: QuestState, *,
                    _figure_caption_text(name, records.get(name), n_seeds=n_seeds, facts=facts, credit=credits.get(name),
                                         calls=(_figure_claims.load_calls(state["quest_root"], Path(name).stem)
                                                if state.get("quest_root") else None),
-                                        design="" if _analysis_figures.is_search_figure(name) else design))
+                                        design=design_of(name)))
         at = _figure_insertion_line(lines, number, stems[number])
         said = _figure_minimum_sentence(lines, number, name, state)
         plan.append((at, number, f"![**Figure {number}.** {caption}](figures/{name})", said))
@@ -7379,9 +7389,10 @@ def _figure_caption_text(
     title, quoted, else by its axis labels) and the line styles (``facts``, :func:`core.figure_facts.facts`), and whether
     a line is a mean over seeds. A script's title is free text and is quoted only in the layout sentence, as the figure
     shows it. A sourced figure (``credit``) says where it is from. Never empty: with no record at all, the file's own name
-    describes it. ``design``: in a search study whose rows are not all at the best design found, FI's sentence of which
-    design they are at (:func:`core.results_by_setting.figure_design_note`); the caption of a figure the analysis drew
-    itself ends with it, since which rows it drew cannot be told from its record."""
+    describes it. ``design``: FI's words of which design the lines it has a record of come from
+    (:func:`core.results_by_setting.extreme_line_design`); the caption of a figure the analysis drew itself ends with
+    them. Panels that carry a title and no axis label (two or three of them) are described by the layout sentence, which
+    quotes the titles, said once; one titled panel, or panels with neither, keep the file's name."""
     stem = " ".join(Path(name).stem.replace("_", " ").replace("-", " ").split()) or "the figure"
     if credit:
         what = _caption_words(credit.get("caption"), 200) or stem
@@ -7415,6 +7426,14 @@ def _figure_caption_text(
         description = f"{stem} ({len(axes)} panels)"
     else:
         description = "; ".join(plotted) or stem
+    # No panel says what it plots, but two or three carry the script's titles: the layout sentence, which quotes each title
+    # as the figure shows it, opens the caption instead of the file's name, and is not said again below. An added rule,
+    # until the plan gives each figure a plain title.
+    layout_fact = (facts or {}).get(f"{Path(name).stem}:layout", "")
+    layout_first = bool(not plotted and 2 <= len(axes) <= 3 and layout_fact
+                        and any(_caption_words(ax.get("title")) for ax in axes))
+    if layout_first:
+        description = layout_fact[0].upper() + layout_fact[1:]
     parts = [description.rstrip(" .;,") + "."]
     appears: dict[str, list[str]] = {}
     flat: dict[str, list[str]] = {}
@@ -7467,7 +7486,7 @@ def _figure_caption_text(
     key = Path(name).stem
     for kind in ("layout", "lines"):
         sentence = (facts or {}).get(f"{key}:{kind}", "")
-        if sentence and (kind == "lines" or len(axes) > 1):
+        if sentence and (kind == "lines" or (len(axes) > 1 and not layout_first)):
             parts.append(sentence[0].upper() + sentence[1:].rstrip(" .") + ".")
     mean_of = ((record or {}).get("replicate_mean") or {}).get("n")
     single_seed = (record or {}).get("single_seed")

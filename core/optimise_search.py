@@ -3986,13 +3986,13 @@ def at_best_plan(summary, record, block, as_scanned=False):
     def design_for(cell):
         if not levels:
             if reported is not None:
-                return {}, reported, how, ""
+                return {}, reported, how, "", ""
             if best is not None:
-                return {}, dict(best["design"]), "best", ""
-            return {}, base, "start", "the search found no design that meets every limit"
+                return {}, dict(best["design"]), "best", "", ""
+            return {}, base, "start", NO_DESIGN_AT_ALL, KIND_NO_DESIGN
         entry = next((p for p in levels if all(_alike(cell.get(k), v) for k, v in p["level"].items())), None)
         if entry is None:
-            return {}, base, "start", "the search compared no alternative with this setting's conditions"
+            return {}, base, "start", NO_ALTERNATIVE_MATCHES, KIND_NO_ALTERNATIVE
         level = dict(entry["level"])
         if entry.get("same_as"):
             agreed = entry_of(entry["same_as"])
@@ -4002,21 +4002,24 @@ def at_best_plan(summary, record, block, as_scanned=False):
         is_winner = winner is not None and any(set(winner) == set(at_level) and all(
             _alike(winner[k], at_level[k]) for k in at_level) for at_level in (level, dict(entry["level"])))
         if entry.get("status") == NOT_SEARCHED:
-            return level, base, "start", ("it was not searched: "
-                                          + str(entry.get("not_searched_because") or NOT_SEARCHED_BECAUSE))
+            why = NOT_SEARCHED_PREFIX + str(entry.get("not_searched_because") or NOT_SEARCHED_BECAUSE)
+            # the time allowed fitted no search of it (``_left_out``): FI's own end of the alternative, not its words
+            return level, base, "start", why, (KIND_NOT_REACHED if entry.get("stopped_because") == NOT_SEARCHED_TIME
+                                               else KIND_NOT_SEARCHED)
         top_design = entry.get("best") if isinstance(entry.get("best"), dict) else None
         if top_design is None and not int(entry.get("evaluations") or 0):
-            return level, base, "start", ("it was not searched: no evaluation of it ran"
-                                          + (" before the time limit" if entry.get("stopped_because") == "time" else ""))
+            timed = entry.get("stopped_because") == "time"
+            why = NOT_SEARCHED_PREFIX + "no evaluation of it ran" + (" before the time limit" if timed else "")
+            return level, base, "start", why, KIND_NOT_REACHED if timed else KIND_NOT_SEARCHED
         if reported is not None and is_winner and not entry.get("same_as"):
-            return level, reported, how, ""
+            return level, reported, how, "", ""
         if top_design is None:
-            return level, base, "start", "its search found no design that meets every limit"
-        return level, dict(top_design["design"]), "best", ""
+            return level, base, "start", NONE_FOUND_HERE, KIND_NONE_FOUND
+        return level, dict(top_design["design"]), "best", "", ""
 
     cells, rows, seen = [], [], set()
     for c in top:
-        level, design, at, why = design_for(c["cell"])
+        level, design, at, why, kind = design_for(c["cell"])
         # A row at the design FI's check reported: ``named`` (one the plan names) or ``check_kept`` (another of the
         # search's best designs); either is at ``best``.
         flag = {"named": True} if at == "named" else {"check_kept": True} if at == "check" else {}
@@ -4028,7 +4031,7 @@ def at_best_plan(summary, record, block, as_scanned=False):
         seen.add(key)
         cells.append(cell)
         rows.append({"cell": cell, "alternative": level, "design": {n: cell.get(n) for n in names}, "at": at,
-                     **flag, **({"why": why} if why else {})})
+                     **flag, **({"why": why} if why else {}), **({START_KIND: kind} if kind else {})})
     return cells, rows, ""
 
 
@@ -4038,6 +4041,40 @@ WORSE_BY_ERRORS = 3.0
 #: Why a setting's rows are at the starting design after all (:func:`keep_start_where_worse`).
 WORSE_THAN_START = ("the best design found gave a worse value than the starting design on the fresh runs at this "
                     "setting")
+#: FI's own whys of a row at the starting design that :func:`at_best_plan` writes (besides :data:`NOT_SEARCHED_PREFIX` and
+#: its reason): the whole search found no design that meets every limit; no alternative the search compared has the
+#: setting's conditions; the alternative's own search found none.
+NO_DESIGN_AT_ALL = "the search found no design that meets every limit"
+NO_ALTERNATIVE_MATCHES = "the search compared no alternative with this setting's conditions"
+NONE_FOUND_HERE = "its search found no design that meets every limit"
+NOT_SEARCHED_PREFIX = "it was not searched: "
+#: The field of a row of :data:`AT_BEST_RECORD` at the starting design that says what kind of why it has, written where the
+#: row is made (:func:`at_best_plan`, :func:`keep_start_where_worse`, :func:`start_where_none_ran`). Two kinds are results
+#: of the search, so the count form of :func:`at_best_says` names their alternatives: :data:`KIND_WORSE` (the best design
+#: found measured worse than the start on the fresh runs) and :data:`KIND_NONE_FOUND` (the alternative's own search found
+#: no design that meets every limit). The others are counted: :data:`KIND_NOT_SEARCHED`, :data:`KIND_NOT_REACHED` (the
+#: time allowed fitted no search of the alternative), :data:`KIND_NO_DESIGN` (the whole search found none),
+#: :data:`KIND_NO_ALTERNATIVE` and :data:`KIND_TIME` (the pass's time ran out before the setting's first run).
+START_KIND = "kept"
+KIND_WORSE, KIND_NONE_FOUND = "worse", "none_found"
+KIND_NOT_SEARCHED, KIND_NOT_REACHED, KIND_NO_DESIGN, KIND_NO_ALTERNATIVE, KIND_TIME = (
+    "not_searched", "not_reached", "no_design", "no_alternative", "time")
+
+
+def start_kind(row):
+    """The kind of why of a row at the starting design (:data:`START_KIND`); ``""`` for a why FI has no kind of. A record
+    written before FI wrote the kind has none: its why is then compared for equality with FI's own constants (FI's
+    strings, never free text; one that starts with FI's :data:`NOT_SEARCHED_PREFIX` is not searched), and any other why
+    has no kind, so the count form keeps its text."""
+    kind = (row or {}).get(START_KIND)
+    if isinstance(kind, str) and kind:
+        return kind
+    why = str((row or {}).get("why") or "")
+    known = {WORSE_THAN_START: KIND_WORSE, NONE_FOUND_HERE: KIND_NONE_FOUND, NO_DESIGN_AT_ALL: KIND_NO_DESIGN,
+             NO_ALTERNATIVE_MATCHES: KIND_NO_ALTERNATIVE, AT_BEST_NONE_RAN: KIND_TIME}
+    if why in known:
+        return known[why]
+    return KIND_NOT_SEARCHED if why.startswith(NOT_SEARCHED_PREFIX) else ""
 
 
 def _finite(values):
@@ -4136,7 +4173,7 @@ def keep_start_where_worse(again, scan, rows, block, skip=()):
         cells = [c for c in cells if c not in taken]
         cells[at:at] = own(scan_cells, start["key"])
         row.update({"cell": dict(start["cell"]), "design": {n: start["cell"].get(n) for n in names},
-                    "at": "start", "why": WORSE_THAN_START})
+                    "at": "start", "why": WORSE_THAN_START, START_KIND: KIND_WORSE})
         reverted.append((entry["key"], start["key"]))
     return ({**again, "cells": cells} if reverted else again), rows, reverted
 
@@ -4174,7 +4211,10 @@ def start_where_none_ran(again, scan, rows, block, keys):
         cells = [c for c in cells if c not in taken]
         cells[at:at] = own(scan_cells, start["key"])
         row.update({"cell": dict(start["cell"]), "design": {n: start["cell"].get(n) for n in names},
-                    "at": "start", "why": row.get("why") if row.get("at") == "start" else AT_BEST_NONE_RAN})
+                    "at": "start", "why": row.get("why") if row.get("at") == "start" else AT_BEST_NONE_RAN,
+                    START_KIND: (start_kind(row) if row.get("at") == "start" else KIND_TIME) or None})
+        if row[START_KIND] is None:  # a why FI has no kind of: no kind written, so a reader keeps its text
+            del row[START_KIND]
         reverted.append((entry["key"], start["key"]))
     return ({**again, "cells": cells} if reverted else again), rows, reverted
 
@@ -4508,14 +4548,99 @@ AT_CHECK_KEPT = "the design FI's check reported (another of the search's best de
 #: What :func:`at_best_says` adds when the runs of the settings read none of the design variables they were given.
 AT_BEST_NONE_READ = ("FI's record of what the code read shows that these runs read none of the design variables, so they "
                      "did not use the design FI gave them.")
+#: Where the count form of :func:`at_best_says` says the settings it counts are named: the note that opens FI's tables of
+#: every setting, when FI's block of those tables holds it whole (core/results_by_setting.py ``list_pointer``; a block that
+#: holds a table always goes to the supplement, under its title "Results for every setting": core/supplement.py ``ALWAYS``,
+#: ``_TITLES``), else the file that always holds it.
+LIST_IN_TABLES = 'the note that opens "Results for every setting" in the supplement (`paper/supplement.md`)'
+LIST_IN_FILE = "`paper/results_by_setting.md`"
+#: How many alternatives of one kind that is a result of the search (:data:`KIND_WORSE`, :data:`KIND_NONE_FOUND`) the
+#: count form names; with more, they are counted.
+WORSE_NAMED = 3
+#: The count form's words of why the settings of each kind it counts are at the starting design, for one setting and for
+#: several (:func:`_starts_counted`).
+_COUNTED_SAYS = {
+    KIND_NOT_SEARCHED: ("its alternative was not searched", "their alternatives were not searched"),
+    KIND_NOT_REACHED: ("the time allowed fitted no search of its alternative",
+                       "the time allowed fitted no search of their alternatives"),
+    KIND_NO_DESIGN: ("the search found no design that meets every limit",) * 2,
+    KIND_NO_ALTERNATIVE: ("the search compared no alternative with its conditions",
+                          "the search compared no alternative with their conditions"),
+    KIND_TIME: ("the time left ran out before its first run at the best design",
+                "the time left ran out before their first run at the best design"),
+    KIND_WORSE: ("the best design found measured worse there than the starting design on fresh runs",) * 2,
+    KIND_NONE_FOUND: ("the search of its alternative found no design that meets every limit",
+                      "the searches of their alternatives found no design that meets every limit"),
+}
+#: The count form's words of each kind whose alternatives it names, for one alternative and for several (after "whose",
+#: "its" or "their").
+_NAMED_SAYS = {
+    KIND_WORSE: ("best design measured worse than the starting design on fresh runs",
+                 "best designs measured worse than the starting design on fresh runs"),
+    KIND_NONE_FOUND: ("search found no design that meets every limit", "searches found no design that meets every limit"),
+}
 
 
-def at_best_says(rec, never_read=()):
+def _names_joined(names):
+    """``names`` as one list in a sentence: "a", "a and b", "a, b and c" (semicolons when a name holds a comma)."""
+    if len(names) < 2:
+        return "".join(names)
+    sep = "; " if any("," in n for n in names) else ", "
+    return sep.join(names[:-1]) + " and " + names[-1]
+
+
+def _starts_counted(rows, of_alt, pointer):
+    """The count form's clauses of the settings at the starting design among ``rows``, worded from the kind of each why
+    (:func:`start_kind`, FI's own field), never from the why's text: one clause per kind counting its settings; up to
+    :data:`WORSE_NAMED` alternatives of a kind that is a result of the search (:data:`_NAMED_SAYS`) named in a clause of
+    their own; and, when anything is counted, one last clause saying where each counted setting is named (``pointer``). A
+    why FI has no kind of keeps its own text, one clause per why. The first clause names the starting design as the
+    baseline; the later ones refer back to it."""
+    total = len(rows)
+    by_kind = {}
+    for r in rows:
+        if r.get("at") != "start":
+            continue
+        kind = start_kind(r)
+        key = kind if kind in _COUNTED_SAYS else ("", str(r.get("why") or ""))
+        alt = level_says(r.get("alternative") or {})
+        group = by_kind.setdefault(key, {})
+        group[alt] = group.get(alt, 0) + 1
+    counted, named = [], []
+    for key, alts in by_kind.items():
+        if key in _NAMED_SAYS and len(alts) <= WORSE_NAMED and all(alts):
+            named.append((key, alts))
+            continue
+        k = sum(alts.values())
+        head = "every setting" if k == total else f"{k} of the {total} settings"
+        why = key[1] if isinstance(key, tuple) else _COUNTED_SAYS[key][0 if k == 1 else 1]
+        start = "the starting design (the baseline)" if not counted else "the starting design"
+        counted.append(f"{head} {'is' if k in (1, total) else 'are'} at {start}" + (f", as {why}" if why else ""))
+    clauses = list(counted)
+    for key, alts in named:
+        one = len(alts) == 1
+        who = _names_joined([a if n == of_alt.get(a) else f"{a} ({n} of its {of_alt.get(a)} settings)"
+                             for a, n in alts.items()])
+        words = _NAMED_SAYS[key][0 if one else 1]
+        clauses.append(f"so {'is' if one else 'are'} {who}, whose {words}" if clauses else
+                       f"{who} {'is' if one else 'are'} at the starting design (the baseline): "
+                       f"{'its' if one else 'their'} {words}")
+    if counted and pointer:
+        clauses.append(f"each setting counted is named in {pointer}")
+    return clauses
+
+
+def at_best_says(rec, never_read=(), *, counted=False, pointer=""):
     """The sentence FI's tables of every setting open with in a search study: which design the rows are at. ``rec``: the
     record (:data:`AT_BEST_RECORD`), or ``None`` when there is none (an older run): the rows are then the coarse scan's,
     at the starting design. ``never_read``: the settings no run of the study's settings read (``never_read`` of the trial
     record, FI's record of what the code asked for): when it holds a design variable, the runs were given the best design
-    as their input, not shown to be at it; when it holds every one, the runs did not use it (:data:`AT_BEST_NONE_READ`)."""
+    as their input, not shown to be at it; when it holds every one, the runs did not use it (:data:`AT_BEST_NONE_READ`).
+
+    ``counted``: the count form, for where the paper's body speaks (the writer's note, the "Best design found" section, a
+    table cut to fit): the settings at the starting design are counted per kind of why rather than listed, the alternatives
+    whose search measured worse than the start or found no design that meets every limit named (:func:`_starts_counted`),
+    and ``pointer`` (:data:`LIST_IN_TABLES` or :data:`LIST_IN_FILE`) says, once, where each counted setting is named. The listed form (the default) is the one list: the tables' note, run.log, run.py."""
     if not isinstance(rec, dict):
         return ("Each setting is at the starting design (the baseline), as the coarse scan ran it, not at the best design "
                 "the search found.")
@@ -4572,7 +4697,9 @@ def at_best_says(rec, never_read=()):
     kept_alts = {level_says(r.get("alternative") or {}) or "every setting" for r in best_rows if r.get("check_kept")}
     if kept_alts and not all(r.get("check_kept") for r in best_rows):
         says += f"; these are at {AT_CHECK_KEPT}: " + ", ".join(sorted(kept_alts))
-    if listed:
+    if listed and counted:
+        says += "; " + "; ".join(_starts_counted(rows, of_alt, pointer))
+    elif listed:
         says += "; these are at the starting design (the baseline) instead: " + "; ".join(listed)
     if names and len(unread) == len(names):
         return says + ". " + AT_BEST_NONE_READ
