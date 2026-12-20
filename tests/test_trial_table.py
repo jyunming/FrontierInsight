@@ -334,3 +334,51 @@ def test_the_method_words_of_an_at_least_value_over_several_candidates_name_its_
     split = {"how": "split", "m": 2, "select_by": "pick_value", "unrecorded": [], "beyond": []}
     assert trial_table.how_words(split) == ("the candidate picked on a separate sample (`pick_value`), 95% interval of its own "
                                             "value; 2 candidates")
+
+
+# --- a declared largest that is 0 or 1 in every run: a count, never a bound ------------------------------------------------
+
+_FLAG_PLAN = {"grid": {"size": [100, 200]},
+              "metrics": [{"id": "over_limit", "kind": "largest", "over": ["run"], "estimand": "e", "unit": "u",
+                           "select_by": "pick_score", "range": {"min": 0, "max": 1, "physical": True, "unit": "yes/no"}}]}
+
+
+def _flag_cells() -> list[dict[str, Any]]:
+    # a sorting study: `over_limit` is 1 when a run went over its time limit; the code returned a tiny error for it
+    return [{"cell": {"size": s}, "key": f"size={s}", "planned": 2, "ok": 2, "failed": 0,
+             "metrics": {"over_limit": {"values": vals, "trials": [0, 1]},
+                         "over_limit_error": {"values": [2e-17, 0.0], "trials": [0, 1]},
+                         "pick_score": {"values": [0.9, 0.1], "trials": [0, 1]}}}
+            for s, vals in ((100, [0.0, 1.0]), (200, [0.0, 0.0]))]
+
+
+def test_a_zero_one_largest_is_tabulated_as_a_count_with_no_interval_or_bound(tmp_path: Path) -> None:
+    root = _write_cells(tmp_path, _flag_cells())
+    table = trial_table.rows(root, protocol=_FLAG_PLAN)
+    row = _row(table, "size=100", "over_limit")
+    assert row["mean"] == 0.0 and row["ci_lower"] is None and row["ci_upper"] is None and "bound" not in row
+    assert row["method"] == ("the candidate picked on `pick_score`: 0 in its one run; 1 in 1 of the group's 2 runs, 0 in "
+                             "the other 1 (2 candidates)"), row["method"]
+    assert row["extreme"] == "count" and row["n"] == 2
+    text = trial_table.markdown(table)
+    assert "at least" not in text and "e-1" not in text
+    got = trial_table.per_setting_precision(root, "over_limit", 0.01, protocol=_FLAG_PLAN)
+    assert got["met"] == got["settings"] == 2 and got["without_value"] == [], "judged on its recorded errors (2e-17), as before the count"
+
+
+def test_a_probability_estimated_0_in_every_run_keeps_its_errors_for_the_precision_target(tmp_path: Path) -> None:
+    # every run's estimate of a failure probability came out 0, each with an error of 0.01 the code recorded: said as a
+    # count, but its precision is judged on those errors as for any declared smallest, never met by a zero width
+    plan = {"grid": {"size": [100, 200]},
+            "metrics": [{"id": "p_fail", "kind": "smallest", "over": ["run"], "estimand": "e", "unit": "u",
+                         "range": {"min": 0, "max": 1, "physical": True}}]}
+    cells = [{"cell": {"size": s}, "key": f"size={s}", "planned": 6, "ok": 6, "failed": 0,
+              "metrics": {"p_fail": {"values": [0.0] * 6, "trials": list(range(6))},
+                          "p_fail_error": {"values": [0.01] * 6, "trials": list(range(6))}}}
+             for s in (100, 200)]
+    root = _write_cells(tmp_path, cells)
+    assert _row(trial_table.rows(root, protocol=plan), "size=100", "p_fail")["extreme"] == "count"
+    got = trial_table.per_setting_precision(root, "p_fail", 0.005, protocol=plan)
+    from core import extremes
+    assert got["met"] == 0 and got["settings"] == 2, got
+    assert got["widest"] == pytest.approx(extremes.z_simultaneous(6) * 0.01), got

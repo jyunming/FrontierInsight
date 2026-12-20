@@ -844,8 +844,10 @@ def statistics(
             # "at least" / "at most": the estimate is the bound FI reports; the point it comes from was picked on the same
             # data, so it is kept under that name and never as the estimate
             bound = g["how"] in ("at_least", "at_most")
+            count = g["how"] == "count"  # 0 or 1 in every run: its value, with no interval
             estimates[f"{spec['id']} @ {label}"] = {
-                "estimate": g.get("bound") if bound else g["value"], "ci_lower": g.get("low"), "ci_upper": g.get("high"),
+                "estimate": g.get("bound") if bound else g["value"], "ci_lower": None if count else g.get("low"),
+                "ci_upper": None if count else g.get("high"),
                 "how": g["how"], "m": g.get("m"), "estimator": f"declared_{spec['kind']}", "kind": spec["kind"],
                 "cluster": None, "paired": False, "says": _extremes.says(g),
                 **({"point_picked_on_the_same_data": g["value"]} if bound else {})}

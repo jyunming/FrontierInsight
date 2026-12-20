@@ -979,6 +979,64 @@ def test_max_abs_on_a_declared_largest_is_refused_not_a_mean() -> None:
     assert not got.filled, got.text
 
 
+def _flag_records(values: dict[int, list[float]], select_by: bool = False) -> pv.Records:
+    # A sorting study at two input sizes; `over_limit` is 1 when a run went over its time limit, 0 otherwise (physical range
+    # 0..1). The code returned a tiny error for it, and none for one run of each size.
+    cells = []
+    for size, vals in values.items():
+        n = len(vals)
+        metrics = {"over_limit": {"values": list(vals), "trials": list(range(n))},
+                   "over_limit_error": {"values": [2e-17] * (n - 1) + [0.0], "trials": list(range(n))}}
+        if select_by:
+            metrics["pick_score"] = {"values": [0.9] + [0.1] * (n - 1), "trials": list(range(n))}
+        cells.append({"cell": {"size": size}, "key": f"size={size}", "metrics": metrics})
+    spec = {"id": "over_limit", "kind": "largest", "over": ["run"], "estimand": "e", "unit": "u",
+            "range": {"min": 0, "max": 1, "physical": True, "unit": "yes/no"}}
+    if select_by:
+        spec["select_by"] = "pick_score"
+    return pv.from_cells(cells, {"grid": {"size": sorted(values)}, "metrics": [spec]})
+
+
+def test_a_zero_one_largest_over_the_settings_is_said_as_a_count_never_at_least() -> None:
+    rec = _flag_records({100: [0.0, 0.0], 200: [0.0, 0.0]}, select_by=True)
+    for key in ("{{v:over_limit @ size=all}}", "{{v:over_limit:mean_ci @ size=all}}", "{{v:over_limit @ size=each | max}}"):
+        got = pv.resolve(key, rec)
+        assert got.filled and got.text == "0 (0 in all 4 runs, 4 candidates)", (key, got.text)
+        assert got.numbers == [0.0], got.numbers
+    some = pv.resolve("{{v:over_limit @ size=all}}", _flag_records({100: [0.0, 1.0], 200: [0.0, 0.0]}))
+    assert some.text == "1 (1 in 1 of the 4 runs, 0 in the other 3, 4 candidates)", some.text
+
+
+def test_a_zero_one_largest_at_one_setting_says_the_pick_and_the_groups_count() -> None:
+    got = pv.resolve("{{v:over_limit @ size=100}}", _flag_records({100: [0.0, 1.0], 200: [0.0, 0.0]}, select_by=True))
+    assert got.text == ("0 (the candidate picked on `pick_score`: 0 in its one run; 1 in 1 of the group's 2 runs, 0 in the "
+                        "other 1 (2 candidates))"), got.text
+    assert got.numbers == [0.0]
+
+
+def test_range_and_argmax_of_a_zero_one_largest_say_no_at_least() -> None:
+    rec = _flag_records({100: [0.0, 1.0], 200: [0.0, 0.0]})
+    spread = pv.resolve("{{v:over_limit @ size=each | range}}", rec)
+    assert spread.filled and spread.text == "0 to 1", spread.text
+    where = pv.resolve("{{v:over_limit @ size=each | argmax}}", rec)
+    assert not where.filled and "1 in 1 of the 4 runs" in where.hit.reason, where
+
+
+def test_the_range_of_a_zero_one_split_pick_names_the_1_it_did_not_pick() -> None:
+    # at size 100 the pick (best on the selection sample) gave 0 and another run gave 1; size 200 is all 0. The range of the
+    # picks is 0 to 0, and the 1 is said beside it, as a design found past any pick is.
+    cells = [{"cell": {"size": s}, "key": f"size={s}",
+              "metrics": {"over_limit": {"values": vals, "trials": [0, 1]},
+                          "over_limit_error": {"values": [2e-17, 1e-17], "trials": [0, 1]},
+                          "pick_score": {"values": [0.9, 0.1], "trials": [0, 1]}}}
+             for s, vals in ((100, [0.0, 1.0]), (200, [0.0, 0.0]))]
+    spec = {"id": "over_limit", "kind": "largest", "over": ["run"], "estimand": "e", "unit": "u", "select_by": "pick_score",
+            "range": {"min": 0, "max": 1, "physical": True, "unit": "yes/no"}}
+    rec = pv.from_cells(cells, {"grid": {"size": [100, 200]}, "metrics": [spec]})
+    got = pv.resolve("{{v:over_limit @ size=each | range}}", rec)
+    assert got.filled and got.text == "0 to 0 (higher, among the designs found: 1 at size = 100, run 1)", got.text
+
+
 def _materials_records(kind: str = "largest", design: dict | None = None, percent_plan: bool = False) -> pv.Records:
     # A yield at two temperatures from two materials, the largest over the material: one candidate per material and
     # temperature, so the settings alone tell the candidates apart. ``design`` gives a setting's ``design_from`` (which

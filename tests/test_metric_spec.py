@@ -620,3 +620,21 @@ def test_statistics_give_a_declared_largest_fis_value_and_no_two_sample_contrast
     # without FI's trial record in reach it is said, never estimated as a mean
     bare = ms.statistics(reps, protocol)
     assert bare["estimates"] == {} and "trial record" in bare["unsupported"][0]["reason"]
+
+
+def test_statistics_give_a_zero_one_largest_as_a_count_with_no_interval(tmp_path: Path) -> None:
+    # a sorting study: `over_limit` is 1 when a run went over its time limit; every run gave 0, with a tiny invented error
+    protocol = {"metrics": [{"id": "over_limit", "kind": "largest", "over": ["run"], **_ESTIMAND_UNIT,
+                             "range": {"min": 0, "max": 1, "physical": True, "unit": "yes/no"}}],
+                "grid": {"size": [100, 200]}}
+    cells = [{"cell": {"size": s}, "key": f"size={s}",
+              "metrics": {"over_limit": {"values": [0.0, 0.0], "trials": [0, 1]},
+                          "over_limit_error": {"values": [2e-17, 1e-17], "trials": [0, 1]}}} for s in (100, 200)]
+    (tmp_path / "raw").mkdir()
+    (tmp_path / "raw" / "trials.json").write_text(json.dumps({"cells": cells}), encoding="utf-8")
+    reps = [{"_seed": 0, "by_size": {str(s): {"over_limit": 0.0, "over_limit_values": [0.0, 0.0]} for s in (100, 200)}}]
+    out = ms.statistics(reps, protocol, quest_root=tmp_path)
+    est = out["estimates"]["over_limit @ size=100"]
+    assert est["how"] == "count" and est["estimate"] == 0.0, est
+    assert est["ci_lower"] is None and est["ci_upper"] is None and "point_picked_on_the_same_data" not in est
+    assert est["says"] == "0 (0 in all 2 runs, 2 candidates)", est["says"]

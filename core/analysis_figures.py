@@ -1475,7 +1475,10 @@ def _extreme_figure(ident: str, entry: dict[str, Any], out_dir: str) -> dict[str
             marks += [(at, c["value"]) for at, (_x, g) in zip(xs, points) for c in g.get("beyond") or []
                       if isinstance(c, dict) and _plain_number(c.get("value"))]
             name = label or ident
-            if all(g["how"] == "split" for _x, g in points):
+            if all(g["how"] == "count" for _x, g in points):  # 0 or 1 in every run: its values, no bound
+                line, = ax.plot(xs, [g["value"] for _x, g in points], marker="o", label=name)
+                line.set_gid(EXTREME_GID + ident)
+            elif all(g["how"] == "split" for _x, g in points):
                 made = ax.errorbar(xs, [g["value"] for _x, g in points],
                                    yerr=[[g["value"] - g["low"] for _x, g in points], [g["high"] - g["value"] for _x, g in points]],
                                    marker="o", capsize=3, label=name)

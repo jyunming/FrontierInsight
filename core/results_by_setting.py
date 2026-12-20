@@ -41,6 +41,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from . import extremes as _extremes
 from . import grid_keys as _grid_keys
 from . import optimise_search as _optimise_search
 from . import metric_spec as _metric_spec
@@ -540,8 +541,11 @@ def _extreme_table(value: str, entry: dict[str, Any], protocol: dict[str, Any] |
     for key, g in (entry.get("groups") or {}).items():
         where = dict(g.get("where") or {})
         runs = sum(len(c.get("runs") or []) for c in g.get("candidates") or [])
+        count = g.get("how") == "count"
         if g.get("how") == "split":
             shown = format_pm(g["value"], g["low"], g["high"])
+        elif count:  # 0 or 1 in every run: its value, and how many runs gave it in "how found"
+            shown = _extremes.zero_one_text(g["value"])
         elif g.get("how") in ("at_least", "at_most"):
             shown = f"{'at least' if g['how'] == 'at_least' else 'at most'} {_sig(g['bound'])} (point {_sig(g['value'])})"
         else:
@@ -549,7 +553,7 @@ def _extreme_table(value: str, entry: dict[str, Any], protocol: dict[str, Any] |
         body.append([*(_axis_text(where.get(a, "")) for a in by), str(runs), shown,
                      _trial_table.how_words(g) or str(g.get("why") or "")])
         rows.append({"value": value, "metric": value, "setting": key, **where, "n": runs, "mean": g.get("value"),
-                     "sd": None, "ci_lower": g.get("low"), "ci_upper": g.get("high"),
+                     "sd": None, "ci_lower": None if count else g.get("low"), "ci_upper": None if count else g.get("high"),
                      "interval": _trial_table.how_words(g), "status": "" if g.get("how") else "no value",
                      "reference": None, "reference_kind": "", "comparison": "no reference"})
     name = plain_label(protocol, value, "")
@@ -558,6 +562,11 @@ def _extreme_table(value: str, entry: dict[str, Any], protocol: dict[str, Any] |
                "recorded error (`<id>_error`), never a mean over runs. With a separate selection sample it is the picked "
                "candidate's own value and 95% interval; otherwise \"at least\" (\"at most\") is a one-sided bound that "
                "holds over all the candidates of a row together, and the point beside it was picked on the same data.")
+    if entry.get("counted"):  # 0 or 1 in every run and every candidate: a count, no error read
+        caption = (f"@NAME@: the {entry.get('kind') or 'largest'} over {over}, computed by FI from every run's value, never "
+                   "a mean over runs. It is 0 or 1 in every run, so each row gives its value and how many runs gave it"
+                   + (" (with a separate selection sample, the picked candidate's value and its group's count)"
+                      if entry.get("select_by") else "") + ".")
     notes = " ".join(entry.get("notes") or [])
     caption += (" " + notes) if notes else ""
     spec = next((m for m in (protocol or {}).get("metrics") or [] if isinstance(m, dict) and m.get("id") == value), {})

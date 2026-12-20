@@ -203,12 +203,18 @@ def _extreme_precision(entry: dict[str, Any], metric: str, target: float) -> dic
     over its runs) times the distance FI reports at, against the target: 1.96 for a candidate picked on a separate sample
     (its two-sided 95% interval), and for "at least" / "at most" the one-sided quantile that holds over the group's m
     candidates at once (:func:`core.extremes.z_simultaneous`: the bound is that far from its point). A group with no value is
-    never counted as met."""
+    never counted as met. A result 0 or 1 in every run (``how: count``) is said as a count, but its precision is judged the
+    same way, on the errors the code recorded (:func:`core.extremes.judge` without the count): the record cannot tell a 0/1
+    outcome from an estimated probability whose every estimate came out 0 or 1, and a count's zero width would claim a
+    precision those runs cannot show; with no error recorded it has no precision to meet."""
     met = settings = without = 0
     no_value: list[str] = []
     widest, widest_at = -1.0, ""
     for key, g in (entry.get("groups") or {}).items():
         settings += 1
+        if g.get("how") == "count":
+            g = _extremes.judge(g.get("candidates") or [], entry.get("kind") or "largest", entry.get("select_by"),
+                                entry.get("exact") is True)
         se = (g.get("winner") or {}).get("se")
         if g.get("how") is None or not isinstance(se, (int, float)):
             no_value.append(key)
@@ -324,7 +330,10 @@ def how_words(entry: dict[str, Any]) -> str:
     """What a declared extreme's value is, in a few words (the table's method column), with the candidates left out for an
     error not recorded (:func:`core.extremes.unrecorded_words`), beside a split pick the designs found with a confirmed
     value past it (:func:`core.extremes.higher_words`), and beside an at-least value over several candidates the candidate
-    it comes from and where it is (:func:`core.extremes.point_words`)."""
+    it comes from and where it is (:func:`core.extremes.point_words`); a result 0 or 1 in every run, how many runs gave its
+    value (:func:`core.extremes.count_words`)."""
+    if entry.get("how") == "count":
+        return _extremes.count_words(entry)
     left = _extremes.unrecorded_words(entry)
     tail = f"; {left}" if left else ""
     if entry.get("how") == "split":
@@ -354,6 +363,8 @@ def extreme_rows(extremes: dict[str, Any]) -> list[dict[str, Any]]:
                    "status": "", "extreme": g.get("how") or "", "m": g.get("m")}
             if g.get("how") == "split":
                 row.update(ci_lower=g["low"], ci_upper=g["high"])
+            elif g.get("how") == "count":  # its value, with how many runs gave it in the method words: no interval
+                pass
             elif g.get("how") in ("at_least", "at_most"):
                 word = "at least" if g["how"] == "at_least" else "at most"
                 row.update(bound=g["bound"], shown=f"{word} {_num(g['bound'])} (point {_num(g['value'])})")
