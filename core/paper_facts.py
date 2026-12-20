@@ -9,7 +9,9 @@ state the facts in its own words and parsed the prose to check them; any sentenc
 flagged. So the writer no longer types these facts at all:
 
 * **The run's facts** are one paragraph FI writes and places itself, ``{{run_facts}}`` (:func:`run_facts_text`): the
-  number of settings and trials and the measured run time. FI puts it at the end of the Methods (:func:`place_blocks`);
+  number of settings and trials, the known-answer checks, what FI's check of the study's results at finer numerical
+  settings found (core/refinement_check.py ``run_sentence``; the writer, asked for that sentence, dropped which check it
+  meant) and the measured run time. FI puts it at the end of the Methods (:func:`place_blocks`);
   the writer does not state these facts. The seed the code used, the delivered code's run time and the verdict against
   the topic's time limit are in the quality report only. The single placeholders of older drafts (:data:`FACT_NAMES`:
   ``{{run_time}}``, ``{{time_limit}}``, ``{{time_limit_met}}``, ``{{trials_per_setting}}``, ``{{settings}}``,
@@ -1920,10 +1922,20 @@ def _published_rows(root: Path, judged: list[dict[str, Any]]) -> tuple[list[str]
 
 def run_facts_text(quest_root: Path | str, *, fallback_s: Any = None) -> str:
     """The paragraph ``{{run_facts}}`` stands for, composed from FI's records: how many settings and trials, and the
-    measured run time, each only when FI holds it, and the known-answer checks FI judged before the main run
-    (:func:`checks_sentences`). ``""`` when it holds none."""
+    measured run time, each only when FI holds it, the known-answer checks FI judged before the main run
+    (:func:`checks_sentences`), and FI's check of the study's results at finer numerical settings for the frozen plan
+    (core/refinement_check.py ``run_sentence``). ``""`` when it holds none."""
+    from . import refinement_check as _refine  # it reads modules that read this one
+
     root = Path(quest_root)
     parts = _counts_sentences(root) + checks_sentences(root)
+    try:
+        finer = _refine.run_sentence(root, _frozen.protocol_of(root))
+    except Exception as e:  # noqa: BLE001 -- a record FI cannot read never stops the paper; its gap stays in QUALITY.md
+        _LOG.warning("[paper] FI's check at finer numerical settings left out of the Run paragraph: %r", e)
+        finer = ""
+    if finer:
+        parts.append(finer)
     wall, least = measured_run_time(root, fallback_s)
     _each, settings, _failed = _trial_counts(root)
     parts += _run_time_sentences(root, wall, least, _run_facts.reader_run(root), settings)

@@ -54,12 +54,15 @@ MAX_CELLS = 8
 #: A result is converged when its numerical error is at most this share of its spread over the study, unless the plan
 #: gives its own ``tolerance``.
 DEFAULT_TOLERANCE = 0.05
-#: The study's check, by one name in every line FI writes of it (the writer's note, the record's lines, the evidence
-#: gaps): a search's best design has a check at finer settings of its own (core/optimum_check.py), and a second name for
-#: this one read as a third check.
+#: The study's check, by one name in every line FI writes of it (the writer's note, FI's sentence in the Run paragraph,
+#: the record's lines, the evidence gaps): a search's best design has a check at finer settings of its own
+#: (core/optimum_check.py), and a second name for this one read as a third check.
 STUDY_CHECK = "FI's check of the study's results at finer numerical settings"
 #: The same, with what it runs again, in the record's own lines.
 CHECK_NAME = f"{STUDY_CHECK} (up to {MAX_CELLS} of its settings run again at finer values)"
+#: Why a simulation with random numbers is not judged, as :func:`run` records it.
+NOT_JUDGED_WHY = ("the simulation uses random numbers: the levels would differ by noise as well, and FI does not tell the "
+                  "two apart here")
 
 
 def settings(protocol: dict[str, Any] | None) -> dict[str, dict[str, Any]]:
@@ -262,9 +265,7 @@ async def run(executor: Any, python: Path | str, quest_root: Path, protocol: dic
     if not wanted:
         return {**record, "status": "none"}
     if not deterministic:
-        return {**record, "status": "not_judged",
-                "why": "the simulation uses random numbers: the levels would differ by noise as well, and FI does not "
-                       "tell the two apart here"}
+        return {**record, "status": "not_judged", "why": NOT_JUDGED_WHY}
     try:
         cells = json.loads((quest_root / "raw" / "trials.json").read_text(encoding="utf-8")).get("cells") or []
     except (OSError, ValueError, AttributeError):
@@ -374,7 +375,8 @@ def _plain(value: float | None) -> str:
 
 
 def lines(record: dict[str, Any]) -> list[str]:
-    """One plain sentence per numerical setting, for run.log, the writer and the evidence."""
+    """One plain sentence per numerical setting, for run.log and the evidence (the quality report); the paper's
+    sentence is :func:`run_sentence`'s."""
     out: list[str] = []
     if record.get("status") == "not_judged":
         # Named for what it is: this one check did not run. A search's check of its best design runs at finer settings by
@@ -433,31 +435,281 @@ def _bad_count(bad: list[dict[str, Any]]) -> str:
     return missing if not off else f"{off} result(s) are not converged and {missing}"
 
 
-def write_note(quest_root: Path, protocol: dict[str, Any] | None) -> str:
-    """What the writer is told about this check, from its record (``""`` with no numerical settings or no record): that
-    FI ran the results again only when a setting was run again, that the check did not run when it did not, and nothing
-    of a record made on other code or other settings (:func:`evidence_gaps`'s tests). The writer is always asked one
-    sentence on this check, never which check ran: with a search, FI's section states the best design's own check."""
+#: What the writer's note says in place of asking for a sentence on this check: FI states it (:func:`run_sentence`).
+RUN_POINTER = ("FI's Run paragraph (the {{run_facts}} block) states this check and its outcome in FI's own words; do not "
+               "state this check's outcome or its details yourself.")
+
+
+def _facts(quest_root: Path, protocol: dict[str, Any] | None) -> tuple[str, str, dict[str, Any]] | None:
+    """``(kind, header, record)`` of this check for the code and settings that ran, ``kind`` one of ``other`` (a record
+    made on other code or other settings), ``not_run``, ``ran`` (the header then says whether every headline result was
+    shown converged) and ``none_run`` (no setting could be run again). ``None`` with no numerical settings, no record,
+    a record with no line, or one not in FI's shape (its settings not a mapping of mappings). One producer for the writer's note (:func:`write_note`) and FI's sentence
+    (:func:`run_sentence`)."""
     if not settings(protocol) or not (record := read(quest_root)):
-        return ""
-    other = _other_check(quest_root, protocol)
+        return None
     if not _hidden.same_code(record.get("code_sha256"), quest_root) or record.get("key") != key(protocol):
-        # Nothing of this check to say: the writer is not asked to say what it found, only kept from taking the best
-        # design's check for it.
-        return (f"There is no record of {STUDY_CHECK} for the code and settings that ran ({RECORD} holds one made on "
-                "other code or other settings)." + (f" {other}" if other else ""))
-    if not (found := lines(record)):
-        return ""
+        return ("other", f"There is no record of {STUDY_CHECK} for the code and settings that ran ({RECORD} holds one "
+                "made on other code or other settings).", record)
+    try:
+        if not isinstance(record.get("settings", {}), dict) or not lines(record):
+            return None
+    except (AttributeError, TypeError, KeyError):  # not FI's shape of the record: FI says nothing of it, as of none
+        return None
     if record.get("status") == "not_judged":
-        header, ask = f"{STUDY_CHECK} did not run ({RECORD}).", "Say in one sentence that this check did not run."
-    elif any(s.get("verdict") != "not_run" for s in (record.get("settings") or {}).values()):
-        header = f"FI ran the headline results again at finer numerical settings ({RECORD}). This is {STUDY_CHECK}."
-        ask = "Say in one sentence what this check found."
-    else:
-        header = f"{STUDY_CHECK} could not run any setting again ({RECORD})."
-        ask = "Say in one sentence that this check could not run any setting again."
-    return (f"{header} {ask} " + (f"{other} " if other else "") + "This check's record:\n"
-            + "\n".join(f"- {line}" for line in found))
+        return "not_run", f"{STUDY_CHECK} did not run ({RECORD}).", record
+    if any(s.get("verdict") != "not_run" for s in (record.get("settings") or {}).values()):
+        outcome = ("Every headline result was shown converged at the finer settings." if record.get("status") == "converged"
+                   else "Not every headline result was shown converged at the finer settings.")
+        return ("ran", f"FI ran the headline results again at finer numerical settings ({RECORD}). This is "
+                f"{STUDY_CHECK}. {outcome}", record)
+    return "none_run", f"{STUDY_CHECK} could not run any setting again ({RECORD}).", record
+
+
+def write_note(quest_root: Path, protocol: dict[str, Any] | None) -> str:
+    """What the writer is told about this check, from its record (``""`` with no numerical settings or no record):
+    which check it is, whether it ran and what it showed in one phrase, that FI's Run paragraph states it
+    (:func:`run_sentence`), and nothing of a record made on other code or other settings (:func:`evidence_gaps`'s
+    tests). The writer is not asked for a sentence on it: asked, it dropped which check it meant, and with a search FI's
+    section states the best design's own check (:func:`_other_check`)."""
+    if (got := _facts(quest_root, protocol)) is None:
+        return ""
+    kind, header, _record = got
+    other = _other_check(quest_root, protocol)
+    if kind == "other":
+        # Nothing of this check to say, and nothing of it in FI's Run paragraph: the writer is only kept from taking the
+        # best design's check for it.
+        return header + (f" {other}" if other else "")
+    return f"{header} {RUN_POINTER}" + (f" {other}" if other else "")
+
+
+#: Why a setting could not be run again, in FI's sentence: one fixed phrase for each reason FI's own runs write
+#: (core/run_estimate.py ``_time_one``, :func:`run`), found by the start FI gave it. The reason's own text can carry a
+#: simulation's exception, a path, a ``$`` pair the PDF reads as maths or the code's own words, and no check reads FI's
+#: sentence, so it never goes into the paper; it stays in :func:`lines` (the quality report). This maps FI's own fixed
+#: wording, not free text: a reason it does not know is said as :data:`_REASON_OTHER`.
+_REASON_PHRASES = (
+    ("did not finish in time", "did not finish in time"),
+    ("the time for this check ran out", "the time for this check ran out"),
+    ("a trial failed", "a trial failed with an error"),
+    ("the simulation could not be loaded", "the simulation could not be loaded"),
+    ("the trial did not report", "the trial reported no result"),
+    ("FI could not run it", "FI could not run it"),
+)
+_REASON_OTHER = "FI could not run it"
+#: The most names FI's sentence spells out in one list (of results, or of numerical settings).
+_MOST_NAMED = 3
+#: The most outcomes (results not shown converged, settings not run again) it spells out, each in one sentence.
+_MOST_OUTCOMES = 2
+#: Said once in the sentence, after the first result with a number missing.
+_MISSING = "(a number was missing at one level or more)"
+
+
+def _reason_phrase(text: Any, name: str) -> str:
+    """The fixed phrase for why one setting could not be run again (``<key> at <name>=<level>: <why>`` in the record)."""
+    said = str(text or "")
+    at = said.find(f" at {name}=")
+    if at >= 0 and (colon := said.find(": ", at)) >= 0:
+        said = said[colon + 2:]
+    said = said.strip()
+    return next((phrase for start, phrase in _REASON_PHRASES if said.startswith(start)), _REASON_OTHER)
+
+
+def _why(recorded: list[tuple[Any, str]]) -> str:
+    """`` (recorded reason: <phrase>)`` for the reasons the record keeps (``(text, numerical setting)``; it keeps the
+    first five of each numerical setting, so no count is said of them); ``""`` with none."""
+    phrases = list(dict.fromkeys(_reason_phrase(text, name) for text, name in recorded if text))
+    if not phrases:
+        return ""
+    return f" (recorded reason{'s' if len(phrases) > 1 else ''}: {', '.join(phrases)})"
+
+
+def _count(value: Any) -> int | None:
+    """A count the record holds (``None`` when it holds none), never a number made up for a missing one."""
+    return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else None
+
+
+def _code(name: Any) -> str:
+    """A name from a record in code marks, on one line and without a mark of its own inside."""
+    return "`" + " ".join(str(name).split()).replace("`", "'")[:80] + "`"
+
+
+def _names(names: list[Any], most: int | None = None) -> str:
+    """``a``, ``a and b``, ``a, b and c``; past ``most`` names, the first ``most`` and how many more."""
+    quoted = [_code(n) for n in names]
+    if most is not None and len(quoted) > most:
+        return ", ".join(quoted[:most]) + f" and {len(quoted) - most} more"
+    return quoted[0] if len(quoted) == 1 else ", ".join(quoted[:-1]) + f" and {quoted[-1]}"
+
+
+def _percent(value: float) -> str:
+    """A percentage as a plain decimal (two significant figures, whole numbers from 10 up), never in e-notation; below
+    0.001 it is "less than 0.001"."""
+    if not value:
+        return "0"
+    if value < 0.001:
+        return "less than 0.001"
+    if value >= 10:
+        return f"{value:.0f}"
+    said = f"{value:.{max(0, 1 - math.floor(math.log10(value)))}f}"
+    return said.rstrip("0").rstrip(".") if "." in said else said
+
+
+def _headline(name: Any) -> str:
+    """A result's own name, without the value it was computed at inside the run (``speed=2: drag`` is ``drag``): one
+    headline result at several such values is one result."""
+    head, sep, tail = str(name).partition(": ")
+    return tail if sep and "=" in head else str(name)
+
+
+def _opening(ran: dict[str, dict[str, Any]]) -> str:
+    """What FI ran again: how many of the study's settings, with finer values of which numerical setting."""
+    counts = {n: _count(s.get("settings_run")) for n, s in ran.items()}
+    which = (f"the numerical setting {_code(next(iter(ran)))}" if len(ran) == 1
+             else f"the numerical settings {_names(list(ran))}, one at a time")
+    if None in counts.values():  # a record without its counts: no number FI does not hold
+        return f"FI ran the study's settings again with finer values of {which}."
+    by: dict[int, list[str]] = {}
+    for n, c in counts.items():
+        by.setdefault(c, []).append(n)
+    if len(by) == 1:
+        return f"FI ran {next(iter(by))} of the study's settings again with finer values of {which}."
+    each = [f"{c} {'settings ' if i == 0 else ''}for {_names(ns)}" for i, (c, ns) in enumerate(by.items())]
+    return "FI ran the study's settings again with finer values of one numerical setting at a time (" + ", ".join(each) + ")."
+
+
+def _at(members: list[tuple[str, int, int | None]], several: bool) -> str:
+    """`` at <k> of the <n> settings run again`` for one list of results (``(numerical setting, settings with such a
+    result, settings run)``; ``across`` for several results, whose settings are counted together; ``up to`` when the
+    numerical settings differ); ``""`` when the counts run are not one number."""
+    runs = {run for _n, _k, run in members}
+    if len(runs) != 1 or None in runs:
+        return ""
+    ks = {k for _n, k, _run in members}
+    return (f" {'across' if several else 'at'} {'' if len(ks) == 1 else 'up to '}{max(ks)} of the {next(iter(runs))} "
+            "settings run again")
+
+
+def _not_converged(ran: dict[str, dict[str, Any]]) -> list[str]:
+    """One sentence for each outcome (which results were not converged, which could not be shown converged), the
+    numerical settings with that outcome said together, each result named once by its own name, with the study settings
+    where results of that kind were found counted for each kind apart. Past :data:`_MOST_OUTCOMES` outcomes, one
+    sentence for all of them, with no count (the results and the numerical settings are then a union)."""
+    groups: dict[tuple[tuple[str, ...], tuple[str, ...]], list[tuple[str, int, int, int | None]]] = {}
+    for n, s in ran.items():
+        bad = [r for r in s.get("results") or [] if isinstance(r, dict) and r.get("status") != "converged"]
+        if not bad or s.get("verdict") in ("converged", "no_effect"):
+            continue
+        off_rows = [r for r in bad if r.get("status") != "lost"]
+        off = list(dict.fromkeys(_headline(r.get("result")) for r in off_rows))
+        # A result with a number missing at one setting and not converged at another is said not converged; only a
+        # result missing a number wherever it failed is said could not be shown converged.
+        lost_rows = [r for r in bad if r.get("status") == "lost" and _headline(r.get("result")) not in off]
+        lost = list(dict.fromkeys(_headline(r.get("result")) for r in lost_rows))
+        groups.setdefault((tuple(off), tuple(lost)), []).append(
+            (n, len({str(r.get("setting")) for r in off_rows}), len({str(r.get("setting")) for r in lost_rows}),
+             _count(s.get("settings_run"))))
+    merged = len(groups) > _MOST_OUTCOMES
+    if merged:
+        off = tuple(dict.fromkeys(x for o, _lost in groups for x in o))
+        lost = tuple(dict.fromkeys(x for _off, lo in groups for x in lo if x not in off))
+        groups = {(off, lost): [m for members in groups.values() for m in members]}
+    out: list[str] = []
+    noted = False
+    for (off, lost), members in groups.items():
+        said = []
+        if off:
+            said.append(f"{_names(list(off), _MOST_NAMED)} {'was' if len(off) == 1 else 'were'} not converged"
+                        + ("" if merged else _at([(n, k, run) for n, k, _l, run in members], len(off) > 1)))
+        if lost:
+            said.append(f"{_names(list(lost), _MOST_NAMED)} could not be shown converged"
+                        + ("" if merged else _at([(n, k, run) for n, _o, k, run in members], len(lost) > 1))
+                        + ("" if noted else f" {_MISSING}"))
+            noted = True
+        where = _names([m[0] for m in members], _MOST_NAMED)
+        out.append(f"With finer values of {'one or more of ' if merged else ''}{where}, {' and '.join(said)}.")
+    return out
+
+
+def _not_run(found: dict[str, dict[str, Any]], chosen: int) -> list[str]:
+    """What could not be run again, for each numerical setting; the settings with the same count and reasons said
+    together. Past :data:`_MOST_OUTCOMES` such sentences, one sentence for all of them."""
+    groups: dict[tuple[str, str], list[str]] = {}
+    recorded_all: list[tuple[Any, str]] = []
+    for n, s in found.items():
+        recorded = [(x, n) for x in s.get("could_not_run") or []]
+        of = _count(s.get("settings_chosen")) or chosen
+        missed = _count(s.get("not_run")) or 0
+        if s.get("verdict") == "not_run" and not of:
+            said, why = "no setting of the study was found to run again", ""
+        elif s.get("verdict") == "not_run":
+            said, why = f"none of the {of} settings chosen could be run again", _why(recorded)
+        elif missed > 0:
+            said = f"{missed} of the {f'{of} ' if of else ''}settings chosen could not be run again"
+            why = _why(recorded)
+        else:
+            continue
+        recorded_all += recorded
+        groups.setdefault((said, why), []).append(n)
+    if len(groups) > _MOST_OUTCOMES:
+        names = [n for members in groups.values() for n in members]
+        return [f"With finer values of one or more of {_names(names, _MOST_NAMED)}, some of the settings chosen could "
+                f"not be run again{_why(recorded_all)}."]
+    return [f"With finer values of {_names(names, _MOST_NAMED)}, {said}{' for each' if len(names) > 1 else ''}{why}."
+            for (said, why), names in groups.items()]
+
+
+def run_sentence(quest_root: Path, protocol: dict[str, Any] | None) -> str:
+    """FI's own sentences on this check for its Run paragraph (core/paper_facts.py ``run_facts_text``), on one line,
+    from the same facts as the writer's note (:func:`_facts`): that it did not run (with FI's reason when the record's
+    is FI's own), what it found when it ran (how many settings ran with finer values of which numerical setting, the
+    results not shown converged by name, each result once whatever the settings it failed at, and what could not be
+    run again, with a fixed phrase for each reason; the quality report keeps the record's lines through
+    :func:`evidence_gaps`), or that it could not run any setting again. ``""`` with no numerical settings, no record, a
+    record FI cannot read, or a record made on other code or other settings. The writer was asked for this sentence
+    and dropped which check it meant; FI's paragraph is never judged as the writer's text."""
+    got = _facts(quest_root, protocol)
+    if got is None or got[0] == "other":
+        return ""
+    kind, _header, record = got
+    if kind == "not_run":
+        because = (", because the simulation uses random numbers, so its results at finer values would differ by noise "
+                   "as well" if record.get("why") == NOT_JUDGED_WHY else "")
+        return f"{STUDY_CHECK} did not run{because}."
+    found = {str(n): s for n, s in (record.get("settings") or {}).items() if isinstance(s, dict)}
+    chosen = max((_count(s.get("settings_chosen")) or 0 for s in found.values()), default=0)
+    if kind == "none_run":
+        if not chosen:
+            return f"{STUDY_CHECK} found no setting of the study to run again."
+        recorded = [(x, n) for n, s in found.items() for x in s.get("could_not_run") or []]
+        return f"{STUDY_CHECK} could not run any of the {chosen} settings it chose again{_why(recorded)}."
+    ran = {n: s for n, s in found.items() if s.get("verdict") != "not_run"}
+    opening = _opening(ran)
+    if record.get("status") == "converged":
+        def ratio(s: dict[str, Any]) -> tuple[float, dict[str, Any]]:
+            worst = max((r for r in s.get("results") or [] if isinstance(r, dict)),
+                        key=lambda r: _share(r) or 0.0, default=s.get("worst") or {})
+            return (_share(worst) or 0.0) / (s.get("tolerance") or DEFAULT_TOLERANCE), worst
+        name = max(ran, key=lambda n: ratio(ran[n])[0])
+        worst = ratio(ran[name])[1]
+        if (share := _share(worst)) is None:  # no share FI holds: none is said
+            return f"{opening} Every headline result was converged."
+        scale = ("that result's own value (the study did not change it)" if worst.get("against") == "value"
+                 else "that result's range over the study")
+        return (f"{opening} Every headline result was converged, and the largest numerical error was "
+                f"{_percent(share * 100)}% of {scale} (tolerance "
+                f"{_percent((ran[name].get('tolerance') or DEFAULT_TOLERANCE) * 100)}%).")
+    said = [opening, "Not every headline result was shown converged."] + _not_converged(ran)
+    if idle := [n for n, s in ran.items() if s.get("verdict") == "no_effect"]:
+        said.append(f"The finer values of {_names(idle, _MOST_NAMED)} changed no result, so they checked nothing (the "
+                    f"code may not read {'this setting' if len(idle) == 1 else 'these settings'}).")
+    return " ".join(said + _not_run(found, chosen))
+
+
+def _share(result: dict[str, Any]) -> float | None:
+    share = result.get("share_of_spread") if isinstance(result, dict) else None
+    return float(share) if isinstance(share, (int, float)) and not isinstance(share, bool) and math.isfinite(share) \
+        else None
 
 
 def _other_check(quest_root: Path, protocol: dict[str, Any] | None) -> str:
