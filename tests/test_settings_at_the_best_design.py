@@ -703,3 +703,180 @@ def test_a_setting_cut_whole_takes_the_scans_entries_of_each_value_compared_insi
     assert reverted == [("b2", "s2.0")]
     assert [c["key"] for c in kept["cells"]] == ["b1", "b1,K=3", "s2.0", "s2.0,K=3"]
     assert [r["at"] for r in new_rows] == ["best", "start"] and new_rows[1]["why"] == osearch.AT_BEST_NONE_RAN
+
+
+# ---- the count form: the start rows counted where the paper's body speaks, listed once in the tables' note ---------------
+
+#: Why a widget line was not searched, as FI's plan of the pass writes it (a neutral made-up record).
+NOT_SEARCHED = "it was not searched: the time allowed fits 4 searches of at least 100 evaluations"
+
+
+def _widget_record(*, starts: int = 40, worse: int = 1, best: int = 4, whys: tuple[str, ...] = (NOT_SEARCHED,),
+                   kind: bool = True, none_found: int = 0) -> dict:
+    """A finished pass over widget lines, each line one alternative with one setting: ``starts`` lines not searched (their
+    why taken in turn from ``whys``; :data:`osearch.AT_BEST_NONE_RAN` is the pass's time running out), ``worse`` lines
+    whose best design measured worse than the start on the fresh runs, ``none_found`` lines whose own search found no
+    design that meets every limit, ``best`` lines at their best design found. ``kind``: whether each start row carries
+    FI's kind of why (``kept``), as a record written before FI wrote it does not."""
+    kinds = {NOT_SEARCHED: "not_searched", osearch.AT_BEST_NONE_RAN: "time"}
+    rows = []
+    for i in range(starts + worse + none_found + best):
+        line = {"widget_line": f"L{i:02d}"}
+        cell = {**line, "batch": 1, "alpha": 0.0, "beta": 0.0}
+        if i < starts:
+            why = whys[i % len(whys)]
+            row = {"at": "start", "why": why, **({"kept": kinds.get(why, "")} if kind and kinds.get(why) else {})}
+        elif i < starts + worse:
+            row = {"at": "start", "why": osearch.WORSE_THAN_START, **({"kept": "worse"} if kind else {})}
+        elif i < starts + worse + none_found:
+            row = {"at": "start", "why": osearch.NONE_FOUND_HERE, **({"kept": "none_found"} if kind else {})}
+        else:
+            row = {"at": "best"}
+            cell = {**cell, "alpha": 1.0, "beta": 2.0}
+        rows.append({"cell": cell, "alternative": line, "design": {"alpha": cell["alpha"], "beta": cell["beta"]}, **row})
+    return {"done": True, "runs": 2, "rows": rows}
+
+
+#: The count form's words, worded from the kind of each why (FI's own field), never from the why's text.
+NOT_SEARCHED_SAYS = "at the starting design (the baseline), as their alternatives were not searched"
+POINTER_SAYS = f"; each setting counted is named in {osearch.LIST_IN_FILE}."
+
+
+def test_the_count_form_counts_the_settings_not_searched_and_names_the_one_measured_worse() -> None:
+    rec = _widget_record()
+    says = osearch.at_best_says(rec, counted=True, pointer=osearch.LIST_IN_FILE)
+    assert "; 40 of the 45 settings are " + NOT_SEARCHED_SAYS + ";" in says, says
+    assert "L00" not in says and "L39" not in says, "no alternative that was not searched is named"
+    assert ("; so is widget_line = L40, whose best design measured worse than the starting design on fresh runs;"
+            in says), "the alternative measured worse on the fresh runs is a finding, named"
+    assert says.endswith(POINTER_SAYS) and says.count(osearch.LIST_IN_FILE) == 1, "the pointer once, at the end"
+    assert "it was not searched" not in says and "the time allowed fits" not in says, "no why's text under a count"
+    assert len(says) < 400, len(says)
+    listed = osearch.at_best_says(rec)
+    assert all(f"widget_line = L{i:02d}" in listed for i in range(41)), "known positive: the listed form names all 41"
+
+
+def test_the_count_form_gives_one_clause_per_kind_and_the_pointer_after_them_all() -> None:
+    says = osearch.at_best_says(_widget_record(whys=(NOT_SEARCHED, osearch.AT_BEST_NONE_RAN)), counted=True,
+                                pointer=osearch.LIST_IN_FILE)
+    first = "; 20 of the 45 settings are " + NOT_SEARCHED_SAYS
+    second = ("; 20 of the 45 settings are at the starting design, as the time left ran out before their first run at the "
+              "best design")
+    assert first in says and second in says, says
+    assert says.index(first) < says.index(second) < says.index(POINTER_SAYS), "the pointer stands after every count"
+    assert says.count("(the baseline)") == 1, "the baseline is said once, in the first clause"
+
+
+def test_each_kind_is_worded_for_one_setting_and_for_several() -> None:
+    one = osearch.at_best_says(_widget_record(starts=1, worse=0, best=2), counted=True, pointer=osearch.LIST_IN_FILE)
+    assert ("; 1 of the 3 settings is at the starting design (the baseline), as its alternative was not searched;"
+            in one), one
+    every = osearch.at_best_says(_widget_record(starts=3, worse=0, best=0, whys=(osearch.AT_BEST_NONE_RAN,)),
+                                 counted=True, pointer=osearch.LIST_IN_FILE)
+    assert ("; every setting is at the starting design (the baseline), as the time left ran out before their first "
+            "run at the best design;") in every, every
+    for kind, plural in (("not_reached", "the time allowed fitted no search of their alternatives"),
+                         ("no_design", "the search found no design that meets every limit"),
+                         ("no_alternative", "the search compared no alternative with their conditions")):
+        rec = _widget_record(starts=2, worse=0, best=1)
+        for row in rec["rows"][:2]:
+            row["kept"] = kind
+        says = osearch.at_best_says(rec, counted=True, pointer=osearch.LIST_IN_FILE)
+        assert f"; 2 of the 3 settings are at the starting design (the baseline), as {plural};" in says, says
+
+
+def test_the_count_form_names_an_alternative_whose_search_found_no_design() -> None:
+    """A search that ran and found no design meeting every limit is a result of the search, as "measured worse" is: its
+    alternative is named, up to three; more are counted."""
+    says = osearch.at_best_says(_widget_record(starts=2, worse=0, none_found=1, best=2), counted=True,
+                                pointer=osearch.LIST_IN_FILE)
+    assert "; so is widget_line = L02, whose search found no design that meets every limit;" in says, says
+    many = osearch.at_best_says(_widget_record(starts=0, worse=0, none_found=4, best=1), counted=True,
+                                pointer=osearch.LIST_IN_FILE)
+    assert ("4 of the 5 settings are at the starting design (the baseline), as the searches of their alternatives "
+            "found no design that meets every limit") in many and "widget_line =" not in many, many
+    alone = osearch.at_best_says(_widget_record(starts=0, worse=0, none_found=1, best=1), counted=True,
+                                 pointer=osearch.LIST_IN_FILE)
+    assert alone.endswith("; widget_line = L00 is at the starting design (the baseline): its search found no design "
+                          "that meets every limit."), "named alone: nothing counted, no pointer"
+
+
+def test_the_count_form_counts_many_settings_measured_worse_and_names_none() -> None:
+    says = osearch.at_best_says(_widget_record(starts=0, worse=10, best=2), counted=True, pointer=osearch.LIST_IN_FILE)
+    assert ("; 10 of the 12 settings are at the starting design (the baseline), as the best design found measured worse "
+            "there than the starting design on fresh runs") in says, says
+    assert "widget_line =" not in says, says
+    assert says.endswith(POINTER_SAYS) and len(says) < 400, says
+    three = osearch.at_best_says(_widget_record(starts=0, worse=3, best=2), counted=True, pointer=osearch.LIST_IN_FILE)
+    assert ("; widget_line = L00, widget_line = L01 and widget_line = L02 are at the starting design (the baseline): "
+            "their best designs measured worse than the starting design on fresh runs.") in three, three
+    assert osearch.LIST_IN_FILE not in three, "nothing counted: no pointer"
+
+
+def test_a_stored_record_without_the_kind_reads_as_one_with_it() -> None:
+    """A record written before FI wrote the kind: its why is compared with FI's own constants, one by one."""
+    for parts in ({}, {"starts": 0, "worse": 10, "best": 2}, {"whys": (NOT_SEARCHED, osearch.AT_BEST_NONE_RAN)},
+                  {"starts": 2, "worse": 0, "none_found": 1, "best": 2}, {"starts": 0, "worse": 0, "none_found": 5}):
+        assert (osearch.at_best_says(_widget_record(kind=False, **parts), counted=True, pointer=osearch.LIST_IN_FILE)
+                == osearch.at_best_says(_widget_record(**parts), counted=True, pointer=osearch.LIST_IN_FILE)), parts
+    for why, kind in ((osearch.WORSE_THAN_START, "worse"), (osearch.AT_BEST_NONE_RAN, "time"),
+                      (osearch.NONE_FOUND_HERE, "none_found"), (osearch.NO_DESIGN_AT_ALL, "no_design"),
+                      (osearch.NO_ALTERNATIVE_MATCHES, "no_alternative"), (NOT_SEARCHED, "not_searched"),
+                      ("a reason FI has no kind of", "")):
+        assert osearch.start_kind({"at": "start", "why": why}) == kind, why
+
+
+def test_a_why_fi_has_no_kind_of_keeps_its_own_text() -> None:
+    rec = _widget_record(starts=2, worse=0, best=1, whys=("a reason FI has no kind of",), kind=False)
+    says = osearch.at_best_says(rec, counted=True, pointer=osearch.LIST_IN_FILE)
+    assert ("; 2 of the 3 settings are at the starting design (the baseline), as a reason FI has no kind of"
+            + POINTER_SAYS) in says, says
+
+
+def test_the_listed_form_is_unchanged_by_the_kind_field() -> None:
+    """Known negative: the tables' note (the listed form) reads word for word as before, with or without the kind."""
+    rec = _widget_record(starts=2, worse=1, best=1)
+    assert osearch.at_best_says(rec) == osearch.at_best_says(_widget_record(starts=2, worse=1, best=1, kind=False)) == (
+        "Each setting was run again at the best design the search found for its alternative (2 runs each, on seeds the "
+        "search did not use); these are at the starting design (the baseline) instead: widget_line = L00 "
+        f"({NOT_SEARCHED}); widget_line = L01 ({NOT_SEARCHED}); widget_line = L02 ({osearch.WORSE_THAN_START}).")
+
+
+def test_each_start_row_carries_the_kind_of_its_why_where_it_is_made() -> None:
+    block = _block(fixed={"scale": 1.0, "shape": "cup"}, grid={"shape": ["cup", "mug", "bowl"]})
+    base = {"x": 0.0, "y": 0.0}
+    summary = {"cells": [{"cell": {"scale": 1.0, "mesh": 0.5, "shape": s, **base}} for s in ("cup", "mug", "bowl")]}
+    record = {"best": {"design": {"x": 2.0, "y": -1.0}}, "compared": {"levels": [
+        {"level": {"shape": "cup"}, "best": {"design": {"x": 2.0, "y": -1.0}}},
+        {"level": {"shape": "mug"}, "status": osearch.NOT_SEARCHED},
+        {"level": {"shape": "bowl"}, "best": None, "evaluations": 3}]}}
+    _cells, rows, _why = osearch.at_best_plan(summary, record, block)
+    kinds = {r["cell"]["shape"]: r.get("kept") for r in rows}
+    assert kinds == {"cup": None, "mug": "not_searched", "bowl": "none_found"}, kinds
+    # an alternative the time allowed fitted no search of (FI's own end of it, not its words); one with no evaluation
+    # before the time limit; one with no alternative compared at its conditions; a search that found no design at all
+    record["compared"]["levels"][1].update(stopped_because=osearch.NOT_SEARCHED_TIME, not_searched_because="no time")
+    record["compared"]["levels"][2] = {"level": {"shape": "bowl"}, "best": None, "evaluations": 0, "stopped_because": "time"}
+    _cells, rows, _why = osearch.at_best_plan(summary, record, block)
+    assert {r["cell"]["shape"]: r.get("kept") for r in rows} == {"cup": None, "mug": "not_reached", "bowl": "not_reached"}
+    record["compared"]["levels"] = record["compared"]["levels"][:1]
+    _cells, rows, _why = osearch.at_best_plan(summary, record, block)
+    assert {r["cell"]["shape"]: r.get("kept") for r in rows} == {"cup": None, "mug": "no_alternative",
+                                                                 "bowl": "no_alternative"}
+    _cells, rows, _why = osearch.at_best_plan(summary, {"best": None}, block)
+    assert {r.get("kept") for r in rows} == {"no_design"} and rows[0]["why"] == osearch.NO_DESIGN_AT_ALL
+    # the guard that puts a setting back because the best measured worse, and the one for a setting no run reached
+    worse_block = _block(grid={"scale": [1.0]}, objective={"quantity": "f", "direction": "maximise", "unit": "J"})
+    start, best = {"x": 0.0, "y": 0.0}, {"x": 1.5, "y": -0.5}
+    scan = {"cells": [_entry("s1", {"scale": 1.0, **start}, [1.0])]}
+    again = {"cells": [_entry("b1", {"scale": 1.0, **best}, [0.80, 0.80002], se=1e-4)]}
+    row = [{"cell": again["cells"][0]["cell"], "alternative": {}, "design": best, "at": "best"}]
+    assert osearch.keep_start_where_worse(again, scan, row, worse_block)[1][0]["kept"] == "worse"
+    gone = osearch.start_where_none_ran(again, scan, row, worse_block, ["b1"])[1][0]
+    assert gone["kept"] == "time" and gone["why"] == osearch.AT_BEST_NONE_RAN
+    kept = osearch.start_where_none_ran(again, scan, [{**row[0], "at": "start", "why": NOT_SEARCHED,
+                                                       "kept": "not_searched"}], worse_block, ["b1"])[1][0]
+    assert kept["kept"] == "not_searched", "a row already at the start keeps its own kind"
+    other = osearch.start_where_none_ran(again, scan, [{**row[0], "at": "start", "why": "a reason FI has no kind of"}],
+                                         worse_block, ["b1"])[1][0]
+    assert "kept" not in other and other["why"] == "a reason FI has no kind of", "no empty kind is written"

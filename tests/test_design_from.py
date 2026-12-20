@@ -374,8 +374,10 @@ def test_an_fi_drawn_figure_labels_a_watched_result_with_the_record_words() -> N
         assert analysis_figures._short(text) == frame_figure._short(text), text
 
 
-def test_a_free_figure_caption_ends_with_which_design_the_rows_are_at(tmp_path: Path) -> None:
-    from core.engine_base import _figure_caption_text
+def test_a_free_figure_caption_says_nothing_of_the_rows_and_the_study_count_counts_settings(tmp_path: Path) -> None:
+    """A figure the analysis drew has no record of which rows it drew: no line of FI's helper gives it words (the
+    placement itself is tested in test_fi_places_a_free_figure_without_a_sentence_about_the_rows_...). The study's own
+    count (kept for the replay of the other arm) counts the distinct settings stamped at the start."""
 
     (tmp_path / "results").mkdir()
     (tmp_path / "results" / "best_design.json").write_text("{}", encoding="utf-8")
@@ -383,15 +385,16 @@ def test_a_free_figure_caption_ends_with_which_design_the_rows_are_at(tmp_path: 
     (tmp_path / "raw" / "trials.json").write_text(json.dumps({"cells": _cells(["start"] * 3)}), encoding="utf-8")
     (tmp_path / ".fi" / "optimisation").mkdir(parents=True)
     (tmp_path / osearch.AT_BEST_RECORD).write_text(json.dumps({"done": False, "why": "no time was left"}), encoding="utf-8")
-    note = results_by_setting.figure_design_note(tmp_path)
-    assert note.startswith("Each setting is at the starting design (the baseline)") and "no time was left" in note
-    record = {"axes": [{"xlabel": "Scale", "ylabel": "Cost", "series": [{"label": "search", "shows": "yes"}]}]}
-    caption = _figure_caption_text("cost_vs_scale.png", record, n_seeds=None, design=note)
-    assert caption.endswith(note)
+    assert results_by_setting.extreme_line_design(tmp_path, "cost_vs_scale") == "", "no line of FI's helper"
+    assert results_by_setting.study_start_count(tmp_path) == (
+        "In this study, every setting's results are at the starting design (the baseline), as "
+        f"{osearch.LIST_IN_FILE} says.")
+    (tmp_path / "raw" / "trials.json").write_text(json.dumps({"cells": _cells(["start", "best", "best"])}), encoding="utf-8")
+    assert results_by_setting.study_start_count(tmp_path).startswith("In this study, 1 of the 3 settings' results are")
     # known negatives: every row at the best design, or code that read none of the design variables
     for at in ("best", "code"):
         (tmp_path / "raw" / "trials.json").write_text(json.dumps({"cells": _cells([at] * 3)}), encoding="utf-8")
-        assert results_by_setting.figure_design_note(tmp_path) == ""
+        assert results_by_setting.study_start_count(tmp_path) == ""
 
 
 def test_the_coder_is_told_to_copy_the_record_words_and_to_read_the_ledger_level() -> None:
@@ -402,7 +405,8 @@ def test_the_coder_is_told_to_copy_the_record_words_and_to_read_the_ledger_level
     assert "where it could (FI's own tables say which" not in _SEARCH_PROTOCOL
 
 
-def test_fi_places_a_free_figure_with_the_sentence_and_its_own_search_figure_without(tmp_path: Path) -> None:
+def test_fi_places_a_free_figure_with_one_sentence_about_the_study_and_its_own_search_figure_without(
+        tmp_path: Path) -> None:
     from core.engine_base import _place_figures
 
     (tmp_path / "results").mkdir()
@@ -418,7 +422,9 @@ def test_fi_places_a_free_figure_with_the_sentence_and_its_own_search_figure_wit
     draft = "# T\n\n## Results\n\nFigure 1 shows the cost.\n\nFigure 2 shows the search.\n"
     out, _placed, _written = _place_figures(draft, state, root=tmp_path)  # type: ignore[arg-type]
     caption = {name: next(line for line in out.splitlines() if f"](figures/{name})" in line) for name in records}
-    assert "Each setting is at the starting design (the baseline)" in caption["cost_vs_scale.png"]
+    # No record of which rows the free figure drew, so nothing is guessed about them; the one sentence is about the study.
+    assert caption["cost_vs_scale.png"].count("starting design") == 1, caption["cost_vs_scale.png"]
+    assert "In this study, every setting's results are at the starting design" in caption["cost_vs_scale.png"]
     assert "starting design" not in caption["search_progress.png"], "FI's own search figure says what it draws"
 
 
@@ -610,7 +616,7 @@ def test_a_stored_search_study_gets_the_record_words_when_its_paper_is_written(t
         rec, [{"metric": "f", "name": "the cost"}], protocol)
     built = results_by_setting.write(root, protocol)
     assert any(f"at the starting design ({why})" in t.paper_caption for t in built.tables if t.value == "f")
-    assert results_by_setting.figure_design_note(root).startswith("Each setting is at the starting design")
+    assert results_by_setting.design_note(root).startswith("Each setting is at the starting design")
     before = (root / "raw" / "trials.json").read_bytes()
     assert optimise.stamp_stored(root, protocol) is False and (root / "raw" / "trials.json").read_bytes() == before
 

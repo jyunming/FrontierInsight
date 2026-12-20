@@ -323,3 +323,50 @@ def test_the_papers_own_figure_beside_a_citation_is_still_renumbered() -> None:
     sentence = "Figure 3 agrees with [4], unlike Fig. 2 of [5]."
     assert numbers_named(sentence) == {3}
     assert renumber_references(sentence, {3: 1, 1: 3, 2: 2}) == "Figure 1 agrees with [4], unlike Fig. 2 of [5]."
+
+
+# ---- the first sentence of a figure whose panels carry titles and no axis label (core/engine_base.py) -------------------
+
+from core import figure_facts  # noqa: E402
+from core.engine_base import _figure_caption_text  # noqa: E402
+
+
+def _titled(*titles: str, labels: bool = False) -> dict:
+    axes = []
+    for k, title in enumerate(titles):
+        ax = {"title": title, "series": [{"label": "a", "shows": "yes"}], "place": [0.05 + 0.32 * k, 0.1, 0.25, 0.8]}
+        if labels:
+            ax.update(xlabel="Batch", ylabel="Yield")
+        axes.append(ax)
+    return {"axes": axes}
+
+
+def _cap(stem: str, record: dict) -> str:
+    return _figure_caption_text(f"{stem}.png", record, n_seeds=None,
+                                facts={f"{stem}:layout": figure_facts.layout_sentence(record)})
+
+
+def test_titled_panels_with_no_axis_label_open_with_the_layout_said_once() -> None:
+    caption = _cap("fig9_widget_bars", _titled("best found", "starting"))
+    assert caption.startswith('Two panels side by side in one row (left: "best found"; right: "starting").'), caption
+    assert caption.count("Two panels side by side") == 1 and "fig9 widget bars" not in caption
+
+
+def test_a_grid_of_four_titled_panels_keeps_the_file_name_and_its_count() -> None:
+    """Known negative of the stop-gap: more than three panels keep the file's name with their count."""
+    caption = _cap("fig9_widget_bars", _titled("w", "x", "y", "z"))
+    assert caption.startswith("fig9 widget bars (4 panels)."), caption
+
+
+def test_one_titled_panel_keeps_the_file_name() -> None:
+    assert _cap("fig9_widget_bars", _titled("best found")).startswith("fig9 widget bars."), "known negative"
+
+
+def test_untitled_unlabelled_panels_keep_the_file_name() -> None:
+    caption = _cap("fig9_widget_bars", _titled("", ""))
+    assert caption.startswith("fig9 widget bars."), caption
+
+
+def test_panels_with_axis_labels_keep_their_first_sentence() -> None:
+    caption = _cap("fig9_widget_bars", _titled("best found", "starting", labels=True))
+    assert caption.startswith("Yield against Batch."), caption

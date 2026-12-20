@@ -1090,3 +1090,158 @@ def test_an_axis_with_no_readable_x_is_not_judged_and_a_rounded_setting_matches(
     assert drawn_at([{"fixed": {}, "x": ("size", [])}], {"size": 7})
     assert drawn_at([{"fixed": {"load": 0.3333333}, "x": ("", [])}], {"load": 0.33333333})
     assert not drawn_at([{"fixed": {"load": 0.3}, "x": ("", [])}], {"load": 0.31})
+
+
+# ---- which design a free figure shows: said only from FI's own record of what the figure drew ---------------------------
+
+def _widget_search(root: Path, at: str = "start") -> Path:
+    """A widget-yield search study's records: four settings stamped ``at`` (``design_from``), the search's record, and a
+    pass at the best design that did not run. Neutral made-up records."""
+    import json
+
+    from core import optimise_search as osearch
+
+    (root / "results").mkdir(parents=True)
+    (root / "results" / "best_design.json").write_text("{}", encoding="utf-8")
+    (root / "raw").mkdir()
+    cells = []
+    for n in range(1, 5):
+        entry = {"at": at, **({"why": "no time was left"} if at == "start" else {"alternative": {}}), "results": ["yield"]}
+        cells.append({"cell": {"batch": n, "alpha": 0.0, "beta": 0.0}, "key": f"batch={n}", "planned": 1, "ok": 1,
+                      "failed": 0, "metrics": {"yield": {"values": [0.5 * n]}}, osearch.DESIGN_FROM: entry})
+    (root / "raw" / "trials.json").write_text(json.dumps({"cells": cells}), encoding="utf-8")
+    (root / ".fi" / "optimisation").mkdir(parents=True)
+    (root / osearch.AT_BEST_RECORD).write_text(json.dumps({"done": False, "why": "no time was left"}), encoding="utf-8")
+    return root
+
+
+#: A free figure (no record of its drawing calls) of two bar panels titled by the script, with no axis label.
+BARS = "fig9_widget_bars.png"
+BARS_RECORD = {"axes": [{"title": "best found", "series": [{"label": "alpha", "shows": "yes"}]},
+                        {"title": "starting", "series": [{"label": "alpha", "shows": "yes"}]}]}
+BARS_FACTS = {"fig9_widget_bars:layout": 'two panels side by side in one row (left: "best found"; right: "starting")'}
+#: A free figure with axis labels: its first sentence is unchanged.
+CURVE = "widget_yield_vs_batch.png"
+CURVE_RECORD = {"axes": [{"xlabel": "Batch", "ylabel": "Widget yield",
+                          "series": [{"label": "line A", "shows": "yes"}]}]}
+
+
+def _placed(root: Path, names: list[str], records: dict, facts: dict | None = None) -> str:
+    state = {"design": {"figures_planned": names}, "figures": names, "figure_records": records,
+             "quest_root": str(root)}
+    text = "# T\n\n## Results\n\n" + "\n\n".join(f"Figure {k} shows it." for k in range(1, len(names) + 1)) + "\n"
+    return _place_figures(text, state, facts=facts)[0]  # type: ignore[arg-type]
+
+
+def _caption(paper: str, name: str) -> str:
+    line = next(x for x in paper.split("\n") if f"](figures/{name})" in x)
+    return line.split(".** ", 1)[1].rsplit("](figures/", 1)[0]
+
+
+def test_a_free_figure_gets_no_sentence_of_which_design_its_own_rows_are_at(tmp_path: Path) -> None:
+    root = _widget_search(tmp_path)
+    caption = _caption(_placed(root, [BARS], {BARS: BARS_RECORD}, BARS_FACTS), BARS)
+    assert "best design" not in caption, caption
+    assert caption.count("starting design") == 1, "only the one sentence about the study, nothing about its own rows"
+    assert not caption.startswith("fig9 widget bars"), caption
+    assert caption.startswith('Two panels side by side in one row (left: "best found"; right: "starting").'), caption
+    assert caption.count("Two panels side by side") == 1, "the layout sentence is said once"
+
+
+def test_a_free_figure_gives_one_study_count_sentence_with_where_the_list_is(tmp_path: Path) -> None:
+    from core import optimise_search as osearch
+
+    root = _widget_search(tmp_path)
+    caption = _caption(_placed(root, [BARS], {BARS: BARS_RECORD}, BARS_FACTS), BARS)
+    assert caption.count("starting design") == 1, caption
+    assert caption.endswith("In this study, every setting's results are at the starting design (the baseline), as "
+                            f"{osearch.LIST_IN_FILE} says."), "the pass did not run: the note names none, and may give no why"
+    import json
+
+    (root / osearch.AT_BEST_RECORD).write_text(json.dumps({"done": True, "runs": 1, "rows": []}), encoding="utf-8")
+    caption = _caption(_placed(root, [BARS], {BARS: BARS_RECORD}, BARS_FACTS), BARS)
+    assert caption.endswith("In this study, every setting's results are at the starting design (the baseline); each "
+                            f"is named in {osearch.LIST_IN_FILE}."), "the pass ran: its note names each one"
+
+
+def test_a_free_figure_of_a_study_at_the_best_design_is_captioned_as_before(tmp_path: Path) -> None:
+    """Known negative: every row at the best design found, and a figure with axis labels: the caption is unchanged."""
+    root = _widget_search(tmp_path, at="best")
+    caption = _caption(_placed(root, [CURVE], {CURVE: CURVE_RECORD}), CURVE)
+    assert caption == "Widget yield against Batch. It draws line A.", caption
+
+
+def _extreme_figure_records(root: Path, name: str, labels: list[str], groups: dict) -> None:
+    """A free figure's records: one line per label tagged ``fi_extreme:peak_yield`` plus an untagged "mean yield" line,
+    and FI's file of the extremes with ``groups`` for ``peak_yield``."""
+    import json
+
+    from core import figure_facts
+
+    record = {"axes": [{"xlabel": "Batch", "ylabel": "Peak yield", "series": [
+        *({"label": label, "shows": "yes"} for label in labels), {"label": "mean yield", "shows": "yes"}]}]}
+    lines = {"axes": [{"lines": [*({"label": label, "kind": "data", "gid": "fi_extreme:peak_yield"} for label in labels),
+                                 {"label": "mean yield", "kind": "data"}]}]}
+    folder = root / figure_facts.RECORDS_DIR
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / f"{Path(name).stem}.json").write_text(json.dumps(record), encoding="utf-8")
+    (folder / f"{Path(name).stem}.seed0.json").write_text(json.dumps(lines), encoding="utf-8")
+    (root / "raw" / "extremes.json").write_text(json.dumps({"metrics": {"peak_yield": {"kind": "largest",
+                                                                                       "groups": groups}}}),
+                                                encoding="utf-8")
+
+
+START = {"at": "start", "why": "no time was left", "results": ["peak_yield"]}
+BEST = {"at": "best", "alternative": {}, "results": ["peak_yield"]}
+
+
+def _group(where: dict, design_from: dict) -> dict:
+    return {"where": where, "how": "at_least", "value": 1.0, "winner": {"value": 1.0, "design_from": design_from}}
+
+
+def test_a_line_fi_drew_of_a_declared_extreme_says_which_design_its_rows_are_at(tmp_path: Path) -> None:
+    """A free figure whose record holds one line FI's helper drew (tagged ``fi_extreme:<id>``, labelled as the helper
+    labels it): that line gets FI's words of which design its values come from, from FI's own file of the extremes; the
+    untagged line gets none."""
+    root = _widget_search(tmp_path)
+    name = "fig8_widget_peak.png"
+    _extreme_figure_records(root, name, ["peak_yield (at least)"],
+                            {f"batch={n}": _group({"batch": n}, START) for n in (1, 2)})
+    caption = _caption(_placed(root, [name], {name: {"axes": [{"xlabel": "Batch", "ylabel": "Peak yield", "series": [
+        {"label": "peak_yield (at least)", "shows": "yes"}, {"label": "mean yield", "shows": "yes"}]}]}}), name)
+    assert '"peak_yield (at least)" is at the starting design (no time was left).' in caption, caption
+    assert "mean yield is" not in caption and "Each setting is at the starting design" not in caption, caption
+
+
+def test_each_line_fi_drew_of_one_extreme_says_its_own_design(tmp_path: Path) -> None:
+    """Two lines of one declared extreme, one per value of the other setting: each is worded from its own groups (matched
+    by the helper's own label), not from a count over both; a group the line does not draw (no batch) is not counted."""
+    from core import results_by_setting
+
+    root = _widget_search(tmp_path)
+    groups = {f"{line},{n}": _group({"batch": n, "line": line}, BEST if line == "a" else START)
+              for line in ("a", "b") for n in (1, 2)}
+    groups["undrawn"] = _group({"line": "a"}, START)
+    _extreme_figure_records(root, "fig8_widget_peak.png",
+                            ["peak_yield (line=a) (at least)", "peak_yield (line=b) (at least)"], groups)
+    said = results_by_setting.extreme_line_design(root, "fig8_widget_peak")
+    assert said == ('"peak_yield (line=a) (at least)" is at the best design found. "peak_yield (line=b) (at least)" is '
+                    "at the starting design (no time was left)."), said
+    # FI's own figure of the extreme labels each line by the other settings alone: matched the same way
+    _extreme_figure_records(root, "extreme_peak_yield.png", ["line=a (at least)", "line=b (at least)"], groups)
+    said = results_by_setting.extreme_line_design(root, "extreme_peak_yield")
+    assert said.startswith('"line=a (at least)" is at the best design found.'), said
+
+
+def test_lines_of_an_extreme_the_script_labelled_itself_are_worded_together(tmp_path: Path) -> None:
+    """Known limit: a label the script gave the helper matches none of FI's groups, so the words of every group of the id
+    are said once, for those lines together, never as if each line's."""
+    from core import results_by_setting
+
+    root = _widget_search(tmp_path)
+    groups = {f"{line},{n}": _group({"batch": n, "line": line}, BEST if line == "a" else START)
+              for line in ("a", "b") for n in (1, 2)}
+    _extreme_figure_records(root, "fig8_widget_peak.png", ["first line", "second line"], groups)
+    said = results_by_setting.extreme_line_design(root, "fig8_widget_peak")
+    assert said == ('Together, "first line" and "second line": best design found at 2 settings, starting design at '
+                    "2."), said

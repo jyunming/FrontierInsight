@@ -628,7 +628,11 @@ def search_account(quest_root: Path, block: dict[str, Any] | None, best: dict[st
     none_read = bool(names) and len(never) == len(names)
     told_unused = told_own = False
     if at_best_path.is_file():
-        said.append(_search.at_best_says(rec, never))
+        # The count form: the settings at the starting design are counted here and named once, in the note to FI's tables
+        # of every setting (where those tables put it, :func:`core.results_by_setting.list_pointer`).
+        from . import results_by_setting as _rbs
+
+        said.append(_search.at_best_says(rec, never, counted=True, pointer=_rbs.list_pointer(root)))
         told_unused = _search.AT_BEST_NONE_READ in said[-1]
         told_own = _search.AS_SCANNED_OWN in said[-1]  # the runs ignored the design: already said, not again
         rows = [r for r in (rec or {}).get("rows") or [] if isinstance(r, dict)] if (rec or {}).get("done") else []
@@ -829,14 +833,43 @@ def section(quest_root: Path, block: dict[str, Any] | None = None, *, heading_le
                   "the best designs of the alternatives that were searched on their own, with the plan's own variables "
                   "and budget:", ""]
         same_done = False
+        # The alternatives not searched for the same reason, two or more of them, when the note that opens FI's tables of
+        # every setting names each of them (FI's own names in FI's own note): one line that counts them and says where
+        # that note is. Each alternative that was searched keeps its own line, as does one not searched alone.
+        from . import results_by_setting as _rbs
+
+        def _unsearched_why(p: dict[str, Any]) -> str:
+            return str(p.get("not_searched_because") or "its first evaluation also returned no objective")
+
+        unsearched: dict[str, list[dict[str, Any]]] = {}
+        for p in compared:
+            if p.get("status") == "not_searched":
+                unsearched.setdefault(_unsearched_why(p), []).append(p)
+        pointer = ""
+        if any(len(alike) > 1 for alike in unsearched.values()):
+            try:
+                note, pointer = _rbs.design_note(quest_root), _rbs.list_pointer(quest_root)
+            except Exception:  # noqa: BLE001 -- a record FI cannot read keeps one line per alternative, never loses the section
+                note = ""
+            unsearched = {why: alike for why, alike in unsearched.items()
+                          if note and all(any(f"{_search.level_says(q.get('level') or {})} {end}" in note
+                                                  for end in ("(", "at ")) for q in alike)}
+        told: set[str] = set()
         for p in compared:
             name = ", ".join(f"{k} = {v}" for k, v in (p.get("level") or {}).items())
             top = p.get("best") if isinstance(p.get("best"), dict) else None
             text = (f"{quantity} = {_fmt(top.get('objective'))}{u} at {_design(top.get('design'))}" if top
                     else "no design that meets every limit was found")
             if p.get("status") == "not_searched":
-                why = p.get("not_searched_because") or "its first evaluation also returned no objective"
-                lines.append(f"- {name}: not searched, because {why}; {p.get('evaluations')} evaluation(s).")
+                why = _unsearched_why(p)
+                alike = unsearched.get(why) or []
+                if len(alike) < 2:
+                    lines.append(f"- {name}: not searched, because {why}; {p.get('evaluations')} evaluation(s).")
+                elif why not in told:
+                    told.add(why)
+                    lines.append(f"- {len(alike)} alternatives were not searched, each because {why}; "
+                                 f"{sum(int(q.get('evaluations') or 0) for q in alike)} evaluation(s) in all; each is "
+                                 f"named in {pointer}.")
                 continue
             if p.get("same_as"):
                 if not same_done:
