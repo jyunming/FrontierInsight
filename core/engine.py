@@ -113,7 +113,7 @@ from .engine_base import (  # noqa: F401
     _plan_search_mark, _plan_settings, _plan_steps, _planned_figure_order, _plot_scope, _pool_evidence,
     _precision_target_on, _preliminary_reminders, _printed_in_figure, _prose_value, _protocol, _protocol_directive,
     _provider_is_auth_error, _provider_sign_in_advice, _put_back_paper_copies, _quality_report, 
-    _quest_logger, _quote_in_source, _raise_if_required_skills_unusable,
+    _quest_logger, _quote_in_source, _quote_lookup, _quote_parts, _raise_if_required_skills_unusable,
     _random_source_found, _read_a_search_block, _read_figure_records, _read_hit_places,
     _read_json_or_none_path, _read_latex_object, _read_object_keys, _read_primary_figures,
     _readable_json_keys, _reading, _reads_replicate_env, _receipts, _record_anchor,

@@ -220,3 +220,106 @@ def test_the_ledger_names_the_citations_by_the_numbers_of_the_paper_as_delivered
             assert r["label"].startswith("was "), "a citation that was fixed is named as it was before the fix"
             if r.get("new_sentence"):
                 assert r["new_sentence"] in body
+
+
+class ShortFirst(Replies):
+    """The reader's first reply backs [3] with a passage the source has but under the minimum length; asked again, it
+    copies a longer one."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.reader_prompts: list[str] = []
+
+    async def __call__(self, prompt: str, *, node: str = "") -> str:
+        if "**Citation Reader**" in prompt:
+            self.reader_prompts.append(prompt)
+        reply = await super().__call__(prompt, node=node)
+        if "**Citation Reader**" in prompt and len(self.reader_prompts) == 1:
+            reply = reply.replace(json.dumps(ARUNTHONG), json.dumps("linearization"))
+        return reply
+
+
+def test_a_short_passage_the_source_has_is_asked_of_the_reader_once_more_with_a_note_not_sent_to_the_repair(tmp_path: Path) -> None:
+    from core.engine_base import _QUOTE_MIN_CHARS
+
+    eng = _engine(tmp_path)
+    paper = _paper(tmp_path)
+    replies = ShortFirst()
+    _state, out = _run(eng, paper, replies)
+    assert replies.calls[:3] == [eng._review_node("citation_check")] * 2 + ["write.citations"]
+    second = replies.reader_prompts[1]
+    asked = re.findall(r"^(\S+) \| cites \[(\w+)\] \| (.*)$", second, re.M)
+    assert len(asked) == 1 and asked[0][1] == "3", "only the pair whose passage was short is asked again"
+    assert asked[0][2].endswith(" | note: your earlier passage 'linearization' has 13 characters (counted with single "
+                                "spaces, without the dots at its ends)")
+    # the rule that says what the note means is in the second question only: the first reading is asked as before
+    rule = (f"- A line may end with a note naming the passage you gave for it before: FI found that passage in the source, "
+            f"but it is shorter than {_QUOTE_MIN_CHARS} characters. The note does not change how the line is judged; if "
+            f"the line is supported, copy a longer passage (at least {_QUOTE_MIN_CHARS} characters) that states it.\n"
+            f"- When unsure, answer `supported: false`.")
+    assert rule in second
+    assert "your earlier passage" not in replies.reader_prompts[0] and "A line may end with a note" not in replies.reader_prompts[0]
+    assert "or answer supported: false" not in second
+    # the same counts as the run whose reader gave the longer passage at once
+    assert out["citation_check"]["found_unsupported"] == 4 and out["citation_check"]["supported"] == 1
+
+
+# --- a re-ask for a passage too short shows the place that passage is in ------------------------------------------
+
+HELD_LINE = ("In the second series the expansion of the measured level reads h(t) = h0 - kt + kq + o(q), with the correction "
+             "set by the valve geometry, the gauge offset and the sampling interval.")
+HELD = "kq + o(q)"  # in the source, under the minimum length: symbols, no number and no word the sentence has
+NEAR = "Tanks drain with a constant that depends on the outlet and the fill level; the level falls each hour. "
+OTHER = "The pump curve of the inlet and the pipe friction set how fast a reservoir refills between cycles. "
+SHORT_TEXT = ("A made-up tank note.\n\n" + (OTHER * 12 + "\n\n") * 2 + (NEAR * 12 + "\n\n") * 2 + HELD_LINE + "\n\n"
+              + (OTHER * 12 + "\n\n") * 2)
+HELD_SENTENCE = "Tanks drain with a constant that depends on the outlet and the fill level, plus a term of order q [1]."
+OTHER_SENTENCE = ("In the second series the expansion of the measured level has a correction set by the valve geometry, the "
+                  "gauge offset and the sampling interval [1].")
+
+
+def _reader_prompts(tmp_path: Path) -> list[str]:
+    eng = _engine(tmp_path)
+    paper = tmp_path / "paper" / "paper.md"
+    paper.parent.mkdir(parents=True)
+    paper.write_text(f"# A tank\n\n## Introduction\n\n{HELD_SENTENCE} {OTHER_SENTENCE}\n\n## References\n\n"
+                     "1. Anon. A made-up tank note. 2020.\n", encoding="utf-8")
+    prompts: list[str] = []
+
+    async def chat(prompt: str, *, node: str = "") -> str:
+        if "**Citation Reader**" not in prompt:
+            return json.dumps({"fixes": [], "claims": []})
+        prompts.append(prompt)
+        lines = re.findall(r"^(\S+) \| cites \[1\] \| (.*)$", prompt, re.M)
+        out = []
+        for pid, sentence in lines:
+            if sentence.startswith("Tanks") and len(prompts) == 1:
+                out.append({"id": pid, "supported": True, "quote": HELD})
+            else:
+                out.append({"id": pid, "supported": True, "quote": HELD_LINE})
+        return json.dumps({"verdicts": out})
+
+    eng._chat = chat  # type: ignore[assignment,method-assign]
+    literature = [{"content": SHORT_TEXT, "metadata": {
+        "title": "A made-up tank note", "doi": "10.0000/tank.1", "authors": ["Anon"], "year": 2020,
+        "source": "web", "full_text": True}}]
+    state = {"topic": "t", "paper_md": str(paper), "literature": literature,
+             "review": {"verdict": "accept", "must_flag_hits": []}, "iteration": 2}
+    asyncio.run(eng._node_citation_check(state))  # type: ignore[arg-type]
+    return prompts
+
+
+def test_the_second_question_about_a_passage_too_short_shows_the_place_the_source_has_it(tmp_path: Path) -> None:
+    """The reader backed a sentence with a passage too short, taken from a stretch of the source that ANOTHER citing
+    sentence brought into the first window. Asked again about that one sentence alone, the window still holds the
+    stretch: FI's own lookup found the passage there, so FI shows it, instead of ranking the source on the sentence
+    alone (which would leave it out, and the reader could not copy a longer passage of it)."""
+    from core.engine import _CITATION_SOURCE_CHARS, _format_lit_excerpt
+
+    assert len(SHORT_TEXT) > _CITATION_SOURCE_CHARS
+    alone = _format_lit_excerpt(SHORT_TEXT, "A made-up tank note", query=HELD_SENTENCE, budget=_CITATION_SOURCE_CHARS)
+    assert HELD_LINE not in alone, "the fixture: ranked on the re-asked sentence alone, the stretch is left out"
+    prompts = _reader_prompts(tmp_path)
+    assert len(prompts) == 2 and HELD_LINE in prompts[0]
+    assert re.findall(r"^\S+ \| cites \[1\] \| Tanks drain", prompts[1], re.M), "the held pair is asked again"
+    assert HELD_LINE in prompts[1], "the place FI found the short passage in is shown with the second question"

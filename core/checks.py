@@ -1371,7 +1371,8 @@ CHECKS: tuple[Check, ...] = (
           '(the whole sentence for a pair the reader leaves unanswered); only ever adds unsupported'),
     Check('citation_quote_not_in_source', 'core.citation_support', 'post_problem',
           'citation_check', 'own_record', 'strip',
-          "the passage a reader names must be in the source's own text"),
+          "the passage a reader names must be in the source's own text, at least 15 characters (one in it but shorter is "
+          "asked of the reader once more)"),
     Check('citation_reader_judgement', 'core.citation_support', 'check_paper',
           'citation_check', 'model_judge', 'strip',
           'reader (citation_check step) judges each pair; unsupported ones are replaced by another source, '

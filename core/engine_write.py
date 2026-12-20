@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from . import commission as _commission
 from .engine_base import (  # noqa: F401
-    _ANY_HEADING_RE, _REFERENCES_HEADING_LINE_RE,
+    _ANY_HEADING_RE, _REFERENCES_HEADING_LINE_RE, _STATE_TEXT_CHARS,
     Any, Callable, DEFAULT_PAPER_FORMAT, NON_SCIENTIFIC_PAPER_FORMATS, PRELIMINARY_NOTE, Path, QuestState,
     paper_format_with_old_venue,
     SCIENTIFIC_PAPER_FORMATS, _CITATION_SOURCE_CHARS, _CLAIM_EVIDENCE_CHARS, _CLAIM_FAULTS_TAKEN_OUT,
@@ -22,18 +22,19 @@ from .engine_base import (  # noqa: F401
     _finalize_paper_sources_numbered, _finalize_with_numbering, _oracle, _oracle_with_reader_flags, _format_clarify, _format_cross_check, _format_evidence_note,
     _format_lit_excerpt, _format_lit_from_state, cited_numbers, _format_review_for_writer,
     _frozen, _further_reading_block, _grounding_after_trim, _has_full_text, _hit_name,
-    _improve, _is_not_a_paper, _item_content, _labelled_sources, _literature_key, _mark_preliminary, _metric_spec,
+    _improve, _is_not_a_paper, _is_supplied, _item_content, _labelled_sources, _literature_key, _mark_preliminary, _metric_spec,
     _objection_key, _one_line, _optim, _optimise, _optimise_refine, _page_limit_note, _paper_basis,
     _paper_basis_change,
     _paper_facts, _paper_figure_count, _paper_for_prompt, _paper_scope, _paper_sections, _paper_values,
     _claim_numbers_shown, _parse_json_lenient, _passage_names_claim, _passage_stands, _phased, _place_figures, _places_as_placeholders, _figure_numbers, _keep_figure_numbers,
     _number_figures_by_place,
     _plan_settings,
-    _quote_in_source, _raise_if_required_skills_unusable, _read_json_or_none_path, _receipts, _record_claims, _refine,
+    _QUOTE_MIN_CHARS, _quote_in_source, _quote_lookup, _quote_parts,
+    _raise_if_required_skills_unusable, _read_json_or_none_path, _receipts, _record_claims, _refine,
     _refine_count, _refine_round, _reorder_literature, _replicate_result_intervals, _rerun_from,
     _resolve_selected_skills, _results_by_setting, _retractions, _review_items, _review_sends_the_experiment_back,
     _run_facts, _same_statement, _second_impl, _skeleton, _skill_mount_plan, _source_text, _split_figure_readings,
-    _split_run, _stop_power, _strip_outer_fence, _take_out_unpointed, _take_refine_points, _take_refine_why,
+    _split_run, _stop_power, _strip_outer_fence, _supplied_caps, _take_out_unpointed, _take_refine_points, _take_refine_why,
     _topic_req, _trial_table, _trim_further_reading, _unsupported_still_in,
     _web_labels_cited, _words_to_cut, asyncio, build_further_reading, build_references, goal_coverage, json, os,
     paper_patch, paper_trim, pip_failure_summary, re, resolve_page_limit, shutil, web_pages_listed,
@@ -1826,14 +1827,34 @@ class WriteStageMixin:
         for kv in data.get("known_values") or []:
             wanted.setdefault(staged.get(str((kv.get("source") or {}).get("file")), ""), []).append(str(kv.get("passage") or "").strip())
         given: dict[str, str] = {}
-        for label, meta, item in _labelled_sources(literature, audience):
+        raw = [(label, meta, _item_content(item)) for label, meta, item in _labelled_sources(literature, audience)]
+        labelled = [(label, meta, _split_figure_readings(content)[0]) for label, meta, content in raw]
+        # A paper the person supplied is shown to the reader and the repair whole, under the same limits that give it
+        # whole to the plan and the writer (each, and all of the paper's supplied papers together), computed from the
+        # texts each time (no record key). Only when FI holds its whole text: a pinned paper's loader keeps its first
+        # 50,000 characters (core/knowledge.py), and a whole text on disk that cannot be read leaves the state's first
+        # part. A retracted paper may not be cited, so the repair is not handed it whole.
+        supplied = [i for i, (_label, meta, _text) in enumerate(labelled) if _is_supplied(meta)]
+        caps = dict(zip(supplied, _supplied_caps([len(labelled[i][2]) for i in supplied])))
+
+        def held_whole(meta: dict[str, Any], content: str) -> bool:
+            if str(meta.get("source") or "") == "local_paper" or _retractions.is_retracted(meta):
+                return False
+            on_disk = meta.get("full_text_path")
+            if on_disk:
+                return Path(str(on_disk)).is_file()
+            # No whole text on disk: a text of exactly the state's cut is a longer paper whose whole text could not be
+            # written (core.engine_base._literature_entry keeps only its first part then), so it is not the whole paper.
+            return len(content) != _STATE_TEXT_CHARS
+
+        for i, (label, meta, text) in enumerate(labelled):
             given[label] = "\n".join(p for p in wanted.get(Path(str(meta.get("path") or "")).name, []) if p)
-            text, _readings = _split_figure_readings(_item_content(item))
             who = meta.get("authors") or []
             sources[label] = _cs.Source(
                 label=label, title=str(meta.get("title") or ""), text=text, full=_has_full_text(meta),
                 authors=[str(a) for a in (who if isinstance(who, list) else [who])],
-                retracted=_retractions.is_retracted(meta), usable=(not label.startswith("W")) or label in listed)
+                retracted=_retractions.is_retracted(meta), usable=(not label.startswith("W")) or label in listed,
+                flagged=bool(meta.get(_source_text.FLAGS_KEY)), whole_limit=caps.get(i) if held_whole(meta, raw[i][2]) else None)
         own = _cs.OwnNumbers(re.findall(r"\d+(?:\.\d+)?(?:[eE][-+]?\d+)?", " ".join(
             json.dumps(x, default=str) for x in (
                 state.get("result_json"), state.get("result_json_replicates"), state.get("analysis"),
@@ -1843,41 +1864,86 @@ class WriteStageMixin:
         reader_node = self._review_node("citation_check")
         same, reader, _writer_model, _named = self._reader_vs_planner(reader_node, after_call=False, writer="write")
 
-        def passage_block(label: str, sentences: list[str], srcs: dict[str, _cs.Source]) -> str:
+        def passage_block(label: str, sentences: list[str], srcs: dict[str, _cs.Source],
+                          quoted: list[str] | None = None) -> str:
             src = srcs.get(label)
             if src is None:
                 return f"[{label}] (not one of the paper's sources)"
-            head = f"[{label}] {src.title} ({src.kind()})"
+            # a paper shown whole is its full text, whatever quality its record names (an abstract is held to what an
+            # abstract says)
+            head = f"[{label}] {src.title} ({'full text) (whole text' if src.whole() else src.kind()})"
+            if src.flagged:
+                head += " " + _source_text.FLAG_TAG
             if not src.text.strip():
                 return head + "\n(no text of this source was retrieved, so nothing can be quoted from it)"
             first = given.get(label, "")
-            rest = _format_lit_excerpt(src.text, src.title, query=" ".join(sentences),
-                                       budget=max(_CITATION_SOURCE_CHARS - len(first), 0),
-                                       numbers=cited_numbers(sentences)).strip()
+            if src.whole():
+                # the whole text, in order; the commission's passage opens it without taking any of its room
+                rest = _format_lit_excerpt(src.text, src.title, budget=len(src.text)).strip()
+            else:
+                # A passage the reader quoted too briefly is shown where FI's own lookup finds it: the window is ranked
+                # on the sentences asked now, and the stretch it came from may have been brought in by another sentence
+                # before.
+                rest = _format_lit_excerpt(src.text, src.title, query=" ".join(sentences),
+                                           budget=max(_CITATION_SOURCE_CHARS - len(first), 0),
+                                           numbers=cited_numbers(sentences),
+                                           holds=[lambda chunk, q=q: _quote_lookup(q, chunk) != "absent"
+                                                  for q in quoted or []]
+                                           ).strip()
             return head + "\nText:\n" + (first + "\n\n" + rest if first else rest)
 
-        def judge_prompt(asked: list[tuple[str, Any, str]], srcs: dict[str, _cs.Source]) -> str:
+        def short_note(passage: str) -> str:
+            # FI's own lookup found every part of the passage in the source: only its length is missing. What the note
+            # means is the rule agents/citation_check_note.md adds to the prompt.
+            shown = passage if len(passage) <= 120 else passage[:117] + "..."
+            return (f" | note: your earlier passage '{shown}' has {sum(len(p) for p in _quote_parts(passage))} characters "
+                    f"(counted with single spaces, without the dots at its ends)")
+
+        def judge_prompt(asked: list[tuple[str, Any, str]], srcs: dict[str, _cs.Source],
+                         short: dict[str, str] | None = None) -> str:
             by_label: dict[str, list[str]] = {}
-            for _pid, site, label in asked:
+            quoted: dict[str, list[str]] = {}
+            held = short or {}
+            for pid, site, label in asked:
                 by_label.setdefault(label, []).append(site.text)
+                if pid in held:
+                    quoted.setdefault(label, []).append(held[pid])
+            # The rule that explains the note is in the prompt only when a line carries one: a first reading is asked
+            # exactly as before.
+            note_rule = (self._prompts["citation_check_note"].substitute(min_chars=_QUOTE_MIN_CHARS).strip() + "\n"
+                         if held else "")
             return self._prompts["citation_check"].substitute(
-                pairs="\n".join(f"{pid} | cites [{label}] | {' '.join(site.text.split())}" for pid, site, label in asked),
+                note_rule=note_rule,
+                pairs="\n".join(f"{pid} | cites [{label}] | {' '.join(site.text.split())}"
+                                + (short_note(held[pid]) if pid in held else "") for pid, site, label in asked),
                 sources=_source_text.fence("\n\n".join(
-                    passage_block(lb, by_label[lb], srcs)
+                    passage_block(lb, by_label[lb], srcs, quoted.get(lb, []))
                     for lb in sorted(by_label, key=lambda x: (x.startswith("W"), int(x.lstrip("W") or 0))))) or "(none)")
 
         def repair_prompt(targets: list[dict[str, Any]]) -> str:
             items: list[str] = []
+            whole: dict[str, list[str]] = {}  # a cited source shown whole, once, under The sources: the sentences citing it
             for t in targets:
                 lines = [f"Item {t['id']} ({t['kind']}): {' '.join(t['sentence'].split())}"]
                 lines += [f"  not supported: [{lb}] -- {why}" for lb, why in t["why"].items()]
                 if t["kept"]:
                     lines.append("  already supported, keep: " + ", ".join(f"[{x}]" for x in t["kept"]))
+                for lb in t["labels"]:
+                    if lb in sources and sources[lb].whole():
+                        whole.setdefault(lb, []).append(t["sentence"])
+                        lines.append(f"  the whole text of [{lb}] is under The sources")
                 lines += [f"  nearest passage of the retrieved text of [{lb}]: {' '.join(p.split())}" for lb, p in t["cited"]]
                 for lb, p in t["others"]:
                     lines.append(f"  other source [{lb}] {sources[lb].title} ({sources[lb].kind()}): {' '.join(p.split())}")
                 items.append("\n".join(lines))
-            return self._prompts["citation_repair"].substitute(items=_source_text.fence("\n\n".join(items)) or "(none)")
+            shown = "\n\n".join(passage_block(lb, whole[lb], sources)
+                                 for lb in sorted(whole, key=lambda x: (x.startswith("W"), int(x.lstrip("W") or 0))))
+            # The section is there only when a source is shown whole, so a paper with none gets the prompt it got before.
+            return self._prompts["citation_repair"].substitute(
+                items=_source_text.fence("\n\n".join(items)) or "(none)",
+                sources=("\n\n# The sources\n\nWhen an item says \"the whole text of [N] is under The sources\", that "
+                         "source's whole text is below, once, however many items cite it.\n\n" + _source_text.fence(shown))
+                if shown else "")
 
         async def judge(prompt: str) -> str:
             return await self._chat(prompt, node=reader_node)
@@ -1888,6 +1954,7 @@ class WriteStageMixin:
         result = await _cs.check_paper(
             paper, sources, own_numbers=own, quote_ok=_quote_in_source, judge=judge, repair=repair, record=record,
             save=save, judge_prompt=judge_prompt, repair_prompt=repair_prompt,
+            quote_short=lambda quote, text: _quote_lookup(quote, text) == "short", quote_min_chars=_QUOTE_MIN_CHARS,
             claim_unsupported=lambda sentence: any(_same_statement(c, sentence) for c in unsupported_claims))
         final = paper
         new_literature = literature

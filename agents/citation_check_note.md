@@ -1,0 +1,1 @@
+- A line may end with a note naming the passage you gave for it before: FI found that passage in the source, but it is shorter than $min_chars characters. The note does not change how the line is judged; if the line is supported, copy a longer passage (at least $min_chars characters) that states it.

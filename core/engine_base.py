@@ -931,6 +931,7 @@ def _load_prompts() -> dict[str, string.Template]:
         "cross_check_verify",   # CoVe-style second-pass verification
         "claim_check",          # ground each paper claim to evidence
         "citation_check",       # a different model reads every citation against its source's retrieved text
+        "citation_check_note",  # ... and, asked once more for a passage it gave too briefly, the rule that explains the note
         "citation_repair",      # what that reading found unsupported, fixed without a person
         "evidence_gate",        # weigh evidence sufficiency before write
         "figures_pick",         # which of the papers' figures carry values this question can use
@@ -1162,6 +1163,7 @@ def _format_lit_excerpt(
     mode: str = "lexical",
     readings_room: int | None = None,
     numbers: Sequence[str] = (),
+    holds: Sequence[Callable[[str], bool]] = (),
 ) -> str:
     """Excerpt a source's content for a prompt. When ``query`` is given and
     the content exceeds ``budget``, the excerpt is the passages most
@@ -1173,7 +1175,10 @@ def _format_lit_excerpt(
     Also trims the leading-title duplication out of arXiv-style excerpts:
     most loaders set ``content = f"{title}\\n\\n{abstract}"`` so the LLM
     used to see ``[i] Title\\nTitle. abstract...`` and propagated the
-    title-twice pattern into the References section."""
+    title-twice pattern into the References section.
+
+    ``numbers`` and ``holds`` go to :func:`core.passages.select_relevant_excerpt`: passages the excerpt must show first
+    (the numbers the citing sentences write, the stretches a test accepts)."""
     budget = _LIT_EXCERPT_CHARS if budget is None else budget
     # What a model read off the source's figures is excerpted apart from the source's own text and always shown under
     # its label: a passage picked for relevance must never carry a reading without the words saying what it is.
@@ -1186,7 +1191,7 @@ def _format_lit_excerpt(
     def pick(text: str, room: int) -> str:
         if query and len(text) > room:
             from .passages import select_relevant_excerpt
-            return select_relevant_excerpt(text, query, budget_chars=room, mode=mode, numbers=numbers)
+            return select_relevant_excerpt(text, query, budget_chars=room, mode=mode, numbers=numbers, holds=holds)
         return text[:room]
 
     excerpt = pick(content, budget - readings_budget)
@@ -3146,12 +3151,28 @@ def _quote_in_source(quote: str, source: str) -> bool:
     fraction read into two numbers. Planted on stored quotes, every run-together word was accepted, and of 1362 stored
     quotes found, 2 needed an allowance. A quotation the source has only in another layout is not found: the writer
     quotes words the source has as written."""
-    haystack = _normalized_text(source)
+    return _quote_lookup(quote, source) == ""
+
+
+def _quote_parts(quote: str) -> list[str]:
+    """The parts of ``quote`` the lookup looks for, as it measures them: normalized (:func:`_normalized_text`), split at
+    an ellipsis, with the spacing, dots and brackets at their ends set aside."""
     parts = [p.strip(" .,;:[]") for p in re.split(r"\.\.\.", _normalized_text(quote))]
-    parts = [p for p in parts if p]
-    if not parts or sum(len(p) for p in parts) < _QUOTE_MIN_CHARS:
-        return False
-    return all(p in haystack for p in parts)
+    return [p for p in parts if p]
+
+
+def _quote_lookup(quote: str, source: str) -> str:
+    """What the lookup of :func:`_quote_in_source` found: ``""`` (the source has the quote, long enough), ``"short"``
+    (the source has every part, but together they are under :data:`_QUOTE_MIN_CHARS`: the right place, named too
+    briefly to show it) or ``"absent"`` (a part the source does not have, at any length, or no part at all). Only the
+    citation check acts on ``"short"``: it asks its reader once more for a longer passage."""
+    parts = _quote_parts(quote)
+    if not parts:
+        return "absent"
+    haystack = _normalized_text(source)
+    if not all(p in haystack for p in parts):
+        return "absent"
+    return "short" if sum(len(p) for p in parts) < _QUOTE_MIN_CHARS else ""
 
 
 def render_references_marp_slide(refs: list[dict[str, Any]], *, paper_md: str = "") -> str:

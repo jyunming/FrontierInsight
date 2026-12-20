@@ -1029,12 +1029,25 @@ same PR that adds, splits or renames one.
   the label's own part of the sentence, `own_part`: a bracket closes the part before it, a bracket in a list shares the claim
   before it, the text after the last bracket goes to every label, a one-bracket sentence is read whole; a pair this frees that
   the reader leaves unanswered is settled in `check_paper` by `pre_problem(..., whole_sentence=True)`; `check_paper` is the orchestrator over
-  callbacks: ONE reader call, at most one more for pairs it left out, ONE repair call (`cite_other` / `reword` /
-  `drop_citation` / `drop_sentence`, each fix read once more before it stands, `fallback` for anything left), every call counted
+  callbacks: ONE reader call, at most one more for pairs it left out or whose "supported" named a passage the source has
+  but under 15 characters (`quote_short`, from `engine_base._quote_lookup`: `""` / `"short"` / `"absent"`, the answer
+  behind `_quote_in_source`'s yes/no; the passage is held in `record["short"]`, the engine's `judge_prompt(..., short=)`
+  adds a note on that pair's line, the rule `agents/citation_check_note.md` that explains it, and the stretch of the source
+  that holds the passage to that source's window (`select_relevant_excerpt(holds=)`); the second answer is filed whatever
+  it says, and a passage still short is refused by `post_problem` for its length (`quote_min_chars`), not as missing), ONE
+  repair call (`cite_other` / `reword` /
+  `drop_citation` / `drop_sentence`, each fix read once more before it stands, `_judge_fix` keeping the reason a fix is
+  refused in `record["fixes"][id]["refused"]`, `fallback` for anything left), every call counted
   in `.fi/citation_check.json` before it is made; `ledger` / `render_md` write `paper/citations.json` and `paper/CITATIONS.md`).
   Called by `Engine._node_citation_check` (node `citation_check`, on both exits of `review`; the reader is the step
   `citation_check`, falling back to `oracle_review.citations`, i.e. the plan's checks' reader; the repair is `write.citations`;
-  prompts `agents/citation_check.md`, `agents/citation_repair.md`). `Engine._finalize_after_citation_edits` numbers the sources
+  prompts `agents/citation_check.md`, `agents/citation_repair.md`). A supplied paper within the supplied-paper limits
+  (`_supplied_caps`, the plan's and writer's, over all the paper's supplied papers) whose whole text FI holds (not a pinned
+  `local_paper`, not one whose `full_text_path` is gone, not retracted) carries `Source.whole_limit` and is shown whole
+  (`Source.whole()`, headed `(full text) (whole text)`) by the node's `passage_block` to the reader, the verify pass and the
+  repair (the repair's `$sources` section, each source once, and absent when no source is whole); any other source gets the
+  `_CITATION_SOURCE_CHARS` excerpt and the repair the nearest passage. `Source.flagged` puts `source_text.FLAG_TAG` on the
+  header. `Engine._finalize_after_citation_edits` numbers the sources
   again and rebuilds References. Receipt `needs/receipts/citation_check.json` (read by `core/evidence.py`); QUALITY.md lists every citation.
 - `core/review_pairs.py` — one model writes, a different model reviews: each reviewer's own step (`READER_STEP`:
   `oracle_review` / `design_review` / `code_review` / `citation_check`; `node_for` / `Engine._review_node` pick the node a call is made and
