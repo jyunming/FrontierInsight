@@ -13,8 +13,9 @@ contract's entry points, ``core/trial_runner.py``), those names in the module bo
 ``<expression>.get("cell")`` (how the analysis reads a cell out of FI's per-cell record), and names assigned from them.
 FI then follows its own cell, the dict it hands the code, from the entry point and the record (:func:`_provenance`, over
 all the files of one check), through names assigned from it or from a copy of it (``dict(cell)``, ``dict(cell, k=v)``,
-``{**cell, "k": v}``) and calls of the code's own functions and classes (also ``partial(f, cell)`` /
-``executor.submit(f, cell)``), and uses that trace twice:
+``{**cell, "k": v}``) and calls of the code's own functions and classes (also ``functools.partial(f, cell)`` / an
+executor's ``pool.submit(f, cell)``; a ``partial`` or ``submit`` of any other kind is a call like any other), and uses
+that trace twice:
 
 * It drops a read of the name rule only when the read is not reached by anywhere the cell may go (``Provenance.may``):
   a dict the code builds itself (its own constants, with a few values copied from the cell) handed to a parameter
@@ -720,9 +721,59 @@ class _Calls:
         return False
 
 
-#: Calls that hand a function on with its arguments: ``functools.partial(f, a, k=b)`` and ``executor.submit(f, a)`` call ``f``
-#: with those arguments.
-_HANDED_ON = frozenset({"partial", "submit"})
+    def hands_on(self, func: ast.AST, scope: ast.AST) -> bool:
+        """Whether a call of ``func`` in ``scope`` calls its first argument with the rest: ``functools.partial`` through its
+        import (``functools.partial`` after ``import functools``, ``partial`` after ``from functools import partial``), and
+        ``pool.submit`` on a name bound once to a ``concurrent.futures`` executor (``pool = ThreadPoolExecutor(..)``, ``with
+        ProcessPoolExecutor(..) as pool``), each name bound exactly once where the call reads it. Any other ``partial`` or
+        ``submit`` (the code's own function or method of that name, an object of unknown kind) is a call like any other."""
+        if isinstance(func, ast.Name):
+            return self._lookup(func.id, scope) == [("functools", "partial")]
+        if not (isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name)):
+            return False
+        if func.attr == "partial":
+            return self._lookup(func.value.id, scope) == [("functools", None)]
+        return func.attr == "submit" and self._executor(func.value.id, scope)
+
+    def _executor(self, name: str, scope: ast.AST | None) -> bool:
+        """Whether ``name``, where ``scope`` reads it, is bound exactly once, by ``name = <executor>(..)`` or ``with
+        <executor>(..) as name``, in the nearest scope that binds it (:meth:`_executor_class`)."""
+        s = scope
+        while s is not None:
+            if not isinstance(s, ast.ClassDef):
+                got = self.bindings(s, name)
+                if got:
+                    if len(got) != 1 or not isinstance(got[0], ast.Name):
+                        return False
+                    target, value = got[0], None
+                    for n in _own_nodes(s):
+                        if isinstance(n, ast.Assign) and len(n.targets) == 1 and n.targets[0] is target:
+                            value = n.value
+                        elif isinstance(n, ast.AnnAssign) and n.target is target:
+                            value = n.value
+                        elif isinstance(n, ast.withitem) and n.optional_vars is target:
+                            value = n.context_expr
+                    return isinstance(value, ast.Call) and self._executor_class(value.func, s)
+            s = self.owner.get(id(s))
+        return False
+
+    def _executor_class(self, expr: ast.AST, scope: ast.AST) -> bool:
+        """Whether ``expr`` is ``concurrent.futures``' ``ThreadPoolExecutor`` or ``ProcessPoolExecutor`` through its import:
+        the name imported from ``concurrent.futures``, or the attribute of ``concurrent.futures`` imported as a module
+        (``import concurrent.futures [as cf]``, ``from concurrent import futures``)."""
+        if isinstance(expr, ast.Name):
+            return self._lookup(expr.id, scope) in ([("concurrent.futures", c)] for c in _EXECUTORS)
+        if not (isinstance(expr, ast.Attribute) and expr.attr in _EXECUTORS):
+            return False
+        base = expr.value
+        if isinstance(base, ast.Name):
+            return self._lookup(base.id, scope) in ([("concurrent.futures", None)], [("concurrent", "futures")])
+        return (isinstance(base, ast.Attribute) and base.attr == "futures" and isinstance(base.value, ast.Name)
+                and self._lookup(base.value.id, scope) == [("concurrent", None)])
+
+
+#: The executors of ``concurrent.futures`` whose ``submit(f, a)`` calls ``f(a)`` (:meth:`_Calls.hands_on`).
+_EXECUTORS = ("ThreadPoolExecutor", "ProcessPoolExecutor")
 
 
 def _carries(arg: ast.AST, held: set[str], may: bool = False) -> bool:
@@ -783,10 +834,11 @@ def _provenance(trees: dict[str, ast.Module], may: bool = False) -> Provenance:
     and in its per-cell record (``entry["cell"]``). The cell is followed from there through assignments, copies (``dict(c)``,
     ``c.copy()``, ``dict(c, k=v)``, ``{**c, ..}``) and calls across the files, to a fixed point. A call reaches the function
     :class:`_Calls` resolves it to, with its positional and keyword arguments: ``f(..)``, ``mod.f(..)``, ``obj.f(..)`` (less
-    the receiver, :meth:`_Calls.receiver`), a class ``Cls(..)`` as its ``__init__`` (less the receiver), and ``partial(f, ..)`` / ``x.submit(f, ..)`` as
-    ``f(..)``; ``f(*(cell,))`` as ``f(cell)``. A function a call may or may not reach (the call is not resolved for
-    certain), and one handed on as a value with the cell in any other way (``map(f, [cell])``, a thread's ``target``),
-    keeps the name rule (``Provenance.handed_on``). A function called by a string is not followed.
+    the receiver, :meth:`_Calls.receiver`), a class ``Cls(..)`` as its ``__init__`` (less the receiver), and
+    ``functools.partial(f, ..)`` / an executor's ``pool.submit(f, ..)`` (:meth:`_Calls.hands_on`) as ``f(..)``;
+    ``f(*(cell,))`` as ``f(cell)``. A function a call may or may not reach (the call is not resolved for certain), and one
+    handed on as a value with the cell in any other way (``map(f, [cell])``, ``pool.map(f, cells)``, a thread's
+    ``target``), keeps the name rule (``Provenance.handed_on``). A function called by a string is not followed.
 
     ``may`` (see :class:`Provenance`): the cell is followed wherever it may go: also through ``a if c else b`` / ``a or
     b`` and a parameter's default, a name stops holding it only on proof, and when a call that hands on the cell may
@@ -832,7 +884,7 @@ def _provenance(trees: dict[str, ast.Module], may: bool = False) -> Provenance:
                     if not isinstance(call, ast.Call):
                         continue
                     held = grown - other.get(id(call), set())
-                    if _callee(call.func) in _HANDED_ON and call.args and _callee(call.args[0]):
+                    if calls.hands_on(call.func, scope) and call.args and _callee(call.args[0]):
                         call = ast.Call(func=call.args[0], args=list(call.args[1:]), keywords=list(call.keywords))
                     call = ast.Call(func=alias(call.func), args=call.args, keywords=call.keywords)
                     parts = _parts(call)
@@ -875,7 +927,8 @@ def _copy_adds(value: ast.AST) -> set[str]:
     return set()
 
 
-def _own_keys(scope: ast.AST, script: str, provenance: Provenance | None) -> dict[str, set[str]]:
+def _own_keys(scope: ast.AST, script: str, provenance: Provenance | None,
+              module: ast.Module | None = None) -> dict[str, set[str]]:
     """``{name: the names the code gives it itself}`` in ``scope``: a name assigned a copy that adds them (``clone =
     dict(cell, extra=1)``), and a parameter some call hands such a copy (``Provenance.given``). A read of one of them on
     that name is answered by the code, not a setting the study lacks; on any other name (the cell itself) it is judged.
@@ -893,7 +946,7 @@ def _own_keys(scope: ast.AST, script: str, provenance: Provenance | None) -> dic
                 if isinstance(target, ast.Name):
                     out.setdefault(target.id, set()).update(keys)
     if provenance is not None and provenance.may:  # only on proof: the name bound once, its keys never taken away
-        out = {name: keys for name, keys in out.items() if _stable(scope, name, set())}
+        out = {name: keys for name, keys in out.items() if _stable(scope, name, set(), module)}
     return out
 
 
@@ -906,11 +959,11 @@ def _seen_own_keys(tree: ast.Module, script: str, provenance: Provenance | None)
     for node in ast.walk(tree):
         for child in ast.iter_child_nodes(node):
             parent[id(child)] = node
-    out = {id(tree): _own_keys(tree, script, provenance)}
+    out = {id(tree): _own_keys(tree, script, provenance, tree)}
     for node in ast.walk(tree):  # breadth first: an enclosing function before the ones inside it
         if not isinstance(node, _FUNCTIONS):
             continue
-        own = _own_keys(node, script, provenance)
+        own = _own_keys(node, script, provenance, tree)
         up = parent.get(id(node))
         while up is not None and not isinstance(up, _FUNCTIONS):
             up = parent.get(id(up))
@@ -1141,16 +1194,19 @@ def _binding_index(scope: ast.AST) -> dict[str, list[ast.AST]]:
 _READS_ONLY = frozenset({"get", "keys", "values", "items", "copy", "__contains__", "__getitem__"})
 
 
-def _stable(scope: ast.AST, name: str, held: set[str]) -> bool:
+def _stable(scope: ast.AST, name: str, held: set[str], module: ast.Module | None = None) -> bool:
     """Whether ``name``, bound in ``scope``, is bound exactly once (:func:`_bindings`) and never filled, emptied or handed
     on to be changed, wherever it is seen (``scope`` and the functions inside it that do not bind the name themselves).
     Every use must be one of: a read ``name[k]`` / ``k in name`` / ``name.get(k)`` (also ``.keys()``, ``.items()``,
     ``.values()``, ``.copy()``), a loop over it, ``name[k] = v`` and ``name.setdefault(k, v)`` with a literal ``k`` and a
-    ``v`` that names nothing in ``held`` and reads no record cell, and an argument of a call that hands on nothing in
-    ``held`` and no record cell (``print(name)``, ``run(x, name)``; not ``dict.update(name, cell)``). Anything else
-    (``.update``, ``|=``, ``del``, ``.pop``, ``x = name``, a container holding it, a computed key) is not proof."""
+    ``v`` that names nothing in ``held`` and reads no record cell, and a positional argument of a call that does not change
+    it (:func:`_unchanging`: ``len``, ``print``, ``str``, ``repr``, ``isinstance``, ``sorted``, the copies ``list`` /
+    ``dict`` / ``tuple``, ``json.dumps``). Anything else (``.update``, ``|=``, ``del``, ``.pop``, ``x = name``, a
+    container holding it, a computed key, any other call it is handed to: ``load(name)`` may fill it) is not proof.
+    ``module``: the module ``scope`` is in, where a name like ``len`` may be bound again (``scope`` itself when omitted)."""
     if len(_bindings(scope, name)) != 1:
         return False
+    tree = module if module is not None else scope
     parent: dict[int, ast.AST] = {}
     for node in ast.walk(scope):
         for child in ast.iter_child_nodes(node):
@@ -1195,14 +1251,37 @@ def _stable(scope: ast.AST, name: str, held: set[str]) -> bool:
             continue
         if isinstance(up, (ast.For, ast.AsyncFor, ast.comprehension)) and up.iter is node:
             continue
-        holder = up.value if isinstance(up, ast.keyword) else None
-        call = parent.get(id(up)) if holder is node else up
-        if isinstance(call, ast.Call) and (node in call.args or holder is node):
-            others = [a for a in call.args if a is not node] + [k.value for k in call.keywords if k.value is not node]
-            if not cell_in([call.func, *others]):
-                continue
+        if isinstance(up, ast.Call) and node in up.args and _unchanging(up.func, tree):
+            continue
         return False
     return True
+
+
+#: Built-in calls that never change a dict handed to them (``list`` / ``dict`` / ``tuple`` make a new object).
+_UNCHANGING = frozenset({"len", "print", "str", "repr", "isinstance", "sorted", "list", "dict", "tuple"})
+
+
+def _unchanging(func: ast.AST, tree: ast.AST) -> bool:
+    """Whether a call of ``func`` is one of :data:`_UNCHANGING` (a name nothing in ``tree`` binds, so Python's own) or
+    ``json.dumps`` (``json`` bound in ``tree`` only by ``import json``): calls that read a dict handed to them and never
+    add a key to it or take one away."""
+    if isinstance(func, ast.Name):
+        return func.id in _UNCHANGING and not _bound_anywhere(tree, func.id)
+    if not (isinstance(func, ast.Attribute) and func.attr == "dumps" and isinstance(func.value, ast.Name)
+            and func.value.id == "json"):
+        return False
+    found = _bound_anywhere(tree, "json")
+    return bool(found) and all(isinstance(b, ast.Import) and any(a.name == "json" and a.asname in (None, "json")
+                                                                 for a in b.names) for b in found)
+
+
+def _bound_anywhere(tree: ast.AST, name: str) -> list[ast.AST]:
+    """Every node of ``tree``, in any of its scopes, that binds ``name`` (:func:`_bindings` over every scope)."""
+    found = list(_bindings(tree, name))
+    for node in ast.walk(tree):
+        if node is not tree and isinstance(node, (*_FUNCTIONS, ast.ClassDef)):
+            found += _bindings(node, name)
+    return found
 
 
 def _fresh_dict(value: ast.AST, nodes: list[ast.AST]) -> bool:

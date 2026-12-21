@@ -1129,3 +1129,61 @@ def test_a_call_through_a_name_bound_more_than_once_adds_no_read(src: str) -> No
 ], ids=["two-aliases", "table", "by-string", "if-else", "or", "default"])
 def test_a_helper_the_cell_may_reach_keeps_the_name_rules_read(src: str) -> None:
     assert [k for _s, _l, k in _flags({"s.py": src})] == ["ghost_value"]
+
+
+# ---- what a call named partial or submit is, and what a call may do to a dict handed to it --------------------------------
+# A call is read as handing its first argument the rest only when it is functools.partial (through its import) or the
+# submit of an object bound once to a concurrent.futures executor; any other partial / submit keeps the name rule. A dict
+# the module binds once is its own only while no call that may fill it is handed it.
+
+RATE_HELPER = 'def helper(cfg):\n    return cfg.get("rate_hz", 1.0)\n\n'
+
+
+@pytest.mark.parametrize("src", [
+    'def submit(task, cfg):\n    return 1\n\n' + RATE_HELPER + 'def run_cell(cell):\n    return {"y": submit(helper, cell)}\n',
+    'def partial(f, cfg):\n    return lambda: 1\n\n' + RATE_HELPER + 'def run_cell(cell):\n    return {"y": partial(helper, cell)()}\n',
+    'class Queue:\n    def submit(self, f, cfg):\n        return 1\n\n' + RATE_HELPER
+    + 'def run_cell(cell):\n    q = Queue()\n    return {"y": q.submit(helper, cell)}\n',
+    'from mypool import ThreadPoolExecutor\n\n' + RATE_HELPER
+    + 'def run_cell(cell):\n    with ThreadPoolExecutor() as pool:\n        return {"y": pool.submit(helper, cell).result()}\n',
+    'from concurrent.futures import ThreadPoolExecutor\nfrom mypool import Other\n\n' + RATE_HELPER
+    + 'def run_cell(cell, x=0):\n    pool = ThreadPoolExecutor()\n    if x:\n        pool = Other()\n'
+      '    return {"y": pool.submit(helper, cell).result()}\n',
+    'from functools import partial\npartial = lambda f, *a: (lambda: 1)\n\n' + RATE_HELPER
+    + 'def run_cell(cell):\n    return {"y": partial(helper, cell)()}\n',
+    RATE_HELPER + 'def run_cell(cell, queue=None):\n    return {"y": queue.submit(helper, cell)}\n',
+], ids=["own-submit", "own-partial", "own-class-submit", "executor-not-concurrent-futures", "pool-bound-twice",
+        "partial-bound-twice", "unknown-object-submit"])
+def test_a_call_named_partial_or_submit_that_is_not_the_standard_one_hands_nothing_on(src: str) -> None:
+    assert _flags({"s.py": src}) == []
+
+
+@pytest.mark.parametrize("src", [
+    'from functools import partial\n\n' + RATE_HELPER + 'def run_cell(cell):\n    return {"y": partial(helper, cell)()}\n',
+    'import functools\n\n' + RATE_HELPER + 'def run_cell(cell):\n    return {"y": functools.partial(helper, cell)()}\n',
+    'import concurrent.futures as cf\n\n' + RATE_HELPER
+    + 'def run_cell(cell):\n    with cf.ProcessPoolExecutor() as pool:\n        return {"y": pool.submit(helper, cell).result()}\n',
+    'from concurrent.futures import ThreadPoolExecutor\n\n' + RATE_HELPER
+    + 'def run_cell(cell):\n    pool = ThreadPoolExecutor(2)\n    return {"y": pool.submit(helper, cell).result()}\n',
+    'import concurrent.futures\n\n' + RATE_HELPER + 'def run_cell(cell):\n'
+    '    with concurrent.futures.ThreadPoolExecutor() as pool:\n        return {"y": pool.submit(helper, cell).result()}\n',
+], ids=["from-functools", "functools-module", "executor-alias-with", "executor-assigned", "executor-dotted"])
+def test_functools_partial_and_an_executors_submit_hand_the_cell_to_the_function(src: str) -> None:
+    assert [k for _s, _l, k in _flags({"s.py": src})] == ["rate_hz"]
+
+
+@pytest.mark.parametrize("src", [
+    'from store import load\nsettings = {}\nload(settings)\nprint(settings.get("rat", 1.0))\n',
+    'import json\n\ndef fill(d):\n    d.update(json.load(open("r.json"))[0]["cell"])\n\n'
+    'settings = {"rate": 1}\nfill(settings)\nprint(settings["rat"])\n',
+    'from store import load\nsettings = {}\nload(into=settings)\nprint(settings["rat"])\n',
+], ids=["imported-loader", "own-filler", "keyword"])
+def test_the_modules_own_dict_handed_to_a_call_that_may_fill_it_keeps_the_name_rules_read(src: str) -> None:
+    assert [k for _s, _l, k in _flags({"s.py": src})] == ["rat"]
+
+
+def test_the_modules_own_dict_handed_only_to_calls_that_do_not_change_it_is_still_its_own() -> None:
+    src = ('import json\nsettings = {"rate": 1}\nprint(len(settings), str(settings), repr(settings))\n'
+           'print(isinstance(settings, dict), sorted(settings), list(settings), dict(settings), tuple(settings))\n'
+           'print(json.dumps(settings))\nprint(settings["rat"])\n')
+    assert _flags({"s.py": src}) == []
