@@ -638,3 +638,26 @@ def test_statistics_give_a_zero_one_largest_as_a_count_with_no_interval(tmp_path
     assert est["how"] == "count" and est["estimate"] == 0.0, est
     assert est["ci_lower"] is None and est["ci_upper"] is None and "point_picked_on_the_same_data" not in est
     assert est["says"] == "0 (0 in all 2 runs, 2 candidates)", est["says"]
+
+
+def test_statistics_say_a_split_pick_is_one_of_its_candidates(tmp_path: Path) -> None:
+    # four runs at each temperature, each its own design; the run with the largest selection value is picked. The sentence
+    # beside the estimate says it is one candidate of several, as the paper's value does, and the one that returned no
+    # selection value
+    protocol = {"metrics": [{"id": "peak_yield", "kind": "largest", "over": ["run"], "select_by": "pick_value",
+                             **_ESTIMAND_UNIT}], "grid": {"temperature": [300, 350]}}
+    cells = [{"cell": {"temperature": t}, "key": f"temperature={t}",
+              "metrics": {"peak_yield": {"values": [0.9990, 1.0000, 1.0011, 0.9998], "trials": [0, 1, 2, 3]},
+                          "peak_yield_error": {"values": [0.0006] * 4, "trials": [0, 1, 2, 3]},
+                          "peak_yield_design_steps": {"values": [3.0, 4.0, 5.0, 6.0], "trials": [0, 1, 2, 3]},
+                          "pick_value": {"values": [0.2, 0.4, 0.9, None], "trials": [0, 1, 2, 3]}}}
+             for t in (300, 350)]
+    (tmp_path / "raw").mkdir()
+    (tmp_path / "raw" / "trials.json").write_text(json.dumps({"cells": cells}), encoding="utf-8")
+    reps = [{"_seed": 0, "by_temperature": {str(t): {"peak_yield": 1.0011,
+                                                     "peak_yield_values": [0.9990, 1.0000, 1.0011, 0.9998]}
+                                            for t in (300, 350)}}]
+    est = ms.statistics(reps, protocol, quest_root=tmp_path)["estimates"]["peak_yield @ temperature=300"]
+    assert est["how"] == "split" and est["m"] == 4, est
+    assert "the candidate picked on a separate sample, one of 4 candidates, at " in est["says"], est["says"]
+    assert est["says"].endswith("; 1 of the 4 judged candidates returned no selection value"), est["says"]

@@ -529,6 +529,39 @@ def test_a_zero_one_result_0_in_every_run_is_said_as_a_count_not_a_bound_below_0
         assert "at least" not in text and "interval" not in text and "e-1" not in text and "not judged" not in text
 
 
+def test_a_counted_pick_counts_the_candidates_that_returned_no_selection_value_on_its_own_basis():
+    # a count reads no error, so every candidate is in m: "1 of the 3 candidates", never "judged"
+    cells = _zo_cells({100: [0.0, 1.0, 0.0], 200: [0.0, 0.0, 0.0]}, picks={100: [0.9, None, 0.1], 200: [0.9, 0.2, 0.1]})
+    groups = extremes.compute({"cells": cells}, _zo_protocol(select_by="pick_score"))["over_limit"]["groups"]
+    short, full = groups["size=100"], groups["size=200"]
+    assert short["how"] == "count" and short["m"] == 3
+    assert extremes.unselected_words(short) == "1 of the 3 candidates returned no selection value"
+    assert extremes.count_words(short) == ("the candidate picked on `pick_score`: 0 in its one run; 1 in 1 of the group's 3 "
+                                           "runs, 0 in the other 2 (3 candidates); 1 of the 3 candidates returned no "
+                                           "selection value")
+    assert extremes.unselected_words(full) == "" and "selection value" not in extremes.count_words(full)
+    assert extremes.counted_pick(short) and extremes.counted_pick(full)
+    # a split pick keeps its words: pick_words stays empty for a count, whose own words say the pick
+    assert extremes.pick_words(short) == ""
+    # with no select_by the count is the largest, no pick
+    plain = next(iter(extremes.compute({"cells": _zo_cells({100: [0.0, 1.0]})},
+                                       _zo_protocol(sizes=(100,)))["over_limit"]["groups"].values()))
+    assert plain["how"] == "count" and not extremes.counted_pick(plain) and extremes.unselected_words(plain) == ""
+
+
+def test_a_counted_result_of_one_candidate_is_not_said_to_be_a_picked_one():
+    # size 100: a pick of 2 candidates; size 200: one run, so one candidate and no pick (as counted_pick holds)
+    cells = _zo_cells({100: [0.0, 1.0], 200: [0.0]}, picks={100: [0.9, 0.1], 200: [0.5]})
+    groups = extremes.compute({"cells": cells}, _zo_protocol(select_by="pick_score"))["over_limit"]["groups"]
+    two, lone = groups["size=100"], groups["size=200"]
+    assert extremes.counted_pick(two) and not extremes.counted_pick(lone)
+    assert extremes.count_words(two) == ("the candidate picked on `pick_score`: 0 in its one run; 1 in 1 of the group's 2 "
+                                         "runs, 0 in the other 1 (2 candidates)")
+    words = extremes.count_words(lone)
+    assert "picked" not in words and words.endswith("one candidate"), words
+    assert "picked" not in extremes.says(lone)
+
+
 def test_a_zero_one_result_with_some_1s_says_how_many_runs_gave_1():
     got = extremes.compute({"cells": _zo_cells({100: [0.0, 1.0, 0.0], 200: [0.0, 0.0, 1.0]})}, _zo_protocol())["over_limit"]
     one = got["groups"]["size=100"]
@@ -699,3 +732,78 @@ def test_a_setting_where_no_run_gave_a_value_keeps_its_runs_in_the_group_and_the
     both = extremes.union(got)
     assert both["n_missing"] == 2
     assert extremes.count_words(both) == "0 in all 2 runs, 2 candidates; 2 of the 4 runs gave no value"
+
+
+# --- what a split pick of several candidates is, in the words every reader prints beside it ---------------------------
+
+def _picked(picks, designs=(3.0, 4.0, 5.0, 6.0), errors=None):
+    # four runs at one temperature; the run with the largest selection value is picked and measured again on its own sample
+    n = len(picks)
+    metrics = {"peak_yield": _metric([0.9990, 1.0000, 1.0011, 0.9998][:n]),
+               "peak_yield_error": _metric(errors or [0.0006] * n), "pick_value": _metric(picks)}
+    if designs is not None:
+        metrics["peak_yield_design_steps"] = _metric(designs[:n])
+    return _one_group(_protocol(select_by="pick_value"), [_cell({"temperature": 300}, metrics)])
+
+
+def test_pick_words_say_a_split_pick_of_several_candidates_is_one_picked_candidate_and_how_many():
+    four = _picked([0.2, 0.4, 0.9, 0.3])
+    assert four["how"] == "split" and four["m"] == 4 and four["winner"]["runs"] == [2]
+    assert extremes.pick_words(four) == "the candidate picked on a separate sample, one of 4 candidates"
+    assert extremes.unselected_words(four) == ""
+    # runs with no design record are candidates of their own: the words name no design
+    assert extremes.pick_words(_picked([0.2, 0.4, 0.9, 0.3], designs=None)) == (
+        "the candidate picked on a separate sample, one of 4 candidates")
+
+
+def test_pick_words_count_the_judged_candidates_that_returned_no_selection_value():
+    one_short = _picked([0.2, 0.4, 0.9, None])
+    assert one_short["m"] == 4 and one_short["winner"]["runs"] == [2]
+    assert extremes.unselected_words(one_short) == "1 of the 4 judged candidates returned no selection value"
+    assert extremes.pick_words(one_short) == ("the candidate picked on a separate sample, one of 4 candidates; 1 of the 4 "
+                                              "judged candidates returned no selection value")
+    only_one = _picked([None, None, 0.9, None])
+    assert extremes.pick_words(only_one) == ("the candidate picked on a separate sample, one of 4 candidates; 3 of the 4 "
+                                             "judged candidates returned no selection value")
+    # a candidate left out for no recorded error is not judged, so not counted here (unrecorded_words says it, of all 4):
+    # the pick says it is one of the judged ones, so the two totals beside each other count on one basis
+    left_out = _picked([0.2, 0.4, 0.9, None], errors=[0.0006, 0.0006, 0.0006, 0.0])
+    assert left_out["m"] == 3 and extremes.unselected_words(left_out) == ""
+    assert extremes.pick_words(left_out) == "the candidate picked on a separate sample, one of 3 judged candidates"
+    assert extremes.unrecorded_words(left_out) == "1 of 4 candidates had no recorded error and were not judged"
+
+
+def test_pick_words_are_empty_for_one_candidate_a_bound_and_no_value():
+    pooled = _picked([0.2, 0.4, 0.9, 0.3], designs=(3.0, 3.0, 3.0, 3.0))
+    assert pooled["how"] == "split" and pooled["m"] == 1 and extremes.pick_words(pooled) == ""
+    bound = _one_group(_protocol(), [_cell({"temperature": 300}, {"peak_yield": _metric([1.0, 1.4]),
+                                                                    "peak_yield_error": _metric([0.01, 0.01])})])
+    assert bound["how"] == "at_least" and extremes.pick_words(bound) == "" and extremes.unselected_words(bound) == ""
+    none = _one_group(_protocol(select_by="pick_value"), [_cell({"temperature": 300}, {"peak_yield": _metric([7.5, 7.5])})])
+    assert none["how"] is None and extremes.pick_words(none) == ""
+    # an entry read in part (no candidates listed) still says what it is, with no count it cannot make
+    assert extremes.pick_words({"how": "split", "m": 3}) == "the candidate picked on a separate sample, one of 3 candidates"
+    assert extremes.unselected_words({"how": "split", "m": 3}) == ""
+
+
+def test_says_of_a_split_pick_counts_its_candidates_as_pick_words_does():
+    # says() is the sentence of the statistics and of RESULT_JSON: a pick of several says it is one of them, on the same
+    # basis as the paper's values, with the judged candidates that returned no selection value
+    four = _picked([0.2, 0.4, 0.9, 0.3])
+    assert extremes.says(four).startswith("1.001 (95% interval 0.9999 to 1.002): the candidate picked on a separate sample, "
+                                          "one of 4 candidates, at "), extremes.says(four)
+    one_short = _picked([0.2, 0.4, 0.9, None])
+    assert extremes.says(one_short).endswith("; 1 of the 4 judged candidates returned no selection value"), \
+        extremes.says(one_short)
+    assert "one of 4 candidates, at " in extremes.says(one_short)
+    # candidates left out for no recorded error: the pick is one of the judged ones, the left-out ones counted of all
+    left_out = _picked([0.2, None, 0.9, 0.3], errors=[0.0006, 0.0006, 0.0006, 0.0])
+    said = extremes.says(left_out, "peak_yield")
+    assert said.startswith("`peak_yield` 1.001 (95% interval 0.9999 to 1.002): the candidate picked on a separate sample, "
+                           "one of 3 judged candidates, at "), said
+    assert said.endswith("; 1 of the 3 judged candidates returned no selection value; 1 of 4 candidates had no recorded "
+                         "error and were not judged"), said
+    # one candidate (its runs pooled): nothing was picked from several, so the words are as before
+    pooled = _picked([0.2, 0.4, 0.9, 0.3], designs=(3.0, 3.0, 3.0, 3.0))
+    assert pooled["m"] == 1 and "one of" not in extremes.says(pooled)
+    assert ": the candidate picked on a separate sample, at " in extremes.says(pooled), extremes.says(pooled)

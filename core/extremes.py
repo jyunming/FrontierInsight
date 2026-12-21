@@ -22,7 +22,9 @@ candidate is listed, never picked, never separates anything and is not counted a
 **With ``select_by``.** The winner is the candidate with the largest (smallest) value of ``select_by`` (a candidate
 without one cannot win). Its own value, measured on the other sample, is reported with its 95% interval
 (value +- 1.96 x error, ``how: split``). Beside it are named the candidates whose one-sided bound that holds over all m
-candidates at once lies past the winner's interval ("higher, among the designs found").
+candidates at once lies past the winner's interval ("higher, among the designs found"). A pick from two or more
+candidates says, wherever the paper's values, the results table and :func:`says` show it, that it is one candidate picked
+on a separate sample and of how many (:func:`pick_words`), so it never reads as a mean over them.
 
 **Without it.** The value is "at least L" (``how: at_least``; ``at_most`` for a smallest): L is the largest of the
 candidates' one-sided lower bounds v - z_m x error that hold over all of them at once, z_m the normal quantile at
@@ -42,9 +44,10 @@ estimate: the metric's ``range`` is the physical range 0..1 (``physical: true``,
 plan), every value of the record is exactly 0 or 1, and so is every candidate's own value (runs pooled by design record).
 Its value is then the largest (smallest) candidate value, or with ``select_by`` the picked candidate's (the pick reads no
 error), said with how many runs gave it (:func:`count_words`: "0 in all 40 runs, 12 candidates"; beside a split pick,
-the group's count too, and the candidates whose value is past the pick's are its ``beyond``, marked and named as past any
-pick). The runs it counts are those that gave a value; runs of its records that gave none are said beside it ("; 1 of the
-3 runs gave no value"). A count reads no ``<id>_error``: no bound and no interval is built from an error the code was
+the group's count too, the candidates that returned no selection value as for a split pick (:func:`unselected_words`), and
+the candidates whose value is past the pick's are its ``beyond``, marked and named as past any pick). The runs it
+counts are those that gave a value; runs of its records that gave none are said beside it ("; 1 of the 3 runs gave no
+value"). A count reads no ``<id>_error``: no bound and no interval is built from an error the code was
 asked to return, and no candidate is left out for one not recorded. One candidate whose runs disagree (a rate estimated at
 that design) keeps the whole result on the rule above. Not told apart: an estimated probability whose every estimate came
 out exactly 0 or 1 is said by the record the same way. So the count changes the words only: the plan's precision target is
@@ -502,22 +505,72 @@ def count_words(entry):
     """What a counted result's value is (``how: count``), the one text every reader prints beside it: how many runs gave
     it, "0 in all 40 runs, 12 candidates"; beside a split pick the picked candidate's runs and the group's count, so a
     1 elsewhere in the group is never hidden: "the candidate picked on `pick_score`: 0 in all 2 of its runs; 1 in 2 of the
-    group's 8 runs, 0 in the other 6 (3 candidates)". ``""`` for any other entry."""
+    group's 8 runs, 0 in the other 6 (3 candidates)", then the candidates that returned no selection value
+    (:func:`unselected_words`) when there are any. ``""`` for any other entry."""
     if entry.get("how") != "count" or not _finite(entry.get("value")):
         return ""
     m = int(entry.get("m") or 0)
     n, k = int(entry.get("n_runs") or 0), int(entry.get("n_at_value") or 0)
-    picked = entry.get("picked")
-    if not isinstance(picked, dict):
+    if not counted_pick(entry):  # no pick, or one candidate: nothing was picked from several
         return f"{_runs_said(entry['value'], k, n)}, {_candidates_said(m)}" + _missing_said(entry)
+    picked = entry["picked"]
     own = _runs_said(entry["value"], int(picked.get("n_at_value") or 0), int(picked.get("n_runs") or 0), "its")
     group = _runs_said(entry.get("top", entry["value"]), int(entry.get("n_at_top") or 0), n, "the group's")
+    left = unselected_words(entry)
     return (f"the candidate picked on `{entry.get('select_by')}`: {own}; {group} ({_candidates_said(m)})"
-            + _missing_said(entry, "the group's"))
+            + (f"; {left}" if left else "") + _missing_said(entry, "the group's"))
+
+
+def counted_pick(entry):
+    """Whether a counted result's value (``how: count``) is one candidate picked on ``select_by`` from two or more, as a
+    split pick of several is (:func:`pick_words`); its own words say the pick (:func:`count_words`)."""
+    return entry.get("how") == "count" and isinstance(entry.get("picked"), dict) and int(entry.get("m") or 0) >= 2
+
+
+def unselected_words(entry):
+    """The judged candidates of a split pick that returned no selection value (``select_by``), so could not be picked:
+    "1 of the 4 judged candidates returned no selection value"; for a counted pick (:func:`counted_pick`), which reads no
+    error and so counts every candidate in m, "1 of the 3 candidates returned no selection value". ``""`` when there are
+    none, or for any other entry (and for an entry that lists no candidates)."""
+    m = int(entry.get("m") or 0)
+    if entry.get("how") == "count" and isinstance(entry.get("picked"), dict):
+        n = sum(1 for c in entry.get("candidates") or [] if c.get("select") is None)
+        return f"{n} of the {m} candidates returned no selection value" if n else ""
+    if entry.get("how") != "split":
+        return ""
+    n = sum(1 for c in entry.get("candidates") or [] if c.get("se") is not None and c.get("select") is None)
+    return f"{n} of the {m} judged candidates returned no selection value" if n else ""
+
+
+def pick_words(entry):
+    """What a split pick of two or more candidates is, in the words every reader prints beside it: "the candidate picked on
+    a separate sample, one of 4 candidates" (then "; " and :func:`unselected_words` when there are any); ``""`` for one
+    candidate, a bound or no value. ``m`` counts the judged candidates, those with a recorded error; when some candidates
+    were left out for no recorded error the words say "one of m judged candidates", so the count of all candidates that
+    :func:`unrecorded_words` gives beside it never reads as the same group. Without it a picked candidate's value, read with
+    a mean's key, reads as the mean over the candidates."""
+    head = _picked_from(entry)
+    if not head:
+        return ""
+    left = unselected_words(entry)
+    return head + (f"; {left}" if left else "")
+
+
+def _picked_from(entry):
+    """The first part of :func:`pick_words`, "the candidate picked on a separate sample, one of 4 candidates", with no
+    count of the candidates that returned no selection value; ``""`` where :func:`pick_words` is."""
+    m = int(entry.get("m") or 0)
+    if entry.get("how") != "split" or m < 2:
+        return ""
+    judged = "judged " if entry.get("unrecorded") else ""
+    return f"the candidate picked on a separate sample, one of {m} {judged}candidates"
 
 
 def says(entry, ident="", digits=4):
-    """One plain sentence of an entry (for the table, the figure and the paper's notes)."""
+    """One plain sentence of an entry (for the statistics, RESULT_JSON, the figure and the paper's notes). A split pick of
+    two or more candidates is said in :func:`pick_words`' words, with the place of the picked candidate after its count:
+    "the candidate picked on a separate sample, one of 4 candidates, at temperature=300 (run 2); 1 of the 4 judged
+    candidates returned no selection value"."""
     def f(x):
         return f"{x:.{digits}g}" if _finite(x) else "?"
     name = f"`{ident}` " if ident else ""
@@ -526,8 +579,11 @@ def says(entry, ident="", digits=4):
     if entry["how"] == "count":
         return f"{name}{zero_one_text(entry['value'])} ({count_words(entry)})"
     if entry["how"] == "split":
-        text = (f"{name}{f(entry['value'])} (95% interval {f(entry['low'])} to {f(entry['high'])}): the candidate picked "
-                f"on a separate sample, at {place(entry['winner'])}")
+        head = _picked_from(entry) or "the candidate picked on a separate sample"
+        text = (f"{name}{f(entry['value'])} (95% interval {f(entry['low'])} to {f(entry['high'])}): {head}, at "
+                f"{place(entry['winner'])}")
+        if unselected_words(entry):
+            text += "; " + unselected_words(entry)
         if higher_words(entry):
             text += "; " + higher_words(entry, f)
         if unrecorded_words(entry):
