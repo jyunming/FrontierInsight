@@ -39,8 +39,9 @@ CHECKS: tuple[Check, ...] = (
           "then recorded; configured 'stop' but a reading cannot end a quest."),
     Check('grid_keys', 'core.grid_keys', 'problems',
           'execute', 'model_code', 'stop',
-          "Code reads a setting by a name the plan's grid/fixed settings/check cases do not have (cell.get('x', "
-          'default)); repaired up to 2 times, then noted for the paper.'),
+          "Code reads a setting of the dict FI hands the code (followed from the entry point and FI's record) by a "
+          "name the plan's grid/fixed settings/check cases do not have (cell.get('x', default)); repaired up to 2 "
+          'times, then noted for the paper.'),
     Check('static_fixed_run_count', 'core.grid_keys', 'counts',
           'execute', 'model_code', 'repair',
           "A module-level constant naming a trial/run count that differs from the protocol's runs per setting "

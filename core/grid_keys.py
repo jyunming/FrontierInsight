@@ -7,12 +7,37 @@ error anywhere. This reads the code with ``ast`` (it is never run) and finds eve
 not among the names the plan gives: the grid's axes, the settings the plan fixes, and the keys of the cases its
 checks run at.
 
-What is read as "a setting":
+What is read is decided in two steps (:func:`problems`). The start is the name rule, as the check always read: a
+parameter named ``cell`` / ``setting`` / ``settings``, the first parameter of ``run_cell`` / ``run_trial`` (the trial
+contract's entry points, ``core/trial_runner.py``), those names in the module body, ``<expression>["cell"]`` /
+``<expression>.get("cell")`` (how the analysis reads a cell out of FI's per-cell record), and names assigned from them.
+FI then follows its own cell, the dict it hands the code, from the entry point and the record (:func:`_provenance`, over
+all the files of one check), through names assigned from it or from a copy of it (``dict(cell)``, ``dict(cell, k=v)``,
+``{**cell, "k": v}``) and calls of the code's own functions and classes (also ``partial(f, cell)`` /
+``executor.submit(f, cell)``), and uses that trace twice:
 
-* a parameter named ``cell`` / ``setting`` / ``settings`` (or the first parameter of ``run_cell`` / ``run_trial``, the trial
-  contract's entry points, ``core/trial_runner.py``), and a name assigned from one;
-* anything read as ``<expression>["cell"]`` or ``<expression>.get("cell")``: how the analysis reads a cell out of FI's
-  per-cell record.
+* It drops a read of the name rule only when the read is not reached by anywhere the cell may go (``Provenance.may``):
+  a dict the code builds itself (its own constants, with a few values copied from the cell) handed to a parameter
+  called ``settings`` is not FI's cell. Where the cell may go is followed generously (also ``a if c else b``, ``a or
+  b``, a parameter's default; a call of something FI cannot name keeps the name rule for every function), and a name
+  stops holding the cell only on proof: a comprehension's own variable over rows that are not FI's cells, a key a copy
+  adds itself on a name bound exactly once and never emptied (:func:`_stable`), never a name bound twice
+  (``settings = cell`` then ``settings = {..}`` keeps the name rule's read). One exception, kept on purpose: a dict FI
+  cannot trace that IS called ``cell`` / ``setting`` / ``settings`` is still judged when the name read is spelt like a
+  setting the study varies (``settings.get("rat", 1.0)`` beside ``rate``), unless the module binds that name exactly once
+  to a dict of its own and never fills it (:func:`_module_own`). Said plainly, what the drop rests on: that no path FI
+  follows brings the cell to the dict; a path it does not follow (a function's return value, a list or an attribute
+  the cell is stored in) is not seen, and a read through one is dropped like a read of the code's own dict.
+* It adds a read the name rule misses where the cell surely goes (``Provenance.may`` false): a parameter the cell
+  reaches holds it whatever it is called, a call reaching the function :class:`_Calls` resolves through names bound
+  exactly once; a key a copy adds itself is not judged on that copy, a parameter every call hands such a copy, or a
+  closure reading either (:func:`_own_keys`); a name the code gives a dict of its own for certain holds nothing from
+  then on (:func:`_given_other`); a name bound again by a loop over rows that are not FI's cells holds those rows
+  (:func:`_rebound`, :func:`_cells_of`). A function handed on as a value together with the cell in a way FI does not
+  follow (``map(f, [cell])``, ``Thread(target=f, args=(cell,))``), or one a call may or may not reach, keeps the name
+  rule (``Provenance.handed_on``).
+* The repair guard (:func:`substituted`) is handed one file and keeps the name rule: a parameter named ``cell`` /
+  ``setting`` / ``settings`` holds a setting.
 
 A loop or comprehension variable called ``cell`` is not one of these when what it walks is a list the script builds itself from
 its own summaries (``cells.append(result)``, :func:`_fresh_summaries`, a strict allow-list: a list filled only with new dict literals); a list FI supplies, a
@@ -23,7 +48,7 @@ chain of fallbacks (``cell.get("a", cell.get("b", 1.0))`` or ``cell.get("a") or 
 satisfied by any one of them, so a code that accepts several spellings is flagged only when none of them is a name
 the study has. The fields of FI's per-cell record itself (``cell``, ``key``, ``metrics`` ...) are not settings. The check
 is conservative: a read with a fallback value of a name that is like none of the study's settings is an optional setting
-the study never sets, and is left alone; a computed key, ``in`` tests, ``**`` spreads and a setting passed on to a function are not followed.
+the study never sets, and is left alone; a computed key, ``in`` tests, ``**`` spreads and a function called by a string are not followed.
 
 A constant the plan itself defines is not a setting the study lacks. ``cell.get("baseline_rate", 80.0)`` reads a name the grid does
 not have, and its only likeness to the swept ``rate`` is a shared word; when the plan states that very number as the value of that name (a structured field, or one short clause such as
@@ -153,18 +178,70 @@ def _locals(fn: ast.AST) -> set[str]:
     return own - declared
 
 
-def _grown(scope: ast.AST, names: set[str]) -> set[str]:
-    """``names`` with every name ``scope`` assigns from a setting (``c = cell``, ``c = entry["cell"]``) and every loop
-    variable called ``cell`` over anything but the script's own summaries: the names that hold a setting in it."""
+def _grown(scope: ast.AST, names: set[str], copies: bool = True, may: bool = False) -> set[str]:
+    """``names`` with every name ``scope`` assigns from a setting or a copy of one (``c = cell``, ``c = entry["cell"]``;
+    with ``copies`` also ``c = dict(cell, k=v)``, ``c = {**cell, ..}``, and with ``may`` a value that may be the cell,
+    :func:`_carries`) and every loop variable called ``cell`` over anything but the script's own summaries: the names that
+    hold a setting in it. Without ``copies`` it is the name rule's growth, as it always was (``c = cell``, ``dict(cell)``,
+    ``cell.copy()``, a record cell)."""
     names = set(names)
     nodes = sorted(_own_nodes(scope), key=lambda n: (getattr(n, "lineno", 0), getattr(n, "col_offset", 0)))
     for node in nodes:
-        if isinstance(node, ast.Assign) and _setting_like(node.value, names):
+        if isinstance(node, ast.Assign) and (_carries(node.value, names, may) if copies else _setting_like(node.value, names)):
             names.update(t.id for t in node.targets if isinstance(t, ast.Name))
         elif isinstance(node, ast.For) and isinstance(node.target, ast.Name) and node.target.id in SETTING_NAMES:
             if not _fresh_summaries(node.iter, nodes):
                 names.add(node.target.id)
     return names
+
+
+def _given_other(scope: ast.AST, names: set[str]) -> dict[int, set[str]]:
+    """For each node of ``scope``, the names holding a setting that the scope has given something else before it, for
+    certain: a statement of the scope's own body (not inside an ``if``, a loop or a ``try``) that assigns the name a value
+    made without the cell, one that names no setting and reads no record cell (``settings = cell`` then ``settings =
+    {"rate": 1}``; not ``settings = normalise(settings)``). It counts from the statement after; a later statement that
+    may give the name the cell again (assigns it anywhere) or fills it from the cell (``settings.update(cell)``,
+    ``settings["rate"] = cell["rate"]``) ends it."""
+    out: dict[int, set[str]] = {}
+    gone: set[str] = set()
+
+    def from_cell(nodes: list[ast.AST], name: str) -> bool:
+        return any((isinstance(n, ast.Name) and n.id in names and n.id != name) or _is_record_get(n)
+                   for x in nodes for n in ast.walk(x))
+
+    def filled(stmt: ast.stmt) -> set[str]:
+        """The names ``stmt`` fills with something made from the cell."""
+        out_: set[str] = set()
+        for n in ast.walk(stmt):
+            if isinstance(n, (ast.Assign, ast.AugAssign)):
+                for target in (n.targets if isinstance(n, ast.Assign) else [n.target]):
+                    for sub in ast.walk(target):
+                        if (isinstance(sub, ast.Subscript) and isinstance(sub.value, ast.Name)
+                                and from_cell([n.value], sub.value.id)):
+                            out_.add(sub.value.id)
+                if (isinstance(n, ast.AugAssign) and isinstance(n.target, ast.Name)
+                        and from_cell([n.value], n.target.id)):
+                    out_.add(n.target.id)
+            elif (isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and isinstance(n.func.value, ast.Name)
+                  and from_cell([*n.args, *(k.value for k in n.keywords)], n.func.value.id)):
+                out_.add(n.func.value.id)
+        return out_
+
+    for stmt in getattr(scope, "body", []) if not isinstance(scope, ast.Lambda) else []:
+        if gone:
+            for n in ast.walk(stmt):
+                out[id(n)] = set(gone)
+        stored = {n.id for n in ast.walk(stmt) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)}
+        if (isinstance(stmt, (ast.Assign, ast.AnnAssign)) and stmt.value is not None
+                and all(isinstance(x, ast.Name) for x in (stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]))):
+            if any((isinstance(n, ast.Name) and n.id in names) or _is_record_get(n) for n in ast.walk(stmt.value)):
+                gone -= stored
+            else:
+                gone |= stored & names
+        else:
+            gone -= stored
+        gone -= filled(stmt)
+    return out
 
 
 def _given_settings(fn: ast.Lambda, outer: ast.AST, holders: set[str], parent: dict[int, ast.AST]) -> set[str]:
@@ -186,14 +263,727 @@ def _given_settings(fn: ast.Lambda, outer: ast.AST, holders: set[str], parent: d
     return given
 
 
-def _scopes(tree: ast.Module) -> list[tuple[ast.AST, set[str]]]:
+@dataclass(frozen=True)
+class Provenance:
+    """Where FI's cell goes in the code of one check (:func:`_provenance`): the ``(script, line, column, parameter)`` of each
+    function parameter some call hands the cell to, or a copy of it. A function is the one its call reaches
+    (:class:`_Calls`), not every function of that name.
+
+    ``handed_on``: the ``(script, line, column)`` of each function the code hands on as a value in a call that also hands
+    on the cell (``map(f, [cell])``, ``Thread(target=f, args=(cell,))``), and of each function a call that hands on the
+    cell may or may not reach (:meth:`_Calls.reached` not certain): which of its parameters gets the cell, or whether it
+    is called at all, is not in the code FI reads, so its parameters named ``cell`` / ``setting`` / ``settings`` hold the
+    cell (the name rule, kept for these functions only).
+
+    ``by_name``: the parameters named ``cell`` / ``setting`` / ``settings`` and the module body hold a setting too, as
+    under the name rule.
+
+    ``may``: which question the trace answers. ``False`` (the reads FI adds to the name rule's): where the cell surely
+    goes; a name the code gives a dict of its own for certain stops holding it (:func:`_given_other`), and so on.
+    ``True`` (whether a read the name rule makes is FI's cell): wherever the cell may go; a name stops holding it only
+    on proof (a name bound once, never filled: :func:`_stable`; a comprehension's own variable), and a call that may
+    reach a function FI cannot name keeps the name rule for every function (:meth:`_Calls.unbounded`)."""
+
+    holders: frozenset[tuple[str, int, int, str]] = frozenset()
+    handed_on: frozenset[tuple[str, int, int]] = frozenset()
+    by_name: bool = False
+    #: ``(script, line, column, parameter, name)``: a parameter handed a copy of the cell that the code gives ``name``
+    #: itself, by every call that hands it the cell (``helper(dict(cell, extra=1))``, :func:`_own_keys`).
+    given: frozenset[tuple[str, int, int, str, str]] = frozenset()
+    may: bool = False
+
+
+def _where(script: str, fn: ast.AST) -> tuple[str, int, int]:
+    """A function's identity in the code of one check: its script and where its ``def`` starts."""
+    return script, int(getattr(fn, "lineno", 0)), int(getattr(fn, "col_offset", 0))
+
+
+def _callee(func: ast.AST) -> str | None:
+    """The name a call expression calls: ``f`` of ``f(..)``, ``mod.f(..)`` and ``self.f(..)``."""
+    return func.id if isinstance(func, ast.Name) else func.attr if isinstance(func, ast.Attribute) else None
+
+
+def _module_of(script: str) -> str:
+    """``pkg/model.py`` -> ``pkg.model``; ``pkg/__init__.py`` -> ``pkg``."""
+    dotted = script.replace("\\", "/").removesuffix(".py").replace("/", ".")
+    return dotted.removesuffix(".__init__")
+
+
+class _Calls:
+    """The code's own functions and classes, and which of them a call reaches.
+
+    A call is resolved for certain only through names bound exactly once (:meth:`reached`, :func:`_bindings`): a bare
+    ``f(..)`` reaches the ``f`` of the nearest scope that binds the name, when that scope binds it once and with a
+    ``def``, a ``class`` or an import (a nested function, then the functions around it, then its script, then what its
+    ``from m import f`` names in the script that is module ``m``; also ``import f as g``, then ``g(..)``); a name the
+    calling scope binds once, to a function (``g = f``, :func:`_provenance`), calls that function; ``m.f(..)`` after
+    ``import m`` (or ``from pkg import m``) reaches the ``f`` module ``m`` binds once; a method called on its class
+    (``Model.run(..)``), on an object of a known class (``Model().run(..)``, ``obj.run(..)`` after one ``obj =
+    Model(..)``) or on the method's own receiver (``self.run(..)``: that class's ``run``, or the one it inherits, unless
+    a subclass overrides it) reaches that class's method; a class ``Cls(..)`` reaches its ``__init__``. This is not all
+    of Python's lookup: a name bound twice (``def helper`` then ``helper = ...``, an import then ``K = Other``, a
+    ``global`` write), an object of unknown class, a star import, a module that is not one of the code's scripts or a
+    name re-exported by a package is not resolved.
+
+    A call that is not resolved may reach any function whose name the call, an import of it or any binding of it gives
+    (:meth:`_called_names`), or none of the code's: it is not certain (the second value of :meth:`reached`), and FI keeps
+    the name rule for those functions (:func:`_provenance`), as it judged them before the cell was followed. A call of
+    something FI cannot name at all (:meth:`unbounded`) that hands on the cell keeps the name rule for every function."""
+
+    _SCOPES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef, ast.Module)
+
+    def __init__(self, trees: dict[str, ast.Module]) -> None:
+        self.defs: dict[str, list[tuple[str, ast.AST]]] = {}  # every function and method, by name
+        self.classes: dict[str, list[tuple[str, ast.ClassDef]]] = {}
+        self.top: dict[str, set[str]] = {}  # per script: the functions and classes its module body defines
+        self.imports: dict[str, dict[str, tuple[str, str | None]]] = {}  # per script: name -> (module, its name there)
+        self.modules: dict[str, str] = {s: _module_of(s) for s in trees}
+        self.trees = trees
+        self.methods: set[int] = set()  # the functions defined in a class body
+        self.decorated: dict[int, set[str]] = {}  # a method's decorators: staticmethod / classmethod
+        self.owner: dict[int, ast.AST] = {}  # a function, lambda or class -> the scope it is defined in
+        self.class_of: dict[int, ast.ClassDef] = {}  # a method -> its class
+        self.script_of: dict[int, str] = {}
+        #: (scope, name) -> what the scope binds to that name: a function or class defined there, or an import
+        #: ``(module, its name there)`` (``None`` for ``import m``)
+        self.binds: dict[tuple[int, str], list[ast.AST | tuple[str, str | None]]] = {}
+        self._own_locals: dict[int, set[str]] = {}
+        self._bound: dict[int, dict[str, list[ast.AST]]] = {}
+        self._value_of: dict[int, ast.AST] | None = None
+        self._attrs: dict[str, list[ast.AST]] | None = None
+        for script, tree in trees.items():
+            top = self.top.setdefault(script, set())
+            imported = self.imports.setdefault(script, {})
+            stack: list[tuple[ast.AST, ast.AST]] = [(tree, tree)]
+            while stack:
+                node, scope = stack.pop()
+                for child in ast.iter_child_nodes(node):
+                    if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+                        self.owner[id(child)] = scope
+                        self.script_of[id(child)] = script
+                        if not isinstance(child, ast.Lambda):
+                            self.binds.setdefault((id(scope), child.name), []).append(child)
+                            if scope is tree:
+                                top.add(child.name)
+                        if isinstance(child, ast.ClassDef):
+                            self.classes.setdefault(child.name, []).append((script, child))
+                        elif not isinstance(child, ast.Lambda):
+                            self.defs.setdefault(child.name, []).append((script, child))
+                            if isinstance(scope, ast.ClassDef):
+                                self.methods.add(id(child))
+                                self.class_of[id(child)] = scope
+                                self.decorated[id(child)] = {_callee(d) or "" for d in child.decorator_list}
+                        stack.append((child, child))
+                        continue
+                    if isinstance(child, (ast.Import, ast.ImportFrom)):
+                        for a in child.names:
+                            if a.name == "*":
+                                continue
+                            if isinstance(child, ast.Import):
+                                bound, entry = a.asname or a.name.split(".")[0], (a.name if a.asname else a.name.split(".")[0], None)
+                            else:
+                                bound, entry = a.asname or a.name, (child.module or "", a.name)
+                            imported[bound] = entry
+                            self.binds.setdefault((id(scope), bound), []).append(entry)
+                    stack.append((child, scope))
+
+    def _scripts(self, module: str) -> set[str]:
+        """The scripts that are module ``module`` (``pkg.model`` is ``pkg/model.py``, also under a folder above it)."""
+        return {s for s, m in self.modules.items() if module and (m == module or m.endswith("." + module))}
+
+    def _narrowed(self, script: str, func: ast.AST) -> set[str] | None:
+        """The scripts the function a call names is defined in, when the code says; ``None``: any script."""
+        if isinstance(func, ast.Name):
+            if func.id in self.top.get(script, set()):
+                return {script}
+            module, name = self.imports.get(script, {}).get(func.id, ("", None))
+            return self._scripts(module) if name is not None else None
+        if isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name):
+            module, name = self.imports.get(script, {}).get(func.value.id, ("", None))
+            if name is None:
+                return self._scripts(module) or None
+            return self._scripts(f"{module}.{name}" if module else name) or None
+        return None
+
+    def receiver(self, func: ast.AST, fn: ast.AST, ctor: bool, scope: ast.AST | None = None) -> bool:
+        """Whether Python hands the function's first parameter the object itself (the receiver), whatever the parameter is
+        called: a constructor's ``__init__``, a class method, and a method called on an object (``obj.run(..)``, also
+        ``self.run(..)``); not a static method, a plain function, or a method called on its class (``Model.run(obj, ..)``,
+        which hands the receiver as its first argument; the class also under another name, ``K.run(..)`` after ``from m
+        import Model as K``, when ``scope`` is given)."""
+        if ctor:
+            return True
+        if id(fn) not in self.methods or "staticmethod" in self.decorated.get(id(fn), set()):
+            return False
+        if "classmethod" in self.decorated.get(id(fn), set()):
+            return True
+        if not isinstance(func, ast.Attribute):
+            return True
+        on_class = isinstance(func.value, ast.Name) and func.value.id in self.classes
+        return not (on_class or (scope is not None and self._class(func.value, scope) is not None))
+
+    # ---- resolution by structure -----------------------------------------------------------------------------------------
+
+    def _locals_of(self, scope: ast.AST) -> set[str]:
+        if id(scope) not in self._own_locals:
+            self._own_locals[id(scope)] = _locals(scope)
+        return self._own_locals[id(scope)]
+
+    def _once(self, scope: ast.AST, name: str) -> bool:
+        """Whether ``scope`` binds ``name`` exactly once, in any way (:func:`_bindings`)."""
+        return len(self.bindings(scope, name)) == 1
+
+    def bindings(self, scope: ast.AST, name: str) -> list[ast.AST]:
+        """:func:`_bindings`, kept for the life of this object."""
+        if id(scope) not in self._bound:
+            self._bound[id(scope)] = _binding_index(scope)
+        return self._bound[id(scope)].get(name, [])
+
+    def _lookup(self, name: str, scope: ast.AST | None) -> list[ast.AST | tuple[str, str | None]] | None:
+        """What ``name`` is where ``scope`` reads it: the binding of the nearest scope around it that binds the name, when
+        that scope binds it exactly once and with a ``def``, a ``class`` or an import (a class body is not seen from its
+        methods). ``None`` when the nearest scope that binds it does so in another way (a parameter, an assignment, a
+        loop) or more than once (``def helper`` then ``helper = ...``, an import then an assignment), or nothing binds it."""
+        s = scope
+        while s is not None:
+            if not isinstance(s, ast.ClassDef):
+                got = self.binds.get((id(s), name))
+                if got:
+                    return got if self._once(s, name) else None
+                if not isinstance(s, ast.Module) and name in self._locals_of(s):
+                    return None
+            s = self.owner.get(id(s))
+        return None
+
+    def _module_binds(self, module: str, name: str) -> list[ast.AST | tuple[str, str | None]] | None:
+        """What the module body of the script that is ``module`` binds to ``name``; ``None`` when that is not one script."""
+        scripts = self._scripts(module)
+        if len(scripts) != 1:
+            return None
+        tree = self.trees[next(iter(scripts))]
+        got = self.binds.get((id(tree), name), [])
+        return got if not got or self._once(tree, name) else None
+
+    def _targets(self, bound: list[ast.AST | tuple[str, str | None]] | None, attr: str | None = None,
+                 depth: int = 0) -> tuple[list[tuple[str, ast.AST, bool]], bool] | None:
+        """The functions a call of what ``bound`` holds reaches (of its attribute ``attr`` when given), and whether that is
+        certain; ``None``: the code does not say."""
+        if not bound or len(bound) != 1 or depth > 2:
+            return None
+        one = bound[0]
+        if isinstance(one, tuple):  # an import
+            module, name = one
+            if name is None:  # ``import m`` then ``m.attr(..)``
+                return self._targets(self._module_binds(module, attr), None, depth + 1) if attr else None
+            if attr:  # ``from pkg import m`` then ``m.attr(..)``: m is a module, or a class of pkg
+                inner = self._module_binds(f"{module}.{name}" if module else name, attr)
+                if inner is not None:
+                    return self._targets(inner, None, depth + 1)
+                return self._targets(self._module_binds(module, name), attr, depth + 1)
+            return self._targets(self._module_binds(module, name), None, depth + 1)
+        if isinstance(one, ast.ClassDef):
+            return self._method(one, attr, overrides=False) if attr else self._method(one, "__init__", overrides=False, ctor=True)
+        if attr is None and isinstance(one, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            return [(self.script_of[id(one)], one, False)], True
+        return None
+
+    def _bases(self, cls: ast.ClassDef) -> tuple[list[ast.ClassDef], bool]:
+        """The code's classes ``cls`` names as its bases, and whether each base name is one class (or none of the code's)."""
+        out: list[ast.ClassDef] = []
+        sure = True
+        for b in cls.bases:
+            name = b.id if isinstance(b, ast.Name) else b.attr if isinstance(b, ast.Attribute) else None
+            found = [c for _s, c in self.classes.get(name or "", [])]
+            sure = sure and len(found) <= 1
+            out.extend(found)
+        return out, sure
+
+    def _find(self, cls: ast.ClassDef, name: str, seen: set[int]) -> tuple[list[ast.AST], bool]:
+        """The method ``name`` of ``cls``, its own or the first base's that has one; and whether that is certain."""
+        if id(cls) in seen:
+            return [], True
+        seen.add(id(cls))
+        own = [m for m in cls.body if isinstance(m, (ast.FunctionDef, ast.AsyncFunctionDef)) and m.name == name]
+        if own:
+            return own, self._once(cls, name)
+        bases, sure = self._bases(cls)
+        for base in bases:
+            got, ok = self._find(base, name, seen)
+            if got:
+                return got, ok and sure
+        return [], sure
+
+    def _method(self, cls: ast.ClassDef, name: str, overrides: bool,
+                ctor: bool = False) -> tuple[list[tuple[str, ast.AST, bool]], bool] | None:
+        """The method ``name`` a call on ``cls`` (or, with ``overrides``, on an object that may be of a subclass of it)
+        reaches. ``ctor``: the class itself is called (``Cls(..)``), which calls its ``__init__``; a class without one in
+        the code reaches none. ``Cls.__init__(obj, ..)`` is a call of a method on its class, not a constructor."""
+        found, sure = self._find(cls, name, set())
+        if overrides:
+            todo, seen = [cls.name], {cls.name}
+            while todo:
+                parent = todo.pop()
+                for _s, sub in (x for xs in self.classes.values() for x in xs):
+                    names = {b.id if isinstance(b, ast.Name) else b.attr if isinstance(b, ast.Attribute) else "" for b in sub.bases}
+                    if parent in names and sub.name not in seen:
+                        seen.add(sub.name)
+                        todo.append(sub.name)
+                        found += [m for m in sub.body if isinstance(m, (ast.FunctionDef, ast.AsyncFunctionDef)) and m.name == name]
+        if not found:
+            return ([], sure) if ctor else None
+        return [(self.script_of[id(m)], m, ctor) for m in found], sure and len(found) == 1
+
+    def _class(self, expr: ast.AST, scope: ast.AST | None) -> ast.ClassDef | None:
+        """The one class of the code that ``expr`` names where ``scope`` reads it (``Model``, ``mod.Model``)."""
+        if isinstance(expr, ast.Name):
+            bound = self._lookup(expr.id, scope)
+        elif isinstance(expr, ast.Attribute) and isinstance(expr.value, ast.Name):
+            outer = self._lookup(expr.value.id, scope)
+            if not outer or len(outer) != 1 or not isinstance(outer[0], tuple):
+                return None
+            module, name = outer[0]
+            bound = self._module_binds(module if name is None else (f"{module}.{name}" if module else name), expr.attr)
+        else:
+            return None
+        for _hop in range(3):  # ``from m import Model``, followed a few hops (two scripts may import it from each other)
+            if not (bound and len(bound) == 1 and isinstance(bound[0], tuple)):
+                break
+            module, name = bound[0]
+            bound = self._module_binds(module, name) if name is not None else None
+        return bound[0] if bound and len(bound) == 1 and isinstance(bound[0], ast.ClassDef) else None
+
+    def _instance_of(self, name: str, scope: ast.AST | None) -> tuple[ast.ClassDef, bool] | None:
+        """The class of the object ``name`` holds where ``scope`` reads it, and whether a subclass may stand in: the
+        method's own receiver (``self`` / ``cls``; a subclass may override), or a name the scope assigns once an object of
+        a known class (``obj = Model(..)``; exactly that class)."""
+        s = scope
+        while isinstance(s, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+            if name in self._locals_of(s):
+                if name in _params(s):
+                    params = [a.arg for a in (*s.args.posonlyargs, *s.args.args)]
+                    cls = self.class_of.get(id(s))
+                    if (cls is not None and params and params[0] == name
+                            and "staticmethod" not in self.decorated.get(id(s), set())):
+                        return cls, True
+                    return None
+                got = _assignments_of(name, _own_nodes(s))
+                if got and len(got) == 1 and isinstance(got[0], ast.Call) and self._once(s, name):
+                    cls = self._class(got[0].func, s)
+                    return (cls, False) if cls is not None else None
+                return None
+            s = self.owner.get(id(s))
+            while isinstance(s, ast.ClassDef):
+                s = self.owner.get(id(s))
+        return None
+
+    def _resolve(self, func: ast.AST, scope: ast.AST | None) -> tuple[list[tuple[str, ast.AST, bool]], bool] | None:
+        if isinstance(func, ast.Name):
+            return self._targets(self._lookup(func.id, scope))
+        if not isinstance(func, ast.Attribute):
+            return None
+        value = func.value
+        if isinstance(value, ast.Call):  # ``Model(..).run(..)``
+            cls = self._class(value.func, scope)
+            return self._method(cls, func.attr, overrides=False) if cls is not None else None
+        if not isinstance(value, ast.Name):
+            return None
+        bound = self._lookup(value.id, scope)
+        if bound:  # ``Model.run(..)``, ``m.f(..)``
+            return self._targets(bound, func.attr)
+        held = self._instance_of(value.id, scope)
+        if held is not None:  # ``self.run(..)``, ``obj.run(..)``
+            return self._method(held[0], func.attr, overrides=held[1])
+        return None
+
+    def reached(self, script: str, func: ast.AST,
+                scope: ast.AST | None = None) -> tuple[list[tuple[str, ast.AST, bool]], bool]:
+        """``(script, function, is a constructor's __init__)`` for each function of the code a call of ``func`` in ``scope``
+        reaches, and whether that is certain. Not certain: every function of that name in the code (narrowed to the
+        script the call names when it says one), any of which may or may not be the one called."""
+        resolved = self._resolve(func, scope) if scope is not None else None
+        if resolved is not None:
+            return resolved
+        name = _callee(func)
+        if not name:
+            return [], True
+        names = self._called_names(script, func, scope)
+        found = [(s, fn, False) for n in names for s, fn in self.defs.get(n, [])
+                 if not isinstance(func, ast.Name) or id(fn) not in self.methods]
+        found += [(s, m, True) for n in names for s, c in self.classes.get(n, []) for m in c.body
+                  if isinstance(m, (ast.FunctionDef, ast.AsyncFunctionDef)) and m.name == "__init__"]
+        if len(names) == 1:  # only the name the call says: narrowed to the script it names, when it says one
+            where = self._narrowed(script, func)
+            found = [f for f in found if where is None or f[0] in where] or found
+        return found, False
+
+    def _bound_values(self, name: str, scope: ast.AST | None) -> list[ast.AST] | None:
+        """The bindings of ``name`` in the nearest scope around ``scope`` that binds it (``[]``: none does, a built-in or
+        a name of the module that is read in it); ``None`` when that is not known."""
+        s = scope
+        while s is not None:
+            if not isinstance(s, ast.ClassDef):
+                got = self.bindings(s, name)
+                if got:
+                    return got
+            s = self.owner.get(id(s))
+        return []
+
+    def _called_names(self, script: str, func: ast.AST, scope: ast.AST | None) -> set[str]:
+        """The names of the code's functions and classes a call of ``func`` that is not resolved for certain may reach:
+        the name the call says, the name an import of it gives (``from m import f as g``: ``f``), and the names of what
+        any binding of it is assigned (``f = a`` and ``f = b``: ``a`` and ``b``), a few steps on; for a method, also the
+        names of what any ``obj.<name> = f`` or class-body ``<name> = f`` assigns."""
+        name = _callee(func) or ""
+        names, todo = {name}, [(func, scope, 0)]
+        while todo:
+            expr, at, depth = todo.pop()
+            if depth > 3:
+                continue
+            if isinstance(expr, ast.Name):
+                for b in (self._bound_values(expr.id, at) or []) if at is not None else []:
+                    if isinstance(b, (ast.Import, ast.ImportFrom)):
+                        names |= {a.name.split(".")[-1] for a in b.names if (a.asname or a.name) == expr.id}
+                    elif isinstance(b, ast.Name):
+                        up = self._assigned_value(b)
+                        if isinstance(up, (ast.Name, ast.Attribute)) and _callee(up):
+                            names.add(_callee(up) or "")
+                            todo.append((up, at, depth + 1))
+                imported = self.imports.get(script, {}).get(expr.id, ("", None))[1]
+                if imported and expr.id not in self.top.get(script, set()):
+                    names.add(imported)
+            elif isinstance(expr, ast.Attribute):
+                for value in self._attr_values(expr.attr):
+                    if isinstance(value, (ast.Name, ast.Attribute)) and _callee(value):
+                        names.add(_callee(value) or "")
+        names.discard("")
+        return names
+
+    def _assigned_value(self, target: ast.Name) -> ast.AST | None:
+        """The value a plain assignment gives the name ``target`` (``None``: it is bound some other way)."""
+        if self._value_of is None:
+            self._value_of = {}
+            for tree in self.trees.values():
+                for node in ast.walk(tree):
+                    if isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value is not None:
+                        for t in (node.targets if isinstance(node, ast.Assign) else [node.target]):
+                            if isinstance(t, ast.Name):
+                                self._value_of[id(t)] = node.value
+        return self._value_of.get(id(target))
+
+    def _attr_values(self, attr: str) -> list[ast.AST]:
+        """What the code assigns to an attribute or a class-body name ``attr`` anywhere (``obj.run = f``, ``run = f``)."""
+        if self._attrs is None:
+            self._attrs = {}
+            for tree in self.trees.values():
+                for node in ast.walk(tree):
+                    if isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value is not None:
+                        for t in (node.targets if isinstance(node, ast.Assign) else [node.target]):
+                            if isinstance(t, ast.Attribute):
+                                self._attrs.setdefault(t.attr, []).append(node.value)
+                    elif isinstance(node, ast.ClassDef):
+                        for st in node.body:
+                            if isinstance(st, ast.Assign):
+                                for t in st.targets:
+                                    if isinstance(t, ast.Name):
+                                        self._attrs.setdefault(t.id, []).append(st.value)
+        return self._attrs.get(attr, [])
+
+    def unbounded(self, func: ast.AST, scope: ast.AST | None) -> bool:
+        """Whether a call of ``func`` may reach a function of the code that FI cannot name: the called thing is not a name
+        or an attribute (``table[k](..)``, ``make()(..)``, ``getattr(m, s)(..)``), or a name bound in some way other than a
+        ``def``, a ``class``, an import or an assignment of another name (a parameter, a loop variable, the result of a
+        call: ``fn(cell)`` after ``fn = make()``). A method call ``obj.run(..)`` is bounded by its name."""
+        if isinstance(func, ast.Attribute):
+            return False
+        if isinstance(func, ast.Lambda):
+            return False
+        if not isinstance(func, ast.Name):
+            return True
+        seen: set[int] = set()
+        todo: list[tuple[ast.Name, ast.AST | None]] = [(func, scope)]
+        while todo:
+            expr, at = todo.pop()
+            for b in self._bound_values(expr.id, at) or []:
+                if id(b) in seen:
+                    continue
+                seen.add(id(b))
+                if isinstance(b, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Import, ast.ImportFrom)):
+                    continue
+                if isinstance(b, ast.Name):
+                    value = self._assigned_value(b)
+                    if isinstance(value, ast.Name):
+                        todo.append((value, at))
+                        continue
+                    if isinstance(value, (ast.Attribute, ast.Lambda)):
+                        continue
+                return True
+        return False
+
+
+#: Calls that hand a function on with its arguments: ``functools.partial(f, a, k=b)`` and ``executor.submit(f, a)`` call ``f``
+#: with those arguments.
+_HANDED_ON = frozenset({"partial", "submit"})
+
+
+def _carries(arg: ast.AST, held: set[str], may: bool = False) -> bool:
+    """Whether a call argument hands on FI's cell or a copy of it, also with settings added (``dict(cell, k=v)``,
+    ``{**cell, "k": v}``). With ``may``, also a value that is the cell on some path: either side of ``a if c else b``, any
+    operand of ``a or b`` / ``a and b``, the value of ``(x := cell)``."""
+    if _setting_like(arg, held):
+        return True
+    if may:
+        if isinstance(arg, ast.IfExp):
+            return _carries(arg.body, held, may) or _carries(arg.orelse, held, may)
+        if isinstance(arg, ast.BoolOp):
+            return any(_carries(v, held, may) for v in arg.values)
+        if isinstance(arg, ast.NamedExpr):
+            return _carries(arg.value, held, may)
+    if (isinstance(arg, ast.Call) and isinstance(arg.func, ast.Name) and arg.func.id == "dict" and len(arg.args) == 1
+            and _setting_like(arg.args[0], held)):
+        return True
+    return isinstance(arg, ast.Dict) and any(k is None and _setting_like(v, held) for k, v in zip(arg.keys, arg.values))
+
+
+def _parts(call: ast.Call) -> list[ast.AST]:
+    """What a call hands on: its arguments and keyword values, and the items of a list, tuple, set or dict written out
+    among them (``map(f, [cell])``, ``Thread(target=f, args=(cell,))``), at any depth."""
+    out: list[ast.AST] = []
+    stack = [*call.args, *(k.value for k in call.keywords)]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, ast.Starred):
+            stack.append(node.value)
+            continue
+        out.append(node)
+        if isinstance(node, (ast.List, ast.Tuple, ast.Set)):
+            stack.extend(node.elts)
+        elif isinstance(node, ast.Dict):
+            stack.extend(v for v in node.values if v is not None)
+    return out
+
+
+def _positional(call: ast.Call) -> list[ast.AST | None]:
+    """A call's positional arguments, with ``*(a, b)`` / ``*[a, b]`` written out; ``None`` stands for the arguments
+    after any other ``*x``, whose places FI cannot tell."""
+    out: list[ast.AST | None] = []
+    for a in call.args:
+        if isinstance(a, ast.Starred) and isinstance(a.value, (ast.List, ast.Tuple)):
+            out.extend(a.value.elts)
+        elif isinstance(a, ast.Starred):
+            return [*out, None]
+        else:
+            out.append(a)
+    return out
+
+
+def _provenance(trees: dict[str, ast.Module], may: bool = False) -> Provenance:
+    """Which function parameters FI's cell reaches in the code (``{script: parsed tree}``), whatever they are called.
+
+    FI hands the code its cell in two ways only: as the first parameter of the trial contract's entry points (``ENTRIES``)
+    and in its per-cell record (``entry["cell"]``). The cell is followed from there through assignments, copies (``dict(c)``,
+    ``c.copy()``, ``dict(c, k=v)``, ``{**c, ..}``) and calls across the files, to a fixed point. A call reaches the function
+    :class:`_Calls` resolves it to, with its positional and keyword arguments: ``f(..)``, ``mod.f(..)``, ``obj.f(..)`` (less
+    the receiver, :meth:`_Calls.receiver`), a class ``Cls(..)`` as its ``__init__`` (less the receiver), and ``partial(f, ..)`` / ``x.submit(f, ..)`` as
+    ``f(..)``; ``f(*(cell,))`` as ``f(cell)``. A function a call may or may not reach (the call is not resolved for
+    certain), and one handed on as a value with the cell in any other way (``map(f, [cell])``, a thread's ``target``),
+    keeps the name rule (``Provenance.handed_on``). A function called by a string is not followed.
+
+    ``may`` (see :class:`Provenance`): the cell is followed wherever it may go: also through ``a if c else b`` / ``a or
+    b`` and a parameter's default, a name stops holding it only on proof, and when a call that hands on the cell may
+    reach a function FI cannot name (:meth:`_Calls.unbounded`), every function keeps the name rule. A key a copy adds is
+    the code's own on a parameter only when every call that hands that parameter the cell adds it."""
+    calls = _Calls(trees)
+    holders: set[tuple[str, int, int, str]] = set()
+    handed_on: set[tuple[str, int, int]] = set()
+    given: frozenset[tuple[str, int, int, str, str]] = frozenset()
+    every = {_where(s, fn) for defs in calls.defs.values() for s, fn in defs}
+    escaped = False
+    for _round in range(64):
+        before = len(holders), len(handed_on), given
+        so_far = Provenance(frozenset(holders), frozenset(handed_on), given=given, may=may)
+        offered: dict[tuple[str, int, int, str], list[set[str]]] = {}  # per parameter: the keys each call's copy adds
+        for script, tree in trees.items():
+            own_by = _seen_own_keys(tree, script, Provenance(given=given, may=may))
+            for scope, names in _scopes(tree, so_far, script):
+                grown = _grown(scope, names, may=may)
+                nodes = _own_nodes(scope)
+                other = {} if may else _given_other(scope, grown)
+                own = own_by.get(id(scope), {})
+
+                def adds(arg: ast.AST) -> set[str]:
+                    return _copy_adds(arg) | (own.get(arg.id, set()) if isinstance(arg, ast.Name) else set())
+
+                def alias(func: ast.AST) -> ast.AST:
+                    """``f`` of ``f = helper`` (the scope binds ``f`` exactly once, by that assignment): ``helper``."""
+                    if isinstance(func, ast.Name) and func.id not in calls.top.get(script, set()):
+                        got = _assignments_of(func.id, nodes)
+                        if (got and len(got) == 1 and isinstance(got[0], (ast.Name, ast.Attribute))
+                                and len(calls.bindings(scope, func.id)) == 1):
+                            return got[0]
+                    return func
+
+                if may:  # a parameter whose default is the cell (``def helper(opts=cell)``)
+                    for fn in nodes:
+                        if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                            pairs = [*zip(fn.args.args[::-1], fn.args.defaults[::-1]),
+                                     *((a, d) for a, d in zip(fn.args.kwonlyargs, fn.args.kw_defaults) if d is not None)]
+                            holders.update((*_where(script, fn), a.arg) for a, d in pairs if _carries(d, grown, may))
+                for call in nodes:
+                    if not isinstance(call, ast.Call):
+                        continue
+                    held = grown - other.get(id(call), set())
+                    if _callee(call.func) in _HANDED_ON and call.args and _callee(call.args[0]):
+                        call = ast.Call(func=call.args[0], args=list(call.args[1:]), keywords=list(call.keywords))
+                    call = ast.Call(func=alias(call.func), args=call.args, keywords=call.keywords)
+                    parts = _parts(call)
+                    if may and not escaped and calls.unbounded(call.func, scope) and any(_carries(p, held, may) for p in parts):
+                        escaped = True  # it may reach any function of the code: the name rule for all of them
+                    found, certain = calls.reached(script, call.func, scope)
+                    for where, fn, ctor in found:
+                        params = [a.arg for a in (*fn.args.posonlyargs, *fn.args.args)]  # type: ignore[attr-defined]
+                        if calls.receiver(call.func, fn, ctor, scope):
+                            params = params[1:]
+                        handed = [(p, arg) for p, arg in zip(params, _positional(call)) if arg is not None]
+                        handed += [(k.arg, k.value) for k in call.keywords if k.arg]
+                        for p, arg in handed:
+                            if not _carries(arg, held, may):
+                                continue
+                            if certain:
+                                holders.add((*_where(where, fn), p))
+                                offered.setdefault((*_where(where, fn), p), []).append(adds(arg))
+                            else:  # it may not be the function called: the name rule only, as before the cell was followed
+                                handed_on.add(_where(where, fn))
+                    if any(_carries(p, held, may) or _cells_of(p, held, nodes) for p in parts):
+                        for ref in parts:
+                            if isinstance(ref, (ast.Name, ast.Attribute)) and not _carries(ref, held, may):
+                                handed_on.update(_where(where, fn) for where, fn, _ctor in calls.reached(script, alias(ref), scope)[0])
+        given = frozenset((*k, key) for k, sets in offered.items() for key in set.intersection(*sets))
+        if escaped:
+            handed_on |= every
+        if (len(holders), len(handed_on), given) == before:
+            return Provenance(frozenset(holders), frozenset(handed_on), given=given, may=may)
+    # not settled: no key counts as the code's own on a parameter
+    return Provenance(frozenset(holders), frozenset(handed_on), may=may)
+
+
+def _copy_adds(value: ast.AST) -> set[str]:
+    """The names a copy of a dict is given where it is made (``dict(d, k=v)``, ``{**d, "k": v}``): ``{"k"}``."""
+    if isinstance(value, ast.Call) and isinstance(value.func, ast.Name) and value.func.id == "dict" and len(value.args) == 1:
+        return {k.arg for k in value.keywords if k.arg}
+    if isinstance(value, ast.Dict) and any(k is None for k in value.keys):
+        return {s for k in value.keys if (s := _const_str(k)) is not None}
+    return set()
+
+
+def _own_keys(scope: ast.AST, script: str, provenance: Provenance | None) -> dict[str, set[str]]:
+    """``{name: the names the code gives it itself}`` in ``scope``: a name assigned a copy that adds them (``clone =
+    dict(cell, extra=1)``), and a parameter some call hands such a copy (``Provenance.given``). A read of one of them on
+    that name is answered by the code, not a setting the study lacks; on any other name (the cell itself) it is judged.
+    With ``provenance.may``, only a name :func:`_stable` in ``scope`` keeps its keys: one bound again (``clone = cell``,
+    then ``clone = dict(cell, k=1)``) or whose keys may be taken away (``del clone["k"]``) has none of its own."""
+    out: dict[str, set[str]] = {}
+    if provenance is not None and isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        here = _where(script, scope)
+        for s, line, col, param, key in provenance.given:
+            if (s, line, col) == here:
+                out.setdefault(param, set()).add(key)
+    for n in _own_nodes(scope):
+        if isinstance(n, ast.Assign) and (keys := _copy_adds(n.value)):
+            for target in n.targets:
+                if isinstance(target, ast.Name):
+                    out.setdefault(target.id, set()).update(keys)
+    if provenance is not None and provenance.may:  # only on proof: the name bound once, its keys never taken away
+        out = {name: keys for name, keys in out.items() if _stable(scope, name, set())}
+    return out
+
+
+def _seen_own_keys(tree: ast.Module, script: str, provenance: Provenance | None) -> dict[int, dict[str, set[str]]]:
+    """:func:`_own_keys` of each scope of ``tree`` (by ``id``), with those of the functions around it for the names it does
+    not bind itself: a closure or a lambda reads the copy of the function it is in (``clone = dict(cell, extra=1)``, then
+    ``def helper(): return clone["extra"]``). Scopes are seen as :func:`_scopes` sees them: a function at the top of the
+    module does not see the module's names, a lambda there does."""
+    parent: dict[int, ast.AST] = {}
+    for node in ast.walk(tree):
+        for child in ast.iter_child_nodes(node):
+            parent[id(child)] = node
+    out = {id(tree): _own_keys(tree, script, provenance)}
+    for node in ast.walk(tree):  # breadth first: an enclosing function before the ones inside it
+        if not isinstance(node, _FUNCTIONS):
+            continue
+        own = _own_keys(node, script, provenance)
+        up = parent.get(id(node))
+        while up is not None and not isinstance(up, _FUNCTIONS):
+            up = parent.get(id(up))
+        if up is None and isinstance(node, ast.Lambda):
+            up = tree
+        if up is not None:
+            mine = _locals(node)
+            for name, keys in out.get(id(up), {}).items():
+                if name not in mine:
+                    own.setdefault(name, set()).update(keys)
+        out[id(node)] = own
+    return out
+
+
+def _cells_of(iterable: ast.AST, names: set[str], nodes: list[ast.AST] | None = None) -> bool:
+    """Whether a loop walks FI's cells: a setting itself, a list, tuple or set written out with the cell or a copy of it
+    in it (``(cell,)``, ``[dict(cell)]``, ``[*cells]``), a comprehension whose element is FI's record cell or the
+    comprehension's own variable over FI's cells (``[r["cell"] for r in rows]``, ``(dict(c) for c in cells)``), or a name
+    the scope assigns such a comprehension to (``cells = [r["cell"] for r in rows]``); also any of these sorted, listed,
+    reversed or sliced (``sorted(cells)``, ``cells[1:]``). An outer name that merely shares the element's name does not
+    count."""
+    while True:  # ``sorted(x, key=..)``, ``list(x)``, ``x[1:]`` walk the same items
+        if (isinstance(iterable, ast.Call) and len(iterable.args) == 1 and isinstance(iterable.func, ast.Name)
+                and iterable.func.id in ("sorted", "list", "tuple", "reversed", "set")):
+            iterable = iterable.args[0]
+        elif isinstance(iterable, ast.Subscript) and isinstance(iterable.slice, ast.Slice):
+            iterable = iterable.value
+        else:
+            break
+    if _setting_like(iterable, names):
+        return True
+    if isinstance(iterable, (ast.List, ast.Tuple, ast.Set)):
+        return any(_cells_of(e.value, names, nodes) if isinstance(e, ast.Starred) else _carries(e, names)
+                   for e in iterable.elts)
+    if isinstance(iterable, ast.Name) and nodes:
+        return any(isinstance(n, ast.Assign) and any(_is_name(x, iterable.id) for x in n.targets)
+                   and _cells_of(n.value, names) for n in nodes)
+    return isinstance(iterable, (ast.ListComp, ast.GeneratorExp, ast.SetComp)) and _setting_like(iterable.elt, {
+        g.target.id for g in iterable.generators if isinstance(g.target, ast.Name) and _setting_like(g.iter, names)})
+
+
+def _rebound(node: ast.AST, names: set[str], nodes: list[ast.AST], loops: bool = True) -> set[str]:
+    """The names holding a setting that the loop or comprehension ``node`` binds again over something that is not FI's
+    cells (``c = entry["cell"]``, then ``[c["score"] for c in rows]``): inside it they hold that thing, not a setting.
+    A name called ``cell`` / ``setting`` / ``settings`` is left to the summaries rule (:func:`_fresh_summaries`). Without
+    ``loops``, only a comprehension's own variable (a name of its own scope, bound once there), not a ``for`` statement's
+    target, which binds the function's name a second time."""
+    if isinstance(node, ast.For) and loops:
+        target = node.target
+        return ({target.id} if isinstance(target, ast.Name) and target.id not in SETTING_NAMES and target.id in names
+                and not _cells_of(node.iter, names, nodes) else set())
+    if isinstance(node, _COMPREHENSIONS):
+        return {g.target.id for g in node.generators if isinstance(g.target, ast.Name) and g.target.id not in SETTING_NAMES
+                and g.target.id in names and not _cells_of(g.iter, names, nodes)}
+    return set()
+
+
+def _scopes(tree: ast.Module, provenance: Provenance | None = None, script: str = "") -> list[tuple[ast.AST, set[str]]]:
     """Each function and lambda with the names in it that hold a setting, and the module body with its own.
+
+    With no ``provenance`` (the name rule), a parameter named ``cell`` / ``setting`` / ``settings`` holds a setting, and so do
+    those names in the module body. With one, a function's holders are the parameters FI's cell is traced to, whatever
+    their names, and the module body holds the cell only through FI's record (``x["cell"]``, a loop over it); with
+    ``provenance.by_name`` the name rule's holders are added to those. The first parameter of an entry point holds the
+    cell either way.
 
     A function or lambda defined inside another function sees the names of the enclosing one that it does not bind
     itself, so a setting read in a closure or a callback (``lambda: cell["sigma"]``, ``solve_ivp(lambda t, y:
     -cell["k"] * y, ...)``, ``def model(x): return x * c["a"]``) is a read of the function it is in; so is one in a
     lambda of the module body. A function defined at the top of the module does not see the module's names (as
-    before). A lambda's own parameter holds a setting only when the lambda is handed one (:func:`_given_settings`)."""
+    before). A lambda's own parameter holds a setting only when the lambda is handed one (:func:`_given_settings`). With
+    a provenance, a name an enclosing loop or comprehension binds again over something that is not FI's cells
+    (:func:`_rebound`) is not seen inside it (``sorted(c["a"], key=lambda k: c["a"][k]) for c in rows``)."""
     parent: dict[int, ast.AST] = {}
     for node in ast.walk(tree):
         for child in ast.iter_child_nodes(node):
@@ -207,7 +997,23 @@ def _scopes(tree: ast.Module) -> list[tuple[ast.AST, set[str]]]:
             return tree
         return up
 
-    held: dict[int, set[str]] = {id(tree): _grown(tree, set(SETTING_NAMES))}
+    def rebound_around(node: ast.AST, outer: ast.AST) -> set[str]:
+        """The names the loops and comprehensions of ``outer`` around ``node`` bind again over other rows."""
+        names = held.get(id(outer), set())
+        nodes = sorted(_own_nodes(outer), key=lambda n: (getattr(n, "lineno", 0), getattr(n, "col_offset", 0)))
+        gone: set[str] = set()
+        child, up = node, parent.get(id(node))
+        while up is not None and up is not outer:
+            if not (isinstance(up, ast.For) and child in (up.iter, up.target)):
+                gone |= _rebound(up, names, nodes, loops=not may)
+            child, up = up, parent.get(id(up))
+        return gone
+
+    by_name = provenance is None or provenance.by_name
+    may = provenance is not None and provenance.may
+    copies = provenance is not None  # without a provenance: the name rule's growth, exactly as it was
+    top = set(SETTING_NAMES) if by_name else set()
+    held: dict[int, set[str]] = {id(tree): _grown(tree, top, copies, may)}
     out: list[tuple[ast.AST, set[str]]] = []
     for node in ast.walk(tree):  # breadth first: an enclosing function before the ones inside it
         if not isinstance(node, _FUNCTIONS):
@@ -217,15 +1023,20 @@ def _scopes(tree: ast.Module) -> list[tuple[ast.AST, set[str]]]:
         if isinstance(node, ast.Lambda):
             names = _given_settings(node, outer, held.get(id(outer), set()), parent) if outer is not None else set()
         else:
-            names = {a for a in args if a in SETTING_NAMES}
+            names = {a for a in args if a in SETTING_NAMES} if by_name else set()
+            if provenance is not None:
+                names |= {a for a in args if (*_where(script, node), a) in provenance.holders}
+                if _where(script, node) in provenance.handed_on:  # handed on with the cell in a way FI cannot follow
+                    names |= {a for a in args if a in SETTING_NAMES}
             if node.name in ENTRIES and args:
                 names.add(args[0])
         if outer is not None:
             mine = _locals(node)
-            names |= {n for n in held.get(id(outer), set()) if n not in mine}
-        held[id(node)] = _grown(node, names)
+            gone = rebound_around(node, outer) if provenance is not None else set()
+            names |= {n for n in held.get(id(outer), set()) if n not in mine and n not in gone}
+        held[id(node)] = _grown(node, names, copies, may)
         out.append((node, names))
-    out.append((tree, set(SETTING_NAMES)))
+    out.append((tree, set(top)))
     return out
 
 
@@ -274,6 +1085,124 @@ def _assignments_of(name: str, nodes: list[ast.AST]) -> list[ast.AST] | None:
         elif isinstance(node, (ast.Import, ast.ImportFrom)) and any((a.asname or a.name) == name for a in node.names):
             return None
     return values
+
+
+def _bindings(scope: ast.AST, name: str) -> list[ast.AST]:
+    """Every place that binds ``name`` in ``scope``, as Python scopes names: a parameter, an assignment (plain, augmented,
+    annotated with a value, a tuple target, ``:=``), a ``del``, a ``for`` / ``with`` / ``except`` / ``match`` target, an
+    import, a ``def`` or ``class`` of that name, and a store in a nested function that writes the name back (``nonlocal``
+    in a function, ``global`` in a module). A comprehension's own variable is not the scope's. A name bound once has one."""
+    return _binding_index(scope).get(name, [])
+
+
+def _binding_index(scope: ast.AST) -> dict[str, list[ast.AST]]:
+    """:func:`_bindings` of every name of ``scope`` at once."""
+    out: dict[str, list[ast.AST]] = {}
+
+    def add(name: str | None, node: ast.AST) -> None:
+        if name:
+            out.setdefault(name, []).append(node)
+
+    if isinstance(scope, _FUNCTIONS):
+        for a in (*scope.args.posonlyargs, *scope.args.args, *scope.args.kwonlyargs,
+                  *(x for x in (scope.args.vararg, scope.args.kwarg) if x is not None)):
+            add(a.arg, a)
+    nodes = _own_nodes(scope)
+    looped = {id(n) for c in nodes if isinstance(c, ast.comprehension) for n in ast.walk(c.target)}
+    for node in nodes:
+        if isinstance(node, ast.Name):
+            if isinstance(node.ctx, (ast.Store, ast.Del)) and id(node) not in looped:
+                add(node.id, node)
+        elif isinstance(node, (ast.ExceptHandler, ast.MatchAs, ast.MatchStar)):
+            add(node.name, node)
+        elif isinstance(node, ast.MatchMapping):
+            add(node.rest, node)
+        elif isinstance(node, ast.Import):
+            for a in node.names:
+                add(a.asname or a.name.split(".")[0], node)
+        elif isinstance(node, ast.ImportFrom):
+            for a in node.names:
+                add(a.asname or a.name, node)
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            add(node.name, node)
+    back = ast.Global if isinstance(scope, ast.Module) else ast.Nonlocal
+    for fn in ast.walk(scope):
+        if fn is scope or not isinstance(fn, _FUNCTIONS):
+            continue
+        inner = _own_nodes(fn)
+        declared = {n for x in inner if isinstance(x, back) for n in x.names}
+        for n in inner if declared else []:
+            if isinstance(n, ast.Name) and n.id in declared and isinstance(n.ctx, (ast.Store, ast.Del)):
+                add(n.id, n)
+    return out
+
+
+#: Methods that read a dict and never add a key to it or take one away.
+_READS_ONLY = frozenset({"get", "keys", "values", "items", "copy", "__contains__", "__getitem__"})
+
+
+def _stable(scope: ast.AST, name: str, held: set[str]) -> bool:
+    """Whether ``name``, bound in ``scope``, is bound exactly once (:func:`_bindings`) and never filled, emptied or handed
+    on to be changed, wherever it is seen (``scope`` and the functions inside it that do not bind the name themselves).
+    Every use must be one of: a read ``name[k]`` / ``k in name`` / ``name.get(k)`` (also ``.keys()``, ``.items()``,
+    ``.values()``, ``.copy()``), a loop over it, ``name[k] = v`` and ``name.setdefault(k, v)`` with a literal ``k`` and a
+    ``v`` that names nothing in ``held`` and reads no record cell, and an argument of a call that hands on nothing in
+    ``held`` and no record cell (``print(name)``, ``run(x, name)``; not ``dict.update(name, cell)``). Anything else
+    (``.update``, ``|=``, ``del``, ``.pop``, ``x = name``, a container holding it, a computed key) is not proof."""
+    if len(_bindings(scope, name)) != 1:
+        return False
+    parent: dict[int, ast.AST] = {}
+    for node in ast.walk(scope):
+        for child in ast.iter_child_nodes(node):
+            parent[id(child)] = node
+
+    def cell_in(nodes: list[ast.AST]) -> bool:
+        return any((isinstance(n, ast.Name) and n.id in held) or _is_record_get(n) for x in nodes for n in ast.walk(x))
+
+    def seen(node: ast.AST) -> bool:  # the use is of the name bound in ``scope``, not one a nested function binds itself
+        up = parent.get(id(node))
+        while up is not None and up is not scope:
+            if isinstance(up, _FUNCTIONS) and name in _locals(up):
+                return False
+            if isinstance(up, _COMPREHENSIONS) and any(
+                    any(isinstance(t, ast.Name) and t.id == name for t in ast.walk(g.target)) for g in up.generators):
+                return False
+            up = parent.get(id(up))
+        return True
+
+    for node in ast.walk(scope):
+        if not (isinstance(node, ast.Name) and node.id == name and isinstance(node.ctx, ast.Load)) or not seen(node):
+            continue
+        up = parent.get(id(node))
+        if isinstance(up, ast.Subscript) and up.value is node:
+            if isinstance(up.ctx, ast.Load):
+                continue
+            target_of = parent.get(id(up))
+            if (isinstance(up.ctx, ast.Store) and _const_str(up.slice) is not None and isinstance(target_of, ast.Assign)
+                    and not cell_in([target_of.value])):
+                continue
+            return False
+        if isinstance(up, ast.Attribute) and up.value is node:
+            call = parent.get(id(up))
+            if not (isinstance(call, ast.Call) and call.func is up):
+                return False
+            if up.attr in _READS_ONLY:
+                continue
+            if up.attr == "setdefault" and call.args and _const_str(call.args[0]) is not None and not cell_in(call.args[1:]):
+                continue
+            return False
+        if isinstance(up, ast.Compare) and node in up.comparators and all(isinstance(o, (ast.In, ast.NotIn)) for o in up.ops):
+            continue
+        if isinstance(up, (ast.For, ast.AsyncFor, ast.comprehension)) and up.iter is node:
+            continue
+        holder = up.value if isinstance(up, ast.keyword) else None
+        call = parent.get(id(up)) if holder is node else up
+        if isinstance(call, ast.Call) and (node in call.args or holder is node):
+            others = [a for a in call.args if a is not node] + [k.value for k in call.keywords if k.value is not node]
+            if not cell_in([call.func, *others]):
+                continue
+        return False
+    return True
 
 
 def _fresh_dict(value: ast.AST, nodes: list[ast.AST]) -> bool:
@@ -354,15 +1283,25 @@ def _is_name(node: ast.AST, name: str) -> bool:
     return isinstance(node, ast.Name) and node.id == name
 
 
-def reads(source: str, script: str) -> list[Read]:
-    """Every read of a setting by a literal name in ``source`` (see the module docstring). Never raises: a script that
-    does not parse has none to report (it fails on its own)."""
+def reads(source: str, script: str, provenance: Provenance | None = None) -> list[Read]:
+    """Every read of a setting by a literal name in ``source`` (see the module docstring). ``provenance``: where FI's cell
+    goes in the code this script is part of (:func:`_provenance`); ``None`` reads by the name rule. Never raises: a script
+    that does not parse has none to report (it fails on its own)."""
     try:
         tree = ast.parse(source)
     except (SyntaxError, ValueError):
         return []
+    return [r for r, _nodes in _reads_of(tree, script, provenance)]
+
+
+def _reads_of(tree: ast.Module, script: str, provenance: Provenance | None) -> list[tuple[Read, frozenset[int]]]:
+    """:func:`reads` of a parsed script, each read with the ids of the nodes it is made of. With no provenance it is the
+    name rule exactly as it always read (no copy, no key a copy adds, no name given something else, no loop binding a
+    name again): the reads :func:`problems` starts from."""
     found: dict[int, tuple[ast.AST, str, ast.AST | None]] = {}
-    for scope, names in _scopes(tree):
+    may = provenance is not None and provenance.may
+    own_by = _seen_own_keys(tree, script, provenance) if provenance is not None else {}
+    for scope, names in _scopes(tree, provenance, script):
         names = set(names)
         nodes = sorted(_own_nodes(scope), key=lambda n: (getattr(n, "lineno", 0), getattr(n, "col_offset", 0)))
         # A name assigned from a setting holds one too (``c = entry["cell"]``), in the order the code assigns them. A loop
@@ -370,13 +1309,16 @@ def reads(source: str, script: str) -> list[Read]:
         # (:func:`_fresh_summaries`): then it is not one inside that loop or comprehension, whatever the outer scope
         # makes of the name (the module body treats ``cell`` as a setting throughout).
         shadow: dict[int, set[str]] = {}
+        bound: dict[int, set[str]] = {}  # names a loop or comprehension binds again as a setting there
 
         def shade(inner: list[ast.AST], drop: set[str], add: set[str]) -> None:
             for n in inner:
                 shadow[id(n)] = (shadow.get(id(n), names) - drop) | add
+                bound[id(n)] = (bound.get(id(n), set()) - drop) | add
 
         for node in nodes:
-            if isinstance(node, ast.Assign) and _setting_like(node.value, names):
+            if isinstance(node, ast.Assign) and (_carries(node.value, names, may) if provenance is not None
+                                                 else _setting_like(node.value, names)):
                 names.update(t.id for t in node.targets if isinstance(t, ast.Name))
             elif isinstance(node, ast.For) and isinstance(node.target, ast.Name) and node.target.id in SETTING_NAMES:
                 if not _fresh_summaries(node.iter, nodes):
@@ -396,8 +1338,23 @@ def reads(source: str, script: str) -> list[Read]:
                        and g.target.id in SETTING_NAMES} - drop
                 if drop or add:
                     shade(list(ast.walk(node)), drop, add)
+            # With a provenance: a name that holds a setting and is bound again by a loop or comprehension over
+            # something that is not FI's cells holds that thing inside it (:func:`_rebound`).
+            gone = _rebound(node, names, nodes, loops=not may) if provenance is not None else set()
+            if gone:
+                inner = ([n for stmt in (*node.body, *node.orelse) for n in ast.walk(stmt)] if isinstance(node, ast.For)
+                         else list(ast.walk(node)))
+                shade(inner, gone, set())
+        # A name the function has, for certain, given something else than the cell no longer holds it (:func:`_given_other`),
+        # where FI follows where the cell surely goes; not in the name rule, and not where a name stops holding the cell
+        # only on proof (``may``): a name bound twice is never proof.
+        other = _given_other(scope, names) if provenance is not None and not may else {}
+        own = own_by.get(id(scope), {})  # also what the functions around it give a name it reads (a closure)
         for node in nodes:
-            hit = _read_of(node, shadow.get(id(node), names))
+            hit = _read_of(node, (shadow.get(id(node), names) - other.get(id(node), set())) | bound.get(id(node), set()))
+            base = node.value if isinstance(node, ast.Subscript) else getattr(getattr(node, "func", None), "value", None)
+            if hit is not None and isinstance(base, ast.Name) and hit[0] in own.get(base.id, set()):
+                continue  # a name the code gives this copy itself (``clone = dict(cell, extra=1)``, ``clone["extra"]``)
             if hit is not None and hit[0] not in RECORD_FIELDS:
                 found[id(node)] = (node, hit[0], hit[1])
     # A chain of fallbacks is one read: the default of one is another read, and ``a or b`` joins both.
@@ -420,16 +1377,16 @@ def reads(source: str, script: str) -> list[Read]:
     groups: dict[int, list[int]] = {}
     for i in found:
         groups.setdefault(root(i), []).append(i)
-    out: list[Read] = []
+    out: list[tuple[Read, frozenset[int]]] = []
     for members in groups.values():
         members.sort(key=lambda i: (getattr(found[i][0], "lineno", 0), getattr(found[i][0], "col_offset", 0)))
         keys = tuple(dict.fromkeys(found[i][1] for i in members))
         last_default = next((found[i][2] for i in reversed(members) if found[i][2] is not None
                              and id(found[i][2]) not in found), None)
         first = found[members[0]][0]
-        out.append(Read(script=script, line=int(getattr(first, "lineno", 0)), keys=keys, default=_text(last_default),
-                        fallback=last_default is not None))
-    return sorted(out, key=lambda r: (r.line, r.keys))
+        out.append((Read(script=script, line=int(getattr(first, "lineno", 0)), keys=keys, default=_text(last_default),
+                         fallback=last_default is not None), frozenset(members)))
+    return sorted(out, key=lambda r: (r[0].line, r[0].keys))
 
 
 def _case_keys(value: Any, into: set[str]) -> None:
@@ -828,6 +1785,8 @@ def _setting_assigns(source: str) -> dict[tuple[str, str], tuple[tuple[str, ...]
     except (SyntaxError, ValueError):
         return {}
     out: dict[tuple[str, str], tuple[tuple[str, ...], str, int]] = {}
+    # The name rule, never a provenance: the repair guard (:func:`rejects`) is handed one file, whose helpers no call in it
+    # may reach, and must judge it the same whatever else was checked before.
     for scope, names in _scopes(tree):
         names = set(names)
         label = getattr(scope, "name", "<module>")
@@ -886,6 +1845,50 @@ def rejects(old_files: dict[str, str], new_files: dict[str, str], protocol: dict
     return ("it replaced a constant the plan defines with a setting the study sweeps (" + "; ".join(got[:2]) + ")") if got else ""
 
 
+def _module_own(tree: ast.Module) -> frozenset[int]:
+    """The ids of the reads, in the module body (or a lambda of it), of a name the module binds exactly once to a value
+    made without the cell (no name that holds a setting under the name rule, no record cell) and never fills, empties or
+    hands on to be changed (:func:`_stable`): a module's own ``settings = {"rate": 1}``, read as ``settings["rat"]``. The
+    proof is the single binding: a name bound again, by any statement or by a function that writes it back with
+    ``global``, is no proof."""
+    held = _grown(tree, set(SETTING_NAMES), copies=False)
+    parent: dict[int, ast.AST] = {}
+    for node in ast.walk(tree):
+        for child in ast.iter_child_nodes(node):
+            parent[id(child)] = node
+    proven: dict[str, bool] = {}
+
+    def own(name: str) -> bool:
+        if name not in proven:
+            got = _bindings(tree, name)
+            value = getattr(parent.get(id(got[0])), "value", None) if len(got) == 1 else None
+            proven[name] = (isinstance(got[0], ast.Name) and isinstance(parent.get(id(got[0])), (ast.Assign, ast.AnnAssign))
+                            and value is not None and not any((isinstance(n, ast.Name) and n.id in held) or _is_record_get(n)
+                                                              for n in ast.walk(value))
+                            and _stable(tree, name, held)) if len(got) == 1 else False
+        return proven[name]
+
+    out: set[int] = set()
+    for node in ast.walk(tree):
+        base = node.value if isinstance(node, ast.Subscript) else getattr(getattr(node, "func", None), "value", None)
+        if not (isinstance(node, (ast.Subscript, ast.Call)) and isinstance(base, ast.Name)):
+            continue
+        up = parent.get(id(node))
+        while up is not None and not isinstance(up, _FUNCTIONS):
+            up = parent.get(id(up))
+        if (up is None or (isinstance(up, ast.Lambda) and base.id not in _params(up) and parent.get(id(up)) is not None
+                           and _enclosing_function(up, parent) is None)) and own(base.id):
+            out.add(id(node))
+    return frozenset(out)
+
+
+def _enclosing_function(node: ast.AST, parent: dict[int, ast.AST]) -> ast.AST | None:
+    up = parent.get(id(node))
+    while up is not None and not isinstance(up, _FUNCTIONS):
+        up = parent.get(id(up))
+    return up
+
+
 def problems(files: dict[str, str], protocol: dict[str, Any] | None, design: dict[str, Any] | None = None) -> list[Read]:
     """The reads, in ``files`` (``{script name: text}``), of a setting the study does not have, and each number of runs per
     setting a script fixes that the protocol sets otherwise. Nothing about the first when the plan has no grid (there is
@@ -901,8 +1904,31 @@ def problems(files: dict[str, str], protocol: dict[str, Any] | None, design: dic
     from . import typed_constants as _constants
 
     plan_text = _constants.plan_text_of(protocol, design)
+    trees: dict[str, ast.Module] = {}
     for script, text in files.items():
-        for r in reads(text, script):
+        try:
+            trees[script] = ast.parse(text)
+        except (SyntaxError, ValueError):
+            continue
+    # The name rule's reads are the start: FI drops one only when its own trace says the dict read is not FI's cell, and
+    # it adds the reads of its cell the name rule misses (a parameter not named like a setting).
+    surely = _provenance(trees)  # where the cell surely goes: the reads FI adds
+    maybe = _provenance(trees, may=True)  # where it may go: whether a read of the name rule is FI's cell
+    for script, tree in trees.items():
+        named = _reads_of(tree, script, None)
+        cell_nodes = frozenset().union(*(nodes for _r, nodes in _reads_of(tree, script, maybe)))
+        named_nodes = frozenset().union(*(nodes for _r, nodes in named))
+        judged = [(r, bool(nodes & cell_nodes), nodes) for r, nodes in named]
+        judged += [(r, True, nodes) for r, nodes in _reads_of(tree, script, surely) if not nodes & named_nodes]
+        own = _module_own(tree)
+        for r, of_the_cell, nodes in sorted(judged, key=lambda x: (x[0].line, x[0].keys)):
+            # An exception, said plainly: a dict FI cannot trace to its cell (the code's own, or one handed over in a way
+            # not followed) is still judged when it is named cell / setting / settings and the name read is spelt like a
+            # setting the study varies, so a copy carrying the cell's values under a misspelt name is caught. It is the
+            # name rule kept for those names only; the same dict under any other name is not judged, nor a name the
+            # module binds once to a dict of its own and never fills (:func:`_module_own`).
+            if not of_the_cell and (not any(_alike(k, axes) for k in r.keys) or nodes <= own):
+                continue
             if set(r.keys) & allowed:
                 continue
             if plan_defined(r, allowed, plan_text, (protocol, design)):
