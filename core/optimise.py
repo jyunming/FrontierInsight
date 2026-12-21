@@ -79,6 +79,15 @@ STEPPED_SENT = WORK_DIR / "stepped_sent.json"
 #: search before its budget and sends the simulation back to be repaired: after it, the fact is only recorded (once per
 #: quest).
 UNCHANGED_SENT = WORK_DIR / "scan_unchanged_sent.json"
+#: Written when the simulation was sent back once because its scan rows read none of a design variable that FI's
+#: search-kind call at the same alternative read (a search of the code's own inside each row): by the small run
+#: (core/small_run.py ``design_faults``) or by the search's coarse scan (``design_unread``). After it, the fact is only
+#: recorded (once per quest, whichever found it).
+UNREAD_SENT = WORK_DIR / "design_unread_sent.json"
+#: The alternatives the coarse scan's check (:func:`scan_design_unread`) found quiet, with the key of the code they are of
+#: (:func:`core.small_run.code_key`) and the design variables judged: a later search of the same code and variables does not
+#: make those calls again.
+UNREAD_QUIET = WORK_DIR / "design_read_quiet.json"
 #: The environment variables that tell the analysis script where FI's record of the search is.
 LEDGER_ENV = "FI_OPTIMISATION"
 BEST_ENV = "FI_BEST_DESIGN"
@@ -176,7 +185,8 @@ def _sha(data: bytes) -> str:
 # What a search left unfinished for a reason another attempt may not share (a package installed since, a longer time
 # limit, a repaired helper module): such a search is never reused.
 # (A search the time limit stopped is kept for a limit no longer than the one it had.)
-_NOT_REUSED = {"failures", "the simulation could not be loaded"}
+# A search stopped because its scan rows ignore the design it gives them is a search of other code (it is repaired).
+_NOT_REUSED = {"failures", "the simulation could not be loaded", "design_unread"}
 _NOT_THE_SIMULATION = {"experiment.py", "run.py", "fi_search.py", "fi_extremes.py", "submit.py", "replot_figures.py",
                        "replot_layout.py", "web_plots.py"}
 
@@ -220,22 +230,23 @@ def _simulation_modules(quest_root: Path, simulate: Path) -> list[Path]:
 
 def _run_key(quest_root: Path, simulate: Path, block: dict[str, Any], base: int, entry: str, thresholds: Any,
              rounds: list[dict[str, Any]] | None = None, stop_flat: bool = True, stop_stepped: bool = True,
-             stop_unchanged: bool = True) -> str:
+             stop_unchanged: bool = True, stop_unread: bool = True) -> str:
     """What decides a search, as :func:`core.reuse_key.computed` builds it: every file the simulation may read (the
     simulation and its modules, the model's package, the parameter files, the person's ``inputs/`` and ``data/``), the
     optimisation block, the seed, the entry, the thresholds, the rounds of a continued search, the stops, and FI's own
     harness and search code. (A package installed since is not in it: a search that got no result is never kept, so a
     search that failed for a missing package runs again anyway.)"""
-    return _run_inputs(quest_root, block, base, entry, thresholds, rounds, stop_flat, stop_stepped, stop_unchanged).key
+    return _run_inputs(quest_root, block, base, entry, thresholds, rounds, stop_flat, stop_stepped, stop_unchanged,
+                       stop_unread).key
 
 
 def _run_inputs(quest_root: Path, block: dict[str, Any], base: int, entry: str, thresholds: Any,
                 rounds: list[dict[str, Any]] | None = None, stop_flat: bool = True, stop_stepped: bool = True,
-                stop_unchanged: bool = True) -> Any:
+                stop_unchanged: bool = True, stop_unread: bool = True) -> Any:
     return _reuse.computed("search", quest_root, block, seed=int(base),
                            config={"entry": entry, "thresholds": thresholds, "rounds": list(rounds or []),
                                    "stops": {"stop_flat": stop_flat, "stop_stepped": stop_stepped,
-                                             "stop_unchanged": stop_unchanged}})
+                                             "stop_unchanged": stop_unchanged, "stop_unread": stop_unread}})
 
 
 def _legacy_run_key(quest_root: Path, simulate: Path, block: dict[str, Any], base: int, entry: str, thresholds: Any,
@@ -423,19 +434,12 @@ def _save(quest_root: Path, key: str, ledger_text: str, best_text: str, stderr: 
 BASELINE_EVAL_NAME = "small_run_baseline"
 
 
-def design_reads_of(quest_root: Path, module: str, block: dict[str, Any], scan_cells: list[Any],
-                    search_rows: list[dict[str, Any]], record: dict[str, Any] | None) -> dict[str, Any]:
-    """FI's record of which design variables the runs read (``design_reads`` of the search's :data:`RECORD`, carried into
-    every exit of :func:`run_at_best`): ``names`` (the design variables), ``scan`` (what the coarse scan's rows took the
-    value of, ``scan_cells`` being its settings' runs), ``search`` (the search's own calls: ``search_rows``, which
-    :func:`_evaluate` collected, and the small run's evaluation of the baseline design when it is of this simulation) and,
-    when the search compared alternatives (``record``: its ``best_design.json``), ``alternatives``: the scan's rows of
-    each, by its ``level``. Each part as :func:`core.trial_runner.design_read_facts` gives it; the rule that reads it is
-    :func:`core.optimise_search.design_ignored`."""
-    names = [str(v["name"]) for v in block.get("design_variables") or [] if isinstance(v, dict) and "name" in v]
-    rows = list(search_rows)
+def baseline_rows(quest_root: Path, module: str) -> list[dict[str, Any]]:
+    """The rows of the small run's search-kind call of the baseline design (:data:`BASELINE_EVAL_NAME`), only when written
+    since the simulation last changed (an older one is of other code); ``[]`` otherwise."""
+    rows: list[dict[str, Any]] = []
     baseline = Path(quest_root) / WORK_DIR / f"{BASELINE_EVAL_NAME}.out.jsonl"
-    try:  # only when written since the simulation last changed: an older one is of other code
+    try:
         if baseline.stat().st_mtime >= (Path(quest_root) / module).stat().st_mtime:
             for line in baseline.read_text(encoding="utf-8").splitlines():
                 try:
@@ -446,6 +450,20 @@ def design_reads_of(quest_root: Path, module: str, block: dict[str, Any], scan_c
                     rows.append(row)
     except OSError:
         pass
+    return rows
+
+
+def design_reads_of(quest_root: Path, module: str, block: dict[str, Any], scan_cells: list[Any],
+                    search_rows: list[dict[str, Any]], record: dict[str, Any] | None) -> dict[str, Any]:
+    """FI's record of which design variables the runs read (``design_reads`` of the search's :data:`RECORD`, carried into
+    every exit of :func:`run_at_best`): ``names`` (the design variables), ``scan`` (what the coarse scan's rows took the
+    value of, ``scan_cells`` being its settings' runs), ``search`` (the search's own calls: ``search_rows``, which
+    :func:`_evaluate` collected, and the small run's evaluation of the baseline design when it is of this simulation) and,
+    when the search compared alternatives (``record``: its ``best_design.json``), ``alternatives``: the scan's rows of
+    each, by its ``level``. Each part as :func:`core.trial_runner.design_read_facts` gives it; the rule that reads it is
+    :func:`core.optimise_search.design_ignored`."""
+    names = [str(v["name"]) for v in block.get("design_variables") or [] if isinstance(v, dict) and "name" in v]
+    rows = [*search_rows, *baseline_rows(quest_root, module)]
     levels = [dict(p["level"]) for p in (((record or {}).get("compared") or {}).get("levels") or [])
               if isinstance(p, dict) and isinstance(p.get("level"), dict)]
     alternatives = []
@@ -457,6 +475,105 @@ def design_reads_of(quest_root: Path, module: str, block: dict[str, Any], scan_c
                                  **_trials.design_read_facts(_trials.cell_rows(mine), names)})
     return {"names": names, "scan": _trials.design_read_facts(_trials.cell_rows(scan_cells), names),
             "search": _trials.design_read_facts(rows, names), **({"alternatives": alternatives} if alternatives else {})}
+
+
+def _small_run_judged(quest_root: Path, module: str, names: list[str]) -> set[str]:
+    """The alternatives (:func:`core.optimise_search.level_key`) FI already found quiet on this same code (its key,
+    :func:`core.small_run.code_key`) for these same design variables (``names``, the plan's; a plan revision that keeps
+    the code but names other variables is judged again): where the small run's search-kind call could tell and found the
+    rows read what it read, and where an earlier coarse scan's check found the same (:data:`UNREAD_QUIET`). An
+    alternative the small run flagged is not in it: when the small run could not send it back (no send-back of its own
+    left), the coarse scan judges it again and sends it on its own counter."""
+    from . import small_run as _small
+
+    try:
+        key = _small.code_key(quest_root, module)
+    except (OSError, ValueError):
+        return set()
+    out: set[str] = set()
+    same = sorted(str(n) for n in names)
+    reads = _small.read_record(quest_root).get("design_reads")
+    if isinstance(reads, dict) and reads.get("code") == key and sorted(str(n) for n in reads.get("names") or []) == same:
+        out |= {_search.level_key(dict(item.get("alternative") or {}))
+                for item in reads.get("alternatives") or []
+                if isinstance(item, dict) and isinstance(item.get("search"), dict) and item["search"].get("measurable")
+                and not _search.design_unread_at(item.get("scan"), item.get("search"))}
+    try:
+        quiet = json.loads((Path(quest_root) / UNREAD_QUIET).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        quiet = None
+    if isinstance(quiet, dict) and quiet.get("code") == key and sorted(str(n) for n in quiet.get("names") or []) == same:
+        out |= {str(k) for k in quiet.get("quiet") or []}
+    return out
+
+
+async def scan_design_unread(executor: Any, python: Any, quest_root: Path, module: str, entry: str, block: dict[str, Any],
+                             cells: list[Any], *, deadline: float, env: dict[str, str] | None,
+                             thresholds: dict[str, Any] | None, budget_s: float) -> dict[str, Any] | None:
+    """After the coarse scan (``cells``, its settings' runs): at each alternative the search compares whose scan rows that
+    finished read none of a design variable, and that FI did not already find quiet on this code for these design
+    variables (:func:`_small_run_judged`), one search-kind call at a cell whose rows finished (the kind is the only
+    difference). The calls share ``budget_s`` (the small run's time) within the search's time, each taking at most its
+    share of what is left (:func:`core.small_run.call_time`), so a study whose alternatives have no design pays at most
+    that once; the alternatives found quiet are kept for the same code and design variables (:data:`UNREAD_QUIET`). The
+    record (``{"names", "code", "alternatives"}``, as :func:`core.small_run.design_reads` keeps it) when a search-kind
+    call read a design variable no scan row there read (:func:`core.small_run.design_unread`), else ``None``. A call cut short, one there was no time for, or one that could
+    not be made makes no claim."""
+    from . import small_run as _small
+
+    names = [str(v["name"]) for v in block.get("design_variables") or [] if isinstance(v, dict) and v.get("name")]
+    if not names:
+        return None
+    try:
+        levels = _search.compared_levels(block) or [{}]
+    except _search.TooManyAlternatives:
+        return None
+    judged = _small_run_judged(quest_root, module, names)
+    items = []
+    pending: list[tuple[int, dict[str, Any], Any]] = []
+    for i, level in enumerate(levels):
+        mine = [c for c in cells if isinstance(getattr(c, "cell", None), dict)
+                and all(_search._alike(c.cell.get(k), v) for k, v in level.items())]
+        scan = _trials.design_read_facts([r for c in mine for r in c.rows if isinstance(r, dict)], names, finished=True)
+        item: dict[str, Any] = {"alternative": dict(level), "settings": [c.key for c in mine], "scan": scan, "search": None}
+        items.append(item)
+        done = next((c for c in mine if any(isinstance(r, dict) and r.get("status") == "ok" for r in c.rows)), None)
+        if scan["measurable"] and scan["never"] and done is not None and _search.level_key(level) not in judged:
+            pending.append((i, item, done))
+    whole = max(1.0, float(budget_s))
+    until = min(deadline, time.monotonic() + whole)
+    for made, (i, item, done) in enumerate(pending):
+        # each call takes at most its share of the time left, never less than a floor (a quick one hands what it did not
+        # use on)
+        left = _small.call_time(until - time.monotonic(), len(pending) - made, whole)
+        if left < 1:
+            continue
+        rows: list[dict[str, Any]] = []
+        try:
+            answer, _stderr, loaded = await _evaluate(
+                executor, python, Path(quest_root), module, entry, dict(done.cell), runs=1, base_seed=0, timeout_s=left,
+                env=env, thresholds=thresholds, name=f"design_read_{i}", in_each_run=_search.in_each_run(block) or None,
+                reads=rows)
+        except (OSError, KeyError, TypeError, ValueError):
+            continue  # the check could not be made here: no claim
+        if not loaded and not answer.get("stop"):
+            item["search"] = _trials.design_read_facts(rows, names)
+    try:
+        key = _small.code_key(quest_root, module)
+    except (OSError, ValueError):
+        key = ""
+    reads = {"names": names, "code": key, "alternatives": items}
+    quiet = sorted({_search.level_key(item["alternative"]) for item in items
+                    if isinstance(item.get("search"), dict) and item["search"].get("measurable")
+                    and not _search.design_unread_at(item.get("scan"), item.get("search"))} | judged)
+    if key and quiet:
+        try:
+            (Path(quest_root) / UNREAD_QUIET).parent.mkdir(parents=True, exist_ok=True)
+            (Path(quest_root) / UNREAD_QUIET).write_text(
+                json.dumps({"code": key, "names": names, "quiet": quiet}) + "\n", encoding="utf-8")
+        except OSError:
+            pass  # the calls are made again next time
+    return reads if _small.design_unread(reads) else None
 
 
 def _record_files(record: dict[str, Any], record_text: str) -> dict[str, str]:
@@ -1076,7 +1193,8 @@ async def _drive(executor: Any, python: Any, quest_root: Path, spec: dict[str, A
 
 
 #: The stop each of a search's stops hands back (``evaluations.stopped_because``), by the argument that arms it.
-_STOP_REASONS = {"stop_flat": "flat_objective", "stop_stepped": "stepped_objective", "stop_unchanged": "scan_unchanged"}
+_STOP_REASONS = {"stop_flat": "flat_objective", "stop_stepped": "stepped_objective", "stop_unchanged": "scan_unchanged",
+                 "stop_unread": "design_unread"}
 
 
 def _keys(quest_root: Path, simulate: Path, block: dict[str, Any], base: int, entry: str, thresholds: Any,
@@ -1085,7 +1203,8 @@ def _keys(quest_root: Path, simulate: Path, block: dict[str, Any], base: int, en
     (:meth:`core.reuse_key.Inputs.stop_variants`): the key with the stops as they are (nothing to rule out), and the key
     with a stop that is off now turned on, when the search the record holds did not stop on it."""
     return _run_inputs(quest_root, block, base, entry, thresholds, rounds, stops.get("stop_flat", True),
-                       stops.get("stop_stepped", True), stops.get("stop_unchanged", True)).stop_variants()
+                       stops.get("stop_stepped", True), stops.get("stop_unchanged", True),
+                       stops.get("stop_unread", True)).stop_variants()
 
 
 def _kept(quest_root: Path, record: Any, record_text: str, key: str | dict[str, frozenset[str]], *, frozen: bool,
@@ -1118,13 +1237,16 @@ def _kept(quest_root: Path, record: Any, record_text: str, key: str | dict[str, 
 
 
 def kept_search(quest_root: Path, module: str, protocol: dict[str, Any], *, base_seed: int,
-                stop_flat: bool = True, stop_stepped: bool = True, stop_unchanged: bool = True) -> dict[str, Any] | None:
+                stop_flat: bool = True, stop_stepped: bool = True, stop_unchanged: bool = True,
+                stop_unread: bool = False) -> dict[str, Any] | None:
     """The best-design record of the search FI already ran for this simulation and plan, as :func:`run_search` would use
     it instead of searching again (the same key: the simulation's code and inputs, the plan's block, the seed, the
     thresholds, the stops, and the evaluations and targets of the rounds FI asked it to go on for, read from
     ``continue.json`` as :func:`run_search` reads them), with the time limit it stood for not asked (the caller compares
     it); ``None`` when there is none. A change to the simulation's code or a round's evaluations or target changes the
-    key, so its record is not this one: the record of the search before it was continued is not the continued search."""
+    key, so its record is not this one: the record of the search before it was continued is not the continued search.
+    The stops default as :func:`run_search`'s do (the coarse scan's check of the reads off), so a record either writes
+    the other finds."""
     quest_root = Path(quest_root)
     raw_block = block_of(protocol)
     block = _plan.normalize(raw_block)[0] if raw_block is not None else None
@@ -1137,7 +1259,7 @@ def kept_search(quest_root: Path, module: str, protocol: dict[str, Any], *, base
         return None
     thresholds = protocol.get("thresholds") if isinstance(protocol.get("thresholds"), dict) else None
     keys = _keys(quest_root, simulate, block, int(base_seed), entry, thresholds, rounds, stop_flat=stop_flat,
-                 stop_stepped=stop_stepped, stop_unchanged=stop_unchanged)
+                 stop_stepped=stop_stepped, stop_unchanged=stop_unchanged, stop_unread=stop_unread)
     try:
         record_text = (quest_root / RECORD).read_text(encoding="utf-8")
         record = json.loads(record_text)
@@ -1232,7 +1354,7 @@ async def run_search(executor: Any, python: Any, quest_root: Path, module: str, 
                      frozen: bool = False, at_once: int = 1, stop_flat: bool = True,
                      stop_stepped: bool = True, stop_unchanged: bool = True, run_id: str = "",
                      design: dict[str, Any] | None = None, most: int | None = None,
-                     each: int | None = None) -> SearchRun:
+                     each: int | None = None, stop_unread: bool = False) -> SearchRun:
     """Run the search for the best design (see the module docstring) and write its record. ``module`` is the simulation
     file relative to ``quest_root``; ``timeout_s`` bounds the whole search, the coarse scan included.
 
@@ -1245,7 +1367,10 @@ async def run_search(executor: Any, python: Any, quest_root: Path, module: str, 
 
     ``stop_flat``: whether a search whose objective does not move stops early and hands that fact back (the plan is then
     revised); off, the search runs its budget and only records the fact. ``stop_stepped``: the same for an objective
-    counted in whole steps of one of the search's numerical settings (the simulation is then repaired)."""
+    counted in whole steps of one of the search's numerical settings (the simulation is then repaired).
+    ``stop_unread``: after the coarse scan, FI judges whether the scan's rows read the design they are given
+    (:func:`scan_design_unread`); a search whose rows ignore it stops there, before its budget is spent on designs the rows
+    never use, and hands the fact back (``design_unread``; the simulation is then repaired once)."""
     quest_root = Path(quest_root)
     raw_block = block_of(protocol)
     if raw_block is None:
@@ -1266,7 +1391,7 @@ async def run_search(executor: Any, python: Any, quest_root: Path, module: str, 
         return SearchRun(record={}, rows=[], load_error=why, problems=[why])
     rounds = read_rounds(quest_root, block)
     inputs = _run_inputs(quest_root, block, int(base_seed), entry, thresholds, rounds, stop_flat, stop_stepped,
-                         stop_unchanged)
+                         stop_unchanged, stop_unread)
     key = inputs.key
     # The same simulation and plan whatever the seed: what a frozen study's search record must have been made from, by
     # the study's version and by its bytes.
@@ -1336,7 +1461,7 @@ async def run_search(executor: Any, python: Any, quest_root: Path, module: str, 
     scan_carried: dict[str, Any] = {}
     if rounds and not frozen and isinstance(record, dict) and record.get("key") != key and any(
             record.get("key") == _run_key(quest_root, simulate, block, int(base_seed), entry, thresholds, rounds[:k], stop_flat,
-                                          stop_stepped, stop_unchanged)
+                                          stop_stepped, stop_unchanged, stop_unread)
             for k in range(len(rounds))):
         earlier = _record_files(record, record_text).get(LEDGER_PATH.as_posix(), "")
         # The objective, the limits and the plan's named results (the row keeps them), as the simulation gave them.
@@ -1358,7 +1483,7 @@ async def run_search(executor: Any, python: Any, quest_root: Path, module: str, 
                      sum(int(r.get("added") or 0) for r in rounds[-1:]))
     kept = _kept(quest_root, record, record_text,
                  _keys(quest_root, simulate, block, int(base_seed), entry, thresholds, rounds, stop_flat=stop_flat,
-                       stop_stepped=stop_stepped, stop_unchanged=stop_unchanged),
+                       stop_stepped=stop_stepped, stop_unchanged=stop_unchanged, stop_unread=stop_unread),
                  frozen=frozen, timeout_s=timeout_s)
     if kept is not None:
         best, rows, files = kept
@@ -1510,6 +1635,11 @@ async def run_search(executor: Any, python: Any, quest_root: Path, module: str, 
     scan_note: list[str] = []
     scan_unsteady: set[str] = set()
     scan_unchanged: list[tuple[str, int]] = []  # the compared settings that changed no result (stop_unchanged)
+    scan_unread: dict[str, Any] = {}  # the scan's rows read none of a design variable a search-kind call read (stop_unread)
+
+    def scan_stop() -> str:
+        """Why every design asked after the coarse scan is answered with a stop, ``""`` when none is."""
+        return "scan_unchanged" if scan_unchanged else "design_unread" if scan_unread else ""
     if not (isinstance(block.get("grid"), dict) and block["grid"]):
         # No coarse scan: an earlier measurement's trial record is not this search's.
         for rel in (Path(_trials.RAW_DIRNAME) / _trials.LEDGER_NAME, Path(_trials.RAW_DIRNAME) / _trials.SUMMARY_NAME,
@@ -1579,6 +1709,25 @@ async def run_search(executor: Any, python: Any, quest_root: Path, module: str, 
                 # FI measured that these settings reach no result: the search would compare one result repeated, so it
                 # stops here and the simulation is sent back (OptimiseRunner._unchanged_result).
                 scan_unchanged[:] = unchanged
+        if stop_unread and not scan_unchanged and not scan_unread:
+            # The scan's rows ignore the design FI gives them while a search-kind call reads it (a search of the code's
+            # own inside each row): the search stops here and the simulation is sent back (OptimiseRunner._unread_result).
+            from . import small_run as _small_budget
+
+            try:
+                found = await scan_design_unread(executor, python, quest_root, module, entry, block, trial_run.cells,
+                                                 deadline=deadline, env=env, thresholds=thresholds,
+                                                 budget_s=_small_budget.budget(timeout_s))
+            except Exception as exc:  # noqa: BLE001 -- a check that could not be made is not a fault of the code
+                found = None
+                if log is not None:
+                    log.warning("[optimise] FI could not check whether the coarse scan's rows read the design: %s", exc)
+            if found is not None:
+                scan_unread.update(found)
+                if log is not None:
+                    from . import small_run as _small
+
+                    log.warning("[optimise] %s", _small.design_why(found, "the coarse scan"))
         if log is not None:
             ran = sum(1 for c in summary.get("cells") or [] if c.get("level") is None)
             worked = sum(1 for r in rows if r.get("values") is not None)
@@ -1640,8 +1789,8 @@ async def run_search(executor: Any, python: Any, quest_root: Path, module: str, 
                 fresh = []
                 for k, one in enumerate(asked):
                     replayed = _answered(replay, replay_space, one)
-                    if scan_unchanged:
-                        answers[k] = {"stop": "scan_unchanged"}
+                    if scan_stop():
+                        answers[k] = {"stop": scan_stop()}
                     elif replayed is not None:
                         answers[k] = dict(replayed)
                     elif load_error:
@@ -1687,8 +1836,8 @@ async def run_search(executor: Any, python: Any, quest_root: Path, module: str, 
                 ready: list[Any] = []
                 for one in request["requests"]:
                     replayed = _answered(replay, replay_space, one)
-                    if scan_unchanged:
-                        ready.append((one["id"], {"stop": "scan_unchanged"}))
+                    if scan_stop():
+                        ready.append((one["id"], {"stop": scan_stop()}))
                     elif replayed is not None:
                         ready.append((one["id"], dict(replayed)))
                     elif load_error:
@@ -1711,8 +1860,8 @@ async def run_search(executor: Any, python: Any, quest_root: Path, module: str, 
                 # put in it: it would be the very answer it is compared with.
                 again = bool(request.get("repeat"))
                 replayed = _answered(replay, replay_space, request, alone=True) if not again else None
-                if scan_unchanged:
-                    reply: dict[str, Any] = {"stop": "scan_unchanged"}
+                if scan_stop():
+                    reply: dict[str, Any] = {"stop": scan_stop()}
                 elif replayed is not None:
                     reply = dict(replayed)
                 elif load_error:
@@ -1790,6 +1939,8 @@ async def run_search(executor: Any, python: Any, quest_root: Path, module: str, 
     if scan_unchanged:
         record["scan_unchanged"] = {"settings": [a for a, _ in scan_unchanged],
                                     "pairs": min(p for _, p in scan_unchanged)}
+    if scan_unread:
+        record["design_unread"] = dict(scan_unread)
     if scan_unsteady:
         record["unsteady"] = sorted(scan_unsteady)
     ledger_text = "\n".join(_search.ledger_lines(outcome, block)) + "\n"
@@ -1913,6 +2064,9 @@ _STOPPED = {
                          "no direction to follow; the simulation was sent back to read it between the steps",
     "scan_unchanged": "its coarse scan found settings it compares that changed no result the simulation returned; the "
                       "simulation was sent back so that each of them reaches the results",
+    "design_unread": "its coarse scan's rows never used a design variable that FI's own call of the simulation at the "
+                     "same setting, made as the search makes it, used; the simulation was sent back so that each row "
+                     "computes the design it is given",
     "flat_objective": "the first designs it tried, which between them changed every number of the design, all gave the "
                       "baseline's value of the objective or one of a few values, so the search had no direction to "
                       "follow (more of the same budget would not have found one)",
@@ -2624,7 +2778,8 @@ class OptimisationRunner:
         return kept_search(self.quest_root, self.simulate.relative_to(self.quest_root).as_posix(), protocol,
                            base_seed=int((env or {}).get("FI_REPLICATE_SEED") or 0),
                            stop_flat=bool(self._stop_flat() if callable(self._stop_flat) else self._stop_flat),
-                           stop_stepped=self._stepped_repair_left(), stop_unchanged=self._unchanged_repair_left())
+                           stop_stepped=self._stepped_repair_left(), stop_unchanged=self._unchanged_repair_left(),
+                           stop_unread=self._unread_repair_left())
 
     def put_back(self) -> bool:
         """Put FI's own record of the search and of its check back, from memory, wherever a script changed them."""
@@ -2686,7 +2841,7 @@ class OptimisationRunner:
                                     stop_stepped=self._stepped_repair_left(),
                                     stop_unchanged=self._unchanged_repair_left(), run_id=self.run_id,
                                     design=self._design_now(), most=self.searches_that_fit,
-                                    each=self.evaluations_each)
+                                    each=self.evaluations_each, stop_unread=self._unread_repair_left())
 
         # The check never keeps more than half the run's limit, the rule the sizing follows (core/cost_model.py): a reserve
         # sized against an earlier, longer limit (FI's timing or a speed-up attempt ran in between and spent some of it)
@@ -2752,6 +2907,10 @@ class OptimisationRunner:
         unchanged = (run.record or {}).get("scan_unchanged")
         if evaluations.get("stopped_because") == "scan_unchanged" and isinstance(unchanged, dict):
             return self._unchanged_result(unchanged, run, started)
+        # The scan's rows ignore the design FI gives them (a search of the code's own inside each row): sent back once.
+        unread = (run.record or {}).get("design_unread")
+        if evaluations.get("stopped_because") == "design_unread" and isinstance(unread, dict):
+            return self._unread_result(unread, run, started)
         stepped = evaluations.get("stepped_objective")
         if evaluations.get("stopped_because") == "stepped_objective" and isinstance(stepped, dict):
             return self._stepped_result(stepped, run, started, _plan.normalize(block_of(protocol))[0] or {})
@@ -2959,6 +3118,35 @@ class OptimisationRunner:
         simulation back: once per quest, while a repair is left."""
         left = self._repairs_left() if callable(self._repairs_left) else self._repairs_left
         return (left is None or bool(left)) and not (self.quest_root / UNCHANGED_SENT).is_file()
+
+    def _unread_repair_left(self) -> bool:
+        """Whether a coarse scan whose rows ignore the design FI gives them stops the search and sends the simulation
+        back: once per quest (whichever of the small run and the scan found it first), while a repair is left."""
+        left = self._repairs_left() if callable(self._repairs_left) else self._repairs_left
+        return (left is None or bool(left)) and not (self.quest_root / UNREAD_SENT).is_file()
+
+    def _unread_result(self, fact: dict[str, Any], run: SearchRun, started: float) -> Any:
+        """The run, sent back to be repaired once: the coarse scan's rows at an alternative read none of a design variable
+        that FI's search-kind call there read (:func:`scan_design_unread`). Told that FI's search replaces the in-row
+        search, never to repair the code to the plan."""
+        from core.execution import ExecutionResult
+
+        from . import small_run as _small
+
+        try:
+            (self.quest_root / UNREAD_SENT).parent.mkdir(parents=True, exist_ok=True)
+            (self.quest_root / UNREAD_SENT).write_text(json.dumps({"found_by": "coarse_scan", **fact}, indent=1,
+                                                                  default=str) + "\n", encoding="utf-8")
+        except OSError as exc:
+            if self.log is not None:
+                self.log.warning("[optimise] FI could not write down that it sent the simulation back for this, so it may "
+                                 "send it back again: %r", exc)
+        self.failed_script = self.simulate.name
+        say = _small.design_message(fact, "FI's coarse scan of the search")
+        if self.log is not None:
+            self.log.warning("[optimise] %s", _small.design_why(fact, "FI's coarse scan of the search"))
+        return ExecutionResult(returncode=1, stdout="", duration_s=time.monotonic() - started,
+                               stderr=f"{run.stderr[-4000:]}\n{say}".strip())
 
     def _unchanged_result(self, fact: dict[str, Any], run: SearchRun, started: float) -> Any:
         """The run, sent back to be repaired once: settings the coarse scan compares changed no result the simulation

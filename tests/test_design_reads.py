@@ -353,6 +353,10 @@ def _protocol() -> dict:
 
 
 async def _execute(root: Path, protocol: dict) -> dict:
+    # The search's simulation was sent back once already for scan rows that ignore the design (UNREAD_SENT, checked in
+    # tests/test_design_send_back.py) and stayed so: these tests are of what FI does with such rows after that.
+    (root / optimise.UNREAD_SENT).parent.mkdir(parents=True, exist_ok=True)
+    (root / optimise.UNREAD_SENT).write_text("{}\n", encoding="utf-8")
     runner = optimise.OptimisationRunner(LocalExecutor(), quest_root=root, protocol=protocol,
                                          simulate=root / "code" / "simulate.py", analysis=root / "code" / "experiment.py")
     result = await runner.execute([sys.executable, str(root / "code" / "experiment.py")], cwd=root, timeout_s=300)

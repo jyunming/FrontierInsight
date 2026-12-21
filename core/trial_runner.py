@@ -654,13 +654,17 @@ def read_facts(rows: Any, axes: Any) -> dict[str, Any]:
     return {"measurable": not why, "read": read, "unknown": unknown, "never": never, "why": why}
 
 
-def design_read_facts(rows: Any, names: Any) -> dict[str, Any]:
+def design_read_facts(rows: Any, names: Any, *, finished: bool = False) -> dict[str, Any]:
     """Which of the design variables ``names`` the code took the value of, from the rows of trials (the ``Cell`` record of
     FI's harness): ``{"measurable", "read", "never", "why"}``. A key the code only tested with ``in`` (a row's ``tested``)
     is not a value it used; a row with no ``tested`` (an older one) is read as it is. Unlike :func:`unread_axes` no
     variable needs to vary: a design given at one value is judged too. ``read`` holds every variable some row took the
     value of; ``never`` is a fact only on positive evidence, as :func:`read_facts` rules it, and only when no trial
-    failed or was cut short (what it would have read cannot be told): otherwise it is empty and ``why`` says why."""
+    failed or was cut short (what it would have read cannot be told): otherwise it is empty and ``why`` says why.
+
+    ``finished``: judged on the trials that ran to the end instead (what each of them read is known), a trial cut short
+    or failed adding only the reads it recorded: a setting cut by the time limit still tells, from its finished trials,
+    what the code does in a call. At least one trial must have finished."""
     rows = [r for r in rows if isinstance(r, dict)]
     ok = [r for r in rows if r.get("status") == "ok"]
     seen = [r for r in ok if "read" in r]
@@ -669,9 +673,9 @@ def design_read_facts(rows: Any, names: Any) -> dict[str, Any]:
     why = ""
     if not ok or len(seen) < len(ok):
         why = "no trial ran, or the trials carry no record of the settings they asked for"
-    elif len(ok) < len(rows):
+    elif len(ok) < len(rows) and not finished:
         why = "a trial failed or was cut short, so what it would have read cannot be told"
-    elif any(r.get("read_all") for r in seen):
+    elif any(r.get("read_all") for r in (rows if finished else seen)):
         why = "the code takes the settings as a whole (a copy, a loop over them, `**cell`), so which one it uses cannot be told"
     elif not any(r.get("read") for r in seen):
         why = "no trial asked for any setting by name, so the code may read them where FI cannot see"

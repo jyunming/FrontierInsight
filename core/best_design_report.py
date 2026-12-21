@@ -91,6 +91,8 @@ _STOPPED = {
     "stepped_objective": "its objective was counted in whole steps of one of its numerical settings, so it had no "
                          "direction to follow",
     "scan_unchanged": "its coarse scan found settings it compares that changed no result of the simulation",
+    "design_unread": "its coarse scan's rows never used a design variable that FI's own call of the simulation at the "
+                     "same setting used",
 }
 
 

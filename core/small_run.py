@@ -123,6 +123,9 @@ class SmallRun:
     axes: list[str] = field(default_factory=list)  # the grid's settings that take two values or more: the ones compared
     #: For a search: the search's own evaluation of its baseline design (:func:`baseline_answer`), ``None`` when not made.
     baseline: dict[str, Any] | None = None
+    #: For a search: FI's record of which design variables each kind of call read at each alternative the small run ran
+    #: (:func:`design_reads`), ``None`` when not made.
+    design: dict[str, Any] | None = None
 
     @property
     def faults(self) -> list[Setting]:
@@ -207,7 +210,8 @@ class SmallRun:
                               "reasons": [[r, n] for r, n in s.reasons[:3]],
                               # what each trial that ran returned, name by name, for the checks of the plan's shapes
                               "values": {n: v[:TRIALS] for n, v in s.values.items()}} for s in self.settings],
-                **({"baseline": self.baseline} if self.baseline is not None else {})}
+                **({"baseline": self.baseline} if self.baseline is not None else {}),
+                **({"design_reads": self.design} if self.design is not None else {})}
 
     def trials(self, thresholds: dict[str, Any] | None = None) -> dict[str, Any]:
         """The small run's trials as FI records a study's (``raw/trials.json``, :func:`core.in_run.summary_cells`): what
@@ -902,12 +906,14 @@ def sent(record: dict[str, Any]) -> dict[str, Any]:
 
 async def baseline_answer(executor: Any, python: Any, quest_root: Path, module: str, block: dict[str, Any], *,
                           timeout_s: int, env: dict[str, str] | None,
-                          thresholds: dict[str, Any] | None) -> dict[str, Any] | None:
+                          thresholds: dict[str, Any] | None,
+                          reads: list[dict[str, Any]] | None = None) -> dict[str, Any] | None:
     """The search's own evaluation of its baseline design: the function the search calls
     (:func:`core.trial_runner.study_entry`) on the cell the search gives it (:func:`core.optimise_search.cell_of`), once,
     as the search calls it (:func:`core.optimise._evaluate`). ``{"values": ..., "reason": ...}``, or ``None`` when the
     simulation has no such function, the plan has no baseline, or the evaluation was not made (the time ran out, the
-    simulation could not be loaded): then nothing is judged on it."""
+    simulation could not be loaded): then nothing is judged on it. ``reads``: when given, what the call asked of its cell
+    is added to it (:func:`design_reads`)."""
     from . import optimise as _optimise
 
     entry = _trials.study_entry(_trials.entries(Path(quest_root) / module))
@@ -918,7 +924,7 @@ async def baseline_answer(executor: Any, python: Any, quest_root: Path, module: 
         answer, _stderr, load_error = await _optimise._evaluate(
             executor, python, Path(quest_root), module, entry, _search.cell_of(block, dict(baseline)), runs=1,
             base_seed=0, timeout_s=timeout_s, env=env, thresholds=thresholds, name=_optimise.BASELINE_EVAL_NAME,
-            in_each_run=_search.in_each_run(block) or None)
+            in_each_run=_search.in_each_run(block) or None, reads=reads)
     except (OSError, KeyError, TypeError, ValueError):
         return None
     if load_error or not isinstance(answer, dict) or answer.get("stop"):
@@ -926,3 +932,257 @@ async def baseline_answer(executor: Any, python: Any, quest_root: Path, module: 
     if isinstance(answer.get("values"), dict):
         return {"values": answer["values"], "reason": ""}
     return {"values": None, "reason": str(answer.get("failed") or "no reason given")}
+
+
+# --- the scan rows compute the design FI gives them ---------------------------------------------------------------------
+# FI's search searches over the design and calls the simulation once per design, a scan row computing the design it is
+# given. A search-kind call that takes the value of a design variable beside scan-kind rows at the same alternative that
+# take the value of none of it shows the rows run a search of their own: their results are not of FI's design. Judged on
+# the trials that finished (a setting cut by the time limit still tells: the in-row search is what makes it slow), sent
+# back once per quest (:data:`core.optimise.UNREAD_SENT` is shared with the check of the search's coarse scan).
+
+DESIGN = "design_unread"
+
+
+def design_fault_key() -> str:
+    """The one fault the scan rows' own search is in the ledger of send-backs: sent once per quest, whatever alternative."""
+    return f"{DESIGN}:the design variables"
+
+
+def code_key(quest_root: Path | str, module: str) -> str:
+    """What the record of :func:`design_reads` is of: the simulation, its package and the inputs it reads (as FI keys a
+    submitted job, :func:`core.trial_runner._job_key`, without ``data/``, which runs write into). A record of another key
+    is of other code; unlike a file time, it stays true when the record is written again."""
+    return _trials._job_key(Path(quest_root) / module, "design_reads", 1, 0, True)
+
+
+def _alternative_text(level: dict[str, Any], source: str = "") -> str:
+    if level:
+        return ", ".join(f"`{k}={v}`" for k, v in level.items())
+    return "the coarse scan's settings" if "coarse scan" in source else "the small run's settings"
+
+
+def _names_text(names: list[str]) -> str:
+    return ", ".join(f"`{n}`" for n in names)
+
+
+def _of_names(count: int) -> str:
+    """``the design variable`` / ``the 3 design variables``."""
+    return "the design variable" if count == 1 else f"the {count} design variables"
+
+
+def _full(item: dict[str, Any], flagged: list[str]) -> bool:
+    """The rows took the value of none of what the search-kind call there took (the in-row search's mark); else a partial
+    read: some design variables reach the rows, others never do."""
+    search_read = {str(n) for n in (item.get("search") or {}).get("read") or []}
+    return not (search_read & {str(n) for n in (item.get("scan") or {}).get("read") or []}) and bool(flagged)
+
+
+#: The extra calls of the check that each scan row computes the design it is given share one time: each takes at most its
+#: share of what is left, but never less than this part of the whole time (when that much is left). An equal share alone
+#: cut every call of a stored study with dozens of alternatives to call (none judged where the first calls had been); no
+#: share at all let slow calls listed first leave the rest without a claim.
+CALL_FLOOR = 1 / 6
+
+
+def call_time(left: float, calls_left: int, whole: float) -> float:
+    """The most one of the extra calls may take: its share of ``left`` among ``calls_left``, at least
+    :data:`CALL_FLOOR` of ``whole``, never more than ``left``."""
+    return min(left, max(left / max(1, calls_left), CALL_FLOOR * whole))
+
+
+#: At most this many alternatives are named in what the simulation is sent back with (the rest are counted): the repair
+#: keeps the end of a long failure text, and the instruction is what must reach it.
+NAMED_AT_MOST = 3
+
+
+def stored_settings(quest_root: Path | str, grid: dict[str, Any] | None, record: dict[str, Any]) -> list[Setting]:
+    """The settings of the small run on disk (its record and the rows each setting's process wrote under :data:`DIR`,
+    which a new small run clears first), with their cells and rows: enough for :func:`design_reads`. A rows file written
+    after the record is of a later run that did not finish (its code is not the record's): its setting has no rows."""
+    out = []
+    kept = _settings_of(record)
+    try:
+        written = (Path(quest_root) / RECORD).stat().st_mtime
+    except OSError:
+        return []
+    for i, cell in enumerate(settings(grid)):
+        setting = Setting(str(kept[i].get("key") or "") if i < len(kept) else "", 0, cell=dict(cell))
+        seen: set[int] = set()
+        for path in sorted((Path(quest_root) / DIR / f"s{i}").glob("cell*.out.jsonl")):
+            try:
+                if path.stat().st_mtime > written:
+                    continue
+                lines = path.read_text(encoding="utf-8").splitlines()
+            except OSError:
+                continue
+            for line in lines:
+                try:
+                    row = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(row, dict) and isinstance(row.get("trial"), int) and row["trial"] not in seen:
+                    seen.add(row["trial"])
+                    setting.rows.append(row)
+        out.append(setting)
+    return out
+
+
+async def design_reads(executor: Any, python: Any, quest_root: Path, module: str, block: dict[str, Any], run_: SmallRun,
+                       *, timeout_s: int, env: dict[str, str] | None, thresholds: dict[str, Any] | None,
+                       baseline_rows: list[dict[str, Any]] | None = None) -> dict[str, Any] | None:
+    """For a search: which design variables each kind of call read at each alternative the small run ran (``{"names",
+    "alternatives": [{"alternative", "settings", "scan", "search"}]}``, each part as
+    :func:`core.trial_runner.design_read_facts` gives it). ``scan``: the small run's own rows there, the trials that
+    finished. ``search``: a search-kind call at the same cell (the kind is the only difference), made only where the scan's
+    rows left a design variable unread; the search's own call of its baseline design (``baseline_rows``) stands for its
+    own alternative, only at a cell whose rows finished. Each call is made at a cell whose rows finished and takes at most
+    its share of what is left of ``timeout_s`` (:func:`call_time`); one cut short, or one there was no time for, makes no claim (``search`` is
+    ``None``). ``code``: :func:`code_key`. ``None`` when the plan has no design variable."""
+    from . import optimise as _optimise
+
+    names = [str(v["name"]) for v in block.get("design_variables") or [] if isinstance(v, dict) and v.get("name")]
+    entry = _trials.study_entry(_trials.entries(Path(quest_root) / module))
+    if not names or not entry:
+        return None
+    axes = list(_search.compared_axes(block))
+    baseline = (block.get("baseline") or {}).get("values") if isinstance(block.get("baseline"), dict) else None
+    inside = _search.in_each_run(block)
+    held = {k: v for k, v in _search.cell_of(block, dict(baseline or {})).items() if k not in inside}
+    groups: dict[str, dict[str, Any]] = {}
+    for s in run_.settings:
+        level = {a: s.cell[a] for a in axes if a in s.cell}
+        group = groups.setdefault(json.dumps(level, sort_keys=True, default=str),
+                                  {"alternative": level, "settings": [], "rows": [], "cells": []})
+        group["settings"].append(s.key)
+        group["rows"].extend(s.rows)
+        if any(isinstance(r, dict) and r.get("status") == "ok" for r in s.rows):
+            group["cells"].append(dict(s.cell))  # a cell whose rows finished: the only cells a call is compared at
+    out = []
+    pending: list[tuple[int, dict[str, Any], dict[str, Any]]] = []
+    for i, group in enumerate(groups.values()):
+        scan = _trials.design_read_facts(group["rows"], names, finished=True)
+        item: dict[str, Any] = {"alternative": group["alternative"], "settings": group["settings"], "scan": scan,
+                                "search": None}
+        out.append(item)
+        if not (scan["measurable"] and scan["never"] and group["cells"]):
+            continue
+        # the baseline call stands for its alternative only when it ran one of the cells whose rows finished (the kind is
+        # then the only difference)
+        if baseline_rows and any(set(s_cell) == set(held) and all(_search._alike(s_cell[k], v) for k, v in held.items())
+                                 for s_cell in group["cells"]):
+            item["search"] = _trials.design_read_facts(list(baseline_rows), names)
+        else:
+            pending.append((i, item, group["cells"][0]))
+    started = _clock()
+    for done, (i, item, cell) in enumerate(pending):
+        # each call takes at most its share of the time left (never less than a floor), so a slow call cannot leave the
+        # others without a claim (a quick one hands what it did not use on)
+        left = int(call_time(timeout_s - (_clock() - started), len(pending) - done, timeout_s))
+        if left < 1:
+            continue
+        rows: list[dict[str, Any]] | None = []
+        try:
+            answer, _stderr, load_error = await _optimise._evaluate(
+                executor, python, Path(quest_root), module, entry, dict(cell), runs=1, base_seed=0,
+                timeout_s=left, env=env, thresholds=thresholds, name=f"small_run_design_{i}",
+                in_each_run=_search.in_each_run(block) or None, reads=rows)
+        except (OSError, KeyError, TypeError, ValueError):
+            answer, load_error = {"stop": "error"}, ""
+        if load_error or answer.get("stop"):
+            rows = None  # cut short or not made: what it would have read cannot be told
+        if rows is not None:
+            item["search"] = _trials.design_read_facts(rows, names)
+    return {"names": names, "code": code_key(quest_root, module), "alternatives": out}
+
+
+def design_unread(reads: Any) -> list[tuple[dict[str, Any], list[str], dict[str, Any]]]:
+    """``[(alternative, design variables, its entry)]``: where a search-kind call read design variables no scan-kind row
+    read (:func:`core.optimise_search.design_unread_at`), from a record of :func:`design_reads` (or of the search's coarse
+    scan, which keeps the same shape)."""
+    if not isinstance(reads, dict):
+        return []
+    out = []
+    for item in reads.get("alternatives") or []:
+        if not isinstance(item, dict):
+            continue
+        flagged = _search.design_unread_at(item.get("scan"), item.get("search"))
+        if flagged:
+            out.append((dict(item.get("alternative") or {}), flagged, item))
+    return out
+
+
+def design_why(reads: dict[str, Any], source: str = "FI's small run") -> str:
+    """One plain sentence of what FI recorded, for run.log, plan.md and the code's reader (``""`` when nothing is flagged).
+    The rows' own search is said only where the rows took the value of none of what FI's call there took; a partial read
+    is said as measured."""
+    flagged = design_unread(reads)
+    if not flagged:
+        return ""
+    count = len(reads.get("names") or [])
+    parts, full = [], False
+    for level, names, item in flagged:
+        read = [str(n) for n in (item.get("scan") or {}).get("read") or []]
+        full = full or _full(item, names)
+        parts.append(f"at {_alternative_text(level, source)} the scan's rows "
+                     + (f"took the value of none of {_of_names(count)} FI gave them" if not read
+                        else f"never took the value of {_names_text(names)}")
+                     + f", while FI's own call of the simulation at the same setting, made as the search makes it, took "
+                       f"the value of {_names_text(names)}")
+    return (f"{source}: " + "; ".join(parts) + ". "
+            + ("The scan's rows compute a design of their own (a search inside each row), not the design FI gives them."
+               if full else "The scan's rows do not compute the design FI gives them."))
+
+
+def design_message(reads: dict[str, Any], source: str = "FI's small run") -> str:
+    """What the simulation is sent back with: what FI recorded, and that each scan row computes the design it is given.
+    Where the rows took the value of none of what the search-kind call took, that FI's search replaces the plan's in-row
+    search (never "repair the code to the plan": the plan's in-row search is what the rows run); a partial read is said as
+    measured. At most :data:`NAMED_AT_MOST` alternatives are named, the rest counted."""
+    names = [str(n) for n in reads.get("names") or []]
+    flagged_all = design_unread(reads)
+    lines = []
+    for level, flagged, item in flagged_all[:NAMED_AT_MOST]:
+        read = [str(n) for n in (item.get("scan") or {}).get("read") or []]
+        given = (f"took the value of none of {_of_names(len(names))} FI gave each row ({_names_text(names)})" if not read
+                 else f"never took the value of {_names_text(flagged)} ({len(flagged)} of {_of_names(len(names))} FI "
+                      "gave each row)")
+        search_read = [str(n) for n in (item.get("search") or {}).get("read") or []]
+        took = (("both" if len(names) == 2 else f"all {len(names)}") if len(names) > 1 and set(names) <= set(search_read)
+                else _names_text(search_read))
+        lines.append(f"- In the scan's rows (cell kind `scan`) at {_alternative_text(level, source)}, simulate.py {given}.\n"
+                     f"- The search's own call (cell kind `search`) at the same setting took the value of {took}.")
+    more = len(flagged_all) - NAMED_AT_MOST
+    if more > 0:
+        lines.append(f"- The same at {more} more alternative{'s' if more > 1 else ''}.")
+    full = any(_full(item, flagged) for _level, flagged, item in flagged_all)
+    # the search compares alternatives and some are not flagged: the design-free ones are kept as they are
+    free = any(isinstance(i, dict) and not _search.design_unread_at(i.get("scan"), i.get("search"))
+               for i in reads.get("alternatives") or [])
+    head = f"{source} recorded which design variables each call of simulate.py took the value of.\n\n" + "\n".join(lines)
+    if full:
+        body = ("\n\nFI's search replaces the plan's in-row search. FI itself searches over the design variables and calls "
+                "simulate.py once per design, so the search the plan describes inside each scan row is done by FI, not by "
+                "the code. Each scan row must compute the design it is given: in every call, whatever its kind, read the "
+                "design variables from that call's cell and compute the results for exactly that design, one call one "
+                "design, and never run a search of your own over the design variables inside a call.")
+    else:
+        body = ("\n\nFI itself searches over the design variables and calls simulate.py once per design. Each scan row must "
+                "compute the design it is given: in every call, whatever its kind, take every design variable from that "
+                "call's cell (none fixed in the code, none searched over inside a call) and compute the results for "
+                "exactly that design, one call one design.")
+    return head + body + (" Keep the alternatives that have no design variables as they are." if free else "")
+
+
+#: What the code's reader is told once the simulation was sent back for its rows' own search: the repaired code computes
+#: the design it is given, and the plan's in-row search is not missing from it.
+REPLACED = ("FI sent the simulation back once because its scan rows did not compute the design FI gave them. FI's search "
+            "replaces the plan's in-row search: each scan row computes the design it is given (one call, one design), so "
+            "code without a search inside each row is not missing anything the plan asks for; do not put one back.")
+
+
+def design_faults(record: dict[str, Any]) -> list[Fault]:
+    """The scan rows' own search (:func:`design_unread`) as one fault of the simulation, sent back once per quest."""
+    reads = record.get("design_reads") if isinstance(record, dict) else None
+    why = design_why(reads) if isinstance(reads, dict) else ""
+    return [Fault(DESIGN, "the design variables", why)] if why else []  # not a name a plan can give a result

@@ -400,7 +400,8 @@ def computed(kind: str, quest_root: Path | str, protocol: Any = None, *, seed: i
         from . import optimise as _optimise
 
         rounds = cfg["rounds"] if "rounds" in cfg else _optimise.read_rounds(root, protocol)
-        stops = {"stop_flat": True, "stop_stepped": True, "stop_unchanged": True, **dict(cfg.get("stops") or {})}
+        stops = {"stop_flat": True, "stop_stepped": True, "stop_unchanged": True, "stop_unread": True,
+                 **dict(cfg.get("stops") or {})}
         return _build_search(quest_root=root, block=protocol, base=int(seed), entry=str(cfg.get("entry") or ""),
                              thresholds=cfg.get("thresholds"), rounds=rounds, stops=stops)
     if kind in ("search_study", "search_study_bytes"):

@@ -1463,7 +1463,7 @@ class _Search:
             self.stopped = ("budget" if self.used >= self.total else
                             "share" if any(s["stopped_because"] == "budget" for s in self.start_log) else "converged")
         for index, spec in enumerate(self.rounds if self.stopped not in ("no_effect", "flat_objective", "stepped_objective",
-                                                                         "scan_unchanged")
+                                                                         "scan_unchanged", "design_unread")
                                      else []):
             yield from self._round(index, spec)
         return self._outcome()
@@ -2909,7 +2909,8 @@ def merge_outcomes(outcomes, levels, block):
     stops = [o["stopped_because"] for o in outcomes
              if o["stopped_because"] not in ("failures", NOT_SEARCHED, NOT_SEARCHED_TIME)]
     stops = stops or [o["stopped_because"] for o in outcomes]
-    stopped = next((s for s in ("time", "the simulation could not be loaded", "failures", "scan_unchanged") if s in stops),
+    stopped = next((s for s in ("time", "the simulation could not be loaded", "failures", "scan_unchanged",
+                                "design_unread") if s in stops),
                    "budget" if "budget" in stops else
                    "share" if "share" in stops and stops[0] == "converged" else stops[0])
     first = outcomes[0]
@@ -4469,6 +4470,18 @@ def design_ignored(reads):
         return False
     search = reads.get("search") if isinstance(reads.get("search"), dict) else {}
     return bool(names & {str(n) for n in search.get("read") or []})
+
+
+def design_unread_at(scan, search):
+    """The design variables a search-kind call at one alternative took the value of and no scan-kind row there did
+    (``scan`` and ``search``: FI's record of what each kind of call read, as :func:`core.trial_runner.design_read_facts`
+    gives it, both measurable): the scan's rows then compute a design of their own (a search inside each row) instead of
+    the one FI gives them. ``[]`` when either cannot tell, and at an alternative whose search-kind call read none of the
+    design (it has none to compute, or the design reaches the code another way)."""
+    if not (isinstance(scan, dict) and isinstance(search, dict) and scan.get("measurable") and search.get("measurable")):
+        return []
+    never = {str(n) for n in scan.get("never") or []}
+    return [str(n) for n in search.get("read") or [] if str(n) in never]
 
 
 def unread_alternatives(reads):
