@@ -382,3 +382,22 @@ def test_a_probability_estimated_0_in_every_run_keeps_its_errors_for_the_precisi
     from core import extremes
     assert got["met"] == 0 and got["settings"] == 2, got
     assert got["widest"] == pytest.approx(extremes.z_simultaneous(6) * 0.01), got
+
+
+def test_how_words_of_a_split_pick_counts_the_candidates_that_returned_no_selection_value() -> None:
+    from core import extremes
+    cells = [{"cell": {"temperature": 300}, "key": "temperature=300",
+              "metrics": {"peak_yield": {"values": [0.9990, 1.0000, 1.0011, 0.9998], "trials": [0, 1, 2, 3]},
+                          "peak_yield_error": {"values": [0.0006] * 4, "trials": [0, 1, 2, 3]},
+                          "peak_yield_design_steps": {"values": [3.0, 4.0, 5.0, 6.0], "trials": [0, 1, 2, 3]},
+                          "pick_value": {"values": [0.2, 0.4, 0.9, None], "trials": [0, 1, 2, 3]}}}]
+    entry = next(iter(extremes.compute({"cells": cells}, _SPLIT_PLAN)["peak_yield"]["groups"].values()))
+    assert entry["how"] == "split" and entry["m"] == 4
+    assert trial_table.how_words(entry) == ("the candidate picked on a separate sample (`pick_value`), 95% interval of its "
+                                            "own value; 4 candidates; 1 of the 4 judged candidates returned no selection "
+                                            "value")
+    # every judged candidate returned one: as before
+    cells[0]["metrics"]["pick_value"]["values"][3] = 0.3
+    entry = next(iter(extremes.compute({"cells": cells}, _SPLIT_PLAN)["peak_yield"]["groups"].values()))
+    assert trial_table.how_words(entry) == ("the candidate picked on a separate sample (`pick_value`), 95% interval of its "
+                                            "own value; 4 candidates")

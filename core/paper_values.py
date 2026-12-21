@@ -1681,9 +1681,10 @@ def _extreme_how(entry: dict[str, Any], kind: str, many: bool) -> str:
 def _extreme_measured(entry: dict[str, Any], kind: str, many: bool, percent: bool = False, rec: Records | None = None,
                       metric: str = "") -> Measured:
     """One entry of :func:`core.extremes.judge` as a value to print: the picked candidate's value with its 95% interval
-    (and the designs found with a confirmed value past it, when there are any), or "at least" / "at most" its bound (with
-    the candidate it comes from and where it is, over two or more candidates); a result 0 or 1 in every run as its value
-    and how many runs gave it (:func:`core.extremes.count_words`), never a bound."""
+    (with :func:`core.extremes.pick_words` when it was picked from two or more candidates, and the designs found with a
+    confirmed value past it, when there are any), or "at least" / "at most" its bound (with the candidate it comes from
+    and where it is, over two or more candidates); a result 0 or 1 in every run as its value and how many runs gave it
+    (:func:`core.extremes.count_words`, which says a pick on ``select_by`` itself), never a bound."""
     if entry.get("how") is None:
         raise _Unfilled(f"FI has no value of it there: {entry.get('why') or 'no candidate'}")
     if entry["how"] == "count":
@@ -1691,11 +1692,10 @@ def _extreme_measured(entry: dict[str, Any], kind: str, many: bool, percent: boo
         return Measured(entry["value"], "words", words=shown, note=f" ({_extremes.count_words(entry)})")
     left = _extremes.unrecorded_words(entry)
     if entry["how"] == "split":
-        higher = _higher_words(entry, percent)
-        if higher:  # in parentheses, as every note: the writer's next words never read as the last design's
-            note = " (for the design picked on the selection sample; " + higher + (f"; {left}" if left else "") + ")"
-        else:
-            note = f" ({left})" if left else ""
+        # what the value is (one candidate picked from several, so never a mean over them), the higher designs found and
+        # the candidates left out, in one parenthesis: the writer's next words never read as the last design's
+        said = [w for w in (_extremes.pick_words(entry), _higher_words(entry, percent), left) if w]
+        note = " (" + "; ".join(said) + ")" if said else ""
         return Measured(entry["value"], "interval", entry["low"], entry["high"],
                         "95% interval of the candidate picked on a separate sample", note=note)
     word = "at least" if entry["how"] == "at_least" else "at most"
@@ -1776,11 +1776,22 @@ def _extreme_value(rec: Records, key: Key) -> Measured | None:
             empty = [k for k, g in zip(keys, groups) if g.get("how") is None]
             raise _Unfilled(f"FI has no value of {key.metric} at {'; '.join(empty)}")
         xs = [g["value"] if g["how"] in ("split", "count") else g["bound"] for g in groups]
-        bounds = any(g["how"] in ("at_least", "at_most") for g in groups)
+        # a count (a result 0 or 1 in every run) is no bound: only "at least" / "at most" settings are counted as bounds
+        bounds = sum(1 for g in groups if g["how"] in ("at_least", "at_most"))
         word = "at least" if kind == "largest" else "at most"
         # what the plain key and | max say beside a value, said for the range too: the candidates left out for an error not
-        # recorded, and the designs found with a confirmed value past a split pick
-        said = [f"{word}, in each setting"] if bounds else []
+        # recorded, and the designs found with a confirmed value past a split pick. Each setting's words come from its own
+        # value: the bound words count only the settings whose value is a bound
+        said = ([f"{word}, " + ("in each setting" if bounds == len(groups) else f"in {bounds} of the {len(groups)} settings")]
+                if bounds else [])
+        # a setting's value picked from several candidates is no mean over them, as the plain key says: a split pick, or a
+        # count's pick on `select_by` (a metric's groups are all counts or none), each in its own plain key's words
+        picks = [g for g in groups if _extremes.pick_words(g) or _extremes.counted_pick(g)]
+        if picks:
+            how = ("the candidate picked on a separate sample" if any(g["how"] == "split" for g in picks)
+                   else f"the candidate picked on `{picks[0].get('select_by')}`")
+            said += [("in each setting" if len(picks) == len(groups) else f"in {len(picks)} of the {len(groups)} settings")
+                     + ", " + how]
         left = _extremes.unrecorded_words({"unrecorded": [c for g in groups for c in g.get("unrecorded") or []],
                                            "m": sum(int(g.get("m") or 0) for g in groups)})
         said += [left] if left else []
@@ -2609,25 +2620,31 @@ def _line_key(metric: str, form: str, where: dict[str, Any], short: dict[str, st
 
 
 def _sheet_line(rec: Records, metric: str, where: dict[str, Any], sets: frozenset[str] = frozenset(),
-                no_interval: bool = False) -> str | None:
-    """``no_interval``: the study holds no interval anywhere (one trial in every setting), so the mean is the key offered; the
-    key fills with the note that a pooled mean is over different settings, one run each. A mixed study keeps ``:mean_ci``."""
+                no_interval: bool = False) -> tuple[str, float | None] | None:
+    """One line of the sheet and the number it prints first (``None`` when it prints none), by which a quantity's lowest and
+    highest lines are ranked. ``no_interval``: the study holds no interval anywhere (one trial in every setting), so the mean
+    is the key offered; the key fills with the note that a pooled mean is over different settings, one run each. A mixed
+    study keeps ``:mean_ci``. A result the plan declares largest or smallest is offered with no form: FI's value of it is
+    no mean, and its key prints the same text as the ``:mean_ci`` one."""
     short = rec.aliases()
-    key = _line_key(metric, "mean" if metric in sets or no_interval else "mean_ci", where, short)  # a value a setting sets has no interval
+    # a value a setting sets has no interval
+    bare = metric in sets or no_interval or metric in rec.extremes()
+    key = _line_key(metric, "mean" if bare else "mean_ci", where, short)
     shown = resolve(key, rec)
     if shown.hit:
         return None
+    first = shown.numbers[0] if shown.numbers and math.isfinite(shown.numbers[0]) else None
     text = shown.text
     parts = [f"{key} -> {text}"]
     if metric in sets:
-        return "- " + parts[0]
+        return "- " + parts[0], first
     sd = resolve(_line_key(metric, "sd", where, short), rec)
     if sd.filled:
         parts.append(f"sd {_line_key(metric, 'sd', where, short)} -> {sd.text}")
     ref = resolve(_line_key(metric, "ref", where, short), rec)
     if ref.filled:
         parts.append(f"reference {_line_key(metric, 'ref', where, short)} -> {ref.text}")
-    return "- " + "; ".join(parts)
+    return "- " + "; ".join(parts), first
 
 
 def _set_by_setting_line(rec: Records, varied: list[str]) -> str:
@@ -2647,31 +2664,38 @@ def _set_by_setting_line(rec: Records, varied: list[str]) -> str:
 
 def _metric_lines(rec: Records, metric: str, axes: dict[str, list[Any]], varied: list[str],
                   usable: dict[str, list[Any]], sets: frozenset[str], no_interval: bool = False) -> tuple[list[str], list[str], list[tuple[str, str]]]:
-    """One quantity's part of the sheet: its line per setting (headed by its name), its lowest and highest mean (headed),
-    and its pooled lines, each with the axis it is a line of (``""`` for one pinned to the values compared in a run)."""
-    lines: list[tuple[float, str]] = []
+    """One quantity's part of the sheet: its line per setting (headed by its name), its lowest and highest line (headed),
+    and its pooled lines, each with the axis it is a line of (``""`` for one pinned to the values compared in a run).
+    The lowest and highest lines are those whose printed value is lowest and highest (a tie: the first in record order; a
+    line that prints no number never ranks). For a result the plan declares largest or smallest, the heading says the lines
+    are FI's value of it, each one candidate's own value or a bound over several, never a mean: ranked by the trials' mean,
+    a setting whose picked candidate sits under its other runs would be shown as the highest."""
+    lines: list[tuple[float | None, str]] = []
     seen: set[str] = set()
     for c in rec.carrying(metric):
         where = {a: v for a, v in c["cell"].items() if a in axes and a not in rec.unread}
         if not all(_addressable(v) for v in where.values()) or json.dumps(where, default=str) in seen:
             continue
         seen.add(json.dumps(where, default=str))
-        line = _sheet_line(rec, metric, where, sets, no_interval)
-        if line:
-            mean = _tt.summary(_trials([c], metric))["mean"] if _tt._values(c["metrics"][metric]) else 0.0
-            lines.append((mean, line))
+        got = _sheet_line(rec, metric, where, sets, no_interval)
+        if got:
+            lines.append((got[1], got[0]))
     full = [f"{metric}:"] + [line for _, line in lines]
     extremes: list[str] = []
     if lines:
-        extremes = [f"{metric}: lowest and highest mean", min(lines, key=lambda x: x[0])[1],
-                    max(lines, key=lambda x: x[0])[1]]
+        ranked = [(x, line) for x, line in lines if x is not None] or [(0.0, lines[0][1])]
+        entry = rec.extremes().get(metric)
+        heading = (f"{metric}: lowest and highest of FI's value of this declared {entry.get('kind') or 'largest'} (each line "
+                   "is one candidate's own value or a bound over several candidates, not an average of them)"
+                   if entry is not None else f"{metric}: lowest and highest mean")
+        extremes = [heading, min(ranked, key=lambda x: x[0])[1], max(ranked, key=lambda x: x[0])[1]]
     pooled: list[tuple[str, str]] = []
     for axis in varied:
         for value in usable[axis]:
             where = {a: (value if a == axis else Pick("all")) for a in varied}
-            line = _sheet_line(rec, metric, where, sets, no_interval)
-            if line:
-                pooled.append((axis, line))
+            got = _sheet_line(rec, metric, where, sets, no_interval)
+            if got:
+                pooled.append((axis, got[0]))
     if varied:
         # A pooled line over the grid's axes: an axis compared inside each run is never pooled, so where this metric's
         # cells hold more than one of its values it is pinned to each in turn (the refusal in _matching); a metric that
@@ -2683,9 +2707,9 @@ def _metric_lines(rec: Records, metric: str, axes: dict[str, list[Any]], varied:
         for a in inside:
             combos = [dict(base, **{a: v}) for base in combos for v in usable[a]]
         for pin in combos:
-            line = _sheet_line(rec, metric, {a: (pin[a] if a in pin else Pick("all")) for a in varied}, sets, no_interval)
-            if line:
-                pooled.append(("", line))
+            got = _sheet_line(rec, metric, {a: (pin[a] if a in pin else Pick("all")) for a in varied}, sets, no_interval)
+            if got:
+                pooled.append(("", got[0]))
     return full, extremes, pooled
 
 
@@ -2764,8 +2788,8 @@ def sheet(rec: Records | None, max_lines: int = SHEET_MAX_LINES, max_shown: int 
     head = ("Results you can place (FI fills each key in from its records; never type a result). "
             "A line shows the key and what it will read as.")
     if capped:
-        body = ["Too many settings to list; the lowest and highest mean of each quantity (the plan's first), then pooled "
-                "lines, as many as fit (any other key can still be placed):"]
+        body = ["Too many settings to list; the lowest and highest line of each quantity (as its heading says; the plan's "
+                "first), then pooled lines, as many as fit (any other key can still be placed):"]
         room, ext_room = max_shown, max_shown // 2  # the extremes take at most half: pooled lines are kept too
         for metric in order:
             if min(room, ext_room) < 2:

@@ -328,8 +328,9 @@ def _reserved(extremes: dict[str, Any], name: str) -> bool:
 
 def how_words(entry: dict[str, Any]) -> str:
     """What a declared extreme's value is, in a few words (the table's method column), with the candidates left out for an
-    error not recorded (:func:`core.extremes.unrecorded_words`), beside a split pick the designs found with a confirmed
-    value past it (:func:`core.extremes.higher_words`), and beside an at-least value over several candidates the candidate
+    error not recorded (:func:`core.extremes.unrecorded_words`), beside a split pick how many candidates it was picked from,
+    the judged ones that returned no selection value (:func:`core.extremes.unselected_words`) and the designs found with a
+    confirmed value past it (:func:`core.extremes.higher_words`), and beside an at-least value over several candidates the candidate
     it comes from and where it is (:func:`core.extremes.point_words`); a result 0 or 1 in every run, how many runs gave its
     value (:func:`core.extremes.count_words`)."""
     if entry.get("how") == "count":
@@ -338,8 +339,10 @@ def how_words(entry: dict[str, Any]) -> str:
     tail = f"; {left}" if left else ""
     if entry.get("how") == "split":
         higher = _extremes.higher_words(entry)
+        unselected = _extremes.unselected_words(entry)
         return (f"the candidate picked on a separate sample (`{entry.get('select_by')}`), 95% interval of its own value; "
-                f"{entry.get('m')} candidates" + (f"; {higher}" if higher else "") + tail)
+                f"{entry.get('m')} candidates" + (f"; {unselected}" if unselected else "")
+                + (f"; {higher}" if higher else "") + tail)
     if entry.get("how") in ("at_least", "at_most"):
         word = "at least" if entry["how"] == "at_least" else "at most"
         if entry.get("m") == 1:
