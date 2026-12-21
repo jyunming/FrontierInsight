@@ -749,6 +749,14 @@ def search_share(block, each):
     return int(each) - named_count(block), least_evaluations(block)
 
 
+def beyond_the_scan(block):
+    """What a search's own evaluations come after, in words: the coarse scan, and the designs the plan names when it names
+    any (:func:`named_count`: one evaluation of each in every search, outside its budget, inside its time). Said where FI
+    finds none of the search's own fits (core/run_checks.py, :func:`_left_out`, :func:`best_design`)."""
+    n = named_count(block)
+    return "beyond the coarse scan" + (f" and the {n:,} design{'' if n == 1 else 's'} the plan names" if n else "")
+
+
 def each_of(block, small):
     """The ``each`` of :func:`compare` (what one search fits, the designs the plan names included) that the record's
     ``search_too_small`` (``small``, the search's own share) was made from; ``None`` without one."""
@@ -2630,8 +2638,13 @@ def _left_out(sub, first, most, small=None):
     """The outcome of an alternative the time allowed had no search for: nothing evaluated, and why (``not_searched``).
     ``small``: the one search that fits is itself too small (:func:`_too_small`), and the sentence says so."""
     design = Space(sub["design_variables"]).canonical(sub["baseline"]["values"])
-    if small:
-        why = (f"the time allowed fits one search, of about {small['evaluations']:,} evaluations, fewer than the "
+    # The count is FI's estimate before the run (:func:`best_design` says it so too): the one search may record more.
+    if small and not small["evaluations"]:
+        why = (f"FI's estimate of the time before the run fitted no evaluation {beyond_the_scan(sub)}, and the time there "
+               "was went to the alternative before it")
+    elif small:
+        why = (f"FI's estimate of the time before the run fitted one search, of about {small['evaluations']:,} "
+               f"evaluations, fewer than the "
                f"{small['least']:,} a search of this design needs to find a good one, and it went to the alternative "
                "before it")
     else:
@@ -3646,9 +3659,21 @@ def best_design(outcome, block, *, seed, check=None, extra=None):
         plan = outcome.get("plan_budget")
         allowed = (f"of {outcome['budget']} allowed; the plan allowed {plan}" if plan and plan > outcome["budget"]
                    else f"of {outcome['budget']} allowed")
-        says = (f"Best design found in {outcome['evaluations']} evaluation(s) ({allowed}): "
-                f"{_describe(best['design'])}; {objective['quantity']} = {_fmt(best['objective'])}{u}")
-        if improvement is not None:
+        only = _best_only_start(outcome, best)
+        if only is not None:
+            # FI's own count says the best's search evaluated its start alone: that is said, never "Best design found"
+            # (the rule the rows of the pass at the best design follow, :func:`at_best_plan`). In a comparison the counts
+            # are that search's own (its entry), never the comparison's merged ones.
+            entry = _best_entry(outcome, best)
+            did = only_start_says(only, best if entry is not None else None)
+            used, of = ((outcome["evaluations"], allowed) if entry is None else
+                        (entry.get("evaluations"), f"of {entry.get('budget')} allowed"))
+            says = (f"{did[0].upper()}{did[1:]} ({used} evaluation(s), {of}): {_describe(best['design'])}; "
+                    f"{objective['quantity']} = {_fmt(best['objective'])}{u}")
+        else:
+            says = (f"Best design found in {outcome['evaluations']} evaluation(s) ({allowed}): "
+                    f"{_describe(best['design'])}; {objective['quantity']} = {_fmt(best['objective'])}{u}")
+        if improvement is not None and only is None:
             says += (f", against {_fmt(baseline['objective'])}{u} for the baseline "
                      f"({abs(improvement['value']):.6g}{u} {'better' if improvement['better'] else 'not better'}")
             if improvement["beyond_threshold"] is False and improvement["better"]:
@@ -3663,8 +3688,8 @@ def best_design(outcome, block, *, seed, check=None, extra=None):
             if same or any(p.get("status") == NOT_SEARCHED for p in outcome["levels"]):
                 shown += ("; " if shown else "") + "the others were not searched on their own, named below"
             skipped = [p for p in outcome["levels"] if p.get("status") == NOT_SEARCHED]
-            says += (f" It is the best design found over {len(outcome['levels'])} alternatives ({shown}), under "
-                     f"{level_says(best['level'])}.")
+            says += (f" It is the {'best value recorded' if only is not None else 'best design found'} over "
+                     f"{len(outcome['levels'])} alternatives ({shown}), under {level_says(best['level'])}.")
             comparison = outcome.get("comparison")
             if isinstance(comparison, dict) and comparison.get("says_1"):
                 says += " " + comparison["says_1"]
@@ -3683,9 +3708,18 @@ def best_design(outcome, block, *, seed, check=None, extra=None):
                  f"({sum(int(r.get('added') or 0) for r in rounds)} more evaluation(s) allowed).")
     small = outcome.get("search_too_small")
     if isinstance(small, dict):
-        says += (f" The time allowed fitted about {small['evaluations']:,} evaluations for the search, fewer than the "
+        only = _best_only_start(outcome, best) if best is not None else None
+        # The count is FI's estimate before the run; the search may record more designs than it fitted, so what it
+        # recorded is given beside it (the searched alternatives' own evaluations).
+        searched = [p for p in outcome.get("levels") or [] if p.get("status") != NOT_SEARCHED and not p.get("same_as")]
+        recorded = sum(int(p.get("evaluations") or 0) for p in searched) if outcome.get("levels") else int(
+            outcome.get("evaluations") or 0)
+        fitted = (f"fitted about {small['evaluations']:,} evaluations for the search" if small["evaluations"]
+                  else f"fitted no evaluation {beyond_the_scan(block)} for the search")
+        says += (f" FI's estimate of the time before the run {fitted} (it recorded {recorded:,}), fewer than the "
                  f"{small['least']:,} a search over a design of {Space(block['design_variables']).dims} numbers needs to "
-                 "find a good one, so the best design found may be far from the best there is.")
+                 "find a good one, " + ("and the search evaluated no design but its start." if only is not None else
+                                        "so the best design found may be far from the best there is."))
     says += (" Found and scored at the search's own numerical settings only; it has not been recomputed at finer "
              "settings.")
     record = {
@@ -3989,6 +4023,10 @@ def at_best_plan(summary, record, block, as_scanned=False):
             if reported is not None:
                 return {}, reported, how, "", ""
             if best is not None:
+                counts = record.get("evaluations") if isinstance(record.get("evaluations"), dict) else {}
+                only = _only_its_start(counts.get("search"), best, record.get("baseline"), counts.get("stopped_because"))
+                if only is not None:
+                    return ({}, base, "start") + only
                 return {}, dict(best["design"]), "best", "", ""
             return {}, base, "start", NO_DESIGN_AT_ALL, KIND_NO_DESIGN
         entry = next((p for p in levels if all(_alike(cell.get(k), v) for k, v in p["level"].items())), None)
@@ -4016,6 +4054,9 @@ def at_best_plan(summary, record, block, as_scanned=False):
             return level, reported, how, "", ""
         if top_design is None:
             return level, base, "start", NONE_FOUND_HERE, KIND_NONE_FOUND
+        only = _only_its_start(entry.get("evaluations"), top_design, entry.get("baseline"), entry.get("stopped_because"))
+        if only is not None:
+            return (level, base, "start") + only
         return level, dict(top_design["design"]), "best", "", ""
 
     cells, rows, seen = [], [], set()
@@ -4049,17 +4090,91 @@ NO_DESIGN_AT_ALL = "the search found no design that meets every limit"
 NO_ALTERNATIVE_MATCHES = "the search compared no alternative with this setting's conditions"
 NONE_FOUND_HERE = "its search found no design that meets every limit"
 NOT_SEARCHED_PREFIX = "it was not searched: "
+#: Why a row is at the starting design when its search was given time but recorded no design past its start
+#: (:func:`_only_its_start`): stopped by the time limit, or otherwise.
+ONLY_THE_START_TIME = "its search reached the time limit before it evaluated any design but the starting design"
+ONLY_THE_START = "its search evaluated no design but the starting design"
 #: The field of a row of :data:`AT_BEST_RECORD` at the starting design that says what kind of why it has, written where the
 #: row is made (:func:`at_best_plan`, :func:`keep_start_where_worse`, :func:`start_where_none_ran`). Two kinds are results
 #: of the search, so the count form of :func:`at_best_says` names their alternatives: :data:`KIND_WORSE` (the best design
 #: found measured worse than the start on the fresh runs) and :data:`KIND_NONE_FOUND` (the alternative's own search found
 #: no design that meets every limit). The others are counted: :data:`KIND_NOT_SEARCHED`, :data:`KIND_NOT_REACHED` (the
-#: time allowed fitted no search of the alternative), :data:`KIND_NO_DESIGN` (the whole search found none),
+#: time allowed fitted no search of the alternative), :data:`KIND_ONLY_START` (its search ran and evaluated no design but
+#: its start, :func:`_only_its_start`), :data:`KIND_NO_DESIGN` (the whole search found none),
 #: :data:`KIND_NO_ALTERNATIVE` and :data:`KIND_TIME` (the pass's time ran out before the setting's first run).
 START_KIND = "kept"
 KIND_WORSE, KIND_NONE_FOUND = "worse", "none_found"
 KIND_NOT_SEARCHED, KIND_NOT_REACHED, KIND_NO_DESIGN, KIND_NO_ALTERNATIVE, KIND_TIME = (
     "not_searched", "not_reached", "no_design", "no_alternative", "time")
+KIND_ONLY_START = "only_start"
+
+
+def _best_entry(outcome, best):
+    """The entry of ``outcome``'s ``levels`` (a comparison) whose alternative gave ``best``; ``None`` for a search without
+    alternatives, or a best that names none of them."""
+    level = best.get("level") if isinstance(best.get("level"), dict) else None
+    if level is None:
+        return None
+    return next((p for p in outcome.get("levels") or [] if isinstance(p.get("level"), dict)
+                 and set(p["level"]) == set(level) and all(_alike(p["level"][k], level[k]) for k in level)), None)
+
+
+def _best_only_start(outcome, best):
+    """:func:`_only_its_start` for the search that gave ``best``, the best of ``outcome``: the alternative's own entry
+    (FI's count of its evaluations, its start and how it stopped) in a comparison, else the search itself. The merged
+    count of a comparison is never read for it: six alternatives of one evaluation each are six searches of their start."""
+    if outcome.get("levels"):
+        entry = _best_entry(outcome, best)
+        if entry is None or entry.get("same_as") or entry.get("status") == NOT_SEARCHED:
+            return None
+        return _only_its_start(entry.get("evaluations"), best, entry.get("baseline"), entry.get("stopped_because"))
+    return _only_its_start(outcome.get("evaluations"), best, outcome.get("baseline"), outcome.get("stopped_because"))
+
+
+def record_only_start(record):
+    """:func:`_best_only_start` read from FI's stored record of the search (``results/best_design.json``, written by
+    :func:`best_design`): ``(why, kind)`` when FI's own count says the search that gave the record's best evaluated only
+    its start (the alternative's own entry in a comparison), else ``None``. What the paper's section reads
+    (core/best_design_report.py), by the rule the rows (:func:`at_best_plan`) and the record's sentence follow."""
+    record = record if isinstance(record, dict) else {}
+    best = record.get("best") if isinstance(record.get("best"), dict) else None
+    if best is None:
+        return None
+    counts = record.get("evaluations") if isinstance(record.get("evaluations"), dict) else {}
+    compared = record.get("compared") if isinstance(record.get("compared"), dict) else {}
+    levels = [p for p in compared.get("levels") or [] if isinstance(p, dict)]
+    return _best_only_start({"levels": levels, "evaluations": counts.get("search"), "baseline": record.get("baseline"),
+                             "stopped_because": counts.get("stopped_because")}, best)
+
+
+def only_start_says(only, best=None):
+    """The clause for a search that evaluated only its start (``only``, from :func:`_only_its_start`): "the search [of
+    <alternative>] reached the time limit before it evaluated any design but its starting design" (or "evaluated no design
+    but its starting design" when it stopped otherwise). ``best``: the best of a comparison, whose alternative is named."""
+    level = (best or {}).get("level") if isinstance((best or {}).get("level"), dict) else None
+    who = "the search" if level is None else f"the search of {level_says(level)}"
+    did = ("reached the time limit before it evaluated any design but its starting design"
+           if only[0] == ONLY_THE_START_TIME else "evaluated no design but its starting design")
+    return f"{who} {did}"
+
+
+def _only_its_start(evaluations, best, baseline, stopped):
+    """``(why, kind)`` when FI's own count says a search evaluated one design, its start, and its best is that start (by
+    design, :func:`_design_key`): its settings are at the starting design, never at a "best design found". ``None``
+    otherwise (a search with two evaluations, its start and a named design, made a comparison; one of 51 whose best is
+    its start found nothing better; a stored count of none, or below, did not evaluate its start). The why says when the search stopped on the time limit; the kind is
+    :data:`KIND_ONLY_START` either way: the search ran, so it is never counted with alternatives that were not searched
+    (:data:`KIND_NOT_SEARCHED`) or that the time fitted no search of (:data:`KIND_NOT_REACHED`)."""
+    try:
+        count = int(evaluations)
+    except (TypeError, ValueError):
+        return None
+    start = (baseline or {}).get("design") if isinstance(baseline, dict) else None
+    if count != 1 or not isinstance(start, dict) or not isinstance((best or {}).get("design"), dict):
+        return None
+    if _design_key(best["design"]) != _design_key(start):
+        return None
+    return (ONLY_THE_START_TIME if stopped == "time" else ONLY_THE_START), KIND_ONLY_START
 
 
 def start_kind(row):
@@ -4072,7 +4187,8 @@ def start_kind(row):
         return kind
     why = str((row or {}).get("why") or "")
     known = {WORSE_THAN_START: KIND_WORSE, NONE_FOUND_HERE: KIND_NONE_FOUND, NO_DESIGN_AT_ALL: KIND_NO_DESIGN,
-             NO_ALTERNATIVE_MATCHES: KIND_NO_ALTERNATIVE, AT_BEST_NONE_RAN: KIND_TIME}
+             NO_ALTERNATIVE_MATCHES: KIND_NO_ALTERNATIVE, AT_BEST_NONE_RAN: KIND_TIME,
+             ONLY_THE_START_TIME: KIND_ONLY_START, ONLY_THE_START: KIND_ONLY_START}
     if why in known:
         return known[why]
     return KIND_NOT_SEARCHED if why.startswith(NOT_SEARCHED_PREFIX) else ""
@@ -4576,6 +4692,8 @@ _COUNTED_SAYS = {
     KIND_NOT_SEARCHED: ("its alternative was not searched", "their alternatives were not searched"),
     KIND_NOT_REACHED: ("the time allowed fitted no search of its alternative",
                        "the time allowed fitted no search of their alternatives"),
+    KIND_ONLY_START: ("its alternative's search evaluated no design but the starting design",
+                      "their alternatives' searches evaluated no design but the starting design"),
     KIND_NO_DESIGN: ("the search found no design that meets every limit",) * 2,
     KIND_NO_ALTERNATIVE: ("the search compared no alternative with its conditions",
                           "the search compared no alternative with their conditions"),
@@ -4585,6 +4703,9 @@ _COUNTED_SAYS = {
     KIND_NONE_FOUND: ("the search of its alternative found no design that meets every limit",
                       "the searches of their alternatives found no design that meets every limit"),
 }
+#: The count form's words of a kind whose settings have no alternative (a search without alternatives), where
+#: :data:`_COUNTED_SAYS` speaks of one.
+_COUNTED_SAYS_ALONE = {KIND_ONLY_START: "the search evaluated no design but the starting design"}
 #: The count form's words of each kind whose alternatives it names, for one alternative and for several (after "whose",
 #: "its" or "their").
 _NAMED_SAYS = {
@@ -4626,7 +4747,8 @@ def _starts_counted(rows, of_alt, pointer):
             continue
         k = sum(alts.values())
         head = "every setting" if k == total else f"{k} of the {total} settings"
-        why = key[1] if isinstance(key, tuple) else _COUNTED_SAYS[key][0 if k == 1 else 1]
+        why = (key[1] if isinstance(key, tuple) else _COUNTED_SAYS_ALONE[key] if key in _COUNTED_SAYS_ALONE
+               and not any(alts) else _COUNTED_SAYS[key][0 if k == 1 else 1])
         start = "the starting design (the baseline)" if not counted else "the starting design"
         counted.append(f"{head} {'is' if k in (1, total) else 'are'} at {start}" + (f", as {why}" if why else ""))
     clauses = list(counted)
@@ -4682,9 +4804,10 @@ def at_best_says(rec, never_read=(), *, counted=False, pointer=""):
         what = AT_CHECK_KEPT
     else:
         what = "the best design the search found for its alternative"
-    how = f"with {what} as its input" if unread else f"at {what}"
+    # Every row at the starting design: no design the search found is named; the clauses below say where the rows are.
+    how = "" if not best_rows else f" with {what} as its input" if unread else f" at {what}"
     head, tail = _runs_said(rec)
-    says = f"Each setting was run again {how} ({head}, on seeds the search did not use{'; ' + tail if tail else ''})"
+    says = f"Each setting was run again{how} ({head}, on seeds the search did not use{'; ' + tail if tail else ''})"
     # The settings at the starting design: each alternative with each of its whys (one alternative may have two, say one
     # setting the time cut off and one that measured worse); with no alternatives, how many of the settings.
     starts, of_alt = {}, {}
@@ -4713,7 +4836,8 @@ def at_best_says(rec, never_read=(), *, counted=False, pointer=""):
     if listed and counted:
         says += "; " + "; ".join(_starts_counted(rows, of_alt, pointer))
     elif listed:
-        says += "; these are at the starting design (the baseline) instead: " + "; ".join(listed)
+        says += (f"; these are at the starting design (the baseline){' instead' if best_rows else ''}: "
+                 + "; ".join(listed))
     if names and len(unread) == len(names):
         return says + ". " + AT_BEST_NONE_READ
     return says + "."

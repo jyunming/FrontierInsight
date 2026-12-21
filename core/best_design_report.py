@@ -173,8 +173,14 @@ def _baseline_outcome(best_design: dict[str, Any], check: dict[str, Any],
         return (f"{subject} is not shown to be better than the baseline." if named else
                 "The search did not find a design shown to be better than the baseline.")
     if better is False:
-        return (f"{subject} is no better than the baseline." if named else
-                "The search did not find a design better than the baseline; the best design found is no better than it.")
+        if named:
+            return f"{subject} is no better than the baseline."
+        # FI's own count says the search that gave the best evaluated only its start: said so, never "the best design found"
+        # (unless the check reported another design, which the section then reports).
+        only = (_search.record_only_start(best_design) if _search.reported_design(check)[0] is None else None)
+        return ("The search did not find a design better than the baseline; " + (
+            f"{_search.only_start_says(only, best_design.get('best'))}." if only is not None
+            else "the best design found is no better than it."))
     if better is True:
         phrase = _check.verdict_phrase(verdict, check.get("improvement")) if verdict in _check.VERDICTS else ""
         if _partly(check):
@@ -823,6 +829,10 @@ def section(quest_root: Path, block: dict[str, Any] | None = None, *, heading_le
         search += " " + " ".join(account)
     lines += [search, ""]
     compared = (best.get("compared") or {}).get("levels") if isinstance(best.get("compared"), dict) else None
+    # FI's own count says the best's search evaluated only its start (core/optimise_search.py ``record_only_start``):
+    # neither its mark in the list nor the limits call it the best design found. A design FI's check reported in place of
+    # the search's pick comes first, as in the rows of the pass at the best design (``at_best_plan``): the section reports it.
+    only_start = _search.record_only_start(best) if _search.reported_design(check)[0] is None else None
     if compared:
         won = (best.get("best") or {}).get("level")
         # The design FI's check reported, when it is not the search's pick: its alternative is marked with that design's
@@ -891,8 +901,9 @@ def section(quest_root: Path, block: dict[str, Any] | None = None, *, heading_le
                 lines.append(f"- {name} (the design reported is from here): {here}; {own}; "
                              f"{p.get('evaluations')} evaluation(s){counts}.")
                 continue
-            lines.append(f"- {name}{' (the best design found is here)' if p.get('level') == won else ''}: {text}; "
-                         f"{p.get('evaluations')} evaluation(s){counts}.")
+            mark = ("" if p.get("level") != won else " (the best design found is here)" if only_start is None
+                    else f" (the best value recorded is here; {only_start[0]})")
+            lines.append(f"- {name}{mark}: {text}; {p.get('evaluations')} evaluation(s){counts}.")
         lines.append("")
         finer = (check or {}).get("alternatives")
         if reported is not None and isinstance(won, dict) and not (isinstance(finer, dict) and finer.get("checked")):
@@ -951,7 +962,9 @@ def section(quest_root: Path, block: dict[str, Any] | None = None, *, heading_le
     limits_text = [*(check or {}).get("blind_spots", _check.BLIND_SPOTS)]
     if not (check or {}).get("passed"):
         limits_text.insert(0, "Not every check passed (see above), so this is the best design the search found, not "
-                              "one shown to be the best there is.")
+                              "one shown to be the best there is." if only_start is None else
+                           f"Not every check passed (see above), and {_search.only_start_says(only_start, best.get('best'))}, "
+                           "so this is the starting design, not one shown to be the best there is.")
     lines += ["**Limits of this result.** " + " ".join(limits_text), ""]
     return "\n".join(lines).rstrip() + "\n"
 

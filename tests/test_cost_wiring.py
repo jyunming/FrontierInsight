@@ -331,3 +331,209 @@ async def test_a_named_design_is_counted_in_what_fits_and_the_search_s_own_share
     normalized, _why = __import__("core.optimisation_plan", fromlist=["x"]).normalize(block)
     assert optimise_search._too_small(normalized, each) == {"evaluations": own, "least": 30}
 
+
+
+USUAL_CUT = "the search keeps FI's usual cut"
+
+
+async def _commissioned_comparison(tmp_path: Path, commissioned: bool = True,
+                                   alternatives: int = 12) -> tuple[Any, Any, dict[str, Any]]:
+    """The 12-alternative comparison above, every alternative giving other results, in a 100 s limit."""
+    eng, runner, block = await _engine(tmp_path, grid={"axis0": list(range(alternatives))},
+                                       sub_studies=[{"name": "by axis0", "vary": ["axis0"], "hold": {}}])
+    (eng.quest_root / "code" / "simulate.py").write_text(
+        "def run_cell(cell):\n    return {'f': (cell['x'] - cell['axis0']) ** 2}\n", encoding="utf-8")
+    if commissioned:
+        from tests.test_commission import _commission
+
+        eng.config.commission = _commission(tmp_path / "commission")
+    eng.config.execution.timeout_s = 100
+    return eng, runner, block
+
+
+def _usual_cut_count(eng: Any, cut: dict[str, Any]) -> int:
+    """What FI's cost model fits in the time the usual cut gives the search: the limit less the check's reserve and the
+    coarse scan, with no time kept for the analysis or the pass after the search (the usual cut keeps neither)."""
+    model = cost_model.read(eng.quest_root)
+    assert model is not None
+    plan_ = cost_model.search_plan(model, float(cut["limit_s"]), planned_evaluations=20000, check_runs=10,
+                                   scan_s=model.seconds("scan"), analysis_s=0.0, after_s=0.0, design=model.search_key,
+                                   margin=run_estimate.SAFETY)
+    assert plan_.evaluations is not None and plan_.check_reserve_s == pytest.approx(cut["check_reserve_s"], abs=0.1)
+    return int(plan_.evaluations)
+
+
+@pytest.mark.asyncio
+async def test_a_commissioned_comparison_whose_measured_deadline_is_nothing_still_searches_only_what_fits(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The measured time leaves the search no deadline (the check and the analysis fill the limit), so the search keeps
+    FI's usual cut for its time. That clock is not a reason to drop the commission's rule: the searches that fit in it are
+    counted at FI's measured price, the first alternative alone when not even one search of the size a search needs fits,
+    and the others are not searched, instead of every alternative getting an even share too small to leave its start."""
+    eng, runner, block = await _commissioned_comparison(tmp_path)
+    cut, result = await _size(eng, runner, block, monkeypatch, per_eval=3.0, finer=3.0)
+    log = _log(eng)
+    assert USUAL_CUT in log, "the set-up no longer leaves the measured deadline nothing"
+    assert result is None and cut is not None
+    assert cut.get("searches_that_fit") == 1 and runner.searches_that_fit == 1
+    fitted = _usual_cut_count(eng, cut)
+    assert 0 < fitted < 30
+    assert cut["evaluations_per_search"] == fitted and runner.evaluations_each == fitted
+    # the clock is the usual cut's, as before: no measured deadline, the check keeps its own time
+    assert runner.search_deadline_s is None and "search_deadline_s" not in cut
+    assert runner.check_reserve_s == pytest.approx(10 * 3.0 * run_estimate.SAFETY)
+    assert "for the first of the 12 alternatives only" in log
+    assert _plan_budget(eng) == (8, 2500), "plan.md is not lowered on the usual cut"
+    assert not (eng.quest_root / "needs" / "STUCK.json").exists()
+
+
+@pytest.mark.asyncio
+async def test_a_comparison_without_a_commission_whose_measured_deadline_is_nothing_keeps_the_usual_cut(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Known negative: without a commission the same study keeps the usual cut and is not sent back. A send-back judged on
+    a scan priced with no measured slowdown could stop a study that fits; the price is fixed first."""
+    eng, runner, block = await _commissioned_comparison(tmp_path, commissioned=False)
+    cut, result = await _size(eng, runner, block, monkeypatch, per_eval=3.0, finer=3.0)
+    assert USUAL_CUT in _log(eng)
+    assert result is None and cut is not None, "sent back on a deadline of nothing"
+    assert "searches_that_fit" not in cut and runner.searches_that_fit is None and runner.evaluations_each is None
+    assert runner.search_deadline_s is None
+    assert runner.check_reserve_s == pytest.approx(10 * 3.0 * run_estimate.SAFETY)
+
+
+@pytest.mark.asyncio
+async def test_a_commissioned_comparison_on_the_usual_cut_that_fits_every_search_runs_as_before(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Known negative: the measured deadline is nothing (a slow check fills half the limit and the analysis the rest),
+    but one evaluation is so cheap that the usual cut fits a search of each of the two alternatives: nothing is left
+    unsearched and nothing is flagged as too small."""
+    eng, runner, block = await _commissioned_comparison(tmp_path, alternatives=2)
+    cut, result = await _size(eng, runner, block, monkeypatch, per_eval=0.01, finer=10.0)
+    log = _log(eng)
+    assert USUAL_CUT in log, "the set-up no longer leaves the measured deadline nothing"
+    assert result is None and cut is not None
+    assert _usual_cut_count(eng, cut) >= 2 * 30
+    assert "searches_that_fit" not in cut and runner.searches_that_fit is None and runner.evaluations_each is None
+    assert "fewer than the 30" not in log and "are not searched" not in log
+    assert runner.search_deadline_s is None
+
+
+@pytest.mark.asyncio
+async def test_a_commissioned_comparison_whose_usual_cut_fits_nothing_past_the_scan_runs_the_first_and_says_so(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The coarse scan, priced at FI's measured cost, fills what the usual cut gives the search: no evaluation of a search
+    fits FI's estimate. The first alternative still runs (its start and what the clock allows), the others are not
+    searched, the study is not stopped, and the line says so plainly instead of "one search of about 0 evaluations"."""
+    eng, runner, block = await _commissioned_comparison(tmp_path)
+    cut, result = await _size(eng, runner, block, monkeypatch, per_eval=5.0, finer=3.0)
+    log = _log(eng)
+    assert USUAL_CUT in log, "the set-up no longer leaves the measured deadline nothing"
+    assert result is None and cut is not None, "stopped instead of running the first alternative"
+    assert _usual_cut_count(eng, cut) == 0
+    assert cut.get("searches_that_fit") == 1 and runner.searches_that_fit == 1
+    assert cut["evaluations_per_search"] == 0 and runner.evaluations_each == 0
+    assert ("no evaluation beyond the coarse scan fits FI's estimate of the time; it runs for the first of the 12 "
+            "alternatives only") in log
+    assert "about 0 evaluations" not in log
+
+
+async def _two_named_designs(tmp_path: Path) -> tuple[Any, Any, dict[str, Any]]:
+    """The commissioned 12-alternative comparison above, with two designs the plan names (each one evaluation of every
+    search, outside its budget, inside its time)."""
+    eng, runner, block = await _commissioned_comparison(tmp_path)
+    block["known_designs"] = [{"values": {"x": 4.0}, "source": "a corner"}, {"values": {"x": -4.0}, "source": "another"}]
+    design = {**HEAT_SINK, "protocol": {"optimisation": block, "thresholds": {}}}
+    (eng.quest_root / "plan.md").write_text(plan.render("a made-up search", None, design), encoding="utf-8")
+    return eng, runner, block
+
+
+@pytest.mark.asyncio
+async def test_a_fit_smaller_than_the_designs_the_plan_names_leaves_the_search_none_of_its_own_never_a_negative_count(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """FI's usual cut fits one evaluation and the plan names two designs: the search's own share is none, as the record
+    of the search counts it (``_too_small`` holds it at 0), never "about -1 evaluations" in the log or ``-1`` in the cut.
+    The line says plainly that nothing of the search's own fits beyond the coarse scan and the designs the plan names."""
+    from core import optimisation_plan, optimise_search
+    from core.run_checks import _search_floor
+
+    eng, runner, block = await _two_named_designs(tmp_path)
+    cut, result = await _size(eng, runner, block, monkeypatch, per_eval=3.8, finer=3.0)
+    log = _log(eng)
+    assert USUAL_CUT in log, "the set-up no longer leaves the measured deadline nothing"
+    assert result is None and cut is not None
+    assert cut["evaluations_per_search"] == 1 and runner.evaluations_each == 1, "the set-up no longer fits one evaluation"
+    assert cut["fit"]["evaluations_per_search_that_fit"] == 0
+    assert "about -1" not in log and "about 0 evaluations" not in log
+    assert ("no evaluation beyond the coarse scan and the 2 designs the plan names fits FI's estimate of the time; it "
+            "runs for the first of the 12 alternatives only") in log
+    normalized, _why = optimisation_plan.normalize(block)
+    assert _search_floor(normalized, 1, 12, True) == (1, 0, 30, 0)
+    assert _search_floor(normalized, 1, 12, False) == (None, None, 30, 0)
+    assert optimise_search._too_small(normalized, 1) == {"evaluations": 0, "least": 30}
+
+
+@pytest.mark.asyncio
+async def test_a_commission_on_the_usual_cut_that_fi_cannot_size_says_so_and_keeps_the_plan_s_number(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The usual cut's count for a commission's floor has no number (FI's cost model gives none): the run says so, as an
+    unsized study does (the plan's number stands and the search is stopped at the time limit), and no floor is judged;
+    never a silent fall back to an even share for every alternative."""
+    real = cost_model.search_plan
+
+    def no_count_on_the_usual_cut(*a: Any, **k: Any) -> Any:
+        plan_ = real(*a, **k)
+        if k.get("check_reserve_s") is None:
+            return plan_
+        return cost_model.SearchPlan(None, None, 0.0, plan_.check_runs, 0.0, plan_.scan_s, None, cost_model.UNKNOWN,
+                                     "the timings kept are of an earlier design of this study, so no number of "
+                                     "evaluations is given")
+
+    monkeypatch.setattr(cost_model, "search_plan", no_count_on_the_usual_cut)
+    eng, runner, block = await _commissioned_comparison(tmp_path)
+    cut, result = await _size(eng, runner, block, monkeypatch, per_eval=3.0, finer=3.0)
+    log = _log(eng)
+    assert USUAL_CUT in log, "the set-up no longer leaves the measured deadline nothing"
+    assert result is None and cut is not None
+    assert ("FI could not work out how many evaluations the search can use in FI's usual cut (the timings kept are of an "
+            "earlier design of this study, so no number of evaluations is given), so the plan's number stands and the "
+            "search is stopped at the time limit") in log
+    assert "searches_that_fit" not in cut and runner.searches_that_fit is None and runner.evaluations_each is None
+
+
+def test_the_unsized_usual_cut_is_said_only_when_a_search_is_planned() -> None:
+    """The usual cut's count has no number for a commission (here: no cost model): the reason is given only when the run
+    plans search evaluations; with none planned, "the plan's number stands" would say nothing, so nothing is said."""
+    from types import SimpleNamespace
+
+    from core.run_checks import _search_clock
+
+    block = copy.deepcopy(_SCAN_BLOCK)
+    sized = SimpleNamespace(evaluations=5, deadline_s=0.0, check_runs=10, check_reserve_s=0.0)
+    kw = dict(limit_s=100.0, check_s=10.0, scan_s=5.0, design="", searching=1, commissioned=True)
+    planned = _search_clock(sized, None, block, searched=True, **kw)
+    assert planned["usual_cut"] and planned["unsized"] == "FI's record of what was measured cannot be read", planned
+    none = _search_clock(sized, None, block, searched=False, **kw)
+    assert none["usual_cut"] and none["unsized"] == "" and none["floor"] is None, none
+
+
+@pytest.mark.asyncio
+async def test_a_send_back_whose_searches_would_have_nothing_of_their_own_says_so_never_about_0(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Without a commission, a comparison whose time leaves each search nothing beyond the coarse scan and the designs
+    the plan names is sent back saying so, in the words the record uses for that case, never "about 0 evaluations"."""
+    eng, runner, block = await _engine(tmp_path, grid={"axis0": list(range(12))},
+                                       sub_studies=[{"name": "by axis0", "vary": ["axis0"], "hold": {}}])
+    (eng.quest_root / "code" / "simulate.py").write_text(
+        "def run_cell(cell):\n    return {'f': (cell['x'] - cell['axis0']) ** 2}\n", encoding="utf-8")
+    block["known_designs"] = [{"values": {"x": 4.0}, "source": "a corner"}, {"values": {"x": -4.0}, "source": "another"}]
+    design = {**HEAT_SINK, "protocol": {"optimisation": block, "thresholds": {}}}
+    (eng.quest_root / "plan.md").write_text(plan.render("a made-up search", None, design), encoding="utf-8")
+    cut, result = await _size(eng, runner, block, monkeypatch, per_eval=60.0)
+    assert cut is None and result is not None, "the searches ran"
+    fit = result["exec_result"]["too_long_fit"]
+    assert fit["evaluations_per_search_that_fit"] == 0, "the set-up no longer leaves each search none of its own"
+    text = result["exec_give_up_reason"]
+    assert ("the search would have no evaluation beyond the coarse scan and the 2 designs the plan names for each of the "
+            "12 searches it makes") in text, text
+    assert "about 0 evaluations" not in text and "about 0 evaluations" not in _log(eng)
+    assert "fewer than the 30 a search over a design of 1 numbers needs" in text

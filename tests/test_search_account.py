@@ -530,8 +530,9 @@ def test_settings_at_the_start_among_settings_at_the_best_design_are_counted_wit
     says = search.at_best_says({"done": True, "runs": 2, "rows": rows})
     assert says.endswith(f"instead: 1 of the 3 settings ({search.AT_BEST_NONE_RAN})."), says
     every = [{**r, "at": "start", "why": "it was not searched"} for r in rows]
-    assert search.at_best_says({"done": True, "runs": 2, "rows": every}).endswith(
-        "instead: every setting (it was not searched)."), "known negative: every row at the start"
+    assert search.at_best_says({"done": True, "runs": 2, "rows": every}) == (
+        "Each setting was run again (2 runs each, on seeds the search did not use); these are at the starting design "
+        "(the baseline): every setting (it was not searched)."), "known negative: every row at the start"
     alt = _at_best()
     alt["rows"][0].update(at="start", why=search.WORSE_THAN_START)
     alt["rows"][2].update(at="start", why=search.AT_BEST_NONE_RAN)

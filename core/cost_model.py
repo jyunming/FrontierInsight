@@ -412,7 +412,7 @@ def check_wall_s(per_design_s: float, batches: list[int], *, at_once: int, slowd
 
 def search_plan(model: CostModel, limit_s: float, *, planned_evaluations: int | None = None, check_runs: int | None = None,
                 scan_s: float | None = None, analysis_s: float = ANALYSIS_RESERVE_S, design: str = "",
-                margin: float = 1.0, after_s: float = 0.0) -> SearchPlan:
+                margin: float = 1.0, after_s: float = 0.0, check_reserve_s: float | None = None) -> SearchPlan:
     """The evaluations a search may use in ``limit_s`` seconds:
 
     ``(limit - scan - check reserve - analysis reserve) / wall seconds per evaluation``
@@ -425,7 +425,8 @@ def search_plan(model: CostModel, limit_s: float, *, planned_evaluations: int | 
     says what is missing) when nothing per-evaluation was measured, when the scan the plan has was not timed, or when the
     timings are of another ``design`` than the one asked for. ``after_s``: what runs after the search and its check besides
     the analysis (every setting run again at the best design found, core/optimise.py ``run_at_best``): the search stops
-    that much earlier too."""
+    that much earlier too. ``check_reserve_s``: the time the run keeps for the check when it is not this model's price of
+    it (FI's usual cut, core/run_checks.py ``_search_clock``), still at most half the time allowed."""
     runs = int(check_runs if check_runs is not None else model.plan.get("check_runs") or 0)
     scan = scan_s if scan_s is not None else model.seconds("scan")
     scan_planned = int(model.plan.get("scan") or 0)
@@ -461,6 +462,8 @@ def search_plan(model: CostModel, limit_s: float, *, planned_evaluations: int | 
         batches, trials = [runs], 1
     wanted = check_wall_s(unit * trials, batches, at_once=min(at_once, int(model.plan.get("check_at_once") or at_once)),
                           slowdown=model.slowdown) * max(1.0, float(margin))
+    if check_reserve_s is not None:
+        wanted = max(0.0, float(check_reserve_s))
     reserve = min(wanted, float(limit_s) / 2.0)  # as the run itself keeps for the check: never more than half the limit
     after = max(0.0, float(after_s or 0.0))
     room = float(limit_s) - scan - reserve - analysis_s - after

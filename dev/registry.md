@@ -288,6 +288,7 @@ same PR that adds, splits or renames one.
   on the sample alone, ask again after a round not kept (up to `engine.improve_rounds`), stop when a kept round cost more
   time than it saves on the study or the last round took more than a tenth of it (in a compute step also before a round that would push a study that fits out of the time left or, for one that does not fit and needed under 1.5 times it at the gate, that costs a third of it or more, `round_leaves_no_room`; the time left is `RunChecksMixin._time_left_s`, the step's `execution.timeout_s` less what the run has spent, and in a commissioned study never more than `_study_left_s` (the commission's `limits.hours` from the chain's first `quest_started`) less `WRITING_RESERVE_S`, kept for the analysis and the paper (`_check_code_project` gets only what is left beyond `PAPER_RESERVE_S`), which `_size_the_run`, `_size_the_scan` and the main run's stop `_run_stop_s` use too), and time the study twice (the slower timing stands); `_size_the_run` calls it once, before the fit decision,
   and `_size_the_scan` once for a search (its evaluations counted from `optimise_search.rehearse`, the search run on a stand-in objective, via `run_checks._search_rounds`: designs asked for together run `at_once` at a time)
+  (after the search is sized, `run_checks._search_clock` picks the run's clock, the measured deadline or FI's usual cut when that deadline is nothing, and the evaluations a commission's floor is judged on, `run_checks._search_floor`, on either clock (a search's own share held at 0 or more); `cost_model.search_plan(check_reserve_s=...)` prices the usual cut's count, and a count it cannot give is said as an unsized study is)
   (sample: the scan's timed settings plus `run_checks._search_sample`, the baseline and fixed designs of the search's
   space at the setting the plan holds for the search, run as search calls, `run_checks.SEARCH_KIND`), timing the scan and the search again after a kept change. `improve.only_noise` is the
   start condition of the correctness loop (nothing to change when every unmet check is flagged or inside its tolerance).
@@ -523,7 +524,7 @@ same PR that adds, splits or renames one.
   design that meets every limit, named (`_NAMED_SAYS`); `LIST_IN_TABLES` / `LIST_IN_FILE` saying once, at the end,
   where each counted setting is named), read by the writer's note and a cut table (`results_by_setting.Built.design_count`,
   `_counted`) and the "Best design found" account; each start row carries the kind of its why, `START_KIND` (`kept`:
-  worse / none_found / not_searched / not_reached / no_design / no_alternative / time, written by `at_best_plan`,
+  worse / none_found / not_searched / not_reached / only_start (`_only_its_start`: FI's count is exactly one; `record_only_start` reads it from a stored record for the paper's section, `only_start_says` words it) / no_design / no_alternative / time, written by `at_best_plan`,
   `keep_start_where_worse` and `start_where_none_ran`; `start_kind` reads a stored row without it by equality with FI's
   own whys, `WORSE_THAN_START`, `NONE_FOUND_HERE`, `NO_DESIGN_AT_ALL`, `NO_ALTERNATIVE_MATCHES`, `AT_BEST_NONE_RAN` and
   the prefix `NOT_SEARCHED_PREFIX`, and gives any other why no kind, so its text is kept); `code/run.py` repeats them from `study.json` `at_best.runs_each`). The guard

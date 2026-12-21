@@ -103,9 +103,155 @@ def test_a_search_smaller_than_a_search_needs_is_said_to_be_so_in_the_record() -
     record = osearch.best_design(outcome, block, seed=0)
     assert record["search_too_small"] == {"evaluations": 5, "least": 30}
     assert "fewer than the 30 a search over a design of 1 numbers needs" in record["says"]
-    assert "the time allowed fits one search, of about 5 evaluations" in record["says"]
+    assert "FI's estimate of the time before the run fitted one search, of about 5 evaluations" in record["says"]
+    assert "the time allowed fits one search" not in record["says"]
     alone = _block(fixed={"shape": "cup"}, grid={"x": [-4.0, 0.0, 4.0]})
     record = osearch.best_design(osearch.run_sync(alone, sim("none"), seed=0, each=5), alone, seed=0)
     assert record["search_too_small"]["evaluations"] == 5 and "may be far from the best" in record["says"]
     record = osearch.best_design(osearch.run_sync(alone, sim("none"), seed=0, each=30), alone, seed=0)
     assert "search_too_small" not in record and "may be far from the best" not in record["says"]
+
+
+def test_a_search_too_small_says_the_count_was_fis_estimate_before_the_run_and_what_the_search_recorded() -> None:
+    """The count a search is judged too small by is FI's estimate of the time before the run; the search may record more
+    designs than that estimate fitted. The record's sentence names the estimate as such and gives the evaluations the
+    searched alternative recorded, so the two numbers do not read as one contradicting the other. An estimate that fitted
+    nothing beyond the coarse scan says so, never "about 0 evaluations"."""
+    from tests.test_compare_alternatives_fairly import _block, sim
+
+    block = _block()
+    outcome = osearch.run_sync(block, sim("objective"), seed=0, most=1, each=5)
+    record = osearch.best_design(outcome, block, seed=0)
+    searched = [p for p in outcome["levels"] if p.get("status") != osearch.NOT_SEARCHED and not p.get("same_as")]
+    recorded = sum(int(p["evaluations"]) for p in searched)
+    assert recorded > 5
+    assert (f"FI's estimate of the time before the run fitted about 5 evaluations for the search (it recorded "
+            f"{recorded:,}), fewer than the 30 a search over a design of 1 numbers needs") in record["says"]
+    assert "may be far from the best" in record["says"]
+    alone = _block(fixed={"shape": "cup"}, grid={"x": [-4.0, 0.0, 4.0]})
+    lone = osearch.run_sync(alone, sim("none"), seed=0, each=5)
+    says = osearch.best_design(lone, alone, seed=0)["says"]
+    assert f"fitted about 5 evaluations for the search (it recorded {int(lone['evaluations']):,})" in says
+    nothing = osearch.run_sync(block, sim("objective"), seed=0, most=1, each=0)
+    record = osearch.best_design(nothing, block, seed=0)
+    assert record["search_too_small"] == {"evaluations": 0, "least": 30}
+    assert "FI's estimate of the time before the run fitted no evaluation beyond the coarse scan" in record["says"]
+    assert "about 0 evaluations" not in record["says"]
+
+
+def test_a_search_that_recorded_only_its_start_is_never_headed_best_design_found() -> None:
+    """FI's own count says the search evaluated one design, its start, and its best is that start: the record's sentence
+    says so, never "Best design found" (with or without alternatives); an alternative that was searched and recorded
+    only its start is not "the best design found over" the alternatives either. Known negative: a search that evaluated
+    a second design keeps the headline."""
+    from tests.test_optimise_runner import _f
+    from tests.test_settings_at_the_best_design import _block as start_block
+
+    alone = start_block(fixed={"scale": 1.0, "shape": "cup"}, grid={"scale": [1.0]})
+    says = osearch.best_design(osearch.run_sync(alone, _f, seed=0, max_evaluations=1), alone, seed=0)["says"]
+    assert says.startswith("The search reached the time limit before it evaluated any design but its starting design "
+                           "(1 evaluation(s), of 80 allowed): x = 0, y = 0; f = 5 J."), says
+    assert "Best design found" not in says and "not better" not in says
+    two = osearch.best_design(osearch.run_sync(alone, _f, seed=0, max_evaluations=2), alone, seed=0)["says"]
+    assert two.startswith("Best design found in 2 evaluation(s)"), two
+    block = start_block(fixed={"scale": 1.0, "shape": "cup"}, grid={"shape": ["cup", "mug", "bowl"]})
+    outcome = osearch.run_sync(block, _f, seed=0, most=1, each=1, max_evaluations=1)
+    says = osearch.best_design(outcome, block, seed=0)["says"]
+    assert says.startswith("The search of shape = cup reached the time limit before it evaluated any design but its "
+                           "starting design (1 evaluation(s), of 80 allowed): x = 0, y = 0; f = 5 J."), says
+    assert "the plan allowed 240" not in says  # the comparison's merged budget (80 for each of 3), not this search's
+    assert "Best design found" not in says and "best design found over" not in says
+    assert "It is the best value recorded over 3 alternatives" in says
+    assert says.count("may be far from the best") == 0
+    assert ("fewer than the 60 a search over a design of 2 numbers needs to find a good one, and the search evaluated "
+            "no design but its start.") in says
+
+
+def test_the_reason_an_alternative_was_left_out_counts_the_designs_the_plan_names() -> None:
+    """The one search that fits has none of its own beyond the coarse scan and the designs the plan names: the reason
+    the alternatives after it were not searched names those designs instead of "about 0 evaluations"."""
+    from tests.test_compare_alternatives_fairly import _block, sim
+
+    block = _block()
+    block["known_designs"] = [{"values": {"x": 4.0}, "source": "a corner"}, {"values": {"x": -4.0}, "source": "b"}]
+    normalized, _why = __import__("core.optimisation_plan", fromlist=["x"]).normalize(block)
+    outcome = osearch.run_sync(normalized, sim("objective"), seed=0, most=1, each=1)
+    record = osearch.best_design(outcome, normalized, seed=0)
+    assert record["search_too_small"]["evaluations"] == 0
+    assert ("was not searched: FI's estimate of the time before the run fitted no evaluation beyond the coarse scan and "
+            "the 2 designs the plan names, and the time there was went to the alternative before it") in record["says"]
+    assert ("FI's estimate of the time before the run fitted no evaluation beyond the coarse scan and the 2 designs the "
+            "plan names for the search") in record["says"]
+    assert "about 0" not in record["says"] and "-1" not in record["says"]
+
+
+def _one_evaluation_each(block: dict, evaluate) -> dict:
+    """FI's real comparison (:func:`core.optimise_search.compare`) where each alternative's search is stopped by the time
+    limit at its second evaluation: every alternative evaluates its start alone. The probes of the alternatives after the
+    first are answered (they are outside every search's budget)."""
+    gen = osearch.compare(block, seed=0)
+    names = [str(v["name"]) for v in block["design_variables"]]
+    used: dict[str, int] = {}
+    request = next(gen)
+    try:
+        while True:
+            if request["kind"] == "scan":
+                reply: object = [{"design": {n: c[n] for n in names}, "values": evaluate(c), "reason": ""}
+                                 for c in osearch.grid_cells(request["grid"])]
+            elif request["kind"] == "evaluate_many":
+                reply = [{"values": evaluate(r["cell"])} for r in request["requests"]]
+            else:
+                key = json.dumps(request.get("level"), sort_keys=True, default=str)
+                if used.get(key, 0) >= 1:
+                    reply = {"stop": "time"}
+                else:
+                    used[key] = used.get(key, 0) + 1
+                    reply = {"values": evaluate(request["cell"])}
+            request = gen.send(reply)
+    except StopIteration as done:
+        return done.value
+
+
+def test_the_headline_of_a_search_that_recorded_only_its_start_counts_that_search_s_own_evaluations() -> None:
+    """Two alternatives, each searched once (its start, then the time limit), the first wins at its start: the record's
+    sentence about the winner's search gives that search's own count and budget (1 of 80), never the comparison's merged
+    ones (2 of 160), which would say the search evaluated two designs."""
+    from tests.test_optimise_runner import _f
+    from tests.test_settings_at_the_best_design import _block as start_block
+
+    def by_shape(cell: dict) -> dict:
+        out = _f(cell)
+        out["f"] *= {"cup": 1.0, "mug": 2.0}[cell["shape"]]  # the two alternatives give other results: both are searched
+        return out
+
+    block = start_block(fixed={"scale": 1.0, "shape": "cup"}, grid={"shape": ["cup", "mug"]})
+    outcome = _one_evaluation_each(block, by_shape)
+    assert [(p["evaluations"], p["budget"], p.get("same_as")) for p in outcome["levels"]] == [(1, 80, None), (1, 80, None)]
+    assert outcome["evaluations"] == 2 and outcome["budget"] == 160
+    says = osearch.best_design(outcome, block, seed=0)["says"]
+    assert says.startswith("The search of shape = cup reached the time limit before it evaluated any design but its "
+                           "starting design (1 evaluation(s), of 80 allowed): x = 0, y = 0; f = 5 J."), says
+    assert "2 evaluation(s)" not in says and "160" not in says
+
+
+def test_alternatives_that_gave_the_results_of_a_search_that_recorded_only_its_start_follow_it_in_rows_and_headline() -> None:
+    """The first alternative's search recorded only its start and the others gave its results at every probe
+    (``same_as``): the winner is the first one (an alternative that only agreed has no best of its own, so it never wins),
+    the headline says its search evaluated only its start, and every row is at the starting design. Pins that the rows
+    and the headline read the same search."""
+    from tests.test_optimise_runner import _f
+    from tests.test_settings_at_the_best_design import _block as start_block
+
+    block = start_block(fixed={"scale": 1.0, "shape": "cup"}, grid={"shape": ["cup", "mug", "bowl"]})
+    outcome = _one_evaluation_each(block, _f)  # _f does not read the shape: every alternative gives cup's results
+    assert [p.get("same_as") for p in outcome["levels"]] == [None, {"shape": "cup"}, {"shape": "cup"}]
+    assert all(p["best"] is None for p in outcome["levels"] if p.get("same_as"))
+    assert outcome["best"]["level"] == {"shape": "cup"}
+    record = osearch.best_design(outcome, block, seed=0)
+    assert record["says"].startswith("The search of shape = cup reached the time limit before it evaluated any design "
+                                     "but its starting design (1 evaluation(s), of 80 allowed)"), record["says"]
+    assert "Best design found" not in record["says"]
+    summary = {"cells": [{"cell": {"scale": 1.0, "mesh": 0.5, "shape": s, "x": 0.0, "y": 0.0}}
+                         for s in ("cup", "mug", "bowl")]}
+    rows = osearch.at_best_plan(summary, record, block)[1]
+    assert [(r["at"], r.get("kept")) for r in rows] == [("start", osearch.KIND_ONLY_START)] * 3
