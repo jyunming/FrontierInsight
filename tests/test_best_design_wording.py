@@ -384,3 +384,16 @@ def test_a_winner_whose_search_recorded_only_its_start_is_never_called_the_best_
         text = _section(monkeypatch, negative, failing)
         assert "(the best design found is here)" in text and "best value recorded is here" not in text
         assert "so this is the best design the search found" in text
+
+
+def test_the_one_line_summary_says_a_winner_that_recorded_only_its_start_is_at_the_starting_design(monkeypatch) -> None:
+    """The one line the CLI, the web page and VS Code show reads the same rule as the section: a winner whose search
+    evaluated only its start is said to be at the starting design, with why. Known negatives: a search that evaluated a
+    second design, and a design FI's check reported in place of the search's pick, keep the plain line."""
+    monkeypatch.setattr(report, "records", lambda _root: {"best_design": _only_start_best(), "optimum_check": None})
+    line = report.summary_line(Path("."))
+    assert ("at the starting design: the search of shape = cup reached the time limit before it evaluated any design "
+            "but its starting design") in line, line
+    for best, check in ((_only_start_best(count=2), None), (_only_start_best(), {**_kept_check(), "passed": False})):
+        monkeypatch.setattr(report, "records", lambda _root, b=best, c=check: {"best_design": b, "optimum_check": c})
+        assert "at the starting design" not in report.summary_line(Path(".")), (best, check)

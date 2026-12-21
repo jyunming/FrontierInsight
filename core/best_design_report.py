@@ -1228,6 +1228,11 @@ def summary_line(quest_root: Path) -> str:
     imp = (check or {}).get("improvement") if chosen else None
     value = (imp or {}).get("value") if imp else (best.get("improvement") or {}).get("value")
     text = _design(design)
+    # FI's own count says the winner's search evaluated only its start (unless the check reported another design): the
+    # line says so, by the rule the section follows, never as an ordinary result.
+    only = _search.record_only_start(best) if _search.reported_design(check or {})[0] is None else None
+    if only is not None:
+        text += f" (at the starting design: {_search.only_start_says(only, best.get('best'))})"
     if _num(value) and value > 0 and isinstance(imp, dict) and imp.get("shown") is False:
         # Ahead by less than the bar the check holds "better" to: worded as the headline words it (:func:`search_outcome`).
         text += f" — {quantity} not shown to be better than the baseline ({_fmt(value)}{u} ahead"
