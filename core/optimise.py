@@ -656,17 +656,22 @@ def read(quest_root: Path) -> dict[str, Any] | None:
     return data if isinstance(data, dict) else None
 
 
-def _mean_values(rows: list[dict[str, Any]]) -> dict[str, Any]:
+def _mean_values(rows: list[dict[str, Any]], errors: Any = ()) -> dict[str, Any]:
     """Each returned quantity averaged over the runs. A plain number gives a number; a quantity returned per value of what
     each run compares inside it (``{level key: number}``) is averaged per key and stays a mapping (the harness gives every
-    run the same keys, so none is left out)."""
+    run the same keys, so none is left out). A name in ``errors`` (the objective's own error, which FI's search keeps,
+    :func:`core.optimise_search.error_names`) is each run's standard error: the mean's is sqrt(sum e^2) / R."""
+    errors = {str(e) for e in errors or ()}
     names = set.intersection(*(set(r.get("values") or {}) for r in rows)) if rows else set()
     out: dict[str, Any] = {}
     for name in sorted(names):
         parts = [r["values"][name] for r in rows]
         if isinstance(parts[0], dict):
             keys = [k for k in parts[0] if all(isinstance(p, dict) and k in p for p in parts)]
-            out[name] = {k: sum(float(p[k]) for p in parts) / len(parts) for k in keys}
+            out[name] = {k: (_search.error_of_mean([p[k] for p in parts]) if name in errors
+                             else sum(float(p[k]) for p in parts) / len(parts)) for k in keys}
+        elif name in errors:
+            out[name] = _search.error_of_mean(parts)
         else:
             out[name] = sum(float(p) for p in parts) / len(parts)
     return out
@@ -676,13 +681,14 @@ async def _evaluate(executor: Any, python: Any, quest_root: Path, module: str, e
                     runs: int, base_seed: int, timeout_s: int, env: dict[str, str] | None,
                     thresholds: dict[str, Any] | None, seed_key: str = "", name: str = "eval",
                     outside: Any = None, in_each_run: dict[str, list[Any]] | None = None,
-                    reads: list[dict[str, Any]] | None = None) -> tuple[dict[str, Any], str, str]:
+                    reads: list[dict[str, Any]] | None = None, errors: Any = ()) -> tuple[dict[str, Any], str, str]:
     """One design, in a process of its own through FI's harness: ``(answer for the search, stderr, load error)``. The
     answer's ``trials`` holds each run's own values (in trial order), beside their mean in ``values``. ``seed_key`` picks
     another family of seeds (the check at finer settings uses seeds the search never used). ``name``: the files of this
     evaluation, and ``outside``: the executor several evaluations at once share, with the harness already written
     (:func:`evaluate_many`). ``reads``: when given, each run's record of what the code asked of its cell is added to it
-    (:func:`core.trial_runner.design_read_facts` reads them); the answer is the same either way."""
+    (:func:`core.trial_runner.design_read_facts` reads them); the answer is the same either way. ``errors``: the names
+    whose mean over the runs is the error of a mean (:func:`_mean_values`)."""
     work = quest_root / WORK_DIR
     work.mkdir(parents=True, exist_ok=True)
     spec, out = work / f"{name}.json", work / f"{name}.out.jsonl"
@@ -752,7 +758,7 @@ async def _evaluate(executor: Any, python: Any, quest_root: Path, module: str, e
                 else "the reported seed is not the one FI gave"
             return {"failed": why, "elapsed_s": elapsed}, stderr, ""
         rows.append(row)
-    return {"values": _mean_values(rows), "trials": [dict(r.get("values") or {}) for r in rows],
+    return {"values": _mean_values(rows, errors), "trials": [dict(r.get("values") or {}) for r in rows],
             "elapsed_s": elapsed}, stderr, ""
 
 
@@ -897,8 +903,10 @@ class EvaluationPool:
     def __init__(self, executor: Any, python: Any, quest_root: Path, module: str, entry: str, *, at_once: int, runs: int,
                  base_seed: int, deadline: float, env: dict[str, str] | None, thresholds: dict[str, Any] | None,
                  seed_key: str = "", on_done: Any = None, log: Any = None, gate: Any = None,
-                 in_each_run: dict[str, list[Any]] | None = None, reads: list[dict[str, Any]] | None = None):
+                 in_each_run: dict[str, list[Any]] | None = None, reads: list[dict[str, Any]] | None = None,
+                 errors: Any = ()):
         self.executor, self.python, self.quest_root = executor, python, quest_root
+        self.errors = tuple(errors or ())  # the names whose mean over the runs is the error of a mean (``_evaluate``)
         self.in_each_run = in_each_run
         self.reads = reads  # what the code asked of each design's cell, when the caller keeps it (``_evaluate``)
         self.module, self.entry, self.runs, self.base_seed = module, entry, runs, base_seed
@@ -932,7 +940,8 @@ class EvaluationPool:
                     got = await _evaluate(self.executor, self.python, self.quest_root, self.module, self.entry, cell,
                                           runs=self.runs, base_seed=self.base_seed, timeout_s=left, env=self.env,
                                           thresholds=self.thresholds, seed_key=self.seed_key, name=name,
-                                          outside=self.outside, in_each_run=self.in_each_run, reads=self.reads)
+                                          outside=self.outside, in_each_run=self.in_each_run, reads=self.reads,
+                                          errors=self.errors)
                 except Exception as exc:  # noqa: BLE001 -- one design's trouble (a file it could not write) is its answer
                     got = {"failed": f"FI could not run this design ({type(exc).__name__}: {exc})"[:300]}, "", ""
                 finally:
@@ -988,7 +997,8 @@ async def evaluate_many(executor: Any, python: Any, quest_root: Path, module: st
                         seed_key: str = "", on_done: Any = None, log: Any = None,
                         gate: Any = None,
                         in_each_run: dict[str, list[Any]] | None = None,
-                        reads: list[dict[str, Any]] | None = None) -> list[tuple[dict[str, Any], str, str]]:
+                        reads: list[dict[str, Any]] | None = None,
+                        errors: Any = ()) -> list[tuple[dict[str, Any], str, str]]:
     """Designs that do not depend on each other's answers, up to ``at_once`` at the same time, each in a process of its
     own exactly as :func:`_evaluate` runs one (the same seeds, so the answers are those of one after another):
     ``[(answer, stderr, load error)]`` in the order of ``cells``. A design not started before ``deadline`` is answered
@@ -1000,7 +1010,7 @@ async def evaluate_many(executor: Any, python: Any, quest_root: Path, module: st
             left = deadline - time.monotonic()
             got = (await _evaluate(executor, python, quest_root, module, entry, cell, runs=runs, base_seed=base_seed,
                                    timeout_s=left, env=env, thresholds=thresholds, seed_key=seed_key,
-                                   in_each_run=in_each_run, reads=reads)
+                                   in_each_run=in_each_run, reads=reads, errors=errors)
                    if left > 0 else ({"stop": "time"}, "", ""))
             if on_done is not None:
                 on_done(len(out), got[0], got[2])
@@ -1008,7 +1018,7 @@ async def evaluate_many(executor: Any, python: Any, quest_root: Path, module: st
         return out
     pool = EvaluationPool(executor, python, quest_root, module, entry, at_once=at_once, runs=runs, base_seed=base_seed,
                           deadline=deadline, env=env, thresholds=thresholds, seed_key=seed_key, on_done=on_done, log=log,
-                          gate=gate, in_each_run=in_each_run, reads=reads)
+                          gate=gate, in_each_run=in_each_run, reads=reads, errors=errors)
     for k, cell in enumerate(cells):
         pool.submit(k, cell)
     answers: dict[int, tuple[dict[str, Any], str, str]] = {}
@@ -1497,7 +1507,11 @@ async def run_search(executor: Any, python: Any, quest_root: Path, module: str, 
                      "the simulation and the plan are unchanged: the search FI already ran is used " + _reuse.COMPARED)
             if note:
                 log.warning("[optimise] %s", note)
-            for line in summary_lines(best):
+            # A record written before FI kept its fact of each pick is read from its own rows and the plan, as the paper
+            # reads it (core/best_design_report.py ``picked_facts``).
+            for line in summary_lines(best, rows=[r for r in rows if r.get("event") == "evaluation"],
+                                      exact=_search.objective_exact(protocol),
+                                      error=next(iter(_search.error_names(protocol)), None)):
                 log.info("%s", line)
         if note:
             _note_reuse(quest_root, files, note)
@@ -1550,7 +1564,8 @@ async def run_search(executor: Any, python: Any, quest_root: Path, module: str, 
                 at_once=max(1, at_once), runs=int(block.get("runs_per_evaluation") or 1) if entry == "run_trial" else 1,
                 base_seed=int(base_seed), deadline=began + max(1, int(timeout_s) // 2), env=env, thresholds=thresholds,
                 log=log, gate=_execution.SettingsGate(max(1, at_once), log=log),
-                in_each_run=_search.in_each_run(block) or None, reads=search_reads)  # the search's calls, on today's code
+                in_each_run=_search.in_each_run(block) or None, reads=search_reads,
+                errors=_search.error_names(protocol))  # the search's calls, on today's code
             check_s = time.monotonic() - began
             same = done = 0
             first = ""
@@ -1646,6 +1661,10 @@ async def run_search(executor: Any, python: Any, quest_root: Path, module: str, 
                     _trials.RUN_RECORD):
             (quest_root / rel).unlink(missing_ok=True)
 
+    # Kept in every row beside the watched results, never watched: the objective's own error the code returns (FI asks for
+    # it unless the plan declares the objective exact, or declares a result of that name itself), so FI's record holds the
+    # error of each value it may pick.
+    keep = _search.error_names(protocol)
     scanned: dict[str, dict[str, Any]] = {}
     scan_runs: list[tuple[Any, float]] = []  # the coarse scans this call ran, with the wall seconds of each
     scan_opened: set[str] = set()  # the files the scan's processes opened to read (core/reuse_key.py::left_out)
@@ -1664,7 +1683,8 @@ async def run_search(executor: Any, python: Any, quest_root: Path, module: str, 
             return replay_scan.get(_search.level_key(level), [])
         grid_key = json.dumps({k: list(v) for k, v in grid.items()}, sort_keys=True, default=str)
         if grid_key in scanned:
-            return (_search.scan_candidates if pool else _search.scan_rows)(scanned[grid_key], scan_block or block)
+            return (_search.scan_candidates if pool else _search.scan_rows)(scanned[grid_key], scan_block or block,
+                                                                            errors=keep)
         left = deadline - time.monotonic()
         if left <= 0:
             return []
@@ -1689,7 +1709,7 @@ async def run_search(executor: Any, python: Any, quest_root: Path, module: str, 
         reasons = {c.key: next((r.get("reason") for r in c.rows if r.get("reason")), "") for c in trial_run.cells}
         for cell in summary.get("cells") or []:
             cell["reason"] = reasons.get(cell.get("key"), "")
-        rows = _search.scan_rows(summary, scan_block or block)
+        rows = _search.scan_rows(summary, scan_block or block, errors=keep)
         # A number that differs when the same setting is called again (a timing) is no result of any setting.
         unsteady = await _trials.unsteady_names(
             executor, python, quest_root, module, trial_run.cells,
@@ -1738,11 +1758,12 @@ async def run_search(executor: Any, python: Any, quest_root: Path, module: str, 
             else:
                 log.info("[optimise] the coarse scan ran %d design(s) after the baseline (%d worked); it is not counted "
                          "in the search's budget", len(rows), worked)
-        return _search.scan_candidates(summary, scan_block or block) if pool else rows
+        return _search.scan_candidates(summary, scan_block or block, errors=keep) if pool else rows
 
     results = watched_results(protocol, design)
     gen = _search.compare(block, seed=int(base_seed), method=method, rounds=rounds, results=results, batch=at_once > 1,
-                          stop_flat=stop_flat, stop_stepped=stop_stepped, stream=at_once > 1, most=most, each=each)
+                          stop_flat=stop_flat, stop_stepped=stop_stepped, stream=at_once > 1, most=most, each=each,
+                          keep=keep)
     replay_space = _search.Space(block["design_variables"]) if replay else None
     load_error = ""
     done_outcome: dict[str, Any] | None = None
@@ -1812,7 +1833,8 @@ async def run_search(executor: Any, python: Any, quest_root: Path, module: str, 
                                           at_once=at_once, runs=runs, base_seed=int(base_seed),
                                           deadline=clock.until(request.get("level"), probe=_probe(asked)),
                                           env=env, thresholds=thresholds, on_done=finished, log=log, gate=gate,
-                                          in_each_run=_search.in_each_run(block) or None, reads=search_reads)
+                                          in_each_run=_search.in_each_run(block) or None, reads=search_reads,
+                                          errors=keep)
                 for k, (answer, err, loaded) in zip(fresh, got):
                     if err:
                         stderr_parts.append(err)
@@ -1831,7 +1853,8 @@ async def run_search(executor: Any, python: Any, quest_root: Path, module: str, 
                     pool = EvaluationPool(executor, python, quest_root, module, entry, at_once=at_once, runs=runs,
                                           base_seed=int(base_seed), deadline=deadline, env=env, thresholds=thresholds,
                                           on_done=finished_streamed, log=log, gate=gate,
-                                          in_each_run=_search.in_each_run(block) or None, reads=search_reads)
+                                          in_each_run=_search.in_each_run(block) or None, reads=search_reads,
+                                          errors=keep)
                 pool.deadline = clock.until(request.get("level"), probe=_probe(request["requests"]))
                 ready: list[Any] = []
                 for one in request["requests"]:
@@ -1872,7 +1895,7 @@ async def run_search(executor: Any, python: Any, quest_root: Path, module: str, 
                     reply, err, load_error = await _evaluate(
                         executor, python, quest_root, module, entry, request["cell"], runs=runs,
                         base_seed=int(base_seed), timeout_s=left, env=env, thresholds=thresholds,
-                        in_each_run=_search.in_each_run(block) or None, reads=search_reads,
+                        in_each_run=_search.in_each_run(block) or None, reads=search_reads, errors=keep,
                     )
                     if err:
                         stderr_parts.append(err)
@@ -1930,7 +1953,7 @@ async def run_search(executor: Any, python: Any, quest_root: Path, module: str, 
     record = _search.best_design(outcome, block, seed=int(base_seed),
                                  check={str(n): _plan.check_levels(s if isinstance(s, dict) else {"search": s})[0]
                                         for n, s in (block.get("numerical_settings") or {}).items()},
-                                 extra=extra)
+                                 extra=extra, entry=entry, exact=_search.objective_exact(protocol), errors=keep)
     if warnings:
         record["simulation_may_search_itself"] = warnings
     record.update({k: v for k, v in scan_carried.items() if k not in record})
@@ -2124,16 +2147,21 @@ def continued_rounds(record: dict[str, Any] | None) -> list[dict[str, Any]]:
     return [r for r in rounds if isinstance(r, dict)] if isinstance(rounds, list) else []
 
 
-def summary_lines(record: dict[str, Any]) -> list[str]:
-    """Plain lines for run.log about a finished search."""
+def summary_lines(record: dict[str, Any], *, rows: list[dict[str, Any]] | None = None, exact: bool = False,
+                  error: str | None = None) -> list[str]:
+    """Plain lines for run.log about a finished search. A record written before FI kept its fact of each pick (a search
+    used again) is read with its own ledger ``rows``, whether the plan declares the objective ``exact`` and the name FI
+    keeps the objective's own ``error`` under (:func:`core.optimise_search.record_picked`), as the paper reads it."""
     if not record:
         return []
+    won_fact, level_facts = _search.record_picked(record, rows, error)
     ev = record.get("evaluations") or {}
     method = record.get("method") or {}
     objective = record.get("objective") or {}
     unit = f" {objective['unit']}" if objective.get("unit") else ""
     quantity = objective.get("quantity", "the objective")
     stopped = _STOPPED.get(str(ev.get("stopped_because")), str(ev.get("stopped_because")))
+    sign = 1.0 if str(objective.get("direction") or "minimise") == "minimise" else -1.0
     compared = record.get("compared")
     levels = [p for p in (compared.get("levels") or []) if isinstance(p, dict)] if isinstance(compared, dict) else []
     failed, broke = ev.get("failed", 0), ev.get("infeasible", 0)
@@ -2177,7 +2205,12 @@ def summary_lines(record: dict[str, Any]) -> list[str]:
         lines.append(f"[optimise] no design that meets every limit was found; the baseline "
                      f"({_design(baseline.get('design') or {})}) gives {quantity} = {base_text}")
     else:
-        lines.append(f"[optimise] best design: {_design(best['design'])}: {quantity} = {_fmt(best['objective'])}{unit}")
+        # The value is the largest (smallest) of the search's evaluations: said so from FI's fact of the pick
+        # (core/optimise_search.py ``picked_words``), before any check evaluates it again.
+        words = _search.picked_words(won_fact, best["objective"], sign=sign, unit=str(objective.get("unit") or ""),
+                                     entry=record.get("entry"), exact=exact, fmt=_fmt)
+        lines.append(f"[optimise] best design: {_design(best['design'])}: {quantity} = {_fmt(best['objective'])}{unit}"
+                     + (f" ({words})" if words else ""))
         imp = record.get("improvement")
         change = (f"; {abs(imp['value']):.6g}{unit} {'better' if imp['better'] else 'not better'}" if imp else "")
         if imp and imp.get("better") and imp.get("beyond_threshold") is False:
@@ -2190,17 +2223,25 @@ def summary_lines(record: dict[str, Any]) -> list[str]:
     if compared and best is not None:
         same = [p for p in compared if p.get("same_as")]
 
+        def note(p: dict[str, Any]) -> str:
+            top = p.get("best") if isinstance(p.get("best"), dict) else None
+            said = (_osearch.picked_note(level_facts.get(_osearch.level_key(p.get("level"))), top["objective"],
+                                         unit=str(objective.get("unit") or ""), entry=record.get("entry"), exact=exact,
+                                         fmt=_fmt) if top else "")
+            return f", {said}" if said else ""
+
         def shown(p: dict[str, Any]) -> str:
             if p.get("same_as") or p.get("status") == _osearch.NOT_SEARCHED:
                 return "not searched on its own"
-            return f"{_fmt(p['best']['objective'])}{unit}" if p.get("best") else "no design that meets every limit"
+            return f"{_fmt(p['best']['objective'])}{unit}{note(p)}" if p.get("best") else "no design that meets every limit"
 
         searched = [p for p in compared if not (p.get("same_as") or p.get("status") == _osearch.NOT_SEARCHED)]
         lines.append(f"[optimise] {len(compared)} alternatives were compared; the best design found is under "
                      f"{_osearch.level_says(best.get('level') or {})}. Best of each: "
                      + "; ".join(f"{_osearch.level_says(p['level'])}: {shown(p)}" for p in searched)
                      + (f"{'; ' if searched else ''}the others were not searched on their own, named below"
-                        if len(searched) < len(compared) else ""))
+                        if len(searched) < len(compared) else "")
+                     + (f". {_osearch.picked_shared(sign)}" if any(note(p) for p in searched) else ""))
         lines += [f"[optimise] {x}" for x in comparison_lines(record.get("compared") or {})]
         lines += [f"[optimise] {x}" for x in _osearch.same_as_group_says(same)]
     for p in skipped:  # named whether or not a best design was found

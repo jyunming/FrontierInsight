@@ -23,6 +23,7 @@ The numbers come from FI's own record, never from the writer's memory: ``results
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import re
@@ -424,6 +425,117 @@ def _sign(best: dict[str, Any]) -> float:
     return 1.0 if str((best.get("objective") or {}).get("direction") or "minimise") == "minimise" else -1.0
 
 
+#: What the section says of a picked value FI's check evaluated again (:func:`_again`), by the check's own settings,
+#: when the check's rows of that design are printed beside it (the objective's table).
+AGAIN_FINER = "evaluated again at finer settings by the check (see its rows)"
+AGAIN_SAME = "evaluated again at the same settings by the check"
+NOT_AGAIN = "not evaluated again"
+
+
+def _ledger_rows(quest_root: Path, best: dict[str, Any]) -> list[dict[str, Any]] | None:
+    """The search's evaluation rows from its ledger, only when the ledger is the one the record names (its SHA-256,
+    ``ledger_sha256``); ``None`` otherwise or when it cannot be read. For a record written before FI kept its fact of each
+    pick (``picked``)."""
+    sha = best.get("ledger_sha256")
+    if not isinstance(sha, str) or not sha:
+        return None
+    try:
+        data = (Path(quest_root) / str(best.get("ledger") or _optimise.LEDGER_PATH.as_posix())).read_bytes()
+    except OSError:
+        return None
+    if hashlib.sha256(data).hexdigest() != sha:
+        return None
+    rows = []
+    for line in data.decode("utf-8", errors="replace").splitlines():
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(row, dict) and row.get("event") == "evaluation":
+            rows.append(row)
+    return rows
+
+
+def _protocol_facts(quest_root: Path) -> tuple[bool, str | None]:
+    """For a record without FI's fact: ``(the quest's frozen protocol declares the search's objective exact, the name FI
+    keeps the objective's own error under or None)`` (core/optimise_search.py ``objective_exact``, ``error_names``: a
+    result the plan declares under that name is never read as one evaluation's error)."""
+    try:
+        from . import frozen_protocol as _frozen
+
+        protocol = _frozen.protocol_of(Path(quest_root))
+        return _search.objective_exact(protocol), next(iter(_search.error_names(protocol)), None)
+    except Exception:  # noqa: BLE001 -- a protocol FI cannot read declares nothing exact and names no error
+        return False, None
+
+
+def picked_facts(quest_root: Path, best: dict[str, Any]) -> tuple[dict[str, Any] | None, dict[str, Any], bool]:
+    """``(the best design's fact, {alternative key: its fact}, exact)``: what each picked value was picked among
+    (core/optimise_search.py ``picked_value``), as the search's record keeps it (``picked``) or, for a record written
+    before FI kept it, from the search's own ledger when that ledger is the one the record names
+    (core/optimise_search.py ``record_picked``, the rule run.log follows too). ``exact``: the plan declares the objective
+    exact. A value with neither has no fact (``None``)."""
+    winner, by_level = _search.record_picked(best)
+    exact = any(isinstance(f, dict) and f.get("exact") for f in [winner, *by_level.values()])
+    if _search.record_lacks_picked(best):
+        declared_exact, error = _protocol_facts(quest_root)
+        rows = _ledger_rows(quest_root, best)
+        if rows is not None:
+            winner, by_level = _search.record_picked(best, rows, error)
+        exact = exact or declared_exact
+    return winner, by_level, exact
+
+
+def _check_values(entry: Any, design: Any) -> list[Any]:
+    """The check's values of ``design`` (coarse to fine) in one entry of its record, ``[]`` when the entry is of another
+    design or holds none."""
+    if not (isinstance(entry, dict) and isinstance(entry.get("design"), dict)
+            and _search._alike(entry["design"], design)):
+        return []
+    values = list((entry.get("objective") or {}).get("check") or [])
+    return values if any(_num(v) for v in values) else []
+
+
+_ORDINAL = ("first", "second", "third", "fourth", "fifth")
+
+
+def _again(check: Any, design: Any, *, winner: bool, level: Any = None, unit: str = "") -> str:
+    """Whether FI's check evaluated that same design again, as its own record says. The winner, when it is the design the
+    check reports (``best``, not another design and not one the plan names): its rows are in the objective's table
+    beside it, "(see its rows)". Any other design whose value the check's record holds (the search's pick: its entry of
+    the check's ``candidates``, or its ``baseline`` when the pick is the baseline design; an alternative: its own entry
+    of the check's comparison of the alternatives): that value
+    on its line, at the level it has ("evaluated again by the check: X at the finest settings", "... at the first finer
+    settings only" when the finest has none). "Not evaluated again" only when the record holds no value of it."""
+    if not isinstance(check, dict) or not isinstance(design, dict):
+        return NOT_AGAIN
+    named = bool((check.get("settings") or {}).get("named"))
+    if winner:
+        best = check.get("best") if isinstance(check.get("best"), dict) else None
+        if (best is not None and not best.get("replaces_search_best") and not best.get("reference")
+                and _check_values(best, design)):
+            return AGAIN_FINER if named else AGAIN_SAME
+        # the check's candidates carry no alternative: only the pick's own design is read there; a pick that is the
+        # baseline design is the check's baseline entry (core/optimum_check.py ``candidates`` leaves the baseline out)
+        entries = [*(check.get("candidates") or []), check.get("baseline")]
+    else:
+        alts = check.get("alternatives") if isinstance(check.get("alternatives"), dict) else {}
+        entries = [a for a in (alts.get("against") or []) if alts.get("checked") and isinstance(a, dict)
+                   and _search.level_key(a.get("level")) == _search.level_key(level)]
+    values = next((v for v in (_check_values(e, design) for e in entries) if v), [])
+    if not values:
+        return NOT_AGAIN
+    u = f" {unit}" if unit else ""
+    last = max(i for i, v in enumerate(values) if _num(v))
+    if not named:
+        where = "at the same settings"
+    elif last == len(values) - 1:
+        where = "at the finest settings"
+    else:
+        where = f"at the {_ORDINAL[last] if last < len(_ORDINAL) else f'{last + 1}th'} finer settings only"
+    return f"evaluated again by the check: {_fmt(values[last])}{u} {where}"
+
+
 def _variables_table(block: dict[str, Any] | None, baseline: dict[str, Any], chosen: dict[str, Any]) -> list[str]:
     variables = [v for v in ((block or {}).get("design_variables") or []) if isinstance(v, dict) and v.get("name")]
     names = [str(v["name"]) for v in variables] or list(dict.fromkeys([*baseline, *chosen]))
@@ -751,6 +863,17 @@ def section(quest_root: Path, block: dict[str, Any] | None = None, *, heading_le
     sign = _sign(best)
     hashes = "#" * max(1, min(6, heading_level))
     lines = [f"{hashes} {HEADING}", "", _OPENING, ""]
+    entry = best.get("entry")
+    won_fact, level_facts, exact = picked_facts(quest_root, best)
+
+    def words(fact: Any, value: Any) -> str:
+        """What a picked value is printed with (core/optimise_search.py ``picked_words``), at the section's digits."""
+        return _search.picked_words(fact, value, sign=sign, unit=unit, entry=entry, exact=exact, digits=4, fmt=_fmt)
+
+    def one_count(fact: Any, evaluations: Any) -> bool:
+        """The words count the line's evaluations already: the line's own count is not said again."""
+        return (isinstance(fact, dict) and not fact.get("scan") and isinstance(fact.get("among"), int)
+                and fact.get("among") == evaluations)
     if said := search_outcome(best, check):
         lines += [f"**What the search found.** {said}", ""]
     what = f"**What was optimised.** {quantity}"
@@ -775,6 +898,17 @@ def section(quest_root: Path, block: dict[str, Any] | None = None, *, heading_le
             lines += [says, ""]
     else:
         lines += [*_objective_rows(best, check, quantity, unit), ""]
+        # The best design's value at the search's settings is a pick: said under the table when FI's check holds no number
+        # for that design (when it does, the check's rows are right beside it).
+        top = best["best"]
+        said = words(won_fact, top.get("objective"))
+        again = _again(check, top.get("design"), winner=True, unit=unit)
+        listed = isinstance(best.get("compared"), dict) and bool(best["compared"].get("levels"))
+        # Said when the check holds no value of the best design, or holds one that no line of a list says (one search).
+        if (said and not (chosen_check and (chosen_check.get("replaces_search_best") or chosen_check.get("reference")))
+                and again not in (AGAIN_FINER, AGAIN_SAME) and (again == NOT_AGAIN or not listed)):
+            lines += [f"{quantity} of the best design at the search's settings (and so the improvement there): {said}; "
+                      f"{again}.", ""]
         limit_rows = _limit_rows(check, best)
         if limit_rows:
             lines += [*limit_rows, ""]
@@ -867,10 +1001,20 @@ def section(quest_root: Path, block: dict[str, Any] | None = None, *, heading_le
                           if note and all(any(f"{_search.level_says(q.get('level') or {})} {end}" in note
                                                   for end in ("(", "at ")) for q in alike)}
         told: set[str] = set()
+        bare = False  # a line prints a value at the search's settings with no words of its own (core/optimise_search.py)
         for p in compared:
             name = ", ".join(f"{k} = {v}" for k, v in (p.get("level") or {}).items())
             top = p.get("best") if isinstance(p.get("best"), dict) else None
-            text = (f"{quantity} = {_fmt(top.get('objective'))}{u} at {_design(top.get('design'))}" if top
+            fact = level_facts.get(_search.level_key(p.get("level"))) if top else None
+            # The alternative's value is the largest (smallest) of its evaluations: said on the value itself, with whether
+            # FI's check evaluated that same design again (core/optimise_search.py ``picked_words``).
+            said = words(fact, top.get("objective")) if top else ""
+            again = (_again(check, top.get("design"), winner=p.get("level") == won, level=p.get("level"), unit=unit)
+                     if said else "")
+            value = f"{_fmt(top.get('objective'))}{u}" + (f" ({said}; {again})" if said else "") if top else ""
+            tally = ("" if said and one_count(fact, p.get("evaluations"))
+                     else f"; {p.get('evaluations')} evaluation(s)")
+            text = (f"{quantity} = {value} at {_design(top.get('design'))}" if top
                     else "no design that meets every limit was found")
             if p.get("status") == "not_searched":
                 why = _unsearched_why(p)
@@ -889,6 +1033,7 @@ def section(quest_root: Path, block: dict[str, Any] | None = None, *, heading_le
                     lines += [f"- {x}; {sum(int(q.get('evaluations') or 0) for q in compared if q.get('same_as'))} "
                               "evaluation(s) in all." for x in _search.same_as_group_says([q for q in compared if q.get("same_as")])]
                 continue
+            bare = bare or (top is not None and not said)
             mine = by_level.get(_search.level_key(p.get("level"))) or {}
             counts = (f" ({mine.get('starts')} starting point(s); {mine.get('answered')} answered, {mine.get('failed')} "
                       "failed)" if mine else "")
@@ -896,17 +1041,20 @@ def section(quest_root: Path, block: dict[str, Any] | None = None, *, heading_le
                 value = (((check or {}).get("best") or {}).get("objective") or {}).get("search")
                 here = (f"{quantity} = {_fmt(value)}{u} at the design reported (the table above)" if _num(value)
                         else "the design reported is in the table above")
-                own = (f"the search's own best here gave {_fmt(top.get('objective'))}{u} at the search's settings" if top
+                own = (f"the search's own best here gave {_fmt(top.get('objective'))}{u}"
+                       + (f" ({said}; {again})" if said else " at the search's settings") if top
                        else "the search found no design here that meets every limit")
-                lines.append(f"- {name} (the design reported is from here): {here}; {own}; "
-                             f"{p.get('evaluations')} evaluation(s){counts}.")
+                lines.append(f"- {name} (the design reported is from here): {here}; {own}{tally}{counts}.")
                 continue
             mark = ("" if p.get("level") != won else " (the best design found is here)" if only_start is None
                     else f" (the best value recorded is here; {only_start[0]})")
-            lines.append(f"- {name}{mark}: {text}; {p.get('evaluations')} evaluation(s){counts}.")
+            lines.append(f"- {name}{mark}: {text}{tally}{counts}.")
         lines.append("")
         finer = (check or {}).get("alternatives")
-        if reported is not None and isinstance(won, dict) and not (isinstance(finer, dict) and finer.get("checked")):
+        if (bare and reported is not None and isinstance(won, dict)
+                and not (isinstance(finer, dict) and finer.get("checked"))):
+            # A line without words of its own keeps the note that its value is at the search's settings and that the check
+            # did not look at it (each line with words says that itself).
             lines += [f"The values in this list are at the search's settings; {_check_who(check)} looked only at the "
                       f"designs of {', '.join(f'{k} = {v}' for k, v in won.items())}.", ""]
         if isinstance(comparison, dict) and comparison.get("says_1"):
@@ -1244,6 +1392,17 @@ def summary_line(quest_root: Path) -> str:
                  if value else f" — {quantity} no better than the baseline")
         if imp and _num(imp.get("numerical_error")):
             text += f" (± {_fmt(imp['numerical_error'])}{u})"
+    top = best.get("best") if isinstance(best.get("best"), dict) else None
+    if top is not None and chosen is None:
+        # The best design's value is the search's pick and FI's check reported no design: said with the section's words,
+        # and with the check's own value of the pick at the level it has when the check holds one.
+        won_fact, _levels, exact = picked_facts(quest_root, best)
+        unit = str(objective.get("unit") or "")
+        said = _search.picked_words(won_fact, top.get("objective"), sign=_sign(best), unit=unit,
+                                    entry=best.get("entry"), exact=exact, digits=4, fmt=_fmt)
+        if said:
+            again = _again(check, top.get("design"), winner=True, unit=unit)
+            text += f" (the best design's {quantity}: {said}; {again})"
     verdict = str((check or {}).get("verdict") or "unverified")
     if verdict == "verified" and _check.verdict_phrase(verdict, (check or {}).get("improvement")) != _check.VERDICTS[verdict]:
         # Above the plan's threshold, but not more than the numerical error of the two designs: not said to "hold".

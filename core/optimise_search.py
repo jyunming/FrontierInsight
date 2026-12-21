@@ -84,6 +84,7 @@ import random
 import re
 import sys
 import time
+from statistics import NormalDist
 
 LEDGER_SCHEMA = "fi.optimisation-ledger/v1"
 RECORD_SCHEMA = "fi.best-design/v1"
@@ -156,6 +157,194 @@ class _StartDone(Exception):
 
 def _number(value):
     return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+
+
+#: The objective's own standard error for one search call is returned under the objective's name followed by this
+#: (FI asks for it, core/engine_base.py ``_SEARCH_PROTOCOL``): the suffix of a declared extreme's error
+#: (core/extremes.py ``ERROR_SUFFIX``). This file imports nothing of FI, so the two must stay the same.
+ERROR_SUFFIX = "_error"
+#: The level a value picked among several is read at (core/extremes.py ``ALPHA``), kept the same here for that reason.
+_PICK_ALPHA = 0.05
+
+
+def objective_error(block):
+    """The name the objective's own error is returned under: ``<objective.quantity>_error``."""
+    return str(block["objective"]["quantity"]) + ERROR_SUFFIX
+
+
+def objective_exact(protocol):
+    """Whether the plan declares the search's objective exact: a metric of the plan with the objective's id and
+    ``exact: true`` (a number with no error at all)."""
+    block = protocol.get("optimisation") if isinstance(protocol, dict) else None
+    objective = block.get("objective") if isinstance(block, dict) else None
+    quantity = str(objective.get("quantity") or "").strip() if isinstance(objective, dict) else ""
+    metrics = protocol.get("metrics") if isinstance(protocol, dict) else None
+    return bool(quantity) and any(isinstance(m, dict) and str(m.get("id") or "").strip() == quantity
+                                  and m.get("exact") is True for m in (metrics if isinstance(metrics, list) else []))
+
+
+def error_names(protocol):
+    """The names a search's rows keep besides the plan's results (:func:`compare`'s ``keep``): the objective's own error,
+    unless the plan declares the objective exact, or declares a result (or a limit's quantity) under that same name itself:
+    that name is then the plan's, never one evaluation's standard error. ``[]`` for a plan with no search."""
+    block = protocol.get("optimisation") if isinstance(protocol, dict) else None
+    objective = block.get("objective") if isinstance(block, dict) else None
+    if not isinstance(objective, dict) or not str(objective.get("quantity") or "").strip() or objective_exact(protocol):
+        return []
+    name = str(objective["quantity"]).strip() + ERROR_SUFFIX
+    metrics = protocol.get("metrics") if isinstance(protocol.get("metrics"), list) else []
+    taken = {str(m.get("id") or "").strip() for m in metrics if isinstance(m, dict)}
+    taken |= {str(c.get("quantity") or "").strip() for c in block.get("constraints") or [] if isinstance(c, dict)}
+    return [] if name in taken else [name]
+
+
+def error_of_mean(errors):
+    """The standard error of a mean of runs, from each run's own: sqrt(sum e^2) / R."""
+    return math.sqrt(math.fsum(float(e) ** 2 for e in errors)) / len(errors)
+
+
+def z_simultaneous(m):
+    """The one-sided normal quantile that holds over ``m`` values at once (core/extremes.py ``z_simultaneous``, kept the
+    same here): how many of one evaluation's errors a value picked as the largest of ``m`` can sit from its own."""
+    return NormalDist().inv_cdf(1.0 - _PICK_ALPHA / max(1, int(m)))
+
+
+def _rounding(value, digits):
+    """Half the unit of the last digit ``value`` is printed to with ``digits`` significant digits; 0 for a value of 0. A
+    whole number held as an int is printed whole (half a unit). A float is judged by the digits it is printed with, never by
+    whether it happens to be whole: 10.0 prints as "10", but a value its error could move it to (10.28) prints "10.28"."""
+    if not _number(value) or value == 0:
+        return 0.0
+    if isinstance(value, int):
+        return 0.5
+    return 0.5 * 10.0 ** (math.floor(math.log10(abs(float(value)))) - (digits - 1))
+
+
+def picked_value(rows, block, level=None, error=None):
+    """What a search's best value was picked among, from the search's own rows: the rows its best is picked among (they
+    worked, met every limit and are not a design the plan names, as ``_Search._best_row`` reads them), of one alternative
+    (``level``) or of every one (the best of the whole search). ``{"among": how many, "scan": how many of them are the
+    coarse scan's, "distinct": how many different values they hold, "error": the objective's own error the picked row
+    recorded or None, "evaluation": the picked row's number}``; None when no row qualifies. ``error``: the name FI kept
+    the objective's own error under (:func:`error_names`); without it no error is read, so a result the plan declares
+    under that name is never taken for one."""
+    sign = _sign(block)
+    key = level_key(level) if level is not None else None
+    among = [r for r in rows or [] if isinstance(r, dict) and r.get("status") == "ok" and r.get("feasible")
+             and r.get("stage") != REFERENCE and _number(r.get("objective"))
+             and (key is None or level_key(r.get("level") or {}) == key)]
+    if not among:
+        return None
+    top = min(among, key=lambda r: (sign * r["objective"], r["n"]))
+    error = top["results"].get(error) if error and isinstance(top.get("results"), dict) else None
+    return {"among": len(among), "scan": sum(1 for r in among if r.get("stage") == "scan"),
+            "distinct": len({float(r["objective"]) for r in among}), "error": float(error) if _number(error) else None,
+            "evaluation": top["n"]}
+
+
+def _picked_levels(record):
+    top = record.get("best") if isinstance(record.get("best"), dict) else None
+    compared = record.get("compared") if isinstance(record.get("compared"), dict) else {}
+    return top, [p for p in compared.get("levels") or [] if isinstance(p, dict) and isinstance(p.get("best"), dict)]
+
+
+def record_lacks_picked(record):
+    """Whether a best-design record was written before FI kept its fact of each pick (a best value with no ``picked``)."""
+    top, levels = _picked_levels(record if isinstance(record, dict) else {})
+    return bool(top is not None and "picked" not in top) or any("picked" not in p["best"] for p in levels)
+
+
+def record_picked(record, rows=None, error=None):
+    """``(the best design's fact, {alternative key: its fact})`` of a best-design record: the fact the record keeps
+    (``picked``, :func:`best_design`), and, for a value written before FI kept it, the fact from the search's own ``rows``
+    when they are given (:func:`picked_value`, with ``error``: the name FI keeps the objective's own error under, or
+    None). A value with neither has none. The one rule the report and run.log read a pick by."""
+    record = record if isinstance(record, dict) else {}
+    top, levels = _picked_levels(record)
+    winner = top.get("picked") if top else None
+    by_level = {level_key(p.get("level")): p["best"].get("picked") for p in levels}
+    if rows is None:
+        return winner, by_level
+    objective = record.get("objective") or {}
+    block = {"objective": {"quantity": str(objective.get("quantity") or ""),
+                           "direction": str(objective.get("direction") or "minimise")}}
+    if top is not None and "picked" not in top:
+        winner = picked_value(rows, block, None, error)
+        if winner is not None:
+            winner["of"] = (record.get("evaluations") or {}).get("search")
+    for p in levels:
+        if "picked" not in p["best"]:
+            fact = picked_value(rows, block, p.get("level") or {}, error)
+            if fact is not None:
+                fact["of"] = p.get("evaluations")
+            by_level[level_key(p.get("level"))] = fact
+    return winner, by_level
+
+
+def picked_kind(fact, value, *, entry=None, exact=False, digits=6):
+    """Which words a picked value (``fact``: :func:`picked_value`'s, or None when FI holds none) is printed with: ``""``
+    (as it is: the objective is declared exact, the value was picked among one value, its recorded error cannot move the
+    printed digits, or FI has no fact that the values vary), ``"error"`` (its recorded error), ``"zero"`` (an error
+    returned as 0 in a study with randomness) or ``"none"`` (no error recorded in a study with randomness). ``entry``: the
+    simulation's entry point (``run_trial`` is a study with randomness); ``digits``: the significant digits it is printed
+    with."""
+    fact = fact if isinstance(fact, dict) else None
+    if exact or (fact or {}).get("exact"):
+        return ""
+    if fact is not None and int(fact.get("distinct") or 0) <= 1:
+        return ""
+    error = (fact or {}).get("error")
+    if _number(error) and error > 0:
+        return "" if z_simultaneous(int(fact.get("among") or 1)) * error < _rounding(value, digits) else "error"
+    if entry != "run_trial":
+        return ""
+    return "zero" if _number(error) else "none"
+
+
+def picked_words(fact, value, *, sign, unit="", entry=None, exact=False, digits=6, fmt=None):
+    """The words a picked value is printed with (:func:`picked_kind`), ``""`` when none: "the largest of N evaluations
+    at the search's settings, which can sit above its design's own value; one evaluation's standard error e" (smallest
+    and below for a minimised objective). Never an interval: the pick is not one evaluation's estimate of its design."""
+    kind = picked_kind(fact, value, entry=entry, exact=exact, digits=digits)
+    if not kind:
+        return ""
+    fmt = fmt or _fmt
+    word, side = ("smallest", "below") if sign > 0 else ("largest", "above")
+    u = f" {unit}" if unit else ""
+    fact = fact if isinstance(fact, dict) else {}
+    among, of, scan = fact.get("among"), fact.get("of"), int(fact.get("scan") or 0)
+    if not isinstance(among, int):
+        count = "its evaluations"
+    elif scan:
+        count = f"{among} evaluated designs, {scan} of them in the coarse scan,"
+    elif isinstance(of, int) and among < of:
+        count = f"the {among} of its {of} evaluations that worked and met every limit,"
+    else:
+        count = f"{among} evaluations"
+    text = f"the {word} of {count} at the search's settings, which can sit {side} its design's own value"
+    if kind == "error":
+        return text + f"; one evaluation's standard error {fmt(fact['error'])}{u}"
+    if kind == "zero":
+        return text + "; its error was returned as 0, but the objective is not declared exact"
+    return text + "; its error was not recorded"
+
+
+def picked_note(fact, value, *, unit="", entry=None, exact=False, digits=6, fmt=None):
+    """The short note one value of a list of picked values takes (:func:`picked_kind`), ``""`` when none; the list then
+    carries :func:`picked_shared` once."""
+    kind = picked_kind(fact, value, entry=entry, exact=exact, digits=digits)
+    u = f" {unit}" if unit else ""
+    if kind == "error":
+        return f"one evaluation's standard error {(fmt or _fmt)(fact['error'])}{u}"
+    return {"zero": "its error returned as 0, the objective not declared exact", "none": "its error not recorded"}.get(
+        kind, "")
+
+
+def picked_shared(sign):
+    """The one sentence a list of picked values with a note (:func:`picked_note`) carries."""
+    word, side = ("smallest", "below") if sign > 0 else ("largest", "above")
+    return (f"Each value given with its error (or a note that it has none) is the {word} of that alternative's "
+            f"evaluations at the search's settings, which can sit {side} its design's own value.")
 
 
 def _kind(variable):
@@ -507,9 +696,11 @@ def _same(a, b):
     return a == b
 
 
-def scan_rows(summary, block, skip=()):
+def scan_rows(summary, block, skip=(), errors=()):
     """The coarse scan's results (a ``fi.trials/v1`` summary: one entry per setting) as evaluated designs. ``skip``: the
-    conditions whose cells at another value are kept too (:func:`scan_candidates`: the named alternatives of a comparison)."""
+    conditions whose cells at another value are kept too (:func:`scan_candidates`: the named alternatives of a comparison).
+    ``errors``: the names FI keeps as the objective's own error (:func:`error_names`), whose value over a setting's runs
+    is the error of their mean; every other number is their mean."""
     names = [str(v["name"]) for v in block["design_variables"]]
     held = cell_of(block, {})
     compared = [str(k) for k in (block.get("grid") if isinstance(block.get("grid"), dict) else {})
@@ -535,7 +726,8 @@ def scan_rows(summary, block, skip=()):
         for name, m in metrics.items():
             vals = [x for x in m.get("values") or [] if _number(x)]
             if vals and len(vals) == len(m.get("values") or []):
-                values[name] = math.fsum(vals) / len(vals)
+                # the objective's own error over the setting's runs is the error of their mean, not a mean of errors
+                values[name] = error_of_mean(vals) if name in errors else math.fsum(vals) / len(vals)
         # Returned per value of what each run compares inside it: the numbers are in the value rows of this setting only.
         # They are given as an evaluation gives them, a number per value, so the objective and each limit's quantity are
         # judged the same way.
@@ -548,13 +740,13 @@ def scan_rows(summary, block, skip=()):
     return out
 
 
-def scan_candidates(summary, block):
+def scan_candidates(summary, block, errors=()):
     """The coarse scan's results that can start the search of ANY alternative a study compares: the cells at the
     plan's held numerical conditions, at every value of the named conditions the study compares
     (:func:`compared_levels`). A cell measured at one alternative is a design, not an answer for another: each search
     evaluates it again under its own alternative (:func:`compare`)."""
     levels = compared_levels(block)
-    return scan_rows(summary, block, skip=tuple(levels[0]) if levels else ())
+    return scan_rows(summary, block, skip=tuple(levels[0]) if levels else (), errors=errors)
 
 
 def shared_starts(block, rows):
@@ -903,7 +1095,7 @@ def _same_result(a, b):
 
 class _Search:
     def __init__(self, block, seed, method, rounds=None, results=None, batch=False, stop_flat=True,
-                 stop_stepped=True, stream=False, first_reply=None, shared=None):
+                 stop_stepped=True, stream=False, first_reply=None, shared=None, keep=None):
         self.block = block
         #: In a comparison of alternatives (:func:`compare`): the starting designs every alternative's search is given
         #: (:func:`shared_starts`; a list the comparison fills before any search starts), so every alternative starts
@@ -972,9 +1164,11 @@ class _Search:
         held = {str(block["objective"]["quantity"])} | {str(c.get("quantity")) for c in block.get("constraints") or []
                                                          if isinstance(c, dict)}
         self.held_results = held
-        # The results the plan names besides the objective and the limits: each evaluation's row keeps them, so a search
-        # continued from FI's record (core/optimise.py) has every design's results as the simulation gave them.
-        self.named = sorted({str(r) for r in results or []} - held)
+        # The results the plan names besides the objective and the limits, and the names kept with them (``keep``: the
+        # objective's own error, :func:`error_names`): each evaluation's row keeps them, so a search continued from FI's
+        # record (core/optimise.py) has every design's results as the simulation gave them. ``keep`` is recorded only, never
+        # watched: an error that may sit at 0 is rightly left out of the watch, and is still FI's fact of the evaluation.
+        self.named = sorted(({str(r) for r in results or []} | {str(k) for k in keep or []}) - held)
         self.results = sorted({str(r) for r in results or []} | held) if set(results or []) - held else []
         self.base_results = None
         self.unmoved = set(self.space.free)
@@ -2301,7 +2495,7 @@ class _Search:
 
 
 def search(block, *, seed, method=None, rounds=None, results=None, batch=False, stop_flat=True, stop_stepped=True,
-           stream=False, first_reply=None, shared=None):
+           stream=False, first_reply=None, shared=None, keep=None):
     """The search as a generator of requests (see the module docstring); returns the outcome. ``rounds``: the rounds of
     a continued search, in order (each ``{"added": evaluations, "target": a value of the objective or None}``).
     ``results``: the names of the results the plan gives, watched for a design that changes none of them. ``batch``:
@@ -2309,10 +2503,11 @@ def search(block, *, seed, method=None, rounds=None, results=None, batch=False, 
     shrunk simplex) are asked for together, ``{"kind": "evaluate_many", "requests": [...]}`` answered by a list in their
     order, so a driver can run them at the same time; each answer is then judged in that order exactly as one after
     another, so the search and its record are the same. ``stop_flat``: whether a search whose objective never moves stops
-    early (``flat_objective``); off, the fact is recorded and the search runs its budget."""
+    early (``flat_objective``); off, the fact is recorded and the search runs its budget. ``keep``: names each row keeps
+    beside ``results`` without watching them (:func:`error_names`)."""
     return (yield from _Search(block, seed, method, rounds, results, batch=batch, stop_flat=stop_flat,
                                stop_stepped=stop_stepped, stream=stream, first_reply=first_reply,
-                               shared=shared).run())
+                               shared=shared, keep=keep).run())
 
 
 # --- a comparison across named alternatives: one search for each -----------------------------------------------------
@@ -2477,7 +2672,7 @@ def level_says(level):
 
 
 def compare(block, *, seed, method=None, rounds=None, results=None, batch=False, stop_flat=True, stop_stepped=True,
-            stream=False, most=None, each=None):
+            stream=False, most=None, each=None, keep=None):
     """:func:`search`, once for each alternative the plan compares (:func:`compared_levels`), one after another, each with
     the plan's own design variables, ranges, budget and seed; the comparison is made between the best design of each.
     Every request it yields says its alternative (``"level"``), and a scan request the alternative's block (``"block"``)
@@ -2490,12 +2685,13 @@ def compare(block, *, seed, method=None, rounds=None, results=None, batch=False,
     whose time does not fit one search of every alternative, :func:`least_evaluations`); the alternatives after the
     ``most``-th searched one are neither asked nor searched, and their entries say so (``not_searched``). ``each``: the
     evaluations each of those searches fits; fewer than :func:`least_evaluations` is kept on the outcome
-    (``search_too_small``), and the record says the best design found may be far from the best."""
+    (``search_too_small``), and the record says the best design found may be far from the best. ``keep``: names every row
+    keeps beside ``results``, never compared or watched (:func:`error_names`)."""
     levels = compared_levels(block)
     small = _too_small(block, each)
     if not levels:
         alone = yield from search(block, seed=seed, method=method, rounds=rounds, results=results, batch=batch,
-                                  stop_flat=stop_flat, stop_stepped=stop_stepped, stream=stream)
+                                  stop_flat=stop_flat, stop_stepped=stop_stepped, stream=stream, keep=keep)
         return dict(alone, search_too_small=small) if small else alone
     outcomes = []
     seen = {}  # the first alternative's answers, by design: what the probe of each later alternative is compared with
@@ -2530,14 +2726,15 @@ def compare(block, *, seed, method=None, rounds=None, results=None, batch=False,
             same = yield from _probe_alternative(sub, level, outcomes[0], seen, names, moving,
                                                  repeat=(level_block(block, levels[0]), levels[0]) if number == 1 else None,
                                                  spread=sizing_designs(block)[1:],
-                                                 keep=sorted({str(r) for r in results or []} - set(names)))
+                                                 keep=sorted(({str(r) for r in results or []}
+                                                               | {str(k) for k in keep or []}) - set(names)))
             if same is not None:
                 outcomes.append(_same_outcome(outcomes[0], levels[0], same))
                 continue
         searches += 1
         gen = search(sub, seed=seed, method=method, rounds=rounds, results=results, batch=batch, stop_flat=stop_flat,
                      stop_stepped=stop_stepped, stream=stream, first_reply=baseline_reply,
-                     shared=shared if len(levels) > 1 else None)
+                     shared=shared if len(levels) > 1 else None, keep=keep)
         asked = {}  # a streamed design, by its id
         try:
             request = next(gen)
@@ -3543,13 +3740,13 @@ def grid_cells(grid):
 
 
 def run_sync(block, evaluate, *, seed, method=None, scan_step=None, drive_step=None, deadline=None,
-             max_evaluations=None, rounds=None, results=None, most=None, each=None):
+             max_evaluations=None, rounds=None, results=None, most=None, each=None, keep=None):
     """Run the search here, calling ``evaluate(cell) -> dict`` for each design (an exception is a failed evaluation),
     ``scan_step(grid) -> rows`` for the coarse scan (default: ``evaluate`` on each of its cells) and
     ``drive_step(spec)`` (default: :func:`drive` in this process) for a library's method. ``deadline`` is a
     ``time.monotonic()`` time after which no evaluation starts; ``max_evaluations`` stops the search where an earlier
     one was stopped by its time limit (so ``code/run.py`` repeats that search, not a longer one)."""
-    gen = compare(block, seed=seed, method=method, rounds=rounds, results=results, most=most, each=each)
+    gen = compare(block, seed=seed, method=method, rounds=rounds, results=results, most=most, each=each, keep=keep)
     done = 0
     names = [str(v["name"]) for v in block["design_variables"]]
     scanned = {}
@@ -3610,14 +3807,38 @@ def _describe(design):
     return ", ".join(f"{k} = {_fmt(v)}" for k, v in design.items())
 
 
-def best_design(outcome, block, *, seed, check=None, extra=None):
+def best_design(outcome, block, *, seed, check=None, extra=None, entry=None, exact=False, errors=None):
     """``results/best_design.json``: the best design that meets every limit, the baseline at the same settings, the
     improvement, the method, the evaluations used and why the search stopped. Found at the search's numerical settings
-    only: nothing here says the design was checked at finer ones (``checked_at_finer_settings`` is false)."""
+    only: nothing here says the design was checked at finer ones (``checked_at_finer_settings`` is false). The best design
+    and each alternative's carry what their value was picked among (``picked``, :func:`picked_value`, with ``of``: the
+    evaluations counted for it, and ``exact`` when the plan declares the objective exact), so every reader says the pick
+    from one fact. ``entry``: the simulation's entry point (kept on the record as ``entry``); ``exact``: the plan declares
+    the objective exact; ``errors``: the names FI kept as the objective's own error (:func:`error_names`), the only name a
+    pick's error is read under."""
     objective = block["objective"]
     sign = _sign(block)
     unit = str(objective.get("unit") or "")
     best, baseline = outcome["best"], outcome["baseline"]
+    rows = outcome.get("rows") or []
+    error = objective_error(block) if objective_error(block) in (errors or ()) else None
+
+    def picked(level, of):
+        fact = picked_value(rows, block, level, error)
+        if fact is not None:
+            fact["of"] = of
+            if exact:
+                fact["exact"] = True
+        return fact
+
+    if best is not None:
+        best = dict(best, picked=picked(None, outcome["evaluations"]))
+    levels = [dict(p, best=dict(p["best"], picked=picked(p["level"], p.get("evaluations"))))
+              if isinstance(p.get("best"), dict) else p for p in outcome.get("levels") or []]
+
+    def value_says(top):
+        words = picked_words(top.get("picked"), top["objective"], sign=sign, unit=unit, entry=entry, exact=exact)
+        return f"{_fmt(top['objective'])}{f' {unit}' if unit else ''}" + (f" ({words})" if words else "")
     improvement = None
     if best is not None and _number(baseline.get("objective")):
         value = sign * (baseline["objective"] - best["objective"])
@@ -3664,15 +3885,15 @@ def best_design(outcome, block, *, seed, check=None, extra=None):
             # FI's own count says the best's search evaluated its start alone: that is said, never "Best design found"
             # (the rule the rows of the pass at the best design follow, :func:`at_best_plan`). In a comparison the counts
             # are that search's own (its entry), never the comparison's merged ones.
-            entry = _best_entry(outcome, best)
-            did = only_start_says(only, best if entry is not None else None)
-            used, of = ((outcome["evaluations"], allowed) if entry is None else
-                        (entry.get("evaluations"), f"of {entry.get('budget')} allowed"))
+            own = _best_entry(outcome, best)
+            did = only_start_says(only, best if own is not None else None)
+            used, of = ((outcome["evaluations"], allowed) if own is None else
+                        (own.get("evaluations"), f"of {own.get('budget')} allowed"))
             says = (f"{did[0].upper()}{did[1:]} ({used} evaluation(s), {of}): {_describe(best['design'])}; "
-                    f"{objective['quantity']} = {_fmt(best['objective'])}{u}")
+                    f"{objective['quantity']} = {value_says(best)}")
         else:
             says = (f"Best design found in {outcome['evaluations']} evaluation(s) ({allowed}): "
-                    f"{_describe(best['design'])}; {objective['quantity']} = {_fmt(best['objective'])}{u}")
+                    f"{_describe(best['design'])}; {objective['quantity']} = {value_says(best)}")
         if improvement is not None and only is None:
             says += (f", against {_fmt(baseline['objective'])}{u} for the baseline "
                      f"({abs(improvement['value']):.6g}{u} {'better' if improvement['better'] else 'not better'}")
@@ -3681,15 +3902,23 @@ def best_design(outcome, block, *, seed, check=None, extra=None):
             says += ")"
         says += "."
         if outcome.get("levels"):
-            same = [p for p in outcome["levels"] if p.get("same_as")]
+            same = [p for p in levels if p.get("same_as")]
+
+            def noted(top):
+                note = picked_note(top.get("picked"), top["objective"], unit=unit, entry=entry, exact=exact)
+                return f", {note}" if note else ""
+
+            listed = [p for p in levels if not (p.get("same_as") or p.get("status") == NOT_SEARCHED)]
             shown = "; ".join(level_says(p["level"]) + (
-                ": " + _fmt(p["best"]["objective"]) + u if p["best"] else ": no design that meets every limit")
-                              for p in outcome["levels"] if not (p.get("same_as") or p.get("status") == NOT_SEARCHED))
+                ": " + _fmt(p["best"]["objective"]) + u + noted(p["best"]) if p["best"] else
+                ": no design that meets every limit") for p in listed)
             if same or any(p.get("status") == NOT_SEARCHED for p in outcome["levels"]):
                 shown += ("; " if shown else "") + "the others were not searched on their own, named below"
             skipped = [p for p in outcome["levels"] if p.get("status") == NOT_SEARCHED]
             says += (f" It is the {'best value recorded' if only is not None else 'best design found'} over "
                      f"{len(outcome['levels'])} alternatives ({shown}), under {level_says(best['level'])}.")
+            if any(p["best"] and noted(p["best"]) for p in listed):
+                says += " " + picked_shared(sign)
             comparison = outcome.get("comparison")
             if isinstance(comparison, dict) and comparison.get("says_1"):
                 says += " " + comparison["says_1"]
@@ -3745,7 +3974,7 @@ def best_design(outcome, block, *, seed, check=None, extra=None):
     }
     if outcome.get("levels"):
         record["compared"] = {"conditions": sorted({k for p in outcome["levels"] for k in p["level"]}),
-                              "levels": outcome["levels"],
+                              "levels": levels,
                               **({"comparison": outcome["comparison"]} if outcome.get("comparison") else {}),
                               **({"searches_that_fit": outcome["searches_that_fit"]}
                                  if outcome.get("searches_that_fit") else {})}
@@ -3767,6 +3996,10 @@ def best_design(outcome, block, *, seed, check=None, extra=None):
         record["evaluations"]["added_budget"] = sum(int(r.get("added") or 0) for r in rounds)
     if extra:
         record.update(extra)
+    if entry and "entry" not in record:
+        # The entry point the record's words were said by, kept on the record itself (code/run.py gives no ``extra``), so
+        # what is made from it later (run.log's lines, the report) says the picks by the same entry point.
+        record["entry"] = entry
     return plain_zero(json.loads(json.dumps(record, allow_nan=False, default=str)))
 
 

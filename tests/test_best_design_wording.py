@@ -281,7 +281,7 @@ PICK_LINE = "- shape = cup (the best design found is here): yield = 10.5 kg at a
 def test_the_marked_alternative_shows_the_design_the_check_kept(monkeypatch) -> None:
     """The alternative of the design reported is marked with that design's own value, not the search's pick's, and the
     pick's value is named as the search's own; the list says its values are at the search's settings when the check
-    compared no alternative at finer settings."""
+    compared no alternative at finer settings and a line has no words of its own (tests/test_best_design_picked_value.py)."""
     text = _section(monkeypatch, _compared_best(), _kept_check())
     assert KEPT_LINE in text, text
     assert "best design found is here" not in text

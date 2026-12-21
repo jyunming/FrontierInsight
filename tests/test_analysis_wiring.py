@@ -487,8 +487,13 @@ PINS_AT_811719AF = {
     # and again when run.py repeats a pass at the best design FI's time cut short with the runs FI kept at each setting
     # (study.json `at_best.runs_each`, fi_search.start_where_none_ran, the kept count named `kept_runs`: an intended text
     # change; a whole pass runs as before); it was "1c0e2da3424a6d9a"
-    "run_none": "a9ef7314a6dda765",
-    "run_plain": "a9ef7314a6dda765",
+    # and again when run.py keeps the objective's own error in its search's rows as FI does, gives a mean over runs the
+    # error of that mean, and says its picks from the same fact (study.json `keep` and `exact`, an intended text change); it
+    # was "a9ef7314a6dda765"
+    # and again when run.py reads the objective's error only under the name its study `keep` names (its scan rows and
+    # its record, an intended text change); it was "c571e6328ef62867"
+    "run_none": "c1879500cbc64955",
+    "run_plain": "c1879500cbc64955",
     # the frame's own text (written only with the frame on): its RESULTS comment, its trial docstring and the refusal message
     # changed with the one list of names a trial may return (core/skeleton.py returnable_names); it was "ad084c60d61b9dde"
     # and again when the seeds of a setting moved from an environment variable to a file (FI_TRIAL_SEEDS_FILE); it was "5b45d638db4dcd2c"
@@ -536,7 +541,9 @@ PINS_AT_811719AF = {
     # "c902273e00467a54"
     # and again when run.py repeats a pass FI's time cut short with the runs FI kept at each setting (as above); it was
     # "fe9fcb3e4ece84b6"
-    "run_framed": "ce290e64521ecc46",
+    # and again when run.py keeps the objective's own error as FI's search does (as above); it was "ce290e64521ecc46"
+    # and again when run.py reads the objective's error only under its study `keep` (as above); it was "ede5a77d0122d886"
+    "run_framed": "300f7d87ff04a1fc",
 }
 
 
