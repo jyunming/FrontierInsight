@@ -677,11 +677,13 @@ same PR that adds, splits or renames one.
   own records only): `against_direction(before, after, data, record)` takes both designs as FI loads them (`kept`), links
   each `at_least` / `at_most` value to the quantity (`_quantity`, one name; `mean(q)` links `q`, `_over_trials`) and case
   of its commission-named check, before or after the change, one link per value, case and quantity (`_links`), and
-  returns each added or changed check (a judging field of `JUDGING`) that measures exactly that quantity at that case
-  (`_same_case`: numbers as numbers) and fails a value `DIRECTION_PROBES` past the limit on its allowed side which meets
-  every commission value stated there (`_honest`), which its earlier version at that case passed, and which FI's own
-  `construction_value` does not stand against (`_against`); a check fails a value by its typed number or its
-  `expected_formula`'s (`_readings`), with a `mean()` over trials at that value in every trial (`_value_at`);
+  returns each added or changed check (a judging field of `JUDGING`; a limit's commission-named check too, judged by its
+  own value's links only; never FI's construction check or a value to equal's check) that measures exactly that
+  quantity at that case (`_same_case`: numbers as numbers) and fails a value `DIRECTION_PROBES` past the limit on its
+  allowed side which meets every commission value stated there (`_honest`), which its earlier version at that case
+  passed, and which FI's own `construction_value` does not stand against (`_against`); a check fails a value by its
+  typed number or its `expected_formula`'s (`_readings`), with a `mean()` over trials at that value in every trial
+  (`_value_at`);
   `direction_note` is its sentence. Engine side: `Engine._keep_limits_direction` in the merge of every scoped answer
   whose scope names `oracles` (`_revise_plan_parts.keep`, so `_revise_checks_only` and `_declare_oracles` alike) and
   again in `_revise_checks_only` on the checks it is about to write (after `keep_by_name` and `never_looser`): the

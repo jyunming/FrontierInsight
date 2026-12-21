@@ -1233,7 +1233,7 @@ def _against(check: dict[str, Any], earlier: dict[str, Any] | None, link: dict[s
 def against_direction(before: Any, after: Any, data: dict[str, Any],
                       record: dict[str, Any] | None = None) -> dict[str, dict[str, Any]]:
     """The checks a change of the plan added or changed (``before`` -> ``after``, both designs as FI loads them: core/plan.py
-    ``load_design``, :func:`kept`) that hold a commission value given as a limit against its direction, by folded name:
+    ``load_design``, :func:`kept`; a limit's commission-named check too, by its own value only) that hold a commission value given as a limit against its direction, by folded name:
     ``{"check", "known_value", "quantity", "bound", "value", "probe", "earlier"}``. Such a check measures exactly the
     quantity of the commission-named check, at its case (as FI loads the plan before or after the change), and fails a
     value ``probe`` a little past the limit on its allowed side that meets every commission value stated there, which
@@ -1254,7 +1254,12 @@ def against_direction(before: Any, after: Any, data: dict[str, Any],
     if not links:
         return {}
     kvs = [kv for kv in data.get("known_values") or [] if isinstance(kv, dict)]
-    skip = {_fold(kv.get("name")) for kv in kvs} | {_fold(construction_name(kv.get("name"))) for kv in kvs}
+    # FI writes its own construction check, and a value to equal is a point the commission states itself: neither is
+    # judged. A limit's commission-named check is judged too, by its own value's links only: a change may give it a
+    # measure that FI's fill then holds to the limit against its direction.
+    skip = ({_fold(construction_name(kv.get("name"))) for kv in kvs}
+            | {_fold(kv.get("name")) for kv in kvs if not _commission.bound_of(kv)})
+    own_value = {_fold(kv.get("name")): str(kv.get("name")) for kv in kvs if _commission.bound_of(kv)}
     computed = {_fold(v.get("name")): v for v in (record or {}).get("values") or [] if isinstance(v, dict)}
     own = {link["kv"]: (construction_value(computed.get(_fold(link["kv"]))) or {}).get("value") for link in links}
     earlier = {_fold(o["name"]): o for o in old}
@@ -1269,6 +1274,8 @@ def against_direction(before: Any, after: Any, data: dict[str, Any],
         if key in skip or key in out or (was is not None and all(_canon(was.get(k)) == _canon(check.get(k)) for k in JUDGING)):
             continue
         for link in links:
+            if key in own_value and link["kv"] != own_value[key]:
+                continue
             x = _against(check, was, link, links, _number(own.get(link["kv"])), fixed)
             if x is not None:
                 out[key] = {"check": str(check["name"]).strip(), "known_value": link["kv"], "quantity": link["quantity"],

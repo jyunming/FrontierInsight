@@ -1390,3 +1390,37 @@ def test_a_formula_that_names_a_fixed_setting_of_the_plan_is_read_with_that_sett
     assert list(known_values.against_direction(design([floor, wide]), design([floor, moved]), data)) == ["rate near usual"]
     agrees = {**moved, "expected_formula": "usual_rate + 0.0525"}
     assert known_values.against_direction(design([floor, wide]), design([floor, agrees]), data) == {}
+
+
+@pytest.mark.parametrize("measure", ["max(0, drain_rate - 0.51)", "abs(drain_rate - 0.5)", "max(0, 0.51 - drain_rate)"])
+def test_a_commission_check_the_change_measures_against_its_direction_is_not_taken(measure: str) -> None:
+    """A change may give the commission-named check itself a measure that FI's fill then holds to the limit against its
+    direction (a cap just above the floor, a band around it, a floor of its own above it): an honest value fails it, so it
+    is refused like any other check, and its earlier version is what stays."""
+    floor = _named("drain rate floor")
+    out = _refused([floor], [{**floor, "measure": measure}], [_limit()])
+    assert list(out) == ["drain rate floor"], out
+    assert out["drain rate floor"]["earlier"] is not None and out["drain rate floor"]["probe"] > 0.5
+
+
+@pytest.mark.parametrize("change", [{"case": {"n_cells": 20}}, {"measure": "outflow_rate"}, {"measure": "mean(drain_rate)"},
+                                    {"measure": "max(0, 0.5 - drain_rate)"}, {"case": {"n_cells": 20}, "measure": "outflow_rate"}])
+def test_a_commission_check_moved_or_measured_by_its_quantity_alone_is_taken(change: dict[str, Any]) -> None:
+    floor = _named("drain rate floor")
+    assert _refused([floor], [{**floor, **change}], [_limit()]) == {}
+    ceiling = _named("drain rate ceiling")
+    assert _refused([ceiling], [{**ceiling, **change}], [_limit("drain rate ceiling", bound="at_most")]) == {}
+
+
+def test_a_commission_check_is_judged_only_by_its_own_value() -> None:
+    """A value to equal on the same quantity at the same case is a point the commission states itself: its check is never
+    refused through the floor's link. The floor's own check moved to another case is taken with FI's record too."""
+    floor, usual = _named("drain rate floor"), _named("drain rate usual", measure="mean(drain_rate)")
+    equal = {k: v for k, v in _limit("drain rate usual", 0.52).items() if k != "bound"}
+    assert _refused([floor, usual], [floor, {**usual, "measure": "drain_rate"}], [_limit(), equal]) == {}
+    # the known positive on the same plan: the floor's own check turned into a cap
+    assert list(_refused([floor, usual], [{**floor, "measure": "max(0, drain_rate - 0.51)"}, usual], [_limit(), equal])) == [
+        "drain rate floor"]
+    record = _construction_record(0.53)
+    moved = _named("drain rate floor", {"n_cells": 20})
+    assert _refused([floor], [moved], [_limit()], record) == {}
