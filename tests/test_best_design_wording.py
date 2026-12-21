@@ -325,3 +325,75 @@ def test_a_check_with_no_finer_settings_is_not_said_to_have_looked_at_finer_sett
     # known positive: the check had finer settings: the words stay.
     finer = _section(monkeypatch, _compared_best(), {**_kept_check(), "settings": {"named": True}})
     assert LOOKED_ONLY in finer and "FI's check of the best design at finer settings reported another" in finer
+
+
+def _only_start_best(count: int = 1, compared: bool = True) -> dict:
+    """A search over two alternatives (cup, mug) whose winner, cup, recorded only its start (FI's own count: one
+    evaluation, its best is the baseline) before the time limit; mug's search evaluated 20 designs and found a worse one.
+    ``compared=False``: one search, no alternatives."""
+    start = {"a": 1.0}
+    record = {**_best(improvement=0.0), "best": {"design": dict(start), "objective": 10.0},
+              "baseline": {"design": dict(start), "objective": 10.0},
+              "evaluations": {"search": count, "budget": 100, "stopped_because": "time"}}
+    if compared:
+        record["best"]["level"] = {"shape": "cup"}
+        record["evaluations"] = {"search": count + 20, "budget": 200, "stopped_because": "time"}
+        record["compared"] = {"levels": [
+            {"level": {"shape": "cup"}, "best": {"design": dict(start), "objective": 10.0},
+             "baseline": {"design": dict(start), "objective": 10.0}, "evaluations": count, "budget": 100,
+             "stopped_because": "time"},
+            {"level": {"shape": "mug"}, "best": {"design": {"a": 1.2}, "objective": 9.0},
+             "baseline": {"design": dict(start), "objective": 8.0}, "evaluations": 20, "budget": 100,
+             "stopped_because": "budget"}]}
+    return record
+
+
+ONLY_START_MARK = ("- shape = cup (the best value recorded is here; its search reached the time limit before it evaluated "
+                   "any design but the starting design): yield = 10 kg at a = 1; 1 evaluation(s).")
+
+
+def test_a_winner_whose_search_recorded_only_its_start_is_never_called_the_best_design_found(monkeypatch) -> None:
+    """FI's own count says the winner's search evaluated only its start: the alternatives list marks it as the best value
+    recorded and says why, "Limits of this result" says the design is the starting design, and the opening line does
+    not call it a best design found (the rule the rows and the record's sentence follow). Known negatives: a winner whose
+    search evaluated a second design, and a stored count of none, keep the best design found."""
+    failing = {"verdict": "not_better", "passed": False, "checks": {}}
+    for check in (None, failing):
+        text = _section(monkeypatch, _only_start_best(), check)
+        assert ONLY_START_MARK in text, text
+        assert "best design found" not in text.split("**What was optimised.**", 1)[0], text
+        limits = text.split("**Limits of this result.**", 1)[1]
+        assert "best design the search found" not in limits and "best design found" not in limits, limits
+        if check is failing:
+            assert limits.startswith(" Not every check passed (see above), and the search of shape = cup reached the "
+                                     "time limit before it evaluated any design but its starting design, so this is "
+                                     "the starting design, not one shown to be the best there is."), limits
+    opening = _section(monkeypatch, _only_start_best(), None).split("**What the search found.**", 1)[1].split("\n", 1)[0]
+    assert opening.strip() == ("The search did not find a design better than the baseline; the search of shape = cup "
+                               "reached the time limit before it evaluated any design but its starting design."), opening
+    alone = _section(monkeypatch, _only_start_best(compared=False), failing)
+    assert "Not every check passed (see above), and the search reached the time limit before it evaluated any design " \
+           "but its starting design, so this is the starting design" in alone, alone
+    # A design FI's check reported in place of the search's pick (one the plan names, or another the search kept): the
+    # section reports that design, so it is not said to be the starting design.
+    for reported in (_kept_check(reference=True), _kept_check()):
+        text = _section(monkeypatch, _only_start_best(), {**reported, "passed": False})
+        assert "so this is the starting design" not in text and "best value recorded is here" not in text, text
+        assert "(the design reported is from here)" in text
+    for negative in (_only_start_best(count=2), _only_start_best(count=0)):
+        text = _section(monkeypatch, negative, failing)
+        assert "(the best design found is here)" in text and "best value recorded is here" not in text
+        assert "so this is the best design the search found" in text
+
+
+def test_the_one_line_summary_says_a_winner_that_recorded_only_its_start_is_at_the_starting_design(monkeypatch) -> None:
+    """The one line the CLI, the web page and VS Code show reads the same rule as the section: a winner whose search
+    evaluated only its start is said to be at the starting design, with why. Known negatives: a search that evaluated a
+    second design, and a design FI's check reported in place of the search's pick, keep the plain line."""
+    monkeypatch.setattr(report, "records", lambda _root: {"best_design": _only_start_best(), "optimum_check": None})
+    line = report.summary_line(Path("."))
+    assert ("at the starting design: the search of shape = cup reached the time limit before it evaluated any design "
+            "but its starting design") in line, line
+    for best, check in ((_only_start_best(count=2), None), (_only_start_best(), {**_kept_check(), "passed": False})):
+        monkeypatch.setattr(report, "records", lambda _root, b=best, c=check: {"best_design": b, "optimum_check": c})
+        assert "at the starting design" not in report.summary_line(Path(".")), (best, check)

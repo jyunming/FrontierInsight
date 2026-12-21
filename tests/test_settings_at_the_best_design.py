@@ -880,3 +880,146 @@ def test_each_start_row_carries_the_kind_of_its_why_where_it_is_made() -> None:
     other = osearch.start_where_none_ran(again, scan, [{**row[0], "at": "start", "why": "a reason FI has no kind of"}],
                                          worse_block, ["b1"])[1][0]
     assert "kept" not in other and other["why"] == "a reason FI has no kind of", "no empty kind is written"
+
+
+START = {"x": 0.0, "y": 0.0}
+LIMIT_WHY = "its search reached the time limit before it evaluated any design but the starting design"
+
+
+def _searched_to_its_start() -> tuple[dict, dict, dict]:
+    """Five alternatives: cup's search ran out of time after its first evaluation, the starting design (its best is that
+    start); mug gave cup's results; bowl's search evaluated 51 designs and none beat its start (the design moved no
+    result); plate evaluated its start and a design the plan names, which was no better; dish stopped after its start
+    on its budget."""
+    block = _block(fixed={"scale": 1.0, "shape": "cup"}, grid={"shape": ["cup", "mug", "bowl", "plate", "dish"]})
+    summary = {"cells": [{"cell": {"scale": 1.0, "mesh": 0.5, "shape": s, **START}}
+                         for s in ("cup", "mug", "bowl", "plate", "dish")]}
+
+    def entry(shape: str, evaluations: int, stopped: str) -> dict:
+        return {"level": {"shape": shape}, "best": {"design": dict(START), "objective": 1.0},
+                "baseline": {"design": dict(START), "objective": 1.0}, "evaluations": evaluations,
+                "stopped_because": stopped}
+
+    record = {"best": {"design": dict(START), "objective": 1.0, "level": {"shape": "bowl"}},
+              "baseline": {"design": dict(START), "objective": 1.0},
+              "compared": {"levels": [
+                  entry("cup", 1, "time"),
+                  {"level": {"shape": "mug"}, "best": None, "same_as": {"shape": "cup"}, "evaluations": 0},
+                  entry("bowl", 51, "no_effect"), entry("plate", 2, "time"), entry("dish", 1, "budget")]}}
+    return summary, record, block
+
+
+def test_an_alternative_whose_search_recorded_only_its_start_is_at_the_start_not_the_best_design_found() -> None:
+    """FI's own count says the alternative's search evaluated one design, its start: its settings are at the starting
+    design, and the row says why from that count (the time limit, when that is how the search stopped), never "best
+    design found". An alternative that gave its results (``same_as``) follows it. Known negatives stay at the best design
+    found: a search of 51 evaluations whose best is its start, and one that evaluated its start and a named design."""
+    summary, record, block = _searched_to_its_start()
+    _cells, rows, why = osearch.at_best_plan(summary, record, block)
+    assert why == ""
+    by = {r["cell"]["shape"]: r for r in rows}
+    assert by["cup"]["at"] == "start" and by["cup"]["design"] == START
+    # searched, nothing past its start: a kind of its own, never one of an alternative the time fitted no search of
+    assert by["cup"]["why"] == LIMIT_WHY and by["cup"]["kept"] == osearch.KIND_ONLY_START
+    assert not by["cup"]["why"].startswith(osearch.NOT_SEARCHED_PREFIX), "the alternative was searched"
+    assert by["mug"]["at"] == "start" and by["mug"]["kept"] == osearch.KIND_ONLY_START, "same_as follows cup"
+    assert by["mug"]["alternative"] == {"shape": "mug"}
+    # stopped on its budget after its start: searched too, so not "not searched"
+    assert by["dish"]["at"] == "start" and by["dish"]["kept"] == osearch.KIND_ONLY_START
+    assert by["dish"]["why"] == "its search evaluated no design but the starting design"
+    assert by["bowl"]["at"] == "best" and "kept" not in by["bowl"]
+    assert by["plate"]["at"] == "best" and "kept" not in by["plate"]
+
+
+def test_one_search_that_recorded_only_its_start_is_at_the_start_not_the_best_design_found() -> None:
+    """The same rule for a search without alternatives: FI's count of its evaluations (``evaluations.search``, which
+    counts the start as an alternative's ``evaluations`` does) is one and its best is its start. Known negative: two
+    evaluations stay at the best design found."""
+    block = _block(fixed={"scale": 1.0, "shape": "cup"}, grid={"scale": [1.0, 2.0]})
+    summary = {"cells": [{"cell": {"scale": s, "mesh": 0.5, "shape": "cup", **START}} for s in (1.0, 2.0)]}
+    record = {"best": {"design": dict(START), "objective": 1.0}, "baseline": {"design": dict(START), "objective": 1.0},
+              "evaluations": {"search": 1, "stopped_because": "time"}}
+    _cells, rows, _why = osearch.at_best_plan(summary, record, block)
+    assert [(r["at"], r.get("kept"), r.get("why")) for r in rows] == [("start", osearch.KIND_ONLY_START, LIMIT_WHY)] * 2
+    record["evaluations"]["search"] = 2
+    _cells, rows, _why = osearch.at_best_plan(summary, record, block)
+    assert [r["at"] for r in rows] == ["best", "best"] and not any("kept" in r for r in rows)
+
+
+def test_a_stored_count_of_no_evaluation_is_never_said_to_have_evaluated_its_start() -> None:
+    """The rule reads exactly one evaluation: a stored count of 0 (or below) whose best is the start is not a search that
+    "evaluated no design but the starting design" (the record says it evaluated none), with or without alternatives."""
+    block = _block(fixed={"scale": 1.0, "shape": "cup"}, grid={"scale": [1.0, 2.0]})
+    summary = {"cells": [{"cell": {"scale": s, "mesh": 0.5, "shape": "cup", **START}} for s in (1.0, 2.0)]}
+    for count in (0, -1):
+        record = {"best": {"design": dict(START), "objective": 1.0}, "baseline": {"design": dict(START), "objective": 1.0},
+                  "evaluations": {"search": count, "stopped_because": "time"}}
+        _cells, rows, _why = osearch.at_best_plan(summary, record, block)
+        assert not any(r.get("kept") == osearch.KIND_ONLY_START for r in rows), (count, rows)
+        assert not any(r.get("why") == LIMIT_WHY for r in rows), (count, rows)
+    two = _block(fixed={"scale": 1.0, "shape": "cup"}, grid={"shape": ["cup", "mug"]})
+    cells = {"cells": [{"cell": {"scale": 1.0, "mesh": 0.5, "shape": s, **START}} for s in ("cup", "mug")]}
+    record = {"best": {"design": dict(START), "level": {"shape": "cup"}}, "compared": {"levels": [
+        {"level": {"shape": "cup"}, "best": {"design": dict(START)}, "baseline": {"design": dict(START)},
+         "evaluations": 0, "stopped_because": "time"},
+        {"level": {"shape": "mug"}, "best": {"design": dict(OWN)}, "baseline": {"design": dict(START)},
+         "evaluations": 8, "stopped_because": "budget"}]}}
+    by = {r["cell"]["shape"]: r for r in osearch.at_best_plan(cells, record, two)[1]}
+    assert by["cup"].get("kept") != osearch.KIND_ONLY_START and by["cup"].get("why") != LIMIT_WHY, by["cup"]
+
+
+def test_the_count_of_a_search_without_alternatives_counts_its_start() -> None:
+    """Pins the counter the rule above reads: a search without alternatives that ran out of time after its start records
+    one evaluation, as an alternative's entry does."""
+    from tests.test_optimise_runner import _f
+
+    block = _block(fixed={"scale": 1.0, "shape": "cup"}, grid={"scale": [1.0]})
+    outcome = osearch.run_sync(block, _f, seed=0, max_evaluations=1)
+    record = osearch.best_design(outcome, block, seed=0)
+    assert record["evaluations"]["search"] == 1 and record["evaluations"]["stopped_because"] == "time"
+    assert record["best"]["design"] == record["baseline"]["design"]
+
+
+def test_the_count_form_says_a_search_that_ran_recorded_only_its_start_never_that_it_was_not_searched() -> None:
+    """Rows whose search ran and recorded only its start (stopped on the time limit or on its budget) are counted under
+    their own words, apart from alternatives the time fitted no search of and from ones never searched; and when every
+    setting is at the starting design the sentence does not open with "at the best design the search found"."""
+    summary, record, block = _searched_to_its_start()
+    _cells, rows, _why = osearch.at_best_plan(summary, record, block)
+    rows = [r for r in rows if r["cell"]["shape"] in ("cup", "mug", "dish")]
+    rows.append({"cell": {"shape": "pan"}, "alternative": {"shape": "pan"}, "design": dict(START), "at": "start",
+                 "why": osearch.NOT_SEARCHED_PREFIX + "no evaluation of it ran before the time limit",
+                 "kept": osearch.KIND_NOT_REACHED})
+    rec = {"done": True, "runs": 2, "rows": rows}
+    says = osearch.at_best_says(rec, counted=True, pointer=osearch.LIST_IN_FILE)
+    assert ("3 of the 4 settings are at the starting design (the baseline), as their alternatives' searches evaluated no "
+            "design but the starting design") in says, says
+    assert "1 of the 4 settings is at the starting design, as the time allowed fitted no search of its alternative" in says
+    assert "were not searched" not in says
+    one = osearch.at_best_says({"done": True, "runs": 2, "rows": rows[:1]}, counted=True, pointer=osearch.LIST_IN_FILE)
+    assert ("every setting is at the starting design (the baseline), as its alternative's search evaluated no design "
+            "but the starting design") in one, one
+    # a search without alternatives: no alternative is spoken of
+    lone = [{**r, "alternative": {}} for r in rows[:2]]
+    alone = osearch.at_best_says({"done": True, "runs": 2, "rows": lone}, counted=True, pointer=osearch.LIST_IN_FILE)
+    assert ("every setting is at the starting design (the baseline), as the search evaluated no design but the starting "
+            "design") in alone, alone
+
+
+def test_a_pass_with_every_setting_at_the_start_does_not_open_at_the_best_design_found() -> None:
+    """Every row of the pass is at the starting design: the sentence (count form and listed form) opens with the runs,
+    not "at the best design the search found", and the listed form does not say "instead". Known negative: with a row
+    at the best design found the opening still names it."""
+    summary, record, block = _searched_to_its_start()
+    _cells, rows, _why = osearch.at_best_plan(summary, record, block)
+    rec = {"done": True, "runs": 2, "rows": [r for r in rows if r["at"] == "start"]}
+    says = osearch.at_best_says(rec, counted=True, pointer=osearch.LIST_IN_FILE)
+    assert says.startswith("Each setting was run again (2 runs each, on seeds the search did not use); every setting is "
+                           "at the starting design (the baseline), as "), says
+    assert "the best design the search found" not in says
+    listed = osearch.at_best_says(rec)
+    assert listed.startswith("Each setting was run again (2 runs each, on seeds the search did not use); these are at "
+                             "the starting design (the baseline): "), listed
+    assert "best design" not in listed and "instead" not in listed
+    mixed = osearch.at_best_says(_widget_record(starts=1, worse=0, best=2), counted=True, pointer=osearch.LIST_IN_FILE)
+    assert mixed.startswith("Each setting was run again at the best design the search found for its alternative"), mixed

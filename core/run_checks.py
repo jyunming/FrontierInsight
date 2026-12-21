@@ -228,6 +228,83 @@ def _named_evaluations(block: dict[str, Any], searches: int) -> int:
         return 0
 
 
+def _planned_evaluations(block: dict[str, Any]) -> int | None:
+    """The plan's search evaluations with each design it names counted once in each search (outside the search's budget,
+    inside the time: :func:`core.optimise_search.search_share` takes them off again); ``None`` without a count."""
+    from . import optimisation_plan as _optimisation_plan
+
+    try:
+        planned = int(_optimisation_plan.evaluations(block)[0] or 0) or None
+    except (KeyError, TypeError, ValueError):
+        return None
+    return planned + _named_evaluations(block, _optimise_search.level_count(block)) if planned is not None else None
+
+
+def _search_floor(block: dict[str, Any], fitted: int, searching: int,
+                  commissioned: bool) -> tuple[int | None, int | None, int, int] | None:
+    """The floor on the size of each search a study too long for its time makes, judged on ``fitted``: the evaluations
+    the time fits, at FI's measured price, for the ``searching`` searches together. ``None`` when each search keeps at
+    least the fewest a search of ``block`` needs. Otherwise ``(searches, each_of_those, least, each)``: ``each``, what
+    each of the ``searching`` searches would have, is fewer than ``least``. A commission's question cannot be sent back
+    to be asked again, so it searches as many alternatives as fit (``searches``), each with at least ``least``
+    (``each_of_those``: the first alone, with what fits, when not even that fits) and says which were not; without a
+    commission ``searches`` and ``each_of_those`` are ``None`` and the plan is sent back with these numbers. A search's own
+    share is never fewer than none: a fit smaller than the designs the plan names leaves it 0, as the record of the search
+    counts it (:func:`core.optimise_search._too_small`), never a negative count."""
+    own, least = _optimise_search.search_share(block, int(fitted) // max(1, searching))
+    if own >= least:
+        return None
+    each = max(0, own)
+    if not commissioned:
+        return None, None, least, each
+    searches = max(1, int(fitted) // _optimise_search.least_with_references(block))
+    return searches, max(0, _optimise_search.search_share(block, int(fitted) // searches)[0]), least, each
+
+
+def _search_clock(sized: Any, model: Any, block: dict[str, Any], *, limit_s: float, check_s: float, scan_s: float,
+                  design: str, searching: int, searched: bool, commissioned: bool) -> dict[str, Any]:
+    """The clock a search FI cut to its time runs on, and the size its searches are judged by, from FI's size for it
+    (``sized``, :func:`core.cost_model.search_plan` on the measured deadline; ``None`` when not sized) and FI's cost model
+    (``model``). Two clocks:
+
+    * the measured one (``measured``): the search stops at ``sized.deadline_s`` and the check keeps its measured reserve;
+    * FI's usual cut (``usual_cut``), when the measured time leaves the search no deadline (the check, the analysis and the
+      run after the search fill the limit) while the usual cut would give it some: no deadline, and the check keeps
+      ``check_s`` with FI's margin (at most half the limit).
+
+    The clock does not decide whether a commission's rule applies: on the usual cut its floor is judged on the
+    evaluations that clock fits at FI's measured price (the limit less the check's reserve and the coarse scan; the usual
+    cut keeps no time for the analysis or the run after the search). Without a commission the usual cut is not judged
+    (``fitted`` is ``None``): a send-back judged on a scan priced with no measured slowdown could stop a study that fits.
+
+    Returns ``usual_cut``, ``measured``, ``fitted`` (``None``: no floor is judged), ``floor`` (:func:`_search_floor`, when
+    ``searched``: the study is too long), ``searches_that_fit`` and ``evaluations_per_search`` (a commission's floor that
+    leaves some alternatives unsearched; else ``None``), ``reserve_s`` and ``deadline_s`` (the run's clock), and
+    ``unsized``: why FI could not count what the usual cut fits for a commission (no cost model, or none of its numbers)
+    when the run plans search evaluations (``searched``), else ``""``; such a study is then the unsized case :meth:`RunChecksMixin._size_the_search` says it is (the plan's number
+    stands, no floor is judged), and the caller says so."""
+    timed = sized is not None and sized.evaluations is not None  # FI's size was worked out from what was measured
+    usual_cut = bool(timed and (sized.deadline_s or 0.0) < 1.0 <= limit_s - min(check_s * _estimate.SAFETY, limit_s / 2.0))
+    measured = timed and not usual_cut
+    fitted: int | None = int(sized.evaluations) if measured else None
+    unsized = ""
+    if usual_cut and commissioned:
+        usual = (_cost_model.search_plan(model, limit_s, planned_evaluations=_planned_evaluations(block),
+                                         check_runs=sized.check_runs, scan_s=scan_s, analysis_s=0.0, after_s=0.0,
+                                         design=design, check_reserve_s=check_s * _estimate.SAFETY)
+                 if model is not None else None)
+        fitted = usual.evaluations if usual is not None else None
+        if fitted is None and searched:
+            unsized = (usual.why if usual is not None else "") or "FI's record of what was measured cannot be read"
+    floor = _search_floor(block, fitted, searching, commissioned) if fitted is not None and searched else None
+    searches = floor[0] if floor is not None else None
+    return {"usual_cut": usual_cut, "measured": measured, "fitted": fitted, "floor": floor,
+            "searches_that_fit": searches, "evaluations_per_search": int(fitted) // searches if searches else None,
+            "reserve_s": (max(check_s * _estimate.SAFETY, sized.check_reserve_s) if measured
+                          else check_s * _estimate.SAFETY),
+            "deadline_s": sized.deadline_s if measured else None, "unsized": unsized}
+
+
 def _search_rounds(block: dict[str, Any], search_n: int, at_once: int,
                    within_s: float | None = None) -> tuple[int, int, int]:
     """How the search's ``search_n`` evaluations wait, from the search itself rehearsed on a stand-in objective
@@ -2656,19 +2733,29 @@ class RunChecksMixin:
         except (KeyError, TypeError, ValueError):
             planned_search = planned_check = 0
         one_s = per_eval or first_s or _estimate.cheapest_setting_s(probes)
-        timed = sized is not None and sized.evaluations is not None  # FI's size was worked out from what was measured
-        if timed and (sized.deadline_s or 0.0) < 1.0 <= limit_s - min(check_s * _estimate.SAFETY, limit_s / 2.0):
-            # The measured time leaves the search none (a tiny limit), where FI's usual cut would give it some: that stands.
+        clock = _search_clock(sized, _cost_model.read(self.quest_root) if sized is not None else None, block,  # type: ignore[attr-defined]
+                              limit_s=limit_s, check_s=check_s, scan_s=scan_alone,
+                              design=size_args[1] if size_args is not None else "", searching=searching,
+                              searched=bool(searched),
+                              commissioned=getattr(self.config, "commission", None) is not None)  # type: ignore[attr-defined]
+        if clock["usual_cut"]:
+            # The measured time leaves the search none (a tiny limit), where FI's usual cut would give it some: that clock
+            # stands. A commission's floor is still judged, on what that clock fits (_search_clock).
             self._log.info("[execute] the time allowed is too short to keep the measured time for the check and the "  # type: ignore[attr-defined]
                            "analysis and still search; the search keeps FI's usual cut")
-            timed = False
+        if clock["unsized"]:
+            # What that clock fits has no number: the unsized case, said as _size_the_search says it.
+            line = (f"FI could not work out how many evaluations the search can use in FI's usual cut ({clock['unsized']}), "
+                    "so the plan's number stands and the search is stopped at the time limit.")
+            self._log.warning("[execute] %s", line)  # type: ignore[attr-defined]
+            print(f"[FI] {line}")
         # A resume or a repair sizes the study again from the plan FI already lowered: what it asked for stays in the record.
         asked, kept_to = planned_search, 0
         if (_whole_number(earlier.get("evaluations_lowered_to")) and _whole_number(earlier.get("evaluations"))
                 and planned_search == int(earlier["evaluations_lowered_to"])):
             asked, kept_to = int(earlier["evaluations"]), int(earlier["evaluations_lowered_to"])
-        fit_searches = None  # a commissioned study: the searches its time fits, when fewer than it compares
-        if timed and searched:
+        fit_searches = clock["searches_that_fit"]  # a commissioned study: the searches its time fits, when fewer than it compares
+        if clock["floor"] is not None:
             # Cut to the time, each search the run makes (one for each alternative it compares) would be too small to find
             # a good design: the plan is sent back, with these numbers, to compare fewer conditions or make one evaluation
             # cheaper. FI does not run a search too small to find anything and call its starting design the best found.
@@ -2677,11 +2764,18 @@ class RunChecksMixin:
             # Each design the plan names is evaluated once in each search, outside its budget but inside the time: the
             # search's own share of what fits is held to the fewest it needs (optimise_search.search_share, the rule the
             # record of the search uses too), and a search's time is that many and the named designs.
-            each, least = _optimise_search.search_share(block, int(sized.evaluations) // max(1, searching))
-            if each < least and getattr(self.config, "commission", None) is not None:  # type: ignore[attr-defined]
-                fit_searches = max(1, int(sized.evaluations) // _optimise_search.least_with_references(block))
-                fit_each = _optimise_search.search_share(block, int(sized.evaluations) // fit_searches)[0]
-                if fit_each < least:
+            _searches, fit_each, least, each = clock["floor"]
+            if fit_searches is not None:
+                if not fit_each:
+                    # Not one evaluation of the search's own fits FI's estimate beyond the coarse scan and the designs the
+                    # plan names: the first alternative still runs (its start and what the clock allows), and the record
+                    # says the search was too small.
+                    self._log.warning(  # type: ignore[attr-defined]
+                        "[execute] the search: cut to the %s allowed, no evaluation %s fits FI's estimate of the time; it "
+                        "runs%s, and the paper says the best design found may be far from the best",
+                        _estimate.plain_duration(limit_s), _optimise_search.beyond_the_scan(block),
+                        f" for the first of the {searching:,} alternatives only" if searching > 1 else " with its start")
+                elif fit_each < least:
                     # Not even one search of that size fits: the first runs with what fits, and the record says it is
                     # too small to be sure of its best design.
                     self._log.warning(  # type: ignore[attr-defined]
@@ -2699,9 +2793,13 @@ class RunChecksMixin:
                     fits_in["least_evaluations_per_search"] = least
                     fits_in["searches_that_fit"] = fit_searches
                     fits_in["evaluations_per_search_that_fit"] = fit_each
-            elif each < least:
-                text = (f"cut to the {_estimate.plain_duration(limit_s)} allowed, the search would have about {each:,} "
-                        f"evaluations for each of the {searching:,} searches it makes"
+            else:
+                # None of a search's own fits beyond the scan and the designs the plan names: said as the record says it
+                # (optimise_search._left_out), never "about 0 evaluations".
+                would = (f"about {each:,} evaluations" if each
+                         else f"no evaluation {_optimise_search.beyond_the_scan(block)}")
+                text = (f"cut to the {_estimate.plain_duration(limit_s)} allowed, the search would have {would} "
+                        f"for each of the {searching:,} searches it makes"
                         + (f" ({_optimise_search.compared_says(alternatives, _optimise_search.axis_names(block))})"
                            if alternatives > 1 else "")
                         + f", fewer than the {least:,} a search over a design of "
@@ -2714,16 +2812,16 @@ class RunChecksMixin:
                 self._log.warning("[execute] the search: %s", text)  # type: ignore[attr-defined]
                 return self._stop_too_long(text, fit=fits_in)
         if self._run_up_to_the_limit(
-                runner, est, limit_s, one_s, kind="search",
-                reserve_s=max(check_s * _estimate.SAFETY, sized.check_reserve_s) if timed else check_s * _estimate.SAFETY,
+                runner, est, limit_s, one_s, kind="search", reserve_s=clock["reserve_s"],
                 planned={"scan": scan, "evaluations": asked, "check_runs": planned_check,
                          **({"evaluations_lowered_to": kept_to} if kept_to else {}),
                          **({"searches_that_fit": fit_searches,
-                             "evaluations_per_search": int(sized.evaluations) // fit_searches} if fit_searches else {})},
-                detail=text, fit=fits_in, deadline_s=sized.deadline_s if timed else None):
-            # Only a study that goes on is made smaller in plan.md: one that stops as too long leaves the plan as it was.
+                             "evaluations_per_search": clock["evaluations_per_search"]} if fit_searches else {})},
+                detail=text, fit=fits_in, deadline_s=clock["deadline_s"]):
+            # Only a study that goes on is made smaller in plan.md: one that stops as too long leaves the plan as it was;
+            # so does one on FI's usual cut (its size was not worked out from a measured deadline).
             lowered = (self._lower_the_evaluations(state, block, sized, planned_search, alternatives, limit_s,
-                                                   searches=fit_searches) if timed else 0)
+                                                   searches=fit_searches) if clock["measured"] else 0)
             if lowered:
                 record = _estimate.read_record(self.quest_root)  # type: ignore[attr-defined]
                 if isinstance(record.get("truncated"), dict):
@@ -3039,19 +3137,12 @@ class RunChecksMixin:
         number and the plan's count and FI's usual reserve stand; that is said in the log and on the console."""
         if not cut:
             return None
-        from . import optimisation_plan as _optimisation_plan
-
         model = _cost_model.read(self.quest_root)
         if model is None:
             return None
-        try:
-            planned = int(_optimisation_plan.evaluations(block)[0] or 0) or None
-        except (KeyError, TypeError, ValueError):
-            planned = None
-        if planned is not None:
-            # What fits counts each design the plan names once in each search (outside the search's budget, inside the
-            # time); the size check takes them off again (optimise_search.search_share).
-            planned += _named_evaluations(block, _optimise_search.level_count(block))
+        # What fits counts each design the plan names once in each search (outside the search's budget, inside the time);
+        # the size check takes them off again (optimise_search.search_share).
+        planned = _planned_evaluations(block)
         plan = _cost_model.search_plan(model, limit_s, planned_evaluations=planned, check_runs=check_runs, scan_s=scan_s,
                                          after_s=after_s, design=design,
                                          margin=_estimate.SAFETY)
