@@ -287,9 +287,9 @@ def test_the_coarse_scan_leaves_out_what_the_small_run_of_the_same_code_judged(t
                   "search": None}
     (root / small_run.RECORD).write_text(json.dumps({"design_reads": {**names, "alternatives": [judged, not_judged]}}),
                                          encoding="utf-8")
-    assert optimise._small_run_judged(root, "code/simulate.py") == {optimise_search.level_key({"layout": "open"})}
+    assert optimise._small_run_judged(root, "code/simulate.py", NAMES) == {optimise_search.level_key({"layout": "open"})}
     (root / "code" / "simulate.py").write_text(COMPUTES_GIVEN + "\n# changed\n", encoding="utf-8")
-    assert optimise._small_run_judged(root, "code/simulate.py") == set(), "the record is of other code"
+    assert optimise._small_run_judged(root, "code/simulate.py", NAMES) == set(), "the record is of other code"
 
 
 @pytest.mark.asyncio
@@ -345,12 +345,12 @@ def test_the_coarse_scan_judges_again_what_the_small_run_flagged_but_could_not_s
     small_run.update_record(eng.quest_root, **{small_run.SENT: {"faults": ["x:y"], "count": cap}})
     assert asyncio.run(eng._small_run_gate({"exec_reflect_iter": 0}, sys.executable, {})) is None  # spent
     assert not (eng.quest_root / optimise.UNREAD_SENT).exists()
-    judged = optimise._small_run_judged(eng.quest_root, "code/simulate.py")
+    judged = optimise._small_run_judged(eng.quest_root, "code/simulate.py", NAMES)
     assert judged == {optimise_search.level_key({"layout": "open"})}, judged
     simulate = eng.quest_root / "code" / "simulate.py"
     simulate.write_text(simulate.read_text(encoding="utf-8") + "\n# changed\n", encoding="utf-8")
     small_run.update_record(eng.quest_root, note="written after the code changed")  # newer file, still other code
-    assert optimise._small_run_judged(eng.quest_root, "code/simulate.py") == set()
+    assert optimise._small_run_judged(eng.quest_root, "code/simulate.py", NAMES) == set()
 
 
 @pytest.mark.asyncio
@@ -565,3 +565,92 @@ def test_a_check_of_the_reads_that_fails_is_a_warning_never_a_stop(tmp_path: Pat
     record = asyncio.run(eng._small_run({"exec_reflect_iter": 0}, sys.executable, {}))
     assert record and "design_reads" not in record
     assert any("could not record which design variables" in s for s in said), said
+
+
+# --- what a kept judgement and a kept search are of -----------------------------------------------------------------------
+
+def _with_fin(block: dict[str, Any]) -> dict[str, Any]:
+    """The same plan with one more design variable (a plan revision that keeps the code)."""
+    more = copy.deepcopy(block)
+    more["design_variables"] = [*more["design_variables"],
+                                {"name": "fin", "low": 0.0, "high": 4.0, "kind": "continuous", "unit": "mm"}]
+    more["baseline"] = {**more["baseline"], "values": {**more["baseline"]["values"], "fin": 1.0}}
+    fixed, why = op.normalize(more)
+    assert why is None, why
+    return fixed
+
+
+def test_a_quiet_judgement_is_of_the_design_variables_it_judged(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A plan revision kept the code but added a design variable: what FI found quiet for the old variables (its own coarse
+    scan's calls, and the small run's) says nothing of the new one, so the calls are made again and a new variable only
+    the search-kind call reads is flagged."""
+    import time as _time
+
+    root = _quest(tmp_path, COMPUTES_GIVEN)
+
+    def once(block: dict[str, Any]) -> Any:
+        return asyncio.run(optimise.scan_design_unread(
+            None, sys.executable, root, "code/simulate.py", "run_cell", block, _scan_cells(["tuned", "open", "wide"]),
+            deadline=_time.monotonic() + 3600, env={}, thresholds=None, budget_s=90))
+
+    calls = _spy_evaluate(monkeypatch, reads=[])
+    assert once(_three_block()) is None and len(calls) == 3
+    assert once(_three_block()) is None and len(calls) == 3, "paid twice for the same code and variables"
+    calls = _spy_evaluate(monkeypatch, reads=["fin"])
+    found = once(_with_fin(_three_block()))
+    assert len(calls) == 3, "a quiet judgement of the old variables was taken for the new ones"
+    assert found is not None and found["names"] == [*NAMES, "fin"]
+    # the small run's record of this code, judged for the old variables only
+    (root / optimise.UNREAD_QUIET).unlink()
+    reads = {"names": NAMES, "code": small_run.code_key(root, "code/simulate.py"), "alternatives": [
+        {"alternative": {"layout": level}, "scan": {"measurable": True, "read": [], "never": NAMES, "why": ""},
+         "search": {"measurable": True, "read": [], "never": NAMES, "why": ""}} for level in ("tuned", "open", "wide")]}
+    (root / small_run.RECORD).write_text(json.dumps({"design_reads": reads}), encoding="utf-8")
+    calls = _spy_evaluate(monkeypatch, reads=["fin"])
+    assert once(_with_fin(_three_block())) is not None and len(calls) == 3, "the small run's judgement was of other variables"
+    calls = _spy_evaluate(monkeypatch, reads=[])
+    assert once(_three_block()) is None and calls == [], "the small run's judgement of the same variables still stands"
+
+
+@pytest.mark.asyncio
+async def test_a_search_kept_while_the_scan_check_was_off_is_not_used_once_it_is_on(tmp_path: Path) -> None:
+    """Whether the coarse scan's check of the reads runs decides the search (it can stop it there), so a search FI ran
+    while it was off is another search than one with it on: the rows that ignore the design are found, not skipped by a
+    kept record. A search kept with the check on that did not stop on it stands for the same search with it off."""
+    root = _quest(tmp_path, SEARCHES_IN_ROW)
+    protocol = {"optimisation": _search_block()}
+
+    async def search(stop_unread: bool) -> Any:
+        return await optimise.run_search(LocalExecutor(), sys.executable, root, "code/simulate.py", protocol, base_seed=0,
+                                         timeout_s=300, stop_unread=stop_unread)
+
+    off = await search(False)
+    assert off.record and "design_unread" not in off.record, off.problems
+    on = await search(True)
+    assert not on.reused, "the search kept while the check was off was used with the check on"
+    assert on.record.get("design_unread"), on.record.get("evaluations")
+    # the other way: a search with the check on that did not stop on it is the same search with the check off
+    clean = _quest(tmp_path / "clean", COMPUTES_GIVEN)
+    first = await optimise.run_search(LocalExecutor(), sys.executable, clean, "code/simulate.py", protocol, base_seed=0,
+                                      timeout_s=300, stop_unread=True)
+    assert first.record and not first.reused and "design_unread" not in first.record
+    again = await optimise.run_search(LocalExecutor(), sys.executable, clean, "code/simulate.py", protocol, base_seed=0,
+                                      timeout_s=300, stop_unread=False)
+    assert again.reused
+    assert optimise.kept_search(clean, "code/simulate.py", protocol, base_seed=0) is not None
+    assert optimise.kept_search(clean, "code/simulate.py", protocol, base_seed=0, stop_unread=True) is not None
+
+
+def test_a_search_with_every_stop_armed_keeps_the_key_it_had(tmp_path: Path) -> None:
+    """The check of the reads, armed, adds nothing to the key: a search with every stop armed has the key it had before
+    the check existed; only a stop that is off is named."""
+    from core import reuse_key
+
+    def stops(inputs: Any) -> Any:
+        return inputs.as_json()["settings"].get("stops")
+
+    root = _quest(tmp_path, COMPUTES_GIVEN)
+    block = _search_block()
+    assert stops(reuse_key.computed("search", root, block, config={"entry": "run_cell", "rounds": []})) is None
+    assert stops(optimise._run_inputs(root, block, 0, "run_cell", None, [])) is None
+    assert stops(optimise._run_inputs(root, block, 0, "run_cell", None, [], stop_unread=False)) == {"stop_unread": False}

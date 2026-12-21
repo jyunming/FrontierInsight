@@ -565,9 +565,9 @@ same PR that adds, splits or renames one.
   of the time left; the small run's `baseline_answer(reads=)` standing for its own alternative only at such a cell; the
   record's `design_reads`, keyed by `small_run.code_key`; `stored_settings` rebuilds a run of the same code made
   without the search's calls from its rows on disk) and `core/optimise.py::scan_design_unread` (right after the coarse
-  scan, in `run_search` with `stop_unread`, at the alternatives not found quiet on the same code,
-  `_small_run_judged`: the small run's quiet ones and `optimise.UNREAD_QUIET`; a flagged one the small run could not
-  send is judged again). `small_run.design_faults` -> `RunChecksMixin._small_run_checks` sends it alone with
+  scan, in `run_search` with `stop_unread`, which is in the search's reuse key like the other stops, at the
+  alternatives not found quiet on the same code and design variables, `_small_run_judged`: the small run's quiet ones
+  and `optimise.UNREAD_QUIET`; a flagged one the small run could not send is judged again). `small_run.design_faults` -> `RunChecksMixin._small_run_checks` sends it alone with
   `design_message` (check `small_run_design_unread`); the scan's finding stops the search (`design_unread`, never
   reused, `_NOT_REUSED`) and `OptimisationRunner._unread_result` sends it. Once per quest, whichever found it:
   `optimise.UNREAD_SENT` (after it, `small_run.REPLACED` goes to the code's reader). The words say FI's search replaces
