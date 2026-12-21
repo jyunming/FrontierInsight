@@ -401,3 +401,23 @@ def test_how_words_of_a_split_pick_counts_the_candidates_that_returned_no_select
     entry = next(iter(extremes.compute({"cells": cells}, _SPLIT_PLAN)["peak_yield"]["groups"].values()))
     assert trial_table.how_words(entry) == ("the candidate picked on a separate sample (`pick_value`), 95% interval of its "
                                             "own value; 4 candidates")
+
+
+def test_how_words_of_a_split_pick_count_all_its_candidates_and_name_the_judged_ones() -> None:
+    # four runs: run 3 has no recorded error (not judged), run 1 returned no selection value. The table counts all four
+    # candidates, as the left-out words do, and calls the 3 it judged "judged": one total for one group
+    from core import extremes
+    cells = [{"cell": {"temperature": 300}, "key": "temperature=300",
+              "metrics": {"peak_yield": {"values": [0.9990, 1.0000, 1.0011, 0.9998], "trials": [0, 1, 2, 3]},
+                          "peak_yield_error": {"values": [0.0006, 0.0006, 0.0006, 0.0], "trials": [0, 1, 2, 3]},
+                          "peak_yield_design_steps": {"values": [3.0, 4.0, 5.0, 6.0], "trials": [0, 1, 2, 3]},
+                          "pick_value": {"values": [0.2, None, 0.9, 0.3], "trials": [0, 1, 2, 3]}}}]
+    entry = next(iter(extremes.compute({"cells": cells}, _SPLIT_PLAN)["peak_yield"]["groups"].values()))
+    assert entry["how"] == "split" and entry["m"] == 3 and len(entry["unrecorded"]) == 1
+    assert trial_table.how_words(entry) == ("the candidate picked on a separate sample (`pick_value`), 95% interval of its "
+                                            "own value; 4 candidates; 1 of the 3 judged candidates returned no selection "
+                                            "value; 1 of 4 candidates had no recorded error and were not judged")
+    # with no candidate left out the words are unchanged
+    plain = {"how": "split", "m": 3, "select_by": "pick_value", "unrecorded": [], "beyond": []}
+    assert trial_table.how_words(plain) == ("the candidate picked on a separate sample (`pick_value`), 95% interval of its "
+                                            "own value; 3 candidates")

@@ -1439,3 +1439,31 @@ def test_result_json_gives_a_zero_one_largest_as_a_count_never_a_bound(tmp_path:
     assert one["how"] == "count" and one["value"] == 1.0 and one["runs"] == 2 and one["runs_at_value"] == 1, one
     assert "point_picked_on_the_same_data" not in one and "at_least" not in one and "count" not in one
     assert got["size=200"]["value"] == 0.0 and got["size=200"]["runs_at_value"] == 2
+
+
+def test_result_json_says_a_split_pick_is_one_of_its_candidates(tmp_path: Path, monkeypatch) -> None:
+    from core import extremes
+
+    # four runs, each its own design; the run with the largest selection value is picked. RESULT_JSON's sentence says it
+    # is one candidate of four, as the paper's value does, and the one that returned no selection value
+    cells = [{"cell": {"size": s}, "key": f"size={s}",
+              "metrics": {"peak_yield": {"values": [0.9990, 1.0000, 1.0011, 0.9998], "trials": [0, 1, 2, 3]},
+                          "peak_yield_error": {"values": [0.0006] * 4, "trials": [0, 1, 2, 3]},
+                          "peak_yield_design_steps": {"values": [3.0, 4.0, 5.0, 6.0], "trials": [0, 1, 2, 3]},
+                          "pick_value": {"values": [0.2, 0.4, 0.9, None], "trials": [0, 1, 2, 3]}}}
+             for s in (100, 200)]
+    (tmp_path / "raw").mkdir()
+    (tmp_path / "raw" / "trials.json").write_text(json.dumps({"cells": cells}), encoding="utf-8")
+    protocol = {"grid": {"size": [100, 200]},
+                "metrics": [{"id": "peak_yield", "kind": "largest", "over": ["run"], "estimand": "e", "unit": "u",
+                             "select_by": "pick_value"}]}
+    extremes.write(tmp_path / "raw" / "trials.json", protocol)
+    monkeypatch.setenv("FI_EXTREMES", "raw/extremes.json")
+    monkeypatch.setitem(sys.modules, "fi_extremes", extremes)  # the helper FI writes beside the study's code is this file
+    start = af.EXPERIMENT.index("def _extreme_values(quest_root):")
+    space = {"os": os, "json": json}
+    exec(af.EXPERIMENT[start:af.EXPERIMENT.index("\ndef ", start + 1)], space)
+    one = space["_extreme_values"](str(tmp_path))["peak_yield"]["size=100"]
+    assert one["how"] == "split" and one["m"] == 4, one
+    assert "the candidate picked on a separate sample, one of 4 candidates, at " in one["says"], one["says"]
+    assert one["says"].endswith("; 1 of the 4 judged candidates returned no selection value"), one["says"]

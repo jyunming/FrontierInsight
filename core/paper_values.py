@@ -1792,6 +1792,16 @@ def _extreme_value(rec: Records, key: Key) -> Measured | None:
                    else f"the candidate picked on `{picks[0].get('select_by')}`")
             said += [("in each setting" if len(picks) == len(groups) else f"in {len(picks)} of the {len(groups)} settings")
                      + ", " + how]
+            # the candidates of the picked settings that returned no selection value, as each plain key says them, in
+            # one total on the same basis (judged ones for a split pick; every one for a count, which reads no error)
+            unselected = _extremes.unselected_words({
+                "how": picks[0]["how"], "m": sum(int(g.get("m") or 0) for g in picks),
+                "candidates": [c for g in picks for c in g.get("candidates") or []],
+                **({"picked": {}} if picks[0]["how"] == "count" else {})})
+            if unselected:
+                there = ("" if len(picks) == len(groups) else "in that setting, " if len(picks) == 1
+                         else "in those settings, ")
+                said += [there + unselected]
         left = _extremes.unrecorded_words({"unrecorded": [c for g in groups for c in g.get("unrecorded") or []],
                                            "m": sum(int(g.get("m") or 0) for g in groups)})
         said += [left] if left else []

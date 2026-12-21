@@ -1687,3 +1687,45 @@ def test_a_recorded_answer_and_the_goal_check_read_an_escaped_percent():
     assert raw.filled and escaped.filled and escaped.text == raw.text, (raw, escaped)
     table = "| gain |\n|---|\n| {{v:yield_gain \\| %}} |\n| {{v:yield_ratio @ temperature=each, batch=all \\| max}} |\n"
     assert pv.placed_metrics(table) == {"yield_gain", "yield_ratio"}
+
+
+def test_a_range_over_split_picks_says_the_candidates_that_returned_no_selection_value() -> None:
+    # at each temperature run 2 returned no selection value: each plain key says "1 of the 4 judged candidates ...", so
+    # the range says them too, totalled over its picked settings and on the same judged basis
+    rec = _picked(picks=(1, 3, None, 0), values=(0.41, 0.45, 0.43, 0.44), errors=[0.01] * 4, settings=(300, 350))
+    assert pv.resolve("{{v:peak_yield @ temperature=300}}", rec).text.endswith(
+        "; 1 of the 4 judged candidates returned no selection value)")
+    got = pv.resolve("{{v:peak_yield @ temperature=each | range}}", rec)
+    assert got.text == ("0.4500 to 0.4500 (in each setting, the candidate picked on a separate sample; 2 of the 8 judged "
+                        "candidates returned no selection value)"), got.text
+    assert got.numbers == [0.45, 0.45]
+    # beside candidates left out for no recorded error: judged ones counted as judged, left-out ones of all, one basis
+    left = _picked(picks=(1, 3, None, 0), values=(0.41, 0.45, 0.43, 0.44), errors=[0.01, 0.01, 0.01, 0.0],
+                   settings=(300, 350))
+    got = pv.resolve("{{v:peak_yield @ temperature=each | range}}", left)
+    assert got.text == ("0.4500 to 0.4500 (in each setting, the candidate picked on a separate sample; 2 of the 6 judged "
+                        "candidates returned no selection value; 2 of 8 candidates had no recorded error and were not "
+                        "judged)"), got.text
+    # a picked setting beside a bound one: the count is of the picked setting's candidates, and says so
+    cells = [dict(c, metrics=dict(c["metrics"])) for c in rec.cells]
+    cells[1]["metrics"]["peak_yield"] = {"values": [0.40, 0.42, 0.46, 0.44], "trials": [0, 1, 2, 3]}
+    del cells[1]["metrics"]["pick_value"]
+    got = pv.resolve("{{v:peak_yield @ temperature=each | range}}", pv.from_cells(cells, rec.protocol))
+    assert got.text == ("0.4376 to 0.4500 (at least, in 1 of the 2 settings; in 1 of the 2 settings, the candidate picked "
+                        "on a separate sample; in that setting, 1 of the 4 judged candidates returned no selection "
+                        "value)"), got.text
+
+
+def test_a_range_over_counted_picks_says_the_candidates_that_returned_no_selection_value() -> None:
+    cells = [{"cell": {"size": s}, "key": f"size={s}",
+              "metrics": {"over_limit": {"values": [0.0, 1.0, 0.0], "trials": [0, 1, 2]},
+                          "over_limit_error": {"values": [2e-17] * 3, "trials": [0, 1, 2]},
+                          "pick_score": {"values": [0.9, None, 0.1], "trials": [0, 1, 2]}}}
+             for s in (100, 200)]
+    spec = {"id": "over_limit", "kind": "largest", "over": ["run"], "estimand": "e", "unit": "u", "select_by": "pick_score",
+            "range": {"min": 0, "max": 1, "physical": True, "unit": "yes/no"}}
+    rec = pv.from_cells(cells, {"grid": {"size": [100, 200]}, "metrics": [spec]})
+    got = pv.resolve("{{v:over_limit @ size=each | range}}", rec)
+    # a count reads no error, so every candidate is counted (never "judged"), as its plain key counts them
+    assert got.text.startswith("0 to 0 (in each setting, the candidate picked on `pick_score`; 2 of the 6 candidates "
+                               "returned no selection value; higher, "), got.text

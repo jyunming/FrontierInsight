@@ -784,3 +784,26 @@ def test_pick_words_are_empty_for_one_candidate_a_bound_and_no_value():
     # an entry read in part (no candidates listed) still says what it is, with no count it cannot make
     assert extremes.pick_words({"how": "split", "m": 3}) == "the candidate picked on a separate sample, one of 3 candidates"
     assert extremes.unselected_words({"how": "split", "m": 3}) == ""
+
+
+def test_says_of_a_split_pick_counts_its_candidates_as_pick_words_does():
+    # says() is the sentence of the statistics and of RESULT_JSON: a pick of several says it is one of them, on the same
+    # basis as the paper's values, with the judged candidates that returned no selection value
+    four = _picked([0.2, 0.4, 0.9, 0.3])
+    assert extremes.says(four).startswith("1.001 (95% interval 0.9999 to 1.002): the candidate picked on a separate sample, "
+                                          "one of 4 candidates, at "), extremes.says(four)
+    one_short = _picked([0.2, 0.4, 0.9, None])
+    assert extremes.says(one_short).endswith("; 1 of the 4 judged candidates returned no selection value"), \
+        extremes.says(one_short)
+    assert "one of 4 candidates, at " in extremes.says(one_short)
+    # candidates left out for no recorded error: the pick is one of the judged ones, the left-out ones counted of all
+    left_out = _picked([0.2, None, 0.9, 0.3], errors=[0.0006, 0.0006, 0.0006, 0.0])
+    said = extremes.says(left_out, "peak_yield")
+    assert said.startswith("`peak_yield` 1.001 (95% interval 0.9999 to 1.002): the candidate picked on a separate sample, "
+                           "one of 3 judged candidates, at "), said
+    assert said.endswith("; 1 of the 3 judged candidates returned no selection value; 1 of 4 candidates had no recorded "
+                         "error and were not judged"), said
+    # one candidate (its runs pooled): nothing was picked from several, so the words are as before
+    pooled = _picked([0.2, 0.4, 0.9, 0.3], designs=(3.0, 3.0, 3.0, 3.0))
+    assert pooled["m"] == 1 and "one of" not in extremes.says(pooled)
+    assert ": the candidate picked on a separate sample, at " in extremes.says(pooled), extremes.says(pooled)
