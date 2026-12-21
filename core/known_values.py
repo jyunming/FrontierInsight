@@ -1076,3 +1076,292 @@ def limit_criteria(criteria: list[Any], data: dict[str, Any]) -> tuple[list[Any]
         else:
             left_out.append(str(c.get("name") or c.get("oracle")))
     return kept, left_out
+
+
+# A change of the plan's checks (a reader's request, a repair) may hold a commission's limit against its direction: a cap,
+# a point or a band on the quantity the commission states only as "at least" (or "at most"), at that value's case. Such a
+# check fails an honest value the commission does not rule out, and the code is sent back toward a wrong number. FI does
+# not take it (core/engine_plan.py ``_keep_limits_direction``). An added rule over a model's reply, said plainly: it
+# decides from FI's own records only (the commission, the check FI fills for it, FI's own computation of the source's
+# construction), never from a number or a name that looks alike.
+DIRECTION_PROBES = (0.01, 0.02, 0.05, 0.1, 0.2)  # how far past the value an honest value is probed, as a share of it
+JUDGING = ("case", "measure", "expected", "expected_formula", "tolerance", "tolerance_mode",
+           "bound")  # what decides a check's verdict
+
+
+def _canon(x: Any) -> str:
+    return json.dumps(x, sort_keys=True, default=str)
+
+
+def _same_case(a: Any, b: Any) -> bool:
+    """Whether two cases name the same setting as FI's judging reads them (core/oracle_check.py ``_same_setting``: 10 and
+    10.0 are one value), a flag never the same as a number."""
+    from .oracle_check import _same_setting
+
+    if not isinstance(a, dict) or not isinstance(b, dict) or set(a) != set(b):
+        return False
+    return all(isinstance(a[k], bool) == isinstance(b[k], bool) for k in a) and _same_setting(a, b)
+
+
+def _readings(check: dict[str, Any], fixed: dict[str, float] | None = None) -> list[tuple[float, float]]:
+    """``(expected, limit)`` for each number FI may judge ``check`` by: the one typed and, when the check has an
+    ``expected_formula`` FI computes on its case, the formula's value, which FI writes over a typed number that
+    disagrees with it before anything runs and puts back over one a rewrite moved off it (``Engine._apply_expected_formulas``,
+    ``Engine._put_back_moved_expected``), read as they read it, with the plan's ``fixed`` settings for a name the case does
+    not set. Empty when it can be judged by neither."""
+    from .oracle_check import limit_of
+    from .oracle_forms import formula_value
+
+    out: list[tuple[float, float]] = []
+    expected, limit, _mode = limit_of(check)
+    if expected is not None and limit is not None:
+        out.append((expected, limit))
+    if check.get("expected_formula"):
+        value, _why = formula_value(check, fixed)
+        if value is not None:
+            expected, limit, _mode = limit_of({**check, "expected": value})
+            if expected is not None and limit is not None:
+                out.append((expected, limit))
+    return out
+
+
+def _value_at(measure: Any, quantity: str, x: float) -> float | None:
+    """What ``measure`` gives when ``quantity`` is ``x`` in every trial of the run: a ``mean()`` over the trials is what
+    it takes of one trial, an ``sd()`` 0 (core/oracle_forms.py ``across_form``); ``None`` when it cannot be computed from
+    the quantity alone."""
+    from .oracle_forms import across_form, evaluate
+
+    text = str(measure or "")
+    form = across_form(text)
+    values: dict[str, Any] = {quantity: x}
+    if form is not None:
+        for alias, (operator, inner) in form.aliases.items():
+            one = evaluate(inner, {quantity: x}).value if operator == "mean" else 0.0
+            if not isinstance(one, (int, float)):
+                return None
+            values[alias] = one
+        text = form.text
+    got = evaluate(text, values).value
+    return float(got) if isinstance(got, (int, float)) else None
+
+
+def _fails(check: dict[str, Any], quantity: str, x: float, fixed: dict[str, float] | None = None) -> bool | None:
+    """Whether ``check`` fails when its quantity is ``x`` (in every trial, :func:`_value_at`), as FI judges it
+    (core/oracle_check.py ``judged``) by any of the numbers it may be judged by (:func:`_readings`); ``None`` when its
+    number cannot be computed from the quantity alone or it cannot be judged."""
+    got = _value_at(check.get("measure"), quantity, x)
+    readings = _readings(check, fixed)
+    if got is None or not readings:
+        return None
+    return any(abs(got - expected) > limit for expected, limit in readings)
+
+
+def _over_trials(quantity: str | None) -> str | None:
+    """``q`` for a quantity written ``mean(q)`` (the commission check judged over the trials of a run), else as given."""
+    try:
+        body = ast.parse(str(quantity), mode="eval").body if quantity else None
+    except (SyntaxError, ValueError):
+        return quantity
+    if (isinstance(body, ast.Call) and isinstance(body.func, ast.Name) and body.func.id == "mean" and len(body.args) == 1
+            and not body.keywords and isinstance(body.args[0], ast.Name)):
+        return body.args[0].id
+    return quantity
+
+
+def _links(checks: list[dict[str, Any]], data: dict[str, Any]) -> list[dict[str, Any]]:
+    """Each commission value given as a limit whose commission-named check, as FI fills it, has a case and a measure of
+    one quantity: ``{"kv", "bound", "value", "scale", "quantity", "case"}``. A bare or absent check links nothing."""
+    from .oracle_forms import is_name
+
+    by = {_fold(o.get("name")): o for o in checks}
+    out: list[dict[str, Any]] = []
+    for kv in data.get("known_values") or []:
+        bound = _commission.bound_of(kv)
+        check = by.get(_fold(kv.get("name"))) if bound else None
+        value = _number(kv.get("value")) if bound else None
+        if check is None or value is None or not isinstance(check.get("case"), dict) or not check["case"]:
+            continue
+        quantity = _over_trials(_quantity(check.get("measure"), value, bound)) if check.get("measure") else None
+        if not quantity or not is_name(quantity):
+            continue
+        tolerance = abs(_number(kv.get("tolerance")) or 0.0)
+        out.append({"kv": str(kv["name"]), "bound": bound, "value": value, "quantity": quantity.strip(),
+                    "scale": abs(value) if value != 0 else (10 * tolerance or 1e-9), "case": dict(check["case"])})
+    return out
+
+
+def _honest(x: float, link: dict[str, Any], links: list[dict[str, Any]]) -> bool:
+    """Whether ``x`` meets every other commission value on the same quantity at the same case, each by its stated value."""
+    for other in links:
+        if other is link or other["quantity"] != link["quantity"] or not _same_case(other["case"], link["case"]):
+            continue
+        if (other["bound"] == "at_least" and x < other["value"]) or (other["bound"] == "at_most" and x > other["value"]):
+            return False
+    return True
+
+
+def _against(check: dict[str, Any], earlier: dict[str, Any] | None, link: dict[str, Any], links: list[dict[str, Any]],
+             own: float | None, fixed: tuple[dict[str, float], dict[str, float]] = ({}, {})) -> float | None:
+    """The honest value of the link's quantity that ``check`` fails and its earlier version passed, or ``None``
+    (``fixed``: the plan's fixed settings after and before the change, for a formula, :func:`_readings`)."""
+    from .oracle_forms import names
+
+    measure = str(check.get("measure") or "").strip()
+    if not _same_case(check.get("case"), link["case"]) or not measure or set(names(measure, across=True)) != {link["quantity"]}:
+        return None
+    if not _readings(check, fixed[0]):
+        return None
+    if earlier is not None and not _same_case(earlier.get("case"), link["case"]):
+        earlier = None  # an earlier version at another case held nothing at this one
+    sign = 1.0 if link["bound"] == "at_least" else -1.0
+    for share in DIRECTION_PROBES:
+        x = link["value"] + sign * share * link["scale"]
+        if not _honest(x, link, links):
+            continue
+        failed = _fails(check, link["quantity"], x, fixed[0])
+        if failed is None:
+            return None
+        if failed and not (earlier is not None and _fails(earlier, link["quantity"], x, fixed[1])):
+            # FI's own computation of the source's construction decides the quantity's value, not the reply: a check
+            # that value passes is taken.
+            if own is not None and _fails(check, link["quantity"], own, fixed[0]) is False:
+                return None
+            return x
+    return None
+
+
+def against_direction(before: Any, after: Any, data: dict[str, Any],
+                      record: dict[str, Any] | None = None) -> dict[str, dict[str, Any]]:
+    """The checks a change of the plan added or changed (``before`` -> ``after``, both designs as FI loads them: core/plan.py
+    ``load_design``, :func:`kept`) that hold a commission value given as a limit against its direction, by folded name:
+    ``{"check", "known_value", "quantity", "bound", "value", "probe", "earlier"}``. Such a check measures exactly the
+    quantity of the commission-named check, at its case (as FI loads the plan before or after the change), and fails a
+    value ``probe`` a little past the limit on its allowed side that meets every commission value stated there, which
+    its earlier version (``earlier``, or ``None`` for a new check) passed, and which FI's own computation of the source's
+    construction (``record``), when FI has one, does not stand against. Empty without such a link."""
+    from .oracle_check import declared
+
+    def checks(design: Any) -> list[dict[str, Any]]:
+        protocol = design.get("protocol") if isinstance(design, dict) else None
+        return declared(protocol if isinstance(protocol, dict) else None)
+
+    old, new = checks(before), checks(after)
+    links = _links(old, data)
+    # (one link per known value, case and quantity: a rewrite that measures the commission check by another name links
+    # that name too)
+    links += [k for k in _links(new, data)
+              if not any(k["kv"] == b["kv"] and _same_case(k["case"], b["case"]) and k["quantity"] == b["quantity"] for b in links)]
+    if not links:
+        return {}
+    kvs = [kv for kv in data.get("known_values") or [] if isinstance(kv, dict)]
+    skip = {_fold(kv.get("name")) for kv in kvs} | {_fold(construction_name(kv.get("name"))) for kv in kvs}
+    computed = {_fold(v.get("name")): v for v in (record or {}).get("values") or [] if isinstance(v, dict)}
+    own = {link["kv"]: (construction_value(computed.get(_fold(link["kv"]))) or {}).get("value") for link in links}
+    earlier = {_fold(o["name"]): o for o in old}
+    from .oracle_forms import fixed_settings_of_design
+
+    fixed = (fixed_settings_of_design(after) if isinstance(after, dict) else {},
+             fixed_settings_of_design(before) if isinstance(before, dict) else {})
+    out: dict[str, dict[str, Any]] = {}
+    for check in new:
+        key = _fold(check["name"])
+        was = earlier.get(key)
+        if key in skip or key in out or (was is not None and all(_canon(was.get(k)) == _canon(check.get(k)) for k in JUDGING)):
+            continue
+        for link in links:
+            x = _against(check, was, link, links, _number(own.get(link["kv"])), fixed)
+            if x is not None:
+                out[key] = {"check": str(check["name"]).strip(), "known_value": link["kv"], "quantity": link["quantity"],
+                            "bound": link["bound"], "value": link["value"], "probe": x, "earlier": was}
+                break
+    return out
+
+
+def direction_note(entry: dict[str, Any], kept_earlier: bool, criteria: list[tuple[str, bool]]) -> str:
+    """The sentence plan.md and run.log carry for a check :func:`against_direction` found (``criteria``: each criterion
+    of the change that read it, and whether the plan's own criterion of that name was kept in its place)."""
+    q = entry["quantity"]
+    said = [f"FI did not take the check {entry['check']!r} from the plan's change: it holds {q} at the case of the "
+            f"commission's known value {entry['known_value']!r}, which the commission states only as "
+            f"{entry['bound'].replace('_', ' ')} {entry['value']:g}, and it would fail {q} = {entry['probe']:.6g}, a value "
+            "the commission does not rule out.",
+            "The earlier version is kept." if kept_earlier else "It was not added."]
+    said += [f"The criterion {name!r} that read it was not taken from the change"
+             + ("; the plan's own criterion of that name is kept as it was." if kept else ".") for name, kept in criteria]
+    return " ".join(said)
+
+
+def _one_quantity(measure: Any, kv: dict[str, Any]) -> bool:
+    """Whether ``measure`` measures the limit ``kv``'s quantity alone, read as :func:`_quantity` reads it (FI's wrap or a
+    shortfall the plan wrote itself taken off): one name, no number of its own."""
+    from .oracle_forms import names
+
+    value = _number(kv.get("value"))
+    inner = _quantity(measure, value, _commission.bound_of(kv)) if value is not None and measure else None
+    if not inner:
+        return False
+    try:
+        tree = ast.parse(inner, mode="eval")
+    except (SyntaxError, ValueError):
+        return False
+    numbers = [n for n in ast.walk(tree) if isinstance(n, ast.Constant) and isinstance(n.value, (int, float))
+               and not isinstance(n.value, bool)]
+    return len(names(inner, across=True)) == 1 and not numbers
+
+
+def _fails_at_its_value(check: Any, kv: dict[str, Any]) -> bool:
+    """Whether the plan's check of ``kv``, a value to equal (no bound), measures a shortfall at the value (``max(0, v -
+    (q))`` or its mirror, a ``mean()`` over the trials read as one trial, :func:`already_beyond`) that FI's fill then holds
+    to the value: it gives 0 there, more than the tolerance away, so it fails every value, an honest one too."""
+    value, tolerance = _number(kv.get("value")), _number(kv.get("tolerance"))
+    measure = check.get("measure") if isinstance(check, dict) else None
+    if _commission.bound_of(kv) or value is None or tolerance is None or abs(value) <= abs(tolerance) or not measure:
+        return False
+    try:
+        tree = ast.parse(str(measure), mode="eval")
+    except (SyntaxError, ValueError):
+        return False
+
+    class OneTrial(ast.NodeTransformer):
+        def visit_Call(self, node: ast.Call) -> ast.AST:  # noqa: N802
+            self.generic_visit(node)
+            if isinstance(node.func, ast.Name) and node.func.id == "mean" and len(node.args) == 1 and not node.keywords:
+                return node.args[0]
+            return node
+
+    inner = ast.unparse(ast.fix_missing_locations(OneTrial().visit(tree)))
+    return already_beyond(inner, value, "at_least") or already_beyond(inner, value, "at_most")
+
+
+def keep_by_name(before: list[Any], reply: list[Any], data: dict[str, Any]) -> tuple[list[Any], list[str]]:
+    """``(the checks, the commission-named ones put back whole)``: a rewrite of the plan's checks keeps every check named
+    for a commission value in ``before``, by its name. The reply may change only its ``case`` and its ``measure`` (a
+    limit's measure only to its quantity alone, :func:`_one_quantity`; else the earlier measure stays): FI writes the
+    rest from the commission. One the reply dropped comes back as it was. Without a commission value, ``reply``; a
+    check of a value to equal that fails at that value (:func:`_fails_at_its_value`) is the reply's, as it came."""
+    import copy
+
+    def key(o: Any) -> str:
+        return _fold(o.get("name") if isinstance(o, dict) else o)
+
+    named = {_fold(kv.get("name")): kv for kv in data.get("known_values") or [] if isinstance(kv, dict)}
+    kept = {key(o): o for o in before if key(o) in named and not _fails_at_its_value(o, named[key(o)])}
+    if not kept:
+        return list(reply), []
+    out: list[Any] = []
+    for o in reply:
+        k = key(o)
+        if k not in kept:
+            out.append(o)
+            continue
+        b = kept[k]
+        merged = copy.deepcopy(b) if isinstance(b, dict) else {"name": str(b).strip(), "check": str(b).strip()}
+        if isinstance(o, dict):
+            if "case" in o:
+                merged["case"] = o["case"]
+            if "measure" in o and (not _commission.bound_of(named[k]) or _one_quantity(o.get("measure"), named[k])):
+                merged["measure"] = o["measure"]
+        out.append(merged if merged != b else b)
+    seen = {key(o) for o in reply}
+    back = [b for k, b in kept.items() if k not in seen]
+    return out + [copy.deepcopy(b) for b in back], [str(b.get("name") if isinstance(b, dict) else b).strip() for b in back]

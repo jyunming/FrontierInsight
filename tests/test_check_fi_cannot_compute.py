@@ -144,3 +144,21 @@ async def test_with_every_check_unreadable_the_plan_is_asked_to_rewrite_their_me
     # the known positive: with nothing declared, the plan is still asked to add a check
     await ImproveStageMixin._declare_oracles(Fake())  # type: ignore[arg-type]
     assert asked[1].startswith("The protocol declares no oracle")
+
+
+@pytest.mark.asyncio
+async def test_a_cap_on_an_at_least_value_that_the_rewrite_of_unreadable_checks_adds_is_not_taken(tmp_path: Path) -> None:
+    """The rewrite of checks FI cannot compute may add checks and change every field (``_declare_scope(False)``): a cap it
+    adds on a quantity the commission states only as "at least", at that value's case, is not taken, and the plan says
+    why (made-up drain rate; the merge of every scoped answer about the checks holds this)."""
+    from core import plan
+    from tests.test_plan_parts_only import CAP, Scripted, _names, _with_limit
+
+    eng, path, before = _with_limit(tmp_path)
+    fixed = {"name": "no_gain", "measure": "max(0, gain)", "case": {"n": 1}, "expected": 0, "tolerance": 0.02}
+    Scripted(eng, [{"protocol": {"oracles": [fixed, CAP]}}])
+    assert await eng._declare_oracles(unreadable={"no_gain": "it has no measure"}) is True
+    after = path.read_text(encoding="utf-8")
+    assert CAP["name"] not in _names(after) and plan.parse(after).design is not None
+    assert [o for o in plan.raw_design_block(after)["protocol"]["oracles"] if o["name"] == "no_gain"][0]["measure"] == "max(0, gain)"
+    assert f"FI did not take the check '{CAP['name']}'" in after

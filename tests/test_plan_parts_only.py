@@ -390,3 +390,267 @@ async def test_the_sections_shown_from_the_block_follow_a_change_without_a_finis
     after = path.read_text(encoding="utf-8")
     assert plan.refresh_optimisation_section(plan.refresh_model_section(after)) == after
     assert "2 starting points × 20" in after
+
+
+# --- a change of the checks may not hold a commission's limit against its direction ------------------------------------
+# A made-up commission states the drain rate at ten cells only as "at least 0.5". A rewrite of the checks that adds a cap
+# on that quantity at that case would fail an honest 0.53; FI does not take it, says so in plan.md and records it.
+
+TEN = {"n_cells": 10}
+FLOOR = {"name": "drain rate floor", "kind": "published_value", "check": "the drain rate at ten cells", "case": TEN,
+         "measure": "drain_rate", "expected": 0.5, "tolerance": 0.005, "reference": "the commission"}
+CAP = {"name": "drain rate not overestimated", "kind": "special_case", "check": "the drain rate is not above the floor",
+       "case": TEN, "measure": "max(0, drain_rate - 0.51)", "expected": 0, "tolerance": 1e-6,
+       "reference": "derivation: the floor is about the value"}
+FLOOR_MET = {"name": "floor met", "oracle": "drain rate floor", "use": "error", "direction": "lower", "target": 0,
+             "tolerance": 1e-6}
+
+
+def _with_limit(tmp_path: Path, *extra: dict[str, Any], criteria: list[Any] | None = None) -> tuple[Engine, Path, str]:
+    from core import commission
+
+    design = _design()
+    design["protocol"]["oracles"] = [*design["protocol"]["oracles"], copy.deepcopy(FLOOR), *copy.deepcopy(list(extra))]
+    if criteria is not None:
+        design["protocol"]["criteria"] = copy.deepcopy(criteria)
+    eng, path, text = _planned(tmp_path, design)
+    data = {"known_values": [{"name": "drain rate floor", "value": 0.5, "tolerance": 0.005, "bound": "at_least",
+                              "case": "ten cells", "passage": "the drain rate is at least 0.5",
+                              "source": {"title": "A made-up note", "file": "note.md"}}]}
+    staged = commission.staged_path(eng.quest_root)
+    staged.parent.mkdir(parents=True, exist_ok=True)
+    staged.write_text(json.dumps(data), encoding="utf-8")
+    return eng, path, text
+
+
+def _names(text: str) -> list[str]:
+    return [str(o.get("name") if isinstance(o, dict) else o) for o in plan.raw_design_block(text)["protocol"]["oracles"]]
+
+
+def _versions(eng: Engine) -> list[str]:
+    return [p.read_text(encoding="utf-8") for p in sorted((eng.quest_root / ".fi" / "plan_versions").glob("plan.v*.md"))]
+
+
+@pytest.mark.asyncio
+async def test_a_cap_on_an_at_least_value_that_a_change_of_the_checks_adds_is_not_taken(tmp_path: Path) -> None:
+    eng, path, before = _with_limit(tmp_path)
+    old = plan.raw_design_block(before)["protocol"]["oracles"]
+    crit = {"name": "not overestimated", "oracle": CAP["name"], "use": "error", "direction": "lower", "target": 0,
+            "tolerance": 1e-6}
+    Scripted(eng, [{"protocol": {"oracles": [{**old[0], "tolerance": 0.005}, *old[1:], CAP], "criteria": [crit]}}])
+    assert await eng._revise_checks_only("The reader asks for an upper check on the drain rate.") == ""
+    after = path.read_text(encoding="utf-8")
+    assert plan.parse(after).design is not None
+    assert CAP["name"] not in _names(after) and "drain rate floor" in _names(after)
+    assert plan.raw_design_block(after)["protocol"]["oracles"][0]["tolerance"] == 0.005, "the rest of the change is taken"
+    assert not plan.raw_design_block(after)["protocol"].get("criteria"), "the criterion that read the cap is left out"
+    assert f"FI did not take the check '{CAP['name']}'" in after and "at least 0.5" in after and "It was not added." in after
+    assert "The criterion 'not overestimated' that read it was not taken from the change." in after
+    assert after.count(f"FI did not take the check '{CAP['name']}'") == 1
+    assert all("max(0, drain_rate - 0.51)" not in v for v in _versions(eng)), "no written version holds the cap"
+    refused = json.loads((eng.quest_root / ".fi" / "oracle_review.json").read_text(encoding="utf-8"))["direction_refused"]
+    assert [r["check"] for r in refused] == [CAP["name"]] and refused[0]["known_value"] == "drain rate floor"
+
+
+@pytest.mark.asyncio
+async def test_a_check_a_change_turned_into_a_point_on_an_at_least_value_gets_its_earlier_version_back(tmp_path: Path) -> None:
+    sane = {"name": "drain rate sane", "kind": "special_case", "check": "the drain rate is not far below the floor",
+            "case": TEN, "measure": "max(0, 0.45 - drain_rate)", "expected": 0, "tolerance": 1e-6,
+            "reference": "derivation: a loose floor"}
+    eng, path, before = _with_limit(tmp_path, sane)
+    old = plan.raw_design_block(before)["protocol"]["oracles"]
+    point = {**sane, "measure": "drain_rate", "expected": 0.5, "tolerance": 1e-3}
+    Scripted(eng, [{"protocol": {"oracles": [*old[:-1], point]}}])
+    assert await eng._revise_checks_only("Compare the drain rate with the printed value.") == ""
+    after = path.read_text(encoding="utf-8")
+    assert plan.raw_design_block(after)["protocol"]["oracles"][-1] == plan.raw_design_block(before)["protocol"]["oracles"][-1]
+    assert "The earlier version is kept." in after
+    # the known negative: a change that keeps to the floor's side is taken
+    tighter = {**sane, "measure": "max(0, 0.49 - drain_rate)"}
+    Scripted(eng, [{"protocol": {"oracles": [*old[:-1], tighter]}}])
+    assert await eng._revise_checks_only("Tighten the loose floor.") == ""
+    assert plan.raw_design_block(path.read_text(encoding="utf-8"))["protocol"]["oracles"][-1]["measure"] == tighter["measure"]
+
+
+@pytest.mark.asyncio
+async def test_a_change_that_drops_the_commission_check_for_a_point_gets_the_check_and_its_criterion_back(
+        tmp_path: Path) -> None:
+    eng, path, before = _with_limit(tmp_path, criteria=[FLOOR_MET])
+    old = plan.raw_design_block(before)["protocol"]["oracles"]
+    point = {"name": "drain rate equals the quoted figure", "kind": "published_value", "check": "the quoted figure",
+             "case": TEN, "measure": "abs(drain_rate - 0.5002)", "expected": 0, "tolerance": 2e-5,
+             "reference": "the source's quoted figure"}
+    Scripted(eng, [{"protocol": {"oracles": [*old[:2], point], "criteria": [{**FLOOR_MET, "oracle": point["name"]}]}}])
+    assert await eng._revise_checks_only("Compare the limit with the quoted figure.") == ""
+    after = path.read_text(encoding="utf-8")
+    assert plan.parse(after).design is not None
+    assert point["name"] not in _names(after)
+    assert [o for o in plan.raw_design_block(after)["protocol"]["oracles"] if o["name"] == "drain rate floor"] == [
+        plan.raw_design_block(before)["protocol"]["oracles"][2]], "the commission check comes back whole"
+    assert plan.raw_design_block(after)["protocol"]["criteria"] == plan.raw_design_block(before)["protocol"]["criteria"]
+
+
+@pytest.mark.asyncio
+async def test_a_plan_with_no_commission_takes_the_same_cap(tmp_path: Path) -> None:
+    eng, path, before = _planned(tmp_path, _design(oracles=[*_design()["protocol"]["oracles"], FLOOR]))
+    old = plan.raw_design_block(before)["protocol"]["oracles"]
+    Scripted(eng, [{"protocol": {"oracles": [*old, CAP]}}])
+    assert await eng._revise_checks_only("Add an upper check.") == ""
+    after = path.read_text(encoding="utf-8")
+    assert CAP["name"] in _names(after) and "FI did not take" not in after
+
+
+@pytest.mark.asyncio
+async def test_a_checks_numbers_moved_against_the_direction_come_back_with_the_criterion_that_reads_it(
+        tmp_path: Path) -> None:
+    """The ask for a check's numbers (``_declare_scope(True)``) may change only its numbers; numbers that make a plan's
+    own check a point on the floor's quantity are not taken, the check keeps its earlier numbers, and the plan's own
+    criterion that reads it stays (no criterion of the change read it, so none is named)."""
+    sane = {"name": "drain rate sane", "kind": "special_case", "check": "the drain rate is near its usual value",
+            "case": TEN, "measure": "drain_rate", "expected": 0.6, "tolerance": 0.2, "reference": "derivation: a wide band"}
+    met = {"name": "sane met", "oracle": "drain rate sane", "use": "error", "direction": "lower", "target": 0,
+           "tolerance": 0.2}
+    eng, path, before = _with_limit(tmp_path, sane, criteria=[met])
+    Scripted(eng, [{"protocol": {"oracles": [{"name": "drain rate sane", "expected": 0.5, "tolerance": 1e-3}]}}])
+    assert await eng._declare_oracles(["The check 'drain rate sane' needs its numbers."]) is True
+    after = path.read_text(encoding="utf-8")
+    assert plan.parse(after).design is not None
+    block = plan.raw_design_block(after)["protocol"]
+    assert [o for o in block["oracles"] if o["name"] == "drain rate sane"] == [
+        o for o in plan.raw_design_block(before)["protocol"]["oracles"] if o["name"] == "drain rate sane"]
+    assert block["criteria"] == plan.raw_design_block(before)["protocol"]["criteria"]
+    assert "FI did not take the check 'drain rate sane'" in after and "The earlier version is kept." in after
+    assert "The criterion" not in after
+
+
+@pytest.mark.asyncio
+async def test_a_criterion_the_rewrite_dropped_with_a_check_it_changed_stays_out_when_the_check_is_kept_by_name(
+        tmp_path: Path) -> None:
+    """The rewrite changed the floor's tolerance (FI keeps the commission's) and replaced the floor's criterion with one on
+    a new check, five criteria in all. The commission check comes through by its name, but the floor was changed, not
+    dropped, so its criterion is the rewrite's: it does not come back on top of the five (a sixth made the plan
+    unreadable and the whole rewrite was put back, the new check with it)."""
+    def crit(name: str, oracle: str) -> dict[str, Any]:
+        return {"name": name, "oracle": oracle, "use": "error", "direction": "lower", "target": 0, "tolerance": 0.01}
+
+    own = [crit("balance one", "energy_balance"), crit("balance two", "energy_balance"), crit("gain one", "no_gain"),
+           crit("gain two", "no_gain")]
+    eng, path, before = _with_limit(tmp_path, criteria=[*own, crit("floor met", "drain rate floor")])
+    old = plan.raw_design_block(before)["protocol"]["oracles"]
+    new_check = {"name": "heat out of the fins", "kind": "invariant", "check": "heat out equals heat in", "case": {"n": 1},
+                 "measure": "abs(heat_out - heat_in)", "expected": 0, "tolerance": 0.01, "reference": "derivation: steady state"}
+    reply = {"protocol": {"oracles": [*old[:2], {**old[2], "tolerance": 0.001}, new_check],
+                          "criteria": [*own, crit("heat out", "heat out of the fins")]}}
+    Scripted(eng, [reply])
+    assert await eng._revise_checks_only("Add a check of the heat out.") == ""
+    after = path.read_text(encoding="utf-8")
+    assert plan.parse(after).design is not None
+    assert "heat out of the fins" in _names(after) and "drain rate floor" in _names(after)
+    assert len(plan.raw_design_block(after)["protocol"]["criteria"]) == 5
+
+
+SANE_AT_TWENTY = {"name": "drain rate sane", "kind": "special_case", "check": "the drain rate at twenty cells",
+                  "case": {"n_cells": 20}, "measure": "drain_rate", "expected": 0.5, "tolerance": 0.001,
+                  "reference": "derivation: a made-up point at another case"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("flags", [{"isolation": True}, {"equations": True}, {"isolation": True, "equations": True}])
+async def test_a_check_the_tolerance_guard_tightens_into_a_point_on_an_at_least_value_gets_its_earlier_version_back(
+        tmp_path: Path, flags: dict[str, bool]) -> None:
+    """A reader objected to a check's case. The rewrite moves the plan's own point check to the commission's case with a
+    wide tolerance (it passes every honest value, so the merge of the reply takes it); then FI's guard that no tolerance
+    loosens puts the earlier tight one back, and the check FI would write is a point on the at-least value at its case.
+    FI judges the list it writes, not the reply: the check keeps its earlier version and plan.md says why once."""
+    eng, path, before = _with_limit(tmp_path, SANE_AT_TWENTY)
+    old = plan.raw_design_block(before)["protocol"]["oracles"]
+    moved = {**SANE_AT_TWENTY, "case": dict(TEN), "tolerance": 0.2}
+    Scripted(eng, [{"protocol": {"oracles": [*old[:-1], moved]}}])
+    assert await eng._revise_checks_only("The case of 'drain rate sane' was objected to.", **flags) == ""
+    after = path.read_text(encoding="utf-8")
+    assert plan.parse(after).design is not None
+    written = [o for o in plan.raw_design_block(after)["protocol"]["oracles"] if o["name"] == "drain rate sane"]
+    assert written == [old[-1]], written
+    assert after.count("FI did not take the check 'drain rate sane'") == 1 and "The earlier version is kept." in after
+    refused = json.loads((eng.quest_root / ".fi" / "oracle_review.json").read_text(encoding="utf-8"))["direction_refused"]
+    assert [r["check"] for r in refused] == ["drain rate sane"]
+    assert all(not (o.get("case") == TEN and o.get("tolerance") == 0.001)
+               for v in _versions(eng) for o in (plan.raw_design_block(v) or {}).get("protocol", {}).get("oracles") or []
+               if isinstance(o, dict) and o.get("name") == "drain rate sane"), "no written version holds the point"
+
+
+@pytest.mark.asyncio
+async def test_without_the_tolerance_guard_the_same_moved_band_is_taken(tmp_path: Path) -> None:
+    """The known negative of the test above: with no objection to the case, the moved check keeps its wide tolerance,
+    which every honest value passes, and is taken."""
+    eng, path, before = _with_limit(tmp_path, SANE_AT_TWENTY)
+    old = plan.raw_design_block(before)["protocol"]["oracles"]
+    Scripted(eng, [{"protocol": {"oracles": [*old[:-1], {**SANE_AT_TWENTY, "case": dict(TEN), "tolerance": 0.2}]}}])
+    assert await eng._revise_checks_only("Move the check to the commission's case.") == ""
+    after = path.read_text(encoding="utf-8")
+    written = [o for o in plan.raw_design_block(after)["protocol"]["oracles"] if o["name"] == "drain rate sane"][0]
+    assert written["case"] == TEN and written["tolerance"] == 0.2 and "FI did not take" not in after
+
+
+@pytest.mark.asyncio
+async def test_an_expected_value_put_back_from_its_own_formula_never_makes_a_point_on_an_at_least_value(
+        tmp_path: Path) -> None:
+    """The rewrite moved a check's expected value off its own formula (0.5525 for a formula that gives 0.5) and narrowed
+    it, a band every honest value passes; FI puts a number the rewrite moved off its formula back afterwards, which
+    would leave 0.5 +- 0.0476 at the commission's case, failing an honest 0.55. FI judges a check by the number its own
+    formula gives as well as the one typed, so the change is not taken and the check keeps its earlier version."""
+    wide = {"name": "drain rate sane", "kind": "special_case", "check": "the drain rate near its usual value",
+            "case": dict(TEN), "measure": "drain_rate", "expected": 0.5, "expected_formula": "0.5", "tolerance": 0.2,
+            "reference": "derivation: a made-up wide band"}
+    eng, path, before = _with_limit(tmp_path, wide)
+    old = plan.raw_design_block(before)["protocol"]["oracles"]
+    Scripted(eng, [{"protocol": {"oracles": [*old[:-1], {**wide, "expected": 0.5525, "tolerance": 0.0476}]}}])
+    assert await eng._revise_checks_only("Narrow the check of the usual value.") == ""
+    after = path.read_text(encoding="utf-8")
+    written = [o for o in plan.raw_design_block(after)["protocol"]["oracles"] if o["name"] == "drain rate sane"][0]
+    assert written["tolerance"] == 0.2 and written["expected"] == 0.5, written
+    assert "FI did not take the check 'drain rate sane'" in after
+
+
+@pytest.mark.asyncio
+async def test_a_dropped_commission_check_comes_back_with_its_criterion_only_while_there_is_room_and_says_so(
+        tmp_path: Path) -> None:
+    """The rewrite dropped the floor and its criterion and added a check with its own criterion, five criteria in all.
+    The floor comes back whole; its criterion would be a sixth (the most a plan may have), so it does not come back,
+    and plan.md says which criterion of the check put back was not put back and why."""
+    def crit(name: str, oracle: str) -> dict[str, Any]:
+        return {"name": name, "oracle": oracle, "use": "error", "direction": "lower", "target": 0, "tolerance": 0.01}
+
+    own = [crit("balance one", "energy_balance"), crit("balance two", "energy_balance"), crit("gain one", "no_gain"),
+           crit("gain two", "no_gain")]
+    eng, path, before = _with_limit(tmp_path, criteria=[*own, crit("floor met", "drain rate floor")])
+    old = plan.raw_design_block(before)["protocol"]["oracles"]
+    new_check = {"name": "heat out of the fins", "kind": "invariant", "check": "heat out equals heat in", "case": {"n": 1},
+                 "measure": "abs(heat_out - heat_in)", "expected": 0, "tolerance": 0.01, "reference": "derivation: steady state"}
+    Scripted(eng, [{"protocol": {"oracles": [*old[:2], new_check], "criteria": [*own, crit("heat out", "heat out of the fins")]}}])
+    assert await eng._revise_checks_only("Add a check of the heat out.") == ""
+    after = path.read_text(encoding="utf-8")
+    assert plan.parse(after).design is not None
+    block = plan.raw_design_block(after)["protocol"]
+    assert [o for o in block["oracles"] if o["name"] == "drain rate floor"] == [old[2]], "the floor comes back whole"
+    assert [c["name"] for c in block["criteria"]] == ["balance one", "balance two", "gain one", "gain two", "heat out"]
+    assert "'floor met'" in after and "was not put back" in after
+    # the known positive: with room for it, the criterion comes back and nothing is said
+    eng, path, before = _with_limit(tmp_path / "room", criteria=[*own[:3], crit("floor met", "drain rate floor")])
+    old = plan.raw_design_block(before)["protocol"]["oracles"]
+    Scripted(eng, [{"protocol": {"oracles": [*old[:2], new_check], "criteria": [*own[:3], crit("heat out", "heat out of the fins")]}}])
+    assert await eng._revise_checks_only("Add a check of the heat out.") == ""
+    after = path.read_text(encoding="utf-8")
+    assert "floor met" in [c["name"] for c in plan.raw_design_block(after)["protocol"]["criteria"]]
+    assert "was not put back" not in after
+
+
+def test_a_change_whose_design_cannot_be_read_is_taken_as_it_came_with_a_warning(tmp_path: Path, monkeypatch: Any) -> None:
+    """The direction rule never stops a change it cannot apply: when either plan's design cannot be read it takes the
+    change as it came, and run.log says so."""
+    eng, _path, before = _with_limit(tmp_path)
+    said: list[str] = []
+    monkeypatch.setattr(eng._log, "warning", lambda msg, *args, **kw: said.append(msg % args if args else msg))
+    unreadable = "# Plan\n\nno design block\n"
+    assert eng._keep_limits_direction(before, unreadable) == unreadable
+    assert any("could not be read" in s and "taken as it came" in s for s in said), said

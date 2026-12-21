@@ -154,7 +154,9 @@ same PR that adds, splits or renames one.
   `.fi/oracle_guidance.json`) and `Engine._revise_after_dry_run` (from `_oracle_gate`, once: `.fi/oracle_dry_run.json`;
   its changes and removals go through `_oracles_added_write` with a `reason` and `removed` to the plan stop before the
   freeze, merged by `Engine._note_engine_change`, which `_declare_oracles` uses too); both ask the plan through
-  `Engine._revise_checks_only`, which keeps only the changes to `protocol.oracles` and the criteria reading them.
+  `Engine._revise_checks_only`, which keeps only the changes to `protocol.oracles` and the criteria reading them
+  (a commission-named check by its name, `known_values.keep_by_name`; a check that holds a commission limit against its
+  direction is not taken, judged in the merge and again on the checks written, `Engine._keep_limits_direction`).
   `core/rerun_from.py` moves both markers aside with the plan (and the test-run one with the design).
   `expected_formula` (a check's expected value as one formula FI computes itself, with `evaluate(..., special=True)`
   on the check's numeric `case` settings; `SPECIAL_FUNCTIONS`: `ellipk`, `erf`, `erfc`, `gamma`, `lgamma`, `j0`/`J0`,
@@ -671,6 +673,26 @@ same PR that adds, splits or renames one.
   each request gets what is left (`Engine._chat(deadline_s=)`), each run no more and none starts under `FLOOR_S` (`_ran`; a
   run that ends after the budget is cut, never a match); a value cut
   is `time_cut` (`TIME_CUT`), recorded, never read back as done, and said by `not_computed_for_time()` in the quality report.
+  A change of the plan's checks may not hold a limit against its direction (an added rule over a model's reply, from FI's
+  own records only): `against_direction(before, after, data, record)` takes both designs as FI loads them (`kept`), links
+  each `at_least` / `at_most` value to the quantity (`_quantity`, one name; `mean(q)` links `q`, `_over_trials`) and case
+  of its commission-named check, before or after the change, one link per value, case and quantity (`_links`), and
+  returns each added or changed check (a judging field of `JUDGING`) that measures exactly that quantity at that case
+  (`_same_case`: numbers as numbers) and fails a value `DIRECTION_PROBES` past the limit on its allowed side which meets
+  every commission value stated there (`_honest`), which its earlier version at that case passed, and which FI's own
+  `construction_value` does not stand against (`_against`); a check fails a value by its typed number or its
+  `expected_formula`'s (`_readings`), with a `mean()` over trials at that value in every trial (`_value_at`);
+  `direction_note` is its sentence. Engine side: `Engine._keep_limits_direction` in the merge of every scoped answer
+  whose scope names `oracles` (`_revise_plan_parts.keep`, so `_revise_checks_only` and `_declare_oracles` alike) and
+  again in `_revise_checks_only` on the checks it is about to write (after `keep_by_name` and `never_looser`): the
+  earlier version back or the new check left out, a criterion of the change that read it not taken (the plan's own of
+  that name back when its check is there), the sentence in plan.md (*A second look at the checks*) and `run.log`, and
+  `_record_direction_refused` adds it to `.fi/oracle_review.json` (`direction_refused`). `keep_by_name(before, reply,
+  data)` (in `_revise_checks_only` only, not `_declare_oracles`): a commission-named check comes through by its name, the
+  reply changing only its `case` and `measure` (a limit's measure only to its quantity alone, `_one_quantity`), and one
+  it dropped comes back whole, with the plan's criteria that read it while `criteria.MAX` leaves room (one without room
+  named in plan.md); a value-to-equal check the plan wrote as a shortfall that fails at the value (`_fails_at_its_value`)
+  is the reply's.
 - `core/config.py` — the typed `Config` tree, `rigor_profile: research` (`_RESEARCH_PROFILE`,
   `REQUIRED_REVIEW_ROLES`, `_apply_rigor_profile`), unknown-key auditing.
 - `core/attempt_records.py` — what a quest tried and under which conditions: `.fi/attempts.jsonl` (each run's outcome from `OUTCOMES` and `script_hashes`, each failed-check stop, the quest's four fields from `quest_status`; every line with `context_fingerprint` of a `CONTEXT_KINDS` kind, schema `SCHEMA`, a `record_id`) `.fi/branch_ledger.jsonl` (ideas, design revisions, repairs) and `.fi/model_calls.jsonl` (one line per model call attempt: `model_call_row` / `append_model_call`, written by `Engine._recorded_call` (failed attempts from `provider.CALL_ATTEMPTS`) and `provider.append_cost_row` for the generators; `model_call_gaps` compares it with the engine's per-step `model_call_counts` at the seal and the quest's end; after the seal calls go to `model_calls.after_seal.jsonl`); written by `Engine._record` / `_record_stop` / `_attempt_context`, read by nothing that routes yet.

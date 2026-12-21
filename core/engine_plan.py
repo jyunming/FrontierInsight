@@ -1469,6 +1469,7 @@ class PlanStageMixin:
         asked = request.rstrip() + "\n\n" + scope.describe()
 
         def keep(before: str, answer: dict[str, Any]) -> str:
+            self._direction_refused = []  # (a second answer is merged afresh)
             old = (_plan.raw_design_block(before) or {}).get("protocol")
             not_applied: list[str] = []
             translated, problems = _plan_scope.translate(scope, old if isinstance(old, dict) else {}, answer, not_applied)
@@ -1478,6 +1479,8 @@ class PlanStageMixin:
                 self._log.warning("[plan] the answer's %s", line)
             try:
                 kept = self._keep_only_the_parts(before, translated, scope.names(), passages)
+                if kept is not None and "oracles" in scope.names():
+                    kept = self._keep_limits_direction(before, kept)
                 if kept is not None:
                     # The sections FI shows from the block are shown again whatever the parts, finish or not.
                     kept = _plan.refresh_optimisation_section(_plan.refresh_model_section(kept))
@@ -1492,12 +1495,16 @@ class PlanStageMixin:
             return kept
 
         problem = ""
+        self._direction_refused = []
         for attempt in (1, 2):
             ask = asked + (("\n\nYour last answer was not used. The reason, exactly:\n" + problem
                             + "\nFix that, and keep everything the plan already has.") if problem else "")
             try:
-                return await self._complete_plan_parts(ask, path, expect=expect, keep=keep, note=note, by=by)
+                written = await self._complete_plan_parts(ask, path, expect=expect, keep=keep, note=note, by=by)
+                self._record_direction_refused()
+                return written
             except ValueError as e:  # FI's refusal, or a reply with no JSON object (already re-asked once, shorter)
+                self._direction_refused = []
                 problem = " ".join(str(e).split())[:1500]
                 self._log.warning("[plan] the plan's model answer was refused (attempt %d of 2): %s", attempt, problem)
         raise ValueError(f"the model's answer could not be used ({problem}); plan.md is unchanged")
@@ -2127,6 +2134,108 @@ class PlanStageMixin:
             if setting is not None and setting not in scanned:
                 found.append(note)
         return found
+
+    def _keep_limits_direction(self, before_text: str, text: str) -> str:
+        """``text`` (the plan with a scoped answer about its checks merged in) without a check the answer added or changed
+        that holds a commission value given as a limit against its direction (:func:`core.known_values.against_direction`:
+        a cap, a point or a band on a quantity the commission states only as "at least", at that value's case): a changed
+        check gets its earlier version back, a new one is left out, and so is a criterion that read it (one the plan had
+        by the same name is put back, when the check it reads is there). An added rule over the model's reply, from FI's
+        own records only; plan.md and run.log say why (``self._direction_refused`` keeps it for the caller and the
+        record). ``text`` unchanged when nothing is refused, and when the rule cannot be applied (never a stop)."""
+        staged = _commission.staged_path(self.quest_root)
+        if not staged.is_file():
+            return text
+        try:
+            data = _commission.read(staged)
+            if not any(_commission.bound_of(kv) for kv in data.get("known_values") or [] if isinstance(kv, dict)):
+                return text
+            designs = [_known_values.kept(_plan.parse(t).design, self.quest_root) for t in (before_text, text)]
+            if any(d is None for d in designs):
+                self._log.warning("[oracle] the direction of the commission's limits could not be checked in the plan's "
+                                  "change: the %s design could not be read; the change is taken as it came",
+                                  "earlier" if designs[0] is None else "changed")
+                return text
+            refused = _known_values.against_direction(designs[0], designs[1], data, _known_values.record_of(self.quest_root))
+            if not refused:
+                return text
+            fold = _known_values._fold
+
+            def protocol_of(t: str) -> dict[str, Any]:
+                block = _plan.raw_design_block(t) or {}
+                return block.get("protocol") if isinstance(block.get("protocol"), dict) else {}
+
+            def name_of(o: Any) -> str:
+                return fold(o.get("name") if isinstance(o, dict) else o)
+
+            was = protocol_of(before_text)
+            earlier = {name_of(o): o for o in was.get("oracles") or []}
+            earlier_criteria = {fold(c.get("name")): c for c in was.get("criteria") or [] if isinstance(c, dict)}
+            notes: list[dict[str, Any]] = []
+
+            def change(block: dict[str, Any]) -> dict[str, Any]:
+                protocol = dict(block.get("protocol") or {})
+                oracles: list[Any] = []
+                for o in protocol.get("oracles") or []:
+                    k = name_of(o)
+                    if k not in refused:
+                        oracles.append(o)
+                    elif k in earlier and earlier[k] not in oracles:
+                        oracles.append(copy.deepcopy(earlier[k]))
+                present = {name_of(o) for o in oracles}
+                criteria: list[Any] = []
+                read: dict[str, list[tuple[str, bool]]] = {k: [] for k in refused}
+                for c in protocol.get("criteria") or []:
+                    target = fold(c.get("oracle")) if isinstance(c, dict) else ""
+                    if target not in refused:
+                        criteria.append(c)
+                        continue
+                    back = earlier_criteria.get(fold(c.get("name")))
+                    # (``present`` holds a refused check's earlier version, never a refused new one)
+                    usable = back is not None and fold(back.get("oracle")) in present
+                    if usable:
+                        criteria.append(copy.deepcopy(back))
+                    if not (usable and back == c):  # the plan's own criterion, as it was, is not the change's
+                        read[target].append((str(c.get("name") or "").strip(), usable))
+                protocol["oracles"] = oracles
+                if "criteria" in protocol:
+                    protocol["criteria"] = criteria
+                for k, entry in refused.items():
+                    notes.append({**entry, "kept_earlier": k in earlier, "criteria": read[k]})
+                return {**block, "protocol": protocol}
+
+            edited = _plan.edit_design_block(text, change)
+            if edited is None or _plan.parse(edited).design is None:
+                self._log.warning("[oracle] the plan's change holds a commission limit against its direction (%s), but the "
+                                  "plan without it could not be read; the change is taken as it came",
+                                  ", ".join(repr(e["check"]) for e in refused.values()))
+                return text
+        except Exception as e:  # noqa: BLE001 -- the rule must never cost the rest of a usable answer
+            self._log.warning("[oracle] the direction of the commission's limits could not be checked in the plan's "
+                              "change: %r", e)
+            return text
+        lines = [_known_values.direction_note(n, n["kept_earlier"], n["criteria"]) for n in notes]
+        for line in lines:
+            self._log.warning("[oracle] %s", line)
+        # Added to what this answer's merge already refused: the caller judges the checks it writes once more
+        # (``_revise_checks_only``), and both are said and recorded.
+        self._direction_refused = [*(getattr(self, "_direction_refused", None) or []), *(
+            {"check": n["check"], "known_value": n["known_value"], "quantity": n["quantity"], "bound": n["bound"],
+             "value": n["value"], "probe": n["probe"], "kept_earlier": n["kept_earlier"],
+             "criteria": [{"name": c, "own_kept": k} for c, k in n["criteria"]], "note": line}
+            for n, line in zip(notes, lines))]
+        return _plan.add_to_section(edited, _forms.HEADING, [f"- {line}" for line in lines])
+
+    def _record_direction_refused(self, refused: list[dict[str, Any]] | None = None) -> None:
+        """Add what :meth:`_keep_limits_direction` refused in the answer just written (``refused``, else all it refused
+        since the answer was merged) to ``.fi/oracle_review.json`` (``direction_refused``), so what the plan no longer
+        checks can be said later."""
+        refused = list(refused if refused is not None else getattr(self, "_direction_refused", None) or [])
+        if not refused:
+            return
+        record = self._oracle_review_read()
+        self._oracle_review_write({**record, "direction_refused": [
+            *(record.get("direction_refused") or []), *({**r, "at": _frozen.now()} for r in refused)]})
 
     def _keep_only_the_parts(self, before_text: str, answer: dict[str, Any], parts: list[str], passages: str = "") -> str | None:
         """``before_text`` with only the asked ``parts`` of the protocol taken from ``answer`` (the model's JSON, shaped like
