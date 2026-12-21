@@ -1041,6 +1041,8 @@ def _record(block, search_record, info, base, cands, probes, *, rows, finished, 
                                     "numerical settings",
                "scan_unchanged": "the search stopped before it began: its coarse scan found settings it compares that "
                                  "changed no result of the simulation",
+               "design_unread": "the search stopped before it began: its coarse scan's rows never used a design "
+                                "variable that FI's own call of the simulation at the same setting used",
                "flat_objective": "the search stopped early: its first designs across the whole range, which between them "
                                  "changed every number of the design, all gave the baseline's objective or one of a few "
                                  "values"

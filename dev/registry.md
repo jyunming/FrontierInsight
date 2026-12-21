@@ -556,6 +556,23 @@ same PR that adds, splits or renames one.
   with no `at_best.json` reads `run.json`'s `design_reads`, as `stamp_stored` does (and `code_project._study_of`
   for run.py); `run_search` drops `at_best.json`
   with the scan copy when it runs its own scan.
+- Scan rows that run a search of their own, sent back — the rule is `core/optimise_search.py::design_unread_at(scan,
+  search)` (the design variables a search-kind call at one alternative took the value of and no scan-kind row there
+  did, both measurable), on facts judged over the trials that finished (`trial_runner.design_read_facts(...,
+  finished=True)`: a cut trial is left out, not a reason for no claim, so a setting the in-row search made slow still
+  tells). Measured twice: `core/small_run.py::design_reads` (the small run's rows by alternative, one search-kind
+  `_evaluate` at a cell whose rows finished where the rows left a design variable unread, each call at most its share
+  of the time left; the small run's `baseline_answer(reads=)` standing for its own alternative only at such a cell; the
+  record's `design_reads`, keyed by `small_run.code_key`; `stored_settings` rebuilds a run of the same code made
+  without the search's calls from its rows on disk) and `core/optimise.py::scan_design_unread` (right after the coarse
+  scan, in `run_search` with `stop_unread`, at the alternatives not found quiet on the same code,
+  `_small_run_judged`: the small run's quiet ones and `optimise.UNREAD_QUIET`; a flagged one the small run could not
+  send is judged again). `small_run.design_faults` -> `RunChecksMixin._small_run_checks` sends it alone with
+  `design_message` (check `small_run_design_unread`); the scan's finding stops the search (`design_unread`, never
+  reused, `_NOT_REUSED`) and `OptimisationRunner._unread_result` sends it. Once per quest, whichever found it:
+  `optimise.UNREAD_SENT` (after it, `small_run.REPLACED` goes to the code's reader). The words say FI's search replaces
+  the plan's in-row search where the rows read none of what FI's call read (a partial read is said as measured), never
+  "repair the code to the plan".
 - Which design a search study's row ran at — one record, `design_from` on each entry of `raw/trials.json` and each
   line of `raw/ledger.jsonl`: written by `core/optimise_search.py::design_from` (pure; order: `design_ignored` of the
   record's or the given `design_reads`, or `never_read` holds every design variable -> `code`; the scan maps the design -> `scanned`; a finished pass at the best design -> its row's `best`

@@ -3205,13 +3205,25 @@ class RunChecksMixin:
         hidden = _pairs.plan_values(protocol)  # hidden on the numbers FI recorded, before they are printed
         if record.get("key") == key:
             self._small_run_note = _small.reader_text(record, hidden=hidden)
+            baseline_rows: list[dict[str, Any]] = []
             if search and baseline and not record.get("crashed") and "baseline" not in record:
                 found = await _small.baseline_answer(
                     self.executor, py, self.quest_root, module, block,  # type: ignore[attr-defined]
                     timeout_s=_small.budget(self.config.execution.timeout_s), env=dict(exec_env or {}),  # type: ignore[attr-defined]
-                    thresholds=thresholds)
+                    thresholds=thresholds, reads=baseline_rows)
                 _small.update_record(self.quest_root, baseline=found)  # type: ignore[attr-defined]
                 record = _small.read_record(self.quest_root)  # type: ignore[attr-defined]
+            elif search and baseline and not record.get("crashed") and "design_reads" not in record:
+                baseline_rows = _optimise.baseline_rows(self.quest_root, module)  # type: ignore[attr-defined]
+            if search and baseline and not record.get("crashed") and "design_reads" not in record:
+                # a run of this code made without the search's own calls (a repair's check of the small run): its rows are
+                # on disk, judged as a new run's are
+                design = await self._small_design_reads(
+                    py, module, block, _small.SmallRun(_small.stored_settings(self.quest_root, grid, record)),  # type: ignore[attr-defined]
+                    exec_env, thresholds, baseline_rows if record.get("baseline") is not None else None)
+                if design is not None:
+                    _small.update_record(self.quest_root, design_reads=design)  # type: ignore[attr-defined]
+                    record = _small.read_record(self.quest_root)  # type: ignore[attr-defined]
             return record
         paired = any(isinstance(m, dict) and m.get("paired") for m in protocol.get("metrics") or [])
         got = await _small.run(
@@ -3222,14 +3234,34 @@ class RunChecksMixin:
             at_once=self._settings_at_once(), log=self._log)  # type: ignore[attr-defined]
         if search and baseline and not got.crashed:
             # the search's own evaluation of its baseline design, judged as the search judges it (_small_run_checks)
+            baseline_rows: list[dict[str, Any]] = []
             got.baseline = await _small.baseline_answer(
                 self.executor, py, self.quest_root, module, block,  # type: ignore[attr-defined]
                 timeout_s=_small.budget(self.config.execution.timeout_s), env=dict(exec_env or {}),  # type: ignore[attr-defined]
-                thresholds=thresholds)
+                thresholds=thresholds, reads=baseline_rows)
+            # which design variables each kind of call read at each alternative the small run ran (the scan rows' own
+            # search is sent back, _small_run_checks)
+            got.design = await self._small_design_reads(py, module, block, got, exec_env, thresholds,
+                                                        baseline_rows if got.baseline is not None else None)
         _small.write_record(self.quest_root, key, got)  # type: ignore[attr-defined]
         self._small_run_note = _small.reader_text(got.record(), hidden=hidden)
         self._log.info("[execute] FI's small run before the code is read: %s", got.says())  # type: ignore[attr-defined]
         return _small.read_record(self.quest_root)  # type: ignore[attr-defined]
+
+    async def _small_design_reads(self, py: Any, module: str, block: dict[str, Any], run_: Any, exec_env: Any,
+                                  thresholds: Any, baseline_rows: Any) -> dict[str, Any] | None:
+        """:func:`core.small_run.design_reads` within the small run's time; a check that could not be made is a warning
+        and no claim (nothing here stops the quest)."""
+        from . import small_run as _small
+
+        try:
+            return await _small.design_reads(
+                self.executor, py, self.quest_root, module, block, run_,  # type: ignore[attr-defined]
+                timeout_s=_small.budget(self.config.execution.timeout_s), env=dict(exec_env or {}),  # type: ignore[attr-defined]
+                thresholds=thresholds, baseline_rows=baseline_rows)
+        except Exception as exc:  # noqa: BLE001 -- a check that could not run is not a fault of the code
+            self._log.warning("[execute] FI could not record which design variables the small run's calls read: %s", exc)  # type: ignore[attr-defined]
+            return None
 
     async def _small_run_gate(self, state: Any, py: Any, exec_env: Any) -> dict[str, Any] | None:
         """Before the code is read: FI runs the simulation on a small case (core/small_run.py). A crash (it cannot be loaded,
@@ -3293,7 +3325,9 @@ class RunChecksMixin:
         if not isinstance(protocol, dict):
             return None
         block = _optimise.block_of(protocol)
-        faults = list(_small.judge_baseline(block, record)) if block is not None else []
+        # the scan rows' own search first: a repair of it changes what every row computes and returns
+        faults = list(_small.design_faults(record)) if block is not None else []
+        faults += list(_small.judge_baseline(block, record)) if block is not None else []
         named = {f.quantity for f in faults if f.send}
         faults += [f for f in _small.shape_faults(protocol, record) if f.quantity not in named]
         named |= {f.quantity for f in faults if f.send}
@@ -3301,14 +3335,26 @@ class RunChecksMixin:
         # a result the plan states is a curve or a map, returned as one number: said, never sent (FI keeps numbers only)
         faults += [f for f in _small.unheld_shapes(protocol, record) if f.quantity not in named]
         faults += await self._small_run_analysis(state, protocol, record, search=block is not None)
+        sent_for_design = (self.quest_root / _optimise.UNREAD_SENT).is_file()  # type: ignore[attr-defined]
+        if block is not None and sent_for_design and not any(f.kind == _small.DESIGN for f in faults):
+            # sent back once for the rows' own search and quiet now: the reader must not take the missing in-row search
+            # for a fault to restore
+            note = getattr(self, "_small_run_note", "") or ""
+            if _small.REPLACED not in note:
+                self._small_run_note = (note + "\n" if note else "") + _small.REPLACED
         if not faults:
             return None
         ledger = _small.sent(_small.read_record(self.quest_root))  # type: ignore[attr-defined]
+        if (self.quest_root / _optimise.UNREAD_SENT).is_file():  # type: ignore[attr-defined]
+            # sent once already (here or by the search's coarse scan): once per quest, whichever found it
+            ledger["faults"] = [*ledger["faults"], _small.design_fault_key()]
         cap = int(self.config.engine.exec_reflect_max_iterations)  # type: ignore[attr-defined]
         new = [f for f in faults if f.send and f.key not in ledger["faults"]]
         # the simulation first: an analysis that cannot read what the simulation does not return is not the analysis' fault
         analysis = {"derive.py", _ANALYSIS_FILE}
         to_send = [f for f in new if f.script not in analysis] or [f for f in new if f.script in analysis][:1]
+        # the scan rows' own search goes alone, with its own words: the others are judged again on the repaired code
+        to_send = [f for f in to_send if f.kind == _small.DESIGN] or to_send
         if to_send and ledger["count"] < cap:
             # what the trials returned when a result that can never get a value went to the simulation: its function is
             # sent next only when they return something new (small_run.never_value)
@@ -3323,8 +3369,24 @@ class RunChecksMixin:
             script = to_send[0].script
             self._log.warning("[execute] %s Sending %s back to be repaired (%d of at most %d send-back(s) of the small "  # type: ignore[attr-defined]
                               "run).", " ".join(f.why for f in to_send), script, ledger["count"] + 1, cap)
-            print(f"[FI] the small run gives something other than the plan declares; sending {script} back to be repaired")
-            if script == _ANALYSIS_FILE:
+            if to_send[0].kind == _small.DESIGN:
+                print(f"[FI] in the small run the scan's rows did not use the design FI gave them; sending {script} back to "
+                      "be repaired")
+            else:
+                print(f"[FI] the small run gives something other than the plan declares; sending {script} back to be repaired")
+            if to_send[0].kind == _small.DESIGN:
+                # the rows run a search of their own: FI's search replaces it (never "repair the code to the plan")
+                message = _small.design_message(record["design_reads"])
+                check = "small_run_design_unread"
+                try:
+                    marker = self.quest_root / _optimise.UNREAD_SENT  # type: ignore[attr-defined]
+                    marker.parent.mkdir(parents=True, exist_ok=True)
+                    marker.write_text(json.dumps({"found_by": "small_run", **record["design_reads"]}, indent=1,
+                                                 default=str) + "\n", encoding="utf-8")
+                except OSError as exc:  # the small run's own ledger still holds it; the coarse scan may send it again
+                    self._log.warning("[execute] FI could not write down that it sent the simulation back for this: %r",  # type: ignore[attr-defined]
+                                      exc)
+            elif script == _ANALYSIS_FILE:
                 # the study's own analysis stopped on the small run's trials (small_run.analysis_split)
                 message = ("FI ran the simulation on a small case before the study, then ran the study's analysis "
                            f"({script}) on the trials it recorded, as the study's own run will:\n"

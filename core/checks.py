@@ -745,6 +745,12 @@ CHECKS: tuple[Check, ...] = (
           "FI's small run of simulate.py (few settings, few trials) before the code is read: a load error or "
           "most trials of a setting failing sends it to repair with the traceback; no repair left, the study's "
           'own checks decide.'),
+    Check('small_run_design_unread', 'core.small_run', 'design_faults',
+          'implement', 'measured', 'repair',
+          "In FI's small run of a search, FI's own call of the simulation at a setting, made as the search makes it, "
+          'takes the value of a design variable that no scan row there takes (judged on the trials that finished): '
+          "simulate.py is sent back once, told that each row computes the design it is given (and, when the rows take "
+          "none of it, that FI's search replaces the in-row search)."),
     Check('small_run_own_analysis', 'core.small_run', 'analysis_split',
           'implement', 'measured', 'repair',
           "The study's own experiment.py (the coding agent's, not FI's frame) run on the trials of FI's small run, "
@@ -1026,6 +1032,11 @@ CHECKS: tuple[Check, ...] = (
     Check('search_scan_unchanged', 'core.optimise', 'OptimisationRunner._unchanged_result',
           'execute', 'measured', 'repair',
           'A search setting whose scan changed none of the results; simulation sent back once'),
+    Check('search_scan_design_unread', 'core.optimise', 'OptimisationRunner._unread_result',
+          'execute', 'measured', 'repair',
+          "After the coarse scan, at an alternative FI has not found quiet on this code: FI's own call of the simulation, "
+          "made as the search makes it, takes the value of a design variable no scan row there takes (the rows that "
+          "finished); the search stops and simulate.py is sent back once (shared with the small run's check)"),
     Check('search_entry_returns_objective', 'core.optimise', 'search_entry_returns_objective',
           'implement', 'measured', 'repair',
           "After a repair, calls the search's own evaluation of the baseline design to see the entry still "
