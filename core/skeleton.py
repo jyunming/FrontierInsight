@@ -990,6 +990,7 @@ FI_ASKED_NAMES = ("why_missing",)
 def required_names(protocol: dict[str, Any] | None) -> list[str]:
     """The names, besides the declared results, that other parts of FI read from what a trial returns, so a trial must be
     free to return them: the error, design record and selection value of a declared largest or smallest (core/extremes.py),
+    the objective's own error a search keeps (:func:`core.optimise_search.error_names`),
     the estimate, standard error (or variance) and interval ends of a metric's ``known_value`` (the
     calibration check, :func:`core.trial_checks.truth_names`), every name the ``measure`` of a check that names a case uses
     (the oracle check calls the simulation on the case and reads them, :func:`core.oracle_check.case_of`), and the list of
@@ -1013,6 +1014,11 @@ def required_names(protocol: dict[str, Any] | None) -> list[str]:
         out += [spec["id"] + _extremes.ERROR_SUFFIX, spec["id"] + _extremes.DESIGN_SUFFIX]
         if spec["select_by"]:
             out.append(spec["select_by"])
+    from . import optimise_search as _optimise_search
+
+    # The objective's own error a search call returns (FI asks for it unless the plan declares the objective exact), kept in
+    # FI's record of the search beside each design.
+    out += _optimise_search.error_names(protocol)
     declared = set(declared_names(protocol))
     return [n for n in dict.fromkeys(out) if n not in declared]
 

@@ -233,7 +233,7 @@ def search(study):
         key = json.dumps({k: list(v) for k, v in grid.items()}, sort_keys=True, default=str)
         rows_of = fi_search.scan_candidates if pool else fi_search.scan_rows
         if key in scanned:
-            return rows_of(scanned[key], block)
+            return rows_of(scanned[key], block, errors=study.get("keep") or ())
         summary = scanned[key] = run_trials({"entry": entry, "grid": dict(grid), "runs_per_setting": runs, "base_seed": base,
                               "paired": True, "thresholds": study.get("thresholds") or {},
                               "sub_studies": getattr(grid, "sub_studies", None) or block.get("sub_studies"),
@@ -241,7 +241,7 @@ def search(study):
         # Which design each row ran at, as FI writes it (fi_search.design_from).
         (WORK / "raw" / "trials.json").write_text(json.dumps(stamped(summary, None), indent=2), encoding="utf-8")
         os.environ["FI_TRIALS"] = "raw/trials.json"
-        return rows_of(summary, block)
+        return rows_of(summary, block, errors=study.get("keep") or ())
 
     def evaluate(cell):
         trials = [{"trial": t, "seed": None if entry == "run_cell" else trial_seed(base, "", t)} for t in range(runs)]
@@ -254,14 +254,18 @@ def search(study):
             raise RuntimeError(next((r.get("reason") for r in rows if r.get("reason")),
                                     "the evaluation's process stopped before it reported"))
         names = set.intersection(*(set(r["values"]) for r in rows))
-        return {name: sum(r["values"][name] for r in rows) / len(rows) for name in names}
+        # the objective's own error (``keep``) over the runs is the error of their mean, as FI's search takes it
+        errors = set(study.get("keep") or ())
+        return {name: (math.sqrt(sum(r["values"][name] ** 2 for r in rows)) / len(rows) if name in errors
+                       else sum(r["values"][name] for r in rows) / len(rows)) for name in names}
 
     # A search FI stopped at its time limit is repeated to the same point, not further.
     outcome = fi_search.run_sync(block, evaluate, seed=base, method=study.get("method"), scan_step=scan,
                                  max_evaluations=study.get("max_evaluations"), rounds=study.get("rounds"),
                                  results=study.get("results"), most=study.get("searches_that_fit"),
-                                 each=fi_search.each_of(block, study.get("search_too_small")))
-    record = fi_search.best_design(outcome, block, seed=base, check=study.get("check_settings"))
+                                 each=fi_search.each_of(block, study.get("search_too_small")), keep=study.get("keep"))
+    record = fi_search.best_design(outcome, block, seed=base, check=study.get("check_settings"), entry=entry,
+                                   exact=bool(study.get("exact")), errors=study.get("keep"))
     (WORK / "raw" / "optimisation_ledger.jsonl").write_bytes(
         ("\n".join(fi_search.ledger_lines(outcome, block)) + "\n").encode("utf-8"))
     (WORK / "results").mkdir(parents=True, exist_ok=True)
@@ -657,6 +661,11 @@ def _study_of(code_dir: Path, protocol: dict[str, Any] | None, *, split: bool = 
         from . import optimise as _optimise
 
         study["results"] = _optimise.watched_results(protocol, design)
+        # What FI's search keeps beside them in every row (the objective's own error), and whether the plan declares the
+        # objective exact: run.py's record then says its picks as FI's does.
+        study["keep"] = _search.error_names(protocol)
+        if _search.objective_exact(protocol):
+            study["exact"] = True
         if evaluations.get("stopped_because") == "time" and isinstance(evaluations.get("search"), int):
             study["max_evaluations"] = evaluations["search"]
         # The searches FI's time fitted, when it compared more alternatives than that: run.py searches the same ones.

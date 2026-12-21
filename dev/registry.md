@@ -345,6 +345,23 @@ same PR that adds, splits or renames one.
   `with_fi_record` (FI's numbers added to the analysis's RESULT_JSON as `fi_search`, the check's under `fi_search.check`, with `replaces_search_best` / `reference` / `objective_search` / `improvement_search` when the check reported another design),
   `searches_itself` (an optimiser in the simulation's code: a warning). `Engine._node_execute` calls
   `_stop_if_the_search_cannot_start` too.
+- `core/optimise_search.py::picked_value` / `picked_kind` / `picked_words` / `picked_note` / `picked_shared` /
+  `record_picked` / `error_names` / `objective_exact` / `z_simultaneous` — what a searched value was picked among. `error_names(protocol)`
+  is the objective's own error (`<objective>_error`, asked for in `engine_base._SEARCH_PROTOCOL` unless the plan declares
+  the objective exact or declares a result of that name itself; listed by `skeleton.required_names`; `picked_value`,
+  `scan_rows` and `best_design(errors=)` read it as an error only under that kept name), kept in every ledger row through `compare` / `search` /
+  `_Search`'s `keep` (recorded, never watched; `core/optimise.py::run_search`, `_mean_values(errors=)` and `scan_rows`
+  give a mean over runs the error of that mean; `code/run.py` keeps it too via study.json `keep`). `best_design` stores
+  `picked_value` (count, distinct values, the picked row's error, `of`, `exact`) on `best` and on each
+  `compared.levels[i].best`; `picked_words` is the one rule for the words ("the largest of N evaluations at the search's
+  settings, which can sit above its design's own value; one evaluation's standard error e"), used by the record's `says`,
+  `optimise.summary_lines`, `best_design_report.section` / `summary_line` (`picked_facts`, which falls back to the
+  sha-checked ledger for an older record through `record_picked`, the rule `summary_lines(rows=, exact=, error=)` follows
+  for a search `run_search` uses again, and `_again`, whether the check evaluated that same design again: "see its
+  rows" only for the design the check reports when it is the search's pick; any other design whose value the check's
+  record holds (the pick's `candidates` entry or the check's `baseline` when the pick is the baseline, an
+  alternative's `alternatives` entry) gets that value on its line at
+  the level it has; "not evaluated again" only when the record holds none).
 - `core/best_design_report.py` — what a search for the best design hands over: `section` / `for_paper` (the paper's
   "Best design found" section from `results/best_design.json` and `needs/OPTIMUM_CHECK.json`; its "Alternatives
   compared" list gives two or more alternatives not searched for the same reason one counted line that points to

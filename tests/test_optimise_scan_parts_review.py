@@ -66,7 +66,7 @@ def test_code_run_py_scans_the_parts_and_gives_each_cell_what_it_goes_through(tm
 
     namespace["run_trials"] = fake_run_trials
     fake = types.ModuleType("fi_search")
-    fake.scan_rows = lambda summary, blk: []
+    fake.scan_rows = lambda summary, blk, **kw: []
     fake.design_from = lambda summary, rec, blk, results, **kw: summary
     fake.run_sync = lambda blk, evaluate, **kw: (kw["scan_step"](osearch.scan_grid(blk)), {"rows": [{"status": "ok"}]})[1]
     fake.best_design = lambda outcome, blk, **kw: {"says": "done"}

@@ -2053,6 +2053,11 @@ the record. The rules above still hold, with these differences:
   child process the function starts inherits the variable, so it sees the kind of the call that started it.
 - The returned dict holds the objective and every constrained quantity, under the exact names the plan gives them
   (`objective.quantity`, each `constraints[].quantity`), plus anything else the analysis wants.
+- Unless the plan declares the objective's metric `exact: true`, or the plan declares a result of that name itself, the
+  returned dict also holds the objective's standard error for this one call under `<objective.quantity>_error` (the
+  error of its Monte Carlo or sampling estimate, or of its numerical approximation): FI keeps it with each design in its
+  record, because the search's best value is picked among many such values. Never write 0 for it unless the value has no
+  error at all.
 - simulate.py never searches, optimises or loops over designs itself (no `scipy.optimize`, no Optuna, no grid of
   designs): one call computes one design.
 - experiment.py does not read `FI_TRIALS` for the search. It reads FI's record: `json.load(open(os.environ["FI_BEST_DESIGN"]))`
