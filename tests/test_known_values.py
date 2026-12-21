@@ -1119,3 +1119,308 @@ def test_a_plan_that_wrote_the_shortfall_itself_is_not_wrapped_a_second_time() -
         assert filled["measure"] == expect and filled["expected"] == 0.0
         assert known_values.fill_checks({"protocol": {"oracles": [filled]}}, {"known_values": [kv]}, {})[
             "protocol"]["oracles"][0]["measure"] == expect, "applying it again changes nothing"
+
+
+# --- a plan's change may not hold a limit against its direction (against_direction) --------------------------------
+# The commission states a made-up drain rate as "at least 0.5" (or "at most") at a case of ten cells. A rewrite of the
+# plan's checks that adds a cap, a point or a band on that quantity at that case would fail an honest value the
+# commission does not rule out; FI does not take it. The link from a check to the commission value is FI's own (the
+# commission-named check's case and quantity as FI fills it), never a number or a name that looks alike.
+
+TEN = {"n_cells": 10}
+
+
+def _limit(name: str = "drain rate floor", value: float = 0.5, bound: str = "at_least", tolerance: float = 0.005) -> dict[str, Any]:
+    return {"name": name, "value": value, "tolerance": tolerance, "bound": bound, "case": "ten cells",
+            "passage": f"the drain rate is {bound.replace('_', ' ')} {value}", "source": {"title": TITLE, "file": "tank_note.md"}}
+
+
+def _named(name: str, case: Any = None, measure: str = "drain_rate") -> dict[str, Any]:
+    """The plan's check named for a commission value: only its case and measure are the plan's."""
+    return {"name": name, "check": "the drain rate", "case": dict(case if case is not None else TEN), "measure": measure}
+
+
+def _own(name: str, measure: str, expected: float, tolerance: float, case: Any = None) -> dict[str, Any]:
+    return {"name": name, "kind": "special_case", "check": "the drain rate", "case": dict(case if case is not None else TEN),
+            "measure": measure, "expected": expected, "tolerance": tolerance, "reference": "derivation: a made-up bound"}
+
+
+def _refused(before: list[Any], after: list[Any], values: list[dict[str, Any]], record: Any = None) -> dict[str, Any]:
+    data = {"known_values": values}
+    loaded = [known_values.fill_checks({"protocol": {"oracles": checks}}, data, {}, record) for checks in (before, after)]
+    return known_values.against_direction(loaded[0], loaded[1], data, record)
+
+
+CAP = _own("rate not overestimated", "max(0, drain_rate - 0.51)", 0, 1e-6)
+
+
+@pytest.mark.parametrize("added", [
+    CAP,  # a cap 2% above the value
+    _own("rate equals the quoted figure", "drain_rate", 0.5, 1e-3),  # a point at the value
+    _own("rate in its band", "abs(drain_rate - 0.5)", 0, 0.02),  # a two-sided band
+    _own("rate ratio", "drain_rate / 0.5 - 1.02", 0, 0.01),  # a ratio form
+])
+def test_a_new_cap_point_or_band_on_an_at_least_value_at_its_case_is_not_taken(added: dict[str, Any]) -> None:
+    floor = _named("drain rate floor")
+    out = _refused([floor], [floor, added], [_limit()])
+    assert list(out) == [known_values._fold(added["name"])], out
+    entry = out[known_values._fold(added["name"])]
+    assert entry["known_value"] == "drain rate floor" and entry["quantity"] == "drain_rate" and entry["bound"] == "at_least"
+    assert entry["probe"] > 0.5 and entry["earlier"] is None
+
+
+def test_the_mirror_a_new_floor_just_under_an_at_most_value_is_not_taken() -> None:
+    ceiling = _named("drain rate ceiling")
+    floor = _own("rate not underestimated", "max(0, 0.49 - drain_rate)", 0, 1e-6)
+    out = _refused([ceiling], [ceiling, floor], [_limit("drain rate ceiling", bound="at_most")])
+    assert list(out) == ["rate not underestimated"] and out["rate not underestimated"]["probe"] < 0.5
+
+
+def test_a_cap_at_the_case_the_rewrite_moved_the_commission_check_to_is_not_taken() -> None:
+    moved = {"n_cells": 20}
+    before, after = [_named("drain rate floor")], [_named("drain rate floor", moved), _own("cap", "max(0, drain_rate - 0.51)", 0, 1e-6, moved)]
+    assert list(_refused(before, after, [_limit()])) == ["cap"]
+    # without the move the same cap at another case holds nothing the commission states there
+    assert _refused(before, [before[0], after[1]], [_limit()]) == {}
+
+
+@pytest.mark.parametrize("added", [
+    _own("tighter floor", "max(0, 0.505 - drain_rate)", 0, 1e-6),  # on the commission's side: never against it
+    _own("rate gap", "max(0, drain_rate - other_rate)", 0, 1e-6),  # a measure of two names
+    _own("far cap", "max(0, drain_rate - 0.65)", 0, 1e-6),  # 1.3 times the value: beyond the probes
+    _own("farther cap", "max(0, drain_rate - 0.8)", 0, 1e-6),  # 1.6 times the value
+    _own("no numbers", "max(0, drain_rate - 0.51)", None, None),  # nothing to judge by
+])
+def test_a_check_on_the_commissions_side_beyond_the_probes_or_not_on_the_quantity_alone_is_taken(added: dict[str, Any]) -> None:
+    floor = _named("drain rate floor")
+    if added["expected"] is None:
+        added = {k: v for k, v in added.items() if k not in ("expected", "tolerance")}
+    assert _refused([floor], [floor, added], [_limit()]) == {}
+
+
+def test_without_a_link_from_fis_own_records_the_rule_is_silent() -> None:
+    # a bare commission entry (no case or measure), an equal-type value, and no commission value at all
+    assert _refused(["drain rate floor"], ["drain rate floor", CAP], [_limit()]) == {}
+    floor = _named("drain rate floor")
+    equal = {k: v for k, v in _limit().items() if k != "bound"}
+    assert _refused([floor], [floor, CAP], [equal]) == {}
+    assert _refused([floor], [floor, CAP], []) == {}
+    # the known positive on the same plan
+    assert list(_refused([floor], [floor, CAP], [_limit()])) == ["rate not overestimated"]
+
+
+def test_a_check_that_holds_the_commissions_own_range_is_taken() -> None:
+    """Every commission value on the same quantity and case decides what an honest value is: a ceiling or a band the
+    commission states itself is never refused through the floor."""
+    floor, ceiling = _named("drain rate floor"), _named("drain rate ceiling")
+    wide = [_limit(), _limit("drain rate ceiling", 0.7, "at_most")]
+    for added in (_own("under the ceiling", "max(0, drain_rate - 0.7)", 0, 1e-9),
+                  _own("inside the range", "abs(drain_rate - 0.6)", 0, 0.1)):
+        assert _refused([floor, ceiling], [floor, ceiling, added], wide) == {}, added["name"]
+        assert _refused([floor, ceiling], [floor, ceiling, {**added, "measure": "max(0, 0.5 - drain_rate)"}], wide) == {}
+    narrow = [_limit(), _limit("drain rate ceiling", 0.52, "at_most")]
+    restated = _own("under the ceiling", "max(0, drain_rate - 0.52)", 0, 1e-9)
+    assert _refused([floor, ceiling], [floor, ceiling, restated], narrow) == {}
+    # the known positive: the same cap with no stated ceiling fails an honest 0.525
+    assert list(_refused([floor], [floor, restated], [_limit()])) == ["under the ceiling"]
+
+
+def test_a_changed_check_is_refused_only_when_it_is_more_against_the_direction_than_before() -> None:
+    floor = _named("drain rate floor")
+    point = _own("rate equals the quoted figure", "drain_rate", 0.5002, 1e-4)
+    band = {**point, "measure": "abs(drain_rate - 0.5)", "expected": 0, "tolerance": 0.03}
+    wide = {**band, "tolerance": 0.2}
+    assert _refused([floor, point], [floor, band], [_limit()]) == {}, "a wrong point loosened into a band is taken"
+    assert _refused([floor, point], [floor, wide], [_limit()]) == {}
+    tighter = {**band, "tolerance": 0.003}
+    out = _refused([floor, band], [floor, tighter], [_limit()])
+    assert list(out) == ["rate equals the quoted figure"] and out["rate equals the quoted figure"]["earlier"] is not None
+    right = _own("rate above the floor", "max(0, 0.5 - drain_rate)", 0, 1e-6)
+    assert list(_refused([floor, right], [floor, {**right, "measure": "max(0, drain_rate - 0.51)"}], [_limit()])) == [
+        "rate above the floor"], "a correct floor turned into a cap"
+
+
+def _construction_record(value: float) -> dict[str, Any]:
+    """FI's own computation of the floor's source construction gave ``value``."""
+    program = {"verdict": "match", "case_used": {"cells": 10},
+               "routes": [{"route": "formula", "value": value, "error": 0.0}, {"route": "definition", "value": value, "error": 0.0}]}
+    return {"values": [{"name": "drain rate floor", "value": 0.5, "tolerance": 0.005, "bound": "at_least",
+                        "verdict": "match", "programs": [program]}]}
+
+
+def test_a_point_fis_own_construction_value_passes_is_taken_and_one_it_fails_is_not() -> None:
+    floor = _named("drain rate floor")
+    record = _construction_record(0.53)
+    assert known_values.construction_value(record["values"][0])["value"] == 0.53
+    at_own = _own("rate equals the construction", "drain_rate", 0.53, 1e-3)
+    assert _refused([floor], [floor, at_own], [_limit()], record) == {}
+    at_floor = _own("rate equals the quoted figure", "drain_rate", 0.5, 1e-3)
+    assert list(_refused([floor], [floor, at_floor], [_limit()], record)) == ["rate equals the quoted figure"]
+
+
+def test_a_cap_at_a_natural_maximum_close_above_the_value_is_refused_a_known_cost() -> None:
+    """A fraction stated as at least 0.95 and capped at 1 (its natural maximum, 5% above) is refused: the probes reach
+    1.045. No ladder top separates this honest cap from a wrong one 2% to 10% above; it is a known false refusal."""
+    share = _named("kept share floor", measure="kept_share")
+    cap = _own("share at most one", "max(0, kept_share - 1)", 0, 1e-9)
+    assert list(_refused([share], [share, cap], [_limit("kept share floor", 0.95)])) == ["share at most one"]
+
+
+# --- the commission-named checks come through a rewrite of the checks by name (keep_by_name) ---------------------------
+
+
+def test_a_commission_named_check_the_rewrite_dropped_comes_back_whole() -> None:
+    data = {"known_values": [_limit()]}
+    floor, other = _named("drain rate floor"), _own("rate gap", "max(0, drain_rate - other_rate)", 0, 1e-6)
+    out, back = known_values.keep_by_name([floor, other], [other], data)
+    assert out == [other, floor] and back == ["drain rate floor"]
+
+
+def test_the_rewrite_may_change_a_commission_checks_case_and_measure_alone() -> None:
+    data = {"known_values": [_limit(), {k: v for k, v in _limit("drain rate at rest", 0.1).items() if k != "bound"}]}
+    floor, rest = _named("drain rate floor"), _named("drain rate at rest", measure="rest_rate")
+    moved = {**floor, "case": {"n_cells": 20}, "measure": "max(0.5 - drain_rate, 0)", "expected": 0.5002,
+             "tolerance": 2e-5, "check": "a point now", "bound": "at_most"}
+    point = {**floor, "measure": "abs(drain_rate - 0.5002)"}
+    rest_now = {**rest, "measure": "rest_rate * 2", "expected": 9}
+    out, back = known_values.keep_by_name([floor, rest], [moved, rest_now], data)
+    assert back == []
+    assert out[0] == {**floor, "case": {"n_cells": 20}, "measure": "max(0.5 - drain_rate, 0)"}, "a shortfall form is its quantity"
+    assert out[1] == {**rest, "measure": "rest_rate * 2"}, "a value to equal takes any measure"
+    out, _back = known_values.keep_by_name([floor], [point], data)
+    assert out == [floor], "a limit's measure that holds a number of its own keeps the earlier measure"
+    assert known_values.keep_by_name([floor], [floor], {"known_values": []}) == ([floor], [])
+
+
+def test_a_zero_or_negative_limit_and_a_relative_tolerance_are_probed_the_same_way() -> None:
+    # a floor at 0: the probes step by ten of the commission's tolerances (0.001 -> up to 0.002 past the floor)
+    zero = _named("drain rate floor")
+    assert list(_refused([zero], [zero, _own("cap", "max(0, drain_rate - 0.0003)", 0, 1e-9)],
+                         [_limit(value=0.0, tolerance=0.001)])) == ["cap"]
+    assert _refused([zero], [zero, _own("far cap", "max(0, drain_rate - 0.01)", 0, 1e-9)],
+                    [_limit(value=0.0, tolerance=0.001)]) == {}
+    # a negative floor: an honest value lies above it, toward zero
+    negative = [_limit(value=-0.5)]
+    assert list(_refused([zero], [zero, _own("cap", "max(0, drain_rate + 0.49)", 0, 1e-9)], negative)) == ["cap"]
+    assert _refused([zero], [zero, _own("floor", "max(0, -0.51 - drain_rate)", 0, 1e-9)], negative) == {}
+    # a relative tolerance is read as FI reads it: 0.4% of 0.5 fails 0.505; 20% of 0.55 holds every probe
+    assert list(_refused([zero], [zero, {**_own("point", "drain_rate", 0.5, 0.002), "tolerance_mode": "relative"}],
+                         [_limit()])) == ["point"]
+    assert _refused([zero], [zero, {**_own("band", "drain_rate", 0.55, 0.2), "tolerance_mode": "relative"}],
+                    [_limit()]) == {}
+
+
+def test_a_cap_given_only_by_its_formula_or_whose_formula_disagrees_is_judged_by_the_formulas_number() -> None:
+    """FI writes the number a check's own ``expected_formula`` gives over a typed one that disagrees, before anything runs,
+    and puts it back over one a rewrite moved off it; the rule judges what FI will judge, not only the typed number."""
+    floor = _named("drain rate floor")
+    by_formula = {k: v for k, v in _own("cap by formula", "max(0, drain_rate - 0.51)", 0, 1e-6).items() if k != "expected"}
+    by_formula["expected_formula"] = "0"
+    assert list(_refused([floor], [floor, by_formula], [_limit()])) == ["cap by formula"]
+    # a band every honest value passes, whose own formula gives a point that fails 0.55 (the earlier version is wide)
+    wide = {**_own("rate near usual", "drain_rate", 0.5, 0.2), "expected_formula": "0.5"}
+    moved = {**wide, "expected": 0.5525, "tolerance": 0.0476}
+    assert list(_refused([floor, wide], [floor, moved], [_limit()])) == ["rate near usual"]
+    # the known negative: the same band with a formula that agrees with it is taken
+    assert _refused([floor, wide], [floor, {**moved, "expected_formula": "0.5525"}], [_limit()]) == {}
+
+
+def test_a_cap_on_the_quantity_the_rewrite_renamed_the_commission_check_to_is_not_taken() -> None:
+    """The rewrite measures the commission check by another name at the same case and caps that name: the link of the
+    renamed quantity counts as well as the earlier one (one link per known value, case and quantity)."""
+    before = [_named("drain rate floor")]
+    after = [_named("drain rate floor", measure="outflow_rate"), _own("outflow cap", "max(0, outflow_rate - 0.51)", 0, 1e-6)]
+    out = _refused(before, after, [_limit()])
+    assert list(out) == ["outflow cap"] and out["outflow cap"]["quantity"] == "outflow_rate"
+    # the known negative: a floor on the renamed quantity is on the commission's side
+    assert _refused(before, [after[0], _own("outflow floor", "max(0, 0.5 - outflow_rate)", 0, 1e-6)], [_limit()]) == {}
+
+
+def test_a_case_typed_with_a_float_is_the_same_case() -> None:
+    """``{n_cells: 10.0}`` names the same setting as the commission check's ``{n_cells: 10}`` (as FI's judging reads a
+    case); a flag typed ``True`` is not the number 1."""
+    floor = _named("drain rate floor")
+    cap = _own("cap", "max(0, drain_rate - 0.51)", 0, 1e-6, case={"n_cells": 10.0})
+    assert list(_refused([floor], [floor, cap], [_limit()])) == ["cap"]
+    flagged = _named("drain rate floor", case={"n_cells": 10, "closed": 1})
+    other = _own("cap", "max(0, drain_rate - 0.51)", 0, 1e-6, case={"n_cells": 10, "closed": True})
+    assert _refused([flagged], [flagged, other], [_limit()]) == {}
+
+
+@pytest.mark.parametrize("measure", ["drain_rate", "mean(drain_rate)"])
+def test_a_cap_over_the_trials_is_probed_with_every_trial_at_the_honest_value(measure: str) -> None:
+    """FI judges ``mean()`` over the trials of a run; an honest value in every trial makes the mean that value. A cap
+    taken over the trials is refused like a cap on one run, and a commission check that itself measures ``mean(q)``
+    links its quantity ``q``."""
+    floor = _named("drain rate floor", measure=measure)
+    for cap in (_own("mean cap", "max(0, mean(drain_rate) - 0.51)", 0, 1e-6), CAP):
+        assert list(_refused([floor], [floor, cap], [_limit()])) == [known_values._fold(cap["name"])], (measure, cap)
+    # the known negative: a floor over the trials is on the commission's side
+    assert _refused([floor], [floor, _own("mean floor", "max(0, 0.5 - mean(drain_rate))", 0, 1e-6)], [_limit()]) == {}
+
+
+def test_a_commission_check_of_a_value_to_equal_that_fails_at_that_value_is_not_kept_by_its_name() -> None:
+    """A value to equal (no bound) whose check the plan wrote as a shortfall, ``max(0, 0.5 - mean(drain_rate))``, gives 0
+    at the value while FI holds it to 0.5: it fails every value, an honest one too. A rewrite that drops it or names it
+    bare is taken as it came (FI then writes the commission's check bare); a check FI can pass at its value comes back."""
+    equal = {k: v for k, v in _limit("drain rate value").items() if k != "bound"}
+    data = {"known_values": [equal]}
+    broken = _named("drain rate value", measure="max(0, 0.5 - mean(drain_rate))")
+    assert known_values.keep_by_name([broken], [], data) == ([], [])
+    assert known_values.keep_by_name([broken], ["drain rate value"], data) == (["drain rate value"], [])
+    # the known positives: a measure of the quantity itself, and a one-sided measure of a value 0 it passes at 0
+    plain = _named("drain rate value", measure="mean(drain_rate)")
+    assert known_values.keep_by_name([plain], [], data) == ([plain], ["drain rate value"])
+    zero = {**equal, "value": 0.0, "tolerance": 0.001}
+    leak = _named("drain rate value", measure="max(0, drain_rate)")
+    assert known_values.keep_by_name([leak], [], {"known_values": [zero]}) == ([leak], ["drain rate value"])
+
+
+def test_a_formula_that_names_a_fixed_setting_of_the_plan_is_read_with_that_setting() -> None:
+    """FI computes an ``expected_formula`` with the plan's fixed settings (its constants, a grid value given once) for a
+    name the check's case does not set; the rule reads the formula the same way."""
+    data = {"known_values": [_limit()]}
+
+    def design(checks: list[Any]) -> dict[str, Any]:
+        return known_values.fill_checks({"protocol": {"oracles": checks, "constants": {"usual_rate": 0.5}}}, data, {})
+
+    floor = _named("drain rate floor")
+    wide = {**_own("rate near usual", "drain_rate", 0.5, 0.2), "expected_formula": "usual_rate"}
+    moved = {**wide, "expected": 0.5525, "tolerance": 0.0476}
+    assert list(known_values.against_direction(design([floor, wide]), design([floor, moved]), data)) == ["rate near usual"]
+    agrees = {**moved, "expected_formula": "usual_rate + 0.0525"}
+    assert known_values.against_direction(design([floor, wide]), design([floor, agrees]), data) == {}
+
+
+@pytest.mark.parametrize("measure", ["max(0, drain_rate - 0.51)", "abs(drain_rate - 0.5)", "max(0, 0.51 - drain_rate)"])
+def test_a_commission_check_the_change_measures_against_its_direction_is_not_taken(measure: str) -> None:
+    """A change may give the commission-named check itself a measure that FI's fill then holds to the limit against its
+    direction (a cap just above the floor, a band around it, a floor of its own above it): an honest value fails it, so it
+    is refused like any other check, and its earlier version is what stays."""
+    floor = _named("drain rate floor")
+    out = _refused([floor], [{**floor, "measure": measure}], [_limit()])
+    assert list(out) == ["drain rate floor"], out
+    assert out["drain rate floor"]["earlier"] is not None and out["drain rate floor"]["probe"] > 0.5
+
+
+@pytest.mark.parametrize("change", [{"case": {"n_cells": 20}}, {"measure": "outflow_rate"}, {"measure": "mean(drain_rate)"},
+                                    {"measure": "max(0, 0.5 - drain_rate)"}, {"case": {"n_cells": 20}, "measure": "outflow_rate"}])
+def test_a_commission_check_moved_or_measured_by_its_quantity_alone_is_taken(change: dict[str, Any]) -> None:
+    floor = _named("drain rate floor")
+    assert _refused([floor], [{**floor, **change}], [_limit()]) == {}
+    ceiling = _named("drain rate ceiling")
+    assert _refused([ceiling], [{**ceiling, **change}], [_limit("drain rate ceiling", bound="at_most")]) == {}
+
+
+def test_a_commission_check_is_judged_only_by_its_own_value() -> None:
+    """A value to equal on the same quantity at the same case is a point the commission states itself: its check is never
+    refused through the floor's link. The floor's own check moved to another case is taken with FI's record too."""
+    floor, usual = _named("drain rate floor"), _named("drain rate usual", measure="mean(drain_rate)")
+    equal = {k: v for k, v in _limit("drain rate usual", 0.52).items() if k != "bound"}
+    assert _refused([floor, usual], [floor, {**usual, "measure": "drain_rate"}], [_limit(), equal]) == {}
+    # the known positive on the same plan: the floor's own check turned into a cap
+    assert list(_refused([floor, usual], [{**floor, "measure": "max(0, drain_rate - 0.51)"}, usual], [_limit(), equal])) == [
+        "drain rate floor"]
+    record = _construction_record(0.53)
+    moved = _named("drain rate floor", {"n_cells": 20})
+    assert _refused([floor], [moved], [_limit()], record) == {}

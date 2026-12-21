@@ -16,6 +16,8 @@ from .engine_base import (  # noqa: F401
     _script_reads_replicate_seed, _skeleton, _split_run, _stop_power, _trial_runner, _unseeded_rng_calls,
     _unseeded_rng_directive, _with_newline, asyncio, hashlib, json, re, shutil, unseeded_rng_calls,
 )
+from . import commission as _commission
+from . import known_values as _known_values
 
 
 class ImproveStageMixin:
@@ -1361,12 +1363,16 @@ class ImproveStageMixin:
         # model's equations are asked for; the tolerance guards below still hold what comes back.
         scope = _plan_scope.PartScope(
             parts=("oracles", "criteria"), inside={"model": ("equations",)} if equations else {})
+        self._direction_refused = []
         try:
             await self.revise_plan(request, by="engine", scope=scope, note="the plan's checks changed on FI's request")
         except _ModelAnswerProblem:
             raise
         except Exception as e:  # noqa: BLE001 -- a request that got no usable answer leaves the plan as it was
             return f"the plan could not be rewritten ({str(e)[:200] or type(e).__name__})"
+        # What the merge did not take because it held a commission limit against its direction: said again in the plan
+        # written below, which keeps the prose of the plan as it was before the request.
+        direction_lines = [f"- {r['note']}" for r in self._direction_refused or [] if r.get("note")]
         after_text = path.read_text(encoding="utf-8")
         before, after = _plan.raw_design_block(before_text), _plan.raw_design_block(after_text)
         if before is None or after is None:
@@ -1380,6 +1386,14 @@ class ImproveStageMixin:
         def named(items: list[Any]) -> dict[str, Any]:
             return {str(o.get("name") if isinstance(o, dict) else o).strip(): o for o in items}
 
+        # Every check named for a commission value comes through by its name: the rewrite may change only its case and
+        # its measure (core/known_values.py ``keep_by_name``), and one it dropped comes back whole.
+        staged = _commission.staged_path(self.quest_root)
+        try:
+            data = _commission.read(staged) if staged.is_file() else {}
+        except _commission.CommissionRefused:
+            data = {}
+        new_list, back = _known_values.keep_by_name(part(before, "oracles"), part(after, "oracles"), data)
         old_checks, new_checks = named(part(before, "oracles")), named(part(after, "oracles"))
         # The checks that changed (added, removed, renamed or edited): a criterion that reads one of them may change
         # with it (its number changed meaning); every other criterion stays as it was.
@@ -1403,10 +1417,23 @@ class ImproveStageMixin:
                 criteria.append(old)
         seen = {key(c) for c in criteria}
         criteria += [c for k, c in old_criteria.items() if k not in seen and not reads_touched(c)]
+        # A commission-named check the rewrite dropped came back whole: the plan's criteria that read it come back with
+        # it, while the plan still has room for them (``core.criteria.MAX``; one more would make the plan unreadable).
+        returned = {_known_values._fold(n) for n in back}
+        for k, c in old_criteria.items():
+            if k not in {key(x) for x in criteria} and isinstance(c, dict) and _known_values._fold(c.get("oracle")) in returned:
+                if len(criteria) < _criteria.MAX:
+                    criteria.append(c)
+                    continue
+                line = (f"The check {str(c.get('oracle')).strip()!r} the change dropped was put back, as the commission names "
+                        f"it, but its criterion {str(c.get('name')).strip()!r} was not put back: the plan already has "
+                        f"{_criteria.MAX} criteria, the most it may have.")
+                self._log.warning("[oracle] %s", line)
+                direction_lines.append(f"- {line}")
 
         def keep(block: dict[str, Any]) -> dict[str, Any]:
             protocol = dict(block.get("protocol") or {})
-            protocol["oracles"] = part(after, "oracles")
+            protocol["oracles"] = list(new_list)
             if isolation and not equations:
                 # A case or a measure was objected to: no tolerance loosens and no `expected` is written by hand.
                 protocol["oracles"] = _review.never_looser(part(before, "oracles"), protocol["oracles"], keep_expected=True)
@@ -1428,7 +1455,13 @@ class ImproveStageMixin:
         kept = _plan.edit_design_block(before_text, keep)
         if kept is None:
             return ""
-        kept = _plan.refresh_model_section(kept)
+        kept = _plan.add_to_section(_plan.refresh_model_section(kept), _forms.HEADING, direction_lines)
+        # The checks about to be written are judged again against the plan before the request: what FI did after the
+        # merge (a commission check kept by its name, no tolerance loosened, no expected value written by hand) can
+        # turn a check the merge took into one that holds a commission limit against its direction.
+        merged_refused = len(self._direction_refused or [])
+        kept = self._keep_limits_direction(before_text, kept)
+        refused_again = list((self._direction_refused or [])[merged_refused:])
         if _plan.raw_design_block(kept) != after or _plan.parse(kept).design is None:
             self._log.warning("[oracle] the plan's rewrite changed more than the checks; only the checks were kept")
         if _plan.parse(kept).design is None:
@@ -1439,6 +1472,7 @@ class ImproveStageMixin:
             return "the plan's rewrite of the checks could not be read"
         path.write_text(kept, encoding="utf-8")
         _plan.record_version(self.quest_root, kept, by="engine", note="the plan's changes to its checks")
+        self._record_direction_refused(refused_again)
         self._put_back_moved_expected(old_checks)
         return ""
 
