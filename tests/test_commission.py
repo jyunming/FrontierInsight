@@ -1612,7 +1612,8 @@ async def test_a_source_with_no_known_value_is_read_and_can_be_cited(tmp_path: P
 
 
 def test_a_file_given_twice_is_one_source(tmp_path: Path) -> None:
-    order = _commission(tmp_path, sources=[{"title": "The same note again", "file": "tank_note.md"}])
+    order = _commission(tmp_path, sources=[{"title": "The same note again", "file": "tank_note.md"},
+                                           {"title": "And again", "file": "./tank_note.md"}])
     data = commission.read(order)
     assert commission.problems(order) == [] and list(commission.staged_names(data)) == ["tank_note.md"]
     entry = {"metadata": {"source": "user_supplied", "path": "inputs/papers/tank_note.md"}}

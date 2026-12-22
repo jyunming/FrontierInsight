@@ -162,16 +162,23 @@ def _source_form(src: dict[str, Any], who: str) -> list[str]:
 def sources_of(data: dict[str, Any]) -> dict[str, dict[str, Any]]:
     """Each source file the commission gives -> its source: those of the known values, then the ones it gives with no
     known value (``sources``). A file given twice is one source, as the last known value that names it says, else as
-    ``sources`` gives it first."""
+    ``sources`` gives it first; ``paper.md`` and ``./paper.md`` are one file there."""
     out: dict[str, dict[str, Any]] = {}
     for kv in data.get("known_values") or []:
         src = kv.get("source") if isinstance(kv, dict) else None
         if isinstance(src, dict) and str(src.get("file") or ""):
             out[str(src["file"])] = src
+    given = {_same_file(raw) for raw in out}
     for src in data.get("sources") or []:
-        if isinstance(src, dict) and str(src.get("file") or ""):
-            out.setdefault(str(src["file"]), src)
+        if isinstance(src, dict) and str(src.get("file") or "") and _same_file(str(src["file"])) not in given:
+            given.add(_same_file(str(src["file"])))
+            out[str(src["file"])] = src
     return out
+
+
+def _same_file(raw: str) -> str:
+    """One spelling for a path written in several ways (``./a.md``, ``x/../a.md``)."""
+    return os.path.normcase(os.path.normpath(os.path.expanduser(raw)))
 
 
 def form_problems(data: dict[str, Any]) -> list[str]:
