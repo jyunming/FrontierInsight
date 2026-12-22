@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from pathlib import Path
 
 from core import citation_support as cs
 
@@ -828,3 +829,17 @@ def test_a_supplied_source_is_whole_only_within_its_limit_and_a_found_source_nev
     assert not cs.Source("1", "Ponds", text, whole_limit=len(text) - 1).whole()
     assert not cs.Source("1", "Ponds", text).whole()  # a source FI found keeps its excerpt
     assert not cs.Source("1", "Ponds", "  ", whole_limit=100).whole()
+
+
+def test_a_work_fi_knows_through_another_source_is_shown_as_what_that_source_says_of_it() -> None:
+    text = ("Two outlets drain in step\n\nFI has not read this work. It is listed in the references of \"A tank note\". "
+            "The sentences that cite it there:\n- Hill and Moore (1990) proved that two outlets keep the level under "
+            "independent valves. (\"A tank note\")")
+    src = cs.Source(label="4", title="Two outlets drain in step", text=text, second_hand=True)
+    assert src.kind() == "what another source says of it"
+    said = cs.find_sites("Two outlets keep the level under independent valves [4].")[0]
+    assert cs.pre_problem(said, "4", src, cs.OwnNumbers()) == "", "the reader judges it on those sentences"
+    number = cs.find_sites("Two outlets keep the level within 0.37 metres [4].")[0]
+    assert "0.37" in cs.pre_problem(number, "4", src, cs.OwnNumbers()), "a number those sentences do not give is still refused"
+    prompt = (Path(__file__).parents[1] / "agents" / "citation_check.md").read_text(encoding="utf-8")
+    assert "`what another source says of it`" in prompt

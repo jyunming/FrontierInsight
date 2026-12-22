@@ -179,6 +179,12 @@ def _no_crossref_retraction_lookup(request, monkeypatch):
         return {i: ("", "the lookup is off in tests") for i, _m, _c in wanted}
 
     monkeypatch.setattr(_ret, "check_dois", offline)
+    if not request.module.__name__.endswith("test_named_works"):  # it answers with httpx.MockTransport too
+
+        async def no_records(dois, fields, transport=None):
+            return {}, "the lookup is off in tests"
+
+        monkeypatch.setattr(_ret, "records_of", no_records)
     monkeypatch.setattr(_ret, "_dois_for_own_papers", offline_titles)
 
 

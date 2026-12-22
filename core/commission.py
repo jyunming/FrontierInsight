@@ -282,6 +282,15 @@ def staged_path(quest_root: Path) -> Path:
     return Path(quest_root) / "inputs" / STAGED_NAME
 
 
+def words_of(data: dict[str, Any]) -> str:
+    """Every sentence the commission ``data`` says itself: its texts without its sources' own particulars and passages."""
+    from .breakdown import _strings
+
+    known = [{k: v for k, v in kv.items() if k not in ("source", "passage")} for kv in data.get("known_values") or []
+             if isinstance(kv, dict)]
+    return "\n".join(_strings({**{k: v for k, v in data.items() if k != "sources"}, "known_values": known}))
+
+
 def staged_names(data: dict[str, Any]) -> dict[str, str]:
     """Each source file -> its name in inputs/papers/, from the file's words alone: numbered when two share one (case
     aside), and never a name the papers reader skips (``engine_base._ingest_user_dropped_papers``: a leading "." or

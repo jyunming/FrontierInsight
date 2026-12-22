@@ -815,6 +815,13 @@ same PR that adds, splits or renames one.
   (`retracted` / `not_retracted` / `not_checked` / `no_doi`); `apply_to_claims` makes a claim grounded in a retracted
   source, and any sentence citing one, unsupported after the claim check; `summary_line` is the run.log line; `retracted_in_record` feeds the to-do card. Tests never reach
   Crossref: `tests/conftest.py` answers "not checked" outside `tests/test_retractions.py`. The `[retracted]` mark itself is added by `core/engine_base.py::_format_lit_header` and `_claim_source_block`.
+- `core/named_works.py` — the works a commission names that its sources cite: `entries_for` reads the DOIs in the sources'
+  reference lists (`listed_dois`), asks Crossref for them (`retractions.records_of`), keeps those whose authors
+  `commission.words_of` names (`name_stretches`; two works the same words fit are both left out) and gives each an entry
+  holding what the source says of it (`sentences_about`; none to show: left out). At most 200 DOIs, 90 s. The paper's
+  References, the claim check's source block and the quality report say the work was not read (`reference_note`).
+  Called once by `IdeasStageMixin._works_the_commission_names` after `given_sources`; off with `knowledge.offline`. The
+  citation check shows such an entry as `what another source says of it` (`citation_support.Source.second_hand`).
 - `core/source_text.py` — retrieved text is data, not instructions. `fence` puts every block of retrieved text a
   prompt carries (the prior-work blocks `engine._format_lit` / `_format_lit_from_state`, analyze's title list, the
   claim check's sources, plan_criteria's search, figure captions
