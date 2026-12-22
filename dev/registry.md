@@ -206,10 +206,11 @@ same PR that adds, splits or renames one.
   `plan._numerical_settings`; each is a one-value setting of the grid): `settings` (levels and ratios, FI's rule from
   `optimisation_plan.check_levels`), `pick_cells` (where each headline result is lowest and highest, then spread),
   `judge` (headline results only, names compared by `criteria._key`; lost value, no effect, the study's value's distance to the finest level plus
-  `optimum_check.numerical_error` against the result's spread over the study), `run` (each setting once per level
+  `optimum_check.numerical_error` against the result's spread over the study), `run` (each setting once per level, or `STOCHASTIC_TRIALS` trials on the same seeds with random numbers,
   through `run_estimate._time_one`, outside FI's record, the settings beside each other under an
   `execution.SettingsGate`, each run from an `outside_run.OutsideExecutor(only_named=True)` copy with its own trial files, the time shared by what is left, a progress line per setting), `key` (the settings
-  judged), `write` / `read` (`needs/REFINEMENT_CHECK.json`), `lines` (a result with a number missing at a level is
+  judged), `judge_trials` (the same judgement for a simulation with random numbers: `STOCHASTIC_TRIALS` trials per level on
+  the same seeds, trial-by-trial differences give a standard error; converged / not converged / undecided), `write` / `read` (`needs/REFINEMENT_CHECK.json`), `lines` (a result with a number missing at a level is
   counted apart as "could not be shown converged", never "not converged"; its verdict is unchanged), `_facts` (the kind and
   header both the note and FI's sentence are built from: run again, with whether every headline result was shown
   converged; did not run; could not run any setting; or no record for the code and settings that ran, by

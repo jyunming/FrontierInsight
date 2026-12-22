@@ -20,8 +20,12 @@ others at the study's values, through the same harness the run used, and judges 
   :data:`DEFAULT_TOLERANCE`. Only the headline results are judged (for a search, what it optimises and what limits it);
   the others count only for whether the refinement changed anything.
 
-Only a deterministic simulation (``run_cell``) is judged: with random numbers the levels differ by noise as well, and
-that is not told apart here (the record says it was not judged, and that is a gap). The record
+A simulation with random numbers (``run_trial``) is run at each level with the same few trials (:data:`STOCHASTIC_TRIALS`),
+trial ``t`` on the same seed at every level, so what differs between levels is the setting and not the draw. Each result
+is judged on the level means as above, and the trial-by-trial differences between the study's level and the finest give
+the noise left in that gap (its 95% margin, from the t value for that many trials): converged when the error stays within
+the tolerance even with that margin added, not converged when it exceeds it even with the margin taken off, else it could not be told from
+noise (a gap too). The record
 (``needs/REFINEMENT_CHECK.json``) keeps the hash of the code it ran and a key of the settings it judged (:func:`key`); a
 setting not converged, a refinement that changed nothing, a setting run again only in part or not at all are gaps in the
 evidence (:func:`evidence_gaps`). It never stops the quest.
@@ -33,6 +37,7 @@ import asyncio
 import hashlib
 import json
 import math
+import statistics
 import time
 from pathlib import Path
 from typing import Any, Callable
@@ -40,12 +45,14 @@ from typing import Any, Callable
 from . import best_design_report as _best_report
 from . import criteria as _criteria
 from . import execution as _execution
+from . import frozen_protocol as _frozen
 from . import hidden_check as _hidden
 from . import optimise as _optimise
 from . import in_run as _in_run
 from . import optimisation_plan as _optim
 from . import optimum_check as _optimum
 from . import outside_run as _outside
+from . import stats as _stats
 from . import trial_runner as _trial_runner
 
 RECORD = "needs/REFINEMENT_CHECK.json"
@@ -54,13 +61,15 @@ MAX_CELLS = 8
 #: A result is converged when its numerical error is at most this share of its spread over the study, unless the plan
 #: gives its own ``tolerance``.
 DEFAULT_TOLERANCE = 0.05
+#: The trials a simulation with random numbers runs at each level, each on the same seed at every level.
+STOCHASTIC_TRIALS = 4
 #: The study's check, by one name in every line FI writes of it (the writer's note, FI's sentence in the Run paragraph,
 #: the record's lines, the evidence gaps): a search's best design has a check at finer settings of its own
 #: (core/optimum_check.py), and a second name for this one read as a third check.
 STUDY_CHECK = "FI's check of the study's results at finer numerical settings"
 #: The same, with what it runs again, in the record's own lines.
 CHECK_NAME = f"{STUDY_CHECK} (up to {MAX_CELLS} of its settings run again at finer values)"
-#: Why a simulation with random numbers is not judged, as :func:`run` records it.
+#: Why an older FI did not judge a simulation with random numbers, as its records say it (FI now runs those too).
 NOT_JUDGED_WHY = ("the simulation uses random numbers: the levels would differ by noise as well, and FI does not tell the "
                   "two apart here")
 
@@ -154,8 +163,12 @@ def pick_cells(cells: list[dict[str, Any]], names: set[str], most: int = MAX_CEL
         if scored:
             add(min(scored, key=lambda s: s[0])[1])
             add(max(scored, key=lambda s: s[0])[1])
-    step = max(1, len(runs) // max(1, most))
-    for c in runs[::step]:
+    # Spread over the settings that measured a headline result: a setting of a part of the study that never returns one
+    # (another kind of run) would judge nothing and read as a result lost.
+    measured = [c for c in runs if any(_mean(m) is not None for n, m in (c.get("metrics") or {}).items() if n in wanted)]
+    spread_over = measured or runs
+    step = max(1, len(spread_over) // max(1, most))
+    for c in spread_over[::step]:
         add(c["cell"])
     return picked
 
@@ -190,11 +203,26 @@ def _flat(values: dict[str, Any]) -> dict[str, float]:
     return out
 
 
+def measured_at(cells: list[dict[str, Any]]) -> dict[str, set[str]]:
+    """``{setting (its key): the results the study's own runs gave a number of there}``, named as :func:`_flat` names them. A
+    result the study has no number of at a setting (it does not exist there, or no run reached it) has nothing the paper
+    prints there, so nothing is lost when the runs at finer values give none either."""
+    out: dict[str, set[str]] = {}
+    for c in cells:
+        if not isinstance(c, dict) or not isinstance(c.get("cell"), dict):
+            continue
+        level = c.get("level") if isinstance(c.get("level"), dict) else {}
+        here = out.setdefault(_trial_runner.cell_key({k: v for k, v in c["cell"].items() if k not in level}), set())
+        here |= {_result_name(level, name) for name, metric in (c.get("metrics") or {}).items() if _mean(metric) is not None}
+    return out
+
+
 def judge(setting: dict[str, Any], runs: dict[str, list[dict[str, float]]], spread: dict[str, float],
-          names: set[str] | None = None) -> dict[str, Any]:
+          names: set[str] | None = None, had: dict[str, set[str]] | None = None) -> dict[str, Any]:
     """The verdict on one numerical setting. ``runs``: for each setting run again (by its key), what each level returned
     (the study's value first). ``spread``: each result's spread over the study. ``names``: the headline results, the
-    only ones judged (every result when none is named); every result counts for whether anything changed."""
+    only ones judged (every result when none is named); every result counts for whether anything changed. ``had``:
+    :func:`measured_at`; a result the study has no number of at a setting is not lost there."""
     results: list[dict[str, Any]] = []
     changed = False
     returned = {n for levels in runs.values() for level in levels for n in level}
@@ -206,14 +234,14 @@ def judge(setting: dict[str, Any], runs: dict[str, list[dict[str, float]]], spre
         if expected and not any(_judged(n, names or set()) for level in levels for n in level):
             # No headline number at any level (the levels returned nothing, or only other results): adding nothing
             # would let the others carry the verdict, so each expected headline result is lost for this setting.
-            for name in expected:
+            for name in (n for n in expected if _expected_at(n, cell_key, had)):
                 results.append({"setting": cell_key, "result": name, "values": [None] * len(levels), "status": "lost",
                                 "how": f"the setting returned no `{name}` at any level"})
         for name in sorted({n for level in levels for n in level}):
             values = [level.get(name) for level in levels]
             finite = [v is not None and math.isfinite(v) for v in values]
             if not any(finite):
-                if _judged(name, names or set()):  # a headline result with no number at any level is not judged, never passed
+                if _judged(name, names or set()) and _expected_at(name, cell_key, had):  # a headline result with no number at any level is not judged, never passed
                     results.append({"setting": cell_key, "result": name, "values": values, "status": "lost",
                                     "how": "it has no number at any level"})
                 continue
@@ -251,6 +279,101 @@ def judge(setting: dict[str, Any], runs: dict[str, list[dict[str, float]]], spre
             "worst": max(results, key=lambda r: (r["status"] != "converged", r.get("share_of_spread") or 0.0))}
 
 
+def _noise(r: dict[str, Any]) -> float | None:
+    """The 95% margin of the change a result's paired trials show (its standard error times the t value for that many
+    trials: with 4 trials 3.18, not 2); ``None`` with fewer than two trials, which cannot tell a change from noise."""
+    se, trials = r.get("se"), r.get("trials", STOCHASTIC_TRIALS)
+    if not isinstance(se, (int, float)) or not isinstance(trials, int) or trials < 2:
+        return None
+    return _stats._t95(trials - 1) * float(se)
+
+
+def _expected_at(name: str, cell_key: str, had: dict[str, set[str]] | None) -> bool:
+    """Whether the study has a number of ``name`` at the setting, so that a run giving none has lost it; yes when the
+    study's record does not say."""
+    return not had or cell_key not in had or name in had[cell_key]
+
+
+def judge_trials(setting: dict[str, Any], runs: dict[str, list[list[dict[str, float]]]], spread: dict[str, float],
+                 names: set[str] | None = None, had: dict[str, set[str]] | None = None) -> dict[str, Any]:
+    """The verdict on one numerical setting of a simulation with random numbers. ``runs``: for each setting run again (by
+    its key), for each level (the study's value first) the trials' results, trial ``t`` on the same seed at every level,
+    so trial ``t`` is paired across levels. A result is judged on its mean over the trials at each level as :func:`judge`
+    judges it, and the trial-by-trial differences between the study's level and the finest give the standard error
+    (``se``) of that gap: ``converged`` when the error plus its 95% margin (:func:`_noise`) is within the tolerance,
+    ``not_converged`` when the error less that margin is beyond it, else ``undecided`` (told from noise by neither), as is
+    a result only one trial has. ``had``: as :func:`judge`."""
+    results: list[dict[str, Any]] = []
+    changed = False
+    returned = {n for levels in runs.values() for level in levels for trial in level for n in trial}
+    if names and not any(_judged(n, names) for n in returned | set(spread)):
+        names = set()
+    expected = sorted(n for n in returned | set(spread) if _judged(n, names or set()))
+    for cell_key, levels in runs.items():
+        if expected and not any(_judged(n, names or set()) for level in levels for trial in level for n in trial):
+            for name in (n for n in expected if _expected_at(n, cell_key, had)):
+                results.append({"setting": cell_key, "result": name, "values": [None] * len(levels), "status": "lost",
+                                "how": f"the setting returned no `{name}` at any level"})
+        for name in sorted({n for level in levels for trial in level for n in trial}):
+            per = [[trial.get(name) for trial in level] for level in levels]  # [level][trial]
+            flat = [v for level in per for v in level]
+            if not any(v is not None and math.isfinite(v) for v in flat):
+                if _judged(name, names or set()) and _expected_at(name, cell_key, had):
+                    results.append({"setting": cell_key, "result": name, "values": [None] * len(levels),
+                                    "status": "lost", "how": "it has no number at any level"})
+                continue
+            if any(len({json.dumps(level[t]) for level in per}) > 1 for t in range(min(len(level) for level in per))):
+                changed = True
+            if not _judged(name, names or set()):
+                continue
+            # A trial with no value at any level is one where the result does not exist (by its definition, as in the
+            # study): it is left out. A trial with a value at one level and none at another lost it to the setting.
+            def ok(v: float | None) -> bool:
+                return v is not None and math.isfinite(v)
+
+            count = min(len(level) for level in per)
+            if any(any(ok(level[t]) for level in per) and not all(ok(level[t]) for level in per) for t in range(count)):
+                results.append({"setting": cell_key, "result": name, "values": [None] * len(levels), "status": "lost",
+                                "how": "it has a value at one level and none at another"})
+                continue
+            kept = [t for t in range(count) if all(ok(level[t]) for level in per)]
+            per = [[level[t] for t in kept] for level in per]
+            values = [sum(level) / len(level) for level in per]
+            finest = _optimum.numerical_error(values, setting["ratios"])
+            error = None if finest.get("error") is None else abs(values[0] - values[-1]) + finest["error"]
+            diffs = [a - b for a, b in zip(per[0], per[-1])]
+            se = statistics.stdev(diffs) / math.sqrt(len(diffs)) if len(diffs) >= 2 else None
+            margin = _noise({"se": se, "trials": len(diffs)})
+            scale, against = spread.get(name) or 0.0, "spread"
+            if scale <= 1e-6 * max(abs(v) for v in values):
+                scale, against = abs(values[-1]), "value"
+            share = (error / scale) if error is not None and scale > 0 else None
+            allowed = setting["tolerance"] * scale
+            tiny = error is not None and error <= 1e-12 * (1.0 + abs(values[-1]))
+            if margin is None:
+                status = "undecided"
+            elif tiny or (error is not None and error + margin <= allowed):
+                status = "converged"
+            elif error is None or error - margin > allowed:
+                status = "not_converged"
+            else:
+                status = "undecided"
+            results.append({"setting": cell_key, "result": name, "values": values, "error": error, "se": se,
+                            "trials": len(diffs), "error_at_finest": finest.get("error"), "share_of_spread": share,
+                            "against": against, "how": finest.get("how"), "status": status})
+    if not results:
+        return {"verdict": "not_run", "results": [], "why": "no setting could be run again at the finer levels"}
+    if not changed and not any(r["status"] == "lost" for r in results):
+        return {"verdict": "no_effect", "results": results,
+                "why": "every result was the very same number in every trial at every level, on the same seeds: the "
+                       "refinement checked nothing (the code may not read this setting)"}
+    bad = [r for r in results if r["status"] not in ("converged", "undecided")]
+    verdict = ("not_converged" if bad else "undecided" if any(r["status"] == "undecided" for r in results)
+               else "converged")
+    return {"verdict": verdict, "results": results,
+            "worst": max(results, key=lambda r: (r["status"] != "converged", r.get("share_of_spread") or 0.0))}
+
+
 async def run(executor: Any, python: Path | str, quest_root: Path, protocol: dict[str, Any], *, deterministic: bool,
               timeout_s: int, env: dict[str, str] | None, thresholds: dict[str, Any] | None,
               in_each_run: dict[str, list[Any]] | None, names: set[str], at_once: int = 1,
@@ -264,14 +387,12 @@ async def run(executor: Any, python: Path | str, quest_root: Path, protocol: dic
     record: dict[str, Any] = {"code_sha256": _hidden.code_sha(quest_root), "key": key(protocol), "settings": {}}
     if not wanted:
         return {**record, "status": "none"}
-    if not deterministic:
-        return {**record, "status": "not_judged", "why": NOT_JUDGED_WHY}
     try:
         cells = json.loads((quest_root / "raw" / "trials.json").read_text(encoding="utf-8")).get("cells") or []
     except (OSError, ValueError, AttributeError):
         cells = []
     chosen = pick_cells(cells, names)
-    spread = spreads(cells)
+    spread, had = spreads(cells), measured_at(cells)
     # Each setting chosen is run at the study's level, then at each finer one (a level that fails ends that setting: a
     # finer one would cost more and could not be judged), and the settings run beside each other like the study's own
     # settings: ``at_once`` at a time, fewer when the computer's memory would not hold them (core/execution.py).
@@ -288,7 +409,7 @@ async def run(executor: Any, python: Path | str, quest_root: Path, protocol: dic
     left = sum(len(s["levels"]) for s in wanted.values()) * max(1, len(chosen))
     deadline = time.monotonic() + timeout_s
     jobs = [(name, k, cell) for name in wanted for k, cell in enumerate(chosen)]
-    got_by: dict[tuple[str, int], list[dict[str, float]]] = {}
+    got_by: dict[tuple[str, int], list[Any]] = {}
     failed_by: dict[tuple[str, int], str] = {}
     finished = 0
     started = time.monotonic()
@@ -296,7 +417,7 @@ async def run(executor: Any, python: Path | str, quest_root: Path, protocol: dic
     async def one(j: int, name: str, k: int, cell: dict[str, Any]) -> None:
         nonlocal left, finished
         setting = wanted[name]
-        got: list[dict[str, float]] = []
+        got: list[Any] = []
         for i, level in enumerate(setting["levels"]):
             probe, why = None, ""
             async with gate.slot():
@@ -311,19 +432,26 @@ async def run(executor: Any, python: Path | str, quest_root: Path, protocol: dic
                     each = max(5, min(int(remaining), int(remaining * max(1, lanes) / max(1, left + 1))))
                     try:
                         # Each run its own files (the name): runs beside each other would overwrite one another's.
+                        # With random numbers: the same trials at every level, trial t on the same seed (the seeds
+                        # come from the setting without the numerical setting being refined).
+                        more = {} if deterministic else {
+                            "seed_key": _trial_runner.cell_key({c: v for c, v in cell.items() if c != name}),
+                            "fixed_trials": STOCHASTIC_TRIALS}
                         probe, why = await _estimate._time_one(
-                            box, python, quest_root, "code/simulate.py", {**cell, name: level}, runs=1,
-                            deterministic=True, timeout_s=each, env=run_env, thresholds=thresholds,
-                            in_each_run=in_each_run, name=f"refine_{j}_{i}")
+                            box, python, quest_root, "code/simulate.py", {**cell, name: level},
+                            runs=1 if deterministic else STOCHASTIC_TRIALS,
+                            deterministic=deterministic, timeout_s=each, env=run_env, thresholds=thresholds,
+                            in_each_run=in_each_run, name=f"refine_{j}_{i}", **more)
                     except Exception as e:  # noqa: BLE001 -- one setting that could not be run is that setting's gap
                         probe, why = None, f"FI could not run it ({e!r})"
             if probe is not None:
                 gate.note(probe.peak_mb)
-            if probe is None or probe.at_least or not probe.trials:
+            if probe is None or probe.at_least or not probe.trials \
+                    or (not deterministic and len(probe.trials) < STOCHASTIC_TRIALS):
                 failed_by[(name, k)] = f"{_trial_runner.cell_key(cell)} at {name}={level}: {why or 'did not finish in time'}"
                 left -= len(setting["levels"]) - i - 1
                 break
-            got.append(_flat(probe.trials[0]))
+            got.append([_flat(t) for t in probe.trials] if not deterministic else _flat(probe.trials[0]))
         if len(got) == len(setting["levels"]):
             got_by[(name, k)] = got
         finished += 1
@@ -345,10 +473,11 @@ async def run(executor: Any, python: Path | str, quest_root: Path, protocol: dic
         # In the order the settings were chosen, whichever finished first.
         runs = {_trial_runner.cell_key(cell): got_by[(name, k)] for k, cell in enumerate(chosen) if (name, k) in got_by}
         failed = [failed_by[(name, k)] for k in range(len(chosen)) if (name, k) in failed_by]
-        verdict = judge(setting, runs, spread, names)
+        verdict = (judge if deterministic else judge_trials)(setting, runs, spread, names, had)
         record["settings"][name] = {"levels": setting["levels"], "from": setting["from"],
                                     "tolerance": setting["tolerance"], "settings_run": len(runs),
                                     "settings_chosen": len(chosen), "not_run": len(failed),
+                                    **({} if deterministic else {"trials": STOCHASTIC_TRIALS}),
                                     **({"could_not_run": failed[:5]} if failed else {}), **verdict}
     verdicts = {s["verdict"] for s in record["settings"].values()}
     partial = any(s.get("not_run") for s in record["settings"].values())
@@ -379,7 +508,8 @@ def lines(record: dict[str, Any]) -> list[str]:
     sentence is :func:`run_sentence`'s."""
     out: list[str] = []
     if record.get("status") == "not_judged":
-        # Named for what it is: this one check did not run. A search's check of its best design runs at finer settings by
+        # A record an older FI wrote for a simulation with random numbers (FI now runs those too). Named for what it is:
+        # this one check did not run. A search's check of its best design runs at finer settings by
         # itself (core/optimum_check.py), and "the numerical settings were not run again" read as if nothing had: one
         # paper said so in its limitations, and the claim check called the sentence unsupported.
         return [f"{CHECK_NAME} did not run: {record.get('why')}"]
@@ -388,9 +518,22 @@ def lines(record: dict[str, Any]) -> list[str]:
         verdict = s.get("verdict")
         part = (f"; {s['not_run']} of the {s.get('settings_chosen')} setting(s) chosen could not be run again: "
                 + "; ".join(s.get("could_not_run") or []) if s.get("not_run") and verdict != "not_run" else "")
-        if verdict == "converged":
+        same = f" with the same {s['trials']} trials at each level" if s.get("trials") else ""
+        if verdict == "undecided":
+            unsure = [r for r in s.get("results") or [] if r.get("status") == "undecided"]
+            shown = "; ".join(
+                f"{r['result']} at {r['setting']}: " + ", ".join(_plain(v) for v in r.get("values") or [])
+                + (f" (numerical error of the study's value {_plain(r['share_of_spread'] * 100)}% of its "
+                   + ("spread" if r.get("against") != "value" else "value, which the study never moves")
+                   + f", give or take {_plain(2 * (r.get('se') or 0) / (r.get('error') or 1) * r['share_of_spread'] * 100)}% "
+                   "from the trials' own scatter)" if isinstance(r.get("share_of_spread"), (int, float))
+                   and r.get("error") else "")
+                for r in unsure[:4])
+            out.append(f"`{name}` run again at finer values ({levels}){same}: {len(unsure)} result(s) could not be told "
+                       f"from noise: {shown}{part}")
+        elif verdict == "converged":
             worst = s.get("worst") or {}
-            out.append(f"`{name}` run again at finer values ({levels}) at {s.get('settings_run')} setting(s): every result "
+            out.append(f"`{name}` run again at finer values ({levels}){same} at {s.get('settings_run')} setting(s): every result "
                        f"is converged (the largest numerical error of the study's value is "
                        f"{_plain((worst.get('share_of_spread') or 0) * 100)}% of that result's spread over the study, "
                        f"within {s.get('tolerance', 0) * 100:g}%){part}")
@@ -400,7 +543,7 @@ def lines(record: dict[str, Any]) -> list[str]:
             out.append(f"`{name}` could not be run again at finer values ({levels}): "
                        + "; ".join(s.get("could_not_run") or [s.get("why") or ""]))
         else:
-            bad = [r for r in s.get("results") or [] if r.get("status") != "converged"]
+            bad = [r for r in s.get("results") or [] if r.get("status") not in ("converged", "undecided")]
             shown = "; ".join(
                 f"{r['result']} at {r['setting']}: " + ", ".join(_plain(v) for v in r.get("values") or [])
                 + (_missing(r) if r.get("status") == "lost" else
@@ -411,7 +554,10 @@ def lines(record: dict[str, Any]) -> list[str]:
                      "compare it with)" if isinstance(r.get("error"), (int, float)) else
                      " (its numerical error could not be estimated)")))
                 for r in bad[:4])
-            out.append(f"`{name}` run again at finer values ({levels}): {_bad_count(bad)}: {shown}{part}")
+            unsure = [r for r in s.get("results") or [] if r.get("status") == "undecided"]
+            also = (f"; {len(unsure)} more could not be told from noise: "
+                    + ", ".join(f"{r['result']} at {r['setting']}" for r in unsure[:4])) if unsure else ""
+            out.append(f"`{name}` run again at finer values ({levels}){same}: {_bad_count(bad)}: {shown}{also}{part}")
     return out
 
 
@@ -565,17 +711,19 @@ def _headline(name: Any) -> str:
 def _opening(ran: dict[str, dict[str, Any]]) -> str:
     """What FI ran again: how many of the study's settings, with finer values of which numerical setting."""
     counts = {n: _count(s.get("settings_run")) for n, s in ran.items()}
+    trials = max((_count(s.get("trials")) or 0 for s in ran.values()), default=0)
+    paired = f", with the same {trials} trials (the same random seeds) at every value" if trials else ""
     which = (f"the numerical setting {_code(next(iter(ran)))}" if len(ran) == 1
              else f"the numerical settings {_names(list(ran))}, one at a time")
     if None in counts.values():  # a record without its counts: no number FI does not hold
-        return f"FI ran the study's settings again with finer values of {which}."
+        return f"FI ran the study's settings again with finer values of {which}{paired}."
     by: dict[int, list[str]] = {}
     for n, c in counts.items():
         by.setdefault(c, []).append(n)
     if len(by) == 1:
-        return f"FI ran {next(iter(by))} of the study's settings again with finer values of {which}."
+        return f"FI ran {next(iter(by))} of the study's settings again with finer values of {which}{paired}."
     each = [f"{c} {'settings ' if i == 0 else ''}for {_names(ns)}" for i, (c, ns) in enumerate(by.items())]
-    return "FI ran the study's settings again with finer values of one numerical setting at a time (" + ", ".join(each) + ")."
+    return "FI ran the study's settings again with finer values of one numerical setting at a time (" + ", ".join(each) + ")" + paired + "."
 
 
 def _at(members: list[tuple[str, int, int | None]], several: bool) -> str:
@@ -597,7 +745,8 @@ def _not_converged(ran: dict[str, dict[str, Any]]) -> list[str]:
     sentence for all of them, with no count (the results and the numerical settings are then a union)."""
     groups: dict[tuple[tuple[str, ...], tuple[str, ...]], list[tuple[str, int, int, int | None]]] = {}
     for n, s in ran.items():
-        bad = [r for r in s.get("results") or [] if isinstance(r, dict) and r.get("status") != "converged"]
+        bad = [r for r in s.get("results") or [] if isinstance(r, dict)
+               and r.get("status") not in ("converged", "undecided")]
         if not bad or s.get("verdict") in ("converged", "no_effect"):
             continue
         off_rows = [r for r in bad if r.get("status") != "lost"]
@@ -629,6 +778,21 @@ def _not_converged(ran: dict[str, dict[str, Any]]) -> list[str]:
         where = _names([m[0] for m in members], _MOST_NAMED)
         out.append(f"With finer values of {'one or more of ' if merged else ''}{where}, {' and '.join(said)}.")
     return out
+
+
+def _undecided(ran: dict[str, dict[str, Any]]) -> list[str]:
+    """One sentence for the results whose change at finer values was too close to the trials' own scatter to call; a result
+    already said to be not converged at another setting is not named again."""
+    rows = [(n, r) for n, s in ran.items() if s.get("verdict") != "no_effect"
+            for r in s.get("results") or [] if isinstance(r, dict)]
+    off = {_headline(r.get("result")) for _n, r in rows if r.get("status") not in ("converged", "undecided")}
+    left = [(n, _headline(r.get("result"))) for n, r in rows if r.get("status") == "undecided"]
+    left = [(n, name) for n, name in left if name not in off]
+    if not left:
+        return []
+    names = list(dict.fromkeys(name for _n, name in left))
+    return [f"With finer values of {_names(list(dict.fromkeys(n for n, _name in left)), _MOST_NAMED)}, the change of "
+            f"{_names(names, _MOST_NAMED)} could not be told from the scatter of the trials run again at one setting or more."]
 
 
 def _not_run(found: dict[str, dict[str, Any]], chosen: int) -> list[str]:
@@ -699,7 +863,7 @@ def run_sentence(quest_root: Path, protocol: dict[str, Any] | None) -> str:
         return (f"{opening} Every headline result was converged, and the largest numerical error was "
                 f"{_percent(share * 100)}% of {scale} (tolerance "
                 f"{_percent((ran[name].get('tolerance') or DEFAULT_TOLERANCE) * 100)}%).")
-    said = [opening, "Not every headline result was shown converged."] + _not_converged(ran)
+    said = [opening, "Not every headline result was shown converged."] + _not_converged(ran) + _undecided(ran)
     if idle := [n for n, s in ran.items() if s.get("verdict") == "no_effect"]:
         said.append(f"The finer values of {_names(idle, _MOST_NAMED)} changed no result, so they checked nothing (the "
                     f"code may not read {'this setting' if len(idle) == 1 else 'these settings'}).")
@@ -740,3 +904,102 @@ def evidence_gaps(quest_root: Path, protocol: dict[str, Any] | None) -> list[str
         return [f"numerical settings: {line}" for line in lines(record)]
     return [f"numerical settings: {line}" for name, s in (record.get("settings") or {}).items()
             if s.get("verdict") != "converged" or s.get("not_run") for line in lines({"settings": {name: s}})]
+
+
+# --- the numerical error in a result's reported interval --------------------------------------------------------------
+
+#: The words a widened interval's method carries (core/trial_table.py ``interval``).
+WIDENED = "widened by the numerical error FI measured at finer numerical settings"
+
+
+def numerical_errors(quest_root: Path) -> dict[str, dict[str, Any]]:
+    """``{result: {"by_setting": {setting key: error}, "largest": error, "measured": settings measured, "limits": [lowest,
+    highest]}}`` (``limits``: the range the plan says the result cannot leave by what it is, ``null`` at an open end) from FI's
+    record of the check (:data:`RECORD`): for each result, the numerical error of each setting the check ran again at
+    finer numerical settings (``error``: the change from the study's level to the finest plus what is left at the
+    finest), the largest over every numerical setting. With random numbers, a change within the 95% margin of the
+    trials' own differences is not told from noise and is no error measured. ``{}`` without a record."""
+    out: dict[str, dict[str, Any]] = {}
+    for setting in (read(quest_root).get("settings") or {}).values():
+        for r in (setting.get("results") or []) if isinstance(setting, dict) else []:
+            e = r.get("error") if isinstance(r, dict) else None
+            if not isinstance(e, (int, float)) or isinstance(e, bool) or not math.isfinite(float(e)):
+                continue
+            values = r.get("values") or []
+            if "se" in r and len(values) >= 2:
+                margin = _noise(r)
+                if margin is None or abs(values[0] - values[-1]) <= margin:
+                    continue
+            entry = out.setdefault(str(r.get("result")), {"by_setting": {}, "largest": 0.0})
+            key = str(r.get("setting") or "")
+            entry["by_setting"][key] = max(float(e), entry["by_setting"].get(key, 0.0))
+            entry["largest"] = max(entry["largest"], float(e))
+    limits = _limits(quest_root) if out else {}
+    for name, entry in out.items():
+        entry["measured"] = len(entry["by_setting"])
+        entry["limits"] = limits.get(name.rpartition(": ")[2])
+    return out
+
+
+def _limits(quest_root: Path) -> dict[str, list[float | None]]:
+    """The range each result cannot leave by what it is (a share, a modulus), as the frozen plan declares it (``range``
+    with ``physical: true``). A range the plan only expects is none."""
+    try:
+        metrics = (_frozen.protocol_of(Path(quest_root)) or {}).get("metrics")
+    except Exception:  # noqa: BLE001 -- no readable plan: no limit is known
+        return {}
+    out: dict[str, list[float | None]] = {}
+    for m in metrics if isinstance(metrics, list) else []:
+        r = m.get("range") if isinstance(m, dict) else None
+        if isinstance(r, dict) and r.get("physical") is True:
+            out[str(m.get("id"))] = [float(v) if isinstance(v := r.get(end), (int, float)) and not isinstance(v, bool)
+                                     and math.isfinite(v) else None for end in ("min", "max")]
+    return out
+
+
+def with_numerical_error(cells: list[dict[str, Any]], errors: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
+    """``cells`` (records of ``raw/trials.json``) with each result FI's check measured carrying its numerical error
+    (``numerical_error`` in the result's entry; ``numerical_error_measured`` is ``False`` where the setting was not run
+    again and the error of the nearest setting it ran again is given). Every reader of the trial record's intervals widens by it where it is
+    larger than the interval (core/trial_table.py ``interval``). The cells themselves are not changed."""
+    if not errors:
+        return cells
+    by_key = {str(c.get("key") or ""): c.get("cell") for c in cells
+              if isinstance(c, dict) and c.get("level") is None and isinstance(c.get("cell"), dict)}
+
+    def nearest(entry: dict[str, Any], cell: Any) -> float:
+        # A setting the check did not run again takes the error of the setting it ran again that shares the most of its
+        # values (the largest of those that share as many): the error depends on where in the study it is measured.
+        if not isinstance(cell, dict):
+            return entry["largest"]
+        scored = []
+        for k, e in entry["by_setting"].items():
+            other = by_key.get(k)
+            same = sum(1 for n, v in cell.items() if isinstance(other, dict) and other.get(n) == v)
+            scored.append((same, e))
+        return max(scored)[1] if scored else entry["largest"]
+
+    out = []
+    for c in cells:
+        metrics = c.get("metrics") if isinstance(c, dict) else None
+        if not isinstance(metrics, dict):
+            out.append(c)
+            continue
+        key, cell, level = str(c.get("key") or ""), c.get("cell"), c.get("level")
+        if isinstance(level, dict) and level:  # a result at one value compared inside a run: its run's setting, its own name
+            cell = {k: v for k, v in cell.items() if k not in level} if isinstance(cell, dict) else None
+            key = _trial_runner.cell_key(cell) if cell else ""
+        elif level is not None:
+            out.append(c)
+            continue
+        added = {}
+        for name, m in metrics.items():
+            entry = errors.get(_result_name(level, name))
+            if entry is None or not isinstance(m, dict):
+                continue
+            own = entry["by_setting"].get(key)
+            added[name] = {**m, "numerical_error": own if own is not None else nearest(entry, cell),
+                           **({"limits": entry["limits"]} if entry.get("limits") else {}),
+                           "numerical_error_measured": own is not None, "numerical_error_settings": entry["measured"]}
+        out.append({**c, "metrics": {**metrics, **added}} if added else c)
+    return out

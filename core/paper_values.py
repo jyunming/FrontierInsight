@@ -850,6 +850,10 @@ def load(quest_root: Path | str, protocol: dict[str, Any] | None = None,
         # no key reads the error or interval of a setting whose reported uncertainty FI measured not to match
         cells = _checks.without_withheld(_with_derived([c for c in cells if isinstance(c, dict)], quest_root),
                                          _checks.withheld_values(quest_root))
+        from . import refinement_check as _refine
+
+        # an interval narrower than the numerical error FI measured at finer settings is widened by it
+        cells = _refine.with_numerical_error(cells, _refine.numerical_errors(Path(quest_root)))
     rec = from_cells(cells, protocol, unread, left_out) if isinstance(cells, list) else None
     if rec is not None:
         rec.seeds = _ledger_seeds(Path(quest_root))
@@ -1167,19 +1171,27 @@ def _interval(rec: Records, cells: list[dict[str, Any]], metric: str) -> tuple[f
     if ran := _one_run_each(cells, metric):
         raise _Unfilled(f"each of the {ran} settings ran once, so their values are not repeated draws and there is no interval")
     obs, shared = _observations(rec, cells, metric)
-    summary = _tt.summary(obs, rec.is_proportion(metric))
+    summary = {**_tt.summary(obs, rec.is_proportion(metric)), **_numerical(cells, metric)}
     if shared:
         if len(obs) < 2:
             raise _Unfilled("the settings share their random draws and fewer than two different draws gave a value, "
                             "so there is no interval")
         se = summary["sd"] / math.sqrt(len(obs))
         half = _stats._t95(len(obs) - 1) * se
-        return (summary["mean"], summary["mean"] - half, summary["mean"] + half,
-                f"95% t interval over {len(obs)} different random draws, which the settings share", None, True, se, len(obs))
+        lo, hi, how = _tt.widened(summary["mean"], summary["mean"] - half, summary["mean"] + half,
+                                  f"95% t interval over {len(obs)} different random draws, which the settings share", summary)
+        return summary["mean"], lo, hi, how, None, True, se, len(obs)
     lo, hi, how = _tt.interval(summary)
     se = summary["sd"] / math.sqrt(summary["n"]) if summary["n"] >= 2 else None
     return (summary["mean"], lo, hi, "95% Wilson interval" if how == "Wilson" else f"95% {how}", summary["n"],
             how != "Wilson", se, None)
+
+
+def _numerical(cells: list[dict[str, Any]], metric: str) -> dict[str, Any]:
+    """The largest numerical error FI measured for ``metric`` over ``cells`` (:func:`core.trial_table.numerical`)."""
+    found = [_tt.numerical((c.get("metrics") or {}).get(metric)) for c in cells if isinstance(c, dict)]
+    found = [f for f in found if f]
+    return max(found, key=lambda f: f["numerical_error"]) if found else {}
 
 
 def _setting_values(cells: list[dict[str, Any]], metric: str) -> list[float] | None:
@@ -1643,13 +1655,13 @@ def _reduce(rec: Records, key: Key) -> tuple[Measured, str]:
             cells = _matching(rec, fixed, key.metric)
             ref, ref_kind = _reference(rec, key.metric, cells)
             obs, shared = _observations(rec, cells, key.metric)
-            s = _tt.summary(obs, rec.is_proportion(key.metric))
+            s = {**_tt.summary(obs, rec.is_proportion(key.metric)), **_numerical(cells, key.metric)}
             if shared:
                 if len(obs) < 2:
                     raise _Unfilled("the settings share their random draws and fewer than two different draws gave a "
                                     "value, so there is no interval to compare with the reference")
                 half = _stats._t95(len(obs) - 1) * s["sd"] / math.sqrt(len(obs))
-                lo, hi = s["mean"] - half, s["mean"] + half
+                lo, hi, _how = _tt.widened(s["mean"], s["mean"] - half, s["mean"] + half, "", s)
             else:
                 lo, hi, _how = _tt.interval(s)
             k += _rbs.comparison(ref_kind, ref, m.value, lo, hi, s["n"]) == key.word
