@@ -212,8 +212,9 @@ def text_finder(quest_root: Path, data: dict[str, Any], ids: set[str],
     for raw, staged in staged_of.items():
         for key in (raw, Path(raw).name, staged):
             names.setdefault(key.lower(), staged)
-    for kv in data.get("known_values") or []:
-        src = kv.get("source") if isinstance(kv, dict) and isinstance(kv.get("source"), dict) else {}
+    for src in [kv.get("source") for kv in data.get("known_values") or [] if isinstance(kv, dict)] + list(
+            data.get("sources") or []):
+        src = src if isinstance(src, dict) else {}
         staged = staged_of.get(str(src.get("file") or ""))
         if staged and _text(src.get("title")):
             names.setdefault(_text(src["title"]).lower(), staged)

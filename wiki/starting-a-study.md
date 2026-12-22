@@ -15,6 +15,8 @@ the config needs no `topic:`, and one that is not the question word for word is 
 - `limits`: `hours` and `model_calls`.
 - `known_values`: values already known, each with the sentence of its source that states it (`passage`) and the
   source's full text (`source.file`); or `known_values: []` with `no_known_values: true` when none is known.
+- `sources` (optional): other papers the study should read and may cite, each a `title` and its full text (`file`), with
+  no value to check. FI searches for no paper itself.
 - `success` and `failure`: each a `condition` and how to `verify` it.
 - `doubts`: sentences, `[]` when none.
 
