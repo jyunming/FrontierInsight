@@ -2060,26 +2060,27 @@ class ReviewStageMixin:
             )
             proc = tree.proc
             aborted = False
+            why = ""
             try:
                 out, err = await asyncio.wait_for(proc.communicate(), timeout=_PIP_FREEZE_TIMEOUT_S)
             except asyncio.TimeoutError:
-                # Stop it with everything it started before re-raising to the outer handler below, which records
-                # the timeout as ``packages_error``.
+                # Stop it with everything it started; a busy machine is no reason to lose the list (below).
                 await tree.aclose(aborted=True)
-                raise
+                why = f"TimeoutError: no answer in {_PIP_FREEZE_TIMEOUT_S:g} s"
             except asyncio.CancelledError:
                 aborted = True
                 raise
             finally:
                 await tree.aclose(aborted=aborted)
-            if proc.returncode != 0:
+            if why or proc.returncode != 0:
                 # The returncode is not optional to check: pip can exit non-zero with EMPTY stdout (a real case,
                 # found on this codebase's own dev machine — a corrupted dist-info makes `pip freeze` crash there),
                 # which would otherwise look exactly like "confirmed zero packages" instead of "unknown."
                 # Another real case: an editable install whose folder was deleted makes `pip freeze` crash in its
                 # version-control probe (NotADirectoryError). The installed distributions are then listed from the
-                # interpreter itself, which needs no probe; only when that fails too is the list unknown.
-                why = _last_error_line(err.decode("utf-8", "replace")) or f"exit code {proc.returncode}"
+                # interpreter itself, which needs no probe and is much quicker, so a `pip freeze` that ran out of time
+                # is answered the same way; only when that fails too is the list unknown.
+                why = why or _last_error_line(err.decode("utf-8", "replace")) or f"exit code {proc.returncode}"
                 listed = await self._installed_distributions(py)
                 if listed is not None:
                     record["packages"] = listed

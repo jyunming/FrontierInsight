@@ -795,7 +795,10 @@ async def test_a_hung_pip_freeze_is_killed_instead_of_leaked(tmp_path: Path, mon
     assert artifacts.paper_md is not None
     assert killed == {"called": True, "waited": True}
     record = json.loads((engine.quest_root / "needs" / "ENVIRONMENT.json").read_text(encoding="utf-8"))
-    assert "packages_error" in record and "TimeoutError" in record["packages_error"]
+    # The list is not lost with it: the interpreter's own distributions are listed instead, so a busy machine does not
+    # lower what the paper may claim.
+    assert record["packages"] and "packages_error" not in record
+    assert "TimeoutError" in record["packages_source"]
 
 
 # ---- required receipts: a check that did not run, or whose record is broken, is never a pass ----------------------

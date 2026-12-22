@@ -189,6 +189,22 @@ def test_the_record_keeps_the_error_line_not_the_traceback() -> None:
     assert _last_error_line("") == "" and _last_error_line("just one line") == "just one line"
 
 
+def test_a_package_that_lies_outside_the_installed_ones_is_listed_as_local(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """An older kind of editable install records no url: only its folder tells it from a released package."""
+    info = tmp_path / "pondtool.egg-info"
+    info.mkdir()
+    (info / "PKG-INFO").write_text("Metadata-Version: 2.1\nName: pondtool\nVersion: 1.2\n", encoding="utf-8")
+    monkeypatch.setenv("PYTHONPATH", str(tmp_path))
+    listed = asyncio.run(Engine._installed_distributions(sys.executable))
+    assert listed is not None and f"pondtool @ {tmp_path.resolve().as_uri()} (editable)" in listed
+    assert any(line.startswith("pytest==") for line in listed)
+    # the same folder as the one FI was started in, not on the path: not an installed package
+    monkeypatch.delenv("PYTHONPATH")
+    monkeypatch.chdir(tmp_path)
+    listed = asyncio.run(Engine._installed_distributions(sys.executable))
+    assert listed and not any(line.startswith("pondtool") for line in listed)
+
+
 def test_the_installed_distributions_are_listed_without_pip() -> None:
     listed = asyncio.run(Engine._installed_distributions(sys.executable))
     assert listed and all("==" in line or " @ " in line for line in listed) and listed == sorted(listed)
@@ -252,6 +268,19 @@ def test_a_list_made_without_pip_is_a_gap_in_the_evidence(tmp_path: Path) -> Non
     record = evidence.assess(tmp_path, {})
     gaps = " ".join(g for level in record.get("all_gaps", {}).values() for g in level)
     assert "listed without pip" in gaps
+
+
+def test_a_list_made_without_pip_with_only_released_packages_is_no_gap(tmp_path: Path) -> None:
+    from core import evidence
+
+    needs = tmp_path / "needs"
+    needs.mkdir()
+    (needs / "ENVIRONMENT.json").write_text(json.dumps({"isolated": True, "packages": ["numpy==2.4.4", "scipy==1.17.1"],
+                                                        "packages_source": "the interpreter's installed distributions"}),
+                                            encoding="utf-8")
+    record = evidence.assess(tmp_path, {})
+    gaps = " ".join(g for level in record.get("all_gaps", {}).values() for g in level)
+    assert "listed without pip" not in gaps
 
 
 def test_the_range_the_rounded_constants_allow_is_worked_out_at_each_end() -> None:
