@@ -1557,9 +1557,10 @@ class WriteStageMixin:
             places = _paper_scope.read_places(c.get("where"), id_table)
             # A sentence that cites a source is read against that source by the citation check, which runs last
             # (core/citation_support.py). Only a sentence without a citation is looked up here: nothing after this check
-            # reads it, so a claim over sentences of both kinds is looked up too. What cites is what that check reads as a citation.
+            # reads it, so a claim over sentences of both kinds, or one
+            # laid on a source its sentence does not cite, is looked up too. What cites is what that check reads as a citation.
             read_later = (basis == "citation" and cite_idx is not None and bool(places)
-                          and all(_cs.find_sites(p["passage"]) for p in places))
+                          and all(any(str(cite_idx) in s.labels for s in _cs.find_sites(p["passage"])) for p in places))
             if read_later:
                 quote = ""
             # FI's own look-up of a citation: a claim it cannot place in a source's text is unsupported, and its sentence

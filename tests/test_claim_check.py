@@ -191,7 +191,7 @@ def test_a_citation_counts_only_with_a_quote_from_the_sources_text(tmp_path: Pat
 def test_a_sentence_that_cites_its_source_is_left_to_the_citation_check(tmp_path: Path) -> None:
     """The claim check sees a few passages of a source and called sentences unsupported that the citation check, which
     reads the source, confirms. It looks up only what a sentence WITHOUT a citation takes from a source: nothing after it
-    reads that. What a citing sentence says of this study stays its to judge."""
+    reads that. The claim check still judges what a citing sentence says of this study."""
     from core import paper_scope
     paper = ("# P\n\n## Results\n\nDiscrete gradients were proposed decades ago [1]. That work also covers friction. "
              "Our scheme uses the step of that work [1]. Smith [2019] proved that it converges.\n")
@@ -211,10 +211,12 @@ def test_a_sentence_that_cites_its_source_is_left_to_the_citation_check(tmp_path
          "where": [cites, plain]},
         # a year in brackets is no citation to the citation check, so it is none here
         {"claim": "Smith proved that it converges", "basis": "citation", "citation_index": 1, "where": [year]},
+        # laid on a source the sentence does not cite: the citation check reads another one for it
+        {"claim": "Discrete gradients were proposed decades ago", "basis": "citation", "citation_index": "W1", "where": [cites]},
     ], "summary": ""}))
     state = {"topic": "t", "paper_md": _paper(tmp_path, paper), "literature": _literature()}
     claims = asyncio.run(eng._node_claim_check(state))["claim_grounding"]["claims"]  # type: ignore[arg-type]
-    assert [c["basis"] for c in claims] == ["citation"] + ["unsupported"] * 5, claims
+    assert [c["basis"] for c in claims] == ["citation"] + ["unsupported"] * 6, claims
     assert "no quote from [1] given" in claims[1]["evidence"] and "the quote is not in" in claims[2]["evidence"]
     assert claims[3]["evidence"] == "the code uses a fixed step"
 
