@@ -1348,6 +1348,24 @@ async def test_a_check_cut_short_before_the_runs_again_records_no_seeds_for_them
     assert check["seeds"]["fresh"] == [] and check["seeds"]["check"]
 
 
+@pytest.mark.asyncio
+async def test_runs_that_start_later_in_the_seed_family_keep_the_first_run_numbers(tmp_path: Path) -> None:
+    """``first`` moves the seed only. The code still sees runs 0 and 1, so a simulation that shares its work out by the
+    run number does the same work in the runs again as it did in the search, on new random numbers."""
+    from core.trial_runner import trial_seed
+    from tests.test_optimise_runner import LocalExecutor
+
+    root = _runner_quest(tmp_path, (
+        "def run_trial(cell, trial_id, seed):\n"
+        "    return {'f': cell['x'], 'number': trial_id, 'seed_mod': seed % 1000003}\n"))
+    answer, _err, load_error = await optimise._evaluate(
+        LocalExecutor(), sys.executable, root, "code/simulate.py", "run_trial", {"x": 1.0}, runs=2, base_seed=5,
+        timeout_s=120, env=None, thresholds=None, seed_key="again", first=3)
+    assert not load_error and "failed" not in answer, answer
+    assert [t["number"] for t in answer["trials"]] == [0, 1]
+    assert [t["seed_mod"] for t in answer["trials"]] == [trial_seed(5, "again", n) % 1000003 for n in (3, 4)]
+
+
 def test_run_here_the_runs_again_are_as_many_as_the_check_asks() -> None:
     """``check_sync`` gives each request as many runs as it asks for (``runs``): one call of a simulation that gives one
     fresh run is not the two runs again the check asked for."""

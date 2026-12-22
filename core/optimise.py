@@ -689,14 +689,16 @@ async def _evaluate(executor: Any, python: Any, quest_root: Path, module: str, e
     evaluation, and ``outside``: the executor several evaluations at once share, with the harness already written
     (:func:`evaluate_many`). ``reads``: when given, each run's record of what the code asked of its cell is added to it
     (:func:`core.trial_runner.design_read_facts` reads them); the answer is the same either way. ``errors``: the names
-    whose mean over the runs is the error of a mean (:func:`_mean_values`). ``first``: the number of the first run (its seed
-    is the family's seed of that number), for runs that must not repeat earlier runs of the same family."""
+    whose mean over the runs is the error of a mean (:func:`_mean_values`). ``first``: where in the family the seeds start,
+    for runs that must not repeat earlier runs of the same family. The code is still given runs 0, 1, ...: a simulation
+    may share its work out by the run number, and must do the same work here."""
     work = quest_root / WORK_DIR
     work.mkdir(parents=True, exist_ok=True)
     spec, out = work / f"{name}.json", work / f"{name}.out.jsonl"
     out.unlink(missing_ok=True)
-    trials = [{"trial": t, "seed": None if entry == "run_cell" else _trials.trial_seed(base_seed, seed_key, t)}
-              for t in (range(1) if entry == "run_cell" else range(max(0, first), max(0, first) + max(1, runs)))]
+    trials = [{"trial": t, "seed": None if entry == "run_cell"
+               else _trials.trial_seed(base_seed, seed_key, max(0, first) + t)}
+              for t in range(1 if entry == "run_cell" else max(1, runs))]
     nonce = _sha(f"optimise|{time.time_ns()}|{id(trials)}".encode())[:24]
     # The values each run compares inside it are given whole, as the scan and the timing give them, and the run may return
     # a number per value (core/in_run.py::read_returned).
