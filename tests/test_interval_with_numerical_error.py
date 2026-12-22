@@ -1,0 +1,99 @@
+"""An interval narrower than the numerical error FI measured at finer numerical settings is widened by it.
+
+core/refinement_check.py ``numerical_errors`` / ``with_numerical_error`` and core/trial_table.py ``widened``: a result's
+95% interval from its trials says nothing of the error of the numerical settings (a time step); when FI's check measured
+that error and it is larger than the interval's half-width, every table and paper number built from the trial record
+widens the interval by it and says so. An interval already wider than the error is left as it is. Neutral toy records."""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+from core import refinement_check, trial_table
+
+
+def _cell(key: str, a: float, values: list[float]) -> dict:
+    return {"key": key, "cell": {"a": a, "b": "x"}, "metrics": {"y": {"values": values}}}
+
+
+def _quest(tmp_path: Path, errors: dict[str, float]) -> Path:
+    (tmp_path / "raw").mkdir()
+    cells = [_cell("a=1,b=x", 1.0, [1.0, 1.001, 0.999, 1.0]), _cell("a=2,b=x", 2.0, [2.0, 2.001, 1.999, 2.0]),
+             _cell("a=3,b=x", 3.0, [3.0, 3.1, 2.9, 3.0])]
+    (tmp_path / "raw" / "trials.json").write_text(json.dumps({"cells": cells}), encoding="utf-8")
+    record = {"settings": {"dt": {"results": [{"setting": k, "result": "y", "error": e} for k, e in errors.items()]}}}
+    (tmp_path / refinement_check.RECORD).parent.mkdir(parents=True, exist_ok=True)
+    (tmp_path / refinement_check.RECORD).write_text(json.dumps(record), encoding="utf-8")
+    return tmp_path
+
+
+def _half(rows: list[dict], key: str) -> tuple[float, str]:
+    row = next(r for r in rows if r["setting"] == key and r["metric"] == "y")
+    return (row["ci_upper"] - row["ci_lower"]) / 2, row["method"]
+
+
+def test_an_interval_narrower_than_the_numerical_error_is_widened_by_it_and_says_so(tmp_path: Path) -> None:
+    rows = trial_table.rows(_quest(tmp_path, {"a=1,b=x": 0.05}))
+    half, how = _half(rows, "a=1,b=x")
+    assert abs(half - (0.05 + 0.0013)) < 0.0005 and refinement_check.WIDENED in how
+
+
+def test_an_interval_wider_than_the_numerical_error_is_left_as_it_is(tmp_path: Path) -> None:
+    rows = trial_table.rows(_quest(tmp_path, {"a=3,b=x": 0.01}))
+    half, how = _half(rows, "a=3,b=x")
+    assert abs(half - 0.13) < 0.01 and refinement_check.WIDENED not in how
+
+
+def test_a_setting_not_run_again_takes_the_error_of_the_nearest_one_that_was(tmp_path: Path) -> None:
+    cells = [_cell("a=1,b=x", 1.0, [1.0]), {"key": "a=1,b=z", "cell": {"a": 1.0, "b": "z"}, "metrics": {"y": {"values": [1.0]}}},
+             _cell("a=2,b=x", 2.0, [2.0])]
+    errors = {"y": {"by_setting": {"a=1,b=z": 0.5, "a=2,b=x": 0.1}, "largest": 0.5, "measured": 2}}
+    out = {c["key"]: c["metrics"]["y"] for c in refinement_check.with_numerical_error(cells, errors)}
+    assert out["a=1,b=x"]["numerical_error"] == 0.5 and out["a=1,b=x"]["numerical_error_measured"] is False
+    assert out["a=2,b=x"]["numerical_error"] == 0.1 and out["a=2,b=x"]["numerical_error_measured"] is True
+
+
+def test_without_the_checks_record_nothing_changes(tmp_path: Path) -> None:
+    (tmp_path / "raw").mkdir()
+    (tmp_path / "raw" / "trials.json").write_text(json.dumps({"cells": [_cell("a=1,b=x", 1.0, [1.0, 1.001, 0.999])]}),
+                                                  encoding="utf-8")
+    half, how = _half(trial_table.rows(tmp_path), "a=1,b=x")
+    assert half < 0.01 and refinement_check.WIDENED not in how
+
+
+def _with_plan(root: Path, metric: dict) -> Path:
+    from core import frozen_protocol
+
+    frozen_protocol.freeze(root, {"metrics": [metric]}, approved_by="a test", source="a test")
+    return root
+
+
+def test_a_widened_interval_stays_within_the_range_the_plan_says_the_result_cannot_leave(tmp_path: Path) -> None:
+    plan = {"id": "y", "range": {"min": 0, "max": None, "physical": True}}
+    row = trial_table.rows(_with_plan(_quest(tmp_path, {"a=1,b=x": 1.5}), plan))[0]
+    assert row["ci_lower"] == 0.0 and row["ci_upper"] > 2.4 and refinement_check.WIDENED in row["method"]
+
+
+def test_a_range_the_plan_only_expects_cuts_nothing(tmp_path: Path) -> None:
+    plan = {"id": "y", "range": {"min": 0, "max": 2}}
+    row = trial_table.rows(_with_plan(_quest(tmp_path, {"a=1,b=x": 1.5}), plan))[0]
+    assert row["ci_lower"] < -0.4
+
+
+def test_a_result_at_a_value_compared_inside_each_run_is_widened_by_its_own_error() -> None:
+    cells = [{"key": "a=1,p=2", "cell": {"a": 1.0, "p": 2}, "level": {"p": 2}, "metrics": {"y": {"values": [1.0, 1.1]}}},
+             {"key": "a=1,p=3", "cell": {"a": 1.0, "p": 3}, "level": {"p": 3}, "metrics": {"y": {"values": [1.0, 1.1]}}}]
+    run = refinement_check._trial_runner.cell_key({"a": 1.0})
+    errors = {"p=2: y": {"by_setting": {run: 0.5}, "largest": 0.5, "measured": 1}}
+    out = refinement_check.with_numerical_error(cells, errors)
+    assert out[0]["metrics"]["y"]["numerical_error"] == 0.5 and out[0]["metrics"]["y"]["numerical_error_measured"] is True
+    assert "numerical_error" not in out[1]["metrics"]["y"]
+
+
+def test_a_change_within_the_margin_of_a_few_trials_is_no_error_measured(tmp_path: Path) -> None:
+    root = _quest(tmp_path, {})
+    row = {"setting": "a=1,b=x", "result": "y", "error": 0.5, "values": [1.0, 1.025], "se": 0.01, "trials": 4}
+    for change, kept in ((0.025, False), (0.04, True)):  # 2.5 and 4 standard errors; the margin of 4 trials is 3.18
+        record = {"settings": {"dt": {"results": [{**row, "values": [1.0, 1.0 + change]}]}}}
+        (root / refinement_check.RECORD).write_text(json.dumps(record), encoding="utf-8")
+        assert bool(refinement_check.numerical_errors(root)) is kept

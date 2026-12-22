@@ -113,12 +113,13 @@ async def test_fi_runs_the_settings_again_and_says_what_it_found(monkeypatch, tm
     assert gaps and "could not be shown converged" in gaps[0] and "none at another" in gaps[0]
 
 
-@pytest.mark.asyncio
-async def test_a_study_with_random_numbers_is_not_judged_here(tmp_path: Path) -> None:
+def test_a_record_an_older_fi_wrote_as_not_judged_is_still_a_gap(tmp_path: Path) -> None:
     protocol, _why = plan.normalize_protocol(dict(PROTOCOL))
-    record = await rc.run(None, "python", tmp_path, protocol, deterministic=False, timeout_s=60, env=None,
-                          thresholds=None, in_each_run=None, names=set())
-    assert record["status"] == "not_judged" and rc.lines(record)
+    (tmp_path / "code").mkdir()
+    (tmp_path / "code" / "simulate.py").write_text("def run_trial(cell, trial, seed):\n    return {}\n", encoding="utf-8")
+    record = {"code_sha256": rc._hidden.code_sha(tmp_path), "key": rc.key(protocol), "status": "not_judged",
+              "why": "the simulation uses random numbers"}
+    assert rc.lines(record)
     rc.write(tmp_path, record)
     gaps = rc.evidence_gaps(tmp_path, protocol)
     assert gaps and "random numbers" in gaps[0], "a check the plan asked for and FI did not make is a gap, not a pass"
@@ -1121,3 +1122,273 @@ def test_a_check_that_could_run_nothing_under_two_numerical_settings_counts_no_r
     root = _quest(tmp_path, _TWO, {"status": "gaps", "settings": {"step_mm": nothing, "tol": other}})
     assert rc.run_sentence(root, _TWO) == (
         f"{rc.STUDY_CHECK} could not run any of the 6 settings it chose again (recorded reason: did not finish in time).")
+
+
+# ---- a simulation with random numbers: the same trials at every level --------------------------------------------------
+
+def _runs(rows: list[list[float]]) -> list[list[dict[str, float]]]:
+    """``rows``: for each level, the value of each trial; the result is one called ``width``."""
+    return [[{"width": v} for v in level] for level in rows]
+
+
+def test_trials_on_the_same_seeds_that_stay_put_are_converged() -> None:
+    noise = [0.01, -0.01, 0.02, -0.02]  # the same draw at every level: the same seeds
+    runs = {"gap=1": _runs([[10.0 + e + shift for e in noise] for shift in (0.002, 0.001, 0.0005)])}
+    v = rc.judge_trials(SETTING, runs, {"width": 30.0}, {"width"})
+    r = v["results"][0]
+    assert v["verdict"] == "converged" and r["status"] == "converged" and r["trials"] == 4 and r["se"] >= 0
+    assert r["values"] == pytest.approx([10.0 + 0.002, 10.0 + 0.001, 10.0 + 0.0005])
+
+
+def test_trials_that_move_with_the_setting_are_not_converged_whatever_the_noise() -> None:
+    noise = [0.5, -0.5, 1.0, -1.0]
+    runs = {"gap=1": _runs([[40.0 + e for e in noise], [30.0 + e for e in noise], [25.0 + e for e in noise]])}
+    v = rc.judge_trials(SETTING, runs, {"width": 20.0}, {"width"})
+    assert v["verdict"] == "not_converged" and v["results"][0]["share_of_spread"] > 0.05
+
+
+def test_a_gap_the_trials_cannot_tell_from_noise_is_undecided_and_a_gap() -> None:
+    # the study's mean is 2 off the finest, the allowance is 2 (5% of 40), and the per-trial differences scatter by +-1.3
+    runs = {"gap=1": _runs([[11.0, 13.0, 9.0, 15.0], [10.0] * 4, [10.0] * 4])}
+    v = rc.judge_trials(SETTING, runs, {"width": 40.0}, {"width"})
+    r = v["results"][0]
+    assert v["verdict"] == "undecided" and r["status"] == "undecided" and r["se"] > 1.0
+    record = {"settings": {"step_mm": {"levels": [0.1, 0.05, 0.025], "trials": 4, **v}}}
+    text = " ".join(rc.lines(record))
+    assert "could not be told from noise" in text and "with the same 4 trials at each level" in text, text
+
+
+def test_a_trial_that_loses_its_value_at_one_level_is_lost() -> None:
+    runs = {"gap=1": _runs([[10.0] * 4, [10.0] * 4, [10.0, 10.0, float("nan"), 10.0]])}
+    v = rc.judge_trials(SETTING, runs, {"width": 30.0}, {"width"})
+    assert v["verdict"] == "not_converged" and v["results"][0]["status"] == "lost"
+
+
+def test_a_trial_where_the_result_does_not_exist_at_any_level_is_left_out_not_lost() -> None:
+    # A result defined only in some trials (e.g. a crossing that a trial never reaches) is missing at every level of that
+    # trial: it is not lost to the setting, and the other trials are judged.
+    nan = float("nan")
+    runs = {"gap=1": _runs([[10.0, nan, 10.0, 10.0], [10.0, nan, 10.0, 10.0], [10.0, nan, 10.0, 10.0]])}
+    v = rc.judge_trials(SETTING, runs, {"width": 30.0}, {"width"})
+    assert v["results"][0]["status"] == "converged" and v["results"][0]["trials"] == 3
+
+
+def test_a_result_the_study_has_no_number_of_at_a_setting_is_not_lost_there() -> None:
+    # A width that only one part of the study returns is no number in the study's own runs of the other part either: the
+    # finer runs lost nothing. Known positive: where the study has a number, none at any level is still a loss.
+    nan = float("nan")
+    cells = [{"cell": {"gap": 1}, "metrics": {"width": {"values": [10.0, 10.1]}, "depth": {"values": [2.0, 2.0]}}},
+             {"cell": {"gap": 4}, "metrics": {"width": {"values": [nan, nan]}, "depth": {"values": [3.0, 3.1]}}}]
+    had = rc.measured_at(cells)
+    assert had == {"gap=1": {"width", "depth"}, "gap=4": {"depth"}}
+    level = [{"width": nan, "depth": 3.0}] * 4
+    names = {"width", "depth"}
+    trials = rc.judge_trials(SETTING, {"gap=4": [level, level, level]}, {"width": 30.0, "depth": 1.0}, names, had)
+    assert [r["result"] for r in trials["results"]] == ["depth"]
+    single = rc.judge(SETTING, {"gap=4": [level[0]] * 3}, {"width": 30.0, "depth": 1.0}, names, had)
+    assert [r["result"] for r in single["results"]] == ["depth"]
+    for verdict in (rc.judge_trials(SETTING, {"gap=1": [level, level, level]}, {"width": 30.0, "depth": 1.0}, names, had),
+                    rc.judge(SETTING, {"gap=1": [level[0]] * 3}, {"width": 30.0, "depth": 1.0}, names, had),
+                    rc.judge(SETTING, {"gap=4": [level[0]] * 3}, {"width": 30.0, "depth": 1.0}, names)):
+        assert any(r["result"] == "width" and r["status"] == "lost" for r in verdict["results"])
+
+
+def test_a_result_only_one_trial_has_is_not_judged_converged() -> None:
+    nan = float("nan")
+    v = rc.judge_trials(SETTING, {"gap=1": _runs([[10.0, nan, nan, nan]] * 3)}, {"width": 30.0}, {"width"})
+    assert v["results"][0]["status"] == "undecided" and v["verdict"] != "converged"
+
+
+def test_the_spread_picks_are_settings_that_measured_a_headline() -> None:
+    # A part of the study that never returns the headline (another kind of run) is not picked to judge it.
+    cells = [{"cell": {"part": "a", "gap_mm": g}, "metrics": {"width": {"values": [g]}}} for g in (1.0, 2.0, 3.0)]
+    cells += [{"cell": {"part": "b", "gap_mm": g}, "metrics": {"count": {"values": [1.0]}}} for g in range(20)]
+    picked = rc.pick_cells(cells, {"width"}, most=4)
+    assert picked and all(c["part"] == "a" for c in picked), picked
+
+
+def test_trials_that_are_the_very_same_numbers_at_every_level_checked_nothing() -> None:
+    rows = [[10.0, 10.5, 9.5, 10.2]] * 3
+    v = rc.judge_trials(SETTING, {"gap=1": _runs(rows), "gap=4": _runs(rows)}, {"width": 30.0}, {"width"})
+    assert v["verdict"] == "no_effect" and "same seeds" in v["why"]
+
+
+def test_noise_alone_is_never_a_change() -> None:
+    # Different trials with the same seeds at each level would be identical; trials that differ across levels by the
+    # code's own draws are judged by the paired differences, so small ones cannot make a not-converged verdict.
+    runs = {"gap=1": _runs([[10.01, 9.98, 10.03, 10.0], [10.0, 10.02, 9.99, 10.01], [10.02, 9.99, 10.0, 10.0]])}
+    assert rc.judge_trials(SETTING, runs, {"width": 30.0}, {"width"})["verdict"] in ("converged", "undecided")
+
+
+STOCHASTIC_PROTOCOL: dict[str, Any] = {
+    "grid": {"gap_mm": [1.0, 2.0, 3.0, 4.0]},
+    "numerical_settings": {"step_mm": {"search": 0.1, "check": [0.05, 0.025]}},
+}
+
+
+def _stochastic_quest(tmp_path: Path, body: str) -> Path:
+    root = tmp_path / "quest"
+    (root / "code").mkdir(parents=True)
+    (root / "code" / "simulate.py").write_text(
+        "import random\n\ndef run_trial(cell, trial, seed):\n    rng = random.Random(seed)\n" + body, encoding="utf-8")
+    (root / "raw").mkdir()
+    cells = [{"cell": {"gap_mm": g, "step_mm": 0.1}, "metrics": {"width": {"values": [10.0 * g]}}}
+             for g in (1.0, 2.0, 3.0, 4.0)]
+    (root / "raw" / "trials.json").write_text(json.dumps({"cells": cells}), encoding="utf-8")
+    return root
+
+
+async def _check_stochastic(root: Path) -> dict[str, Any]:
+    import sys
+
+    from core.execution import SharedInterpreterExecutor
+
+    protocol, why = plan.normalize_protocol(dict(STOCHASTIC_PROTOCOL))
+    assert why is None, why
+    return await rc.run(SharedInterpreterExecutor(python_version="3.11"), sys.executable, root, protocol,
+                        deterministic=False, timeout_s=300, env=None, thresholds=None, in_each_run=None,
+                        names={"width"})
+
+
+@pytest.mark.asyncio
+async def test_a_simulation_with_random_numbers_is_run_again_and_a_step_bias_is_found(tmp_path: Path) -> None:
+    # the value carries a bias that grows with the step, and noise; the code draws a different number of values by step,
+    # so the noise differs by level too
+    root = _stochastic_quest(tmp_path, (
+        "    for _ in range(int(1 / cell['step_mm'])):\n        rng.random()\n"
+        "    return {'width': 10.0 * cell['gap_mm'] + 100.0 * cell['step_mm'] + rng.gauss(0, 0.01)}\n"))
+    record = await _check_stochastic(root)
+    assert record["status"] == "gaps", record
+    step = record["settings"]["step_mm"]
+    assert step["verdict"] == "not_converged" and step["trials"] == rc.STOCHASTIC_TRIALS
+    assert all(r["status"] == "not_converged" and r["trials"] == rc.STOCHASTIC_TRIALS for r in step["results"])
+    rc.write(root, record)
+    gaps = rc.evidence_gaps(root, plan.normalize_protocol(dict(STOCHASTIC_PROTOCOL))[0])
+    assert gaps and "not converged" in gaps[0] and "with the same 4 trials at each level" in gaps[0]
+
+
+@pytest.mark.asyncio
+async def test_noise_alone_does_not_make_a_simulation_with_random_numbers_not_converged(tmp_path: Path) -> None:
+    root = _stochastic_quest(tmp_path, (
+        "    for _ in range(int(1 / cell['step_mm'])):\n        rng.random()\n"
+        "    return {'width': 10.0 * cell['gap_mm'] + rng.gauss(0, 0.01)}\n"))
+    record = await _check_stochastic(root)
+    step = record["settings"]["step_mm"]
+    assert record["status"] != "not_judged" and step["verdict"] in ("converged", "undecided"), step
+
+
+@pytest.mark.asyncio
+async def test_a_simulation_with_random_numbers_that_ignores_the_step_checked_nothing(tmp_path: Path) -> None:
+    root = _stochastic_quest(tmp_path, "    return {'width': 10.0 * cell['gap_mm'] + rng.gauss(0, 0.01)}\n")
+    record = await _check_stochastic(root)
+    assert record["settings"]["step_mm"]["verdict"] == "no_effect" and record["status"] == "gaps"
+
+
+@pytest.mark.asyncio
+async def test_each_level_gets_the_same_trials_on_the_same_seeds(monkeypatch, tmp_path: Path) -> None:
+    root = _stochastic_quest(tmp_path, "    return {'width': 1.0}\n")
+    asked: list[tuple[dict[str, Any], dict[str, Any]]] = []
+
+    async def fake_time_one(executor, python, quest_root, module, cell, **kw):  # noqa: ANN001
+        asked.append((dict(cell), dict(kw)))
+        return run_estimate.Probe(None, None, dict(cell), 1.0,
+                                  trials=[{"width": 10.0 * cell["gap_mm"]}] * kw["fixed_trials"]), ""
+
+    monkeypatch.setattr(run_estimate, "_time_one", fake_time_one)
+    protocol, _why = plan.normalize_protocol(dict(STOCHASTIC_PROTOCOL))
+    await rc.run(None, "python", root, protocol, deterministic=False, timeout_s=60, env=None, thresholds=None,
+                 in_each_run=None, names={"width"})
+    assert asked and all(kw["fixed_trials"] == rc.STOCHASTIC_TRIALS and kw["deterministic"] is False for _c, kw in asked)
+    by_gap: dict[float, set[str]] = {}
+    levels: dict[float, set[float]] = {}
+    for cell, kw in asked:
+        by_gap.setdefault(cell["gap_mm"], set()).add(kw["seed_key"])
+        levels.setdefault(cell["gap_mm"], set()).add(cell["step_mm"])
+    assert all(len(keys) == 1 for keys in by_gap.values()), "one seed key for every level of a setting"
+    assert all(len(v) == 3 for v in levels.values())
+    assert all("step_mm" not in key for keys in by_gap.values() for key in keys), "the numerical setting is not in it"
+    assert len({next(iter(k)) for k in by_gap.values()}) == len(by_gap), "other settings keep their own seeds"
+
+
+@pytest.mark.asyncio
+async def test_a_level_that_gives_fewer_trials_than_asked_ends_that_setting(monkeypatch, tmp_path: Path) -> None:
+    root = _stochastic_quest(tmp_path, "    return {'width': 1.0}\n")
+
+    async def fake_time_one(executor, python, quest_root, module, cell, **kw):  # noqa: ANN001
+        return run_estimate.Probe(None, None, dict(cell), 1.0, trials=[{"width": 1.0}] * 2), ""
+
+    monkeypatch.setattr(run_estimate, "_time_one", fake_time_one)
+    protocol, _why = plan.normalize_protocol(dict(STOCHASTIC_PROTOCOL))
+    record = await rc.run(None, "python", root, protocol, deterministic=False, timeout_s=60, env=None, thresholds=None,
+                          in_each_run=None, names={"width"})
+    step = record["settings"]["step_mm"]
+    assert step["verdict"] == "not_run" and step["not_run"] == step["settings_chosen"]
+
+
+def test_a_setting_with_one_result_not_converged_and_one_undecided_names_each_for_what_it_is() -> None:
+    runs = {"gap=1": _runs([[40.0, 40.5, 39.5, 40.0], [30.0, 30.5, 29.5, 30.0], [25.0, 25.5, 24.5, 25.0]])}
+    other = {"gap=4": [[{"width": v} for v in level] for level in
+                       [[11.0, 13.0, 9.0, 15.0], [10.0] * 4, [10.0] * 4]]}
+    v = rc.judge_trials(SETTING, {**runs, **other}, {"width": 40.0}, {"width"})
+    assert v["verdict"] == "not_converged"
+    assert {r["status"] for r in v["results"]} == {"not_converged", "undecided"}
+    text = " ".join(rc.lines({"settings": {"step_mm": {"levels": [0.1, 0.05, 0.025], "trials": 4, **v}}}))
+    assert "1 result(s) are not converged" in text and "1 more could not be told from noise" in text, text
+
+
+async def _spec_of_one_call(monkeypatch, tmp_path: Path, **kw: Any) -> dict[str, Any]:  # noqa: ANN401
+    """The spec ``_time_one`` writes for the harness, read inside the fake run."""
+    seen: dict[str, Any] = {}
+
+    async def fake_run(executor, cmd, *, cwd, timeout_s, env=None):  # noqa: ANN001
+        seen.update(json.loads((tmp_path / cmd[2]).read_text(encoding="utf-8")))
+        return type("R", (), {"returncode": 1, "timed_out": False, "stderr": "", "peak_mb": None})()
+
+    monkeypatch.setattr(run_estimate._outside, "execute_keeping_only_finished", fake_run)
+    await run_estimate._time_one(None, "python", tmp_path, "code/simulate.py", {"a": 1}, runs=10, deterministic=False,
+                                 timeout_s=5, env=None, thresholds=None, **kw)
+    return seen
+
+
+@pytest.mark.asyncio
+async def test_a_timing_stops_early_and_seeds_trials_from_the_setting_s_own_key_by_default(monkeypatch,
+                                                                                          tmp_path: Path) -> None:
+    from core import trial_runner
+
+    spec = await _spec_of_one_call(monkeypatch, tmp_path)
+    assert spec["stop_after_s"] and len(spec["trials"]) > 1
+    assert [t["seed"] for t in spec["trials"]] == [
+        trial_runner.trial_seed(0, trial_runner.cell_key({"a": 1}), t) for t in range(len(spec["trials"]))]
+
+
+@pytest.mark.asyncio
+async def test_fixed_trials_have_no_early_stop_and_take_their_seeds_from_the_seed_key(monkeypatch,
+                                                                                    tmp_path: Path) -> None:
+    from core import trial_runner
+
+    spec = await _spec_of_one_call(monkeypatch, tmp_path, fixed_trials=4, seed_key="shared")
+    assert "stop_after_s" not in spec and len(spec["trials"]) == 4
+    assert [t["seed"] for t in spec["trials"]] == [trial_runner.trial_seed(0, "shared", t) for t in range(4)]
+
+
+def test_the_sentence_says_the_same_trials_were_run_and_what_noise_hides(tmp_path: Path) -> None:
+    from core import refinement_check as r
+
+    ran = {"dt": {"settings_run": 8, "trials": 4, "verdict": "undecided", "results": [
+        {"setting": "a", "result": "drag", "status": "undecided"}, {"setting": "b", "result": "drag", "status": "converged"}]}}
+    assert r._opening(ran) == ("FI ran 8 of the study's settings again with finer values of the numerical setting `dt`, with "
+                               "the same 4 trials (the same random seeds) at every value.")
+    assert r._not_converged(ran) == []
+    assert r._undecided(ran) == ["With finer values of `dt`, the change of `drag` could not be told from the scatter of the "
+                                 "trials run again at one setting or more."]
+    ran["dt"]["results"].append({"setting": "c", "result": "drag", "status": "not_converged"})
+    assert r._undecided(ran) == [] and "`drag` was not converged" in r._not_converged(ran)[0]
+
+
+def test_a_change_within_the_trials_scatter_is_no_numerical_error_measured(tmp_path: Path) -> None:
+    rows = [{"setting": "a", "result": "drag", "values": [1.0, 1.2, 1.25], "se": 0.2, "error": 0.3},
+            {"setting": "b", "result": "drag", "values": [1.0, 1.2, 1.25], "se": 0.01, "error": 0.3},
+            {"setting": "c", "result": "lift", "values": [1.0, 1.1], "error": 0.15}]
+    rc.write(tmp_path, {"settings": {"dt": {"results": rows}}})
+    found = rc.numerical_errors(tmp_path)
+    assert found["drag"]["by_setting"] == {"b": 0.3} and found["lift"]["by_setting"] == {"c": 0.15}

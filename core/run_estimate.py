@@ -730,10 +730,14 @@ async def _time_one(
     executor: Any, python: Path | str, quest_root: Path, module: Path | str, cell: dict[str, Any], *, runs: int,
     deterministic: bool, timeout_s: int, env: dict[str, str] | None, thresholds: dict[str, Any] | None,
     in_each_run: dict[str, list[Any]] | None = None, name: str = "pilot", kind: str = "scan", only_run: int | None = None,
+    seed_key: str | None = None, fixed_trials: int | None = None,
 ) -> tuple[Probe | None, str]:
     """Time one setting as FI calls it (``kind``: what the call is told it is, ``FI_CELL_KIND``: ``"scan"`` for a row of
     the study, ``"search"`` for a design a search evaluates; a code that does more for one than for the other is timed
-    at what the run will ask of it). ``only_run``: time that one run of the setting alone (its number, from 0)."""
+    at what the run will ask of it). ``only_run``: time that one run of the setting alone (its number, from 0).
+    ``seed_key``: the trials' seeds come from this key instead of the setting's own, so two settings given the same one run
+    trial ``t`` on the same seed. ``fixed_trials`` (a stochastic setting): run exactly that many trials, all of which must
+    finish, and keep every one's values in the probe (the timing's own rule stops early and keeps two)."""
     work = quest_root / ".fi" / "trials"
     work.mkdir(parents=True, exist_ok=True)
     harness = quest_root / _tr.HARNESS_PATH
@@ -749,15 +753,18 @@ async def _time_one(
     key = _tr.cell_key(cell)
     # A stochastic setting: its first trial, then more until the later ones have taken TIMING_LATER_S (at most
     # TIMING_TRIALS, never more than the setting's runs), so what one run costs is measured, not read off one short trial.
-    n = 1 if deterministic or only_run is not None else min(max(1, int(runs)), TIMING_TRIALS)
-    trials = [{"trial": t, "seed": None if deterministic else _tr.trial_seed(0, key, t)}
+    exact = fixed_trials is not None and not deterministic
+    n = (1 if deterministic or only_run is not None else max(1, int(fixed_trials)) if fixed_trials is not None
+         else min(max(1, int(runs)), TIMING_TRIALS))
+    seeds_from = key if seed_key is None else seed_key
+    trials = [{"trial": t, "seed": None if deterministic else _tr.trial_seed(0, seeds_from, t)}
               for t in (range(n) if only_run is None else [int(only_run)])]
     nonce = f"pilot{time.time_ns()}"
     inside = {str(k): list(v) for k, v in (in_each_run or {}).items()}
     spec.write_text(json.dumps({"module": str(module).replace("\\", "/"), "entry": "run_cell" if deterministic else "run_trial",
                                 "cell": {**cell, **inside}, "kind": kind, "levels": _in_run.levels_json(_in_run.level_cells(inside)), "trials": trials,
                                 "nonce": nonce, "thresholds": dict(thresholds or {}),
-                                **({"stop_after_s": TIMING_LATER_S} if n > 1 else {})},
+                                **({"stop_after_s": TIMING_LATER_S} if n > 1 and not exact else {})},
                                default=str), encoding="utf-8")
     t0 = time.monotonic()
     cmd = [str(python), _tr.HARNESS_PATH.as_posix(), spec.relative_to(quest_root).as_posix(),
@@ -782,7 +789,7 @@ async def _time_one(
     done = sorted((r for r in rows if r.get("status") == "ok"), key=lambda r: int(r.get("trial") or 0))
     failures = [r for r in rows if r.get("status") == "failed"]
     # One trial, or for a stochastic setting at least two (the harness stops once the later ones took TIMING_LATER_S).
-    wanted = min(n, 2)
+    wanted = n if exact else min(n, 2)
     # A trial that fails now and then is judged as the full run judges it (core/trial_checks.py: more than half failing at
     # a setting is a fault): the timing does not hold the simulation to a stricter rule than the run does. A setting where
     # too few trials finish to time it, or more than that share failed, is a setting the simulation fails at.
@@ -835,7 +842,7 @@ async def _time_one(
     # extrapolated from them is what the run costs at the least, not a measurement of the whole.
     cut_short = bool(getattr(result, "timed_out", False)) and len(done) < n
     return Probe(None, None, cell, max(seconds, 1e-6), at_least=cut_short, spread=spread,
-                 trials=[dict(r.get("values") or {}) for r in done[:2]], fixed_s=fixed, per_trial_s=per_trial,
+                 trials=[dict(r.get("values") or {}) for r in (done if exact else done[:2])], fixed_s=fixed, per_trial_s=per_trial,
                  timed_trials=len(done), call_s=sum(durations), peak_mb=getattr(result, "peak_mb", None)), ""
 
 

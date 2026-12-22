@@ -57,6 +57,10 @@ def _record(quest_root: Path) -> list[dict[str, Any]]:
 
     # the error and interval of a setting whose reported uncertainty FI measured not to match (the estimate stays)
     out = _checks.without_withheld(out, _checks.withheld_values(quest_root))
+    from . import refinement_check as _refine
+
+    # the numerical error FI measured at finer numerical settings, which an interval narrower than it is widened by
+    out = _refine.with_numerical_error(out, _refine.numerical_errors(quest_root))
     if not gone:
         return out
     # FI's own record (raw/trials.json) is unchanged; what the writer and the reader are shown has no left-out quantity.
@@ -172,7 +176,7 @@ def summaries(cells: list[dict[str, Any]], proportions: Any = (), results: Any =
             entry[_optimise_search.DESIGN_FROM] = dict(c[_optimise_search.DESIGN_FROM])
         for name, metric in c["metrics"].items():
             one = {**summary(_values(metric), str(name) in declared, str(name) not in named and _is_index(metric)),
-                   **missing(metric)}
+                   **missing(metric), **numerical(metric)}
             if isinstance(metric, dict) and metric.get("derived"):  # one value worked out from the setting's runs, not a run
                 one.update(derived=True, binary=False)
             one["status"] = status_of(one, entry)
@@ -182,6 +186,35 @@ def summaries(cells: list[dict[str, Any]], proportions: Any = (), results: Any =
         entry["not_run"] = entry.get("ok") == 0 and entry.get("failed") == 0
         out.append(entry)
     return out
+
+
+def numerical(metric: Any) -> dict[str, Any]:
+    """The numerical error FI's check measured for this result here (core/refinement_check.py ``with_numerical_error``),
+    as a summary carries it; ``{}`` when none was measured."""
+    e = metric.get("numerical_error") if isinstance(metric, dict) else None
+    if not isinstance(e, (int, float)) or isinstance(e, bool) or not math.isfinite(float(e)) or e <= 0:
+        return {}
+    return {"numerical_error": float(e), "numerical_error_measured": bool(metric.get("numerical_error_measured")),
+            "numerical_error_settings": int(metric.get("numerical_error_settings") or 0),
+            **({"limits": metric["limits"]} if metric.get("limits") else {})}
+
+
+def widened(mean: float, lower: float | None, upper: float | None, method: str,
+            s: dict[str, Any]) -> tuple[float | None, float | None, str]:
+    """``(lower, upper, method)`` widened by the summary's numerical error (:func:`numerical`) on each side when that
+    error is larger than the interval's own half-width: an interval narrower than the error of the numerical settings
+    would claim a precision the result does not have. Unchanged otherwise."""
+    e = s.get("numerical_error")
+    if lower is None or upper is None or not isinstance(e, float) or e <= max(mean - lower, upper - mean):
+        return lower, upper, method
+    from . import refinement_check as _refine
+
+    where = ("" if s.get("numerical_error_measured") else
+             f"; that of the nearest of the {s.get('numerical_error_settings') or 'few'} settings it ran again")
+    low, high = s.get("limits") or (None, None)  # a share or a modulus is not said to reach where it cannot be
+    lower, upper = lower - e, upper + e
+    return (lower if low is None else max(lower, min(low, mean)), upper if high is None else min(upper, max(high, mean)),
+            f"{method}, {_refine.WIDENED} ({e:.3g}{where})")
 
 
 def interval(s: dict[str, Any]) -> tuple[float | None, float | None, str]:
@@ -198,7 +231,7 @@ def interval(s: dict[str, Any]) -> tuple[float | None, float | None, str]:
     if n < 2:
         return None, None, ""
     half = _stats._t95(n - 1) * (s["sd"] / math.sqrt(n))
-    return s["mean"] - half, s["mean"] + half, T_INTERVAL + (UNDECLARED if s.get("zero_one") else "")
+    return widened(s["mean"], s["mean"] - half, s["mean"] + half, T_INTERVAL + (UNDECLARED if s.get("zero_one") else ""), s)
 
 
 def _extreme_precision(entry: dict[str, Any], metric: str, target: float) -> dict[str, Any] | None:

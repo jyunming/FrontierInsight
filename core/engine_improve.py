@@ -1575,8 +1575,8 @@ class ImproveStageMixin:
             return
         record = _refine.read(self.quest_root)
         if record and _hidden.same_code(record.get("code_sha256"), self.quest_root) \
-                and record.get("key") == _refine.key(protocol):
-            return  # already run on this code and these settings (a resume)
+                and record.get("key") == _refine.key(protocol) and record.get("status") != "not_judged":
+            return  # already run on this code and these settings (a resume); an older FI's not-judged record runs now
         # Held to the time the study has left: a run again that goes past it takes the analysis's and the paper's time,
         # and a step that ends at its deadline delivers nothing. What cannot run in time is a gap in the record.
         timeout = self._after_run_s(max(60, int(self.config.execution.timeout_s * self.config.engine.pilot_timeout_frac)))
