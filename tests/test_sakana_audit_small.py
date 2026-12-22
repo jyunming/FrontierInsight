@@ -167,3 +167,12 @@ def test_the_default_profile_has_no_such_requirement(tmp_path: Path) -> None:
         "knowledge": {"enabled": False}, "output": {"output_dir": str(tmp_path / "out")},
     }))
     assert engine._review_models_stop() is None
+
+
+def test_research_fills_the_settings_a_section_built_in_code_was_not_given() -> None:
+    from core.config import EngineConfig
+
+    cfg = Config(topic="t", result_use="research", engine=EngineConfig(max_iterations=1))
+    assert cfg.engine.max_iterations == 1 and cfg.engine.review_panel and cfg.engine.cross_check_verify is True
+    with pytest.raises(Exception, match="engine.claim_grounding is False"):
+        Config(topic="t", result_use="research", engine=EngineConfig(claim_grounding=False))

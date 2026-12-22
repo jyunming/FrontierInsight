@@ -1751,8 +1751,14 @@ class Config(BaseModel):
         conflicts: list[str] = []
         for section, wanted in _RESEARCH_PROFILE.items():
             block = data.get(section)
-            if isinstance(block, BaseModel):  # built in code: what it holds is what it says
+            if isinstance(block, BaseModel):  # built in code: a value it was given is what it says, one it was not is filled
+                given = block.model_fields_set
+                fill = {k: list(v) if isinstance(v, list) else v for k, v in wanted.items() if k not in given}
+                if fill:
+                    data[section] = block.model_copy(update=fill)
                 for key, value in wanted.items():
+                    if key not in given:
+                        continue
                     have = getattr(block, key, None)
                     if key == "review_panel":
                         missing = [r for r in REQUIRED_REVIEW_ROLES if r not in (have or [])]
