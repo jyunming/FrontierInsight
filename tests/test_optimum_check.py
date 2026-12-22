@@ -986,3 +986,380 @@ def test_a_search_that_found_only_the_baseline_reports_the_baseline_at_the_finer
     assert check["best"]["design"] == {"x": 0.0, "y": 0.0}
     assert check["best"]["objective"]["check"] == [pytest.approx(5.2), pytest.approx(5.1)]
     assert check["checks"]["neighbourhood"]["status"] == "passed", check["checks"]["neighbourhood"]
+
+
+# --- the search's own pick, run again on new random numbers at the search's own settings ---------------------------------
+#
+# A search with randomness picks its best value among many evaluations that all used one set of random numbers: the pick
+# sits above (or below) its design's own value. The check runs that same design again at the search's settings, on seeds
+# the search never used, so the value said at the search's settings can be set beside values that were not picked.
+
+
+def _drive_check(gen, answer):
+    """Answer the check's requests with ``answer(request)``; ``(the record, every single request it made)``."""
+    asked: list[dict[str, Any]] = []
+    try:
+        request = next(gen)
+        while True:
+            if request["kind"] == "evaluate_many":
+                request = gen.send([answer(r) for r in request["requests"]])
+            else:
+                asked.append(request)
+                request = gen.send(answer(request))
+    except StopIteration as done:
+        return done.value, asked
+
+
+def _lucky(spread: float, error: float | None = 0.0):
+    """The best design (x = 1) looked 1 K better than it is at the search's settings; each run of it on new random numbers
+    differs by ``spread``, and returns ``error`` as its error (``None``: no error returned)."""
+    def answer(request: dict[str, Any]) -> dict[str, Any]:
+        cell = request["cell"]
+        runs = int(request.get("runs") or 1)
+        base = 9.0 if cell["x"] else 10.0
+        trials = [{"f": base + spread * t + cell["mesh"] ** 2, **({"f_error": error} if error is not None else {})}
+                  for t in range(runs)]
+        return {"values": {"f": sum(t["f"] for t in trials) / runs}, "trials": trials}
+    return answer
+
+
+def _picked(block: dict[str, Any]) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    return _rows(block, [(0, {"x": 0.0, "y": 0.0}, 10.16, {}), (0, {"x": 1.0, "y": 0.0}, 8.16, {})])
+
+
+def test_with_randomness_the_searchs_pick_is_run_again_at_the_searchs_settings() -> None:
+    block = _block()
+    record, rows = _picked(block)
+    check, asked = _drive_check(oc.check(block, record, rows, noisy=True, check_runs=1, error_name="f_error"),
+                                _lucky(0.3))
+    again = [r for r in asked if r.get("role") == "fresh"]
+    assert len(again) == 1, asked
+    # the search's own design and settings, two runs (one check run is no spread), never a finer level
+    assert again[0]["design"] == {"x": 1.0, "y": 0.0} and again[0]["cell"]["mesh"] == 0.4 and again[0]["runs"] == 2
+    fresh = check["search_best"]["fresh"]
+    assert fresh["values"] == [pytest.approx(9.16), pytest.approx(9.46)] and fresh["runs"] == 2
+    assert fresh["returned_errors"] == [0.0, 0.0]
+    assert fresh["mean"] == pytest.approx(9.31) and fresh["gap"] == pytest.approx(8.16 - 9.31)
+    # two values 0.3 apart, each said to have an error of 0: the zero error is contradicted by FI's own runs
+    assert fresh["zero_error_contradicted"] is True
+    # the check's verdict and its own designs are those it had without these runs, which are counted on their own
+    answer = _lucky(0.3)
+    cut, _ = _drive_check(oc.check(block, record, rows, noisy=True, check_runs=1, error_name="f_error"),
+                          lambda r: {"stop": "time"} if r.get("role") == "fresh" else answer(r))
+    assert check["verdict"] == cut["verdict"] and check["checks"] == cut["checks"]
+    assert check["evaluations"]["check"] == cut["evaluations"]["check"]
+    assert check["evaluations"]["runs"] == check["evaluations"]["check"] + 2 == cut["evaluations"]["runs"] + 2
+
+
+def test_the_runs_again_are_as_many_as_the_checks_own_runs_when_those_are_more() -> None:
+    block = _block(runs_per_evaluation=3, check_runs=3)
+    record, rows = _picked(block)
+    _check, asked = _drive_check(oc.check(block, record, rows, noisy=True, check_runs=3), _lucky(0.3))
+    assert [r["runs"] for r in asked if r.get("role") == "fresh"] == [3]
+
+
+def test_guard_honest_and_seed_free_values_are_not_a_contradicted_zero_error() -> None:
+    block = _block()
+    record, rows = _picked(block)
+    # an error returned with each value: nothing to contradict
+    honest, _ = _drive_check(oc.check(block, record, rows, noisy=True, check_runs=1, error_name="f_error"),
+                             _lucky(0.3, error=0.2))
+    assert honest["search_best"]["fresh"]["zero_error_contradicted"] is False
+    # a value that does not move with the seed, error 0: honest
+    still, _ = _drive_check(oc.check(block, record, rows, noisy=True, check_runs=1, error_name="f_error"), _lucky(0.0))
+    assert still["search_best"]["fresh"]["zero_error_contradicted"] is False
+    # no error returned: no claim of 0 to contradict
+    none, _ = _drive_check(oc.check(block, record, rows, noisy=True, check_runs=1, error_name="f_error"),
+                           _lucky(0.3, error=None))
+    assert none["search_best"]["fresh"]["returned_errors"] == [None, None]
+    assert none["search_best"]["fresh"]["zero_error_contradicted"] is False
+    # a difference no printed digit can show (six significant digits) is no difference
+    tiny, _ = _drive_check(oc.check(block, record, rows, noisy=True, check_runs=1, error_name="f_error"), _lucky(1e-9))
+    assert tiny["search_best"]["fresh"]["zero_error_contradicted"] is False
+
+
+def test_guard_a_study_without_randomness_is_not_run_again() -> None:
+    block = _block()
+    record, rows = _picked(block)
+    check, asked = _drive_check(oc.check(block, record, rows), _lucky(0.3))
+    assert not [r for r in asked if r.get("role") == "fresh"]
+    assert "fresh" not in check["search_best"]
+
+
+def test_a_time_limit_during_the_runs_again_leaves_the_check_as_it_was() -> None:
+    block = _block()
+    record, rows = _picked(block)
+    answer = _lucky(0.3)
+
+    def cut(request: dict[str, Any]) -> dict[str, Any]:
+        return {"stop": "time"} if request.get("role") == "fresh" else answer(request)
+
+    check, _ = _drive_check(oc.check(block, record, rows, noisy=True, check_runs=1, error_name="f_error"), cut)
+    plain, _ = _drive_check(oc.check(block, record, rows, noisy=True, check_runs=1), answer)
+    assert check["finished"] is True and check["verdict"] == plain["verdict"]
+    assert check["checks"] == plain["checks"]
+    assert check["search_best"]["fresh"]["values"] == [] and check["search_best"]["fresh"]["not_run"]
+
+
+def test_the_checks_count_keeps_the_runs_again_for_a_study_with_randomness() -> None:
+    block = _block()
+    plain = op.budget(block)
+    assert op.budget(block, random=True)["check"] == plain["check"] + 2
+    # the runs again are one process that runs them one after another: two requests of one design each, never two designs
+    # side by side in one wave
+    assert op.check_batches(block, random=True) == [*op.check_batches(block), 1, 1]
+    assert sum(op.check_batches(block, random=True)) * plain["check_runs"] == op.budget(block, random=True)["check"]
+    from core import cost_model
+
+    before = cost_model.check_wall_s(10.0, op.check_batches(block), at_once=8, slowdown=1.5)
+    assert cost_model.check_wall_s(10.0, op.check_batches(block, random=True), at_once=8, slowdown=1.5) == before + 2 * 15.0
+    more = _block(runs_per_evaluation=3, check_runs=3)
+    assert op.budget(more, random=True)["check"] == op.budget(more)["check"] + 3
+    assert op.check_batches(more, random=True) == [*op.check_batches(more), 1]
+
+
+ZERO_ERROR_SIM = '''\
+import random
+
+
+def run_trial(cell, trial_id, seed):
+    rng = random.Random(seed)
+    x, y = cell["x"], cell["y"]
+    return {"f": (x - 2) ** 2 + (y + 1) ** 2 + rng.gauss(0.0, 0.05) + 0.5 * cell["mesh"] ** 2, "f_error": 0.0}
+'''
+
+
+@pytest.mark.asyncio
+async def test_through_fis_harness_the_pick_runs_again_on_seeds_the_search_never_used(tmp_path: Path) -> None:
+    import random
+
+    from tests.test_optimise_runner import LocalExecutor
+
+    block = _block(evaluation_budget={"starts": 1, "per_start": 12})
+    root = _runner_quest(tmp_path, ZERO_ERROR_SIM)
+    run = await optimise.run_search(LocalExecutor(), sys.executable, root, "code/simulate.py", {"optimisation": block},
+                                    base_seed=0, timeout_s=300)
+    check, _text, _key = await oc.run_check(LocalExecutor(), sys.executable, root, "code/simulate.py",
+                                            {"optimisation": block}, run, base_seed=0, timeout_s=300)
+    fresh = check["search_best"]["fresh"]
+    seeds = check["seeds"]["fresh"]
+    # the first two seeds of the check's own family, none of them the search's
+    assert seeds == oc.check_seeds(0, 2, 1)[0] and seeds[:1] == check["seeds"]["check"]
+    assert not set(seeds) & set(check["seeds"]["search"])
+    # each run is the search's own design at the search's own mesh, on its seed
+    x, y = run.record["best"]["design"]["x"], run.record["best"]["design"]["y"]
+    expected = [(x - 2) ** 2 + (y + 1) ** 2 + random.Random(s).gauss(0.0, 0.05) + 0.5 * 0.4 ** 2 for s in seeds]
+    assert fresh["values"] == [pytest.approx(v, abs=1e-12) for v in expected]
+    assert fresh["runs"] == 2 and fresh["returned_errors"] == [0.0, 0.0]
+    assert fresh["zero_error_contradicted"] is True
+    assert fresh["gap"] == pytest.approx(run.record["best"]["objective"] - fresh["mean"])
+    assert check["evaluations"]["planned"] == op.budget(block, random=True)["check"]
+    assert any("run again at the search's settings on 2 new set(s) of random numbers" in line
+               and "contradicted" in line for line in oc.summary_lines(check))
+
+
+def _runs_again(values: list[float], errors: list[float | None], asked: int | None = None) -> dict[str, Any]:
+    trials = [{"f": v, **({"f_error": e} if e is not None else {})} for v, e in zip(values, errors)]
+    return oc._fresh({"trials": trials}, "f", "f_error", 5.1, 1, asked=len(values) if asked is None else asked)
+
+
+@pytest.mark.parametrize("got", [[5.0, float("nan")], [5.0, float("inf")], [5.0]], ids=["nan", "inf", "short"])
+def test_runs_again_that_did_not_all_give_a_finite_value_report_no_values_and_say_why(got: list[float]) -> None:
+    """Two runs were asked for and one gave no finite value of the objective (NaN, inf, or no row at all): the runs again
+    are not reported as one run (one run shows no spread, and judging one value is not the check the plan set), and the
+    record keeps that two runs were made."""
+    fresh = _runs_again(got, [0.0] * len(got), asked=2)
+    assert fresh["values"] == [] and fresh["runs"] == 0 and fresh["attempted"] == 2
+    assert fresh["not_run"] == "only 1 of the 2 runs returned a finite value of the objective"
+    assert not fresh.get("zero_error_contradicted")
+    line = oc.fresh_line({"objective": {"quantity": "f"}, "search_best": {"objective": 5.1, "fresh": fresh}})
+    assert "not reported" in line and "only 1 of the 2 runs" in line and "was not run again" not in line
+
+
+def test_runs_again_with_a_value_not_finite_are_counted_as_run_but_give_no_values() -> None:
+    block = _block()
+    record, rows = _picked(block)
+    answer = _lucky(0.3)
+
+    def broken(request: dict[str, Any]) -> dict[str, Any]:
+        got = answer(request)
+        if request.get("role") == "fresh":
+            got["trials"][1]["f"] = float("nan")
+        return got
+
+    check, _ = _drive_check(oc.check(block, record, rows, noisy=True, check_runs=1, error_name="f_error"), broken)
+    cut, _ = _drive_check(oc.check(block, record, rows, noisy=True, check_runs=1, error_name="f_error"),
+                          lambda r: {"stop": "time"} if r.get("role") == "fresh" else answer(r))
+    fresh = check["search_best"]["fresh"]
+    assert fresh["values"] == [] and fresh["attempted"] == 2 and "1 of the 2 runs" in fresh["not_run"]
+    # the two runs were made: counted, as a failed evaluation of the check is; a time limit before them counts none
+    assert check["evaluations"]["runs"] == check["evaluations"]["check"] + 2
+    assert cut["search_best"]["fresh"]["attempted"] == 0 and cut["evaluations"]["runs"] == cut["evaluations"]["check"]
+    failed, _ = _drive_check(oc.check(block, record, rows, noisy=True, check_runs=1, error_name="f_error"),
+                             lambda r: {"failed": "boom"} if r.get("role") == "fresh" else answer(r))
+    assert failed["search_best"]["fresh"]["attempted"] == 2 and failed["search_best"]["fresh"]["values"] == []
+
+
+NAN_AGAIN_SIM = '''\
+import random
+
+
+def run_trial(cell, trial_id, seed):
+    rng = random.Random(seed)
+    x, y = cell["x"], cell["y"]
+    value = (x - 2) ** 2 + (y + 1) ** 2 + rng.gauss(0.0, 0.05) + 0.5 * cell["mesh"] ** 2
+    return {"f": float("nan") if trial_id == 1 else value, "f_error": 0.0}
+'''
+
+
+@pytest.mark.asyncio
+async def test_through_fis_harness_a_run_again_that_returns_nan_leaves_no_values(tmp_path: Path) -> None:
+    """Only the runs again use a second run of one design (the search and the check run one each here): the second
+    returns NaN through FI's harness, and the record reports no values of the runs again, with why."""
+    from tests.test_optimise_runner import LocalExecutor
+
+    block = _block(evaluation_budget={"starts": 1, "per_start": 12})
+    root = _runner_quest(tmp_path, NAN_AGAIN_SIM)
+    run = await optimise.run_search(LocalExecutor(), sys.executable, root, "code/simulate.py", {"optimisation": block},
+                                    base_seed=0, timeout_s=300)
+    check, _text, _key = await oc.run_check(LocalExecutor(), sys.executable, root, "code/simulate.py",
+                                            {"optimisation": block}, run, base_seed=0, timeout_s=300)
+    fresh = check["search_best"]["fresh"]
+    assert fresh["values"] == [] and fresh["attempted"] == 2, fresh
+    assert not fresh.get("zero_error_contradicted")
+
+
+def test_guard_values_within_the_errors_the_simulation_returned_are_not_a_contradiction() -> None:
+    """Each run returned an honest error just below the last digit run.log prints: two values a little more than that digit
+    apart, but well within 4 standard errors of their difference, contradict nothing (the plan's rule: a difference beyond
+    4 x sqrt(e1^2 + e2^2) plus half the last printed digit)."""
+    assert _runs_again([5.0, 5.000012], [3e-6, 3e-6])["zero_error_contradicted"] is False
+    # the same difference with an error of 0 returned: contradicted
+    assert _runs_again([5.0, 5.000012], [0.0, 0.0])["zero_error_contradicted"] is True
+    # beyond 4 standard errors of the difference: contradicted, though each error is below the printed digit
+    assert _runs_again([5.0, 5.00003], [3e-6, 3e-6])["zero_error_contradicted"] is True
+    # an error the simulation did not return is no claim to contradict
+    assert _runs_again([5.0, 5.00003], [0.0, None])["zero_error_contradicted"] is False
+
+
+def test_with_three_runs_any_two_values_beyond_their_own_errors_contradict_them() -> None:
+    """Every pair of runs is judged on its own two errors: the largest and the smallest values can sit within theirs while
+    another pair does not."""
+    assert _runs_again([5.0, 5.000022, 5.000024], [4e-6, 0.0, 4e-6])["zero_error_contradicted"] is True
+    assert _runs_again([5.0, 5.000012, 5.000024], [4e-6, 4e-6, 4e-6])["zero_error_contradicted"] is False
+
+
+def test_run_log_gives_the_errors_returned_when_they_were_not_0_and_the_values_at_its_own_digits() -> None:
+    def record(errors: list[float]) -> dict[str, Any]:
+        return {"objective": {"quantity": "f", "unit": "J"},
+                "search_best": {"design": {"x": 1.0}, "objective": 4.9,
+                                "fresh": _runs_again([5.0, 5.00003], errors)}}
+
+    small = oc.fresh_line(record([3e-6, 3e-6]))
+    assert "f = 5, 5.00003 J (the search's value 4.9 J)" in small
+    assert "returned as 0" not in small and "(3e-06, 3e-06 J)" in small and "contradicted" in small
+    zero = oc.fresh_line(record([0.0, 0.0]))
+    assert "the error the simulation returned as 0 with each of these values is contradicted by these runs" in zero
+
+
+NO_SETTING_SIM = '''\
+import random
+
+
+def run_trial(cell, trial_id, seed):
+    rng = random.Random(seed)
+    x, y = cell["x"], cell["y"]
+    return {"f": (x - 2) ** 2 + (y + 1) ** 2 + rng.gauss(0.0, 0.05), "f_error": 0.0}
+'''
+
+
+def test_with_no_numerical_setting_named_the_runs_again_take_seeds_after_the_checks_own() -> None:
+    """With no numerical setting named, the check's own level is the search's settings: it has already run the search's
+    pick there on its first seeds, so the runs again start after them (never the same cell on the same seed twice). With
+    finer settings named, the runs again take the family's first seeds, as before."""
+    block = _block(numerical_settings=None)
+    record, rows = _rows(block, [(0, {"x": 0.0, "y": 0.0}, 10.0, {}), (0, {"x": 1.0, "y": 0.0}, 8.0, {})])
+    asked: list[dict[str, Any]] = []
+
+    def answer(request: dict[str, Any]) -> dict[str, Any]:
+        asked.append(request)
+        return {"values": {"f": 9.0}, "trials": [{"f": 9.0}] * int(request.get("runs") or 1)}
+
+    _drive_check(oc.check(block, record, rows, noisy=True, check_runs=1, error_name="f_error"), answer)
+    again = [r for r in asked if r.get("role") == "fresh"]
+    pick_at_level = [r for r in asked if r.get("role") != "fresh" and r["design"] == {"x": 1.0, "y": 0.0}]
+    assert pick_at_level and pick_at_level[0]["cell"] == again[0]["cell"]
+    assert again[0]["first"] == 1 and again[0]["runs"] == 2
+    named = _block()
+    record, rows = _picked(named)
+    _check, asked = _drive_check(oc.check(named, record, rows, noisy=True, check_runs=1, error_name="f_error"),
+                                 _lucky(0.3))
+    assert "first" not in next(r for r in asked if r.get("role") == "fresh")
+
+
+@pytest.mark.asyncio
+async def test_through_fis_harness_with_no_setting_named_the_runs_again_do_not_repeat_the_checks_runs(
+        tmp_path: Path) -> None:
+    import random
+
+    from tests.test_optimise_runner import LocalExecutor
+
+    block = _block(numerical_settings=None, evaluation_budget={"starts": 1, "per_start": 12})
+    root = _runner_quest(tmp_path, NO_SETTING_SIM)
+    run = await optimise.run_search(LocalExecutor(), sys.executable, root, "code/simulate.py", {"optimisation": block},
+                                    base_seed=0, timeout_s=300)
+    check, _text, _key = await oc.run_check(LocalExecutor(), sys.executable, root, "code/simulate.py",
+                                            {"optimisation": block}, run, base_seed=0, timeout_s=300)
+    seeds = check["seeds"]
+    assert len(seeds["fresh"]) == 2 and not set(seeds["fresh"]) & set(seeds["check"])
+    assert not set(seeds["fresh"]) & set(seeds["search"])
+    assert seeds["fresh"] == oc.check_seeds(0, 3, 1)[0][1:]
+    x, y = run.record["best"]["design"]["x"], run.record["best"]["design"]["y"]
+    expected = [(x - 2) ** 2 + (y + 1) ** 2 + random.Random(s).gauss(0.0, 0.05) for s in seeds["fresh"]]
+    assert check["search_best"]["fresh"]["values"] == [pytest.approx(v, abs=1e-12) for v in expected]
+
+
+@pytest.mark.asyncio
+async def test_a_check_cut_short_before_the_runs_again_records_no_seeds_for_them(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """With no numerical setting named, the runs again would take the seeds after the check's own; a check whose time
+    ran out before it asked for them records no seeds of runs again (never the check's own first seeds)."""
+    from tests.test_optimise_runner import LocalExecutor
+
+    block = _block(numerical_settings=None, evaluation_budget={"starts": 1, "per_start": 12})
+    root = _runner_quest(tmp_path, NO_SETTING_SIM)
+    run = await optimise.run_search(LocalExecutor(), sys.executable, root, "code/simulate.py", {"optimisation": block},
+                                    base_seed=0, timeout_s=300)
+    asked: list[Any] = []
+
+    async def out_of_time(*_a: Any, **k: Any) -> Any:
+        asked.append(k.get("first"))
+        return {"stop": "time"}, "", ""
+
+    async def all_out_of_time(_ex: Any, _py: Any, _root: Any, _module: Any, _entry: Any, cells: list[Any],
+                              **_k: Any) -> Any:
+        return [({"stop": "time"}, "", "")] * len(cells)
+
+    monkeypatch.setattr(optimise, "_evaluate", out_of_time)
+    monkeypatch.setattr(optimise, "evaluate_many", all_out_of_time)
+    check, _text, _key = await oc.run_check(LocalExecutor(), sys.executable, root, "code/simulate.py",
+                                            {"optimisation": block}, run, base_seed=0, timeout_s=300)
+    assert check["finished"] is False and check["search_best"]["fresh"]["values"] == []
+    assert check["seeds"]["fresh"] == [] and check["seeds"]["check"]
+
+
+def test_run_here_the_runs_again_are_as_many_as_the_check_asks() -> None:
+    """``check_sync`` gives each request as many runs as it asks for (``runs``): one call of a simulation that gives one
+    fresh run is not the two runs again the check asked for."""
+    import itertools
+
+    block = _block()
+    record, rows = _picked(block)
+    draws = itertools.count()
+
+    def sim(cell: dict[str, Any]) -> list[dict[str, float]]:
+        return [{"f": (9.0 if cell["x"] else 10.0) + cell["mesh"] ** 2 + 0.01 * next(draws)}]
+
+    check = oc.check_sync(block, record, rows, sim, noisy=True, check_runs=1, error_name="f_error")
+    fresh = check["search_best"]["fresh"]
+    assert fresh["runs"] == 2 and len(set(fresh["values"])) == 2

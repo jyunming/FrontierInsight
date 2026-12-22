@@ -411,3 +411,34 @@ def test_the_check_of_a_comparison_whose_search_ran_out_of_budget_runs_to_the_en
     out = check.check_sync(block, record, rows, simulation)
     assert out["alternatives"]["checked"] is True and len(out["alternatives"]["against"]) == 2
     assert out["checks"]["budget"]["status"] != "passed"
+
+
+def test_with_randomness_the_searchs_best_design_runs_again_under_its_own_alternative() -> None:
+    """The search's best design means something only under the alternative it was found in: its runs again at the search's
+    settings hold that alternative's conditions, as the check's other runs of it do."""
+    def simulation(cell: dict[str, Any]) -> dict[str, float]:  # the second alternative the plan lists is the best
+        return {"f": 2.0 + (cell["x"] + 3.0) ** 2 + {"cup": 3.0, "mug": 0.0, "bowl": 6.0}[cell["shape"]]}
+
+    block, record, rows = _search_and_check(simulation)
+    assert record["best"]["level"] == {"shape": "mug"}
+    asked: list[dict[str, Any]] = []
+
+    def answer(request: dict[str, Any]) -> dict[str, Any]:
+        asked.append(request)
+        value = simulation(request["cell"])
+        return {"values": value, "trials": [dict(value)] * int(request.get("runs") or 1)}
+
+    gen = check.check(block, record, rows, noisy=True, check_runs=1)
+    try:
+        request = next(gen)
+        while True:
+            many = request["requests"] if request["kind"] == "evaluate_many" else [request]
+            replies = [answer(r) for r in many]
+            request = gen.send(replies if request["kind"] == "evaluate_many" else replies[0])
+    except StopIteration as done:
+        out = done.value
+    again = [r for r in asked if r.get("role") == "fresh"]
+    assert len(again) == 1 and again[0]["cell"]["shape"] == "mug"
+    assert again[0]["cell"]["mesh"] == block["numerical_settings"]["mesh"]["search"]
+    assert again[0]["design"] == record["best"]["design"]
+    assert out["search_best"]["fresh"]["runs"] == 2

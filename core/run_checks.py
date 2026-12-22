@@ -2343,6 +2343,7 @@ class RunChecksMixin:
         if self._search_already_run(runner, env):
             return None
         earlier = (_estimate.read_record(self.quest_root).get("truncated") or {})  # type: ignore[attr-defined]
+        earlier_model = _cost_model.read(self.quest_root)  # type: ignore[attr-defined]
         self._clear_cut(runner)  # what an earlier sizing of this study decided is decided again below
         raw = _optimise.block_of(self._protocol_block(state))  # type: ignore[attr-defined]
         block, _why = _optimisation_plan.normalize(raw) if raw is not None else (None, "")
@@ -2358,6 +2359,29 @@ class RunChecksMixin:
         except (KeyError, TypeError, ValueError):
             pass  # a block the scan cannot be built from is reported by the run
         deterministic = "run_trial" not in _trial_runner.entries(runner.simulate)
+        # A search that stopped before its end (its journal, the key the run will search with) goes on as it was sized: it
+        # is never made smaller (another budget is another key, and its evaluations would all run again). The check's runs of
+        # its best design again keep their time too, unless FI's record of the earlier sizing shows an older FI sized it
+        # without them: then they get no time of their own (they run in what is left of the check's time, and the record of
+        # the cut says so).
+        started_of = getattr(runner, "started_evaluations", None)
+        started = int(started_of(env if isinstance(env, dict) else None) or 0) if callable(started_of) else 0
+        runs_again = not deterministic
+        uncounted = False
+        if started and runs_again:
+            counted_then = (earlier_model.plan if earlier_model is not None else {}).get("check_runs", earlier.get("check_runs"))
+            try:
+                uncounted = isinstance(counted_then, (int, float)) and not isinstance(counted_then, bool) and int(counted_then) < int(
+                    _optimisation_plan.budget(block, random=True).get("check") or 0)
+            except (KeyError, TypeError, ValueError):
+                uncounted = False
+            runs_again = not uncounted
+        if started:
+            self._log.info(  # type: ignore[attr-defined]
+                "[execute] the search that stopped before its end goes on with the %d evaluation(s) it had done and the "
+                "evaluations it was given; FI does not make it smaller%s", started,
+                "; the runs of its best design again get no time of their own and run only if the check's time leaves "
+                "room" if uncounted else "")
         runs = 1 if deterministic else max(1, int(block.get("runs_per_evaluation") or 1))
         limit_s = self._time_left_s()  # in a commission's compute step, what is left of its time
         self._say_time_left(limit_s)
@@ -2588,7 +2612,7 @@ class RunChecksMixin:
             # costs more, so this is a lower bound; a check of 72 runs at ~75 minutes each was not counted and ran far past
             # the limit).
             try:
-                check_n = int(_optimisation_plan.budget(block).get("check") or 0)
+                check_n = int(_optimisation_plan.budget(block, random=runs_again).get("check") or 0)
             except (KeyError, TypeError, ValueError):
                 check_n = 0
             unit = per_eval or first_s or None
@@ -2604,7 +2628,7 @@ class RunChecksMixin:
                     left_s=budget_s - (time.monotonic() - timing_started), limit_s=limit_s)
                 core_est = whole if whole is not None else est
                 check_trials = max(1, int(_optimisation_plan.budget(block).get("check_runs") or 1))
-                check_batches = _optimisation_plan.check_batches(block)
+                check_batches = _optimisation_plan.check_batches(block, random=runs_again)
                 # The check runs its designs together like the search (every level, then every nudge, are one request each),
                 # as many at a time as the computer's memory lets run, in whole waves, and as much slower beside each
                 # other as FI measured (none measured: one after another). See core/cost_model.py::check_wall_s.
@@ -2710,7 +2734,7 @@ class RunChecksMixin:
             # FI's own check of the best design at finer settings runs after the search and is not in its budget: the plan
             # is told what it costs, so the scan and the search are sized to the time left.
             try:
-                fits_in["check"] = int(_optimisation_plan.budget(block).get("check") or 0)
+                fits_in["check"] = int(_optimisation_plan.budget(block, random=runs_again).get("check") or 0)
             except (KeyError, TypeError, ValueError):
                 pass
             build = _optimise_search.start_build(block)
@@ -2729,7 +2753,7 @@ class RunChecksMixin:
         # time the check needs is kept for it), up to the time limit, and the paper says what ran and what did not.
         try:
             planned_search = int(_optimisation_plan.evaluations(block)[0] or 0)
-            planned_check = int(_optimisation_plan.budget(block).get("check") or 0)
+            planned_check = int(_optimisation_plan.budget(block, random=runs_again).get("check") or 0)
         except (KeyError, TypeError, ValueError):
             planned_search = planned_check = 0
         one_s = per_eval or first_s or _estimate.cheapest_setting_s(probes)
@@ -2814,6 +2838,8 @@ class RunChecksMixin:
         if self._run_up_to_the_limit(
                 runner, est, limit_s, one_s, kind="search", reserve_s=clock["reserve_s"],
                 planned={"scan": scan, "evaluations": asked, "check_runs": planned_check,
+                         **({"resumed_search_evaluations": started,
+                             **({"runs_again_reserved": False} if uncounted else {})} if started else {}),
                          **({"evaluations_lowered_to": kept_to} if kept_to else {}),
                          **({"searches_that_fit": fit_searches,
                              "evaluations_per_search": clock["evaluations_per_search"]} if fit_searches else {})},
@@ -2821,7 +2847,7 @@ class RunChecksMixin:
             # Only a study that goes on is made smaller in plan.md: one that stops as too long leaves the plan as it was;
             # so does one on FI's usual cut (its size was not worked out from a measured deadline).
             lowered = (self._lower_the_evaluations(state, block, sized, planned_search, alternatives, limit_s,
-                                                   searches=fit_searches) if clock["measured"] else 0)
+                                                   searches=fit_searches) if clock["measured"] and not started else 0)
             if lowered:
                 record = _estimate.read_record(self.quest_root)  # type: ignore[attr-defined]
                 if isinstance(record.get("truncated"), dict):

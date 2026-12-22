@@ -1095,11 +1095,21 @@ def cut_short_text(quest_root: Path) -> str:
     return said + ("; " + "; ".join(parts) if parts else "") + "."
 
 
+def _contradicted_error_sentence(quest_root: Path) -> str:
+    """A search's simulation that returned its objective's error as 0 (or too small to move a printed digit) while FI's
+    check ran its best design again on new random numbers and got values that differ beyond it: the paper's section says
+    it, and so does FI's record of the run (core/best_design_report.py ``contradicted_error_note``)."""
+    from . import best_design_report as _best
+
+    return _best.contradicted_error_note(quest_root)
+
+
 def run_record(quest_root: Path, *, topic: str = "", duration_s: float | None = None) -> str:
     """One paragraph (no heading) of what FI recorded about the run, for the quality report and the claim check (the
     paper does not carry it: its facts go into the paper through placeholders FI fills, :mod:`core.paper_facts`): the seeds, the run
     time against any limit the topic states, the trial counts, a reduced size, the topic's requirements that were not
-    done and the equations not tested before the run. Each sentence is written only from a record that exists and can
+    done, the equations not tested before the run, and an error the search's simulation returned that FI's own runs
+    contradict. Each sentence is written only from a record that exists and can
     be read; a missing record leaves its sentence out. ``duration_s`` is the measured wall time of the experiment
     run; ``topic`` is the topic's text (its limits are read from it when the topic's constraints state none).
     Nothing here is asked of a model."""
@@ -1115,6 +1125,7 @@ def run_record(quest_root: Path, *, topic: str = "", duration_s: float | None = 
     if isinstance(over, dict) and isinstance(over.get("note"), str) and over["note"].strip():
         parts.append(over["note"].strip())
     parts.append(cut_short_text(quest_root))
+    parts.append(_contradicted_error_sentence(quest_root))
     covered = _read_json(quest_root / ".fi" / "topic_covered.json")
     left = _items(covered.get("left")) if isinstance(covered, dict) else []
     if left:

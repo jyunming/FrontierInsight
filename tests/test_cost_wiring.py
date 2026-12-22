@@ -537,3 +537,117 @@ async def test_a_send_back_whose_searches_would_have_nothing_of_their_own_says_s
             "12 searches it makes") in text, text
     assert "about 0 evaluations" not in text and "about 0 evaluations" not in _log(eng)
     assert "fewer than the 30 a search over a design of 1 numbers needs" in text
+
+
+_TRIAL_SIM = "def run_trial(cell, trial_id, seed):\n    return {'f': cell['x'] ** 2 + 1e-9 * (seed % 7)}\n"
+
+
+@pytest.mark.asyncio
+async def test_a_study_with_randomness_is_sized_with_the_runs_of_the_best_design_again(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A simulation that draws random numbers (its entry is ``run_trial``) gets FI's check's runs of the search's best
+    design again at the search's settings: the study is sized with them, at each place the check is counted (the cost
+    model's check runs and its requests, what fits, and the plan's count in the record); a simulation without randomness
+    (``run_cell``) is sized as before."""
+    from core import optimisation_plan
+
+    def sized(entry_code: str, name: str) -> tuple[Any, Any, dict[str, Any]]:
+        async def go() -> tuple[Any, Any, dict[str, Any]]:
+            eng, runner, block = await _engine(tmp_path / name)
+            (eng.quest_root / "code" / "simulate.py").write_text(entry_code, encoding="utf-8")
+            cut, _ = await _size(eng, runner, block, monkeypatch)
+            return cost_model.read(eng.quest_root), cut, block
+        return go()
+
+    model, cut, block = await sized(_TRIAL_SIM, "trial")
+    plain_model, plain_cut, _ = await sized("def run_cell(cell):\n    return {'f': cell['x'] ** 2}\n", "cell")
+    plain = optimisation_plan.budget(block)["check"]
+    more = optimisation_plan.fresh_runs(int(optimisation_plan.budget(block)["check_runs"]))
+    assert plain_model.plan["check_runs"] == plain and model.plan["check_runs"] == plain + more
+    assert plain_model.plan["check_batches"] == optimisation_plan.check_batches(block)
+    assert model.plan["check_batches"] == optimisation_plan.check_batches(block, random=True) != plain_model.plan["check_batches"]
+    assert plain_cut["check_runs"] == plain and cut["check_runs"] == plain + more
+    assert plain_cut["fit"]["check"] == plain and cut["fit"]["check"] == plain + more
+
+
+_SEARCHED_TRIAL_SIM = ("def run_trial(cell, trial_id, seed):\n"
+                       "    return {'f': (cell['x'] - 1) ** 2 + 0.1 * cell['axis0'] + 1e-9 * (seed % 7)}\n")
+
+
+@pytest.mark.asyncio
+async def test_a_search_started_before_the_runs_again_were_counted_keeps_its_evaluations_on_resume(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """An FI that did not count the check's runs of the best design again sized the study and started the search, which
+    stopped before its end (its journal holds the evaluations done). Sized again on resume with those runs counted, the
+    search keeps the evaluations it was started with (plan.md, so its key and its journal), and the runs again get no
+    time of their own, which run.log and the record of the cut say."""
+    from core import optimisation_plan, optimise
+    from tests.test_optimise_runner import _Killed, _KilledAfter
+
+    eng, runner, block = await _engine(tmp_path)
+    (eng.quest_root / "code" / "simulate.py").write_text(_SEARCHED_TRIAL_SIM, encoding="utf-8")
+    with monkeypatch.context() as older:
+        older.setattr(optimisation_plan, "fresh_runs", lambda _check_runs: 0)
+        await _size(eng, runner, block, older, finer=45.0)  # the check's finer runs cost three evaluations each
+    starts, per = _plan_budget(eng)
+    assert starts * per < 20000
+    block["evaluation_budget"] = {"starts": starts, "per_start": per, "seconds_per_evaluation": 0.3}  # read from plan.md
+    protocol = eng._protocol_block({})
+    stops = {"stop_flat": bool(runner._stop_flat() if callable(runner._stop_flat) else runner._stop_flat),
+             "stop_stepped": runner._stepped_repair_left(), "stop_unchanged": runner._unchanged_repair_left(),
+             "stop_unread": runner._unread_repair_left()}
+    with pytest.raises(_Killed):
+        await optimise.run_search(_KilledAfter(6), sys.executable, eng.quest_root, "code/simulate.py", protocol,
+                                  base_seed=0, timeout_s=300, **stops)
+    done = len((eng.quest_root / optimise.JOURNAL).read_text(encoding="utf-8").splitlines()) - 1
+    assert done > 0
+    cut, _ = await _size(eng, runner, block, monkeypatch, finer=45.0)
+    assert _plan_budget(eng) == (starts, per), "the search that had started was made smaller"
+    block["evaluation_budget"] = {"starts": starts, "per_start": per, "seconds_per_evaluation": 0.3}  # read from plan.md
+
+    class _Said:
+        lines: list[str] = []
+
+        def info(self, msg: str, *args: Any) -> None:
+            self.lines.append(msg % args if args else msg)
+
+        warning = info
+
+    said = _Said()
+    with pytest.raises(_Killed):
+        await optimise.run_search(_KilledAfter(0), sys.executable, eng.quest_root, "code/simulate.py", protocol,
+                                  base_seed=0, timeout_s=300, log=said, **stops)
+    assert any("continuing the search that stopped before its end" in line for line in said.lines), said.lines
+    assert "the runs of its best design again get no time of their own" in _log(eng)
+    assert cut is not None and cut["runs_again_reserved"] is False and cut["resumed_search_evaluations"] == done
+
+
+@pytest.mark.asyncio
+async def test_a_search_started_by_this_fi_keeps_the_time_of_the_runs_again_on_resume(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A study with randomness sized by this FI (the check's runs of the best design again counted) and started, then
+    sized again on resume: the search keeps its evaluations, and the check keeps the time of the runs again (the count of
+    the check's runs is the same as at the first sizing); run.log and the cut record do not say they got no time."""
+    from core import optimise
+    from tests.test_optimise_runner import _Killed, _KilledAfter
+
+    eng, runner, block = await _engine(tmp_path)
+    (eng.quest_root / "code" / "simulate.py").write_text(_SEARCHED_TRIAL_SIM, encoding="utf-8")
+    first, _ = await _size(eng, runner, block, monkeypatch, finer=45.0)
+    starts, per = _plan_budget(eng)
+    block["evaluation_budget"] = {"starts": starts, "per_start": per, "seconds_per_evaluation": 0.3}
+    protocol = eng._protocol_block({})
+    stops = {"stop_flat": bool(runner._stop_flat() if callable(runner._stop_flat) else runner._stop_flat),
+             "stop_stepped": runner._stepped_repair_left(), "stop_unchanged": runner._unchanged_repair_left(),
+             "stop_unread": runner._unread_repair_left()}
+    with pytest.raises(_Killed):
+        await optimise.run_search(_KilledAfter(6), sys.executable, eng.quest_root, "code/simulate.py", protocol,
+                                  base_seed=0, timeout_s=300, **stops)
+    done = len((eng.quest_root / optimise.JOURNAL).read_text(encoding="utf-8").splitlines()) - 1
+    assert done > 0
+    again, _ = await _size(eng, runner, block, monkeypatch, finer=45.0)
+    assert _plan_budget(eng) == (starts, per), "the search that had started was made smaller"
+    assert again is not None and first is not None and again["resumed_search_evaluations"] == done
+    assert again["check_runs"] == first["check_runs"], "the runs again lost their place in the check's count"
+    assert "runs_again_reserved" not in again
+    assert "get no time of their own" not in _log(eng)

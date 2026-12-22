@@ -113,6 +113,8 @@ _OPS = {"<=": "<=", "<": "<=", "≤": "<=", "=<": "<=", ">=": ">=", ">": ">=", "
 MIN_REFINEMENT = 1.1
 # How many of the best designs the check recomputes at the finer settings, besides the baseline.
 CHECK_CANDIDATES = 3
+#: The fewest runs FI's check gives the search's best design again at the search's own settings (:func:`fresh_runs`).
+FRESH_RUNS = 2
 _P = "`protocol.optimisation"
 
 #: An array design variable (a vector or an image of values the search changes): its largest size, and how many of its
@@ -1425,7 +1427,14 @@ def evaluations(block: dict[str, Any]) -> tuple[int | None, int]:
     return search, scan_size(block)
 
 
-def budget(block: dict[str, Any]) -> dict[str, Any]:
+def fresh_runs(check_runs: int) -> int:
+    """How many runs FI's check gives the search's best design again at the search's own settings, on seeds the search
+    never used, in a study with randomness (core/optimum_check.py): as many as the check's own runs, and never fewer
+    than :data:`FRESH_RUNS` (one run shows no spread)."""
+    return max(FRESH_RUNS, int(check_runs or 1))
+
+
+def budget(block: dict[str, Any], *, random: bool = False) -> dict[str, Any]:
     """The evaluations a plan asks for, worked out when the plan is written (every number FI will count against):
 
     * ``scan``: the coarse scan's designs; ``search``: ``starts × per_start`` (a limit, not a target);
@@ -1435,6 +1444,9 @@ def budget(block: dict[str, Any]) -> dict[str, Any]:
       leave the range or starting points agree;
     * each times ``runs_per_evaluation`` / ``check_runs`` (by default as many as ``runs_per_evaluation``) for a study
       with randomness;
+    * with ``random`` (the study's code draws random numbers: its entry is ``run_trial``, known once the code exists),
+      ``check`` also counts the search's best design run again at the search's own settings (``fresh``,
+      :func:`fresh_runs` runs);
     * ``seconds``: the search's time from the plan's own estimate per evaluation (the scan, the search and one evaluation
       of each design the plan names in each search), or ``None`` (not measured yet)."""
     search, scan = evaluations(block)
@@ -1449,7 +1461,8 @@ def budget(block: dict[str, Any]) -> dict[str, Any]:
     runs = int(block.get("runs_per_evaluation") or 1)
     check_runs = int(block.get("check_runs") or block.get("runs_per_evaluation") or 1)
     references = reference_count(block)
-    check = ((candidates + 1 + references) * levels + 2 * continuous) * check_runs
+    fresh = fresh_runs(check_runs) if random else 0
+    check = ((candidates + 1 + references) * levels + 2 * continuous) * check_runs + fresh
     seconds_each = budget_block.get("seconds_per_evaluation")
     # (each design the plan names is evaluated once in each search, outside its budget: counted in its time)
     searched = (search or 0) * runs + scan * runs + _optimise_search.named_count(block) * _optimise_search.level_count(block) * runs
@@ -1458,6 +1471,7 @@ def budget(block: dict[str, Any]) -> dict[str, Any]:
         "starts": starts or None, "per_start": budget_block.get("per_start"), "candidates": candidates,
         **({"references": references} if references else {}),
         "levels": levels, "continuous": continuous, "runs_per_evaluation": runs, "check_runs": check_runs,
+        **({"fresh": fresh} if random else {}),
         "seconds": searched * seconds_each if _number(seconds_each) and search is not None else None,
         "seconds_per_evaluation": seconds_each if _number(seconds_each) else None,
     }
@@ -1502,13 +1516,18 @@ def hold_named_designs(old: Any, new: Any) -> tuple[list[Any], bool]:
     return kept, kept != written
 
 
-def check_batches(block: dict[str, Any]) -> list[int]:
+def check_batches(block: dict[str, Any], *, random: bool = False) -> list[int]:
     """The designs of FI's check at finer settings, as the requests it makes (core/optimum_check.py): the baseline and the
     best designs at every finer level together, then every nudge of the best design together (at most this many). Each
-    design is ``check_runs`` runs of the simulation; ``budget(block)["check"]`` counts the runs."""
-    count = budget(block)
+    design is ``check_runs`` runs of the simulation; ``budget(block)["check"]`` counts the runs. With ``random``, last, the
+    search's best design run again at the search's own settings: its :func:`fresh_runs` runs are one process that runs
+    them one after another, so they are counted as requests of one design each (``check_runs`` runs a design, as many
+    requests as that takes), never as designs side by side in one wave; priced at a finer level's cost, which is at
+    least that of the search's settings."""
+    count = budget(block, random=random)
     first = (count["candidates"] + 1 + count.get("references", 0)) * count["levels"]
-    return [n for n in (first, 2 * count["continuous"]) if n > 0]
+    fresh = -(-int(count.get("fresh") or 0) // max(1, int(count["check_runs"])))
+    return [n for n in (first, 2 * count["continuous"]) if n > 0] + [1] * fresh
 
 
 def improvement_rule(block: dict[str, Any]) -> tuple[str, str]:

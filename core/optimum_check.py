@@ -27,6 +27,14 @@ evaluates again, through the same harness and in a process of its own for each d
    is probably not used by the simulation; a design at the edge of its range may be better outside it.
 6. **Budget**: whether the search stopped because it converged, or because its budget or its time ran out.
 
+With randomness, the search's own best design is also run again at the search's own settings, on seeds the search never
+used (:data:`core.optimisation_plan.FRESH_RUNS` runs at the least, as many as the check's own runs when those are more):
+the search's best value is the best of many evaluations that all used the same random numbers, so it sits above (or
+below) its design's own value; these runs are values that were not picked (``search_best.fresh``). They judge nothing
+the verdict rests on. When the simulation returned the objective's error as 0 (or as too small to move a printed digit)
+with each of them while two of them differ by more than 4 standard errors of their difference plus half a printed digit,
+that error is contradicted by FI's own runs, and the record says so.
+
 The check never stops the quest: a failed check is the study's honest result ("the improvement over the baseline
 disappears at finer settings"), written into ``needs/OPTIMUM_CHECK.json`` (one plain verdict and a plain sentence per
 check, with the numbers) and run.log, and it limits the evidence level (:func:`evidence_gaps`). Its evaluations are its
@@ -278,10 +286,14 @@ def _threshold(block: dict[str, Any], base_value: float) -> tuple[float | None, 
 
 
 def check(block: dict[str, Any], search_record: dict[str, Any], rows: list[dict[str, Any]], *, noisy: bool = False,
-          check_runs: int = 1):
+          check_runs: int = 1, error_name: str | None = None):
     """The check as a generator of requests (see the module docstring); returns the record (without the file hashes
     and the seeds, which :func:`run_check` adds). A request is ``{"kind": "evaluate", "cell", "design", "level", "role"}``
-    and its answer ``{"values": {...}, "trials": [{...}, ...]}``, ``{"failed": why}`` or ``{"stop": "time"}``."""
+    and its answer ``{"values": {...}, "trials": [{...}, ...]}``, ``{"failed": why}`` or ``{"stop": "time"}``. The run of
+    the search's best design again at the search's settings (``noisy`` only) is the one request with ``"role": "fresh"``
+    and ``"runs"``, its own number of runs, and ``"first"``, the number of its first run in the check's family of seeds
+    when the check's own runs used the ones before it at that same cell (no numerical setting named); ``error_name``: the name the simulation returns the objective's error under
+    (:func:`core.optimise_search.error_names`), ``None`` when the plan declares the objective exact or names none."""
     if not isinstance(search_record.get("best"), dict):
         return _nothing_to_check(block, search_record)
     best_level = search_record["best"].get("level")
@@ -439,9 +451,65 @@ def check(block: dict[str, Any], search_record: dict[str, Any], rows: list[dict[
                 pending.clear()
         except _Stop:
             others_done = False
+    # The search's own best design again at the search's own settings, on the check's seeds (never the search's): values
+    # that were not picked among the search's evaluations. Last, so a time limit here leaves every part of the check as it
+    # was; it judges nothing the verdict rests on.
+    fresh = None
+    if noisy:
+        pick = space.canonical(search_record["best"]["design"])
+        runs = _plan.fresh_runs(check_runs)
+        cell = _search.cell_of(block, pick)
+        # With no numerical setting named, a level of the check is the search's own settings: the check has run this cell
+        # on the family's first ``check_runs`` seeds already, so these runs take the seeds after them (``first``).
+        first = check_runs if any({**cell, **level} == cell for level in levels) else 0
+        reply = (yield {"kind": "evaluate", "cell": cell, "design": dict(pick), "level": None, "role": "fresh",
+                        "runs": runs, **({"first": first} if first else {})}) if finished and others_done else {"stop": "time"}
+        fresh = _fresh(reply, quantity, error_name, search_record["best"].get("objective"),
+                       int(search_record.get("runs_per_evaluation") or 1), asked=runs)
     return _record(block, search_record, info, base, cands, probes, rows=rows, finished=finished, limits=limits,
                    margin=margin, noisy=noisy, check_runs=check_runs, counts=counts,
-                   alternatives=(others, others_done, best_level if others else None), refs=refs, linked=linked)
+                   alternatives=(others, others_done, best_level if others else None), refs=refs, linked=linked,
+                   fresh=fresh)
+
+
+#: A run's value of the objective and the error returned with it are read to the digits run.log prints them with.
+FRESH_DIGITS = 6
+
+
+def _fresh(reply: Any, quantity: str, error_name: str | None, search_value: Any, search_runs: int, *,
+           asked: int) -> dict[str, Any]:
+    """The record of the search's best design run again at the search's settings (``asked`` runs): each run's value of
+    the objective (``values``), the error the simulation returned with it (``returned_errors``, ``None`` when it returned
+    none), their ``mean``, the search's value minus that mean (``gap``), and ``zero_error_contradicted``: every run
+    returned an error no larger than half the last digit printed (:data:`FRESH_DIGITS` significant digits), and two of
+    the values differ by more than 4 x sqrt(e1^2 + e2^2) (their own two errors) plus that half digit. ``attempted``: the
+    runs made (``asked`` once the request ran, 0 when the time limit came first). Fewer than ``asked`` finite values
+    (a NaN, an inf, a run with no row) give no values at all: fewer runs are not the check that was set. ``not_run``
+    says why there are no values."""
+    def none(why: str, attempted: int = 0) -> dict[str, Any]:
+        return {"values": [], "runs": 0, "attempted": attempted, "not_run": why, "search_runs": search_runs}
+
+    reply = reply if isinstance(reply, dict) else {}
+    if reply.get("stop") or not reply:
+        return none("the check's time limit ran out")
+    if reply.get("failed") is not None:
+        return none(f"the run failed: {str(reply.get('failed'))[:200]}", asked)
+    trials = [t for t in reply.get("trials") or [] if isinstance(t, dict) and _number(t.get(quantity))]
+    if len(trials) < asked:
+        return none(f"only {len(trials)} of the {asked} runs returned a finite value of the objective"
+                    if trials else "the runs returned no value of the objective", asked)
+    values = [float(t[quantity]) for t in trials]
+    errors = [float(t[error_name]) if error_name and _number(t.get(error_name)) else None for t in trials]
+    mean = math.fsum(values) / len(values)
+    half = _search._rounding(mean, FRESH_DIGITS)
+    # Two runs contradict the errors returned with them when their values differ by more than 4 standard errors of the
+    # difference, sqrt(e1^2 + e2^2), plus half the last digit printed (with errors of 0: any difference a digit shows).
+    contradicted = (all(e is not None and abs(e) <= half for e in errors)
+                    and any(abs(values[i] - values[j]) > 4.0 * math.hypot(errors[i], errors[j]) + half
+                            for i in range(len(values)) for j in range(i + 1, len(values))))
+    return {"values": values, "runs": len(values), "attempted": asked, "returned_errors": errors, "mean": mean,
+            "gap": float(search_value) - mean if _number(search_value) else None,
+            "zero_error_contradicted": contradicted, "search_runs": search_runs}
 
 
 def _references(block: dict[str, Any], rows: list[dict[str, Any]], search_record: dict[str, Any], space: Any,
@@ -649,7 +717,7 @@ def _o(op: str) -> str:
 
 
 def _record(block, search_record, info, base, cands, probes, *, rows, finished, limits, margin, noisy, check_runs,
-            counts, alternatives=None, refs=None, linked=()):  # noqa: ANN001,C901 -- one pass over what the check measured, check by check
+            counts, alternatives=None, refs=None, linked=(), fresh=None):  # noqa: ANN001,C901 -- one pass over what the check measured, check by check
     objective = block["objective"]
     unit = str(objective.get("unit") or "")
     u = f" {unit}" if unit else ""
@@ -1200,12 +1268,13 @@ def _record(block, search_record, info, base, cands, probes, *, rows, finished, 
                      "named": named},
         # ``planned`` counts runs (each evaluation × ``runs_each``), as plan.md does.
         "evaluations": {"check": counts["designs"], "failed": counts["failed"], "runs_each": check_runs if noisy else 1,
-                        "runs": counts["designs"] * (check_runs if noisy else 1),
-                        "planned": _plan.budget(block)["check"], "search": ev.get("search"), "budget": ev.get("budget"),
-                        "stopped_because": stopped},
+                        "runs": counts["designs"] * (check_runs if noisy else 1) + int((fresh or {}).get("attempted") or 0),
+                        "planned": _plan.budget(block, random=noisy)["check"], "search": ev.get("search"),
+                        "budget": ev.get("budget"), "stopped_because": stopped},
         "baseline": view(base),
         "best": best_view,
-        "search_best": {"design": search_best.get("design"), "objective": search_best.get("objective")},
+        "search_best": {"design": search_best.get("design"), "objective": search_best.get("objective"),
+                        **({"fresh": fresh} if fresh is not None else {})},
         "candidates": [view(c) for c in cands],
         "improvement": improvement,
         "checks": checks,
@@ -1296,14 +1365,23 @@ def _against_references(refs, linked, own, reported, base, at, err, block, fines
 
 
 def check_sync(block: dict[str, Any], search_record: dict[str, Any], rows: list[dict[str, Any]],
-               evaluate: Callable[[dict[str, Any]], Any], *, noisy: bool = False, check_runs: int = 1) -> dict[str, Any]:
+               evaluate: Callable[[dict[str, Any]], Any], *, noisy: bool = False, check_runs: int = 1,
+               error_name: str | None = None) -> dict[str, Any]:
     """Run the check here, calling ``evaluate(cell)`` for each design: a dict of numbers, or (with randomness) a list of
-    such dicts, one per fresh run; an exception is a failed evaluation."""
-    gen = check(block, search_record, rows, noisy=noisy, check_runs=check_runs)
+    such dicts, one per fresh run; an exception is a failed evaluation. A request that asks for its own number of runs
+    (``runs``: the search's best design again) gets that many: ``evaluate`` is called again until there are enough, and
+    the runs past that number are left out."""
+    gen = check(block, search_record, rows, noisy=noisy, check_runs=check_runs, error_name=error_name)
 
-    def answer(cell: dict[str, Any]) -> dict[str, Any]:
+    def answer(cell: dict[str, Any], runs: Any = None) -> dict[str, Any]:
         try:
             got = evaluate(dict(cell))
+            if runs:
+                got = got if isinstance(got, list) else [got]
+                while got and len(got) < int(runs):
+                    more = evaluate(dict(cell))
+                    got = [*got, *(more if isinstance(more, list) else [more])]
+                got = got[:int(runs)]
             if isinstance(got, list):
                 names = set.intersection(*(set(t) for t in got)) if got else set()
                 return {"values": {n: sum(float(t[n]) for t in got) / len(got) for n in names},
@@ -1316,9 +1394,9 @@ def check_sync(block: dict[str, Any], search_record: dict[str, Any], rows: list[
         request = next(gen)
         while True:
             if request.get("kind") == "evaluate_many":
-                request = gen.send([answer(r["cell"]) for r in request["requests"]])
+                request = gen.send([answer(r["cell"], r.get("runs")) for r in request["requests"]])
             else:
-                request = gen.send(answer(request["cell"]))
+                request = gen.send(answer(request["cell"], request.get("runs")))
     except StopIteration as done:
         return done.value
 
@@ -1472,32 +1550,39 @@ async def run_check(executor: Any, python: Any, quest_root: Path, module: str, p
     rows = [r for r in rows if isinstance(r, dict) and r.get("event") == "evaluation"]
     runs = int(block.get("check_runs") or block.get("runs_per_evaluation") or 1) if (noisy and block) else 1
     search_runs = int(record_in.get("runs_per_evaluation") or 1)
-    seeds, search_seeds, seed_key = check_seeds(int(base_seed), runs, search_runs) if noisy else ([], [], "")
+    # The check's runs and the runs of the search's best design again at the search's settings take the first seeds of
+    # one family the search never used (each request's run t has the family's seed t).
+    # (after the check's own when the check ran that cell itself: no numerical setting named; the request's ``first``)
+    fresh_runs = _plan.fresh_runs(runs) if noisy else 0
+    fresh_first = 0
+    fresh_sent = False  # the runs again were asked of the simulation (their seeds are recorded only then)
+    seeds, search_seeds, seed_key = (check_seeds(int(base_seed), runs + fresh_runs, search_runs) if noisy
+                                     else ([], [], ""))
+    error_name = next(iter(_search.error_names(protocol or {})), None)
     started = time.monotonic()
     deadline = started + max(1, int(timeout_s))
     thresholds = protocol.get("thresholds") if isinstance(protocol.get("thresholds"), dict) else None
     if block is None or record_in.get("best") is None:
         record = _nothing_to_check(block, record_in)
     else:
+        planned = _plan.budget(block, random=noisy)["check"]
         if log is not None:
-            planned = _plan.budget(block)["check"]
             log.info("[optimise] checking the best design at finer numerical settings (at most %s runs of the "
                      "simulation, apart from the search's budget)", planned)
-        gen = check(block, record_in, rows, noisy=noisy, check_runs=runs)
+        gen = check(block, record_in, rows, noisy=noisy, check_runs=runs, error_name=error_name)
         load_error = ""
         done_runs, last_line = 0, time.monotonic()
 
-        def progress(answer: dict[str, Any]) -> None:
+        def progress(answer: dict[str, Any], count: int = runs) -> None:
             """One line in run.log as designs finish (at most one in ``PROGRESS_EVERY_S`` seconds): how many of the
             runs the check planned are done, so a long check shows it is moving and how far it has come."""
             nonlocal done_runs, last_line
             if "values" not in answer and "failed" not in answer:
                 return
-            done_runs += runs
+            done_runs += count
             if log is not None and time.monotonic() - last_line >= PROGRESS_EVERY_S:
                 last_line = time.monotonic()
-                log.info("[optimise] checking at finer settings: %d of at most %s run(s) done", done_runs,
-                         _plan.budget(block)["check"])
+                log.info("[optimise] checking at finer settings: %d of at most %s run(s) done", done_runs, planned)
 
         try:
             request = next(gen)
@@ -1523,11 +1608,14 @@ async def run_check(executor: Any, python: Any, quest_root: Path, module: str, p
                 elif load_error:
                     reply = {"failed": load_error}
                 else:
+                    asked = int(request.get("runs") or runs)
+                    if request.get("role") == "fresh":
+                        fresh_first, fresh_sent = int(request.get("first") or 0), True
                     reply, _err, load_error = await _optimise._evaluate(
-                        executor, python, quest_root, module, entry, request["cell"], runs=runs,
+                        executor, python, quest_root, module, entry, request["cell"], runs=asked,
                         base_seed=int(base_seed), timeout_s=left, env=env, thresholds=thresholds, seed_key=seed_key,
-                        in_each_run=_search.in_each_run(block) or None)
-                    progress(reply)
+                        in_each_run=_search.in_each_run(block) or None, first=int(request.get("first") or 0))
+                    progress(reply, asked)
                 request = gen.send(reply)
         except StopIteration as done:
             record = done.value
@@ -1536,7 +1624,8 @@ async def run_check(executor: Any, python: Any, quest_root: Path, module: str, p
     record["entry"] = entry
     record["time"] = {"seconds": round(time.monotonic() - started, 3), "limit_seconds": int(timeout_s)}
     if noisy:
-        record["seeds"] = {"check": seeds, "search": search_seeds}
+        record["seeds"] = {"check": seeds[:runs], "search": search_seeds,
+                           "fresh": seeds[fresh_first:fresh_first + fresh_runs] if fresh_sent else []}
     text = _write(quest_root, record, key)
     return json.loads(text), text, key
 
@@ -1573,6 +1662,9 @@ def summary_lines(record: dict[str, Any]) -> list[str]:
         if values:
             lines.append(f"[optimise] checked best design: {_describe(best.get('design') or {})}: "
                          f"{objective.get('quantity', 'the objective')} = {_fmt(values[-1])}{unit} at the finest settings")
+    fresh = (record.get("search_best") or {}).get("fresh")
+    if isinstance(fresh, dict):
+        lines.append(f"[optimise]   {fresh_line(record)}")
     finer = record.get("alternatives")
     if isinstance(finer, dict):
         lead = {"statement_1": True, "leader": finer.get("leader") or {}, "unit": (record.get("objective") or {}).get("unit")}
@@ -1592,6 +1684,40 @@ def summary_lines(record: dict[str, Any]) -> list[str]:
     lines.append(f"[optimise]   the check ran the simulation {runs} time(s) (at most {ev.get('planned', '?')} planned), "
                  "apart from the search's budget")
     return lines
+
+
+def fresh_line(record: dict[str, Any]) -> str:
+    """run.log's line of the search's best design run again at the search's settings (``search_best.fresh``)."""
+    fresh = (record.get("search_best") or {}).get("fresh") or {}
+    quantity = (record.get("objective") or {}).get("quantity") or "the objective"
+    if not fresh.get("values"):
+        if fresh.get("attempted"):
+            return (f"the runs of the search's best design again at the search's settings are not reported: "
+                    f"{fresh.get('not_run')}")
+        return f"the search's best design was not run again at the search's settings: {fresh.get('not_run')}"
+    unit = (record.get("objective") or {}).get("unit")
+    u = f" {unit}" if unit else ""
+
+    def six(value: Any) -> str:
+        return f"{float(value):.{FRESH_DIGITS}g}" if _number(value) else str(value)
+
+    line = (f"the search's best design run again at the search's settings on {fresh['runs']} new set(s) of random numbers: "
+            f"{quantity} = {', '.join(six(v) for v in fresh['values'])}{u} (the search's value "
+            f"{six((record.get('search_best') or {}).get('objective'))}{u})")
+    if fresh.get("zero_error_contradicted"):
+        errors = fresh.get("returned_errors") or []
+        if returned_as_zero(errors):
+            line += "; the error the simulation returned as 0 with each of these values is contradicted by these runs"
+        else:
+            line += (f"; the error the simulation returned with each of these values ({', '.join(six(e) for e in errors)}"
+                     f"{u}) is contradicted by these runs")
+    return line
+
+
+def returned_as_zero(errors: Any) -> bool:
+    """Every run of ``search_best.fresh`` returned the objective's error as exactly 0 (the paper and run.log then say "as
+    0"; otherwise the paper says "too small to move a printed digit" and run.log gives the errors)."""
+    return bool(errors) and all(_number(e) and float(e) == 0.0 for e in errors)
 
 
 def summary_line(record: dict[str, Any]) -> str:
