@@ -324,7 +324,7 @@ Every study starts from a commission: one YAML file that says what FI is asked t
 | Key | What goes there |
 |---|---|
 | `question` | the research question, one sentence (it becomes the study's topic) |
-| `title` | optional: a short phrase to call the study by (a `title:` in the config wins); left out, the writer proposes the paper's title and the quest folder is named from the question |
+| `title` | optional: a short phrase to call the study by (a `title:` in the config wins); it is the paper's title too, unless it is written like a file name (`tank-run-2`: lower case, no spaces). Left out or written like a file name, the writer proposes the paper's title; left out, the quest folder is named from the question |
 | `method` | how the study gets its evidence: `simulate` (FI runs an experiment; the default when left out, so every earlier commission stays valid), `analyze_data` (you put the data in the study's `data/` folder) or `review_literature` (no experiment and no data: a review of the sources you give). `fi check` refuses any other word. A config that sets `engine.no_simulation: true` or `engine.survey_mode: true` is refused unless the commission's `method` says the same |
 | `scope` | what the study covers and leaves out |
 | `limits` | `hours` and `model_calls` the study may use |
@@ -439,7 +439,8 @@ title: integrator-bakeoff
 # implementations, they also held at a setting FI chose that the code never saw (needs/HIDDEN_CHECK.json).
 # See docs/rigor.md.
 rigor_profile: default
-# What the result is for: explore, research or decision (set it in the config). Left out, the quest is an
+# What the result is for: explore, research or decision (set it in the config). research and decision turn the
+# research profile above on, whatever that line says. Left out, the quest is an
 # exploration: it runs, its paper opens with a note that the result is preliminary, and it never reaches
 # publication-ready (with rigor_profile: research, left out means research).
 result_use: explore

@@ -63,6 +63,13 @@ async def test_the_four_steps_give_what_the_whole_study_gives(tmp_path: Path, mo
     assert _started(steps["analysis"].quest_root)[0] == "analyze" and "execute" not in _started(steps["analysis"].quest_root)
     assert _started(paper)[0] == "write" and "analyze" not in _started(paper)
     assert (paper / "paper" / "paper.md").is_file()
+    # A step's own title wins over the one the step before was started with.
+    graph, conn = await steps["paper"]._open_readonly_graph(paper / ".fi")
+    try:
+        values = (await graph.aget_state({"configurable": {"thread_id": steps["paper"].quest_id}})).values
+    finally:
+        await conn.close()
+    assert (values["title"], values["title_confirmed"]) == ("paper", True)
     # The chain of receipts: each names the one before it, and the last gives the evidence level of the whole study.
     for name, before in rerun_from.PREVIOUS.items():
         assert _receipt(steps[name].quest_root)["previous_receipt_sha256"] == _sha(steps[before].quest_root / rerun_from.RECEIPT)

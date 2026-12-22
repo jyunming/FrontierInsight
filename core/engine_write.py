@@ -43,6 +43,7 @@ from .engine_base import (  # noqa: F401
 
 from . import asked_results as _asked_results
 from . import quality_pointer as _quality_pointer
+from . import quest_title as _quest_title
 from . import supplement as _supplement
 
 
@@ -255,10 +256,7 @@ class WriteStageMixin:
         prompt = self._prompts["write"].substitute(
             persona_block=persona_block,
             topic=state["topic"],
-            title=(
-                f"The user chose this title; use it as the paper's title: {state.get('title')}"
-                if state.get("title_confirmed") and state.get("title")
-                else f"Filename slug (you author the paper's title): {state.get('title', 'Untitled')}"),
+            title=_quest_title.for_the_writer(state),
             design_block=json.dumps(state.get("design") or {}, indent=2),
             analysis_block=json.dumps(state.get("analysis") or {}, indent=2),
             # Write node is the ONE place audience filtering applies:

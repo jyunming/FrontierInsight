@@ -1237,6 +1237,25 @@ async def test_a_commission_title_is_the_title_the_writer_is_told_to_use(tmp_pat
     assert "title_confirmed" not in out, "no title given: the writer proposes one"
 
 
+def test_the_writer_authors_the_title_of_a_stored_study_whose_run_name_counted_as_the_title() -> None:
+    from core import quest_title
+
+    for state, own in (({"title": "tank-drain_v2", "title_confirmed": True}, False), ({"title": "Tank Drainage"}, False),
+                       ({"title": "Tank Drainage", "title_confirmed": True}, True), ({}, False)):
+        assert quest_title.for_the_writer(state).startswith("The user chose this title") is own, state
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("given, chosen", [
+    ("q1-tank-drain", False), ("tank_drain_v2", False), ("run3-tank", False),
+    ("Tank Drainage", True), ("drainage", True), ("how a tank drains", True), ("RK4-based drainage", True)])
+async def test_a_title_written_like_a_file_name_names_the_run_and_the_writer_authors_the_papers_title(
+        tmp_path: Path, given: str, chosen: bool) -> None:
+    eng = _engine(tmp_path, _commission(tmp_path / "order", title=given))
+    out = await eng._node_clarify({"topic": eng.config.topic})
+    assert (out.get("title"), out.get("title_confirmed")) == ((given, True) if chosen else (None, None))
+
+
 def test_an_old_checkpoints_paper_venue_still_picks_the_write_persona_and_the_final_render(tmp_path: Path) -> None:
     import launch
 

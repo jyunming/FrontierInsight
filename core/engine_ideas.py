@@ -20,6 +20,7 @@ from .engine_base import (  # noqa: F401
     _topic_req, asyncio, functools, hashlib, json,
 )
 from . import commission as _commission
+from . import quest_title as _quest_title
 
 
 class IdeasStageMixin:
@@ -56,8 +57,9 @@ class IdeasStageMixin:
         self._log.info("[clarify] study mode: %s", "review of the literature (no experiment, no data)" if survey
                        else "analysis of the data you give (no experiment)" if no_sim else "experiment")
         out: dict[str, Any] = {"clarify_done": True, "no_simulation_resolved": no_sim, "survey_mode_resolved": survey}
-        if (self.config.title or "").strip():  # the person's own title (the commission's, or the config's): the paper uses it
-            out.update(title=self.config.title.strip(), title_confirmed=True)
+        given = (self.config.title or "").strip()
+        if given and not _quest_title.is_run_name(given):  # the person's own title (the commission's, or the config's)
+            out.update(title=given, title_confirmed=True)
         return out  # type: ignore[return-value]
 
     def _lit_kwargs(self, state: QuestState) -> dict[str, Any]:

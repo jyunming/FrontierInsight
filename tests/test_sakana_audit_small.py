@@ -29,6 +29,42 @@ def test_a_config_that_does_not_say_what_it_is_for_is_an_exploration() -> None:
     assert unsaid.model_copy(update={"rigor_profile": "research"}).effective_result_use == "research"
 
 
+@pytest.mark.parametrize("use", ["research", "decision"])
+@pytest.mark.parametrize("beside", [{}, {"rigor_profile": "default"}, {"rigor_profile": None}])
+def test_a_result_for_research_or_a_decision_turns_the_research_profile_on(use: str, beside: dict) -> None:
+    given = {"topic": "t", "result_use": use, **beside}
+    cfg = Config.model_validate(given)
+    assert cfg.model_dump() == Config.model_validate({**given, "rigor_profile": "research"}).model_dump()
+    assert (cfg.rigor_profile, cfg.pauses.plan, cfg.engine.phased) == ("research", "ask", True)
+    assert given == {"topic": "t", "result_use": use, **beside}, "the caller's own dict is left as it was"
+
+
+@pytest.mark.parametrize("key", ["claim_grounding", "evidence_gate"])
+def test_research_refuses_a_paper_not_read_against_its_record(key: str) -> None:
+    with pytest.raises(ValueError, match=f"result_use: research cannot be combined with engine.{key} is False"):
+        Config.model_validate({"topic": "t", "result_use": "research", "engine": {key: False}})
+
+
+def test_auto_for_the_two_scripts_is_no_contradiction_of_research() -> None:
+    from core.config import ExecutionConfig
+
+    cfg = Config.model_validate({"topic": "t", "result_use": "research", "execution": {"split_analysis": "auto"}})
+    assert cfg.execution.split_analysis == "auto"
+    built = ExecutionConfig(split_analysis="auto", split_failure="block", shared_interpreter=False, system_site_packages=False)
+    Config.model_validate({"topic": "t", "result_use": "research", "execution": built})
+
+
+def test_exploring_and_saying_nothing_leave_the_research_profile_off_and_a_contradiction_names_what_was_written() -> None:
+    for given in ({}, {"result_use": "explore"}, {"result_use": ""}):
+        assert Config.model_validate({"topic": "t", **given}).rigor_profile == "default"
+    both = Config.model_validate({"topic": "t", "result_use": "explore", "rigor_profile": "research"})
+    assert (both.rigor_profile, both.effective_result_use) == ("research", "explore")
+    with pytest.raises(ValueError, match="result_use: decision cannot be combined with pauses.plan is 'off'.*result_use: explore"):
+        Config.model_validate({"topic": "t", "result_use": "decision", "pauses": {"plan": "off"}})
+    with pytest.raises(ValueError, match="rigor_profile: research cannot be combined with"):
+        Config.model_validate({"topic": "t", "rigor_profile": "research", "pauses": {"plan": "off"}})
+
+
 def test_research_keeps_the_decision_trace_on() -> None:
     assert Config.model_validate({"topic": "t", "rigor_profile": "research"}).engine.audit_trace is True
     with pytest.raises(ValueError, match="audit_trace"):
