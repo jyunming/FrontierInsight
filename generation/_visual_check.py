@@ -463,7 +463,7 @@ def _write_report(quest_root: Path, kind: str, report: dict[str, Any]) -> None:
 # below is unchanged). The poster's layout is the planner's, so only text the
 # model wrote counts there: a new reply would not change empty space, uneven
 # columns or overflow. The paper is never rewritten; a script repairs a last
-# page that holds only a line or two by making the text area taller, and text
+# page of a few lines by making the text area taller, and text
 # over an edge or over other text by setting the tables a size smaller.
 REDO_CHECKS = {
     "slides": frozenset({
@@ -474,14 +474,38 @@ REDO_CHECKS = {
     "poster": frozenset({"raw_markup", "broken_math", "garbled_text", "captions"}),
     "paper": frozenset({"last_page_nearly_empty", "overwide", "overflow", "text_overlap"}),
 }
-# What recompiling the paper repairs. A last page of a line or two: the text area
-# grows by a line. Text or a table over the edge of its column or the page, or
-# over other text: every table is set a size smaller (its cells wrap in less room).
-# A blank gap inside a column is not repaired here: the template sets columns
-# ragged at the foot, so no recompile would change it.
+# What recompiling the paper repairs. A last page of a few lines: the text area grows, one
+# line first and, in the article template, if the last page is still nearly empty, three lines
+# (it takes the lines beyond the first from the top margin, which holds no header). Text or a
+# table over the edge of its column or the page, or over other text: every table is set a
+# size smaller (its cells wrap in less room). A blank gap inside a column is not repaired
+# here: the template ends a page's float and text so that a table after a full page needs no
+# forced break (a gap there was a template fault, fixed in the template), and columns end ragged.
+LAST_PAGE_REPAIR_LINES = {"article": (1, 3)}
+_DEFAULT_REPAIR_LINES = (1,)  # the other templates keep their footer clearance for one line only
 PAPER_FEEDBACK_TAG = "fi-checks:"
 _TAKES_A_LINE = frozenset({"last_page_nearly_empty"})
 _TAKES_SMALLER_TABLES = frozenset({"overwide", "overflow", "text_overlap"})
+
+
+def recompile_paper(
+    compile_pdf: Callable[..., tuple[Path | None, Any]], *, taller: bool, smaller_tables: bool,
+    paper_format: str = "article",
+) -> tuple[Path | None, Any, int]:
+    """The paper redo: ``compile_pdf(extra_lines=, smaller_tables=)`` (``PaperGenerator._compile_pdf``) with the
+    repairs the findings asked for. A taller text area takes the smallest of ``LAST_PAGE_REPAIR_LINES`` (for
+    ``paper_format``) after which the last page is no longer nearly empty (the last one tried when none is enough). Returns ``(pdf, skip, extra_lines)``."""
+    from generation._pdf_measure import last_page_nearly_empty, measure_pdf
+
+    pdf, skip, lines = None, None, 0
+    for lines in (LAST_PAGE_REPAIR_LINES.get(paper_format, _DEFAULT_REPAIR_LINES) if taller else (0,)):
+        pdf, skip = compile_pdf(extra_lines=lines, smaller_tables=smaller_tables)
+        if not taller or pdf is None:
+            break
+        doc = measure_pdf(pdf)
+        if doc is None or not last_page_nearly_empty(doc):
+            break
+    return pdf, skip, lines
 
 
 def paper_repairs(feedback: str) -> tuple[bool, bool]:
@@ -501,10 +525,12 @@ _VERSION_FILES = {
     # goes back with the PDF it describes.
     "paper": ("paper.pdf", ".fi/paper_render.json"),
 }
-# A paper is repaired at most once. The repair adds one line to the text area
-# and moves the footer up by the same amount so it stays put. Measured on all
-# nine templates, a second line would leave the footer only about 9-12 pt
-# below the text on the tighter ones (ieee_access, policy_brief).
+# A paper is repaired at most once (the redo itself may try the ladder of
+# LAST_PAGE_REPAIR_LINES). Every template moves the footer up by the lines it takes
+# from the foot, so it stays put; measured on all nine templates, a second line there
+# would leave the footer only about 9-12 pt below the text on the tighter ones
+# (ieee_access, policy_brief). Only the article template, with a top margin that holds
+# no header, takes more than one.
 _REDO_LIMITS = {"paper": 1}
 
 

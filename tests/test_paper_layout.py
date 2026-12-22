@@ -7,6 +7,7 @@ Neutral made-up content throughout. The PDFs that need pandoc and a LaTeX engine
 from __future__ import annotations
 
 import re
+import shutil
 from pathlib import Path
 
 import pytest
@@ -244,3 +245,121 @@ def test_without_the_fit_the_same_paper_is_caught_by_the_measurement(tmp_path: P
     pdf = _build(tmp_path, "ieee_access", monkeypatch, fit=False)
     found = {f["check"] for f in pm.paper_report(pm.measure_pdf(pdf))["findings"]}
     assert found & {"overflow", "overwide", "text_overlap"}, found
+
+
+# ---------------------------------------------------------------------------
+# A table after a paragraph that ends a full page does not leave the next page empty
+
+
+def _paper_with_tables_after_paragraphs() -> str:
+    """Made-up paragraphs, figures and short tables in a sequence whose lengths drift, so the paragraph before a
+    table ends at every offset from the foot of a page, with a figure waiting at the top of some pages."""
+    word = "lorem ipsum dolor sit amet consectetur adipiscing elit sed do eiusmod tempor incididunt ut labore "
+
+    def para(lines: int) -> str:
+        return (word * (lines * 2))[: lines * 92]
+
+    table = "| Variable | Range | Baseline | Best |\n|---|---|---|---|\n" + "".join(
+        f"| v{j} | 0 to 1 | 0.1 | 0.{j} |\n" for j in range(8))
+    parts = ["# A made-up study", "", "## Abstract", "", "Short.", "", "## Body", ""]
+    for i in range(16):
+        parts += [para(9 + (i * 5) % 23), ""]
+        if i % 3 == 0:
+            parts += [f"![Figure {i}. A made-up picture.](figures/f.png)", ""]
+        parts += [f"**What it did {i}.** " + para(3 + i % 3), "", table]
+    return "\n".join(parts)
+
+
+def test_a_table_after_a_paragraph_that_ends_a_page_leaves_no_page_mostly_empty(tmp_path: Path) -> None:
+    if find_pandoc(REPO) is None or find_pdf_engine(REPO) is None:
+        pytest.skip("needs pandoc and a LaTeX engine")
+    from PIL import Image
+
+    (tmp_path / "figures").mkdir()
+    Image.new("RGB", (900, 500), "white").save(tmp_path / "figures" / "f.png")
+    md = tmp_path / "paper.md"
+    md.write_text(_paper_with_tables_after_paragraphs(), encoding="utf-8")
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "figures").mkdir()
+    shutil.copy2(tmp_path / "figures" / "f.png", out / "figures" / "f.png")
+    cfg = Config.model_validate({"topic": "x", "output": {"paper_format": "article", "output_dir": str(tmp_path)}})
+    pdf, skip = PaperGenerator(cfg)._compile_pdf(md, out)
+    assert skip is None, skip.summary if skip else ""
+    doc = pm.measure_pdf(pdf)
+    blank = [(page.number, round(pm._empty_share(page), 2)) for page in doc.pages[:-1]
+             if pm._empty_share(page) >= pm.HALF_EMPTY_SHARE]
+    assert blank == [], "a page that holds only the paragraph before a table, then nothing"
+    assert "half_empty_page" not in {f["check"] for f in pm.paper_report(doc)["findings"]}
+
+
+def test_the_article_template_forces_no_page_break_when_the_page_is_already_full() -> None:
+    text = (TEMPLATES / "article" / "template.tex").read_text(encoding="utf-8")
+    start = text.index(r"\newcommand{\FIneedspace}")
+    macro = text[start:text.index(r"\let\FI@longtable", start)]
+    assert r"\ifdim\dimen@<\z@\else\vfil\penalty-10000\fi" in macro, "room below zero: nothing forced"
+
+
+# ---------------------------------------------------------------------------
+# The redo of a last page of a few lines
+
+
+def test_a_taller_text_area_takes_the_smallest_step_that_clears_the_last_page(monkeypatch) -> None:
+    states = {1: True, 3: False}  # the last page is still nearly empty after one line, not after three
+    calls: list[tuple[int, bool]] = []
+
+    def compile_pdf(*, extra_lines: int, smaller_tables: bool):
+        calls.append((extra_lines, smaller_tables))
+        return Path(f"paper-{extra_lines}.pdf"), None
+
+    monkeypatch.setattr(pm, "measure_pdf", lambda pdf: pdf)
+    monkeypatch.setattr(pm, "last_page_nearly_empty", lambda pdf: states[int(Path(pdf).stem.split("-")[1])])
+    pdf, skip, lines = vc.recompile_paper(compile_pdf, taller=True, smaller_tables=False)
+    assert (lines, str(pdf), skip) == (3, "paper-3.pdf", None) and calls == [(1, False), (3, False)]
+    calls.clear()
+    states[1] = False
+    assert vc.recompile_paper(compile_pdf, taller=True, smaller_tables=True)[2] == 1 and calls == [(1, True)]
+
+
+def test_a_redo_that_asks_for_no_taller_text_compiles_once_and_other_formats_take_one_line(monkeypatch) -> None:
+    calls: list[int] = []
+
+    def compile_pdf(*, extra_lines: int, smaller_tables: bool):
+        calls.append(extra_lines)
+        return Path("paper.pdf"), None
+
+    monkeypatch.setattr(pm, "measure_pdf", lambda pdf: pdf)
+    monkeypatch.setattr(pm, "last_page_nearly_empty", lambda pdf: True)
+    assert vc.recompile_paper(compile_pdf, taller=False, smaller_tables=True)[2] == 0 and calls == [0]
+    calls.clear()
+    assert vc.recompile_paper(compile_pdf, taller=True, smaller_tables=False, paper_format="ieee_access")[2] == 1
+    assert calls == [1], "the tighter templates keep their footer clearance for one line"
+
+
+def test_the_article_template_takes_extra_lines_from_the_top_margin_and_keeps_the_footer(tmp_path: Path) -> None:
+    if find_pandoc(REPO) is None or find_pdf_engine(REPO) is None:
+        pytest.skip("needs pandoc and a LaTeX engine")
+
+    md = tmp_path / "paper.md"
+    md.write_text("# A made-up study\n\n## Abstract\n\nShort.\n\n## Body\n\n" + "\n\n".join(
+        "Plain words about nothing in particular, " * 40 for _ in range(30)), encoding="utf-8")
+    cfg = Config.model_validate({"topic": "x", "output": {"paper_format": "article", "output_dir": str(tmp_path)}})
+
+    def first_and_footer(extra: int) -> tuple[float, float, float]:
+        out = tmp_path / f"out{extra}"
+        out.mkdir()
+        pdf, skip = PaperGenerator(cfg)._compile_pdf(md, out, extra_lines=extra)
+        assert skip is None, skip.summary if skip else ""
+        page = pm.measure_pdf(pdf).pages[1]
+        body = [line for line in page.lines if len(line.text) > 40]
+        footer = [line for line in page.lines if line.text.strip().isdigit()]
+        # PDF coordinates: y grows upward, so the top of the text is the largest y.
+        return max(l.box[3] for l in body), min(l.box[1] for l in body), footer[0].box[1]
+
+    top0, bottom0, foot0 = first_and_footer(0)
+    top3, bottom3, foot3 = first_and_footer(3)
+    line = 13.6
+    assert top3 - top0 == pytest.approx(2 * line, abs=1.5), "two lines of the three come from the top margin"
+    assert bottom0 - bottom3 == pytest.approx(line, abs=1.5), "one from the footer's slack"
+    assert foot3 == pytest.approx(foot0, abs=1.0), "the footer stays where it is"
+    assert bottom3 - foot3 > line, "and the last line keeps clear of it"

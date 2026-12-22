@@ -815,8 +815,9 @@ sees; PowerPoint shows them as native equations.
   or the poster are generated again with those problems in the prompt. The
   version that checks best is kept. A redo is skipped for poster layout
   findings (empty space, uneven columns), which a new reply would not change.
-  The paper is never rewritten: when its last page holds only a line or two,
-  it is recompiled once with a text area one line taller. `slides.pptx` is
+  The paper is never rewritten: when its last page holds only a few lines
+  (nine or fewer and no figure, or one or two beside a figure), it is recompiled once with a text area one line
+  taller, or three in the default `article` template if one is not enough. `slides.pptx` is
   checked once, after the slides have settled: it comes from the same
   `slides.md`, so a slides redo already made a new one.
 - **Report:** `.fi/visual_check.json` in the quest folder, with the

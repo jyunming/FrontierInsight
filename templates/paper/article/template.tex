@@ -53,9 +53,12 @@ $endif$
 \makeatletter
 \newcommand{\FIfloatbarrier}{\par\ifx\@deferlist\@empty\else\clearpage\fi}
 % Start a new page when less than #1 is left, so a table does not begin on the last line of
-% a page and continue on the next.
+% a page and continue on the next. Room already below zero means the page is full and TeX is
+% about to move the paragraph just ended to the next page (it cannot be split): a forced break
+% then would close that next page right after the paragraph and leave it mostly empty, so
+% nothing is forced and the table follows the paragraph.
 \newcommand{\FIneedspace}[1]{\par\begingroup\dimen@=\pagegoal\advance\dimen@-\pagetotal
-  \ifdim\dimen@<#1\relax\vfil\penalty-10000\fi\endgroup}
+  \ifdim\dimen@<#1\relax\ifdim\dimen@<\z@\else\vfil\penalty-10000\fi\fi\endgroup}
 \let\FI@longtable\longtable
 \def\longtable{\FIneedspace{7\baselineskip}\small\FI@longtable}
 \makeatother
@@ -86,10 +89,17 @@ $highlighting-macros$
 \date{$date$}
 \hypersetup{pdftitle={$title$}, pdfauthor={$if(fi-author)$$fi-author$$else$Frontier Insight$endif$}$if(keywords)$, pdfkeywords={$for(keywords)$$keywords$$sep$, $endfor$}$endif$}
 
-% A visual check that finds a last page holding only a line or two recompiles with
-% fi-extra-lines set: the text area grows that many lines (generation/_visual_check.py).
+% A visual check that finds a last page of a few lines recompiles with fi-extra-lines set
+% (generation/_visual_check.py): the text area grows that many lines. One line is taken from the
+% footer's slack (the footer stays where it is); the rest is taken from the top margin, which
+% holds no running header (a paper with a page limit, whose margin is smaller, gives one line).
 $if(fi-extra-lines)$
-\AtBeginDocument{\addtolength{\textheight}{$fi-extra-lines$\baselineskip}\addtolength{\footskip}{-$fi-extra-lines$\baselineskip}}
+\newcount\FIup
+\FIup=\numexpr$fi-extra-lines$-1\relax
+$if(fi-tight)$
+\ifnum\FIup>1 \FIup=1 \fi
+$endif$
+\AtBeginDocument{\addtolength{\textheight}{\dimexpr\numexpr\FIup+1\relax\baselineskip\relax}\addtolength{\footskip}{-\baselineskip}\addtolength{\topmargin}{-\dimexpr\FIup\baselineskip\relax}}
 $endif$
 
 \begin{document}
