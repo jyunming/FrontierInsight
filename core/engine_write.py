@@ -244,7 +244,7 @@ class WriteStageMixin:
             evidence_note = (
                 f"{evidence_note}\n\nThe reader asked for this to be added: {'; '.join(p[:200] for p in missed)}. "
                 "It could not be added, so the numbers in this paper do not include it. Say so plainly (in the "
-                "limitations), and do not write a value for it."
+                "discussion), and do not write a value for it."
             ).strip()
         layout_missed = [str(p) for p in state.get("layout_missed") or [] if str(p).strip()]
         if layout_missed:
@@ -252,7 +252,7 @@ class WriteStageMixin:
                 f"{evidence_note}\n\nThe reader asked for this about the figures: {'; '.join(p[:200] for p in layout_missed)}. "
                 "Redrawing the figures could not do it (it needs a change in the paper's text or in the order of its "
                 "figures, or there was nothing to redraw from). If the text can do it, do it in the text; otherwise say "
-                "plainly (in the limitations) that it was not done."
+                "plainly (in the discussion) that it was not done."
             ).strip()
         if extra_note:
             evidence_note = f"{evidence_note}\n\n{extra_note}".strip()
@@ -306,7 +306,7 @@ class WriteStageMixin:
         return markdown
 
     def _paper_record_section(self, state: QuestState) -> str:
-        """The placeholders the paper's facts of the run go through, and the ``not_done`` ones the Limitations must hold,
+        """The placeholders the paper's facts of the run go through, and the older ``not_done`` ones,
         for the writer (core/paper_facts.py). The precision record is kept first (it is one of the items), and the code's
         seed verdict is put on record (``.fi/run_facts.json``). A record FI cannot read leaves its part out."""
         try:
@@ -3842,7 +3842,7 @@ class WriteStageMixin:
             if (said and not counted and not rerun and _disclosure.reason_key(said) in _disclosure.stated_reasons(self.quest_root)):
                 review["reason_repeated"] = True
                 # The verdict stays revise: no more rewrites are spent, but the reason is not answered, and the record
-                # (QUALITY.md) and the paper's Limitations say so.
+                # (QUALITY.md) and the paper say so.
                 _disclosure.mark_unresolved(self.quest_root, said)
                 self._log.info("[review] the reviewer's reason repeats one FI's record already keeps (QUALITY.md) and no "
                                "check of FI's backs it — not writing the paper again for it")

@@ -39,7 +39,7 @@ def test_a_reading_of_the_code_is_recorded_and_the_run_goes_on(tmp_path: Path) -
     record = json.loads((eng.fi_dir / "cannot_repair.json").read_text(encoding="utf-8"))
     assert "text" not in record and record["problems"][0]["source"] == sp.READ
     note = eng._run_checks_note()
-    assert "50 runs" in note and "limitations" in note and "not as a fact of the results" in note
+    assert "50 runs" in note and "in the discussion" in note and "not as a fact of the results" in note
 
 
 def test_a_measured_problem_still_stops_the_run_step(tmp_path: Path) -> None:

@@ -4,7 +4,7 @@ The audit proposes changes as ``{path, value}`` (``objection["changes"]``). FI a
 (``core/design_parts.py``, the checks the results are judged by stay as they were). A proposal that did not end up in the
 design that runs is not lost: FI compares every proposal with the design it actually holds, from its own records, and keeps
 each one that is missing as an *open item* with the audit's full text, in ``.fi/audit_open_items.json``. The code-writing
-step and the code reader are shown the open items, QUALITY.md lists them, and the paper's limitations say that the audit
+step and the code reader are shown the open items, QUALITY.md lists them, and the paper says that the audit
 proposed them and they were not applied.
 
 An item is one ``(path, value)`` as the plan reads it (:func:`normal`): the same proposal made in several passes is one item
@@ -274,11 +274,11 @@ def for_code(quest_root: Path) -> dict[str, Any] | None:
 
 
 def writer_note(quest_root: Path) -> str:
-    """For the writer: what the audit proposed and the plan does not hold, so the limitations say it."""
+    """For the writer: what the audit proposed and the plan does not hold, so the paper says it."""
     items = read(quest_root)["open"]
     if not items:
         return ""
     return ("The methodology audit proposed changes that FI did not apply, so the study was run without them. Say plainly in "
-            "the limitations that they were proposed by the audit and not applied, and do not describe the study as if it "
+            "the discussion that they were proposed by the audit and not applied, and do not describe the study as if it "
             "had them:\n" + "\n".join(f"- `{x['path']}`: {_short(texts(x), 400)} Proposed: "
                                       f"{_short(x.get('value'), 1500)} (not applied: {x.get('reason')})" for x in items))

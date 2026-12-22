@@ -28,9 +28,8 @@ The inputs come from the plan's worked example when it has one; otherwise from F
 called with when the simulation runs once at a setting of the plan (:func:`capture_inputs`, through FI's trial harness),
 so a function the plan gives no example for is still compared, on the very inputs the study gives it.
 
-``unresolved`` and ``unconfirmed`` come with one plain sentence for QUALITY.md and the paper's limitations
-(:func:`limitations`); an ``unresolved`` one is an item FI fills into the paper's Limitations itself and checks is there
-(:mod:`core.paper_facts`). Nothing here stops a quest and nothing asks a person.
+``unresolved`` and ``unconfirmed`` come with one plain sentence for QUALITY.md and the writer
+(:func:`limitations`; the writer says it in the discussion, :func:`core.code_review.write_note`). Nothing here stops a quest and nothing asks a person.
 
 The model is reached through injected callbacks, so the engine's per-step providers decide who writes and who judges:
 ``chat(node, messages)`` with the nodes ``second_impl`` and ``second_impl.adjudicate``; ``run(argv)`` runs

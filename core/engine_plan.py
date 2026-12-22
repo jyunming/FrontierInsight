@@ -1647,7 +1647,7 @@ class PlanStageMixin:
 
     def _note_not_done(self, entries: list[dict[str, Any]], *, kind: str = "") -> None:
         """Keep what the study did not do as the plan wrote it in ``topic_covered.json`` ``not_done`` (``{name, sentence,
-        kind}``): each is an item the paper's limitations must name (core/paper_facts.py checks it) and the run record says
+        kind}``): each is an item the paper must name (core/paper_facts.py checks it) and the run record says
         (core/disclosure.py, QUALITY.md). With ``kind``, the entries of that kind are replaced by ``entries`` (none: taken
         away); without, an entry replaces the one of the same name. Unlike ``left``, the plan and design checks do not
         rewrite it."""
@@ -1660,7 +1660,7 @@ class PlanStageMixin:
 
     def _refresh_not_done(self, state: QuestState) -> None:
         """Before the run: take away each ``not_done`` entry the plan as it now stands no longer supports (an approved
-        change, a person's edit of plan.md), so the paper is never made to state a limitation the study does not have.
+        change, a person's edit of plan.md), so the paper is never made to state a shortcoming the study does not have.
         Every entry has a ``kind``; an entry of an unknown kind (none is written any more) is taken away too. A result left out
         by the pilot (``never_a_number``) stays only while the pilot's record names it."""
         entries = [e for e in self._topic_covered_read().get("not_done") or [] if isinstance(e, dict)]
@@ -1953,7 +1953,7 @@ class PlanStageMixin:
         req = await self._read_topic_requirements()
         if req.get("error"):
             # Never a stop, and plan.md is not touched (a plan a person reads changes only for what is in it): the record,
-            # run.log and the paper's limitations say the plan was not held against the topic.
+            # run.log and the paper says the plan was not held against the topic.
             print("[FI] the topic could not be read for what it asks for; the plan was not held against it (see .fi/run.log)")
             self._topic_covered_write(plan_done=True, unreadable=str(req["error"]))
             return
@@ -2083,7 +2083,7 @@ class PlanStageMixin:
         a redesign or an amendment that drops a setting is caught, and a design a person edited is held to the topic too.
         What is missing is asked of the model once more (the plan's, within its bound; a redesign's, once per round). What
         is still missing stops the quest before anything runs when it is what the question is about; the rest is kept
-        for the paper's limitations. Returns the design to run and its plan's hash."""
+        for the paper. Returns the design to run and its plan's hash."""
         req = self._topic_requirements_read()
         if (not self._runs_code(state) or not isinstance(design, dict) or req is None or req.get("error")
                 or _topic_req.is_empty(req)):
@@ -2596,8 +2596,8 @@ class PlanStageMixin:
         The plan's ledger parts (``simplifications``, ``definitions``, the step cards, and the topic items the plan neither
         covers nor names: :meth:`_ledger_unread`) ride in the same request, each asked once per design round
         (``.fi/ledger_asked.json``; a request made of nothing else is one request, plus the retries a refusal for its form
-        earns). A gap that survives never stops the quest: plan.md says it under *What the topic asks for*, and the paper's
-        limitations say it (:func:`core.topic_requirements.write_note`)."""
+        earns). A gap that survives never stops the quest: plan.md says it under *What the topic asks for*, and the paper
+        says it (:func:`core.topic_requirements.write_note`)."""
         if (not self._runs_code(state) or self._client is None or _frozen.load(self.quest_root) is not None
                 or not plan_sha):
             # Nobody is asked here: what each run was to compare inside it and could not be read is still not silently
@@ -2693,7 +2693,7 @@ class PlanStageMixin:
                 if new_gaps:
                     updated = _plan.add_to_section(updated, _topic_req.HEADING, [
                         "", "- The plan did not give all of what it was asked for about its simplifications, definitions and "
-                        "steps (the paper will say so in its limitations):", *[f"  - {g}" for g in new_gaps]])
+                        "steps (the paper will say so):", *[f"  - {g}" for g in new_gaps]])
                 path.write_text(updated, encoding="utf-8")
                 if count:  # the record names the plan it was made on: the plan as FI wrote its note on it
                     self._record_search_asked(count, calls, _plan.sha256(updated), "told in the plan", _PART_ASKED,
@@ -3035,7 +3035,7 @@ class PlanStageMixin:
         listed = ", ".join(names.get(str(p), str(p).replace("_", " ")) for p in parts)
         return (f"The redesign's {listed} could not be read, even when the model was asked to write them again, so FI ran the "
                 "plan's own instead. What ran is the plan's, not what the redesign meant: do NOT describe the redesign's "
-                f"intended {listed} as what was run, and say so plainly (in the limitations).")
+                f"intended {listed} as what was run, and say so plainly (in the discussion).")
 
     def _stop_if_no_settings_to_vary(self, state: QuestState, design: Any) -> None:
         """A study whose plan tried to list settings to vary (``protocol.grid`` was drafted and could not be read, even when
@@ -3616,7 +3616,7 @@ class PlanStageMixin:
             return False
 
     def _note_split_overridden(self) -> None:
-        """Say once, in run.log and in the record the paper's limitations and QUALITY.md are built from, that
+        """Say once, in run.log and in the record the paper and QUALITY.md are built from, that
         ``split_analysis: false`` was not followed for a search."""
         sentence = ("the setting `execution.split_analysis: false` was not followed: the study is a search for the best "
                     "design, which needs the run and the analysis kept apart, so FI ran it as two scripts")

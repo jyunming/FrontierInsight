@@ -201,9 +201,9 @@ async def test_a_typed_in_series_that_persists_leaves_its_figure_out_with_a_plai
     assert record["removed_figures"] == ["cooling.png"] and "typed into the code" in record["note"]
     assert "fabricat" not in record["note"].lower() and "fabricat" not in eng._typed_figures_note().lower()
     note = eng._typed_figures_note()
-    assert "left out" in note and "limitations" in note and "figures/cooling.png" in note
+    assert "left out" in note and "in the discussion" in note and "figures/cooling.png" in note
     log = (eng.quest_root / ".fi" / "run.log").read_text(encoding="utf-8")
-    assert "The paper does not use it and says so in its limitations" in log
+    assert "The paper does not use it and says so." in log
     # The next pass's own record replaces it: a pass with nothing typed in leaves none.
     (eng.quest_root / "code" / "experiment.py").write_text(FROM_RESULTS, encoding="utf-8")
     await eng._figures_from_results({"figure_data_repairs": 2})

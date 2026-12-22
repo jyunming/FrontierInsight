@@ -511,7 +511,7 @@ def lines(record: dict[str, Any]) -> list[str]:
         # A record an older FI wrote for a simulation with random numbers (FI now runs those too). Named for what it is:
         # this one check did not run. A search's check of its best design runs at finer settings by
         # itself (core/optimum_check.py), and "the numerical settings were not run again" read as if nothing had: one
-        # paper said so in its limitations, and the claim check called the sentence unsupported.
+        # paper said so, and the claim check called the sentence unsupported.
         return [f"{CHECK_NAME} did not run: {record.get('why')}"]
     for name, s in (record.get("settings") or {}).items():
         levels = ", ".join(_plain(v) for v in s.get("levels") or [])

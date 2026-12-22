@@ -15,7 +15,7 @@ setting, that a step the plan's model names is not skipped, that nothing reporte
 is the plan's. Its findings go to a repair request of their own, each naming the place and the fault, never a value;
 whatever value of the plan's checks a reviewer quotes is replaced in the findings (:func:`core.review_pairs.without_values`). A finding the run's own results
 confirm (a quantity the reviewer calls constant that the results hold at one value, :func:`constant_in`) about a headline quantity
-ends in the honest stop after the run; every other open finding is said in the paper's limitations as unresolved (one that
+ends in the honest stop after the run; every other open finding is said in the paper as unresolved (one that
 can change a reported result as an item FI fills in and checks is there, :mod:`core.paper_facts`).
 
 * A reader that is the model that wrote the code is not a second reader: nothing is asked, and ``.fi/code_review.json``
@@ -35,7 +35,7 @@ can change a reported result as an item FI fills in and checks is there, :mod:`c
   read, and the record says whether it was (``final_read``), the open findings per reading and whether the repairs
   converged. A version that a repair of the run itself (a crash, a result the protocol's contract refuses) changed after
   that reading is read again before its results are used, within :data:`RUN_REPAIR_READS` more readings.
-* What is still open afterwards is said in the paper's limitations by the writer (:func:`write_note`); an open finding that
+* What is still open afterwards is said in the paper by the writer (:func:`write_note`); an open finding that
   can change a reported result is also an item of FI's own record, listed in QUALITY.md (:mod:`core.paper_facts`,
   ``CODE_FINDING``). A high-severity finding about
   a headline quantity (the first dependent variable, the metric the precision target is for) that is still open in the
@@ -1214,7 +1214,7 @@ def carried(record: dict[str, Any]) -> dict[str, Any]:
     """What a record for a new version of the code starts from: the quest-wide counters and the history of the readings,
     and, once a version was read, what the last reading left open (:func:`still_open`, as ``problems`` of a finished
     record). A flag sticks: a version no one reads (the readings are spent, a reading fails, the reader is the model that
-    wrote the code) keeps those findings, so the paper's limitations and the gate still see them; a reading of the new
+    wrote the code) keeps those findings, so the paper and the gate still see them; a reading of the new
     version replaces them."""
     out = {k: record[k] for k in CARRIED if k in record}
     if record.get("read_version"):
@@ -1877,7 +1877,7 @@ def differing_quantities(quest_root: Path, code_dir: Path) -> list[dict[str, Any
 
 def resolve_headline(quest_root: Path, code_dir: Path, result: Any) -> list[str]:
     """After a run: of the headline requirements a reader still called missing, those the run's results do not hold
-    either (the paper says, in its limitations, that they are not computed: a reading never ends the quest). The ones the results do hold are recorded as a disagreement between the
+    either (the paper says that they are not computed: a reading never ends the quest). The ones the results do hold are recorded as a disagreement between the
     reader and the results (the reader was wrong, and the paper is not told they were not computed). Only a requirement
     the reader called missing: one it called computed differently from the plan is computed, by its own reading, so it
     never stops the quest as "not computed" (the paper says it is not as the plan defines it, and FI leaves its values out
@@ -1949,7 +1949,7 @@ def resolve_logic(quest_root: Path, code_dir: Path, result: Any) -> list[str]:
     disagreement, recorded, and the paper is not told); one they hold at one value everywhere confirms it. Returns the
     texts of the confirmed ones that are about a headline quantity and were called high severity: only then does the
     quest stop. A finding the results cannot decide (a normalisation, a statistic, a skipped step) never stops the
-    quest on the reader's word: the limitations say that a second model flagged it and it was not resolved."""
+    quest on the reader's word: the paper says that a second model flagged it and it was not resolved."""
     record = load(quest_root)
     if not record.get("final") or record.get("version") != version(code_dir):
         return []
@@ -2134,7 +2134,7 @@ def _where(v: dict[str, Any], *, line: bool) -> str:
 
 def write_note(quest_root: Path, code_dir: Path) -> str:
     """For the write prompt: what the code does not compute and what is still flagged, to be said plainly in the
-    limitations. ``""`` when nothing. A requirement not met, a plan that contradicts itself and what is still flagged are
+    discussion. ``""`` when nothing. A requirement not met, a plan that contradicts itself and what is still flagged are
     named; a long list is cut for the prompt's size and says how many more there are. What the writer is not told, because a
     reader of the paper cannot use it: that no second model read the code, that it was changed after it was read, which
     requirements it did not check, that the repairs stopped, and the second version of a function that could not be
@@ -2146,23 +2146,23 @@ def write_note(quest_root: Path, code_dir: Path) -> str:
         names = _listed([f"{v['text']} ({'not computed' if v['status'] == MISSING else 'computed differently from the plan'})"
                          for v in [*missing, *different]], NOTE_CAP)
         notes.append("A second model compared the code with what the plan requires, and the code was sent back to be "
-                     f"repaired; these requirements are still not met: {names}. Say so plainly (in the limitations): a "
+                     f"repaired; these requirements are still not met: {names}. Say so plainly (in the discussion): a "
                      "quantity listed as not computed was not computed, and do not write a value, a figure or a claim for it.")
     if f["conflicts"]:
         listed = _listed([f"{v['text']}" + (f" ({v['note']})" if v.get("note") else "") for v in f["conflicts"]], NOTE_CAP)
         notes.append("A second model found that the PLAN contradicts itself: two of its parts define one thing differently "
                      f"({listed}). This is not a fault of the code. The plan's model was asked to make the plan consistent "
-                     "and the code follows the plan as it stands now: say plainly in the limitations that the plan's own "
+                     "and the code follows the plan as it stands now: say plainly in the discussion that the plan's own "
                      "definitions disagreed, and which one the study used.")
     if f["unshown"]:
         listed = _listed([f"{v['text']}" for v in f["unshown"]], NOTE_CAP)
         notes.append("A second model flagged these, and FI could not show any of them by a test that fails on the code, so "
-                     f"the code was left as it is: {listed}. Say plainly in the limitations that they are unconfirmed.")
+                     f"the code was left as it is: {listed}. Say plainly in the discussion that they are unconfirmed.")
     if f["flagged"]:
         listed = _listed([f"{v['text']}{_where(v, line=True)} [{v.get('severity', 'medium')}]" for v in f["flagged"]], NOTE_CAP)
         notes.append("A second model read how the code computes what the plan says, and the code was sent back to be "
                      f"repaired; it still flags: {listed}. The run's results cannot settle this, and the reader can be wrong: "
-                     "say plainly in the limitations that a second model flagged these and they were not resolved, and do "
+                     "say plainly in the discussion that a second model flagged these and they were not resolved, and do "
                      "not present the quantities they concern as established.")
     return " ".join(notes)
 
@@ -2184,8 +2184,7 @@ def findings_block(quest_root: Path, code_dir: Path) -> str:
     from the same record the writer's note (:func:`write_note`) is built from. ``""`` when nothing is open (no record, or
     every requirement met and no problem flagged). It is no longer put into the paper (graded papers carried states a reader
     cannot use): the quality report prints it (``core/quality_report.py``), and the review and the claim check read it.
-    ``core/disclosure.py:mark_findings`` still puts such a block into a paper, and ``disclosure.without_block`` takes one out
-    of an old paper.
+    ``disclosure.without_block`` takes such a block out of an old paper.
 
     Its findings are the reader's own sentences, which carry numbers (a tolerance, a size). The number checks
     (``core/numeric_oracle.py``, ``core/number_provenance.py``, ``core/stat_claims.py``) hold every number in the paper to the
@@ -2264,7 +2263,7 @@ def review_block(quest_root: Path, code_dir: Path) -> str:
             "established: treat it as a problem to report (a weakness, and a required fix when the paper states it as fact). "
             "A quantity listed as not computed must not have a value anywhere in the paper. The list above is FI's own record, "
             "kept in the quality report and not in the paper; do not ask for it to be pasted into the paper. The paper must "
-            "name a quantity that is not computed in its limitations.")
+            "name a quantity that is not computed, in the discussion.")
 
 
 def plain_lines(record: dict[str, Any]) -> str:

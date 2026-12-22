@@ -252,7 +252,7 @@ class Violation:
     explained: tuple[tuple[str, str], ...] = ()
 
     def disclosure(self) -> str:
-        """One plain sentence for the paper's Limitations, from FI's own record of the run (never the repair wording)."""
+        """One plain sentence for the paper, from FI's own record of the run (never the repair wording)."""
         if self.kind != "at_bound":
             return self.describe()
         shown = ", ".join(self.paths[:3]) + (", and others" if len(self.paths) > 3 else "")

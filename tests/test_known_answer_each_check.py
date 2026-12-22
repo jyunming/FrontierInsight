@@ -202,7 +202,7 @@ def test_the_commissions_value_says_its_check_was_set_aside_and_the_judged_check
     # The old row: "FI judged no check under this name", as if the plan had none.
     assert (f"{DRAIN} (published at least 0.5): FI's check of it names no number FI can judge (the plan gave it no "
             "quantity to measure), so it was set aside and not judged") in out[1]
-    assert f"{DECAY['name']}: 0.5 against 0.5 ± 0.01, met" in out[2]
+    assert out[2] == "The other check of the code was met as well."
     # named once, in its published value's row: no second sentence for it
     assert sum("set aside" in line for line in out) == 1
     # the known positive: a known value with no check under its name at all still says so
