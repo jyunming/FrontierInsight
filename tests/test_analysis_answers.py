@@ -212,7 +212,7 @@ def test_a_paper_that_places_the_per_trial_quantity_a_result_is_the_mean_of_has_
     """The analysis worked the topic's quantity out as the mean of one per-trial quantity at every setting (FI's record of
     what it read, ``inputs``, and its values equal at every setting): a paper that places that per-trial quantity has
     placed the answer, so no flag. Known positive: a paper that places neither is still flagged."""
-    from core import paper_values as pv
+    from core import paper_values as pv, worked_out
 
     req = {"quantities": [{"name": "share of false alarms", "main": True}]}
     protocol = {"metrics": [{"id": "alarm_rate", "label": "Share of false alarms", "returned": "afterwards"},
@@ -222,18 +222,18 @@ def test_a_paper_that_places_the_per_trial_quantity_a_result_is_the_mean_of_has_
               "metrics": {"alarm_each": {"values": [0.0, 1.0, 0.0, 0.0] if n == 10 else [1.0, 1.0, 0.0, 0.0]}}}
              for n in (10, 20)]
     (tmp_path / "data" / "results").mkdir(parents=True)
-    (tmp_path / pv.DERIVED).write_text(json.dumps({"derived": {"alarm_rate": {
+    (tmp_path / worked_out.DERIVED).write_text(json.dumps({"derived": {"alarm_rate": {
         "status": "ok", "by_setting": {"n=10": 0.25, "n=20": 0.5}, "inputs": ["alarm_each"]}}}), encoding="utf-8")
-    rec = pv.from_cells(pv._with_derived(cells, tmp_path), protocol)
+    rec = pv.from_cells(pv.with_derived(cells, tmp_path), protocol)
     assert rec.mean_sources() == {"alarm_rate": {"alarm_each"}}
     held = rec.fillable()
     assert gc.unplaced_answers(req, protocol, held, {"alarm_each"}, sources=rec.mean_sources()) == []
     flagged = gc.unplaced_answers(req, protocol, held, set(), sources=rec.mean_sources())
     assert [f["metric"] for f in flagged] == ["alarm_rate"]
     # a result that reads the per-trial quantity but is not its mean (here: twice it) is not the same number
-    (tmp_path / pv.DERIVED).write_text(json.dumps({"derived": {"alarm_rate": {
+    (tmp_path / worked_out.DERIVED).write_text(json.dumps({"derived": {"alarm_rate": {
         "status": "ok", "by_setting": {"n=10": 0.5, "n=20": 1.0}, "inputs": ["alarm_each"]}}}), encoding="utf-8")
-    other = pv.from_cells(pv._with_derived(cells, tmp_path), protocol)
+    other = pv.from_cells(pv.with_derived(cells, tmp_path), protocol)
     assert other.mean_sources() == {}
 
 

@@ -156,7 +156,8 @@ def summaries(cells: list[dict[str, Any]], proportions: Any = (), results: Any =
     """Each record of ``raw/trials.json`` as ``{"cell", "key", "level", "metrics": {name: summary}}`` (see
     :func:`summary`; ``proportions``: the ids the plan declares proportions, :func:`core.metric_spec.proportion_ids`;
     ``results``: the names the plan declares results, :func:`declared_results`, never a trial index), in the record's order, with the record's counts of runs (``planned``, ``ok``, ``failed``) when it
-    has them, and which design it ran at in a search study (``design_from``, :func:`core.optimise_search.design_from`). A
+    has them, whether a value is one the analysis worked out from the setting's runs (``derived``:
+    :func:`core.paper_values.with_derived`; it has no interval, whatever it is), and which design it ran at in a search study (``design_from``, :func:`core.optimise_search.design_from`). A
     record with no metrics (the per-value records a study that compares values inside each run writes with nothing in them)
     is kept, with an empty ``metrics``."""
     out: list[dict[str, Any]] = []
@@ -176,6 +177,8 @@ def summaries(cells: list[dict[str, Any]], proportions: Any = (), results: Any =
         for name, metric in c["metrics"].items():
             one = {**summary(_values(metric), str(name) in declared, str(name) not in named and _is_index(metric)),
                    **missing(metric), **numerical(metric)}
+            if isinstance(metric, dict) and metric.get("derived"):  # one value worked out from the setting's runs, not a run
+                one.update(derived=True, binary=False)
             one["status"] = status_of(one, entry)
             entry["metrics"][str(name)] = one
         # The record says in numbers that no trial of this setting succeeded or failed: it never ran, whatever values

@@ -46,6 +46,7 @@ from . import named_works as _named_works
 from . import quality_pointer as _quality_pointer
 from . import quest_title as _quest_title
 from . import supplement as _supplement
+from . import worked_out as _worked_out
 
 
 _FURTHER_LABEL = re.compile(r"^\s*[-*]\s*\[(W\d+)\]")
@@ -208,6 +209,7 @@ class WriteStageMixin:
             evidence_note = f"{evidence_note}\n\n{run_note}".strip()
         if drafted_note := self._drafted_parts_note():
             evidence_note = f"{evidence_note}\n\n{drafted_note}".strip()
+        self._keep_worked_out(state.get("result_json"), state)  # a study run by an earlier FI has no such record yet
         try:
             trial_rows = _trial_table.write(self.quest_root, _skeleton.diagnostic_names(self._protocol_block(state)),
                                             _metric_spec.proportion_ids(self._protocol_block(state)),
@@ -1554,12 +1556,21 @@ class WriteStageMixin:
             if unread:
                 evidence = (f"{evidence} (FI could not read the check's verdict on this claim after asking once: {unread}; "
                             "it counts as unsupported)").strip()
+            places = _paper_scope.read_places(c.get("where"), id_table)
+            # A sentence that cites a source is read against that source by the citation check, which runs last
+            # (core/citation_support.py). Only a sentence without a citation is looked up here: nothing after this check
+            # reads it, so a claim over sentences of both kinds, or one
+            # laid on a source its sentence does not cite, is looked up too. What cites is what that check reads as a citation.
+            read_later = (basis == "citation" and cite_idx is not None and bool(places)
+                          and all(any(str(cite_idx) in s.labels for s in _cs.find_sites(p["passage"])) for p in places))
+            if read_later:
+                quote = ""
             # FI's own look-up of a citation: a claim it cannot place in a source's text is unsupported, and its sentence
             # stays as written and QUALITY.md lists it (fault ``wording``): a quote FI cannot find does not show the sentence
             # false, only that FI could not confirm it.
             if basis == "citation" and cite_idx is None:
                 basis, fault = "unsupported", "wording"
-            elif basis == "citation" and not _quote_in_source(quote, sources[str(cite_idx)][1]):
+            elif basis == "citation" and not read_later and not _quote_in_source(quote, sources[str(cite_idx)][1]):
                 # The model had the source's text; a citation it cannot quote
                 # from that text is not one the source supports.
                 basis, fault = "unsupported", "wording"
@@ -1576,7 +1587,7 @@ class WriteStageMixin:
                 "citation_index": cite_idx,
                 "quote": quote,
                 "evidence": evidence,
-                "where": _places_as_placeholders(_paper_scope.read_places(c.get("where"), id_table)),
+                "where": _places_as_placeholders(places),
             })
         # The rules below add claims of their own; an empty answer from the check is judged before them.
         model_found_none = not claims
@@ -2799,12 +2810,21 @@ class WriteStageMixin:
             )
         return found
 
+    def _keep_worked_out(self, result_json: Any, state: QuestState) -> None:
+        """Keep what the study's own analysis worked out for each setting (core/worked_out.py), for FI's tables of every
+        setting and the values the writer names. Best-effort: without it they hold what the trials returned."""
+        try:
+            _worked_out.keep(self.quest_root, result_json, self._protocol_block(state))
+        except Exception as e:  # noqa: BLE001 -- the tables are then of what the trials returned
+            self._log.warning("[execute] the results worked out for each setting could not be kept (%s)", e)
+
     def _keep_analysis_answers(self, result_json: Any, state: QuestState, runs: list[Any] | None = None,
                                scheduled: int | None = None) -> None:
         """Keep the value the run recorded under each name the plan gives a quantity, so the paper's key for a quantity no
         trial returns can be filled (core/paper_values.py::write_answers). Best-effort. When FI wrote the analysis
         (core/analysis_frame.py), the numbers come from FI's own record of it (``data/results/derived.json``): every quantity
         it worked out once for the study, by the plan's formula or a function of derive.py, as well as the printed results."""
+        self._keep_worked_out(result_json, state)
         try:
             if self._analysis_on():
                 record = _analysis_frame.read_record(self.quest_root)

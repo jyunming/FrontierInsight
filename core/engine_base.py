@@ -3573,11 +3573,15 @@ def _claim_result_units(group: str, path: str, value: Any, room: int, *, top: bo
     return out
 
 
-def _normalized_text(text: str) -> str:
+#: Stands for a hyphen at the end of a line in a source FI looks a quote up in (:func:`_quote_lookup`).
+_LINE_END_HYPHEN = "\x01"
+
+
+def _normalized_text(text: str, line_end_hyphen: str = "") -> str:
     """Lower case, one space between words, straight dashes, no quote marks,
-    and words a PDF hyphenated across lines joined again."""
+    and words a PDF hyphenated across lines joined again (or ``line_end_hyphen`` where they were cut)."""
     text = unicodedata.normalize("NFKC", text or "")
-    text = re.sub(r"(\w)-\s*\n\s*(\w)", r"\1\2", text)
+    text = re.sub(r"(\w)-\s*\n\s*(\w)", rf"\1{line_end_hyphen}\2", text)
     text = re.sub(r"[‘’‚‛“”„\"'`´]", "", text.lower())
     text = re.sub(r"[‐-―−]", "-", text)
     return " ".join(text.split())
@@ -3585,7 +3589,7 @@ def _normalized_text(text: str) -> str:
 
 def _quote_in_source(quote: str, source: str) -> bool:
     """Whether ``quote`` is words ``source`` has, as written: compared in lower case, with spacing, dashes and quote
-    marks made uniform and a word a PDF hyphenated across lines joined (:func:`_normalized_text`). Parts an ellipsis
+    marks made uniform and a hyphen at the end of a line read as any of the ways it can be printed (:func:`_printed_as`). Parts an ellipsis
     joins are looked for one by one, and together they must be long enough to mean something
     (:data:`_QUOTE_MIN_CHARS`).
 
@@ -3605,6 +3609,25 @@ def _quote_parts(quote: str) -> list[str]:
     return [p for p in parts if p]
 
 
+def _printed_as(part: str) -> str:
+    """The pattern of ``part`` in a source normalized with :data:`_LINE_END_HYPHEN`. The source does not say what a hyphen
+    at the end of a line is, so a quote may have it each way it can be printed: a word cut there ("tran-" / "sitions", as
+    "transitions" or "tran- sitions"), a word's own hyphen ("in-phase"), or one before a space ("one- and two-sided").
+    Two letters are joined over it, never two digits: "10-" / "20" is not 1020."""
+    out: list[str] = []
+    for i, c in enumerate(part):
+        if c == " " and i and part[i - 1] == "-":
+            continue  # taken with its hyphen
+        if c == "-":
+            space = part[i + 1:i + 2] == " "
+            out.append(f"(?:-{' ' if space else ''}|{_LINE_END_HYPHEN})")
+            continue
+        out.append(re.escape(c))
+        if c.isalpha() and part[i + 1:i + 2].isalpha():
+            out.append(f"{_LINE_END_HYPHEN}?")
+    return "".join(out)
+
+
 def _quote_lookup(quote: str, source: str) -> str:
     """What the lookup of :func:`_quote_in_source` found: ``""`` (the source has the quote, long enough), ``"short"``
     (the source has every part, but together they are under :data:`_QUOTE_MIN_CHARS`: the right place, named too
@@ -3613,8 +3636,8 @@ def _quote_lookup(quote: str, source: str) -> str:
     parts = _quote_parts(quote)
     if not parts:
         return "absent"
-    haystack = _normalized_text(source)
-    if not all(p in haystack for p in parts):
+    haystack = _normalized_text(source, _LINE_END_HYPHEN)
+    if not all(p in haystack or re.search(_printed_as(p), haystack) for p in parts):
         return "absent"
     return "short" if sum(len(p) for p in parts) < _QUOTE_MIN_CHARS else ""
 

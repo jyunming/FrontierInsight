@@ -37,6 +37,7 @@ import io
 import json
 import math
 import re
+import statistics
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -63,6 +64,8 @@ PAPER_MAX_ROWS = 60
 PAPER_BLOCK = Path(".fi") / "results_table.md"
 #: What the writer was given of FI's tables (:func:`writer_note`), kept so the claim check reads the same text.
 WRITER_NOTE = Path(".fi") / "writer_tables.md"
+#: A worked-out quantity with at most this many different values has each one counted in its caption (:func:`_tally`).
+TALLY_MAX = 6
 #: The most of that note the claim check is given. ``writer_note`` caps its rows, not their width; the largest of 35
 #: delivered papers' notes was about 26,000 characters, under this.
 CLAIM_NOTE_MAX_CHARS = 40_000
@@ -249,6 +252,7 @@ def distinct(summarised: list[dict[str, Any]], protocol: dict[str, Any] | None, 
     notes: list[str] = []
     out: list[Setting] = []
     kept_apart: list[str] = []
+    unpooled: list[str] = []
     copied = joined = 0
     for members in groups.values():
         setting = {k: v for k, v in (members[0].get("cell") or {}).items() if k not in unread_set}
@@ -256,6 +260,13 @@ def distinct(summarised: list[dict[str, Any]], protocol: dict[str, Any] | None, 
         apart = len(members) > 1 and _failures_differ(members)
         dropped = 0
         for name in values if not apart else ():
+            worked = [s for s in (_summary_of(c, name) for c in members) if s and s.get("derived")]
+            if worked:  # worked out from each record's own runs: one value for the pooled setting only when they all give it
+                if len({s["mean"] for s in worked}) == 1:
+                    merged[name] = dict(worked[0])
+                else:
+                    unpooled.append(name)
+                continue
             seen: dict[str, dict[str, Any]] = {}
             for c in members:
                 s = _summary_of(c, name)
@@ -289,6 +300,9 @@ def distinct(summarised: list[dict[str, Any]], protocol: dict[str, Any] | None, 
     if copied:
         notes.append("Some pooled cells gave exactly the same trials as another cell (the same random seeds); each such "
                      "set of trials is counted once.")
+    if unpooled:
+        notes.append(f"{', '.join(f'`{n}`' for n in dict.fromkeys(unpooled))} was worked out for each grid cell by itself and "
+                     f"differs between some cells pooled here, so those settings have no value of it.")
     if kept_apart:
         lead = (f"The cells of {len(kept_apart)} setting(s) were not pooled" if joined else
                 f"FI found no read of {axes} in the simulation's code, but its cells were not pooled")
@@ -362,6 +376,8 @@ class Table:
     #: gives none) and the caption worded with it. The files keep ``value`` and ``caption``.
     name: str = ""
     paper_caption: str = ""
+    #: The study's analysis worked these values out from a setting's runs together (core/worked_out.py): one value a setting.
+    worked_out: bool = False
 
 
 def _sig(x: float, digits: int = 4) -> str:
@@ -527,7 +543,28 @@ def _quantities(protocol: dict[str, Any] | None, values: list[str]) -> tuple[lis
             left.append(m["id"])
     if not out:
         return [(v, "") for v in values], left
+    # a quantity the plan names as worked out from the results, where the analysis gave it by setting
+    named = protocol.get("derived") if isinstance(protocol, dict) else None
+    for d in named if isinstance(named, list) else []:
+        name = str(d.get("id") or "") if isinstance(d, dict) else ""
+        if name in values and all(name != v for v, _ in out):
+            out.append((name, ""))
     return out, left
+
+
+def _tally(values: list[float]) -> str:
+    """What the values of a worked-out quantity are over all the settings, in one sentence: each value with the number of
+    settings that have it while there are few, else the smallest, the median and the largest."""
+    shown = [_sig(v) for v in sorted(values)]
+    count = {v: shown.count(v) for v in dict.fromkeys(shown)}
+
+    def at(v: str) -> str:
+        return f"{v} at {count[v]} setting{'s' if count[v] != 1 else ''}"
+
+    if len(count) <= TALLY_MAX:
+        parts = [at(v) for v in count]
+        return "It is " + (", ".join(parts[:-1]) + " and " + parts[-1] if len(parts) > 1 else parts[0]) + "."
+    return f"It runs from {at(shown[0])} to {at(shown[-1])}; its median over the settings is {_sig(statistics.median(values))}."
 
 
 def _extreme_table(value: str, entry: dict[str, Any], protocol: dict[str, Any] | None) -> tuple[Table, list[dict[str, Any]]]:
@@ -656,7 +693,11 @@ def build(summarised: list[dict[str, Any]], protocol: dict[str, Any] | None, fil
                             "off the run, not worked out")
                 q.update(status=status, why=why_none)
                 computed["by_setting"] = [r for r in computed["by_setting"] if r["metric"] != metric]
-        binary = all((summary or {}).get("binary", True) for _, summary, *_ in stats if summary and summary.get("n"))
+        numbers = [summary for _, summary, *_ in stats if summary and summary.get("n")]
+        # every number of it worked out from a setting's runs together; where trials returned some, those keep their n and SD
+        worked = [s["mean"] for s in numbers] if all(s.get("derived") for s in numbers) else []
+        some = not worked and any(s.get("derived") for s in numbers)
+        binary = bool(worked) or all((summary or {}).get("binary", True) for _, summary, *_ in stats if summary and summary.get("n"))
         has_ref = status == "computed"
         columns_axes = axes + [k for k in all_levels if any(k in s.setting for s, *_ in stats)]  # only the levels this table has
         # Which design the rows ran at (FI's record, ``design_from``): said after the quantity's label, and in a column
@@ -678,7 +719,7 @@ def build(summarised: list[dict[str, Any]], protocol: dict[str, Any] | None, fil
             if summary and summary.get("n"):
                 methods.add(method)
                 mean = summary["mean"]
-                cells += [str(summary["n"]), format_pm(mean, lower, upper) + _missing_text(summary)]
+                cells += ["–" if summary.get("derived") else str(summary["n"]), format_pm(mean, lower, upper) + _missing_text(summary)]
                 if not binary:
                     cells.append(_sig(summary["sd"]) if int(summary["n"]) > 1 else "")  # one trial has no spread
                 verdict = comparison(kind, ref, mean, lower, upper, int(summary["n"]))
@@ -699,7 +740,8 @@ def build(summarised: list[dict[str, Any]], protocol: dict[str, Any] | None, fil
             body.append(cells)
             ats = list(dict.fromkeys(str(d.get("at") or "") for d in s.design))
             rows.append({"value": value, "metric": metric, "setting": s.label, **s.setting,
-                         "n": (summary or {}).get("n", 0), "mean": mean, "sd": (summary or {}).get("sd"),
+                         "n": None if (summary or {}).get("derived") else (summary or {}).get("n", 0), "mean": mean,
+                         "sd": None if (summary or {}).get("derived") else (summary or {}).get("sd"),
                          "ci_lower": lower, "ci_upper": upper, "interval": method, "status": (summary or {}).get("status", ""), "reference": ref,
                          "reference_kind": kind if ref is not None else "", "comparison": verdict,
                          **({_optimise_search.DESIGN_FROM: ats[0] if len(ats) == 1 else "mixed"} if ats else {})})
@@ -707,8 +749,12 @@ def build(summarised: list[dict[str, Any]], protocol: dict[str, Any] | None, fil
         name = plain_label(protocol, metric or value, plain_label(protocol, value, ""))
 
         def caption_of(shown: str, formula_of: Any) -> str:
-            text = (f"{shown} at each of the {len({_run_setting(s) for s, *_ in stats})} settings: mean ± half-width of its 95% interval "
-                    f"({how}) over the n trials that returned it.")
+            text = f"{shown} at each of the {len({_run_setting(s) for s, *_ in stats})} settings: "
+            text += (f"one value per setting, worked out by the study's analysis from that setting's runs together, so it "
+                     f"has no n and no interval. {_tally(worked)}" if worked else
+                     f"mean ± half-width of its 95% interval ({how}) over the n trials that returned it.")
+            if some:
+                text += " Where n is a dash, the value is one the study's analysis worked out from the setting's runs together."
             if has_ref:
                 ref_q = q or {}
                 text += (f" Reference: {formula_of(ref_q.get('formula'))}"
@@ -727,13 +773,13 @@ def build(summarised: list[dict[str, Any]], protocol: dict[str, Any] | None, fil
                     "alone)." if kind == "value" else
                     " A bound is a limit, not a value: `within bound` means the whole interval stays on its side, "
                     "`within bound, within uncertainty` that the mean does and the interval reaches past it.")
-            tail += (f" `{TOO_FEW}`: fewer than {MIN_TRIALS_TO_JUDGE} trials, or an interval wider than "
+            tail += "" if worked else (f" `{TOO_FEW}`: fewer than {MIN_TRIALS_TO_JUDGE} trials, or an interval wider than "
                      f"{MAX_HALF_WIDTH_SHARE:.0%} of the reference either side.")
         else:
             tail = " It has no reference value to compare with" + (f": {why_none}." if why_none else ".")
         tables.append(Table(label=f"fi-results-{re.sub(r'[^A-Za-z0-9]+', '-', value).strip('-').lower()}",
                             caption=caption + tail, columns=cols, align=align, rows=body, value=value,
-                            name=name if name != value else "", paper_caption=paper_caption + tail))
+                            name=name if name != value else "", paper_caption=paper_caption + tail, worked_out=bool(worked)))
     if not quantities:
         notes.append("The trials returned no value that varies, so there is nothing to tabulate.")
     parts = (protocol or {}).get("sub_studies") if isinstance(protocol, dict) else None
@@ -909,12 +955,11 @@ def _slice(built: Built, cap: int | None = None) -> list[Table]:
     for k, vals in axes.items():
         keep_values[k] = {json.dumps(v, default=str) for v in _first_middle_last(vals)}
     keep = [all(json.dumps(v, default=str) in keep_values[k] for k, v in s.setting.items()) for s in built.distinct.settings]
-    return [Table(t.label, t.caption + more, t.columns, t.align, [r for r, k in zip(t.rows, keep) if k], t.value, t.name,
-                  t.paper_caption + more if t.paper_caption else "") for t in built.tables]
+    return [_slice_by_part(t, built, keep, more) for t in built.tables]
 
 
 def _slice_by_part(t: Table, built: Built, kept: list[bool], more: str) -> Table:
-    """``t`` cut to the settings some sub-study keeps, in plan order. Every row shows all its settings, those its part holds
+    """``t`` cut to the settings of ``kept`` (a grid's picks, or those some sub-study keeps), in plan order. Every row shows all its settings, those its part holds
     fixed too: written as a dash, rows of two parts that hold a setting at two values read as one setting with two results."""
     settings = built.distinct.settings
     n_axes = next((i - 1 for i in range(len(t.columns) - 1, 0, -1) if t.columns[i] == t.value and t.columns[i - 1] == "n"), 0)
@@ -925,7 +970,7 @@ def _slice_by_part(t: Table, built: Built, kept: list[bool], more: str) -> Table
         by_text.setdefault(tuple(_axis_text(s.setting.get(a, "")) if a in s.setting else "" for a in axis_cols), i)
     rows = [row for row in t.rows if (i := by_text.get(tuple(row[:n_axes]))) is not None and kept[i]]
     return Table(t.label, t.caption + more, t.columns, t.align, rows, t.value, t.name,
-                 t.paper_caption + more if t.paper_caption else "")
+                 t.paper_caption + more if t.paper_caption else "", t.worked_out)
 
 
 def writer_note(trial_rows: list[dict[str, Any]], built: Built | None, cap: int | None = None) -> str:
@@ -935,7 +980,10 @@ def writer_note(trial_rows: list[dict[str, Any]], built: Built | None, cap: int 
     cap = _trial_table.WRITER_MAX_ROWS if cap is None else cap
     if trial_rows and len(trial_rows) <= cap:
         lead = _counted(built, [built.design_note])[0] + "\n\n" if built is not None and built.design_note else ""
-        return lead + _trial_table.write_note(trial_rows)
+        worked = [t for t in (built.tables if built is not None else []) if t.worked_out]
+        if worked and len(trial_rows) + sum(len(t.rows) for t in worked) > cap:
+            worked = [t for t in _slice(built, cap) if t.worked_out]
+        return lead + _trial_table.write_note(trial_rows) + "".join("\n\n" + markdown(t) for t in worked)
     if built is None or not built.tables:
         return ""
     head = (f"FI's tables of every setting the study computed ({built.distinct.n_settings} distinct settings; "
@@ -1037,7 +1085,12 @@ def _without_left_out(protocol: dict[str, Any] | None, quest_root: Path) -> dict
     :func:`~core.result_checks.left_out_by_record`) is not listed, so no line names it. The frozen protocol itself is unchanged."""
     gone = set(_result_checks.left_out_by_record(quest_root))
     metrics = protocol.get("metrics") if isinstance(protocol, dict) else None
-    if not gone or not isinstance(metrics, list):
+    if not gone or not isinstance(protocol, dict):
+        return protocol
+    if isinstance(protocol.get("derived"), list):
+        protocol = {**protocol, "derived": [d for d in protocol["derived"]
+                                            if not (isinstance(d, dict) and str(d.get("id") or "").strip() in gone)]}
+    if not isinstance(metrics, list):
         return protocol
     kept = [m for m in metrics
             if not (isinstance(m, dict) and ({str(m.get("id") or "").strip(), _refs.value_name(m)} & gone))]
@@ -1052,7 +1105,12 @@ def from_quest(quest_root: Path, protocol: dict[str, Any] | None,
     cells = _trial_table._record(Path(quest_root))
     if not cells:
         return [], None
-    summarised = _trial_table.summaries(cells, _metric_spec.proportion_ids(protocol), _trial_table.declared_results(protocol))
+    from . import paper_values as _paper_values
+
+    # with what the analysis worked out for a setting from several of its runs, which no trial returns
+    kinds = _metric_spec.proportion_ids(protocol), _trial_table.declared_results(protocol)
+    summarised = _trial_table.summaries(_paper_values.with_derived(cells, quest_root), *kinds)
+    returned = _trial_table.summaries(cells, *kinds)
     protocol = _without_left_out(protocol, Path(quest_root))
     extremes = _trial_table.extremes_of(cells, protocol)
     built = build(summarised, protocol, _grid_keys.code_files(Path(quest_root) / "code"), judged, labels, extremes)
@@ -1064,7 +1122,7 @@ def from_quest(quest_root: Path, protocol: dict[str, Any] | None,
             built.notes.insert(0, note)
             if built.paper_notes:
                 built.paper_notes.insert(0, note)
-    return _trial_table.rows_of(summarised, _diagnostics(protocol), extremes), built
+    return _trial_table.rows_of(returned, _diagnostics(protocol), extremes), built
 
 
 def design_note(quest_root: Path, *, counted: bool = False, pointer: str = "") -> str:

@@ -632,6 +632,7 @@ same PR that adds, splits or renames one.
   sentence about its own rows, since FI has no record of which rows it drew, only, when some settings are at the starting
   design, one sentence about the study as a whole, `results_by_setting.study_start_count`: how many and where they are listed). The words follow the plan's label of the result, which is kept as written.
   Only results the search watches (`optimise.watched_results`, kept in the record as `results`) get words.
+- `core/worked_out.py` — results the analysis works out for a setting from its runs together, which no trial returns: `keep(quest_root, result, protocol)` (called at the write step) takes them from the run's RESULT_JSON (maps keyed by FI's setting keys; only names the plan gives, finite numbers, settings that ran; two numbers for one setting keep neither) into `.fi/worked_out.json`; `by_setting(quest_root)` reads FI's own `data/results/derived.json` first, else that. Readers: `paper_values.with_derived` (cells marked `derived`; `Records.worked_out`, `Records.answer_keys` gives the range) and `results_by_setting.from_quest` (a table with no n and no interval, `_tally`).
 - `core/results_by_setting.py` — FI's results tables: `unread_axes` (grid axes FI found no read of, from `unread_settings.setting_reads`, FI's one reader of the
   settings the code reads (simulation and analysis); FI's own `run.py`/`fi_search.py` at the top of code/ skipped;
   a use the reader cannot follow or a file that does not parse makes every axis read), `distinct` (pools cells that
