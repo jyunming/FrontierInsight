@@ -46,6 +46,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from urllib.parse import urlparse
 
+from core import named_works as _named_works
 from core import paper_facts as _paper_facts
 from core.config import Config
 from core.engine import (
@@ -522,7 +523,8 @@ def _band_entry(source: dict, label: str) -> str:
             parts.append(f"doi:{source['doi']}")
         elif source.get("arxiv_id"):
             parts.append(f"arXiv:{source['arxiv_id']}")
-    return f"[{label}] " + ". ".join(p for p in parts if p) + "."
+    note = _named_works.reference_note(list(source.get("listed_in") or [])) if source.get("source") == _named_works.SOURCE else ""
+    return f"[{label}] " + ". ".join(p for p in parts if p) + "." + note
 
 
 def _band_latex(entries: list[str], heading: str, columns: int, icon_ok: bool) -> str:
