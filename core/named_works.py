@@ -214,9 +214,11 @@ async def entries_for(
             if any(v["doi"] != w["doi"] and any(a < d and c < b for a, b in stretches for c, d in other)
                    for v, other in named):
                 continue  # the same words name several works: which one is meant is not known
-            listed = [t for t, text in sources if w["doi"] in listed_dois(text)]
+            listing = [(t, text) for t, text in sources if w["doi"] in listed_dois(text)]
+            listed = [t for t, _text in listing]
             others = [v for v in records if v["doi"] != w["doi"]]
-            said = [(t, s) for t, text in sources for s in sentences_about(text, w["families"], w["year"], others)]
+            # only a source that lists this DOI: another one's "Name et al. (year)" may be another work
+            said = [(t, s) for t, text in listing for s in sentences_about(text, w["families"], w["year"], others)]
             if not said:
                 continue  # no sentence of a source can be shown for it: FI would have nothing to cite it through
             content = (f"{w['title']}\n\nFI has not read this work. It is listed in the references of "

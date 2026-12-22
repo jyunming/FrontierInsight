@@ -229,3 +229,35 @@ def test_the_claim_check_is_shown_that_the_work_was_not_read() -> None:
     meta = _named_entry()["metadata"]
     assert eb._claim_source_block("2", meta, "t", []).startswith("[2] Two outlets drain in step [not read: what another source says of it]")
     assert "not read" not in eb._claim_source_block("2", {"title": "Other"}, "t", [])
+
+
+@pytest.mark.asyncio
+async def test_a_sentence_of_a_source_that_does_not_list_the_work_is_not_shown_for_it() -> None:
+    lists = "References\nHill, Moore, Reed. Two outlets drain in step. doi: 10.1000/two.outlets.\n"
+    other = "Hill et al. (2011) measured rain on roofs.\nReferences\nHill, Kay, Poe. Rain on roofs. 2011.\n"
+    named = "The bound is due to Hill, Moore and Reed."
+    got, _why = await named_works.entries_for(named, [("Lists it", lists), ("Speaks of another", other)],
+                                              transport=_crossref(WORKS))
+    assert got == []  # the listing source says nothing of it, and the other one's sentence is about another work
+    got, _why = await named_works.entries_for(named, [("Lists it", "Hill et al. (2011) prove it.\n" + lists),
+                                                      ("Speaks of another", other)], transport=_crossref(WORKS))
+    assert got[0]["metadata"]["listed_in"] == ["Lists it"] and "roofs" not in got[0]["content"]
+
+
+@pytest.mark.asyncio
+async def test_a_work_looked_up_with_the_store_off_is_asked_for_its_retraction_too(monkeypatch: pytest.MonkeyPatch) -> None:
+    from core import retractions
+
+    asked: list[list[Any]] = []
+
+    async def check(entries: list[Any], **_kw: Any) -> Any:
+        asked.append(entries)
+        return [{**e, "metadata": {**e["metadata"], "retraction": retractions.RETRACTED}} for e in entries], []
+
+    monkeypatch.setattr(retractions, "check_literature", check)
+    given = {"content": BODY, "metadata": {"title": "A made-up tank note", "source": "user_supplied"}}
+    work = {"content": "x", "metadata": {"title": "Two outlets drain in step", "source": named_works.SOURCE}}
+    out = await _Study(enabled=False)._check_retractions([given, work], 1)
+    assert asked == [[work]] and out[0] == given and out[1]["metadata"]["retraction"] == retractions.RETRACTED
+    assert await _Study(enabled=False)._check_retractions([given], 1) == [given]
+    assert await _Study(offline=True)._check_retractions([given, work], 1) == [given, work] and len(asked) == 1

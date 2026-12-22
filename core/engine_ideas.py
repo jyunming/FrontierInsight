@@ -147,12 +147,18 @@ class IdeasStageMixin:
         """Every way a paper enters the study's literature (the commission's sources, ``inputs/papers/``, the pinned
         papers, the ones added at the pause after the literature) goes through this one retraction lookup: each DOI in
         Crossref (core/retractions.py); a retracted source is marked, never used as support. No answer is "could not be
-        checked", and nothing here stops the quest. Not made when retrieval is off or ``knowledge.offline`` is set (no
-        network is wanted then)."""
+        checked", and nothing here stops the quest. Not made when ``knowledge.offline`` is set (no network is wanted
+        then); with retrieval off, only the works FI itself looked up (:meth:`_works_the_commission_names`) are asked."""
         knowledge = self.config.knowledge  # type: ignore[attr-defined]
-        if not knowledge.enabled or knowledge.offline:
+        if knowledge.offline:
             return merged
-        merged, rows = await _retractions.check_literature(merged)
+        asked = merged if knowledge.enabled else [
+            e for e in merged if isinstance(e, dict) and (e.get("metadata") or {}).get("source") == _named_works.SOURCE]
+        if not asked:
+            return merged
+        checked, rows = await _retractions.check_literature(asked)
+        now = {id(before): after for before, after in zip(asked, checked)}
+        merged = [now.get(id(e), e) for e in merged]
         if rows:
             self._record_retractions(rows, iteration)
             self._log.info("[literature] %s", _retractions.summary_line(rows))  # type: ignore[attr-defined]
