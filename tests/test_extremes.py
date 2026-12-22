@@ -4,6 +4,7 @@ yield of a process over its recipes, at a few temperatures."""
 import json
 import math
 import sys
+from pathlib import Path
 from statistics import NormalDist
 
 import pytest
@@ -267,6 +268,90 @@ def test_draw_tags_each_line_as_fis(tmp_path):
     assert ys[0] == pytest.approx(1.5 - extremes.z_simultaneous(2) * 0.01)
     with pytest.raises(KeyError):
         extremes.draw(ax, "not_declared", x="temperature", path=str(path))
+
+
+def _two_methods(tmp_path):
+    """FI's file for a 2 x 2 grid (temperature x method): one series per method along temperature."""
+    raw = tmp_path / "raw"
+    raw.mkdir()
+    cells = []
+    for method, shift in (("plain", 0.0), ("tuned", 1.0)):
+        for t in (300, 350):
+            cells.append(_cell({"temperature": t, "method": method},
+                               {"peak_yield": _metric([1.0 + shift, 1.5 + shift]),
+                                "peak_yield_error": _metric([0.01, 0.01])}))
+    (raw / "trials.json").write_text(json.dumps({"cells": cells}), encoding="utf-8")
+    return extremes.write(raw / "trials.json", _protocol(grid={"temperature": [300, 350], "method": ["plain", "tuned"]}))
+
+
+def test_draw_without_where_draws_one_series_for_each_value_of_the_other_settings(tmp_path):
+    path = _two_methods(tmp_path)
+    ax = _Axes()
+    lines = extremes.draw(ax, "peak_yield", x="temperature", path=str(path))
+    assert len(lines) == 2
+    assert [c[3]["label"] for c in ax.calls] == ["peak_yield (method=plain) (at least)", "peak_yield (method=tuned) (at least)"]
+
+
+def test_draw_where_keeps_only_the_series_of_the_named_values(tmp_path):
+    """One panel for each value of another setting: each panel draws its own series, never every panel's."""
+    path = _two_methods(tmp_path)
+    for method, low in (("plain", 1.5), ("tuned", 2.5)):
+        ax = _Axes()
+        lines = extremes.draw(ax, "peak_yield", x="temperature", path=str(path), where={"method": method})
+        assert len(lines) == 1 and [line.gid for line in lines] == ["fi_extreme:peak_yield"]
+        kind, xs, ys, kw = ax.calls[0]
+        assert xs == [300, 350] and ys[0] == pytest.approx(low - extremes.z_simultaneous(2) * 0.01)
+        assert kw["label"] == f"peak_yield (method={method}) (at least)", "labelled as without where: FI reads it back"
+
+
+def test_draw_where_names_a_setting_or_value_the_file_does_not_split_by(tmp_path):
+    """A misspelt setting or value is an error that names what the file holds, never every series drawn in silence."""
+    path = _two_methods(tmp_path)
+    with pytest.raises(KeyError, match="method"):
+        extremes.draw(_Axes(), "peak_yield", x="temperature", path=str(path), where={"methd": "plain"})
+    with pytest.raises(KeyError, match="tuned"):
+        extremes.draw(_Axes(), "peak_yield", x="temperature", path=str(path), where={"method": "Tuned"})
+
+
+def test_draw_where_leaves_out_a_group_whose_records_lack_the_named_setting():
+    """Records of one kind that do not carry a setting at all are not at any of its values: never in every panel."""
+    entry = {"by": ["temperature", "method"], "groups": {
+        "a": {"where": {"temperature": 300, "method": "plain"}, "how": "at_least", "value": 1.0, "bound": 1.0},
+        "b": {"where": {"temperature": 300}, "how": "at_least", "value": 2.0, "bound": 2.0}}}
+    assert list(extremes.series(entry, "temperature", {"method": "plain"})) == ["method=plain"]
+    assert sorted(extremes.series(entry, "temperature")) == ["", "method=plain"]
+
+
+def test_draw_where_names_a_combination_no_group_holds(tmp_path):
+    """Each named value is held by some group, but no group holds them together: an error naming the combinations the
+    file holds, never a panel drawn empty in silence."""
+    entry = {"by": ["temperature", "method", "solvent"], "groups": {
+        "a": {"where": {"temperature": 300, "method": "plain", "solvent": "water"}, "how": "at_least", "value": 1.0,
+              "bound": 1.0},
+        "b": {"where": {"temperature": 300, "method": "tuned", "solvent": "ethanol"}, "how": "at_least", "value": 2.0,
+              "bound": 2.0}}}
+    path = tmp_path / "extremes.json"
+    path.write_text(json.dumps({"metrics": {"peak_yield": entry}}), encoding="utf-8")
+    with pytest.raises(KeyError, match="method=plain, solvent=water"):
+        extremes.draw(_Axes(), "peak_yield", x="temperature", path=str(path),
+                      where={"method": "plain", "solvent": "ethanol"})
+    ax = _Axes()
+    assert len(extremes.draw(ax, "peak_yield", x="temperature", path=str(path),
+                             where={"method": "tuned", "solvent": "ethanol"})) == 1
+
+
+def test_draw_where_on_a_result_with_no_value_yet_draws_nothing_and_raises_nothing(tmp_path):
+    """FI's file before any record holds the result (the stand-in a test gets before the run): there is nothing to tell a
+    wrong value from, so a panel drawn with where is empty, as it is without where, and FI's empty-panel check judges it."""
+    path = tmp_path / "extremes.json"
+    path.write_text(json.dumps(extremes.document({"cells": []}, _protocol())), encoding="utf-8")
+    assert extremes.draw(_Axes(), "peak_yield", x="temperature", path=str(path), where={"method": "plain"}) == []
+    with pytest.raises(KeyError):
+        extremes.draw(_Axes(), "not_declared", x="temperature", path=str(path), where={"method": "plain"})
+
+
+def test_the_agent_is_told_how_to_draw_one_panel_of_a_declared_extreme():
+    assert "where={" in extremes.AGENT_RULE
 
 
 def _split_cells(second=5.60, kind_sign=1.0):
@@ -900,3 +985,33 @@ def test_a_bound_whose_outward_rounding_overflows_is_printed_as_before():
     assert extremes.bound_text("at_most", big) == "at most " + extremes._sig(big)
     assert math.isfinite(extremes.outward(-big, 4, "at_least"))
     assert extremes.outward(big, 4, "at_least") == 1.797e308
+
+
+def _record(folder):
+    folder.mkdir(parents=True)
+    path = folder / "trials.json"
+    path.write_text(json.dumps({"cells": _two_settings()}), encoding="utf-8")
+    return path
+
+
+@pytest.mark.parametrize("why", ["no declared extreme", "no record"])
+def test_an_inherited_file_of_extremes_is_not_handed_on(tmp_path, why):
+    # the environment FI was started in, or an earlier run's, already names a file: with none of this run's own the name
+    # goes, so the analysis never draws another study's values
+    record = _record(tmp_path / "raw")
+    protocol = _protocol()
+    if why == "no record":
+        record.unlink()
+    else:
+        protocol["metrics"][0].pop("kind")
+        protocol["metrics"][0].pop("over")
+    env = {extremes.ENV: "elsewhere/extremes.json", "KEPT": "1"}
+    assert extremes.provide(env, tmp_path, record, protocol) is env
+    assert env == {"KEPT": "1"}
+
+
+def test_the_file_of_a_record_kept_outside_the_quest_is_named_by_its_full_path(tmp_path):
+    record = _record(tmp_path / "big_disk" / "raw")
+    env = extremes.provide({}, tmp_path / "quest", record, _protocol())
+    assert Path(env[extremes.ENV]).is_absolute() and Path(env[extremes.ENV]).samefile(record.with_name("extremes.json"))
+    assert (tmp_path / "quest" / "code" / extremes.HELPER_FILE).is_file()

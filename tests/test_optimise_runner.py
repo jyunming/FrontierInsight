@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import copy
 import json
+import os
 import math
 import subprocess
 import sys
@@ -419,6 +420,70 @@ async def test_a_failed_evaluation_is_in_the_ledger_and_the_search_goes_on(tmp_p
     assert failed and all("diverged" in r["reason"] for r in failed)
     best = json.loads((root / "results" / "best_design.json").read_text(encoding="utf-8"))
     assert best["best"]["design"]["x"] <= 2.5 and best["evaluations"]["failed"] == len(failed)
+
+
+PEAK_SIMULATE = '''\
+def run_cell(cell):
+    x, y = cell["x"], cell["y"]
+    f = cell["scale"] * ((x - 2) ** 2 + (y + 1) ** 2)
+    return {"f": f, "g": x + y, "peak_load": 10.0 - f, "peak_load_error": 0.01}
+'''
+
+# The analysis says what FI handed it; it never fails, so the search path's result is the same on any code.
+PEAK_ANALYSIS = '''\
+import json, os
+print("RESULT_JSON: " + json.dumps({"extremes_env": os.environ.get("FI_EXTREMES"),
+                                    "helper": os.path.isfile(os.path.join("code", "fi_extremes.py"))}))
+'''
+
+PEAK_METRIC = {"id": "peak_load", "kind": "largest", "over": ["run"], "estimand": "e", "unit": "u"}
+
+
+def _said(stdout: str) -> dict[str, Any]:
+    line = [ln for ln in stdout.splitlines() if ln.startswith("RESULT_JSON: ")][-1]
+    return json.loads(line[len("RESULT_JSON: "):])
+
+
+@pytest.mark.asyncio
+async def test_a_search_with_a_scan_hands_its_analysis_fis_value_of_a_declared_largest(tmp_path: Path) -> None:
+    """The analysis of a search draws a declared largest only through FI's file of it (core/extremes.py): FI writes the
+    file from the scan's record of the trials and names it in FI_EXTREMES, as it does for a measurement."""
+    from core import code_project, extremes
+
+    root = _quest(tmp_path, PEAK_SIMULATE)
+    (root / "code" / "experiment.py").write_text(PEAK_ANALYSIS, encoding="utf-8")
+    protocol = {**_protocol(grid={"x": [-4.0, 0.0, 4.0], "y": [-2.0, 2.0]}, search_method="global_then_local",
+                            evaluation_budget={"starts": 1, "per_start": 6}), "metrics": [PEAK_METRIC]}
+    runner = optimise.OptimisationRunner(LocalExecutor(), quest_root=root, protocol=protocol,
+                                         simulate=root / "code" / "simulate.py", analysis=root / "code" / "experiment.py")
+    result = await runner.execute([sys.executable, str(root / "code" / "experiment.py")], cwd=root, timeout_s=300)
+    assert result.returncode == 0, result.stderr[-2000:]
+    said = _said(result.stdout)
+    assert said["extremes_env"] == "raw/extremes.json" and said["helper"] is True
+    groups = extremes.read(str(root / "raw" / "extremes.json"))["peak_load"]["groups"]
+    assert len(groups) == 6 and all(g["how"] for g in groups.values())
+    # the same file run.py writes from the part of the plan it keeps (code/study.json), so a person's rerun draws the same
+    summary = json.loads((root / "raw" / "trials.json").read_text(encoding="utf-8"))
+    assert extremes.document(summary, protocol) == extremes.document(summary, code_project.extremes_plan(protocol))
+
+
+@pytest.mark.asyncio
+async def test_a_search_without_a_scan_names_no_file_of_declared_extremes_and_leaves_no_old_one(tmp_path: Path) -> None:
+    """No scan, no record of this run's trials: an older file (and an older record beside it) is never handed on."""
+    root = _quest(tmp_path, PEAK_SIMULATE)
+    (root / "code" / "experiment.py").write_text(PEAK_ANALYSIS, encoding="utf-8")
+    (root / "raw").mkdir()
+    (root / "raw" / "trials.json").write_text(json.dumps({"cells": []}), encoding="utf-8")
+    (root / "raw" / "extremes.json").write_text(json.dumps({"metrics": {"peak_load": {"groups": {}}}}), encoding="utf-8")
+    protocol = {**_protocol(evaluation_budget={"starts": 1, "per_start": 6}), "metrics": [PEAK_METRIC]}
+    runner = optimise.OptimisationRunner(LocalExecutor(), quest_root=root, protocol=protocol,
+                                         simulate=root / "code" / "simulate.py", analysis=root / "code" / "experiment.py")
+    # the environment FI was given names a file too: it is another run's, and goes the same way
+    result = await runner.execute([sys.executable, str(root / "code" / "experiment.py")], cwd=root, timeout_s=300,
+                                  env={**os.environ, "FI_EXTREMES": "elsewhere/extremes.json"})
+    assert result.returncode == 0, result.stderr[-2000:]
+    assert _said(result.stdout)["extremes_env"] is None
+    assert not (root / "raw" / "extremes.json").exists()
 
 
 @pytest.mark.asyncio

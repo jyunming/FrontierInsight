@@ -524,6 +524,10 @@ async def _run_gate(quest_root: Path, code_dir: Path, protocol: dict[str, Any] |
                    FI_REPLICATE_INDEX="0", PYTHONIOENCODING="utf-8", MPLBACKEND="Agg")
         if (scratch / "inputs" / "examples").is_dir():
             env["FI_INPUT_DIR"] = str(scratch / "inputs" / "examples")
+        from . import extremes as _extremes
+
+        # FI's own value of each declared largest or smallest, from the small copy, as the run hands it to the analysis
+        _extremes.provide(env, scratch, scratch / "raw" / "trials.json", protocol)
         searched = (quest_root / "raw" / "optimisation_ledger.jsonl").is_file() if search is None else search
         if searched:
             from . import optimum_check as _check

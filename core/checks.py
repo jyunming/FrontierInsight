@@ -955,8 +955,8 @@ CHECKS: tuple[Check, ...] = (
           'axis; analysis sent back (max REPAIRS) then the keys are left out and the paper says so'),
     Check('degenerate_figures', 'core.degenerate_results', 'figure_problems',
           'execute', 'own_record', 'strip',
-          'Empty figure panels or series all at one x, from the figure records; analysis sent back, then the '
-          'figure is deleted'),
+          'Empty figure panels, series all at one x, or panels with different titles drawing the same lines of '
+          "FI's declared-extreme values, from the figure records; analysis sent back, then the figure is deleted"),
     Check('degenerate_quantities', 'core.degenerate_results', 'quantity_problems',
           'execute', 'own_record', 'strip',
           'A reported quantity the plan says is estimated that is identical at all settings or stuck at its '

@@ -5,6 +5,9 @@ recorder wrote; never from the script's claims):
 
 * a figure panel that draws no data (no line, no bar, no image), and a plotted series whose points are all at one x
   although it has several (a trend drawn against a column that never varied);
+* panels of one figure with different titles that draw exactly the same lines of FI's value of a declared largest or
+  smallest (the lines ``fi_extremes.draw`` tags ``fi_extreme:<id>``, same labels and points): one panel per value of a
+  setting drawn without ``where``, so each panel shows every panel's lines under a title that says they are its own;
 * a reported quantity that is exactly the same at every setting while the study varies its settings and other reported
   quantities do vary (a quantity the simulation does not compute from its inputs);
 * a reported quantity stuck at its own largest or smallest value for most settings (a clamp, not a measurement).
@@ -47,13 +50,15 @@ SATURATED_MIN_DISTINCT = 3
 class FigureProblem:
     figure: str
     panel: str
-    kind: str  # "empty" | "one_x"
+    kind: str  # "empty" | "one_x" | "same_lines"
     detail: str = ""
 
     def says(self, supplied: list[str] | None = None) -> str:
         where = f"`{self.figure}`" + (f", panel \"{self.panel}\"" if self.panel else "")
         if self.kind == "empty":
             return f"{where} draws no data"
+        if self.kind == "same_lines":
+            return f"`{self.figure}`: {self.detail}"
         return f"{where} plots {self.detail}, so it shows no trend"
 
 
@@ -242,6 +247,88 @@ def figure_problems(records_dir: Path, figures: list[str]) -> list[FigureProblem
                     out.append(FigureProblem(Path(name).name, title, "one_x",
                                              f"{len(x)} points all at x = {float(x[0]):g}"
                                              + (f" ({label})" if label and not label.startswith("_") else "")))
+        out.extend(_same_fi_lines(Path(name).name, panels, shown))
+    return out
+
+
+#: The tag ``fi_extremes.draw`` gives each line it draws (:data:`core.extremes.GID_PREFIX`), kept by the plot recorder.
+FI_LINE_TAG = "fi_extreme:"
+
+
+def _fi_lines(panel: dict[str, Any]) -> tuple[Any, ...]:
+    """The lines of FI's values a panel draws, as a comparable set: tag, label and points of each."""
+    lines = panel.get("lines") if isinstance(panel.get("lines"), list) else []
+    return tuple(sorted(json.dumps([ln.get("gid"), ln.get("label"), ln.get("x"), ln.get("y")], sort_keys=True, default=str)
+                        for ln in lines if isinstance(ln, dict) and str(ln.get("gid") or "").startswith(FI_LINE_TAG)))
+
+
+def _in_view(panel: dict[str, Any], drawn: tuple[Any, ...]) -> tuple[Any, ...] | None:
+    """Which points of its lines of FI's values, and which ends of their y error bars, lie inside the panel's saved axis
+    limits: two panels that show the same ones show the same lines, and a zoom or an inset does not. Limits stretched by
+    the panel's own other data hide nothing. ``None`` when the limits were not recorded: what it shows is not known."""
+    limits = panel.get("data_limits") if isinstance(panel.get("data_limits"), dict) else {}
+    box = []
+    for axis in ("x", "y"):
+        pair = _numbers(limits.get(axis))
+        if len(pair) != 2:
+            return None
+        box.append((min(pair) - 1e-9 * abs(min(pair)), max(pair) + 1e-9 * abs(max(pair))))
+
+    def inside(value: Any, span: tuple[float, float]) -> bool:
+        try:
+            v = float(value)
+        except (TypeError, ValueError):
+            return True
+        return not math.isfinite(v) or span[0] <= v <= span[1]
+
+    bars: dict[str, list[Any]] = {}  # the bar ends of each line, by the name the recorder gives both
+    recorded = panel.get("errorbars")
+    for bar in recorded if isinstance(recorded, list) else []:
+        if isinstance(bar, dict) and bar.get("line"):
+            bars.setdefault(str(bar["line"]), []).extend(
+                v for ends in (bar.get("lo"), bar.get("hi")) if isinstance(ends, list) for v in ends)
+    view: list[Any] = []
+    for text in drawn:
+        _gid, label, xs, ys = json.loads(text)
+        points = zip(xs if isinstance(xs, list) else [], ys if isinstance(ys, list) else [])
+        view.append((tuple(inside(x, box[0]) and inside(y, box[1]) for x, y in points),
+                     tuple(inside(v, box[1]) for v in bars.get(str(label), []))))
+    return tuple(view)
+
+
+def _same_fi_lines(figure: str, panels: list[Any], shown: list[Any]) -> list[FigureProblem]:
+    """Panels of one figure that draw exactly the same lines of FI's values (two or more lines: one line is never split by
+    a setting) under different titles, on the same scales, showing the same part of them (a zoom or an inset is another
+    view, :func:`_in_view`) and recorded in different places (a twin axis is one panel): one problem per such set of
+    panels. Read from the lines the figure record holds, never from what the titles say."""
+    found: dict[tuple[Any, ...], dict[str, str]] = {}
+    for i, panel in enumerate(panels):
+        if not isinstance(panel, dict):
+            continue
+        drawn = _fi_lines(panel)
+        if len(drawn) < 2:
+            continue
+        recorded = [panel.get(k) for k in ("grid", "place") if panel.get(k) is not None]
+        if not recorded:  # where the panel sits was not recorded: not shown to be a panel of its own
+            continue
+        view = _in_view(panel, drawn)
+        if view is None:  # nor was how much of the lines it shows
+            continue
+        labelled = shown[i] if i < len(shown) and isinstance(shown[i], dict) else {}
+        title = str(panel.get("title") or labelled.get("title") or "")
+        key = (drawn, str(panel.get("xscale") or "linear"), str(panel.get("yscale") or "linear"), view)
+        found.setdefault(key, {}).setdefault(json.dumps(recorded, default=str), title)  # a twin axis: the same panel
+    out: list[FigureProblem] = []
+    for (drawn, _xs, _ys, _view), by_place in found.items():
+        titles = list(dict.fromkeys(by_place.values()))
+        if len(titles) < 2 or not all(titles):
+            continue
+        metrics = sorted({str(json.loads(d)[0])[len(FI_LINE_TAG):] for d in drawn})
+        named = ", ".join(f"\"{t}\"" for t in titles[:4]) + (" ..." if len(titles) > 4 else "")
+        out.append(FigureProblem(figure, titles[0], "same_lines",
+                                 f"the panels {named} draw the same {len(drawn)} lines of FI's values of "
+                                 + ", ".join(f"`{m}`" for m in metrics)
+                                 + " although their titles differ, so each panel shows lines that are not its own"))
     return out
 
 
@@ -524,16 +611,26 @@ def split_flat(quantities: list[QuantityProblem], protocol: dict[str, Any] | Non
     return judged, [q for q in quantities if q not in judged]
 
 
+def _same(figures: list[FigureProblem]) -> list[FigureProblem]:
+    return [p for p in figures if p.kind == "same_lines"]
+
+
 def directive(figures: list[FigureProblem], quantities: list[QuantityProblem]) -> str:
     """What to tell the repair: plain, naming each figure and quantity. The instruction is the last thing in it."""
     lines = [f"- {p.says()}" for p in (*quantities[:6], *figures[:6])]
-    text = "FI looked at what the run produced, and some of it shows nothing:\n" + "\n".join(lines)
+    same, nothing = _same(figures), [p for p in figures if p.kind != "same_lines"] or quantities
+    head = ("some of it shows nothing or shows lines that are not its own" if same and nothing else
+            "some of it shows lines that are not its own" if same else "some of it shows nothing")
+    text = f"FI looked at what the run produced, and {head}:\n" + "\n".join(lines)
     if quantities:
         text += ("\n\nThe plan says each quantity named above is estimated from the trials' data: compute it from this trial's "
                  "data as the plan defines it (no fixed number, no clamp).")
-    if figures:
+    if [p for p in figures if p.kind != "same_lines"]:
         text += ("\n\nDraw each panel from the saved results (every panel needs data, each point at the setting it was run at); "
                  "a panel with nothing to show is removed, not left empty.")
+    if same:
+        text += ("\n\nA panel drawn for one value of a setting gets only its own lines of FI's values: call "
+                 "fi_extremes.draw(ax, <id>, x=<setting along x>, where={<the panel's setting>: <its value>}) for that panel.")
     return text + " Change nothing else."
 
 
@@ -555,16 +652,31 @@ def kept_note(kept: list[QuantityProblem]) -> str:
 
 
 def plain_note(figures: list[FigureProblem], quantities: list[QuantityProblem]) -> str:
-    return "the run's results show nothing in places (" + "; ".join(p.says() for p in (*quantities[:3], *figures[:3])) + ")"
+    same, nothing = _same(figures), [p for p in figures if p.kind != "same_lines"] or quantities
+    what = ("show nothing, or the same lines in panels with different titles, in places" if same and nothing else
+            "show the same lines in panels with different titles" if same else "show nothing in places")
+    return f"the run's results {what} (" + "; ".join(p.says() for p in (*quantities[:3], *figures[:3])) + ")"
 
 
 def writer_note(figures: list[FigureProblem], quantities: list[QuantityProblem]) -> str:
     gone = []
+    names = sorted({f"`{p.figure}`" for p in figures})
     if quantities:
-        gone.append("the quantities " + ", ".join(f"`{q.name}`" for q in quantities[:6]))
+        gone.append(("the quantities " if len(quantities) > 1 else "the quantity ") + ", ".join(f"`{q.name}`" for q in quantities[:6]))
     if figures:
-        gone.append("the figures " + ", ".join(sorted({f"`{p.figure}`" for p in figures})))
-    return (f"{plain_note(figures, quantities)}. {' and '.join(gone).capitalize()} {'are' if len(gone) > 1 or len(quantities) > 1 else 'is'} "
+        gone.append(("the figures " if len(names) > 1 else "the figure ") + ", ".join(names))
+    said = " and ".join(gone)
+    said = said[:1].upper() + said[1:]  # not str.capitalize(): it lowercases the names of the files and quantities
+    many = len(gone) > 1 or len(quantities) > 1 or len(names) > 1
+    return (f"{plain_note(figures, quantities)}. {said} {'are' if many else 'is'} "
             "left out of the results. Do not report, describe or quote anything from "
             f"{'them' if len(gone) > 1 or len(quantities) + len({p.figure for p in figures}) > 1 else 'it'}: say plainly, in the "
-            "limitations, that it was left out because it showed nothing.")
+            f"limitations, that it was left out because {_why_left_out(figures, quantities)}.")
+
+
+def _why_left_out(figures: list[FigureProblem], quantities: list[QuantityProblem]) -> str:
+    same, nothing = _same(figures), [p for p in figures if p.kind != "same_lines"] or quantities
+    if not same:
+        return "it showed nothing"
+    said = "its panels drew the same lines of FI's values under titles that name different settings"
+    return f"it showed nothing or {said}" if nothing else said

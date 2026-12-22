@@ -91,7 +91,9 @@ AGENT_RULE = (
     "its standard error as `<id>_error` (never 0 unless the plan declares the metric exact) and the design the value "
     "was computed at as `<id>_design` (one number) or `<id>_design_<part>` (one number per part), and the value it was "
     "picked on under the plan's `select_by` name when it has one. Draw such a result only with "
-    "`fi_extremes.draw(ax, \"<id>\", x=\"<setting>\")` (import fi_extremes; it reads FI's file `FI_EXTREMES`); never "
+    "`fi_extremes.draw(ax, \"<id>\", x=\"<setting>\")` (import fi_extremes; it reads FI's file `FI_EXTREMES`); it "
+    "draws one line for each value of the other settings, so a panel for one value of another setting passes it as "
+    "`where={\"<other setting>\": value}`. Never "
     "pick the largest or smallest over runs or designs yourself, in a figure or in a printed number."
 )
 
@@ -384,6 +386,30 @@ def higher_words(entry, number=None, where=None):
     shown = ", ".join(f"{number(c['value'])} at {where(c)}" for c in found[:HIGHER_NAMED])
     more = f", and {len(found) - HIGHER_NAMED} more" if len(found) > HIGHER_NAMED else ""
     return f"{'higher' if entry.get('kind', 'largest') == 'largest' else 'lower'}, among the designs found: {shown}{more}"
+
+
+def _check_where(entry, metric, where):
+    """Raise KeyError when ``where`` names a setting the groups of ``entry`` are not told apart by, a value no group
+    has, or values no one group has together: a panel drawn from it would hold every line, or none, without saying why."""
+    by = list(entry.get("by") or [])
+    groups = [g.get("where") or {} for g in (entry.get("groups") or {}).values()]
+    if not groups:
+        # no record holds the result yet (the file a test gets before the run): nothing tells a wrong value from a right
+        # one, and the panel is empty with or without where (FI's empty-panel check judges it after a run)
+        return
+    for name, value in where.items():
+        if name not in by:
+            raise KeyError(f"`{metric}` in FI's file of declared extremes is not split by `{name}`; "
+                           f"its values are split by: {', '.join(by) or 'no setting'}")
+        held = list(dict.fromkeys(str(g[name]) for g in groups if name in g))
+        if not any(name in g and _same(g[name], value) for g in groups):
+            raise KeyError(f"`{metric}` in FI's file of declared extremes has no value at {name}={value!r}; "
+                           f"it holds {name} = {', '.join(held)}")
+    if not any(all(n in g and _same(g[n], v) for n, v in where.items()) for g in groups):
+        # each value is held, but by different groups: a panel drawn from it would be empty
+        held = list(dict.fromkeys(_label({n: g[n] for n in where}) for g in groups if all(n in g for n in where)))
+        raise KeyError(f"`{metric}` in FI's file of declared extremes has no value at {_label(where)}; it holds "
+                       f"{'; '.join(held[:12]) or 'none of these settings together'}{' ...' if len(held) > 12 else ''}")
 
 
 def higher_points(points):
@@ -752,6 +778,26 @@ def write(summary_path, protocol, out_path=None):
     return target
 
 
+def provide(env, root, summary_path, protocol):
+    """Before an analysis runs in ``root``: FI's file of the declared extremes of ``protocol`` written from the record at
+    ``summary_path`` (:func:`write`, beside it) and this file beside the study's code (``root/code``,
+    :func:`ensure_helper`). ``env``, the analysis's environment, is changed in place and returned: :data:`ENV` names the file,
+    relative to ``root`` (absolute for a record kept outside it). When the plan declares none or the record cannot be read
+    an older file is removed and so is an :data:`ENV` that ``env`` already held (from another run, or the shell FI was
+    started in): the analysis never reads a file that is not its own. Every run of an analysis FI makes (a measurement's,
+    a search's, a rerun's, a gate's) gets the file this one way."""
+    env.pop(ENV, None)
+    written = write(summary_path, protocol)
+    if written is None:
+        return env
+    ensure_helper(Path(root) / "code", protocol)
+    try:
+        env[ENV] = Path(written).resolve().relative_to(Path(root).resolve()).as_posix()
+    except ValueError:
+        env[ENV] = str(Path(written).resolve())
+    return env
+
+
 def helper_text():
     """The text of this file, as FI copies it beside the study's code (:data:`HELPER_FILE`)."""
     return Path(__file__).read_text(encoding="utf-8")
@@ -834,16 +880,21 @@ def bound_text(how, bound, number=None, digits=POINT_DIGITS, scale=1.0):
 
 # ---- drawing ---------------------------------------------------------------------------------------------------------
 
-def series(metric_entry, x):
+def series(metric_entry, x, where=None):
     """The points of FI's value of one metric along the setting ``x``: ``{label of the other settings: [(x, entry)]}``,
-    each list in the order of ``x``. Groups without a value are left out."""
+    each list in the order of ``x``. Groups without a value are left out. With ``where`` (``{setting: value}``), only the
+    groups that hold each named setting at that value (a group without the setting is not at the value), labelled as
+    without it, so a line's label still names every group it drew
+    (core/results_by_setting.py reads FI's words of a drawn line by its label)."""
     out = {}
     for g in (metric_entry.get("groups") or {}).values():
-        where = g.get("where") or {}
-        if x not in where or g.get("how") is None:
+        at = g.get("where") or {}
+        if x not in at or g.get("how") is None:
             continue
-        rest = {a: v for a, v in where.items() if a != x}
-        out.setdefault(_label(rest) if rest else "", []).append((where[x], g))
+        if where and not all(a in at and _same(at[a], v) for a, v in where.items()):
+            continue
+        rest = {a: v for a, v in at.items() if a != x}
+        out.setdefault(_label(rest) if rest else "", []).append((at[x], g))
     for points in out.values():
         try:
             points.sort(key=lambda p: (float(p[0]) if _finite(p[0]) else math.inf, str(p[0])))
@@ -852,16 +903,21 @@ def series(metric_entry, x):
     return out
 
 
-def draw(ax, metric, x, path=None, **style):
+def draw(ax, metric, x, path=None, where=None, **style):
     """Draw FI's value of the declared extreme ``metric`` along the setting ``x`` on the matplotlib axes ``ax``, from
     FI's file (``path``, else ``FI_EXTREMES``): a value picked on a separate sample with its 95% interval; an "at least"
     as its bound, drawn as an upward triangle (a downward one for "at most"); a counted result (0 or 1 in every run) as
-    plain points. Each line is tagged ``fi_extreme:<metric>``. Returns the lines drawn."""
+    plain points. One line for each value of the other settings; ``where`` (``{setting: value}``) keeps only the lines
+    at those values (a panel for one value of another setting), and a setting, value or combination of values the
+    file does not hold raises KeyError naming what it holds. Each line is tagged ``fi_extreme:<metric>``. Returns the
+    lines drawn."""
     entry = read(path).get(metric)
     if not entry:
         raise KeyError(f"FI's file of declared extremes has no `{metric}` (is it declared largest or smallest?)")
+    if where:
+        _check_where(entry, metric, where)
     drawn = []
-    for label, points in series(entry, x).items():
+    for label, points in series(entry, x, where).items():
         xs = [p[0] for p in points]
         split = [p[1] for p in points if p[1]["how"] == "split"]
         name = style.pop("label", None) or f"{metric}" + (f" ({label})" if label else "")

@@ -3046,8 +3046,18 @@ class OptimisationRunner:
             from . import optimum_check as _check
 
             analysis_env[_check.CHECK_ENV] = _check.CHECK_PATH.as_posix()
+        from . import extremes as _extremes
+
+        trials = Path(_trials.RAW_DIRNAME) / _trials.SUMMARY_NAME
         if run.scan:
-            analysis_env[_trials.RESULTS_ENV] = (Path(_trials.RAW_DIRNAME) / _trials.SUMMARY_NAME).as_posix()
+            analysis_env[_trials.RESULTS_ENV] = trials.as_posix()
+            # FI's own value of each result the plan declares largest or smallest, from the scan's record the analysis
+            # reads (rewritten at the best design above), beside it, as for a measurement (core/trial_runner.py): the
+            # analysis is told to draw such a result only from there (core/extremes.py ``AGENT_RULE``).
+            _extremes.provide(analysis_env, self.quest_root, self.quest_root / trials, protocol)
+        else:  # no scan, no record of this run's trials: an older file is never handed on
+            (self.quest_root / Path(_trials.RAW_DIRNAME) / _extremes.FILE_NAME).unlink(missing_ok=True)
+            analysis_env.pop(_extremes.ENV, None)
         self._steps.mark(_step_writes.SIMULATION)
         result = await self.executor.execute(cmd, cwd=cwd, timeout_s=timeout_s, env=analysis_env)
         self._steps.mark(_step_writes.ANALYSIS)
