@@ -681,19 +681,23 @@ async def _evaluate(executor: Any, python: Any, quest_root: Path, module: str, e
                     runs: int, base_seed: int, timeout_s: int, env: dict[str, str] | None,
                     thresholds: dict[str, Any] | None, seed_key: str = "", name: str = "eval",
                     outside: Any = None, in_each_run: dict[str, list[Any]] | None = None,
-                    reads: list[dict[str, Any]] | None = None, errors: Any = ()) -> tuple[dict[str, Any], str, str]:
+                    reads: list[dict[str, Any]] | None = None, errors: Any = (),
+                    first: int = 0) -> tuple[dict[str, Any], str, str]:
     """One design, in a process of its own through FI's harness: ``(answer for the search, stderr, load error)``. The
     answer's ``trials`` holds each run's own values (in trial order), beside their mean in ``values``. ``seed_key`` picks
     another family of seeds (the check at finer settings uses seeds the search never used). ``name``: the files of this
     evaluation, and ``outside``: the executor several evaluations at once share, with the harness already written
     (:func:`evaluate_many`). ``reads``: when given, each run's record of what the code asked of its cell is added to it
     (:func:`core.trial_runner.design_read_facts` reads them); the answer is the same either way. ``errors``: the names
-    whose mean over the runs is the error of a mean (:func:`_mean_values`)."""
+    whose mean over the runs is the error of a mean (:func:`_mean_values`). ``first``: where in the family the seeds start,
+    for runs that must not repeat earlier runs of the same family. The code is still given runs 0, 1, ...: a simulation
+    may share its work out by the run number, and must do the same work here."""
     work = quest_root / WORK_DIR
     work.mkdir(parents=True, exist_ok=True)
     spec, out = work / f"{name}.json", work / f"{name}.out.jsonl"
     out.unlink(missing_ok=True)
-    trials = [{"trial": t, "seed": None if entry == "run_cell" else _trials.trial_seed(base_seed, seed_key, t)}
+    trials = [{"trial": t, "seed": None if entry == "run_cell"
+               else _trials.trial_seed(base_seed, seed_key, max(0, first) + t)}
               for t in range(1 if entry == "run_cell" else max(1, runs))]
     nonce = _sha(f"optimise|{time.time_ns()}|{id(trials)}".encode())[:24]
     # The values each run compares inside it are given whole, as the scan and the timing give them, and the run may return
@@ -1277,6 +1281,31 @@ def kept_search(quest_root: Path, module: str, protocol: dict[str, Any], *, base
         return None
     kept = _kept(quest_root, record, record_text, keys, frozen=False, timeout_s=None)
     return kept[0] if kept is not None else None
+
+
+def started_search(quest_root: Path, module: str, protocol: dict[str, Any], *, base_seed: int,
+                   stop_flat: bool = True, stop_stepped: bool = True, stop_unchanged: bool = True,
+                   stop_unread: bool = False) -> int:
+    """How many evaluations a search of this simulation and plan that stopped before its end holds in its journal
+    (:data:`JOURNAL`), as :func:`run_search` would take them when it goes on: the same key (the simulation's code and
+    inputs, the plan's block, the seed, the thresholds, the stops and the rounds, as :func:`kept_search` builds it). ``0``
+    when there is none, or the journal is of another search."""
+    quest_root = Path(quest_root)
+    raw_block = block_of(protocol)
+    block = _plan.normalize(raw_block)[0] if raw_block is not None else None
+    if block is None or not isinstance(block.get("evaluation_budget"), dict):
+        return 0
+    simulate = quest_root / module
+    entry = _trials.study_entry(_trials.entries(simulate))
+    if not entry:
+        return 0
+    thresholds = protocol.get("thresholds") if isinstance(protocol.get("thresholds"), dict) else None
+    try:
+        key = _run_key(quest_root, simulate, block, int(base_seed), entry, thresholds, read_rounds(quest_root, block),
+                       stop_flat, stop_stepped, stop_unchanged, stop_unread)
+        return len(_read_journal(quest_root / JOURNAL, key, _search.Space(block["design_variables"]))[0])
+    except (KeyError, TypeError, ValueError):
+        return 0
 
 
 def _same_study(record: dict[str, Any], study: Any) -> list[str] | None:
@@ -2817,10 +2846,23 @@ class OptimisationRunner:
         if not isinstance(protocol, dict) or block_of(protocol) is None:
             return None
         return kept_search(self.quest_root, self.simulate.relative_to(self.quest_root).as_posix(), protocol,
-                           base_seed=int((env or {}).get("FI_REPLICATE_SEED") or 0),
-                           stop_flat=bool(self._stop_flat() if callable(self._stop_flat) else self._stop_flat),
-                           stop_stepped=self._stepped_repair_left(), stop_unchanged=self._unchanged_repair_left(),
-                           stop_unread=self._unread_repair_left())
+                           **self._search_key_args(env))
+
+    def _search_key_args(self, env: dict[str, str] | None) -> dict[str, Any]:
+        """The seed and the stops the next run gives :func:`run_search` (parts of the search's key)."""
+        return {"base_seed": int((env or {}).get("FI_REPLICATE_SEED") or 0),
+                "stop_flat": bool(self._stop_flat() if callable(self._stop_flat) else self._stop_flat),
+                "stop_stepped": self._stepped_repair_left(), "stop_unchanged": self._unchanged_repair_left(),
+                "stop_unread": self._unread_repair_left()}
+
+    def started_evaluations(self, env: dict[str, str] | None = None) -> int:
+        """The evaluations a search the next run would go on with holds in its journal (:func:`started_search`, with the
+        seed and the stops that run is given): ``0`` when no search of this simulation and plan stopped before its end."""
+        protocol = (self._protocol() if callable(self._protocol) else self._protocol) or {}
+        if not isinstance(protocol, dict) or block_of(protocol) is None:
+            return 0
+        return started_search(self.quest_root, self.simulate.relative_to(self.quest_root).as_posix(), protocol,
+                              **self._search_key_args(env))
 
     def put_back(self) -> bool:
         """Put FI's own record of the search and of its check back, from memory, wherever a script changed them."""
@@ -2875,14 +2917,11 @@ class OptimisationRunner:
         self._rounds_read = True
         async def search(limit_s: int) -> SearchRun:
             return await run_search(self.executor, cmd[0], self.quest_root,
-                                    self.simulate.relative_to(self.quest_root).as_posix(), protocol, base_seed=base,
+                                    self.simulate.relative_to(self.quest_root).as_posix(), protocol,
                                     timeout_s=limit_s, env=env, log=self.log,
-                                    frozen=self._is_frozen(), at_once=self.at_once,
-                                    stop_flat=bool(self._stop_flat() if callable(self._stop_flat) else self._stop_flat),
-                                    stop_stepped=self._stepped_repair_left(),
-                                    stop_unchanged=self._unchanged_repair_left(), run_id=self.run_id,
+                                    frozen=self._is_frozen(), at_once=self.at_once, run_id=self.run_id,
                                     design=self._design_now(), most=self.searches_that_fit,
-                                    each=self.evaluations_each, stop_unread=self._unread_repair_left())
+                                    each=self.evaluations_each, **self._search_key_args(env))
 
         # The check never keeps more than half the run's limit, the rule the sizing follows (core/cost_model.py): a reserve
         # sized against an earlier, longer limit (FI's timing or a speed-up attempt ran in between and spent some of it)

@@ -342,14 +342,20 @@ def _num(value: Any) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool)
 
 
+def _printed(value: float, digits: int) -> str:
+    """A float printed to ``digits`` significant digits, as :func:`_fmt` prints one at 4: whole, or ``0`` for a value that
+    rounds to nothing."""
+    if value.is_integer() and abs(value) < 1e15:
+        return str(int(value))
+    text = f"{value:.{digits}g}"
+    return "0" if float(text) == 0.0 else text
+
+
 def _fmt(value: Any) -> str:
     """A number as the paper prints it. A negative zero (``-0.0``, what ``0 - 0`` or ``-1 * 0`` gives, and what a tiny
     negative becomes once rounded) is printed as ``0``: no reader means anything by the sign of nothing."""
     if isinstance(value, float):
-        if value.is_integer() and abs(value) < 1e15:
-            return str(int(value))
-        text = f"{value:.4g}"
-        return "0" if float(text) == 0.0 else text
+        return _printed(value, 4)
     if isinstance(value, list):  # an array design variable: short ones in full, long ones by their first values
         leaves = [x for item in value for x in (item if isinstance(item, list) else [item])]
         if len(leaves) > 16:
@@ -534,6 +540,93 @@ def _again(check: Any, design: Any, *, winner: bool, level: Any = None, unit: st
     else:
         where = f"at the {_ORDINAL[last] if last < len(_ORDINAL) else f'{last + 1}th'} finer settings only"
     return f"evaluated again by the check: {_fmt(values[last])}{u} {where}"
+
+
+def _listed(values: list[str]) -> str:
+    return values[0] if len(values) == 1 else ", ".join(values[:-1]) + " and " + values[-1]
+
+
+def fresh_sentences(check: Any, top: Any, unit: str = "") -> list[str]:
+    """What the section says of the search's best design run again at the search's settings on new random numbers (FI's
+    check, ``search_best.fresh``; core/optimum_check.py): the values, as they are and with their mean (a few runs are no
+    error estimate), when they print differently from each other or their mean prints differently from the search's value;
+    and, when the check found the error the simulation returned with each of them contradicted
+    (``zero_error_contradicted``), the values always, at as many digits as it takes for them to print differently, and
+    that this error is contradicted, with how far apart the values printed are. ``[]`` when the check holds no such runs
+    of ``top`` (the search's best design)."""
+    search_best = (check or {}).get("search_best") if isinstance(check, dict) else None
+    fresh = (search_best or {}).get("fresh") if isinstance(search_best, dict) else None
+    if not (isinstance(fresh, dict) and isinstance(top, dict) and isinstance(top.get("design"), dict)
+            and isinstance(search_best.get("design"), dict) and _search._alike(search_best["design"], top["design"])):
+        return []
+    values = [float(v) for v in fresh.get("values") or [] if _num(v)]
+    if not values or not _num(fresh.get("mean")):
+        return []
+    u = f" {unit}" if unit else ""
+    mean, search = float(fresh["mean"]), top.get("objective")
+    contradicted = bool(fresh.get("zero_error_contradicted"))
+    # What the table prints decides: values that print alike beside a mean that prints as the search's value say nothing.
+    if not (contradicted or len({_fmt(v) for v in values}) > 1 or (_num(search) and _fmt(mean) != _fmt(float(search)))):
+        return []
+    shown, digits = _shown(values, contradicted)
+    sets = int(fresh.get("search_runs") or 1)
+    used = "the one set of random numbers" if sets == 1 else f"the {sets} sets of random numbers"
+    out = [f"The same design run again on {len(values)} new sets of random numbers at the search's settings gave "
+           f"{_listed(shown)}{u} (mean {_printed(mean, digits)}{u}); the search's value was found on {used} it used for "
+           "every design."]
+    if contradicted:
+        how = "as 0" if _check.returned_as_zero(fresh.get("returned_errors")) else "as too small to move a printed digit"
+        out.append(f"The error the simulation returned {how} with each of these values is contradicted by FI's runs of "
+                   f"the same design on new random numbers: they are {_apart(shown)}{u} apart.")
+    return out
+
+
+def _shown(values: list[float], contradicted: bool) -> tuple[list[str], int]:
+    """``values`` as printed, and the digits they are printed at: 4, and, when the check found them to differ
+    (``contradicted``), as many more as it takes for every two values further apart than half the last digit run.log
+    prints (:data:`core.optimum_check.FRESH_DIGITS` significant digits, the digit the check judges by) to print
+    differently, never more than one digit past run.log's: values closer than that (float noise) may print alike."""
+    digits = 4
+    if contradicted:
+        half = _search._rounding(sum(values) / len(values), _check.FRESH_DIGITS)
+        apart = [(a, b) for i, a in enumerate(values) for b in values[i + 1:] if abs(a - b) > half]
+        while digits <= _check.FRESH_DIGITS and any(_printed(a, digits) == _printed(b, digits) for a, b in apart):
+            digits += 1
+    return [_printed(v, digits) for v in values], digits
+
+
+def _apart(shown: list[str]) -> str:
+    """How far apart the values printed are, read from what is printed."""
+    return _fmt(max(float(s) for s in shown) - min(float(s) for s in shown))
+
+
+def contradicted_error_note(quest_root: Path) -> str:
+    """One sentence for FI's record of the run (core/disclosure.py ``run_record``, printed in QUALITY.md): the error the
+    simulation returned with each run of the search's best design on new random numbers at the search's settings is
+    contradicted by those runs (FI's check, ``search_best.fresh.zero_error_contradicted``), with the values, as the paper's
+    section says it (:func:`fresh_sentences`); it stands on its own, so it names the values itself. ``""`` otherwise, and
+    when the check is not of this search's best design."""
+    rec = records(quest_root)
+    best, check = rec["best_design"], rec["optimum_check"]
+    top = (best or {}).get("best") if isinstance(best, dict) else None
+    search_best = (check or {}).get("search_best") if isinstance(check, dict) else None
+    fresh = (search_best or {}).get("fresh") if isinstance(search_best, dict) else None
+    if not (isinstance(fresh, dict) and fresh.get("zero_error_contradicted") and isinstance(top, dict)
+            and isinstance(top.get("design"), dict) and isinstance(search_best.get("design"), dict)
+            and _search._alike(search_best["design"], top["design"])):
+        return ""
+    values = [float(v) for v in fresh.get("values") or [] if _num(v)]
+    if len(values) < 2:
+        return ""
+    objective = best.get("objective") or {}
+    quantity = str(objective.get("quantity") or "the objective")
+    unit = str(objective.get("unit") or "")
+    u = f" {unit}" if unit else ""
+    shown, _digits = _shown(values, True)
+    how = "as 0" if _check.returned_as_zero(fresh.get("returned_errors")) else "as too small to move a printed digit"
+    return (f"The error the simulation returned {how} for {quantity} is contradicted by FI's runs of the search's best "
+            f"design on {len(values)} new sets of random numbers at the search's settings: they gave {_listed(shown)}{u}, "
+            f"{_apart(shown)}{u} apart.")
 
 
 def _variables_table(block: dict[str, Any] | None, baseline: dict[str, Any], chosen: dict[str, Any]) -> list[str]:
@@ -898,17 +991,21 @@ def section(quest_root: Path, block: dict[str, Any] | None = None, *, heading_le
             lines += [says, ""]
     else:
         lines += [*_objective_rows(best, check, quantity, unit), ""]
-        # The best design's value at the search's settings is a pick: said under the table when FI's check holds no number
-        # for that design (when it does, the check's rows are right beside it).
+        # The best design's value at the search's settings is a pick: said under the table whenever the table's row at the
+        # search's settings is that pick. The check's rows beside it are other runs; they do not say how the value printed
+        # at the search's settings was found.
         top = best["best"]
         said = words(won_fact, top.get("objective"))
         again = _again(check, top.get("design"), winner=True, unit=unit)
         listed = isinstance(best.get("compared"), dict) and bool(best["compared"].get("levels"))
         # Said when the check holds no value of the best design, or holds one that no line of a list says (one search).
         if (said and not (chosen_check and (chosen_check.get("replaces_search_best") or chosen_check.get("reference")))
-                and again not in (AGAIN_FINER, AGAIN_SAME) and (again == NOT_AGAIN or not listed)):
+                and (again == NOT_AGAIN or not listed)):
             lines += [f"{quantity} of the best design at the search's settings (and so the improvement there): {said}; "
                       f"{again}.", ""]
+        if not (chosen_check and (chosen_check.get("replaces_search_best") or chosen_check.get("reference"))):
+            if again_on_new := fresh_sentences(check, top, unit):
+                lines += [" ".join(again_on_new), ""]
         limit_rows = _limit_rows(check, best)
         if limit_rows:
             lines += [*limit_rows, ""]

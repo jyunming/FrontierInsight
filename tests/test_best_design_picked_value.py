@@ -302,6 +302,133 @@ def test_the_note_under_the_table_only_when_the_check_holds_no_number_for_the_be
     assert "of the best design at the search's settings" not in _section(monkeypatch, _plain())
 
 
+def _alone() -> dict[str, Any]:
+    """One search (no list of compared alternatives): the value at the search's settings is printed only in the table."""
+    rec = _record()
+    del rec["compared"]
+    return rec
+
+
+PICK_AGAIN = ("yield of the best design at the search's settings (and so the improvement there): the largest of 40 "
+              "evaluations at the search's settings, which can sit above its design's own value; one evaluation's standard "
+              "error 0.04 kg; ")
+
+
+def test_one_search_keeps_the_pick_words_when_the_check_evaluated_the_design_again(monkeypatch) -> None:
+    """The check's rows of the best design are printed beside the value at the search's settings, but they say nothing of
+    how that value was found: the words that it is the largest of the search's evaluations stay under the table, with
+    the pointer to the check's rows (at finer settings) or the check's repeat (at the same settings)."""
+    finer = _section(monkeypatch, _alone(), _checked())
+    assert (PICK_AGAIN + AGAIN_FINER + ".") in finer
+    assert finer.index("| at the search's settings") < finer.index(PICK_AGAIN) < finer.index("**How the search ran.**")
+    same = _section(monkeypatch, _alone(), _checked(named=False))
+    assert (PICK_AGAIN + "evaluated again at the same settings by the check.") in same
+
+
+def test_guard_one_search_with_a_check_prints_no_pick_words_where_there_are_none(monkeypatch) -> None:
+    """An objective the plan declares exact, a value picked among one value, or a study without randomness whose code
+    returned no error: no words, with or without the check."""
+    exact = _alone()
+    exact["best"]["picked"] = _fact(exact=True, among=40, of=40)
+    one = _alone()
+    one["best"]["picked"] = _fact(distinct=1, among=40, of=40)
+    cell = _alone()
+    cell.update(entry="run_cell")
+    cell["best"]["picked"] = _fact(error=None, among=40, of=40)
+    for rec in (exact, one, cell):
+        assert "of the best design at the search's settings" not in _section(monkeypatch, rec, _checked())
+
+
+def _fresh(values: list[float], errors: list[Any] | None = None, *, contradicted: bool = True,
+           search: float = 10.5) -> dict[str, Any]:
+    """FI's check's runs of the search's pick again at the search's settings, on seeds the search never used."""
+    mean = sum(values) / len(values)
+    return {"values": list(values), "runs": len(values),
+            "returned_errors": list(errors) if errors is not None else [0.0] * len(values), "mean": mean,
+            "gap": search - mean, "zero_error_contradicted": contradicted, "search_runs": 1}
+
+
+def _with_fresh(fresh: dict[str, Any], **extra: Any) -> dict[str, Any]:
+    return _checked(search_best={"design": {"a": 1.5}, "objective": 10.5, "fresh": fresh}, **extra)
+
+
+AGAIN_ON_NEW = ("The same design run again on 2 new sets of random numbers at the search's settings gave 10.3 and 10.4 kg "
+                "(mean 10.35 kg); the search's value was found on the one set of random numbers it used for every design.")
+CONTRADICTED = ("The error the simulation returned as 0 with each of these values is contradicted by FI's runs of the same "
+                "design on new random numbers: they are 0.1 kg apart.")
+
+
+def test_the_pick_run_again_on_new_random_numbers_is_said_under_it(monkeypatch) -> None:
+    """Two runs are no error estimate: their values are printed as they are, with their mean, never as a value ± an
+    error. Values that differ while each was returned with an error of 0 contradict that error, and the section says so."""
+    text = _section(monkeypatch, _alone(), _with_fresh(_fresh([10.3, 10.4])))
+    assert AGAIN_ON_NEW in text and CONTRADICTED in text
+    assert text.index(PICK_AGAIN) < text.index(AGAIN_ON_NEW) < text.index(CONTRADICTED)
+    assert "±" not in text[text.index(AGAIN_ON_NEW):text.index(CONTRADICTED) + len(CONTRADICTED)]
+    # an error returned with each value: the values are said, no contradiction
+    honest = _section(monkeypatch, _alone(), _with_fresh(_fresh([10.3, 10.4], [0.05, 0.05], contradicted=False)))
+    assert AGAIN_ON_NEW in honest and "contradicted" not in honest
+    # a list of compared alternatives: the winner's line carries the pick words, the runs again are said under the table
+    listed = _section(monkeypatch, _record(), _with_fresh(_fresh([10.3, 10.4])))
+    assert AGAIN_ON_NEW in listed and CONTRADICTED in listed
+    # three runs on new random numbers, and a search that used two sets for every design
+    three = _fresh([10.3, 10.4, 10.35])
+    three["search_runs"] = 2
+    assert ("on 3 new sets of random numbers at the search's settings gave 10.3, 10.4 and 10.35 kg (mean 10.35 kg); the "
+            "search's value was found on the 2 sets of random numbers it used for every design.") in _section(
+        monkeypatch, _alone(), _with_fresh(three))
+
+
+def test_guard_runs_again_that_no_printed_digit_tells_apart_add_nothing(monkeypatch) -> None:
+    """The same value on new random numbers, and a gap to the search's value below the last printed digit: nothing is
+    added. The check reported another design: the runs again are of the search's pick, whose row the table does not
+    print, so nothing is added either."""
+    same = _fresh([10.5, 10.5], contradicted=False, search=10.5 + 8e-8)
+    text = _section(monkeypatch, _alone(), _with_fresh(same))
+    assert "new sets of random numbers" not in text and "contradicted" not in text
+    replaced = _with_fresh(_fresh([10.3, 10.4]))
+    replaced["best"].update(design={"a": 1.4}, replaces_search_best=True)
+    assert "new sets of random numbers" not in _section(monkeypatch, _alone(), replaced)
+    not_run = _with_fresh({"values": [], "runs": 0, "not_run": "the check's time limit ran out"})
+    assert "new sets of random numbers" not in _section(monkeypatch, _alone(), not_run)
+
+
+def _under(monkeypatch, fresh: dict[str, Any]) -> str:
+    text = _section(monkeypatch, _alone(), _with_fresh(fresh))
+    return text[text.index("| at the search's settings"):text.index("**How the search ran.**")]
+
+
+def test_a_contradicted_error_always_names_its_values_at_digits_that_tell_them_apart(monkeypatch) -> None:
+    """The values the contradicted sentence speaks of are printed, every time, and at as many digits as it takes for them
+    to print differently: never "each of these values" with none printed, never two equal values said to be apart."""
+    from core import optimum_check
+
+    # (values further apart than half run.log's sixth digit: the check's own rule finds an error of 0 contradicted)
+    for pair in ([10.50001, 10.50012], [10.30001, 10.30013]):
+        assert optimum_check._fresh({"trials": [{"f": v, "f_error": 0.0} for v in pair]}, "f", "f_error", 10.5, 1,
+                                    asked=2)["zero_error_contradicted"] is True
+    # the values sit at the search's printed value: the gap moves no digit, but the error is contradicted
+    near = _under(monkeypatch, _fresh([10.50001, 10.50012]))
+    assert ("gave 10.5 and 10.5001 kg (mean 10.5001 kg); the search's value was found on the one set of random "
+            "numbers it used for every design.") in near
+    assert "they are 0.0001 kg apart." in near
+    # values four digits cannot tell apart, the gap to the search's value printed: more digits for the values
+    apart = _under(monkeypatch, _fresh([10.30001, 10.30013]))
+    assert "gave 10.3 and 10.3001 kg (mean 10.3001 kg)" in apart and "they are 0.0001 kg apart." in apart
+
+
+def test_how_far_apart_the_values_are_is_read_from_the_values_printed(monkeypatch) -> None:
+    text = _under(monkeypatch, _fresh([10.33, 10.4449]))
+    assert "gave 10.33 and 10.44 kg" in text and "they are 0.11 kg apart." in text
+
+
+def test_guard_values_that_print_alike_beside_the_searchs_printed_value_add_nothing(monkeypatch) -> None:
+    """Values more than half a printed digit apart that still print the same, with a mean that prints as the search's
+    value: no sentence ("gave 10.35 and 10.35" says nothing)."""
+    text = _under(monkeypatch, _fresh([10.496, 10.504], [0.01, 0.01], contradicted=False))
+    assert "new sets of random numbers" not in text
+
+
 def test_the_one_line_says_the_pick_only_when_the_check_holds_no_number(monkeypatch) -> None:
     monkeypatch.setattr(report, "records", lambda _root: {"best_design": _record(), "optimum_check": None})
     line = report.summary_line(Path("."))
@@ -387,3 +514,80 @@ def test_the_records_fact_is_read_before_the_ledger(monkeypatch, tmp_path: Path)
     rec["compared"]["levels"][0]["best"]["picked"] = _fact(among=6, of=6, error=0.5)
     text = _section(monkeypatch, rec, None, tmp_path)
     assert "one evaluation's standard error 0.5 kg" in _line(text, "cup")
+
+
+def _quest_with(tmp_path: Path, check: dict[str, Any] | None) -> Path:
+    from core import optimise
+    from core import optimum_check
+
+    root = tmp_path / "quest"
+    (root / optimise.BEST_PATH).parent.mkdir(parents=True, exist_ok=True)
+    (root / optimise.BEST_PATH).write_text(json.dumps(_alone()), encoding="utf-8")
+    (root / optimum_check.CHECK_PATH).unlink(missing_ok=True)
+    if check is not None:
+        (root / optimum_check.CHECK_PATH).parent.mkdir(parents=True, exist_ok=True)
+        (root / optimum_check.CHECK_PATH).write_text(json.dumps(check), encoding="utf-8")
+    return root
+
+
+QUALITY_SAYS = ("The error the simulation returned as 0 for yield is contradicted by FI's runs of the search's best design "
+                "on 2 new sets of random numbers at the search's settings: they gave 10.3 and 10.4 kg, 0.1 kg apart.")
+
+
+def test_the_quality_report_says_the_returned_error_fis_runs_contradict(tmp_path: Path) -> None:
+    """QUALITY.md, as the paper, says that the error the simulation returned as 0 is contradicted by FI's runs on new random
+    numbers, with the values on its own line (it stands without the paper's section)."""
+    from core import quality_report
+
+    root = _quest_with(tmp_path, _with_fresh(_fresh([10.3, 10.4])))
+    quality_report.write(root)
+    assert QUALITY_SAYS in (root / "QUALITY.md").read_text(encoding="utf-8")
+
+
+def _float_noise_runs() -> dict[str, Any]:
+    """Three runs again, each returned with an error of 0: two differ only by float noise, the third clearly; the check's
+    own rule (core/optimum_check.py ``_fresh``) finds the error contradicted."""
+    from core import optimum_check
+
+    x = 0.7312345
+    values = [x, x + 2e-16, 0.7356]
+    assert values[0] != values[1]
+    judged = optimum_check._fresh({"trials": [{"f": v, "f_error": 0.0} for v in values]}, "f", "f_error", 10.5, 1,
+                                  asked=3)
+    assert judged["zero_error_contradicted"] is True
+    return _fresh(values)
+
+
+def _digits_printed(text: str) -> int:
+    """The most significant digits of any decimal number in ``text``."""
+    import re
+
+    return max((len(m.lstrip("0.").replace(".", "")) for m in re.findall(r"\d+\.\d+", text)), default=0)
+
+
+def test_values_apart_only_by_float_noise_print_at_the_digits_runs_are_read_to(monkeypatch, tmp_path: Path) -> None:
+    """Values are told apart only beyond half the last digit run.log prints (six significant digits): two runs that
+    differ by float noise print alike, the values and their mean at the digits that tell the others apart, never at the
+    sixteen or seventeen digits float noise would take; the paper and QUALITY.md alike."""
+    from core import optimum_check, quality_report
+
+    fresh = _float_noise_runs()
+    text = _under(monkeypatch, fresh)
+    assert "gave 0.7312, 0.7312 and 0.7356 kg (mean 0.7327 kg)" in text
+    assert "they are 0.0044 kg apart." in text
+    assert _digits_printed(text[text.index("The same design run again"):]) <= optimum_check.FRESH_DIGITS + 1
+    root = _quest_with(tmp_path, _with_fresh(fresh))
+    quality_report.write(root)
+    quality = (root / "QUALITY.md").read_text(encoding="utf-8")
+    said = next(line for line in quality.splitlines() if "contradicted by FI's runs" in line)
+    assert "they gave 0.7312, 0.7312 and 0.7356 kg, 0.0044 kg apart." in said
+    assert _digits_printed(said[said.index("they gave"):]) <= optimum_check.FRESH_DIGITS + 1
+
+
+def test_guard_the_quality_report_says_nothing_of_runs_that_contradict_nothing(tmp_path: Path) -> None:
+    from core import quality_report
+
+    for check in (_with_fresh(_fresh([10.3, 10.4], [0.05, 0.05], contradicted=False)), _checked(), None):
+        root = _quest_with(tmp_path, check)
+        quality_report.write(root)
+        assert "contradicted by FI's runs" not in (root / "QUALITY.md").read_text(encoding="utf-8")

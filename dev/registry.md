@@ -334,7 +334,7 @@ same PR that adds, splits or renames one.
   `trial_runner.TrialsRunner`; it runs the search, then `experiment.py` with `FI_OPTIMISATION` / `FI_BEST_DESIGN`, and
   `FI_TRIALS` for the coarse scan; after the search `_check_trials` runs `core/trial_checks.judge` on `trial_cells` (each coarse-scan setting by its own trials, the search's evaluations together as one setting) with the calibration not checked, given `repairs_left`, and sets `trial_fault`; a search stopped for `flat_objective` while `stop_flat` allows it returns at once with `flat_objective`, the fact `Engine._no_results_verdict` turns into `_flat_request` for the plan, and `Engine._amend_for_flat_objective` makes the rewritten plan an amendment FI approves), `run_search` (the coarse scan through `trial_runner.run_trials`, each design through
   the trial harness in its own process with a nonce, a library method's steps through `.fi/optimisation/optimise_search.py --drive`
-  in the quest's Python, the budget and `execution.timeout_s`, the run key cache in `.fi/optimisation/run.json`, each answered evaluation journalled in `JOURNAL` (`.fi/optimisation/searched.jsonl`, `_journal` / `_read_journal`, keyed by the run key) so a search stopped before its end is continued on resume, removed once `run.json` is written),
+  in the quest's Python, the budget and `execution.timeout_s`, the run key cache in `.fi/optimisation/run.json`, each answered evaluation journalled in `JOURNAL` (`.fi/optimisation/searched.jsonl`, `_journal` / `_read_journal`, keyed by the run key) so a search stopped before its end is continued on resume, removed once `run.json` is written; `started_search` / `OptimisationRunner.started_evaluations` count its evaluations with the key the next run searches with, and `run_checks._size_the_scan` then never makes that search smaller and gives the check's runs of its best design again no time of their own, `resumed_search_evaluations` / `runs_again_reserved` in the record of the cut),
   the record FI alone writes (`raw/optimisation_ledger.jsonl`, `results/best_design.json`; `restore` / `read` put
   FI's copy back), `summary_lines` (run.log), `OptimisationRunner._check` (runs `optimum_check.run_check` after the
   search and before the analysis, then `attach_check` puts the verdict and the check file's hash into
@@ -358,7 +358,7 @@ same PR that adds, splits or renames one.
   `optimise.summary_lines`, `best_design_report.section` / `summary_line` (`picked_facts`, which falls back to the
   sha-checked ledger for an older record through `record_picked`, the rule `summary_lines(rows=, exact=, error=)` follows
   for a search `run_search` uses again, and `_again`, whether the check evaluated that same design again: "see its
-  rows" only for the design the check reports when it is the search's pick; any other design whose value the check's
+  rows" only for the design the check reports when it is the search's pick, the pick's words kept beside it; any other design whose value the check's
   record holds (the pick's `candidates` entry or the check's `baseline` when the pick is the baseline, an
   alternative's `alternatives` entry) gets that value on its line at
   the level it has; "not evaluated again" only when the record holds none).
@@ -404,6 +404,19 @@ same PR that adds, splits or renames one.
   `candidates` (the best design of each starting
   point), the six checks (refinement, limits, improvement over the baseline against the plan's threshold or the
   numerical error of the two designs, starting points, neighbourhood nudges, the search's budget) and one `verdict`;
+  with randomness, last, the search's own best design run again at the search's own settings (`_fresh`, one request
+  with `"role": "fresh"` and its own `runs`, `optimisation_plan.fresh_runs`: at least `FRESH_RUNS`, as many as
+  `check_runs` when more; the first seeds of the check's family, or the seeds after the check's own when no
+  numerical setting is named and the check ran that cell itself, the request's `first`, `optimise._evaluate(first=)`;
+  `seeds.fresh`, empty when the request was never sent) into `search_best.fresh` (values, the
+  errors returned under `error_names`, mean, gap to the search's value, `zero_error_contradicted`: every returned error at most half run.log's sixth
+  digit and two values further apart than 4 x sqrt(e1^2 + e2^2) plus that half digit; fewer finite values than the runs asked, a NaN, an inf or a missing row, give no values and a `not_run` reason, and `attempted` keeps the runs made, which `evaluations.runs` counts); it judges nothing the verdict rests on, a time limit there leaves the check as it was, and
+  `optimisation_plan.budget(block, random=True)` / `check_batches(block, random=True)` count it in the check the
+  study is sized for (as requests of one design each, since its runs run one after another in one process) (`run_checks._size_the_scan` passes `random` for a `run_trial` simulation);
+  `best_design_report.fresh_sentences` and `fresh_line` (run.log, at six digits, with the errors returned unless
+  `returned_as_zero`) say it (a contradicted error's values at the digits that tell apart two values further apart than half
+  run.log's sixth digit, at most one past it, `_shown`), and `best_design_report.contradicted_error_note` puts a contradicted error into FI's
+  run record (`disclosure.run_record`, printed in QUALITY.md);
   `run_check` writes `needs/OPTIMUM_CHECK.json` (cached in `.fi/optimisation/check.json`; `restore` / `read`),
   `summary_lines` / `summary_line` (run.log), `attach_summary` (the part in `results/best_design.json`; with `replaces_search_best`, `objective_search` and
   `improvement_search` when the check reported another of the search's best designs), and
