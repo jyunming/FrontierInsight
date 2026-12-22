@@ -178,7 +178,7 @@ async def test_one_that_stays_does_not_count_as_validation_and_the_paper_says_so
     gaps = eng._static_check_gaps()
     assert len(gaps) == 1 and "not independent validation" in gaps[0]
     note = eng._run_checks_note()
-    assert "limitations" in note and "not independent validation" in note
+    assert "in the discussion" in note and "not independent validation" in note
     # The same text is not asked about again, and the record stands; once the code is independent it goes.
     assert await eng._static_gate({}) is None and len(asked) == 2 and eng._static_check_gaps() == gaps
     (eng.quest_root / "code" / "simulate.py").write_text(INDEPENDENT, encoding="utf-8")

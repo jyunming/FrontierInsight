@@ -51,6 +51,12 @@ def test_brackets_are_rewritten_without_touching_the_rest() -> None:
     assert cs.rewrite_brackets("A claim.", remove=set(), add=["7"]) == "A claim [7]."
     assert cs.rewrite_brackets("A claim [1] and `x[1]`.", remove={"1"}) == "A claim and `x[1]`."
     assert cs.rewrite_brackets("A claim [2, 3, 4, W1].", remove={"3"}) == "A claim [2, 4, W1]."
+    # a list of brackets keeps its last joint, and parentheses that held only citations go with them
+    assert cs.rewrite_brackets("Two groups ([8], [7]).", remove={"7", "8"}) == "Two groups."
+    assert cs.rewrite_brackets("Two groups ([8], [7]).", remove={"8"}) == "Two groups ([7])."
+    assert cs.rewrite_brackets("As in [2], [3] or [4] here.", remove={"4"}) == "As in [2] or [3] here."
+    assert cs.rewrite_brackets("As in [2], [3] or [4] here.", remove={"2"}) == "As in [3] or [4] here."
+    assert cs.rewrite_brackets("Two groups (see text) [8].", remove={"8"}) == "Two groups (see text)."
 
 
 def test_numbers_a_sentence_states_are_the_ones_a_source_must_show() -> None:
@@ -412,16 +418,17 @@ def test_a_held_pair_rides_in_a_later_call_with_pairs_asked_for_the_first_time(m
         asked = [line.split(" | ")[0] for line in prompt.splitlines()]
         if len(calls) == 1:
             return json.dumps({"verdicts": [{"id": p1, "supported": True, "quote": "valve sets"},
-                                            {"id": p2, "supported": True, "quote": "A wider valve empties it sooner"}]})
+                                            {"id": p3, "supported": True,
+                                             "quote": "the level falls by the same share each hour"}]})
         return json.dumps({"verdicts": [{"id": pid, "supported": True, "quote": LONG if pid == p1 else
-                                         "the level falls by the same share each hour"} for pid in asked]})
+                                         "A wider valve empties it sooner"} for pid in asked]})
 
     async def repair(prompt: str) -> str:
         raise AssertionError("nothing is unsupported")
 
     rec = cs.new_record(THREE, None)
     result = _short_check(judge, repair, rec, [], prompts, THREE)
-    assert prompts[1] == {"pids": [p3, p1], "short": {p1: "valve sets"}}
+    assert prompts[1] == {"pids": [p2, p1], "short": {p1: "valve sets"}}, "a source's sentences are asked together"
     assert len(calls) == 2 and result.counts["supported"] == 3 and rec["judge_calls"] == 2
 
 
@@ -843,3 +850,13 @@ def test_a_work_fi_knows_through_another_source_is_shown_as_what_that_source_say
     assert "0.37" in cs.pre_problem(number, "4", src, cs.OwnNumbers()), "a number those sentences do not give is still refused"
     prompt = (Path(__file__).parents[1] / "agents" / "citation_check.md").read_text(encoding="utf-8")
     assert "`what another source says of it`" in prompt
+
+
+def test_a_sentence_that_names_its_source_before_the_bracket_is_one_sentence():
+    text = "Ruiz et al. [4] measured the drift of the clock. See Fig. 3 for ours, e.g. [2] for theirs."
+    assert [(s.text, s.labels) for s in cs.find_sites(text)] == [
+        ("Ruiz et al. [4] measured the drift of the clock.", ["4"]),
+        ("See Fig. 3 for ours, e.g. [2] for theirs.", ["2"])]
+    # the stop of "et al." still ends a sentence when a new one starts after it
+    assert [text[a:b] for text in ["It was measured by Ruiz et al. We repeat it."]
+            for a, b, _block in cs._pp.sentence_units(text)] == ["It was measured by Ruiz et al.", "We repeat it."]

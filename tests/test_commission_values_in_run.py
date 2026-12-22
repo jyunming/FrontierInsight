@@ -60,7 +60,7 @@ def _replace(judged: list[dict[str, Any]], name: str, **changes: Any) -> list[di
 
 
 LEAD = "Before the main run, FI checked the code against 4 known answers the plan gives: 4 met."
-OTHERS = "The other 2 checks: mesh symmetry: 0 against 0 ± 1e-09, met; load-free deflection: 0 against 0 ± 1e-06, met."
+OTHERS = "The other 2 checks of the code were met as well."
 CLOSING = "The commission gives no published value for the study's other results."
 
 
@@ -111,6 +111,13 @@ def test_a_value_met_on_part_of_its_trials_says_how_many_were_judged_in_time(tmp
     assert (f"{DEFLECTION} [1], reproduced (3.62 against 3.6 ± 0.1) on each of the 7 trials judged in time "
             "(50 planned)") in out[1]
     assert "met on 7 of 50" not in out[1]
+
+
+def test_one_other_check_not_met_keeps_every_one_of_them_listed(tmp_path: Path) -> None:
+    judged = _replace(_judged(), "mesh symmetry", value=0.4, passed_by_engine=False)
+    out = pf.checks_sentences(_quest(tmp_path, judged))
+    assert out[2].startswith("The other 2 checks: mesh symmetry: 0.4 against 0 ± 1e-09, ") and "not met" in out[2]
+    assert "load-free deflection: 0 against 0 ± 1e-06, met" in out[2]
 
 
 # ---- 5: FI's check against its own computation of the source's construction ------------------------------------------
@@ -282,7 +289,7 @@ def test_the_writers_note_has_no_example_requirement_and_the_typed_code_files_it
         {"name": "the code in one file", "kind": "code_files"}]}), encoding="utf-8")
     note = tr.write_note(root)
     assert "The topic set these requirements on the study and the paper: Run on one laptop; Keep it under an hour." in note
-    assert "For each other requirement the study did not meet, say plainly in the limitations" in note
+    assert "For each other requirement the study did not meet, say plainly in the discussion" in note
     assert "the code files" not in note and "uncertainty of every number" not in note
     assert [i.name for i in pf.required_items(root)] == ["the code in one file"]
 

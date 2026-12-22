@@ -898,7 +898,7 @@ class EngineConfig(BaseModel):
     # it attempted and completed per setting, the failures, the thresholds) is compared with the frozen protocol
     # (``core/run_manifest.py``); it needs the two-script layout (``execution.split_analysis``), because that is where the
     # simulation is a script of its own. ``warn`` (default) records a difference in what was counted (run.log, QUALITY.md,
-    # the evidence level, which names it as a gap, and the paper's limitations) and goes on: a count that does not add up
+    # the evidence level, which names it as a gap, and the paper) and goes on: a count that does not add up
     # is not by itself a wrong number. Numbers FI's trials never produced (a value not in FI's record, more values than a
     # setting's record holds, a record changed on disk) are sent back and stop the quest in every mode but ``off``.
     # ``block`` sends the simulation back for up to

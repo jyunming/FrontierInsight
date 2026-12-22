@@ -270,7 +270,7 @@ def plain_note(found: list[Tautology], protocol: dict[str, Any] | None) -> str:
 def writer_note(found: list[Tautology], protocol: dict[str, Any] | None) -> str:
     return ("The code's check that two implementations agree compares a value with itself through shared code "
             f"({'; '.join(t.says() for t in found[:2])}), so their agreement is not independent validation. Do not present it "
-            "as validation; say plainly, in the limitations, that the two implementations were not independent.")
+            "as validation; say plainly, in the discussion, that the two implementations were not independent.")
 
 
 def gap(found: list[Tautology], protocol: dict[str, Any] | None) -> str:

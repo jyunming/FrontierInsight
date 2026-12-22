@@ -309,13 +309,15 @@ def _reader_prompts(tmp_path: Path) -> list[str]:
     return prompts
 
 
-def test_the_second_question_about_a_passage_too_short_shows_the_place_the_source_has_it(tmp_path: Path) -> None:
+def test_the_second_question_about_a_passage_too_short_shows_the_place_the_source_has_it(tmp_path: Path, monkeypatch) -> None:
     """The reader backed a sentence with a passage too short, taken from a stretch of the source that ANOTHER citing
     sentence brought into the first window. Asked again about that one sentence alone, the window still holds the
     stretch: FI's own lookup found the passage there, so FI shows it, instead of ranking the source on the sentence
     alone (which would leave it out, and the reader could not copy a longer passage of it)."""
-    from core.engine import _CITATION_SOURCE_CHARS, _format_lit_excerpt
+    from core.engine import _format_lit_excerpt
 
+    _CITATION_SOURCE_CHARS = 2500  # a share a sentence that leaves most of the made-up source out
+    monkeypatch.setattr("core.engine_write._CITATION_SOURCE_CHARS", _CITATION_SOURCE_CHARS)
     assert len(SHORT_TEXT) > _CITATION_SOURCE_CHARS
     alone = _format_lit_excerpt(SHORT_TEXT, "A made-up tank note", query=HELD_SENTENCE, budget=_CITATION_SOURCE_CHARS)
     assert HELD_LINE not in alone, "the fixture: ranked on the re-asked sentence alone, the stretch is left out"
@@ -323,3 +325,34 @@ def test_the_second_question_about_a_passage_too_short_shows_the_place_the_sourc
     assert len(prompts) == 2 and HELD_LINE in prompts[0]
     assert re.findall(r"^\S+ \| cites \[1\] \| Tanks drain", prompts[1], re.M), "the held pair is asked again"
     assert HELD_LINE in prompts[1], "the place FI found the short passage in is shown with the second question"
+
+
+def test_every_sentence_that_cites_a_source_brings_its_own_share_of_the_source(tmp_path: Path) -> None:
+    """Sentences that cite one source each get their own share of its text: with one share for all of them a passage
+    that bears out one sentence is crowded out by the others, and its true citation is cut."""
+    topics = ("inlet valve", "gauge drift", "outer wall", "night cooling", "float switch", "drain mesh")
+    said = {t: f"The {t} was found to lose three parts of its strength each season in the long series of tanks." for t in topics}
+    fill = "A plain remark on the {} and on the {} that says nothing of note for the reader of this report. "
+    text = "A made-up tank note.\n\n" + "\n\n".join(
+        (fill.format(t, t) * 14) + "\n\n" + said[t] + "\n\n" + (fill.format(t, t) * 14) for t in topics)
+    eng = _engine(tmp_path)
+    paper = tmp_path / "paper" / "paper.md"
+    paper.parent.mkdir(parents=True)
+    body = " ".join(f"The {t} loses three parts of its strength each season [1]." for t in topics)
+    paper.write_text(f"# A tank\n\n## Introduction\n\n{body}\n\n## References\n\n1. Anon. A made-up tank note. 2020.\n",
+                     encoding="utf-8")
+    prompts: list[str] = []
+
+    async def chat(messages, *a, **k):
+        prompt = messages if isinstance(messages, str) else str(messages)
+        prompts.append(prompt)
+        ids = re.findall(r"^(\S+) \| cites \[1\] \| The ([a-z]+ [a-z]+)", prompt, re.M)
+        return json.dumps({"verdicts": [{"id": i, "supported": True, "quote": said[t]} for i, t in ids]})
+
+    eng._chat = chat  # type: ignore[assignment,method-assign]
+    literature = [{"content": text, "metadata": {"title": "A made-up tank note", "doi": "10.0000/tank.1", "authors": ["Anon"],
+                                                 "year": 2020, "source": "web", "full_text": True}}]
+    state = {"topic": "t", "paper_md": str(paper), "literature": literature,
+             "review": {"verdict": "accept", "must_flag_hits": []}, "iteration": 2}
+    asyncio.run(eng._node_citation_check(state))  # type: ignore[arg-type]
+    assert [t for t in topics if said[t] not in " ".join(prompts[0].split())] == []

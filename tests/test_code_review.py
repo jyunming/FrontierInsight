@@ -244,7 +244,7 @@ async def test_what_is_still_missing_after_the_repairs_is_not_reported_and_the_p
     left = cr.not_computed(engine.quest_root, engine.quest_root / "code")
     assert [v["kind"] for v in left] == ["figure"]
     note = cr.write_note(engine.quest_root, engine.quest_root / "code")
-    assert "decay.png" in note and "not computed" in note and "limitations" in note
+    assert "decay.png" in note and "not computed" in note and "in the discussion" in note
     # Other code, other record: the note follows the code that ran.
     (engine.quest_root / "code" / "simulate.py").write_text(SIM_OTHER, encoding="utf-8")
     q, c = engine.quest_root, engine.quest_root / "code"

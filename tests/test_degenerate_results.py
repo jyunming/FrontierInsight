@@ -282,7 +282,7 @@ def test_the_request_names_each_thing_and_ends_with_the_instruction() -> None:
     assert "estimated from the trials' data: compute it from this trial's data" in text
     assert text.rstrip().endswith("Change nothing else.")
     note = dr.writer_note(f, q)
-    assert "`level`" in note and "`a.png`" in note and "limitations" in note and "left out" in note
+    assert "`level`" in note and "`a.png`" in note and "in the discussion" in note and "left out" in note
 
 
 # ---- panels that draw the same lines of FI's values -------------------------------------------------------------------------
@@ -339,7 +339,7 @@ def test_panels_titled_for_different_settings_that_draw_the_same_lines_of_fis_va
     assert "where={" in text and text.rstrip().endswith("Change nothing else.")
     assert "shows nothing" not in text
     note = dr.writer_note(got, [])
-    assert "left out" in note and "limitations" in note and "showed nothing" not in note and "same lines" in note
+    assert "left out" in note and "in the discussion" in note and "showed nothing" not in note and "same lines" in note
     assert "show nothing" not in dr.plain_note(got, [])
     # the note names the figure file as it is (a capital in it kept) and agrees with how many are left out
     upper = [dr.FigureProblem("Fig_A.png", "plain", "same_lines", "x")]
@@ -480,7 +480,7 @@ async def test_empty_figures_and_constant_quantities_are_sent_back_to_the_simula
     assert not (eng.quest_root / "figures" / "empty_one.png").exists() and (eng.quest_root / "figures" / "fine.png").exists()
     assert not (eng.fi_dir / "figure_records" / "empty_one.json").exists() and (eng.fi_dir / "figure_records" / "fine.json").exists()
     assert eng._without_typed_results(json.loads(_run().stdout[len("RESULT_JSON: "):])) == {"gain": 3.0, "rows": [{}]}
-    assert "`level`" in eng._run_checks_note() and "limitations" in eng._run_checks_note()
+    assert "`level`" in eng._run_checks_note() and "in the discussion" in eng._run_checks_note()
 
 
 @pytest.mark.asyncio
@@ -620,7 +620,7 @@ def test_the_quantities_the_plan_says_are_estimated_from_the_data_are_read_from_
                                 {"Ea_hat", "Ea_hat_known", "theory_corr", "coverage_Ea"}, set())
     judged, kept = dr.split_flat(flat, KINETICS_PLAN)
     assert [q.name for q in judged] == ["coverage_Ea"] and sorted(q.name for q in kept) == ["Ea_hat_known", "theory_corr"]
-    assert "`theory_corr` was identical (0.99) at all 8 settings" in dr.kept_note(kept) and "limitations" in dr.kept_note(kept)
+    assert "`theory_corr` was identical (0.99) at all 8 settings" in dr.kept_note(kept) and "Say plainly, beside those results" in dr.kept_note(kept)
 
 
 # ---- only what the plan says is estimated from the data is questioned -------------------------------------------------------
@@ -662,7 +662,7 @@ async def test_a_flat_quantity_the_plan_does_not_name_is_kept_and_stated_never_s
     assert eng._left_out_quantities() == set() and "theory_corr" in result.stdout
     assert eng._without_typed_results({"Ea_hat": 51.0, "theory_corr": 0.999074}) == {"Ea_hat": 51.0, "theory_corr": 0.999074}
     note = eng._run_checks_note()
-    assert "`theory_corr`" in note and "identical (0.999074) at all 8 settings" in note and "limitations" in note
+    assert "`theory_corr`" in note and "identical (0.999074) at all 8 settings" in note and "Say plainly, beside those results" in note
 
 
 @pytest.mark.asyncio

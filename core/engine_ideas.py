@@ -908,7 +908,7 @@ class IdeasStageMixin:
     ) -> list[dict[str, Any]]:
         """Compare each change the audit proposed with ``design``, the design FI holds, and keep every one it does not hold as
         an open item with the audit's full text (core/audit_open_items.py): the code-writing step and the code reader are
-        shown it, QUALITY.md lists it and the paper's limitations say it. A proposal the design holds is remembered as
+        shown it, QUALITY.md lists it and the paper says it. A proposal the design holds is remembered as
         applied, to be compared with the frozen protocol. FI's own records decide; no word of the audit is matched."""
         _audit_open.close_held(self.quest_root, design)  # an item the design holds now is closed, repeated or not
         props = self._search_proposals_by_part(_audit_open.proposals(objections), before)

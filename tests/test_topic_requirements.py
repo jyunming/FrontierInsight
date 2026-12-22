@@ -305,7 +305,7 @@ async def test_what_could_not_be_judged_is_never_passed_in_silence(tmp_path: Pat
     assert seen == [] and "design" in patch, "an unchecked item is not a stop"
     note = tr.write_note(eng.quest_root)
     assert "could not check whether the plan includes what the topic asks for about" in note and "lid material" in note
-    assert "Say plainly in the limitations that this was not checked" in note
+    assert "Say plainly in the discussion that this was not checked" in note
 
 
 @pytest.mark.asyncio
@@ -595,7 +595,7 @@ def test_write_note_names_each_constraint_when_no_covered_record_exists(tmp_path
                               encoding="utf-8")
     note = tr.write_note(tmp_path)
     assert "Alpha bound one; Beta bound two; Gamma bound three." in note
-    assert "say plainly in the limitations" in note
+    assert "say plainly in the discussion" in note
 
 
 def test_write_note_is_empty_when_requirements_have_no_constraints(tmp_path: Path) -> None:

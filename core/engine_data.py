@@ -121,7 +121,7 @@ class DataStageMixin:
         asked = [str(p).strip() for p in state.get("refine_extend") or [] if str(p).strip()]
         if asked:
             # A person's note asked for a number the study lacks. A data study analyses the person's own files and FI
-            # looks for no other data, so the ask is not carried out: the writer is told, and says so in the paper.
+            # looks for no other data, so the ask is not carried out: the writer is told, and says so.
             self._log.info("[wait_for_data] %d point(s) a note asked to add need data FI does not look for; they are "
                            "reported as not added", len(asked))
             out["refine_extend"] = []
