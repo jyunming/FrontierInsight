@@ -1244,6 +1244,7 @@ def test_method_block_carries_fi_record_of_the_trials(tmp_path: Path) -> None:
     assert "WHAT FI RAN (FI's own record" in block
     assert "4 setting(s), 21 trial(s) in all (20 finished, 1 failed); 5 to 6 trial(s) per setting" in block
     assert "- dose: 20, 40" in block and "- resist: CAR, MOR" in block
+    assert "made smaller" not in block
 
 
 def test_method_block_carries_the_engines_check_verdicts(tmp_path: Path) -> None:

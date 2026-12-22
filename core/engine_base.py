@@ -2276,6 +2276,34 @@ def _fit_planned_sentence(before: Any) -> str:
     return "the study as planned: " + ", ".join(parts) if parts else ""
 
 
+def _made_smaller_text(quest_root: Path | str) -> str:
+    """What the paper and the claim check must know of a study its plan made smaller to fit the time before it ran
+    (core/run_checks.py ``_resize_commissioned``): ``"40 settings instead of 160, 20 runs each instead of 100"``, FI's own
+    count of the study that ran against the last plan before the first such cut, from the kept versions of plan.md. ``""``
+    when no such cut was made, a version it needs cannot be read, or the study that ran is not of the size the last cut
+    gave it (it was designed again since)."""
+    root = Path(quest_root)
+
+    def kept(row: dict[str, Any]) -> Any:
+        text = (root / ".fi" / "plan_versions" / f"plan.v{row.get('version')}.md").read_text(encoding="utf-8")
+        return (_plan.raw_design_block(text) or {}).get("protocol")
+
+    try:
+        rows = _plan.history(root)
+        cuts = [n for n, row in enumerate(rows) if row.get("by") == "engine" and row.get("note") == RESIZE_NOTE]
+        if not cuts or cuts[0] == 0:
+            return ""
+        planned, ran = kept(rows[cuts[0] - 1]), _frozen.protocol_of(root) or (_plan.load_design(root)[0] or {}).get("protocol")
+        was, now = _fit_size(planned), _fit_size(ran)
+        if not was or now != _fit_size(kept(rows[cuts[-1]])) or not _fit_made_smaller(planned, ran):
+            return ""
+    except Exception:  # noqa: BLE001 - a record that cannot be read says nothing
+        return ""
+    parts = [f"{now[k]:,.0f} {word} instead of {was[k]:,.0f}" for k, word in _FIT_COUNT_WORDS
+             if k != "trials" and k in was and k in now and now[k] < was[k]]
+    return ", ".join(parts) or "fewer values compared inside each run"
+
+
 def _fit_answer_taken(before: Any, kept: str, refused: Any = ()) -> str:
     """The plan text ``kept`` (``before`` is the plan's protocol as it was) once an answer to :func:`_fit_request` is merged,
     or ``ValueError``. The answer is taken only when FI's own count of the kept plan is lower than it was
@@ -3212,13 +3240,13 @@ def _claim_fi_record_block(quest_root: Path) -> str:
     for c in per_cell.values():
         total.update(c)
     axes: dict[str, list[str]] = {}
+    names = _optimise_search.study_grid(_frozen.protocol_of(quest_root) or {})  # a name may hold a comma itself
     for key in per_cell:
-        for part in key.split(","):
-            name, eq, value = part.partition("=")
-            if eq and name.strip():
-                seen = axes.setdefault(name.strip(), [])
-                if value.strip() not in seen:
-                    seen.append(value.strip())
+        for name, value in (_in_run._pairs(key, names) if names else []) or [
+                (n.strip(), v.strip()) for n, eq, v in (part.partition("=") for part in key.split(",")) if eq and n.strip()]:
+            seen = axes.setdefault(name, [])
+            if value not in seen:
+                seen.append(value)
     sizes = sorted({sum(c.values()) for c in per_cell.values()})
     per = (f"{sizes[0]:,}" if len(sizes) == 1 else f"{sizes[0]:,} to {sizes[-1]:,}")
     lines = [
@@ -3226,6 +3254,8 @@ def _claim_fi_record_block(quest_root: Path) -> str:
         f"- {len(per_cell):,} setting(s), {sum(total.values()):,} trial(s) in all"
         f" ({total.get('ok', 0):,} finished, {total.get('failed', 0):,} failed); {per} trial(s) per setting.",
     ]
+    if (smaller := _made_smaller_text(quest_root)):
+        lines.append(f"- The study was made smaller than its plan before it ran, to fit its time limit: {smaller}.")
     for name, values in axes.items():
         shown = ", ".join(values[:30]) + (f", ... ({len(values)} values)" if len(values) > 30 else "")
         lines.append(f"- {name}: {shown}")

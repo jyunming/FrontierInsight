@@ -2126,6 +2126,11 @@ class RunChecksMixin:
                         **base, "fits": True, "per_process": runner.per_process, "shared_groups": runner.shared_groups,
                         "group_allowance_s": runner.group_allowance_s})
                     return None
+                # That check spent the step's time too: what follows is decided, asked and said with what is left now.
+                hard_s = self._time_left_s()
+                by_topic = topic_s is not None and topic_s < hard_s
+                limit_s = float(topic_s) if by_topic else hard_s  # type: ignore[arg-type]
+                base.update(limit_s=limit_s, limit="topic" if by_topic else "execution.timeout_s", hard_limit_s=hard_s)
             protocol = self._protocol_block(state) or {}  # type: ignore[attr-defined]
             if cut_done:
                 # The shorter run, timed again, is still over: over the topic's limit but within FI's own, it runs and the
