@@ -972,7 +972,7 @@ def test_range_and_argmax_on_a_declared_largest_say_how_it_was_found_and_the_can
     left = "2 of 4 candidates had no recorded error and were not judged"
     assert left in top.text, top.text
     spread = pv.resolve("{{v:peak_yield @ temperature=each | range}}", rec)
-    assert spread.text == f"0.9836 to 3.984 (at least, in each setting; {left})", spread.text
+    assert spread.text == f"0.9835 to 3.983 (at least, in each setting; {left})", spread.text
     where = pv.resolve("{{v:peak_yield @ temperature=each | argmax}}", rec)
     assert where.text.startswith("at temperature = 350 (") and "picked on the same data" in where.text, where.text
     assert "the largest of 2 candidates judged together over the settings" in where.text and left in where.text, where.text
@@ -1104,7 +1104,7 @@ def test_an_at_least_value_over_several_groups_names_its_point_and_where_it_is()
     assert top.text == whole.text, top.text
     # one temperature: only the material tells its candidates apart
     one = pv.resolve("{{v:peak_yield @ temperature=300, material=all}}", rec)
-    assert one.text == ("at least 0.5922 (the largest of 2 candidates judged together; from the candidate at material = B, "
+    assert one.text == ("at least 0.5921 (the largest of 2 candidates judged together; from the candidate at material = B, "
                         "which gives 0.6000)"), one.text
     # two candidates at each setting: the setting names the point, and no runs are listed
     runs = pv.resolve("{{v:peak_yield @ temperature=all}}", _top_records())
@@ -1132,7 +1132,7 @@ def test_where_a_largest_is_and_a_single_candidate_read_as_before() -> None:
                           "picked on the same data)"), where.text
     assert pv.resolve("{{v:peak_yield @ temperature=300, material=A}}", rec).text == "at least 0.4934 (one candidate)"
     assert pv.resolve("{{v:peak_yield @ temperature=each, material=all | range}}", rec).text == (
-        "0.5772 to 0.5922 (at least, in each setting)")
+        "0.5771 to 0.5921 (at least, in each setting)")
 
 
 def test_a_point_given_by_a_candidate_elsewhere_too_names_no_place() -> None:
@@ -1143,8 +1143,8 @@ def test_a_point_given_by_a_candidate_elsewhere_too_names_no_place() -> None:
     spec = {"id": "peak_yield", "kind": "largest", "over": ["run"], "estimand": "e", "unit": "u"}
     rec = pv.from_cells(cells, {"grid": {"temperature": [300, 350]}, "metrics": [spec]})
     got = pv.resolve("{{v:peak_yield @ temperature=all}}", rec)
-    assert got.text == ("at least 1.000 (the largest of 2 candidates judged together over the settings; both candidates give "
-                        "1.000 to four significant figures; both candidates are not shown to fall below 1.000)"), got.text
+    assert got.text == ("at least 0.9999 (the largest of 2 candidates judged together over the settings; both candidates give "
+                        "1.000 to four significant figures; both candidates are not shown to fall below 0.9999)"), got.text
 
 
 def test_two_methods_equal_at_four_significant_figures_name_no_method() -> None:
@@ -1410,10 +1410,10 @@ def test_a_range_over_a_picked_setting_and_a_bound_setting_counts_each_kind_on_i
     cells[1]["metrics"]["peak_yield"] = {"values": [0.40, 0.42, 0.46, 0.44], "trials": [0, 1, 2, 3]}
     del cells[1]["metrics"]["pick_value"]
     mixed = pv.from_cells(cells, rec.protocol)
-    assert pv.resolve("{{v:peak_yield @ temperature=350}}", mixed).text.startswith("at least 0.4376 "), \
+    assert pv.resolve("{{v:peak_yield @ temperature=350}}", mixed).text.startswith("at least 0.4375 "), \
         pv.resolve("{{v:peak_yield @ temperature=350}}", mixed).text
     got = pv.resolve("{{v:peak_yield @ temperature=each | range}}", mixed)
-    assert got.text == ("0.4376 to 0.4500 (at least, in 1 of the 2 settings; in 1 of the 2 settings, the candidate picked "
+    assert got.text == ("0.4375 to 0.4500 (at least, in 1 of the 2 settings; in 1 of the 2 settings, the candidate picked "
                         "on a separate sample)"), got.text
     assert "in each setting" not in got.text
     # a setting of one candidate is neither a bound nor a pick from several: only the bound setting is counted
@@ -1711,7 +1711,7 @@ def test_a_range_over_split_picks_says_the_candidates_that_returned_no_selection
     cells[1]["metrics"]["peak_yield"] = {"values": [0.40, 0.42, 0.46, 0.44], "trials": [0, 1, 2, 3]}
     del cells[1]["metrics"]["pick_value"]
     got = pv.resolve("{{v:peak_yield @ temperature=each | range}}", pv.from_cells(cells, rec.protocol))
-    assert got.text == ("0.4376 to 0.4500 (at least, in 1 of the 2 settings; in 1 of the 2 settings, the candidate picked "
+    assert got.text == ("0.4375 to 0.4500 (at least, in 1 of the 2 settings; in 1 of the 2 settings, the candidate picked "
                         "on a separate sample; in that setting, 1 of the 4 judged candidates returned no selection "
                         "value)"), got.text
 
@@ -1729,3 +1729,87 @@ def test_a_range_over_counted_picks_says_the_candidates_that_returned_no_selecti
     # a count reads no error, so every candidate is counted (never "judged"), as its plain key counts them
     assert got.text.startswith("0 to 0 (in each setting, the candidate picked on `pick_score`; 2 of the 6 candidates "
                                "returned no selection value; higher, "), got.text
+
+
+# --- a one-sided bound is printed on its own safe side -------------------------------------------------------------------
+
+def _mugs_records() -> pv.Records:
+    # The glaze yield of a set of mugs, the largest over four runs at each of two kilns. At kiln 1 no run returns a
+    # selection value, so its value is "at least" a bound over its four candidates, whose nearest four figures would
+    # claim more than the bound; at kiln 2 every run does, so its value is a picked candidate's own. ``loss`` beside it
+    # is a plain result.
+    trials = [0, 1, 2, 3]
+    cells = []
+    for kiln, values, error in ((1, [0.98714, 0.99024, 0.98604, 0.98554], 0.0011), (2, [0.41, 0.45, 0.43, 0.44], 0.01)):
+        metrics = {"glaze_yield": {"values": values, "trials": trials},
+                   "glaze_yield_error": {"values": [error] * 4, "trials": trials},
+                   "glaze_yield_design_steps": {"values": [3.0, 4.0, 5.0, 6.0], "trials": trials},
+                   "loss": {"values": [0.2 * kiln, 0.21 * kiln, 0.19 * kiln, 0.2 * kiln + 0.03], "trials": trials}}
+        if kiln == 2:
+            metrics["pick_value"] = {"values": [1, 3, 2, 0], "trials": trials}
+        cells.append({"cell": {"kiln": kiln}, "key": f"kiln={kiln}", "metrics": metrics})
+    spec = {"id": "glaze_yield", "kind": "largest", "over": ["run"], "estimand": "e", "unit": "u", "select_by": "pick_value"}
+    return pv.from_cells(cells, {"grid": {"kiln": [1, 2]},
+                                 "metrics": [spec, {"id": "loss", "kind": "mean", "estimand": "e", "unit": "u"}]})
+
+
+def test_an_at_least_bound_is_printed_never_above_itself_in_every_key_that_prints_it() -> None:
+    from core import extremes
+
+    rec = _mugs_records()
+    groups = extremes.compute({"cells": rec.cells}, rec.protocol)["glaze_yield"]["groups"]
+    bound = groups["kiln=1"]["bound"]
+    assert groups["kiln=1"]["how"] == "at_least" and f"{bound:.4g}" == "0.9878" and bound < 0.9878, bound
+    plain = pv.resolve("{{v:glaze_yield @ kiln=1}}", rec)
+    assert plain.text == "at least 0.9877 (the largest of 4 candidates judged together)", plain.text
+    assert plain.numbers == [bound], "the record's own bound is what the reader checks"
+    assert pv.resolve("{{v:glaze_yield @ kiln=1 | %}}", rec).text == ("at least 98.77% (the largest of 4 candidates "
+                                                                       "judged together)")
+    # over both kilns: the head and the not-shown-below tail print the same bound, on its safe side
+    over = pv.resolve("{{v:glaze_yield @ kiln=all}}", rec)
+    assert over.text == ("at least 0.9874 (the largest of 8 candidates judged together over the settings; from the "
+                         "candidate at kiln = 1, which gives 0.9902; 4 of the 8 candidates are not shown to fall below "
+                         "0.9874)"), over.text
+    assert pv.resolve("{{v:glaze_yield @ kiln=each | max}}", rec).text == over.text
+    # the value sheet says the key as the paper prints it
+    line = next(ln for ln in pv.sheet(rec).splitlines() if ln.startswith("- {{v:glaze_yield @ kiln=1}} -> "))
+    assert line == "- {{v:glaze_yield @ kiln=1}} -> " + plain.text, line
+
+
+def test_a_range_rounds_only_its_bound_end_outward_and_leaves_points_and_plain_results_alone() -> None:
+    rec = _mugs_records()
+    # kiln 2's end is a picked candidate's own value (a point), kiln 1's end a bound
+    got = pv.resolve("{{v:glaze_yield @ kiln=each | range}}", rec)
+    assert got.text == ("0.4500 to 0.9877 (at least, in 1 of the 2 settings; in 1 of the 2 settings, the candidate "
+                        "picked on a separate sample)"), got.text
+    assert pv.resolve("{{v:glaze_yield @ kiln=each | range | %}}", rec).text.startswith("45.00% to 98.77% ("), \
+        pv.resolve("{{v:glaze_yield @ kiln=each | range | %}}", rec).text
+    # a split pick and a plain result's interval print as before
+    assert pv.resolve("{{v:glaze_yield @ kiln=2}}", rec).text == ("0.450 (95% CI 0.430 to 0.470) (the candidate picked on "
+                                                                   "a separate sample, one of 4 candidates)")
+    assert pv.resolve("{{v:loss:mean_ci @ kiln=1}}", rec).text == "0.208 (95% CI 0.180 to 0.235; 4 trials)"
+
+
+def _tied_range(order: tuple[str, ...], third: bool = False) -> pv.Records:
+    # The mugs record with kiln 2's picked value set equal to kiln 1's bound, so the two settings tie at a range end; the
+    # groups are put in ``order``. ``third`` adds a kiln 3 whose picked value is lower, so the tie is at one end only.
+    rec = _mugs_records()
+    entry = rec.extremes()["glaze_yield"]
+    groups = entry["groups"]
+    groups["kiln=2"] = {**groups["kiln=2"], "value": groups["kiln=1"]["bound"]}
+    if third:
+        groups["kiln=3"] = {**groups["kiln=2"], "value": 0.45, "where": {"kiln": 3}}
+    entry["groups"] = {k: groups[k] for k in order}
+    return rec
+
+
+@pytest.mark.parametrize("order", [("kiln=1", "kiln=2"), ("kiln=2", "kiln=1")])
+def test_a_range_end_a_bound_and_a_point_tie_at_is_rounded_as_the_bound_in_any_order(order) -> None:
+    got = pv.resolve("{{v:glaze_yield @ kiln=each | range}}", _tied_range(order))
+    assert got.text.startswith("0.9877 to 0.9877 ("), got.text
+
+
+@pytest.mark.parametrize("order", [("kiln=1", "kiln=2", "kiln=3"), ("kiln=3", "kiln=2", "kiln=1")])
+def test_a_range_tied_at_one_end_rounds_only_that_end_as_the_bound(order) -> None:
+    got = pv.resolve("{{v:glaze_yield @ kiln=each | range}}", _tied_range(order, third=True))
+    assert got.text.startswith("0.4500 to 0.9877 ("), got.text

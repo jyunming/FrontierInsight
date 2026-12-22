@@ -373,8 +373,8 @@ def extreme_rows(extremes: dict[str, Any]) -> list[dict[str, Any]]:
             elif g.get("how") == "count":  # its value, with how many runs gave it in the method words: no interval
                 pass
             elif g.get("how") in ("at_least", "at_most"):
-                word = "at least" if g["how"] == "at_least" else "at most"
-                row.update(bound=g["bound"], shown=f"{word} {_num(g['bound'])} (point {_num(g['value'])})")
+                row.update(bound=g["bound"], shown=f"{_extremes.bound_text(g['how'], g['bound'], lambda x, d: _num(x), 6)}"
+                                                   f" (point {_num(g['value'])})")
             else:
                 row.update(status=f"no value: {g.get('why') or 'no candidate'}", n=runs)
             out.append(row)

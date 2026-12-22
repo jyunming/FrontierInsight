@@ -63,6 +63,7 @@ from __future__ import annotations
 import json
 import math
 import os
+from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
 from pathlib import Path
 from statistics import NormalDist
 
@@ -449,7 +450,8 @@ def point_words(entry, number=None, where=None, design=None):
     near = len(entry.get("not_separated") or [])
     tail = (f"; {_how_many(near + 1, len(judged))} are not shown to "
             f"{'fall below' if entry.get('kind', 'largest') == 'largest' else 'rise above'} "
-            f"{number(entry['bound'], POINT_DIGITS)}") if near and _finite(entry.get("bound")) else ""
+            f"{number(outward(entry['bound'], POINT_DIGITS, entry.get('how')), POINT_DIGITS)}"
+            if near and _finite(entry.get("bound")) else "")
     # only a candidate at another place can be mistaken for the one named: one at the same settings is at that place too
     elsewhere = [c for c in judged if _finite(c.get("value"))
                  and not all(a in (c.get("at") or {}) and _same(c["at"][a], v) for a, v in at.items())]
@@ -590,14 +592,14 @@ def says(entry, ident="", digits=4):
             text += "; " + unrecorded_words(entry)
         return text
     bound = entry.get("bound")
-    bound_text = f(bound)
+    shown = f(outward(bound, digits, entry["how"])) if _finite(bound) else f(bound)
     bound_word = "at least" if entry["how"] == "at_least" else "at most"
     if entry["m"] == 1:
         how = "one candidate judged, no selection" if entry.get("unrecorded") else "one candidate, no selection"
     else:
         said = point_words(entry)
         if said:  # its bound as the words beside it print it
-            bound_text = _sig(bound, POINT_DIGITS) if _finite(bound) else f(bound)
+            shown = _sig(outward(bound, POINT_DIGITS, entry["how"]), POINT_DIGITS) if _finite(bound) else f(bound)
         how = (f"the {entry['kind']} of {entry['m']} candidates judged together; {said}; the candidate it comes from was "
                "picked on the same data" if said else
                f"the {entry['kind']} of {entry['m']} candidates judged together; its point {f(entry['value'])} was picked "
@@ -605,7 +607,7 @@ def says(entry, ident="", digits=4):
                                      if entry.get("not_separated") else ""))
     if unrecorded_words(entry):
         how += "; " + unrecorded_words(entry)
-    return f"{name}{bound_word} {bound_text} ({how})"
+    return f"{name}{bound_word} {shown} ({how})"
 
 
 def compute(summary, protocol):
@@ -790,6 +792,44 @@ def read(path=None):
     except (OSError, ValueError):
         return {}
     return data.get("metrics") if isinstance(data, dict) and isinstance(data.get("metrics"), dict) else {}
+
+
+#: How far (as a share of the bound) a bound may lie past its nearest rounding and still be printed at it: float round-off
+#: of a sum or a difference (a few units in the last place, about 2e-16 each), never a real shortfall of the bound.
+ROUND_OFF = Decimal("1e-14")
+
+
+def outward(x, digits=POINT_DIGITS, how=None, scale=1.0):
+    """``x * scale`` rounded to ``digits`` significant figures so that a printed one-sided bound never claims more than the
+    bound: an "at least" (``how: at_least``) toward minus infinity, an "at most" (``at_most``) toward plus infinity, in
+    decimal (a float floor would print 0.3 as 0.2999). A bound within float round-off of its nearest rounding (1e-14 of it,
+    :data:`ROUND_OFF`: 0.8999999999999984 is 0.9) keeps it. Any other ``how`` (a point, a two-sided interval) is the
+    nearest. Returns a float that prints at ``digits`` figures exactly; ``x * scale`` itself when its rounding leaves the
+    floats (the largest float rounded up), so the reader prints it as before."""
+    d = Decimal(repr(float(x))) * Decimal(repr(float(scale))) if scale != 1.0 else Decimal(repr(float(x)))
+    v = float(d)
+    if v == 0 or not math.isfinite(v):
+        return v
+    near = float(f"{v:.{digits - 1}e}")
+    if how not in ("at_least", "at_most"):
+        return near if math.isfinite(near) else v
+    if math.isfinite(near) and (abs(Decimal(repr(near)) - d) <= ROUND_OFF * abs(d)
+                                or (how == "at_least" and near <= v) or (how == "at_most" and near >= v)):
+        return near
+    mode = ROUND_FLOOR if how == "at_least" else ROUND_CEILING
+    exp = d.adjusted()
+    q = d.quantize(Decimal(1).scaleb(exp - (digits - 1)), rounding=mode)
+    if q != 0 and q.adjusted() != exp:  # 0.99996 up is 1.000: the place is that of the rounded number
+        q = d.quantize(Decimal(1).scaleb(q.adjusted() - (digits - 1)), rounding=mode)
+    return float(q) if math.isfinite(float(q)) else v
+
+
+def bound_text(how, bound, number=None, digits=POINT_DIGITS, scale=1.0):
+    """The one text of a one-sided bound every reader prints: "at least 0.7321" / "at most 1.020", rounded outward
+    (:func:`outward`); ``number(x, digits)`` is the reader's own style of a number (:func:`_sig` by default)."""
+    number = number or _sig
+    word = "at least" if how == "at_least" else "at most"
+    return f"{word} {number(outward(bound, digits, how, scale), digits)}"
 
 
 # ---- drawing ---------------------------------------------------------------------------------------------------------
