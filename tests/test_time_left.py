@@ -239,6 +239,7 @@ def _commissioned(timeout_s: float, step: str | None, spent_s: float | None, *, 
 
     eng = _fake(timeout_s, step, spent_s)
     eng.config.commission = commission
+    eng.quest_root = Path("no such folder")  # no earlier trace can be read there: the time since the first start counts
     eng._commission_data = lambda: {"limits": {"hours": hours, "model_calls": 100}}
     events = [] if study_spent_s is None else [
         {"kind": "quest_started", "ts": datetime.fromtimestamp(time.time() - study_spent_s, timezone.utc).isoformat()},
@@ -266,6 +267,33 @@ def test_a_commission_s_hours_cover_the_whole_study_and_keep_time_for_the_analys
     # the hour spent: nothing is left for the run, never a negative time
     gone = _commissioned(2674.0, "compute", 100.0, hours=1, study_spent_s=3500.0)
     assert RunChecksMixin._time_left_s(gone) == 0.0  # type: ignore[arg-type]
+
+
+def test_the_wait_between_two_steps_does_not_use_the_commission_s_hours(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A design step that took 900 s, then a compute step started eleven hours later that has run for 1000 s so far."""
+    from datetime import datetime, timezone
+
+    from core import rerun_from
+
+    eng = _commissioned(90000.0, "compute", 1000.0, hours=12, study_spent_s=None)
+    now = time.time()
+
+    def event(kind: str, ago_s: float, **more: Any) -> dict[str, Any]:
+        return {"kind": kind, "ts": datetime.fromtimestamp(now - ago_s, timezone.utc).isoformat(), **more}
+
+    design = {"_trace": ".fi/earlier/design/audit.jsonl"}
+    events = [event("quest_started", 41500.0, **design), event("step_receipt", 40600.0, **design),
+              event("quest_started", 1000.0), event("node_completed", 500.0)]
+    renamed = [*events[:2], event("title_changed", 2000.0, **design), *events[2:]]  # long after the step ended
+    unread: list[str] = []
+    monkeypatch.setattr(rerun_from, "unread_steps", lambda root, step: unread)
+    for given in (events, renamed):
+        eng._chain_events = lambda given=given: given
+        left = RunChecksMixin._study_left_s(eng)  # type: ignore[arg-type]
+        assert left is not None and 12 * 3600.0 - 1900.0 - 5.0 <= left <= 12 * 3600.0 - 1900.0 + 0.01
+    unread.append("design")  # a trace that cannot be read: its hours are never taken as unused
+    left = RunChecksMixin._study_left_s(eng)  # type: ignore[arg-type]
+    assert left is not None and 12 * 3600.0 - 41500.0 - 5.0 <= left <= 12 * 3600.0 - 41500.0 + 0.01
 
 
 def test_without_a_commission_s_hours_or_a_recorded_start_the_limit_is_as_before() -> None:

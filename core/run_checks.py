@@ -2280,32 +2280,48 @@ class RunChecksMixin:
         return factor
 
     def _study_left_s(self) -> float | None:
-        """What is left of the commission's ``limits.hours`` for the whole study, counted from the start of its first step
-        (the first ``quest_started`` of the chain's traces, this folder's included), or ``None`` (no commission, no hours,
-        no start in the traces). The hours cover everything the study does, the analysis and the paper too."""
+        """What is left of the commission's ``limits.hours`` for the whole study, or ``None`` (no commission, no hours, no
+        start in the traces). The hours cover everything the study does, the analysis and the paper too. Used is the time
+        each step of the chain ran: an earlier step from its first ``quest_started`` to its receipt (without one, to its
+        trace's last event), this folder's from its first start to now. The wait between two steps is not the study's: a
+        compute step run again hours after its design step had one second left of twelve hours. With an earlier step whose
+        trace cannot be read, all the time since the first start known counts, so its hours are never taken as unused."""
         if not getattr(self.config, "commission", None):  # type: ignore[attr-defined]
             return None
         from datetime import datetime
 
         from . import commission as _commission
+        from . import rerun_from as _rerun_from
 
         try:
             limits = self._commission_data().get("limits")  # type: ignore[attr-defined]
             hours = limits.get("hours") if isinstance(limits, dict) else None
             if not _commission.hours_ok(hours):
                 return None
-            starts = []
+            starts: dict[str, float] = {}  # each step's trace ("": this folder's own) -> its first start
+            ends: dict[str, float] = {}
+            receipts: dict[str, float] = {}
             for event in self._chain_events():  # type: ignore[attr-defined]
-                if event.get("kind") == "quest_started" and isinstance(event.get("ts"), str):
-                    try:
-                        starts.append(datetime.fromisoformat(event["ts"]).timestamp())
-                    except ValueError:
-                        continue
+                try:
+                    at = datetime.fromisoformat(str(event.get("ts") or "")).timestamp()
+                except ValueError:
+                    continue
+                trace = str(event.get("_trace") or "")
+                ends[trace] = max(at, ends.get(trace, at))
+                if event.get("kind") == "step_receipt":  # a title changed later is an event of its trace too
+                    receipts[trace] = at
+                if event.get("kind") == "quest_started":
+                    starts[trace] = min(at, starts.get(trace, at))
+            step = getattr(getattr(self.config, "step", None), "name", None)  # type: ignore[attr-defined]
+            unread = bool(step) and bool(_rerun_from.unread_steps(self.quest_root, step))  # type: ignore[attr-defined]
         except Exception:  # noqa: BLE001 -- an unreadable record leaves the step's own limit, as before
             return None
         if not starts:
             return None
-        return float(hours) * 3600.0 - max(0.0, time.time() - min(starts))
+        now = time.time()
+        used = (max(0.0, now - min(starts.values())) if unread else
+                sum(max(0.0, (receipts.get(trace, ends[trace]) if trace else now) - at) for trace, at in starts.items()))
+        return float(hours) * 3600.0 - used
 
     def _time_left_s(self) -> float:
         """The time the study's run may still take: ``execution.timeout_s``, less, in a commission's compute step, what this
