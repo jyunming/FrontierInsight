@@ -156,3 +156,25 @@ def test_a_zero_one_largest_is_a_count_in_the_results_table_with_no_interval(tmp
     assert [(r["mean"], r["ci_lower"], r["ci_upper"]) for r in flat] == [(0.0, None, None), (0.0, None, None)]
     for caption in (table.caption, table.paper_caption):
         assert "at least" not in caption and "interval" not in caption and "recorded error" not in caption, caption
+
+
+def test_a_bound_row_of_a_declared_largest_prints_its_bound_on_its_safe_side(tmp_path) -> None:
+    import json
+
+    # Two runs of a mug glaze at different designs: the bound over the two (0.61565...) would print 0.6157 at the nearest
+    # four figures, above the bound; the point is printed as it is
+    out = []
+    for kind, values in (("largest", (0.6234966, 0.58)), ("smallest", (0.6078033, 0.65))):
+        root = tmp_path / kind
+        cells = [{"cell": {"kiln": 1}, "key": "kiln=1", "planned": 2, "ok": 2, "failed": 0,
+                  "metrics": {"glaze_yield": {"values": list(values), "trials": [0, 1]},
+                              "glaze_yield_error": {"values": [0.004, 0.004], "trials": [0, 1]},
+                              "glaze_yield_design_steps": {"values": [3.0, 7.0], "trials": [0, 1]}}}]
+        (root / "raw").mkdir(parents=True)
+        (root / "raw" / "trials.json").write_text(json.dumps({"cells": cells}), encoding="utf-8")
+        protocol = {"grid": {"kiln": [1]},
+                    "metrics": [{"id": "glaze_yield", "kind": kind, "over": ["run"], "estimand": "e", "unit": "u"}]}
+        _rows, built = rbs.from_quest(root, protocol)
+        (table,) = [t for t in built.tables if t.value == "glaze_yield"]
+        out.append(dict(zip(table.columns, table.rows[0]))["glaze_yield"])
+    assert out == ["at least 0.6156 (point 0.6235)", "at most 0.6157 (point 0.6078)"], out

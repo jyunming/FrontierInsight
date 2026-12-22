@@ -3,6 +3,7 @@ yield of a process over its recipes, at a few temperatures."""
 
 import json
 import math
+import sys
 from statistics import NormalDist
 
 import pytest
@@ -387,7 +388,7 @@ def test_a_point_printed_like_a_candidate_elsewhere_names_no_place_and_says_how_
     three = _union([({"temperature": t}, [v], [1e-7], None) for t, v in ((300, 1.0), (350, 1.0), (400, 0.9))],
                    {"temperature": [300, 350, 400]})
     words = ("2 of the 3 candidates give 1.000 to four significant figures; 2 of the 3 candidates are not shown to fall "
-             "below 1.000")
+             "below 0.9999")
     assert extremes.point_words(three) == words
     assert words in extremes.says(three) and "temperature" not in extremes.says(three)
     # two methods, four runs each, equal at four significant figures: no method is named
@@ -430,7 +431,7 @@ def test_a_split_pick_one_candidate_and_no_value_have_no_point_words():
     single = _one_group(_protocol(), [_cell({"temperature": 300}, {"peak_yield": _metric([3.0]),
                                                                      "peak_yield_error": _metric([0.1])})])
     assert single["m"] == 1 and extremes.point_words(single) == ""
-    assert extremes.says(single) == "at least 2.836 (one candidate, no selection)"
+    assert extremes.says(single) == "at least 2.835 (one candidate, no selection)"
     none = _one_group(_protocol(), [_cell({"temperature": 300}, {"peak_yield": _metric([7.5, 7.5])})])
     assert none["how"] is None and extremes.point_words(none) == ""
     # an entry over several candidates with no point recorded (written by hand, or read in part) says what it said before
@@ -807,3 +808,95 @@ def test_says_of_a_split_pick_counts_its_candidates_as_pick_words_does():
     pooled = _picked([0.2, 0.4, 0.9, 0.3], designs=(3.0, 3.0, 3.0, 3.0))
     assert pooled["m"] == 1 and "one of" not in extremes.says(pooled)
     assert ": the candidate picked on a separate sample, at " in extremes.says(pooled), extremes.says(pooled)
+
+
+# ---- a one-sided bound is printed on its own safe side (outward, bound_text) --------------------------------------------
+
+@pytest.mark.parametrize("how, bound, text", [
+    # a yield bound whose nearest four figures would claim more than the bound
+    ("at_least", 0.7321568, "at least 0.7321"),
+    ("at_most", 0.7321432, "at most 0.7322"),
+    # a negative bound: an at least toward minus infinity, an at most toward plus infinity
+    ("at_least", -0.7321432, "at least -0.7322"),
+    ("at_most", -0.7321568, "at most -0.7321"),
+    # across a power of ten
+    ("at_least", 0.99996, "at least 0.9999"),
+    ("at_most", 9.99912, "at most 10.00"),
+    # in e-notation
+    ("at_least", 1.23456e-6, "at least 1.234e-06"),
+    ("at_most", 1.23446e-6, "at most 1.235e-06"),
+])
+def test_a_one_sided_bound_is_never_printed_past_itself(how, bound, text):
+    assert extremes.bound_text(how, bound) == text
+    shown = float(text.split()[-1])
+    assert shown <= bound if how == "at_least" else shown >= bound
+    # the nearest rounding these cases replace claims more than the bound
+    near = float(f"{bound:.3e}")
+    assert near > bound if how == "at_least" else near < bound
+
+
+@pytest.mark.parametrize("how, bound, text", [
+    # the nearest already on the safe side, or the bound exact at the printed figures: the nearest
+    ("at_least", 0.7321432, "at least 0.7321"),
+    ("at_most", 0.7321568, "at most 0.7322"),
+    ("at_most", 0.99996, "at most 1.000"),
+    ("at_least", 0.3, "at least 0.3000"),
+    ("at_most", 12345.6, "at most 12350"),
+    ("at_least", 0.0, "at least 0"),
+    # a bound off its printed figures by float round-off alone (within 1e-14 of them) keeps the nearest
+    ("at_least", 0.8999999999999984, "at least 0.9000"),
+    ("at_most", 0.1 + 0.2, "at most 0.3000"),
+])
+def test_a_bound_the_nearest_rounding_already_holds_keeps_it(how, bound, text):
+    assert extremes.bound_text(how, bound) == text
+
+
+def test_outward_rounds_a_point_or_an_interval_end_to_the_nearest():
+    for how in (None, "split", "count"):
+        assert extremes.outward(0.7321568, 4, how) == 0.7322
+        assert extremes.outward(0.7321432, 4, how) == 0.7321
+    # a percent is shifted in decimal before it is rounded: 73.21568% at least is 73.21%
+    assert extremes.outward(0.007321568, 4, "at_least", 100.0) == 0.7321
+    assert extremes.outward(0.7321568, 4, "at_least", 100.0) == 73.21
+    assert extremes.outward(0.7321432, 6, "at_most") == 0.732144
+    assert extremes.bound_text("at_least", 0.7321568, number=lambda x, digits: f"{x:.6g}", digits=6) == "at least 0.732156"
+    assert math.isnan(extremes.outward(float("nan"), 4, "at_least"))
+
+
+def test_says_prints_a_bound_on_its_safe_side_in_both_its_forms():
+    # one candidate: the bound at its own digits
+    one = {"how": "at_least", "kind": "largest", "m": 1, "value": 0.7512, "bound": 0.7321568, "unrecorded": []}
+    assert extremes.says(one) == "at least 0.7321 (one candidate, no selection)"
+    assert extremes.says({**one, "how": "at_most", "kind": "smallest", "bound": 0.7321432}).startswith("at most 0.7322 (")
+    # with the point's words beside it, the head and the tail print the same bound
+    two = {"how": "at_least", "kind": "largest", "m": 2, "value": 0.7512, "bound": 0.7321568,
+           "winner": {"at": {"temperature": 300}, "value": 0.7512, "se": 0.004},
+           "candidates": [{"at": {"temperature": 300}, "value": 0.7512, "se": 0.004},
+                          {"at": {"temperature": 350}, "value": 0.7404, "se": 0.004}],
+           "not_separated": [{"at": {"temperature": 350}}], "unrecorded": []}
+    assert extremes.point_words(two) == ("from the candidate at temperature = 300, which gives 0.7512; both candidates are "
+                                         "not shown to fall below 0.7321")
+    assert extremes.says(two).startswith("at least 0.7321 (the largest of 2 candidates judged together; from the candidate"), \
+        extremes.says(two)
+    low = {**two, "how": "at_most", "kind": "smallest", "bound": 0.7321432}
+    assert extremes.point_words(low).endswith("not shown to rise above 0.7322")
+    assert extremes.says(low).startswith("at most 0.7322 (")
+
+
+@pytest.mark.parametrize("how, bound, text", [
+    # past its printed figures by more than float round-off (equal to them at 12 significant figures, but not within
+    # 1e-14 of them): rounded outward like any other bound
+    ("at_least", 0.89999999999995, "at least 0.8999"),
+    ("at_most", 1.00000000000005, "at most 1.001"),
+])
+def test_a_bound_past_its_figures_by_more_than_round_off_is_rounded_outward(how, bound, text):
+    assert extremes.bound_text(how, bound) == text
+
+
+def test_a_bound_whose_outward_rounding_overflows_is_printed_as_before():
+    # rounding the largest float up (or a percent of it) at four figures leaves the floats: the bound is printed as it is
+    big = sys.float_info.max
+    assert math.isfinite(extremes.outward(big, 4, "at_most"))
+    assert extremes.bound_text("at_most", big) == "at most " + extremes._sig(big)
+    assert math.isfinite(extremes.outward(-big, 4, "at_least"))
+    assert extremes.outward(big, 4, "at_least") == 1.797e308

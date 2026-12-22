@@ -547,7 +547,7 @@ def _extreme_table(value: str, entry: dict[str, Any], protocol: dict[str, Any] |
         elif count:  # 0 or 1 in every run: its value, and how many runs gave it in "how found"
             shown = _extremes.zero_one_text(g["value"])
         elif g.get("how") in ("at_least", "at_most"):
-            shown = f"{'at least' if g['how'] == 'at_least' else 'at most'} {_sig(g['bound'])} (point {_sig(g['value'])})"
+            shown = f"{_extremes.bound_text(g['how'], g['bound'], _sig)} (point {_sig(g['value'])})"
         else:
             shown = "no value"
         body.append([*(_axis_text(where.get(a, "")) for a in by), str(runs), shown,
