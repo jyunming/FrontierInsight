@@ -1517,6 +1517,7 @@ LAST_PAGE_FEW_LINES = 9
 # Empty stretches shorter than this share of the text area are the space
 # between lines, paragraphs, headings and captions, not an empty page.
 _EMPTY_STRETCH_MIN = 0.05
+_FIGURE_CAPTION_RE = re.compile(r"^Fig(?:ure|\.)?\s*\d+\s*[.:]", re.IGNORECASE)
 
 
 def _empty_share(page: Page) -> float:
@@ -1542,7 +1543,10 @@ def last_page_nearly_empty(doc: Document) -> bool:
     if len(doc.pages) < 2:
         return False
     lines = _last_page_text_lines(doc)
-    has_figure = any(_is_figure_box(box, doc.pages[-1]) for box in doc.pages[-1].images)
+    page = doc.pages[-1]
+    # a vector drawing is no image object of the page: its numbered caption tells of it
+    has_figure = (any(_is_figure_box(box, page) for box in page.images)
+                  or any(_FIGURE_CAPTION_RE.match(line.text.strip()) for line in page.lines))
     return lines <= 2 or (lines <= LAST_PAGE_FEW_LINES and not has_figure)
 
 

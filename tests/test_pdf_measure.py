@@ -576,3 +576,14 @@ def test_a_lone_surrogate_half_becomes_the_replacement_character():
 
     assert _utf16_text("a\ud835b") == "a\ufffdb"
     assert _utf16_text("plain") == "plain"
+
+
+def test_a_vector_figure_on_the_last_page_counts_as_a_figure(tmp_path):
+    # A figure drawn as vector paths is no image object of the page; its numbered caption tells of it.
+    text = "x" * 70
+    page1 = _column(72, 760, 80, 10, text, 14) + _footer(1)
+    tail = _column(72, 760, 700, 10, text, 14)
+    for caption, reported in (("Figure 3. Mean drain time against outlet width.", False), ("Figure 3 shows the drain time.", True)):
+        page2 = [("text", caption, 10, 72, 400, False), *tail, *_footer(2)]
+        report = paper_report(measure_pdf(_pdf(tmp_path, [(*A4, page1), (*A4, page2)])))
+        assert bool([f for f in report["findings"] if f["check"] == "last_page_nearly_empty"]) is reported, caption
