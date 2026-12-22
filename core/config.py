@@ -1629,6 +1629,8 @@ _RESEARCH_PROFILE: dict[str, dict[str, Any]] = {
     "engine": {
         "protocol_check": "block", "oracle_check": "block", "numeric_warnings": "block", "run_manifest_check": "block",
         "cross_check_verify": True,
+        # The paper's claims and citations are read against the record, and a run without results is not written up.
+        "claim_grounding": True, "evidence_gate": True,
         "review_panel": ["methodologist", "statistician", "reproducibility", "devil_advocate"],
         # The hash-chained trace is what a research result's decisions are audited from: it cannot be turned off.
         "audit_trace": True,
@@ -1704,7 +1706,8 @@ class Config(BaseModel):
     # ``_RESEARCH_DEFAULTS``); that one a config may turn off. ``default``: nothing changes.
     rigor_profile: Literal["default", "research"] = "default"
     # What the result is for (explore / research / decision). Kept because it bounds the
-    # evidence: an exploration's result is preliminary, never publication-ready. A config that does not say (one
+    # evidence: an exploration's result is preliminary, never publication-ready. ``research`` and ``decision`` turn
+    # ``rigor_profile: research`` on (``_apply_rigor_profile``). A config that does not say (one
     # written by hand) is an exploration, unless it asks for ``rigor_profile: research``: a quest never reaches
     # "publication-ready" on settings nobody chose for that.
     result_use: Literal["", "explore", "research", "decision"] = ""
@@ -1733,27 +1736,43 @@ class Config(BaseModel):
     @model_validator(mode="before")
     @classmethod
     def _apply_rigor_profile(cls, data: Any) -> Any:
-        """Fill in what ``rigor_profile: research`` sets where the config is silent, and refuse what contradicts it."""
-        if not isinstance(data, dict) or data.get("rigor_profile") != "research":
+        """Fill in what ``rigor_profile: research`` sets where the config is silent, and refuse what contradicts it.
+        ``result_use: research`` or ``decision`` asks for the profile too (``default`` beside it is no other wish)."""
+        if not isinstance(data, dict):
+            return data
+        use = data.get("result_use")
+        asked = "rigor_profile: research"
+        if data.get("rigor_profile") in (None, "default") and use in ("research", "decision"):
+            data = {**data, "rigor_profile": "research"}
+            asked = f"result_use: {use}"
+        if data.get("rigor_profile") != "research":
             return data
         data = dict(data)
         conflicts: list[str] = []
         for section, wanted in _RESEARCH_PROFILE.items():
             block = data.get(section)
-            if isinstance(block, BaseModel):  # built in code: what it holds is what it says
+            if isinstance(block, BaseModel):  # built in code: a value it was given is what it says, one it was not is filled
+                given = block.model_fields_set
+                fill = {k: list(v) if isinstance(v, list) else v for k, v in wanted.items() if k not in given}
+                if fill:
+                    data[section] = block.model_copy(update=fill)
                 for key, value in wanted.items():
+                    if key not in given:
+                        continue
                     have = getattr(block, key, None)
                     if key == "review_panel":
                         missing = [r for r in REQUIRED_REVIEW_ROLES if r not in (have or [])]
                         if missing:
                             conflicts.append(f"{section}.{key} is {have!r}, and the profile needs {', '.join(missing)} on it")
-                    elif have != value:
+                    elif have != value and (key, have) != ("split_analysis", "auto"):
                         conflicts.append(f"{section}.{key} is {have!r}, the profile needs {value!r}")
                 continue
             block = dict(block or {})
             for key, value in wanted.items():
                 if key not in block or block[key] is None:
                     block[key] = list(value) if isinstance(value, list) else value
+                elif (key, block[key]) == ("split_analysis", "auto"):
+                    continue  # two scripts for every simulation, and none for a study with no simulation
                 elif key == "review_panel":
                     missing = [r for r in REQUIRED_REVIEW_ROLES if r not in (block[key] or [])]
                     if missing:
@@ -1763,8 +1782,8 @@ class Config(BaseModel):
             data[section] = block
         if conflicts:
             raise ValueError(
-                "rigor_profile: research cannot be combined with " + "; ".join(conflicts)
-                + ". Remove those lines, or use the default profile."
+                f"{asked} cannot be combined with " + "; ".join(conflicts) + ". Remove those lines, or use "
+                + ("the default profile." if asked.startswith("rigor") else "result_use: explore (a preliminary result).")
             )
         for section, wanted in _RESEARCH_DEFAULTS.items():
             block = data.get(section)

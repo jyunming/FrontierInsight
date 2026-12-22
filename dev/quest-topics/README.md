@@ -18,15 +18,18 @@ They exist to test FI on more than one kind of science; none is tied to an indus
 
 Run one with `python launch.py --config dev/quest-topics/<name>.yaml`. Before the first run, set the model in the
 `provider:` block of the file. The files ship with `openai`, which needs an `OPENAI_API_KEY` environment variable;
-`docs/PROVIDERS.md` lists the other choices and what each one needs. Each run pauses for nothing (no paper or
-review prompts) and does not write its result back to the knowledge store, so repeat runs stay independent.
+`docs/PROVIDERS.md` lists the other choices and what each one needs. The files say `result_use: research`, which turns
+the strict checks on: a run stops once for you to read the plan, and its reviewers must not all use one model
+(`provider.node_models`, key `review_panel.<reviewer>`). For a run that stops for nothing, say `result_use: explore`;
+its result is then marked preliminary. No run writes its result back to the knowledge store, so repeat runs stay
+independent.
 
 Checking a run: every topic states its reference answer in the text, and a run should draw it in the figures. The
 paper's own citations are whatever the model found; a run is asked to cite only what it has actually read.
 
 Keep new topics field-neutral and, for a simulation, under 60 seconds of CPU. `tests/test_quest_topics.py` checks
-that each file loads, states a 4-page limit, has the SCOPE and GOALS sections and a unique title, and stays
-unattended.
+that each file loads, states a 4-page limit, has the SCOPE and GOALS sections and a unique title, and asks
+for nobody but the one reading of its plan.
 
 `answers/` holds the self-benchmark's fixed answers (`<topic>.answer.json`: the metric ids and the setting the
 answer is read at, the expected values with their tolerance and source); `dev/evaluation/bench/README.md` explains

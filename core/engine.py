@@ -162,6 +162,7 @@ from .engine_write import WriteStageMixin
 from .engine_review import ReviewStageMixin
 from . import agent_runners as _agent_runners
 from . import commission as _commission
+from . import quest_title as _quest_title
 
 
 class _StepGraph(StateGraph):
@@ -707,6 +708,9 @@ class Engine(IdeasStageMixin, PlanStageMixin, DataStageMixin, CodeStageMixin, Im
                     else:
                         payload = initial
                         if self._step() is not None and (seeded := await self._step_seed()) is not None:
+                            given = (self.config.title or "").strip()
+                            if given and not _quest_title.is_run_name(given):  # this step's own title over the earlier step's
+                                seeded[0].update(title=given, title_confirmed=True)
                             if seeded[1]:  # a step that does not start the graph: its state is written as the node before it finished
                                 await graph.aupdate_state(run_config, {**initial, **seeded[0]}, as_node=seeded[1])
                                 payload = None

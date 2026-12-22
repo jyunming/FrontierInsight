@@ -4,9 +4,9 @@ commission: commission.yaml
 
 title: bootstrap-ci-coverage-small-samples
 
-# What the result is for (explore, research or decision). Left out, a quest is an exploration and its paper
-# is marked preliminary.
-result_use: research
+# What the result is for: explore (one run, its paper is marked preliminary), research or decision (the strict
+# checks are on, you read the plan before it runs, and the reviewers must not all run on one model).
+result_use: explore
 
 provider:
   name: ollama

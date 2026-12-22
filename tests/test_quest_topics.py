@@ -31,8 +31,9 @@ def test_no_topic_is_tied_to_one_industry(path: Path) -> None:
 
 
 @pytest.mark.parametrize("path", TOPICS, ids=lambda p: p.stem)
-def test_each_topic_runs_unattended_and_stays_independent(path: Path) -> None:
+def test_each_topic_stops_only_for_its_plan_and_stays_independent(path: Path) -> None:
     cfg = Config.from_yaml(path)
+    assert cfg.pauses.plan == "ask"
     assert cfg.pauses.papers is False
     assert cfg.pauses.review == "off"
     assert cfg.knowledge.write_back_quests is False
