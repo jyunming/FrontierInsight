@@ -110,8 +110,8 @@ def _panel_words(ax: Any) -> str:
 
 
 def _boxes(record: Any, skip: set[int] | None = None) -> list[dict[str, Any]]:
-    """The distinct panels of a figure record: ``place`` (x, y, width, height in figure coordinates, y up) and a name.
-    A twin axis shares its panel's box and is one panel; a small box inside another (an inset) is not a panel."""
+    """The distinct panels of a figure record: ``place`` (x, y, width, height in figure coordinates, y up), a name and
+    ``axes``, the positions in the record of the axes drawn there. A twin axis shares its panel's box and is one panel; a small box inside another (an inset) is not a panel."""
     panels: list[dict[str, Any]] = []
     for k, ax in enumerate((record.get("axes") if isinstance(record, dict) else None) or []):
         if skip and k in skip:
@@ -119,9 +119,11 @@ def _boxes(record: Any, skip: set[int] | None = None) -> list[dict[str, Any]]:
         place = ax.get("place") if isinstance(ax, dict) else None
         if not (isinstance(place, list) and len(place) == 4 and all(_num(v) for v in place)):
             continue
-        if any(all(abs(a - b) < _SAME for a, b in zip(place, p["place"])) for p in panels):
+        twin = next((p for p in panels if all(abs(a - b) < _SAME for a, b in zip(place, p["place"]))), None)
+        if twin is not None:
+            twin["axes"].append(k)
             continue
-        panels.append({"place": [float(v) for v in place], "name": _panel_words(ax)})
+        panels.append({"place": [float(v) for v in place], "name": _panel_words(ax), "axes": [k]})
     insets = []
     for p in panels:
         x, y, w, h = p["place"]
@@ -145,8 +147,8 @@ def _skipped_panels(record: Any, lines_data: Any) -> set[int]:
 
 
 def layout(record: Any, lines_data: Any = None) -> dict[str, Any] | None:
-    """``{"panels", "arrangement", "rows", "cols", "names"}`` of a figure record, the panels in reading order (top row
-    first, left to right); ``arrangement`` is ``single``, ``side_by_side`` (one row), ``stacked`` (one column) or
+    """``{"panels", "arrangement", "rows", "cols", "names", "axes"}`` of a figure record, the panels in reading order (top
+    row first, left to right), ``axes`` the positions in the record of the axes of each; ``arrangement`` is ``single``, ``side_by_side`` (one row), ``stacked`` (one column) or
     ``grid``. ``None`` when the record holds no panel boxes (an old record), so nothing is said."""
     panels = _boxes(record, _skipped_panels(record, lines_data))
     if not panels:
@@ -179,7 +181,32 @@ def layout(record: Any, lines_data: Any = None) -> dict[str, Any] | None:
     elif arrangement == "stacked":
         order = sorted(panels, key=lambda p: -(p["y0"] + p["y1"]))
     return {"panels": n, "arrangement": arrangement, "rows": len(rows), "cols": len(cols),
-            "names": [p["name"] for p in order]}
+            "names": [p["name"] for p in order], "axes": [p["axes"] for p in order]}
+
+
+_ROW_WORDS = {2: ("top", "bottom"), 3: ("top", "middle", "bottom")}
+_COL_WORDS = {2: ("left", "right"), 3: ("left", "centre", "right")}
+
+
+def _place_words(got: dict[str, Any]) -> list[str]:
+    """The words for each panel's place, in reading order ("left"; "top right"), for a full layout of up to three rows and
+    three columns; [] for any other, whose panels are counted."""
+    rows, cols = got["rows"], got["cols"]
+    if got["panels"] < 2 or got["panels"] != rows * cols or max(rows, cols) > 3:
+        return []
+    return [" ".join(w for w in (_ROW_WORDS[rows][r] if rows > 1 else "", _COL_WORDS[cols][c] if cols > 1 else "") if w)
+            for r in range(rows) for c in range(cols)]
+
+
+def panel_places(record: Any, lines_data: Any = None) -> dict[int, str]:
+    """``{position in the record: "the left panel" / "panel 4"}``: the axes of each panel by the name the layout sentence
+    gives it, so a caption's sentences and its layout sentence name one panel one way. Axes the layout does not count (an
+    inset, one with no box) are not in it."""
+    got = layout(record, lines_data)
+    if got is None:
+        return {}
+    words = _place_words(got)
+    return {k: f"the {words[i]} panel" if words else f"panel {i + 1}" for i, axes in enumerate(got["axes"]) for k in axes}
 
 
 def layout_sentence(record: Any, lines_data: Any = None) -> str:
@@ -195,10 +222,7 @@ def layout_sentence(record: Any, lines_data: Any = None) -> str:
             f"{'is' if blank == 1 else 'are'} left blank") if blank else ""
     if got["arrangement"] == "single":
         return "a single panel" + (f" ({names[0]})" if names[0] else "") + note
-    positions = {
-        "side_by_side": ["left", "centre", "right"] if n == 3 else ["left", "right"] if n == 2 else [],
-        "stacked": ["top", "middle", "bottom"] if n == 3 else ["top", "bottom"] if n == 2 else [],
-    }.get(got["arrangement"], [])
+    positions = _place_words(got)
     if got["arrangement"] == "grid":
         head = f"{count} panels in a grid of {got['rows']} rows by {got['cols']} columns"
         tail = "read left to right, top row first"
@@ -235,7 +259,8 @@ def _panel_label(ax: Any, k: int) -> str:
 
 def geometry_findings(record: Any) -> list[str]:
     """Plain sentences for geometry problems the figure record shows: a legend box not inside the figure, a legend box over
-    another panel, error bars reaching past the panel's data limits. A record without the keys gives ``[]``."""
+    another panel, error bars reaching past the panel's data limits, and a title or axis label that stops at an equals sign.
+    A record without the keys gives ``[]``."""
     axes = record.get("axes") if isinstance(record, dict) else None
     if not isinstance(axes, list):
         return []
@@ -256,6 +281,10 @@ def geometry_findings(record: Any) -> list[str]:
         if not isinstance(ax, dict):
             continue
         name = _panel_label(ax, k)
+        for key, what in (("title", "title"), ("xlabel", "x-axis label"), ("ylabel", "y-axis label")):
+            text = " ".join(str(ax.get(key) or "").split())
+            if text.rstrip("$ ").endswith("="):  # "K =" with nothing after it: the script had no value to write
+                out.append(f'The {what} of {name} stops at "{text[-40:]}": the value after the equals sign is missing.')
         box = _legend_box(ax)
         if box is not None:
             x0, y0, x1, y1 = box
