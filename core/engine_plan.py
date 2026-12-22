@@ -299,6 +299,7 @@ class PlanStageMixin:
             if moved_parts:
                 self._log.warning("[plan] the draft wrote %s beside `protocol`; FI moved %s under it",
                                   ", ".join(f"`{m}`" for m in moved_parts), "it" if len(moved_parts) == 1 else "them")
+            design = self._short_setting_names(design)
         study_repairs = _optim.repair_study_type(design)
         normalized, why = _plan.normalize_design(design)
         repaired_notes: list[str] = list(study_repairs)
@@ -1030,6 +1031,13 @@ class PlanStageMixin:
         if "sub_studies" not in fixed:
             kept.pop("sub_studies", None)
         return {**design, "protocol": kept}
+
+    def _short_setting_names(self, design: Any) -> Any:
+        """The design with each setting under its name alone (:func:`core.plan.short_setting_names`), said in run.log."""
+        kept, short = _plan.short_setting_names(design)
+        for name, head in short.items():
+            self._log.info("[plan] the setting `%s` is called `%s`; the remark is kept beside it", name, head)
+        return kept
 
     def _move_misplaced_parts(self) -> list[str]:
         """A protocol part the plan's model wrote beside ``protocol`` (at the top level of the design block, as the search
@@ -4503,11 +4511,15 @@ class PlanStageMixin:
             if moved_parts:
                 self._log.warning("[design] the redesign wrote %s beside `protocol`; FI moved %s under it",
                                   ", ".join(f"`{m}`" for m in moved_parts), "it" if len(moved_parts) == 1 else "them")
+            if _frozen.load(self.quest_root) is None:  # a frozen plan's names stay: its code and its records use them
+                design = self._short_setting_names(design)
             design = await self._complete_a_drafted_search(state, design, iteration=iteration)
             design = await self._complete_drafted_parts(state, design, iteration=iteration)
             design = self._inherit_plan_parts(state, design, iteration=iteration)
             design = await self._ask_figures_of_a_redesign(state, design)
             design = await self._ask_design_for_the_grid(state, design, iteration=iteration)
+            if _frozen.load(self.quest_root) is None:  # once more: a part asked for above may name a new setting
+                design = self._short_setting_names(design)
             self._check_the_ledger_of_a_redesign(state, design)
         self._stop_if_no_settings_to_vary(state, design)
         self._stop_if_the_search_cannot_start(state, design)

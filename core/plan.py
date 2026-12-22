@@ -123,6 +123,53 @@ def read_hoist(design: Any) -> _reading.Reading:
     return _reading.Reading(kept=out, faults=faults, moved=[_reading.Moved(k, f"protocol.{k}") for k in stray])
 
 
+#: The parts of the protocol (and of its search block) whose keys name a setting.
+_NAMED_SETTINGS = ("grid", "in_each_run", "numerical_settings", "fixed")
+
+
+def short_setting_names(design: Any) -> tuple[Any, dict[str, str]]:
+    """``(design, {name as written: name kept})``: a setting the plan named with a remark (``"dose (up, then down; pH = 7)"``)
+    is kept under its name alone, everywhere the design writes it, and the remark goes to ``protocol.setting_notes``. FI
+    writes a setting's values as ``name=value,name=value`` in its records, and a key of a value placed in the paper is
+    written the same way, so a comma or an equals sign in a name cannot be told from the next setting: the numbers per value
+    of a study named so were in no record, and its figures were empty. A name with neither sign ("dose (mM)"), one whose signs
+    are not in a remark ("low, high"), and one whose short form another quantity of the plan has stay as they are. ``design`` itself is not changed."""
+    protocol = design.get("protocol") if isinstance(design, dict) else None
+    if not isinstance(protocol, dict):
+        return design, {}
+    search = protocol.get("optimisation") if isinstance(protocol.get("optimisation"), dict) else {}
+    blocks = [b[k] for b in (protocol, search) for k in _NAMED_SETTINGS if isinstance(b.get(k), dict)]
+    written = list(dict.fromkeys(str(k) for b in blocks for k in b))
+    taken = set(written) | {str(m.get("id")) for m in protocol.get("metrics") or [] if isinstance(m, dict)}
+    taken |= {str(k) for part in ("constants", "thresholds") if isinstance(protocol.get(part), dict) for k in protocol[part]}
+    short: dict[str, str] = {}
+    for name in written:
+        head = name.split(" (", 1)[0].strip()
+        inside_another = any(name != other and name in other for other in written)  # shortened, it would cut that one too
+        if head and name.endswith(")") and re.search("[,=]", name) and not re.search("[,=]", head) and head not in taken and not inside_another:
+            short[name] = head
+            taken.add(head)
+    if not short:
+        return design, {}
+    longest = sorted(short, key=len, reverse=True)
+
+    def renamed(value: Any) -> Any:
+        if isinstance(value, dict):
+            return {renamed(k): renamed(v) for k, v in value.items()}
+        if isinstance(value, (list, tuple)):
+            return [renamed(v) for v in value]
+        if isinstance(value, str):
+            for name in longest:
+                value = value.replace(name, short[name])
+        return value
+
+    out = renamed(design)
+    notes = {short[n]: n[len(short[n]):].strip() for n in short}
+    earlier = out["protocol"].get("setting_notes")
+    out["protocol"]["setting_notes"] = {**(earlier if isinstance(earlier, dict) else {}), **notes}
+    return out, short
+
+
 _ENTRY_NAME = re.compile(r"entry `([^`]+)`|`protocol\.\w+(?:\.\w+)?` `([^`]+)`")
 _ENTRY_INDEX = re.compile(r"entry (\d+)")
 _PART_KEY = re.compile(r"`protocol\.(\w+)(?:\.(\w+))?`")
