@@ -324,7 +324,7 @@ def test_the_method_words_of_an_at_least_value_over_several_candidates_name_its_
     tie = next(iter(extremes.compute({"cells": tied}, over)["peak_yield"]["groups"].values()))
     assert trial_table.how_words(tie) == ("at least: one-sided bound over 2 candidates judged together (95%); both candidates "
                                           "give 1.000 to four significant figures; both candidates are not shown to fall below "
-                                          "1.000; the candidate it comes from was picked on the same data")
+                                          "0.9999; the candidate it comes from was picked on the same data")
     # no point recorded (an entry read in part): the words written before
     assert trial_table.how_words({"how": "at_least", "m": 2, "unrecorded": [], "winner": None, "value": 1.0}) == (
         "at least: one-sided bound over 2 candidates judged together (95%); its point was picked on the same data")
@@ -421,3 +421,29 @@ def test_how_words_of_a_split_pick_count_all_its_candidates_and_name_the_judged_
     plain = {"how": "split", "m": 3, "select_by": "pick_value", "unrecorded": [], "beyond": []}
     assert trial_table.how_words(plain) == ("the candidate picked on a separate sample (`pick_value`), 95% interval of its "
                                             "own value; 3 candidates")
+
+
+def _glaze_cells(values: tuple[float, float]) -> list[dict[str, Any]]:
+    # Two runs of a mug glaze at different designs, one kiln: the bound over the two lies between six-figure steps
+    return [{"cell": {"kiln": 1}, "key": "kiln=1", "planned": 2, "ok": 2, "failed": 0,
+             "metrics": {"glaze_yield": {"values": list(values), "trials": [0, 1]},
+                         "glaze_yield_error": {"values": [0.004, 0.004], "trials": [0, 1]},
+                         "glaze_yield_design_steps": {"values": [3.0, 7.0], "trials": [0, 1]}}}]
+
+
+@pytest.mark.parametrize("kind, values, shown", [
+    ("largest", (0.6234966, 0.58), "at least 0.615656 (point 0.623497)"),
+    ("smallest", (0.6078033, 0.65), "at most 0.615644 (point 0.607803)"),
+])
+def test_a_bound_row_prints_its_bound_on_its_safe_side_and_its_point_as_it_is(tmp_path: Path, kind: str,
+                                                                              values: tuple[float, float],
+                                                                              shown: str) -> None:
+    plan = {"grid": {"kiln": [1]},
+            "metrics": [{"id": "glaze_yield", "kind": kind, "over": ["run"], "estimand": "e", "unit": "u"}]}
+    row = next(r for r in trial_table.rows(_write_cells(tmp_path, _glaze_cells(values)), protocol=plan)
+               if r["metric"] == "glaze_yield")
+    bound = row["bound"]
+    # the nearest six figures would claim more than the bound
+    assert (float(f"{bound:.6g}") > bound) if kind == "largest" else (float(f"{bound:.6g}") < bound), bound
+    assert row["shown"] == shown, row["shown"]
+    assert shown in trial_table.markdown([row])

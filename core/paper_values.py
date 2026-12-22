@@ -240,6 +240,9 @@ class Measured:
     #: An at-least value whose words say the design the candidate it comes from ran at (:func:`_point_words`): the words
     #: after the value then speak of the other candidates (:func:`_design_tail`), never of that one.
     own_design: bool = False
+    #: Of a range over a declared extreme's settings: the ``how`` of the setting each end of ``parts`` comes from, so an
+    #: end that is an "at least" ("at most") is rounded outward (:func:`core.extremes.outward`), a point to the nearest.
+    sides: list[str] = field(default_factory=list)
 
 
 def ci_name(method: str) -> str:
@@ -1698,12 +1701,12 @@ def _extreme_measured(entry: dict[str, Any], kind: str, many: bool, percent: boo
         note = " (" + "; ".join(said) + ")" if said else ""
         return Measured(entry["value"], "interval", entry["low"], entry["high"],
                         "95% interval of the candidate picked on a separate sample", note=note)
-    word = "at least" if entry["how"] == "at_least" else "at most"
-    shown = sig(entry["bound"] * (100.0 if percent else 1.0), 4) + ("%" if percent else "")
+    shown = _extremes.bound_text(entry["how"], entry["bound"], lambda x, d: sig(x, d) + ("%" if percent else ""),
+                                 4, 100.0 if percent else 1.0)
     # the candidate it comes from and where, so a value over several settings can be matched with that candidate's own
     # value elsewhere (not in _extreme_how: | argmax reads that and already says where)
     point, own = _point_words(entry, percent, rec, metric)
-    return Measured(entry["bound"], "words", words=f"{word} {shown}",
+    return Measured(entry["bound"], "words", words=shown,
                     note=f" ({_extreme_how(entry, kind, many)}" + (f"; {point}" if point else "") + ")", own_design=own)
 
 
@@ -1811,8 +1814,14 @@ def _extreme_value(rec: Records, key: Key) -> Measured | None:
         higher = _higher_words({"kind": kind, "beyond": [c for g in groups for c in g.get("beyond") or []],
                                 **({"how": "count"} if counted else {})}, key.percent)
         said += [higher] if higher else []
+        def side(end: float) -> str:
+            """The ``how`` an end is printed as: a bound's when any setting whose value is that end is a bound (a bound
+            and a point equal at an end print the bound's safe side, in any order of the settings), else the point's."""
+            tied = [str(g["how"]) for g, x in zip(groups, xs) if x == end]
+            return next((h for h in tied if h in ("at_least", "at_most")), tied[0])
+
         return Measured(min(xs), "exact" if counted else "plain", parts=[min(xs), max(xs)],
-                        note=f" ({'; '.join(said)})" if said else "")
+                        note=f" ({'; '.join(said)})" if said else "", sides=[side(min(xs)), side(max(xs))])
     raise _Unfilled(f"{key.reducer} does not apply to the {kind} of several candidates")
 
 
@@ -2212,9 +2221,13 @@ def _resolve(text: str, rec: Records | None, prose: bool = False, typed_stop: bo
             percent = key.percent and extreme.kind != "words"
             if key.reducer == "range" and extreme.parts:
                 # the ends of a result 0 or 1 in every run as the record holds them ("0 to 1"), any other at 4 figures
+                # an end that is an "at least" ("at most") bound is rounded outward, so it never claims more than the bound
+                sides = extreme.sides or [""] * len(extreme.parts)
                 bare = " to ".join((exact_text(_shift(x, 100.0) if key.percent else x) if extreme.kind == "exact"
+                                    else sig(_extremes.outward(x, 4, side, 100.0 if key.percent else 1.0), 4)
+                                    if side in ("at_least", "at_most")
                                     else sig(x * (100.0 if key.percent else 1.0), 4)) + ("%" if key.percent else "")
-                                   for x in extreme.parts)
+                                   for x, side in zip(extreme.parts, sides))
                 out = bare + extreme.note
             else:
                 bare = fmt(extreme, key.form, percent, bare=True)
