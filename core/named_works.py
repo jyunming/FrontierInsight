@@ -9,12 +9,15 @@ literature: what Crossref says it is, and the sentences in which the supplied so
 and the entry says so. Nothing here raises, and nothing is guessed: a work with no DOI in a source, one Crossref does not
 answer for, one of several the same words of the commission name, and one about which no sentence of a source can be
 shown (a numbered citation "[12]" says nothing of whom it cites) are left out. At most 200 DOIs are asked, within 90 s.
+
+:func:`fill_in` asks the same way for the sources a person supplied with an identifier but no authors, year or journal.
 """
 from __future__ import annotations
 
 import asyncio
 import re
 import unicodedata
+from difflib import SequenceMatcher
 from typing import Any
 
 import httpx
@@ -35,6 +38,8 @@ _BETWEEN = 2
 MAX_DOIS = 200
 #: The whole lookup stops after this many seconds; past it nothing is added.
 LOOKUP_SECONDS = 90
+#: How many identifiers of supplied sources are asked of doi.org at the same time.
+_AT_ONCE = 6
 _JOINERS = frozenset({"and", "und", "et"})
 
 
@@ -186,6 +191,85 @@ def _record(item: dict[str, Any]) -> dict[str, Any] | None:
             "year": str(parts[0]) if parts and parts[0] else "",
             "venue": str(next(iter(item.get("container-title") or []), "")).strip(),
             "doi": _retractions.normalize_doi(item.get("DOI"))}
+
+
+def _same_title(a: Any, b: Any) -> bool:
+    """Whether two titles of one identifier are one work's: three quarters of their words are shared in the same order (a
+    preprint's title changes a little between its versions), or one is the start of the other (a subtitle left out)."""
+    x, y = (_words(re.sub(r"<[^>]+>", "", str(t or ""))) for t in (a, b))
+    short, long = sorted((x, y), key=len)
+    return bool(short) and (4 * len(set(x) & set(y)) >= 3 * len(set(x) | set(y)) and SequenceMatcher(None, x, y, False).ratio() >= 0.75
+                            or (len(short) >= 4 and long[:len(short)] == short))
+
+
+def _identifier(meta: dict[str, Any]) -> str:
+    """The DOI of a source by its own record: the one it has, or the one arXiv registers for its arXiv id."""
+    arxiv = re.sub(r"v\d+$", "", str(meta.get("arxiv_id") or "").strip())
+    return _retractions.normalize_doi(meta.get("doi")) or (_retractions.normalize_doi(f"10.48550/arXiv.{arxiv}") if arxiv else "")
+
+
+def _cited_from(csl: dict[str, Any]) -> dict[str, Any]:
+    """The title, authors, year and journal of a CSL record, each left out when the record does not give it in full: an
+    author without a name would make the list read as complete, so then no author is given. Any shape is read."""
+    def text(v: Any) -> str:
+        v = next(iter(v), "") if isinstance(v, list) else v
+        return " ".join(v.split()) if isinstance(v, str) else ""
+
+    def name(a: Any) -> str:
+        a = a if isinstance(a, dict) else {}
+        whole = " ".join(x for x in (text(a.get("given")), text(a.get("non-dropping-particle")), text(a.get("family"))) if x)
+        return whole if text(a.get("family")) else text(a.get("literal")) or text(a.get("name"))
+
+    given = csl.get("author")
+    authors = [name(a) for a in given] if isinstance(given, list) else []
+    issued = csl.get("issued")
+    parts = issued.get("date-parts") if isinstance(issued, dict) else issued
+    while isinstance(parts, list) and parts:
+        parts = parts[0]
+    year = re.match(r"\s*((?:1[6-9]|20)\d\d)(?!\d)", str(parts))
+    venue = text(csl.get("container-title"))
+    return {"title": text(csl.get("title")), "authors": authors if authors and all(authors) else [],
+            "year": year.group(1) if year else "",
+            "venue": "" if venue.lower() in ("arxiv", "none") else venue}  # an arXiv id is printed as one
+
+
+async def fill_in(
+    entries: list[Any], *, transport: httpx.AsyncBaseTransport | None = None,
+) -> tuple[list[Any], list[str]]:
+    """``(entries, why some stay as they were)``: each source a person supplied that has a DOI or an arXiv id but no
+    authors, year or journal gets the missing ones from the record of that identifier (:func:`retractions.reference_of`),
+    so the References print more than a title. What the source already says is never replaced, and a record with another
+    title is another work's: nothing is taken from it. Never raises."""
+    wanted = {i: doi for i, e in enumerate(entries) if isinstance(e, dict)
+              for meta in [e.get("metadata") or {}]
+              if meta.get("source") in ("user_supplied", "local_paper") and (doi := _identifier(meta))
+              and not (meta.get("authors") and meta.get("year") and (meta.get("venue") or not meta.get("doi")))}
+    if not wanted:
+        return entries, []
+    asked = list(dict.fromkeys(wanted.values()))[:MAX_DOIS]
+    a_few = asyncio.Semaphore(_AT_ONCE)
+
+    async def one(doi: str) -> tuple[dict[str, Any], str]:
+        async with a_few:
+            return await _retractions.reference_of(doi, transport=transport)
+
+    try:
+        answers = dict(zip(asked, await asyncio.wait_for(asyncio.gather(*(one(d) for d in asked)), LOOKUP_SECONDS)))
+    except asyncio.TimeoutError:
+        return entries, [f"the lookup took longer than {LOOKUP_SECONDS} s"]
+    out, why = list(entries), []
+    for i, doi in wanted.items():
+        found, failed = answers.get(doi, ({}, f"{doi} is beyond the first {MAX_DOIS} identifiers and was not asked"))
+        meta = out[i].get("metadata") or {}
+        record = _cited_from(found)
+        if not found or not record["title"]:
+            why.append(failed or f"the record of {doi} has no title")
+        elif not _same_title(record["title"], meta.get("title")):
+            why.append(f"{doi} is registered for another title: {record['title']}")
+        else:
+            out[i] = {**out[i], "metadata": {**meta, **{k: record[k] for k in ("authors", "year", "venue")
+                                                       if record[k] and not meta.get(k)}}}
+    return out, list(dict.fromkeys(why))
 
 
 async def entries_for(

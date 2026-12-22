@@ -185,6 +185,11 @@ def _no_crossref_retraction_lookup(request, monkeypatch):
             return {}, "the lookup is off in tests"
 
         monkeypatch.setattr(_ret, "records_of", no_records)
+
+        async def no_reference(doi, transport=None):
+            return {}, "the lookup is off in tests"
+
+        monkeypatch.setattr(_ret, "reference_of", no_reference)
     monkeypatch.setattr(_ret, "_dois_for_own_papers", offline_titles)
 
 

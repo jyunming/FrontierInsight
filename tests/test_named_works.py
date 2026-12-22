@@ -261,3 +261,92 @@ async def test_a_work_looked_up_with_the_store_off_is_asked_for_its_retraction_t
     assert asked == [[work]] and out[0] == given and out[1]["metadata"]["retraction"] == retractions.RETRACTED
     assert await _Study(enabled=False)._check_retractions([given], 1) == [given]
     assert await _Study(offline=True)._check_retractions([given, work], 1) == [given, work] and len(asked) == 1
+
+
+def _registry(records: dict[str, Any], asked: list[str] | None = None) -> httpx.MockTransport:
+    """doi.org's answers: a CSL record per DOI, a status, or no answer at all."""
+    def answer(request: httpx.Request) -> httpx.Response:
+        doi = request.url.path.lstrip("/").lower()
+        if asked is not None:
+            asked.append(doi)
+        found = records.get(doi, 404)
+        if found is None:
+            raise httpx.ConnectError("no network", request=request)
+        return httpx.Response(found) if isinstance(found, int) else httpx.Response(200, json=found)
+    return httpx.MockTransport(answer)
+
+
+def _csl(title: str, year: int, venue: str | None, *families: str) -> dict[str, Any]:
+    return {"title": title, "issued": {"date-parts": [[year]]}, "container-title": venue,
+            "author": [{"given": "Ann", "family": f} for f in families]}
+
+
+def _supplied(title: str, **meta: Any) -> dict[str, Any]:
+    return {"content": "text", "metadata": {"source": "user_supplied", "title": title, **meta}}
+
+
+@pytest.mark.asyncio
+async def test_a_supplied_source_with_only_an_identifier_gets_its_authors_year_and_journal(monkeypatch: pytest.MonkeyPatch) -> None:
+    from core.engine_base import _format_lit_header
+
+    monkeypatch.undo()  # the real lookup, answered below
+    records = {"10.48550/arxiv.2601.00001": _csl("Two outlets drain in step", 2026, "ArXiv", "Hill", "Moore"),
+               "10.1000/rule": _csl("A rule of <i>thumb</i> for outlets", 1987, "Tank Letters", "Moore", "Reed")}
+    sources = [_supplied("Two Outlets Drain in Step", arxiv_id="2601.00001v2"),
+               _supplied("A rule of thumb for outlets", doi="10.1000/rule", year="1988")]
+    out, why = await named_works.fill_in(sources, transport=_registry(records))
+    assert not why
+    assert _format_lit_header(out[0]["metadata"], 1) == (
+        "[1] Ann Hill & Ann Moore (2026). Two Outlets Drain in Step\n    arXiv:2601.00001v2.")
+    assert out[1]["metadata"]["authors"] == ["Ann Moore", "Ann Reed"] and out[1]["metadata"]["venue"] == "Tank Letters"
+    assert out[1]["metadata"]["year"] == "1988"  # what the source came with stays
+    assert "authors" not in sources[0]["metadata"]
+
+@pytest.mark.parametrize("given, registered, same", [
+    ("How much can two outlets speed up the tank's drain?", "How much can two outlets speed up the tank's slow drain?", True),
+    ("Two outlets drain in step", "Two outlets drain in step: a study of tanks and their many valves", True),
+    ("Does pressure increase outlet flow?", "Does outlet flow increase pressure?", False),
+    ("Two outlets drain in step", "Two outlets of a tank never drain", False), ("", "Unrelated tanks", False)])
+def test_a_title_changed_a_little_is_still_the_same_work(given: str, registered: str, same: bool) -> None:
+    assert named_works._same_title(given, registered) is same
+
+
+@pytest.mark.asyncio
+async def test_nothing_is_taken_from_another_work_or_asked_without_need(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.undo()
+    asked: list[str] = []
+    records = {"10.1000/other": _csl("Unrelated tanks", 2001, "Tank Letters", "Poe"), "10.1000/down": None, "10.1000/odd": 500}
+    sources = [_supplied("Two outlets drain in step", doi="10.1000/other"), _supplied("A second source of ours", doi="10.1000/down"),
+               _supplied("A third source of ours", doi="10.1000/odd"), _supplied("A fourth one", doi="10.1000/none"),
+               _supplied("No identifier"), _supplied("Complete", doi="10.1000/full", authors=["A. Hill"], year="2001", venue="J"),
+               {"content": "found", "metadata": {"source": "openalex", "title": "Found", "doi": "10.1000/found"}}]
+    out, why = await named_works.fill_in(sources, transport=_registry(records, asked))
+    assert out == sources and sorted(asked) == ["10.1000/down", "10.1000/none", "10.1000/odd", "10.1000/other"]
+    assert len(why) == 4 and "another title: Unrelated tanks" in why[0] and "no connection" in why[1]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("offline", [False, True])
+async def test_the_literature_step_fills_the_references_unless_offline(monkeypatch: pytest.MonkeyPatch, offline: bool) -> None:
+    from core import retractions
+
+    async def answer(doi: str, *, transport: Any = None) -> tuple[dict[str, Any], str]:
+        return _csl("A rule of thumb for outlets", 1987, "Tank Letters", "Moore"), ""
+
+    monkeypatch.setattr(retractions, "reference_of", answer)
+    engine = SimpleNamespace(config=SimpleNamespace(knowledge=SimpleNamespace(offline=offline)), _log=logging.getLogger("t"))
+    out = await IdeasStageMixin._fill_in_the_references(engine, [_supplied("A rule of thumb for outlets", doi="10.1000/rule")])
+    assert out[0]["metadata"].get("authors") == (None if offline else ["Ann Moore"])
+
+
+@pytest.mark.parametrize("issued, year", [({"date-parts": [[2020, 5]]}, "2020"), ("2020", "2020"), ([2020], "2020"), ("n.d.", ""),
+                                          ({"date-parts": [[None]]}, ""), ({"date-parts": []}, ""), (None, ""), (7, "")])
+def test_a_record_of_any_shape_is_read(issued: Any, year: str) -> None:
+    got = named_works._cited_from({"title": ["Two outlets"], "issued": issued, "container-title": [],
+                                   "author": [{"literal": "The Tank Society"}, {"given": "Ann", "family": "Hill"}]})
+    assert got == {"title": "Two outlets", "authors": ["The Tank Society", "Ann Hill"], "year": year, "venue": ""}
+
+
+def test_a_list_with_an_author_it_does_not_name_gives_no_authors() -> None:
+    assert named_works._cited_from({"title": "T", "author": [{"family": "Hill"}, {"given": "Bo"}]})["authors"] == []
+    assert named_works._cited_from({"title": "T", "author": "Hill"})["authors"] == []

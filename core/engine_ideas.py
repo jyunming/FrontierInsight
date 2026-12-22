@@ -101,11 +101,24 @@ class IdeasStageMixin:
         if self._commissioned():  # type: ignore[attr-defined]  # an engine built without one (a test, a program) reads only the dropped papers
             merged = _commission.given_sources(merged, self._commission_data())  # type: ignore[attr-defined]
             merged = await self._works_the_commission_names(merged)
+        merged = await self._fill_in_the_references(merged)
         merged = await self._check_retractions(merged, int(state.get("literature_iter") or 0) + 1)
         await self._flag_sources(merged, "literature", record_clean=True)  # type: ignore[attr-defined]
         self._log.info("[literature] the commission gives the sources: %d full text(s) read from inputs/papers/, "
                        "%d pinned in knowledge.local_papers, nothing searched for", added, pinned)
         return {"literature": merged, "literature_iter": int(state.get("literature_iter") or 0) + 1}
+
+    async def _fill_in_the_references(self, merged: list[Any]) -> list[Any]:
+        """``merged`` with the authors, year and journal of the supplied sources that came with a DOI or an arXiv id only
+        (core/named_works.py ``fill_in``); with ``knowledge.offline`` or no answer: unchanged."""
+        if self.config.knowledge.offline:  # type: ignore[attr-defined]
+            self._log.info("[literature] offline: the authors, year or journal a supplied source lacks are not looked up")  # type: ignore[attr-defined]
+            return merged
+        merged, why = await _named_works.fill_in(merged)
+        if why:
+            self._log.warning("[literature] the authors, year or journal of a supplied source could not be looked up, so "  # type: ignore[attr-defined]
+                              "the references print what it came with: %s", "; ".join(why))
+        return merged
 
     async def _works_the_commission_names(self, merged: list[Any]) -> list[Any]:
         """``merged`` with the works the commission's words credit and its sources cite (core/named_works.py), so the paper
