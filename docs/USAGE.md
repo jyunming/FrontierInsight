@@ -332,7 +332,6 @@ Every study starts from a commission: one YAML file that says what FI is asked t
 | `no_known_values` | `true` when `known_values` is `[]` because none is known |
 | `success`, `failure` | lists of a `condition` and how to `verify` it |
 | `doubts` | what you already doubt, one sentence each; `[]` when none |
-| `breakdown` | optional: how the study splits into parts, each with `id`, `does`, `kind` (`reference`, `build`, `check`, `search`, `limit`, `finite` or `report`), `inputs` (each `what`, `from`: where it is written, such as `commission.scope`, a source file's name or another part's `id`, and `passage`: the words there, needed for a `reference` part), `output`, `check`, `share` (a fraction of `limits.hours`; the shares may add up to less than 1, never more), `priority` (1 first) and `drop` (the order in which parts are dropped when time is short, or `never`). A `search` part adds `objective` (the quantity searched, as it is: not floored, capped or rounded) and `varies_check` (how it is shown to change across designs before the search); a `limit` or `finite` part adds `compares_with` (each `id` and `expect`). Left out, FI writes one itself before the plan. Either way it is shown to the plan and listed in `plan.md` under *How the study is split*; a part FI cannot use is left out with a note, and a passage FI does not find where it is said to be is marked not confirmed |
 
 A minimal commission:
 
@@ -353,33 +352,7 @@ failure:
 doubts: []
 ```
 
-The same study with its own breakdown (optional) adds, for example:
-
-```yaml
-breakdown:
-  - id: s1
-    does: Solve the oscillator at each step size with the midpoint method.
-    kind: build
-    inputs:
-      - {what: the step sizes, from: commission.scope, passage: "step sizes 0.5, 0.1, 0.05 and 0.01"}
-    output: the error at each step size
-    check: the smallest step size against the exact solution of the damped oscillator
-    share: 0.4
-    priority: 1
-    drop: never
-  - id: s2
-    does: Fit the slope of log(error) against log(step size).
-    kind: report
-    inputs:
-      - {what: the error at each step size, from: s1}
-    output: the observed order of the method
-    check: the slope over the three smallest step sizes against the slope over all four
-    share: 0.2
-    priority: 2
-    drop: 1
-```
-
-FI runs the study as written and never changes it. It does not search the literature: it reads only the full texts the commission gives. A study that cannot be done in the time allowed is handed back (`needs/STUCK.json`, `return_reason` first), not made smaller; the one exception is a search for the best design, whose number of evaluations the commission does not set: FI makes the search smaller to fit and runs it to the time limit, and the paper says so. A quest started before commissions existed is not resumed (the CLI says so and points to `fi new`); reading it (`--trace`, `--why`, `--quality`) still works. Every example under `examples/` has a `commission.yaml` beside its config.
+FI runs the study as written and never changes it. It does not search the literature: it reads only the full texts the commission gives. A study that does not fit the time allowed is never cut by FI: the plan is asked once to make it smaller, told the time FI measured, keeping every setting and every named value it compares (only a number swept over a range takes fewer values, from the ones it had: both its ends and at least five of them stay), and no setting gets more runs; FI counts the answer and times it again, asks once more if it still does not fit, and then hands the study back (`needs/STUCK.json`, `return_reason` first). A search for the best design is the other case, whose number of evaluations the commission does not set: FI makes the search smaller to fit and runs it to the time limit, and the paper says so. A quest started before commissions existed is not resumed (the CLI says so and points to `fi new`); reading it (`--trace`, `--why`, `--quality`) still works. Every example under `examples/` has a `commission.yaml` beside its config.
 
 ## YAML config schema
 
@@ -391,7 +364,8 @@ FI runs the study as written and never changes it. It does not search the litera
 # commission's limits.hours, which cover the whole study from its first step: the run stops early enough to leave
 # about 10 minutes of them for the analysis and the paper (limits.model_calls is shown to the plan, not counted). A config without `commission:`
 # is refused before anything runs, and so is a commission with a key missing or wrong, naming it; a study that
-# cannot be done in the time allowed is handed back (needs/STUCK.json, return_reason first), not made smaller.
+# does not fit the time allowed is made smaller by the plan, told the time FI measured, and timed again; one that
+# still does not fit is handed back (needs/STUCK.json, return_reason first). FI itself never cuts it.
 commission: commission.yaml
 
 # Before the plan, FI checks each known value with a program a model writes from its source; when a second program

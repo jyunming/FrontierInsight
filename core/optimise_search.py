@@ -3582,6 +3582,15 @@ def costly_part_cells(grid):
     return out
 
 
+def has_setting(grid, cell):
+    """Whether ``cell`` is a setting the study runs: for a :class:`StudyGrid`, one of at least one of its sub-studies."""
+    subs = getattr(grid, "sub_studies", None)
+    if not subs:
+        return True
+    at = [_value_index(values, cell.get(name)) for name, values in grid.items()]
+    return any(all(i in choices for i, choices in zip(at, _axis_choices(grid, sub))) for sub in subs)
+
+
 def check_listable(grid):
     """Raise :class:`TooManySettings` when listing the whole grid would hold more than :data:`MAX_LISTED_SETTINGS`."""
     size = grid_size(grid)
