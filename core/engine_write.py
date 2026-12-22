@@ -1554,12 +1554,21 @@ class WriteStageMixin:
             if unread:
                 evidence = (f"{evidence} (FI could not read the check's verdict on this claim after asking once: {unread}; "
                             "it counts as unsupported)").strip()
+            places = _paper_scope.read_places(c.get("where"), id_table)
+            # A sentence that cites a source is read against that source by the citation check, which runs last
+            # (core/citation_support.py). Only a sentence without a citation is looked up here: nothing after this check
+            # reads it, so a claim over sentences of both kinds, or one
+            # laid on a source its sentence does not cite, is looked up too. What cites is what that check reads as a citation.
+            read_later = (basis == "citation" and cite_idx is not None and bool(places)
+                          and all(any(str(cite_idx) in s.labels for s in _cs.find_sites(p["passage"])) for p in places))
+            if read_later:
+                quote = ""
             # FI's own look-up of a citation: a claim it cannot place in a source's text is unsupported, and its sentence
             # stays as written and QUALITY.md lists it (fault ``wording``): a quote FI cannot find does not show the sentence
             # false, only that FI could not confirm it.
             if basis == "citation" and cite_idx is None:
                 basis, fault = "unsupported", "wording"
-            elif basis == "citation" and not _quote_in_source(quote, sources[str(cite_idx)][1]):
+            elif basis == "citation" and not read_later and not _quote_in_source(quote, sources[str(cite_idx)][1]):
                 # The model had the source's text; a citation it cannot quote
                 # from that text is not one the source supports.
                 basis, fault = "unsupported", "wording"
@@ -1576,7 +1585,7 @@ class WriteStageMixin:
                 "citation_index": cite_idx,
                 "quote": quote,
                 "evidence": evidence,
-                "where": _places_as_placeholders(_paper_scope.read_places(c.get("where"), id_table)),
+                "where": _places_as_placeholders(places),
             })
         # The rules below add claims of their own; an empty answer from the check is judged before them.
         model_found_none = not claims

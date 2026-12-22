@@ -188,6 +188,39 @@ def test_a_citation_counts_only_with_a_quote_from_the_sources_text(tmp_path: Pat
     assert 'quoted: "explicit Euler methods are unstable in oscillatory systems"' in ledger
 
 
+def test_a_sentence_that_cites_its_source_is_left_to_the_citation_check(tmp_path: Path) -> None:
+    """The claim check sees a few passages of a source and called sentences unsupported that the citation check, which
+    reads the source, confirms. It looks up only what a sentence WITHOUT a citation takes from a source: nothing after it
+    reads that. The claim check still judges what a citing sentence says of this study."""
+    from core import paper_scope
+    paper = ("# P\n\n## Results\n\nDiscrete gradients were proposed decades ago [1]. That work also covers friction. "
+             "Our scheme uses the step of that work [1]. Smith [2019] proved that it converges.\n")
+    _marked, table = paper_scope.mark(paper)
+    at = {" ".join(p.passage.split())[:12]: i for i, p in table.items() if p.passage}
+    cites, plain, own, year = at["Discrete gra"], at["That work al"], at["Our scheme u"], at["Smith [2019]"]
+    eng = _engine(tmp_path)
+    _set_chat(eng, json.dumps({"claims": [
+        {"claim": "Discrete gradients were proposed decades ago", "basis": "citation", "citation_index": 1, "where": [cites]},
+        {"claim": "That work also covers friction", "basis": "citation", "citation_index": 1, "where": [plain]},
+        {"claim": "Discrete gradients are old and that work covers friction", "basis": "citation", "citation_index": 1,
+         "quote": "friction is covered in every case", "where": [cites, plain]},
+        {"claim": "The scheme uses the step of that work", "basis": "unsupported", "fault": "wording",
+         "evidence": "the code uses a fixed step", "where": [own]},
+        # one claim over a sentence that cites and one that does not, with no quote: the second is read by nobody else
+        {"claim": "Discrete gradients are old and cover friction", "basis": "citation", "citation_index": 1,
+         "where": [cites, plain]},
+        # a year in brackets is no citation to the citation check, so it is none here
+        {"claim": "Smith proved that it converges", "basis": "citation", "citation_index": 1, "where": [year]},
+        # laid on a source the sentence does not cite: the citation check reads another one for it
+        {"claim": "Discrete gradients were proposed decades ago", "basis": "citation", "citation_index": "W1", "where": [cites]},
+    ], "summary": ""}))
+    state = {"topic": "t", "paper_md": _paper(tmp_path, paper), "literature": _literature()}
+    claims = asyncio.run(eng._node_claim_check(state))["claim_grounding"]["claims"]  # type: ignore[arg-type]
+    assert [c["basis"] for c in claims] == ["citation"] + ["unsupported"] * 6, claims
+    assert "no quote from [1] given" in claims[1]["evidence"] and "the quote is not in" in claims[2]["evidence"]
+    assert claims[3]["evidence"] == "the code uses a fixed step"
+
+
 # --- a formula the source and the paper render differently ------------------
 
 # Allen & Lahodny 2012 as FI really stored it, trimmed to the passages that
@@ -1444,3 +1477,17 @@ def test_the_quote_lookup_tells_a_short_passage_from_one_the_source_does_not_hav
     for quote in ("The outlet valve sets the drain rate", "valve sets", "valve opens", ""):
         assert _quote_in_source(quote, source) is (_quote_lookup(quote, source) == ""), quote
     assert len("valve sets") < _QUOTE_MIN_CHARS
+
+
+def test_a_hyphen_at_a_line_end_is_read_each_way_it_can_be_printed() -> None:
+    """A PDF's text does not say whether a hyphen at a line end cut a word or belongs to it: a right quote was refused."""
+    from core.engine import _quote_in_source
+    source = ("The valves open with an in-\nphase motion of both outlets, and one-\nand two-sided tests agree on the tran-\n"
+              "sitions. The tank held 10-\n20 litres over the whole of the run.")
+    for quote in ("open with an in-phase motion of both outlets", "one- and two-sided tests agree on the transitions",
+                  "two-sided tests agree on the tran- sitions", "open with an inphase motion of both outlets",
+                  "The tank held 10-20 litres over the whole"):
+        assert _quote_in_source(quote, source), quote
+    for quote in ("The tank held 1020 litres over the whole", "open with an in phase motion of both outlets",
+                  "open with an out-of-phase motion of both outlets", "two-sided tests agree on the trans-itions"):
+        assert not _quote_in_source(quote, source), quote
