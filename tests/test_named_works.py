@@ -305,6 +305,10 @@ async def test_a_supplied_source_with_only_an_identifier_gets_its_authors_year_a
 @pytest.mark.parametrize("given, registered, same", [
     ("How much can two outlets speed up the tank's drain?", "How much can two outlets speed up the tank's slow drain?", True),
     ("Two outlets drain in step", "Two outlets drain in step: a study of tanks and their many valves", True),
+<<<<<<< origin/pr/full-references
+=======
+    ("Does pressure increase outlet flow?", "Does outlet flow increase pressure?", False),
+>>>>>>> HEAD
     ("Two outlets drain in step", "Two outlets of a tank never drain", False), ("", "Unrelated tanks", False)])
 def test_a_title_changed_a_little_is_still_the_same_work(given: str, registered: str, same: bool) -> None:
     assert named_works._same_title(given, registered) is same

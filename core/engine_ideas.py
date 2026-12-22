@@ -112,6 +112,10 @@ class IdeasStageMixin:
         """``merged`` with the authors, year and journal of the supplied sources that came with a DOI or an arXiv id only
         (core/named_works.py ``fill_in``); with ``knowledge.offline`` or no answer: unchanged."""
         if self.config.knowledge.offline:  # type: ignore[attr-defined]
+<<<<<<< origin/pr/full-references
+=======
+            self._log.info("[literature] offline: the authors, year or journal a supplied source lacks are not looked up")  # type: ignore[attr-defined]
+>>>>>>> HEAD
             return merged
         merged, why = await _named_works.fill_in(merged)
         if why:
