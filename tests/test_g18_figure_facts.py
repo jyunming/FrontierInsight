@@ -316,3 +316,12 @@ def test_plan_reaches_the_claim(tmp_path, monkeypatch):
     root = _with_calls(tmp_path, _calls())
     out = paper_facts.render("{{figure:fig1:not_drawn @ series=b}}", root, plan={"series": ["a"]})
     assert seen["plan"] == {"series": ["a"]} and out.unfilled == ()
+
+
+def test_a_title_that_stops_at_an_equals_sign_is_a_finding_and_a_whole_one_is_not():
+    def found(title):
+        return figure_facts.geometry_findings({"axes": [{"title": title, "xlabel": "Dose", "ylabel": "Rate"}]})
+
+    for cut in ("n = 5, k =", "n = 5, $K$ = ", "$K =$"):
+        assert len(found(cut)) == 1 and "missing" in found(cut)[0], cut
+    assert found("n = 5, k = 2") == [] and found("") == []

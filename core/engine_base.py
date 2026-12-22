@@ -6582,10 +6582,9 @@ def _figure_list_for_prompt(state: QuestState, *, root: Any = None) -> str:
             lines.append(f"- Figure {number}: figures/{f}" + _figure_record_note(
                 records.get(f), n_seeds=n_seeds, results=state.get("result_json"), settings=settings, calls=calls)
                 + _figure_draws_note(calls) + _figure_menu_note(state, Path(str(f)).stem, calls))
-    if any(_panel_place(ax.get("grid")) for f in figs for ax in ((records.get(f) or {}).get("axes") or [])
-           if isinstance(ax, dict)):
+    if any(len(set(_figure_facts.panel_places(records.get(f)).values())) > 1 for f in figs):
         lines.append(
-            "Where a panel sits (left, right, top, bottom) is FI's record of the saved figure: a sentence "
+            "Where a panel sits (left, right, top, bottom, or its number) is FI's record of the saved figure: a sentence "
             "that points to a panel by place uses these words, and one that does not need them names the panel by "
             "what it shows."
         )
@@ -7034,7 +7033,7 @@ def _figure_overlap_directive(findings: list[str]) -> str:
         "FIGURE LAYOUT: the script exited 0, printed its RESULT_JSON and drew its figures, "
         "and those results stand: the account of a crash above does not apply. But the saved "
         "figures have text, a legend or a label drawn over what a reader needs, measured on the "
-        "finished canvas:\n"
+        "finished canvas, or a title that lacks its value:\n"
         + "\n".join(f"- {finding}" for finding in findings[:8])
         + "\n\nChange only how these figures are laid out, so that nothing is drawn over "
         "anything else. For a legend over the data: put it outside the axes (loc=\"upper left\" "
@@ -7049,16 +7048,13 @@ def _figure_overlap_directive(findings: list[str]) -> str:
         "or show fewer ticks. For an axis label drawn over tick labels, or a label past the edge of "
         "the figure: make room (fig.subplots_adjust, or bbox_inches=\"tight\"). "
         "When error bars reach past the plotted range and are cut off: widen the y limits "
-        "(ax.set_ylim) to include them.\n\n"
+        "(ax.set_ylim) to include them. When a title or label stops at an equals sign: write the value that panel was "
+        "drawn at there, from the variable that holds it in the code, never a number you type.\n\n"
         "Do NOT change any computation, data, parameter, use of the random seed, printed value, "
         "the final RESULT_JSON line, the file name of any figure, or what any panel plots: only "
-        "positions, sizes, the number of legend columns and the y limits. Return only the functions you change in `functions` (each one whole; FI keeps every other line), one "
+        "positions, sizes, the number of legend columns, the y limits and such a missing value. Return only the functions you change in `functions` (each one whole; FI keeps every other line), one "
         "sentence in `patch_summary`, and leave `give_up_reason` empty."
     )
-
-
-_PANEL_ROWS = {2: ("top", "bottom"), 3: ("top", "middle", "bottom")}
-_PANEL_COLS = {2: ("left", "right"), 3: ("left", "centre", "right")}
 
 
 def _study_size(design: Any) -> int:
@@ -7069,22 +7065,6 @@ def _study_size(design: Any) -> int:
         return _optimise_search.grid_size(grid) if grid else 0
     except (TypeError, ValueError):
         return 0
-
-
-def _panel_place(grid: Any) -> str:
-    """Where a panel sits on its figure, in a caption's words ("left", "top right", "row 2 of 4"), from the cell of the
-    subplot grid the saved figure put it in (``[rows, cols, row start, row stop, col start, col stop]``, recorded on
-    savefig by core/plot_style.py); "" for a figure's only panel, a panel that spans the grid, or no grid recorded."""
-    if not (isinstance(grid, list) and len(grid) == 6 and all(isinstance(v, int) for v in grid)):
-        return ""
-    rows, cols, r0, r1, c0, c1 = grid
-
-    def axis(n: int, start: int, stop: int, named: dict[int, tuple[str, ...]], kind: str) -> str:
-        if n <= 1 or (start == 0 and stop >= n) or not 0 <= start < n:
-            return ""
-        return named[n][start] if n in named else f"{kind} {start + 1} of {n}"
-
-    return " ".join(w for w in (axis(rows, r0, r1, _PANEL_ROWS, "row"), axis(cols, c0, c1, _PANEL_COLS, "column")) if w)
 
 
 def _run_settings(state: QuestState) -> Any:
@@ -7118,13 +7098,14 @@ def _figure_record_note(record: dict[str, Any] | None, *, n_seeds: int | None = 
     ``n_seeds`` is how many replicate seeds ran, when known; ``results`` is the run's ``result_json``, to tell a number
     the figure prints from one the run recorded."""
     panels = _note_from_calls(calls) if calls else []
-    for ax in [] if panels else (record or {}).get("axes") or []:
+    places = _figure_facts.panel_places(record)
+    several = len(set(places.values())) > 1
+    for k, ax in enumerate([] if panels else (record or {}).get("axes") or []):
         if not isinstance(ax, dict):
             continue
         bits = [f'"{ax["title"]}"'] if ax.get("title") else []
-        where = _panel_place(ax.get("grid"))
-        if where:
-            bits.insert(0, f"{where} panel")
+        if several and k in places:
+            bits.insert(0, places[k].removeprefix("the "))
         ylim = ax.get("ylim") or []
         if len(ylim) == 2:
             bits.append(
@@ -7827,12 +7808,20 @@ def _figure_caption_text(
     # though it was not read under its own id, and a caption built from the reads named the wrong quantity or said a drawn
     # one was missing. A declared result no read of the body gave is recorded in run.log (``_unread_results``), not
     # claimed in the caption. A panel's title is quoted in the layout sentence (``core.figure_facts``), not here.
-    def plots(ax: dict[str, Any]) -> str:
-        y, x = _caption_words(ax.get("ylabel")), _caption_words(ax.get("xlabel"))
-        return f"{y} against {x}" if y and x else y or x
+    def shared_y(ax: dict[str, Any]) -> str:
+        """The y label of the panels beside this one with the same y range, for a panel that writes none: panels that share
+        their y axis carry its label once, on the first of them. "" when two of them say different things."""
+        place, limits = ax.get("place"), ax.get("ylim")
+        if not (isinstance(place, list) and len(place) == 4 and limits):
+            return ""
+        beside = [o for o in axes if o.get("ylim") == limits and isinstance(o.get("place"), list)
+                  and o["place"][1::2] == place[1::2] and o["place"] != place]
+        labels = {label for o in beside if (label := _caption_words(o.get("ylabel")))}
+        return labels.pop() if len(labels) == 1 else ""
 
-    def named(k: int, ax: dict[str, Any]) -> str:
-        return _caption_words(ax.get("ylabel")) or _caption_words(ax.get("xlabel")) or f"panel {k}"
+    def plots(ax: dict[str, Any]) -> str:
+        y, x = _caption_words(ax.get("ylabel")) or shared_y(ax), _caption_words(ax.get("xlabel"))
+        return f"{y} against {x}" if y and x else y or x
 
     plotted = list(dict.fromkeys(t for t in (plots(ax) for ax in axes) if t))
     if len(axes) > 3:
@@ -7853,8 +7842,9 @@ def _figure_caption_text(
     flat: dict[str, list[str]] = {}
     outside: dict[str, list[str]] = {}
     marks: list[str] = []
+    places = _figure_facts.panel_places(record)  # as the layout sentence below names each panel
     for k, ax in numbered:
-        title = named(k, ax) if len(plotted) > 1 else f"panel {k}"
+        title = places.get(k - 1) or ("an inset" if places else f"panel {k}")
         for s in ax.get("series") or []:
             if not isinstance(s, dict):
                 continue
@@ -7886,11 +7876,13 @@ def _figure_caption_text(
                 if len(where) == len(appears[label]):
                     parts.append(f"{label} {words}.")
                 else:
-                    parts.append(f"{label} {words} in " + "; ".join(dict.fromkeys(where)) + ".")
+                    named = list(dict.fromkeys(where))
+                    parts.append(f"{label} {words} in " + (", ".join(named[:-1]) + " and " if named[1:] else "") + named[-1] + ".")
     for k, ax in numbered:
         loose = ax.get("unlabelled_curves")
         if isinstance(loose, dict) and loose.get("count"):
-            who = "It also" if len(axes) == 1 else f"Panel {k} also"
+            place = places.get(k - 1) or ("an inset" if places else f"panel {k}")
+            who = "It also" if len(axes) == 1 else f"{place[0].upper()}{place[1:]} also"
             n = int(loose["count"])
             parts.append(f"{who} draws {n} further curve{'s' if n > 1 else ''} with no legend label "
                          f"({loose['drawn']} curves in all).")

@@ -471,6 +471,45 @@ def test_an_untitled_panel_is_named_by_its_place_in_the_saved_figure_when_an_emp
     assert "A is flat at this scale in panel 2." in caption, caption
 
 
+def _row(*panels: tuple[str, list[float], float], shows: str = "flat") -> dict:
+    return {"axes": [{"xlabel": "Dose", "ylabel": y, "ylim": lim, "place": [0.3 * k, bottom, 0.25, 0.3],
+                      "grid": [1, len(panels), 0, 1, k, k + 1], "series": [{"label": "A", "shows": shows if k else "yes"}] * 2}
+                     for k, (y, lim, bottom) in enumerate(panels)]}
+
+
+def test_panels_that_share_a_y_axis_are_described_once_by_its_label_and_named_by_their_place() -> None:
+    caption = _figure_caption_text("a.png", _row(("Rate", [0, 1], 0.1), ("", [0, 1], 0.1), ("", [0, 1], 0.1)), n_seeds=None)
+    assert caption.startswith("Rate against Dose. "), caption
+    assert "A is flat at this scale in the centre panel and the right panel." in caption, caption
+    # two panels beside it that say different things: neither label is taken for the third
+    unsure = _figure_caption_text("a.png", _row(("Rate", [0, 1], 0.1), ("Share", [0, 1], 0.1), ("", [0, 1], 0.1)), n_seeds=None)
+    assert unsure.startswith("Rate against Dose; Share against Dose; Dose. "), unsure
+
+
+def test_the_caption_names_a_panel_as_its_layout_sentence_does() -> None:
+    """The cell of the subplot grid is not the panel's place: a colour bar takes a share of its panel, so two panels were
+    both "the left panel", and a panel after a blank one was counted with it."""
+    from core.figure_facts import layout_sentence, panel_places
+    def panel(k: int, shows: str, **more: object) -> dict:
+        return {"title": f"T{k}", "place": [0.2 * k, 0.1, 0.15, 0.8], "grid": [3, 2, 0, 3, 0, 1],
+                "series": [{"label": "A", "shows": shows}], **more}
+    bars = {"axes": [panel(0, "flat"), panel(1, "flat"), panel(2, "yes"),
+                     {"colorbar": True, "place": [0.16, 0.1, 0.01, 0.8], "grid": [3, 2, 1, 2, 1, 2], "series": []}]}
+    assert "A is flat at this scale in the left panel and the centre panel." in _figure_caption_text("a.png", bars, n_seeds=None)
+    after_blank = {"axes": [panel(0, "yes"), panel(1, "no points"), panel(2, "flat"), panel(3, "flat")]}
+    caption = _figure_caption_text("a.png", after_blank, n_seeds=None, facts={"a:layout": layout_sentence(after_blank)})
+    assert "A is flat at this scale in the centre panel and the right panel." in caption and 'right: "T3"' in caption, caption
+    four = {"axes": [panel(k, "flat" if k else "yes") for k in range(4)]}
+    assert "in panel 2, panel 3 and panel 4." in _figure_caption_text("a.png", four, n_seeds=None)
+    assert panel_places({"axes": [{"series": []}]}) == {} == panel_places(None)
+
+
+@pytest.mark.parametrize("other", [("", [0, 5], 0.1), ("", [0, 1], 0.6)])
+def test_an_unlabelled_panel_on_its_own_scale_or_in_another_row_gets_no_label_of_another(other: tuple) -> None:
+    caption = _figure_caption_text("a.png", _row(("Rate", [0, 1], 0.1), other), n_seeds=None)
+    assert caption.startswith("Rate against Dose; Dose. "), caption
+
+
 # ---- a caption never copies the script's own title -----------------------------------------------------------------
 
 def test_a_caption_does_not_copy_a_title_that_names_a_line_the_figure_does_not_draw() -> None:
