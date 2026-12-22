@@ -20,6 +20,7 @@ from .engine_base import (  # noqa: F401
     _topic_req, asyncio, functools, hashlib, json,
 )
 from . import commission as _commission
+from . import named_works as _named_works
 
 
 class IdeasStageMixin:
@@ -97,11 +98,31 @@ class IdeasStageMixin:
         merged, pinned = self._pin_local_papers(merged)
         if self._commissioned():  # type: ignore[attr-defined]  # an engine built without one (a test, a program) reads only the dropped papers
             merged = _commission.given_sources(merged, self._commission_data())  # type: ignore[attr-defined]
+            merged = await self._works_the_commission_names(merged)
         merged = await self._check_retractions(merged, int(state.get("literature_iter") or 0) + 1)
         await self._flag_sources(merged, "literature", record_clean=True)  # type: ignore[attr-defined]
         self._log.info("[literature] the commission gives the sources: %d full text(s) read from inputs/papers/, "
                        "%d pinned in knowledge.local_papers, nothing searched for", added, pinned)
         return {"literature": merged, "literature_iter": int(state.get("literature_iter") or 0) + 1}
+
+    async def _works_the_commission_names(self, merged: list[Any]) -> list[Any]:
+        """``merged`` with the works the commission's words credit and its sources cite (core/named_works.py), so the paper
+        can cite them through the source that speaks of them. It looks up identifiers the commission's own sources print and
+        searches for nothing, so it is made with the knowledge store off too (``knowledge.enabled: false``); with
+        ``knowledge.offline`` (no network wanted) or no answer: unchanged."""
+        if self.config.knowledge.offline:  # type: ignore[attr-defined]
+            return merged
+        metas = [(e.get("metadata") or {}, e) for e in merged if isinstance(e, dict)]
+        # the whole text: a long source's entry holds only its first part, and its reference list stands at the end
+        sources = [(str(m.get("title") or ""), _item_content(e)) for m, e in metas if m.get("source") == "user_supplied"]
+        known = {str(m[k]) for m, _e in metas for k in ("title", "doi") if m.get(k)}
+        added, why = await _named_works.entries_for(_commission.words_of(self._commission_data()), sources, known)  # type: ignore[attr-defined]
+        if added:
+            self._log.info("[literature] %d work(s) the commission names are listed in its sources and can be cited through "  # type: ignore[attr-defined]
+                           "them: %s", len(added), "; ".join(a["metadata"]["title"] for a in added))
+        if why:  # the reason is told when some were added too (DOIs beyond the limit were not asked)
+            self._log.info("[literature] the works the commission names could not all be looked up: %s", why)  # type: ignore[attr-defined]
+        return [*merged, *added]
 
     def _pin_local_papers(self, merged: list[Any]) -> tuple[list[Any], int]:
         """The papers the person pinned in ``knowledge.local_papers`` join the study's literature (once: one already there,
@@ -126,12 +147,18 @@ class IdeasStageMixin:
         """Every way a paper enters the study's literature (the commission's sources, ``inputs/papers/``, the pinned
         papers, the ones added at the pause after the literature) goes through this one retraction lookup: each DOI in
         Crossref (core/retractions.py); a retracted source is marked, never used as support. No answer is "could not be
-        checked", and nothing here stops the quest. Not made when retrieval is off or ``knowledge.offline`` is set (no
-        network is wanted then)."""
+        checked", and nothing here stops the quest. Not made when ``knowledge.offline`` is set (no network is wanted
+        then); with retrieval off, only the works FI itself looked up (:meth:`_works_the_commission_names`) are asked."""
         knowledge = self.config.knowledge  # type: ignore[attr-defined]
-        if not knowledge.enabled or knowledge.offline:
+        if knowledge.offline:
             return merged
-        merged, rows = await _retractions.check_literature(merged)
+        asked = merged if knowledge.enabled else [
+            e for e in merged if isinstance(e, dict) and (e.get("metadata") or {}).get("source") == _named_works.SOURCE]
+        if not asked:
+            return merged
+        checked, rows = await _retractions.check_literature(asked)
+        now = {id(before): after for before, after in zip(asked, checked)}
+        merged = [now.get(id(e), e) for e in merged]
         if rows:
             self._record_retractions(rows, iteration)
             self._log.info("[literature] %s", _retractions.summary_line(rows))  # type: ignore[attr-defined]

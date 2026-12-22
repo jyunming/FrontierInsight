@@ -1488,7 +1488,7 @@ def paper_report(
                 f"{empty:.0%} of the page's text area is empty, and the paper goes on to the next page.",
             ))
     last_lines = _last_page_text_lines(doc)
-    if len(doc.pages) >= 2 and last_lines <= 2:
+    if last_page_nearly_empty(doc):
         findings.append(_finding(
             "last_page_nearly_empty", doc.pages[-1].number, "last page",
             f"The last page holds only {last_lines} line(s) of text; the rest of it is empty.",
@@ -1511,9 +1511,13 @@ def paper_report(
 # unfinished. The validation quest's paper had two: a figure alone on its page,
 # centred, with about a fifth of the page blank above it and a fifth below.
 HALF_EMPTY_SHARE = 0.35
+# A last page of this many lines or fewer (about a fifth of a page) and no figure is a nearly empty
+# last page. One or two lines are reported even beside a figure: they are the tail of a line.
+LAST_PAGE_FEW_LINES = 9
 # Empty stretches shorter than this share of the text area are the space
 # between lines, paragraphs, headings and captions, not an empty page.
 _EMPTY_STRETCH_MIN = 0.05
+_FIGURE_CAPTION_RE = re.compile(r"^Fig(?:ure|\.)?\s*\d+\s*[.:]", re.IGNORECASE)
 
 
 def _empty_share(page: Page) -> float:
@@ -1534,17 +1538,38 @@ def _empty_share(page: Page) -> float:
     return empty / height
 
 
+def last_page_nearly_empty(doc: Document) -> bool:
+    """The last page holds a line or two, or no more than ``LAST_PAGE_FEW_LINES`` lines and no figure."""
+    if len(doc.pages) < 2:
+        return False
+    lines = _last_page_text_lines(doc)
+    page = doc.pages[-1]
+    # a vector drawing is no image object of the page: its numbered caption tells of it
+    has_figure = (any(_is_figure_box(box, page) for box in page.images)
+                  or any(_FIGURE_CAPTION_RE.match(line.text.strip()) for line in page.lines))
+    return lines <= 2 or (lines <= LAST_PAGE_FEW_LINES and not has_figure)
+
+
 def _last_page_text_lines(doc: Document) -> int:
     """Lines of text on the last page. A running header or footer (a line in
-    the top or bottom 8% of the page at a height that recurs on another page)
-    and a bare page number there are not counted."""
+    the top or bottom 8% of the page that recurs at the same height on another
+    page: a header with the same words, a footer with any) and a bare page number
+    there are not counted. The first line of a page whose top margin is narrower
+    than 8% of its height is body text, not a header: its words differ per page."""
     def in_margin(line: Line, page: Page) -> bool:
         band = 0.08 * page.height
         return line.box[3] < band or line.box[1] > page.height - band
 
-    heights: Counter[int] = Counter()
+    def key(line: Line, page: Page, y: int) -> tuple:
+        if line.box[1] > page.height - 0.08 * page.height:  # PDF coordinates: y grows upward
+            return ("head", re.sub(r"\d+", "#", line.text.strip()), y)
+        return ("foot", y)
+
+    heights: Counter[tuple] = Counter()
     for page in doc.pages:
-        heights.update({round(line.box[1]) for line in page.lines if line.visible and in_margin(line, page)})
+        heights.update({
+            key(line, page, round(line.box[1])) for line in page.lines if line.visible and in_margin(line, page)
+        })
     last = doc.pages[-1]
     count = 0
     for line in last.lines:
@@ -1552,7 +1577,7 @@ def _last_page_text_lines(doc: Document) -> int:
             continue
         if in_margin(line, last) and (
             line.text.strip().isdigit()
-            or any(heights[y] >= 2 for y in range(round(line.box[1]) - 1, round(line.box[1]) + 2))
+            or any(heights[key(line, last, y)] >= 2 for y in range(round(line.box[1]) - 1, round(line.box[1]) + 2))
         ):
             continue
         count += 1

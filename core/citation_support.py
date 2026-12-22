@@ -201,6 +201,8 @@ class Source:
     retracted: bool = False
     usable: bool = True  # may a fix cite it (a web page the Further reading no longer lists may not)
     flagged: bool = False  # FI found text in it hidden from a reader or addressed to a model (core/source_text.py)
+    # FI has not read the work: its text is what another of the paper's sources writes about it (core/named_works.py)
+    second_hand: bool = False
     # For a paper the person supplied whose whole text FI holds, the characters of its own text a prompt may show (its
     # share of the limits that give the plan and the writer a supplied paper whole); None for any other source (one FI
     # found, a retracted one, one FI holds only the first part of), which is shown as an excerpt.
@@ -211,12 +213,15 @@ class Source:
         return self.whole_limit is not None and bool(self.text.strip()) and len(self.text) <= self.whole_limit
 
     def kind(self) -> str:
-        """``full text`` | ``abstract`` | ``snippet or contents list`` | ``title only`` | ``nothing``: what the text is."""
+        """``full text`` | ``abstract`` | ``snippet or contents list`` | ``title only`` | ``nothing`` | ``what another
+        source says of it``: what the text is."""
         body = self.text.strip()
         if not body:
             return "nothing"
         if self.full:
             return "full text"
+        if self.second_hand:
+            return "what another source says of it"
         # What the search returned about the source, not a page fetched after it (which may be a login page).
         head = body.partition("---FULL TEXT")[0].strip() or body
         if len(head.replace(self.title, "", 1).strip()) < 100:

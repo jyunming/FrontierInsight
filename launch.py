@@ -2874,21 +2874,19 @@ async def _run_generators(
     # are redone with the problems a new version can fix; the paper is never
     # rewritten, only recompiled by script.
     if cfg.output.visual_check:
-        paper_lines = 0
-
         async def redo_paper(feedback: str) -> None:
-            # A last page holding a line or two moves back onto the page before
-            # when the text area is one line taller; text over an edge or over
+            # A last page of a few lines moves back onto the page before when the
+            # text area is a line or three taller; text over an edge or over
             # other text is set again with every table a size smaller.
-            nonlocal paper_lines
-            from generation._visual_check import paper_repairs
+            from generation._visual_check import paper_repairs, recompile_paper
 
             taller, smaller_tables = paper_repairs(feedback)
-            paper_lines += 1 if taller else 0
             source = written.get("paper_md") or art.paper_md
-            pdf, skip = await asyncio.to_thread(
-                PaperGenerator(cfg)._compile_pdf, Path(source), art.quest_root,
-                extra_lines=paper_lines, smaller_tables=smaller_tables,
+            generator = PaperGenerator(cfg)
+            pdf, skip, _ = await asyncio.to_thread(
+                recompile_paper,
+                lambda **repairs: generator._compile_pdf(Path(source), art.quest_root, **repairs),
+                taller=taller, smaller_tables=smaller_tables, paper_format=cfg.output.paper_format,
             )
             if pdf is None:
                 raise RuntimeError(skip.summary if skip else "the paper did not recompile")

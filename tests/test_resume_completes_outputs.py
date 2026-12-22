@@ -25,6 +25,7 @@ def _cfg(visual_check: bool = False) -> SimpleNamespace:
             kinds=["paper_pdf", "slides", "poster", "speech"],
             require_pdf=False,
             visual_check=visual_check,
+            paper_format="article",
         )
     )
 
@@ -215,7 +216,7 @@ async def test_slides_and_poster_are_redone_with_the_feedback(
 
 
 @pytest.mark.asyncio
-async def test_the_paper_is_repaired_by_recompiling_one_line_taller_per_attempt(tmp_path: Path, monkeypatch):
+async def test_the_paper_is_repaired_by_recompiling_with_a_taller_text_area(tmp_path: Path, monkeypatch):
     compiled: list[tuple[str, int]] = []
 
     class _Paper:
@@ -248,7 +249,9 @@ async def test_the_paper_is_repaired_by_recompiling_one_line_taller_per_attempt(
     monkeypatch.setattr(fi_launch, "check_and_redo", fake_check_and_redo)
     art = QuestArtifacts(quest_id="q", quest_root=tmp_path, paper_md=tmp_path / "source.md")
     await fi_launch._run_generators(_cfg(visual_check=True), art, supervisor=MagicMock())
-    assert compiled == [("paper.md", 1, False), ("paper.md", 2, False)]
+    # The ladder starts at one line; the stand-in PDF cannot be measured, so it stops there, and a second
+    # redo starts from one line again (the visual check allows the paper one redo).
+    assert compiled == [("paper.md", 1, False), ("paper.md", 1, False)]
 
 
 @pytest.mark.asyncio

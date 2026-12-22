@@ -328,10 +328,11 @@ Every study starts from a commission: one YAML file that says what FI is asked t
 | `method` | how the study gets its evidence: `simulate` (FI runs an experiment; the default when left out, so every earlier commission stays valid), `analyze_data` (you put the data in the study's `data/` folder) or `review_literature` (no experiment and no data: a review of the sources you give). `fi check` refuses any other word. A config that sets `engine.no_simulation: true` or `engine.survey_mode: true` is refused unless the commission's `method` says the same |
 | `scope` | what the study covers and leaves out |
 | `limits` | `hours` and `model_calls` the study may use |
-| `known_values` | values already known, each with `name`, `value`, `tolerance`, `case` (the situation it applies to), `passage` (the sentence of the source that states it) and `source` (`title`, `file`: the full text as .pdf, .md or .txt, `doi` when it has one (an arXiv paper: `arXiv:<id>`), and `authors` (a list of names) and `year` so the paper's References cite it in full). When the source gives only a limit ("exceeds 0.9"), add `bound: at_least` (or `at_most`): FI then checks that the result is not below (above) the value by more than the tolerance |
+| `known_values` | values already known, each with `name`, `value`, `tolerance`, `case` (the situation it applies to), `passage` (the sentence of the source that states it) and `source` (`title`, `file`: the full text as .pdf, .md or .txt, `doi` when it has one (an arXiv paper: `arXiv:<id>`), and `authors` (a list of names) and `year` so the paper's References cite it in full). When the source gives only a limit ("exceeds 0.9"), add `bound: at_least` (or `at_most`): FI then checks that the result is not below (above) the value by more than the tolerance. A work your words credit by its authors ("due to Hill and Moore") can be cited too when a source's reference list gives its DOI: FI looks the DOI up in Crossref and may say of the work what your source says of it, and the paper's References say it was not read. The work is left out when no sentence of your source can be shown for it (a numbered citation "[12]" gives none), or when the same words fit more than one listed work |
 | `no_known_values` | `true` when `known_values` is `[]` because none is known |
 | `success`, `failure` | lists of a `condition` and how to `verify` it |
 | `doubts` | what you already doubt, one sentence each; `[]` when none |
+| `breakdown` | optional: how the study splits into parts, each with `id`, `does`, `kind` (`reference`, `build`, `check`, `search`, `limit`, `finite` or `report`), `inputs` (each `what`, `from`: where it is written, such as `commission.scope`, a source file's name or another part's `id`, and `passage`: the words there, needed for a `reference` part), `output`, `check`, `share` (a fraction of `limits.hours`; the shares may add up to less than 1, never more), `priority` (1 first) and `drop` (the order in which parts are dropped when time is short, or `never`). A `search` part adds `objective` (the quantity searched, as it is: not floored, capped or rounded) and `varies_check` (how it is shown to change across designs before the search); a `limit` or `finite` part adds `compares_with` (each `id` and `expect`). Left out, FI writes one itself before the plan. Either way it is shown to the plan and listed in `plan.md` under *How the study is split*; a part FI cannot use is left out with a note, and a passage FI does not find where it is said to be is marked not confirmed |
 
 A minimal commission:
 
@@ -350,6 +351,32 @@ failure:
   - condition: The error does not fall as the step size shrinks.
     verify: The error at each step size.
 doubts: []
+```
+
+The same study with its own breakdown (optional) adds, for example:
+
+```yaml
+breakdown:
+  - id: s1
+    does: Solve the oscillator at each step size with the midpoint method.
+    kind: build
+    inputs:
+      - {what: the step sizes, from: commission.scope, passage: "step sizes 0.5, 0.1, 0.05 and 0.01"}
+    output: the error at each step size
+    check: the smallest step size against the exact solution of the damped oscillator
+    share: 0.4
+    priority: 1
+    drop: never
+  - id: s2
+    does: Fit the slope of log(error) against log(step size).
+    kind: report
+    inputs:
+      - {what: the error at each step size, from: s1}
+    output: the observed order of the method
+    check: the slope over the three smallest step sizes against the slope over all four
+    share: 0.2
+    priority: 2
+    drop: 1
 ```
 
 FI runs the study as written and never changes it. It does not search the literature: it reads only the full texts the commission gives. A study that does not fit the time allowed is never cut by FI: the plan is asked once to make it smaller, told the time FI measured, keeping every setting and every named value it compares (only a number swept over a range takes fewer values, from the ones it had: both its ends and at least five of them stay), and no setting gets more runs; FI counts the answer and times it again, asks once more if it still does not fit, and then hands the study back (`needs/STUCK.json`, `return_reason` first). A search for the best design is the other case, whose number of evaluations the commission does not set: FI makes the search smaller to fit and runs it to the time limit, and the paper says so. A quest started before commissions existed is not resumed (the CLI says so and points to `fi new`); reading it (`--trace`, `--why`, `--quality`) still works. Every example under `examples/` has a `commission.yaml` beside its config.
@@ -789,8 +816,9 @@ sees; PowerPoint shows them as native equations.
   or the poster are generated again with those problems in the prompt. The
   version that checks best is kept. A redo is skipped for poster layout
   findings (empty space, uneven columns), which a new reply would not change.
-  The paper is never rewritten: when its last page holds only a line or two,
-  it is recompiled once with a text area one line taller. `slides.pptx` is
+  The paper is never rewritten: when its last page holds only a few lines
+  (nine or fewer and no figure, or one or two beside a figure), it is recompiled once with a text area one line
+  taller, or three in the default `article` template if one is not enough. `slides.pptx` is
   checked once, after the slides have settled: it comes from the same
   `slides.md`, so a slides redo already made a new one.
 - **Report:** `.fi/visual_check.json` in the quest folder, with the

@@ -3554,6 +3554,17 @@ def sub_study_sizes(grid):
             for i, sub in enumerate(getattr(grid, "sub_studies", None) or [], start=1)]
 
 
+def settings_once(grid, order):
+    """``{sub-study: settings}`` of a :class:`StudyGrid`, a setting two sub-studies share counted only in the one that comes
+    first in ``order`` (indexes of its sub-studies): the settings add up to the ones that run."""
+    subs, seen, out = getattr(grid, "sub_studies", None) or [], set(), {}
+    for k in order:
+        before = len(seen)
+        seen.update(itertools.product(*_axis_choices(grid, subs[k])))
+        out[k] = len(seen) - before
+    return out
+
+
 def part_cells(grid):
     """``[(name, setting)]``: for each sub-study of a :class:`StudyGrid`, one real setting of it (every setting it varies at its
     middle value, every other at the value it holds), else ``[]``. A part can cost far more than another (what a run of it

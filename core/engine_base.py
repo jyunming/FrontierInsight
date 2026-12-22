@@ -166,6 +166,7 @@ from . import optimise_refine as _optimise_refine
 from . import optimise_search as _optimise_search
 from . import best_design_report as _best_report
 from . import protocol_check as _protocol
+from . import named_works as _named_works
 from . import retractions as _retractions
 from . import script_reply as _script_reply
 from . import skeleton as _skeleton
@@ -1461,6 +1462,8 @@ def _reference_entry(label: str, meta: dict[str, Any]) -> dict[str, Any]:
         "site": meta.get("site") or "",
         "source": meta.get("source") or "",
     }
+    if meta.get("source") == _named_works.SOURCE:  # FI has not read it: the paper says which source it knows it through
+        entry["listed_in"] = [str(t) for t in meta.get("listed_in") or []]
     if label.startswith("W"):
         return {"label": label, **entry}
     return {"n": int(label), **entry}
@@ -1531,6 +1534,8 @@ def _ref_citation_text(r: dict[str, Any]) -> str:
     if tail:
         # a title that ends in its own mark ("...?") takes no full stop after it
         line = f"{line}{'' if line.endswith(('.', '?', '!')) else '.'} {'. '.join(tail)}" if line else ". ".join(tail)
+    if r.get("source") == _named_works.SOURCE:
+        line += _named_works.reference_note(list(r.get("listed_in") or []))
     return line.strip()
 
 
@@ -3386,6 +3391,8 @@ def _claim_source_block(label: str, meta: dict[str, Any], text: str, sentences: 
     title = str(meta.get("title") or "").strip()
     ident = meta.get("url") if label.startswith("W") else (f"DOI:{meta['doi']}" if meta.get("doi") else "")
     mark = " [retracted]" if _retractions.is_retracted(meta) else ""
+    if meta.get("source") == _named_works.SOURCE:  # FI has not read it: what the sources hold is what another says of it
+        mark += " [not read: what another source says of it]"
     head = f"[{label}] {title}{mark}" + (f" · {ident}" if ident else "")
     if not sentences:
         return head

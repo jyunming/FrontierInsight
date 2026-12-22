@@ -380,6 +380,19 @@ def test_a_setting_of_every_part_is_a_real_setting_of_that_part() -> None:
     assert search.part_cells({"kind": ["a", "b"]}) == []  # a grid without parts has none
 
 
+def test_a_setting_two_parts_share_is_counted_once_in_the_dearer_of_them() -> None:
+    grid = search.study_grid({"grid": {"kind": ["a", "b"], "n": [1, 2]}, "sub_studies": [
+        {"name": "one", "vary": ["n"], "hold": {"kind": "a"}}, {"name": "two", "vary": ["n"], "hold": {"kind": "a"}},
+        {"name": "kinds", "vary": ["kind"], "hold": {"n": 2}}]})
+    assert search.grid_size(grid) == 3 and search.settings_once(grid, [1, 0, 2]) == {1: 2, 0: 0, 2: 1}
+    base = est.Probe(None, None, {"kind": "a", "n": 2}, 1.0)
+    parts = [est.Probe(est.PART, 0, {"kind": "a", "n": 2}, 1.0), est.Probe(est.PART, 1, {"kind": "a", "n": 2}, 1.0),
+             est.Probe(est.PART, 2, {"kind": "b", "n": 2}, 10.0)]
+    got = est.estimate(grid, 1, True, [base, *parts])
+    assert got is not None and got.seconds == 2 * 10.0 + 1.0, "three settings run, not six"
+    assert [(n, size) for n, size, _c in got.part_costs] == [("one", 2), ("two", 2), ("kinds", 2)]
+
+
 def test_the_cost_is_summed_per_part_so_one_costly_part_is_not_averaged_away() -> None:
     grid = _parts_grid()
     base = est.Probe(None, None, {"kind": "a", "n": 4, "m": 2}, 1.0)
@@ -389,7 +402,7 @@ def test_the_cost_is_summed_per_part_so_one_costly_part_is_not_averaged_away() -
     old = est.estimate(grid, 1, True, [base])  # what the timing of the base alone says: every setting costs about 1 s
     new = est.estimate(grid, 1, True, [base, fast, slow, last])
     assert old is not None and new is not None and old.seconds < 20 and not old.at_least
-    assert new.seconds >= 6 * 1.0 + 6 * 100.0 + 3 * 1.0 and new.parts == 3 and new.parts_timed == 3
+    assert new.seconds == 5 * 1.0 + 6 * 100.0 + 3 * 1.0 and new.parts == 3 and new.parts_timed == 3
     assert [(n, size) for n, size, _c in new.part_costs] == [("as", 6), ("bs", 6), ("ms", 3)]
     # a part not timed counts at the base's cost, and the estimate says it is a lower bound
     cut = est.estimate(grid, 1, True, [base, fast])

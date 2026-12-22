@@ -470,7 +470,10 @@ def estimate(grid: dict[str, list[Any]], runs: int, deterministic: bool, probes:
         for k, (name, size) in enumerate(sizes):
             probe = timed_parts.get(k)
             part_costs.append((name, size, probe.seconds if probe is not None else base.seconds))
-        seconds = max(seconds, sum(size * cost for _n, size, cost in part_costs))
+        # A setting two parts share runs once: it is counted in the dearer of them.
+        dearest = sorted(range(len(sizes)), key=lambda k: -part_costs[k][2])
+        once = _search.settings_once(grid, dearest) if cells <= ENUM_LIMIT else {k: size for k, (_n, size) in enumerate(sizes)}
+        seconds = max(seconds, sum(once[k] * cost for k, (_n, _size, cost) in enumerate(part_costs)))
         at_least = at_least or len(timed_parts) < len(sizes)
     once_s, once_axes = _once_cost(grid, probes, base, axes, staged)
     # a part of the study pays at least what its own timed setting paid the first time
