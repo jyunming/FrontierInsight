@@ -1944,7 +1944,7 @@ class ImproveStageMixin:
     def _note_tight_tolerances(self, path: Path, names: list[str] | None = None, added: list[str] | None = None) -> list[str]:
         """Say, for each named check (the ones the plan was asked about) whose tolerance is still smaller than half a unit
         of the last digit of its expected value (:func:`core.oracle_forms.tight_tolerance_notes`), that FI kept it as the
-        plan wrote it: in the log and in ``oracle_review.json`` (``tolerance_kept``, which the paper's limitations carry).
+        plan wrote it: in the log and in ``oracle_review.json`` (``tolerance_kept``, which the paper carries).
         A tolerance is never widened to the digits the plan typed. The sentences, or ``[]`` when there are none."""
         told = _forms.tight_tolerance_notes(path.read_text(encoding="utf-8"), names, added)
         if not told:

@@ -287,7 +287,7 @@ class Undefined:
 
     def says(self) -> str:
         """One plain line. With no value in any trial of the setting it is the value's definition there (a power where
-        there is no true effect): said in QUALITY.md and run.log, not required in the paper's Limitations."""
+        there is no true effect): said in QUALITY.md and run.log, not required in the paper."""
         return said_undefined(self.as_dict())
 
 

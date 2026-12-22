@@ -1760,7 +1760,10 @@ def checks_sentences(quest_root: Path | str) -> list[str]:
     rows, grouped = published
     rest = [item for name, item in zip(names, items) if name not in grouped]
     out = [lead, f"The commission gives {_plural(str(len(rows)), 'published value')}: " + "; ".join(rows) + "."]
-    if rest:
+    if rest and all(item.endswith(", met") for item in rest):
+        out.append("The other check of the code was met as well." if len(rest) == 1
+                   else f"The other {len(rest)} checks of the code were met as well.")
+    elif rest:
         out.append(f"The other {_plural(str(len(rest)), 'check')}: " + "; ".join(rest) + ".")
     return out + _set_aside_sentence(root, grouped) + ["The commission gives no published value for the study's other "
                                                        "results."]

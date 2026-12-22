@@ -136,7 +136,7 @@ class AnalyzeStageMixin:
             coverage = _run_manifest.strata_coverage(self._protocol_block(state), state.get("result_json"))
             if coverage:
                 payload_notes.append(
-                    "; ".join(coverage) + ". Say so in the limitations and in the summary: the result is for those "
+                    "; ".join(coverage) + ". Say so in the discussion and in the summary: the result is for those "
                     "settings, not the whole design."
                 )
             if constant:
@@ -198,7 +198,7 @@ class AnalyzeStageMixin:
                 "[FI NOTE] This study is deterministic: the script draws no random numbers, so one run is the whole "
                 "result and repeating it returns the same numbers. Report it as a single deterministic run and do NOT "
                 "report a mean over seeds, a standard error or a confidence interval. Do not list missing repeats as "
-                "a limitation. Say instead that its trust rests on convergence, conservation and analytic-limit "
+                "a shortcoming. Say instead that its trust rests on convergence, conservation and analytic-limit "
                 "checks, and name which of those were and were not done."
             )
         elif state.get("result_json_replicate_seed_ignored"):
@@ -209,7 +209,7 @@ class AnalyzeStageMixin:
                 "SAME run and returned the same numbers. There is ONE measurement "
                 "here, not several. Report it as a single run: do NOT report a "
                 "mean over seeds, a standard error, a confidence interval, or any "
-                "spread across replicates, and say plainly in the limitations that "
+                "spread across replicates, and say plainly in the discussion that "
                 "the experiment was not replicated because it does not vary with "
                 "the seed it is given."
             )
@@ -1927,7 +1927,7 @@ class AnalyzeStageMixin:
                     f"A second model found that `{q}` is computed differently from the plan ({str(c.get('note') or '').rstrip('.')}). "
                     f"FI could not run the study again with a repair of it to find out whether the number is wrong, so it took {taken} "
                     f"out of the results. Do NOT report, describe or quote any value for `{q}`, and do not call another number by the "
-                    f"plan's name for it. Say plainly, in the limitations, that `{q}` is left out of this paper because the code may "
+                    f"plan's name for it. Say plainly, in the discussion, that `{q}` is left out of this paper because the code may "
                     "not compute it as the plan defines it and FI could not establish whether it does.")
             rc["say"] = "\n\n".join(paragraphs)
         _result_checks._keep_measured(rc, [c for c in rc.get("checks") or [] if any(
@@ -1963,7 +1963,7 @@ class AnalyzeStageMixin:
                     f"A second model found that `{c['quantity']}` is computed differently from the plan. FI could not decide whether "
                     f"that holds, so it took {', '.join('`' + str(k) + '`' for k in (c.get('keys') or [])[:6])} out of the results. Do NOT "
                     f"report, describe or quote any value for `{c['quantity']}`, and do not call another number by the plan's name for it. "
-                    f"Say plainly, in the limitations, that `{c['quantity']}` is left out of this paper because FI could not decide "
+                    f"Say plainly, in the discussion, that `{c['quantity']}` is left out of this paper because FI could not decide "
                     "whether the code computes it as the plan defines it.")
             rc["say"] = "\n\n".join(paragraphs)
             try:
@@ -2463,7 +2463,7 @@ class AnalyzeStageMixin:
             # A second model found the study's main quantity missing from the code, the repairs did not add it, and no
             # result of the run is named like it. That rests on one reading and a match of names (a quantity the results
             # hold under other words is not found by it), so it does not end the quest (core/stop_power.py): the paper
-            # says, in its limitations, that the quantity was not computed (core/code_review.py::write_note).
+            # says that the quantity was not computed (core/code_review.py::write_note).
             self._log.warning(
                 "[evidence_gate] a second model found the study's main quantity missing from the code, and no result is "
                 "named like it (%s); this is %s, so the paper says it is not computed and the quest goes on",

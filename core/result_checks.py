@@ -12,7 +12,7 @@ After the run has finished and FI's own checks of it passed, the results are com
 A fault is sent back like a failed run, in plain words and with no expected value in the request: the analysis is repaired
 (or the simulation, when the fault is in what it returns), and the study's trials are not run again unless the simulation
 changed. At most :data:`REPAIRS` times per design iteration (and never more than the repairs the quest has left); what is still
-there afterwards is left out of the results the paper may use, and the paper says so in its limitations. Nobody is asked to
+there afterwards is left out of the results the paper may use, and the paper says so. Nobody is asked to
 edit code, and the quest does not stop for it.
 
 They live here and not in ``engine.py`` so the node only calls :meth:`ResultChecksMixin._results_match_run`.
@@ -128,7 +128,7 @@ def _keep_measured(record: dict[str, Any], kept: list[dict[str, Any]]) -> None:
     """Change ``record`` (``needs/RESULT_CHECK.json``) in place for the checks of a second model's finding that no measurement
     showed to move a number (``kept``, each with its ``measured`` answer: ``unchanged``, or ``not_shown`` when no test showed
     the claim): their quantities are no longer taken out of the results. Only the keys that really return to the results are
-    said to (``kept_differences``, the writer's note and the Limitations item are made for those alone): a key another check
+    said to (``kept_differences``, the writer's note and the quality report's item are made for those alone): a key another check
     still takes out stays out, with that check's own words, and the kept check says nothing about it."""
     if not kept:
         return
@@ -149,11 +149,11 @@ def _keep_measured(record: dict[str, Any], kept: list[dict[str, Any]]) -> None:
             paragraphs.append(why + "FI observed this: a test written for the claim failed on the code that produced the results, "
                               "it passed on a repair, and the numbers the study reported with that repair did not move beyond their "
                               f"allowance. The value of `{d['quantity']}` stays in the results. Report it, and say plainly, in the "
-                              "limitations, that a second model claims the method differs from the plan's definition and that these "
+                              "discussion, that a second model claims the method differs from the plan's definition and that these "
                               "three things were observed; do not say that the plan's definition was run.")
         else:
             paragraphs.append(why + "FI asked for a test that shows it and none did, so the claim is not shown and the value stays in "
-                              f"the results. Report it, and say plainly, in the limitations, that a second model claims the code "
+                              f"the results. Report it, and say plainly, in the discussion, that a second model claims the code "
                               f"computes `{d['quantity']}` differently from the plan's definition and that FI could not show it.")
     record.update({"checks": left, "removed_quantities": keys,
                    "removed_values": {k: v for k, v in (record.get("removed_values") or {}).items() if str(k) in keys},
@@ -405,7 +405,7 @@ def fewer_runs_marks(quest_root: Path | str) -> dict[str, dict[str, Any]]:
 def kept_bound_breaks(quest_root: Path | str) -> dict[str, dict[str, Any]]:
     """The quantities whose values break a bound the plan only expected and that FI kept (``kept_bound_breaks`` of
     ``needs/RESULT_CHECK.json``, :meth:`ResultChecksMixin._record_bound_breaks`), each with its record; never one FI left
-    out. The paper's marks (core/paper_values.py), its tables of every setting, its Limitations and QUALITY.md read it."""
+    out. The paper's marks (core/paper_values.py), its tables of every setting and QUALITY.md read it."""
     record = _read_json(Path(quest_root) / "needs" / RECORD)
     gone = set(left_out_by_record(quest_root))
     return {str(r["quantity"]): r for r in record.get(KEPT_BREAKS) or []
@@ -520,7 +520,7 @@ class ResultChecksMixin:
             note = f"`{copy}` was the same number as `{first}` in every one of {trials} trials"
             say = (f"{note[0].upper()}{note[1:]}, so it is not a second result: FI took `{copy}` out of the results. Do NOT "
                    f"report it as a quantity of its own or under its declared meaning; its numbers are those of `{first}`. "
-                   f"Say plainly, in the limitations, that the study returned `{copy}` as a copy of `{first}` and reports it "
+                   f"Say plainly, in the discussion, that the study returned `{copy}` as a copy of `{first}` and reports it "
                    "once.")
             found.append(Found(COPY_KIND, ANALYSIS, "", note, say, keys=[copy], quantity=copy))
         return found
@@ -541,7 +541,7 @@ class ResultChecksMixin:
 
     def _no_figures_findings(self, state: Any) -> list[Found]:
         """The plan has figures and the run, which finished, saved none: nothing was drawn, so the paper has no figure. Not
-        sent back (the results stand); the writer is told, and the limitations say so."""
+        sent back (the results stand); the writer is told, and the paper says so."""
         planned = (state.get("design") or {}).get("figures_planned")
         names = [figure_file(f) for f in planned if str(f).strip()] if isinstance(planned, list) else []
         if not names or self._saved_figures():
@@ -552,7 +552,7 @@ class ResultChecksMixin:
                      "are not valid, find out why and fix that first. Change nothing else.")
         note = f"the plan has figures ({listed}) and the run saved none"
         say = (f"{note[0].upper()}{note[1:]}, so the paper has no figure. Do not describe, cite or caption a figure, and do not "
-               "write \"as shown in Figure N\": say plainly, in the limitations, that no figure was drawn.")
+               "write \"as shown in Figure N\": say plainly, in the discussion, that no figure was drawn.")
         return [Found("no_figures", ANALYSIS, directive, note, say)]
 
     def _figure_gap_findings(self, dropped: set[str]) -> list[Found]:
@@ -811,7 +811,7 @@ class ResultChecksMixin:
         except OSError as exc:
             self._log.warning("[execute] could not write needs/%s (%r)", RECORD, exc)  # type: ignore[attr-defined]
         self._log.warning(  # type: ignore[attr-defined]
-            "[execute] %s. The paper is told and says so in its limitations.", record["note"])
+            "[execute] %s. The paper is told and says so.", record["note"])
 
     def _derived_record(self) -> dict[str, Any]:
         """FI's record of the last run of its analysis (``data/results/derived.json``), or ``{}``."""
@@ -845,7 +845,7 @@ class ResultChecksMixin:
                 say = (f"A test FI ran on the code that produced the results failed on `{quantity}` ({how}). The study run again "
                        f"with a repair that passes the test reports other numbers, so the repair changes the reported number. "
                        f"FI took {taken} out of the results. Do NOT report, describe or quote any value for `{quantity}`, and do "
-                       f"not call another number by its name. Say plainly, in the limitations, that `{quantity}` is left out of "
+                       f"not call another number by its name. Say plainly, in the discussion, that `{quantity}` is left out of "
                        "this paper because a repair that passes a test of the code changes the reported number.")
             elif not moved:
                 note = (f"a test FI ran on the code that produced the results failed on `{quantity}`; FI did not establish "
@@ -853,7 +853,7 @@ class ResultChecksMixin:
                 say = (f"A test FI ran on the code that produced the results failed on `{quantity}` ({how}). FI did not "
                        f"establish whether the value is wrong or missing. FI took {taken} out of the results. Do NOT report, "
                        f"describe or quote any value for `{quantity}`, and do not call another number by its name. Say plainly, "
-                       f"in the limitations, that `{quantity}` is left out of this paper because a test of the code failed and "
+                       f"in the discussion, that `{quantity}` is left out of this paper because a test of the code failed and "
                        "FI did not establish whether the value is wrong or missing.")
             else:  # the rerun showed some of what is left out changed, not all of it
                 note = (f"a test FI ran on the code that produced the results failed on `{quantity}`; a repair that passes the "
@@ -863,7 +863,7 @@ class ResultChecksMixin:
                        f"with a repair that passes the test reports other numbers for {said_moved}, so the repair changes the "
                        f"reported number of those. For {said_rest} FI did not establish whether the value is wrong or missing. "
                        f"FI took {taken} out of the results. Do NOT report, describe or quote any value for them, and do not "
-                       "call another number by their names. Say plainly, in the limitations, that "
+                       "call another number by their names. Say plainly, in the discussion, that "
                        f"{said_moved} is left out because a repair that passes a test of the code changes the reported number, "
                        f"and {said_rest} because a test of the code failed and FI did not establish whether the value is wrong "
                        "or missing.")
@@ -871,14 +871,14 @@ class ResultChecksMixin:
         for quantity, how in not_done:
             note = f"the code does not compute the plan's `{quantity}` ({how})"
             say = (f"The code does not compute `{quantity}`, which the plan asks for ({how}). Do not report a value for it or "
-                   f"call another number by its name. Say plainly, in the limitations, that `{quantity}` was not computed.")
+                   f"call another number by its name. Say plainly, in the discussion, that `{quantity}` was not computed.")
             found.append(Found("not_computed", ANALYSIS, "", note, say, quantity=quantity))
         for file, how in figures or []:
             note = (f"a test FI ran on the code that produced the results failed on the figure `{file}`; FI did not establish "
                     f"whether it is wrong or missing ({how})")
             say = (f"A test FI ran on the code that produced the results failed on the figure `{file}` ({how}). FI did not "
                    f"establish whether it is wrong or missing. FI took it out of the figures. Do NOT include it, refer to it or "
-                   f"describe what it showed. Say plainly, in the limitations, that `{file}` is left out of this paper because a "
+                   f"describe what it showed. Say plainly, in the discussion, that `{file}` is left out of this paper because a "
                    "test of the code failed and FI did not establish whether it is wrong or missing.")
             found.append(Found("shown_fault_figure", ANALYSIS, "", note, say, figures=[file], quantity=file))
         checks = [c for c in record.get("checks") or [] if isinstance(c, dict)]
@@ -915,7 +915,7 @@ class ResultChecksMixin:
         """When the repairs have run out with values still beyond a declared bound (``breaks``, :func:`bound_breaks`): a
         quantity that breaks the bound the plan flags as physical is left out of the results the paper may use, with the
         figures that draw it (``figures``), and a quantity that only breaks a bound the plan expected is kept and recorded
-        as such (``kept_bound_breaks``), for the marks beside its printed numbers, the Limitations and QUALITY.md. Both
+        as such (``kept_bound_breaks``), for the marks beside its printed numbers and QUALITY.md. Both
         are added to ``needs/RESULT_CHECK.json`` (what the run's checks left out stays); the same quantity found again
         replaces its own entry. The writer is told either way (``say``). Nothing is sent back and the study goes on."""
         if not breaks:
@@ -928,7 +928,7 @@ class ResultChecksMixin:
             say = (f"A value of `{q}` breaks the physical bound the plan gives it ({b.bound_text()}): {b.value_text()}. A value "
                    f"beyond a physical bound cannot be a result of the system studied, and the repairs did not remove it, so FI "
                    f"took `{q}` out of the results. Do NOT report, describe or quote any value for `{q}`, and do not call another "
-                   f"number by its name. Say plainly, in the limitations, that `{q}` is left out of this paper because a value "
+                   f"number by its name. Say plainly, in the discussion, that `{q}` is left out of this paper because a value "
                    "of it breaks its physical bound.")
             found.append(Found(PHYSICAL_KIND, ANALYSIS, "", b.note(), say, keys=[q], figures=list(figures or []), quantity=q))
         checks = [c for c in record.get("checks") or [] if isinstance(c, dict)]
@@ -975,7 +975,7 @@ class ResultChecksMixin:
         return list(getattr(self, "_result_kept", None) or [])
 
     def _write_kept(self, record_path: Path) -> None:
-        """Flat quantities the plan does not name are kept in the results and stated in the limitations, never dropped."""
+        """Flat quantities the plan does not name are kept in the results and stated in the discussion, never dropped."""
         record = {"removed_quantities": [], "removed_figures": [], "checks": [], "note": "; ".join(self._result_kept),
                   "say": "\n\n".join(self._kept_say())}
         try:
@@ -990,7 +990,7 @@ class ResultChecksMixin:
         return {str(k) for k in record.get("removed_quantities") or []}
 
     def _result_checks_note(self) -> str:
-        """For the writer: what the results check left out, so the limitations say so."""
+        """For the writer: what the results check left out, so the paper says so."""
         record = _read_json(self.quest_root / "needs" / RECORD)  # type: ignore[attr-defined]
         say = record.get("say")
         return say if isinstance(say, str) and say.strip() else ""

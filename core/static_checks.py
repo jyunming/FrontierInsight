@@ -265,7 +265,7 @@ class StaticChecksMixin:
         return [str(r["gap"]) for r in self._static_check_records().values() if r.get("gap")]
 
     def _static_checks_note(self) -> str:
-        """For the writer: what the checks of the code found that the repairs did not remove, so the limitations say so."""
+        """For the writer: what the checks of the code found that the repairs did not remove, so the paper says so."""
         parts = []
         for record in self._static_check_records().values():
             note = record.get("note")

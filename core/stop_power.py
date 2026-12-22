@@ -12,7 +12,7 @@ A check says, where it makes a finding, what the finding rests on:
 
 A finding that is measured or agreed may end the quest when its repairs are used up. A finding that rests on one reading, or
 on a run of a small copy, may still be sent back for its repairs, but what stands after them does not end the quest: it is
-recorded (run.log, QUALITY.md) and the paper says it in its limitations, with what it rests on, not as a fact of the run. A reading can mistake
+recorded (run.log, QUALITY.md) and the paper says it, with what it rests on, not as a fact of the run. A reading can mistake
 one list for another, or a name for a quantity; ending a quest on it stopped correct studies, while the faults it was
 meant to find are the ones FI measures from its own record of the trials.
 """

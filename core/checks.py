@@ -49,7 +49,7 @@ CHECKS: tuple[Check, ...] = (
     Check('typed_constants', 'core.typed_constants', 'find',
           'execute', 'model_code', 'stop',
           "Numbers the plan never gives typed into the model's functions (inside smooth calls, or 3+ of them); "
-          "repaired, then limitations note; 'headline' mode still cannot stop since the source is a reading."),
+          "repaired, then a note in the discussion; 'headline' mode still cannot stop since the source is a reading."),
     Check('independent_check', 'core.independent_check', 'tautologies',
           'execute', 'model_code', 'note',
           'A declared second_implementation check whose two compared sides reduce to the same expression '
@@ -180,7 +180,7 @@ CHECKS: tuple[Check, ...] = (
     Check('equation_unprotected_core', 'core.equation_tests', 'untested_notes',
           'execute', 'own_record', 'note',
           'An equation that will not be tested before the run (untestable with no property check, no function '
-          'found, cannot judge) is said plainly in the record and limitations.'),
+          'found, cannot judge) is said plainly in the record and the paper.'),
     Check('equation_example_rederive', 'core.engine', 'Engine._rederive_examples',
           'execute', 'model_judge', 'repair',
           "When a failing test may be a fault of the plan's own example, the plan is asked once to work the "
@@ -230,7 +230,7 @@ CHECKS: tuple[Check, ...] = (
           'says it was not computed; quest goes on (reading only).'),
     Check('code_review_open_findings', 'core.code_review', 'write_note',
           'write', 'model_judge', 'note',
-          "Findings still open after repairs, and quantities not computed, are said in the paper's limitations "
+          "Findings still open after repairs, and quantities not computed, are said in the paper "
           "(QUALITY.md lists them too)."),
     Check('results_report_failure', 'core.engine', 'Engine._reports_no_quantity',
           'evidence_gate', 'own_record', 'stop',
@@ -244,7 +244,7 @@ CHECKS: tuple[Check, ...] = (
           'implement', 'measured', 'repair',
           'A second independently written version of key functions is compared on FI-built inputs; a judge says '
           'which is wrong, main repaired only if still passing its tests; unresolved/unconfirmed go to '
-          'limitations, never stops.'),
+          'the discussion, never stops.'),
     Check('second_version_judge', 'core.second_impl', 'judge_rows',
           'implement', 'model_judge', 'repair',
           'Verdict on rows where the two versions differ (main_wrong / reference_wrong / card_ambiguous) within '
@@ -900,7 +900,7 @@ CHECKS: tuple[Check, ...] = (
     Check('manifest_strata_coverage', 'core.run_manifest', 'strata_coverage',
           'analyze', 'own_record', 'note',
           "A mean per stratum covering fewer than all the protocol's settings is allowed but the analysis "
-          'payload says so for the limitations'),
+          'payload says so for the discussion'),
     Check('manifest_split_lint', 'core.run_manifest', 'split_lint',
           'implement', 'model_code', 'note',
           'Reads the two scripts for breaks of the two-script contract; a reading, so under '
@@ -963,16 +963,16 @@ CHECKS: tuple[Check, ...] = (
           'bound while others vary; simulation sent back then the quantity is left out'),
     Check('flat_quantity_kept', 'core.degenerate_results', 'kept_note',
           'execute', 'own_record', 'note',
-          'A flat quantity the plan does not say is estimated from data is kept in results and the limitations '
-          'say it was identical at all settings'),
+          'A flat quantity the plan does not say is estimated from data is kept in results and the paper '
+          'says it was identical at all settings'),
     Check('figure_gaps', 'core.degenerate_results', 'figure_gaps',
           'execute', 'own_record', 'note',
           'A figure with no point at some settings: not repaired, the writer is told which settings it does not '
           'show'),
     Check('no_figures_drawn', 'core.result_checks', 'ResultChecksMixin._no_figures_findings',
           'execute', 'own_record', 'note',
-          'The plan has figures and the run saved none; results stand, the writer is told and the limitations '
-          'say so'),
+          'The plan has figures and the run saved none; results stand, the writer is told and the paper '
+          'says so'),
     Check('result_check_gave_up', 'core.result_checks', 'ResultChecksMixin._result_check_gave_up',
           'execute_reflect', 'own_record', 'note',
           'Repair gave up on a run the results check sent back: the same code runs once more with repairs spent '

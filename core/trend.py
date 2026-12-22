@@ -103,7 +103,7 @@ def _need_result(rec: _pv.Records, name: str) -> None:
     if name in rec.left_out:
         note = rec.left_out[name].strip().rstrip(".")
         raise _Unfilled(f"FI left {name} out of the results" + (f": {note}" if note else "")
-                        + "; say in the limitations that it was left out, do not report it")
+                        + "; say in the discussion that it was left out, do not report it")
     if name not in rec.metrics():
         raise _Unfilled(f"{name} is not a value the trials recorded (they recorded: {', '.join(rec.metrics())})")
 

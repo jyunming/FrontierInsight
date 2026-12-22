@@ -230,7 +230,7 @@ def disclosure(quest_root: Path, names: list[str]) -> str:
     return (
         f"The expected values of these checks against known answers have no stated source: {listed}. "
         f"{' and '.join(who)} went on without one. Say so plainly where the checks are described (and in the "
-        "limitations): each check shows the code agrees with the value the plan expected, not that the value itself is "
+        "discussion): each check shows the code agrees with the value the plan expected, not that the value itself is "
         "right. Do not describe these checks as validated against an independent source."
     )
 

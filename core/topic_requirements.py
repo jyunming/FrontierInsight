@@ -15,7 +15,7 @@ plan. So at plan time (:meth:`core.engine.Engine._cover_the_topic_in_the_plan`):
    (``agents/topic_cover.md``) that judges only those items.
 3. What is missing goes back to the plan in one bounded request (the same one as the other missing parts of a plan).
    What is still missing after that stops the quest before anything runs when it is what the question is about, and is said
-   in the paper's limitations when it is not.
+   in the paper when it is not.
 
 This module holds the parts that need no model: reading the reply, matching, the plain sentences, merging an answer,
 and the text the code-writing requests are shown (:func:`code_block`).
@@ -761,7 +761,7 @@ def parse_judgement(obj: Any, unresolved: list[str]) -> dict[str, str]:
 def gaps_from(req: dict[str, Any], plan: dict[str, Any], verdicts: dict[str, str]) -> tuple[list[dict[str, Any]], list[str]]:
     """``(gaps, unjudged)``: the gaps a name match settled plus the unresolved items the judgement called missing, and the
     names of the items nobody could judge (no answer, a failed call, the calls spent). An item nobody judged is not
-    called a gap, and is never passed in silence: plan.md and the paper's limitations say it was not checked."""
+    called a gap, and is never passed in silence: plan.md and the paper says it was not checked."""
     gaps, unresolved = match(req, plan)
     unjudged: list[str] = []
     for ident in unresolved:
@@ -1228,7 +1228,7 @@ def merge(old: dict[str, Any], new: dict[str, Any], gaps: list[dict[str, Any]],
 
 
 # ---------------------------------------------------------------------------------------------------------------------
-# plan.md, the paper's limitations, the stop
+# plan.md, the paper, the stop
 # ---------------------------------------------------------------------------------------------------------------------
 
 def plan_lines(req: dict[str, Any], gaps: list[dict[str, Any]], *, reviewer: str, same_model: bool | None,
@@ -1278,7 +1278,7 @@ def plan_lines(req: dict[str, Any], gaps: list[dict[str, Any]], *, reviewer: str
 
 
 def write_note(quest_root: Any) -> str:
-    """For the writer: what the topic asked for that the plan could not include, so the limitations say it was not studied.
+    """For the writer: what the topic asked for that the plan could not include, so the paper says it was not studied.
     Empty when nothing is open."""
     from pathlib import Path
     try:
@@ -1295,27 +1295,27 @@ def write_note(quest_root: Any) -> str:
     parts: list[str] = []
     if isinstance(record, dict) and record.get("unreadable"):
         parts.append("FI could not read the topic for what it explicitly asks for (the factors to vary, the quantities and the "
-                     "formulas), so the plan was not held against it. Say plainly in the limitations that this was not checked.")
+                     "formulas), so the plan was not held against it. Say plainly in the discussion that this was not checked.")
     if left:
         sentences = "; ".join(str(g.get("sentence") or "").rstrip(".") for g in left if isinstance(g, dict))
         parts.append(f"FI's check of the plan against the topic did not find all it asks for: {sentences}. Say so in the "
-                     "limitations, in your own words; do not write a result for them.")
+                     "discussion, in your own words; do not write a result for them.")
     if unjudged:
         parts.append(f"FI could not check whether the plan includes what the topic asks for about {', '.join(unjudged)}. Say "
-                     "plainly in the limitations that this was not checked.")
+                     "plainly in the discussion that this was not checked.")
     ledger_left = [str(g).strip() for g in (record.get("ledger_left") if isinstance(record, dict) else None) or []
                    if str(g).strip()]
     if ledger_left:
         steps = any(g.startswith("`protocol.steps`") for g in ledger_left)
         parts.append("The plan did not give all of what it was asked for about what it simplifies and how its metrics are "
-                     f"defined ({'; '.join(g.rstrip('.') for g in ledger_left)}). Say plainly in the limitations that the "
+                     f"defined ({'; '.join(g.rstrip('.') for g in ledger_left)}). Say plainly in the discussion that the "
                      "simplifications or definitions of this study are not fully stated"
                      + (", and that the steps of the method are not all described in full" if steps else "")
                      + ", and do not present a metric's definition as taken from a source.")
     own = [str(m).strip() for m in (record.get("unsourced_definitions") if isinstance(record, dict) else None) or [] if str(m).strip()]
     if own:
         parts.append(f"These metrics are the study's own definitions, not taken from a source: {', '.join(own)}. State plainly in "
-                     "the limitations which metrics are the study's own definitions, and do not cite a source for them.")
+                     "the discussion which metrics are the study's own definitions, and do not cite a source for them.")
     raw = requirements.get("constraints") if isinstance(requirements, dict) else None
     constraints = [str(c).strip().rstrip(".").strip() for c in (raw if isinstance(raw, list) else [])]
     constraints = [c for c in constraints if c]
@@ -1323,7 +1323,7 @@ def write_note(quest_root: Any) -> str:
         parts.append(f"The topic set these requirements on the study and the paper: {'; '.join(constraints)}. State the seed "
                      "the code used and the measured run time against the topic's limit in the Methods, from FI's record of "
                      "this run (below). For each other requirement the study did not meet, say plainly in the "
-                     "limitations that it was not met and why; never leave one out silently, and never claim one was met "
+                     "discussion that it was not met and why; never leave one out silently, and never claim one was met "
                      "unless the record shows it.")
     return " ".join(parts)
 

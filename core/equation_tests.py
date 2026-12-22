@@ -44,7 +44,7 @@ declared ``untestable`` only when something else checks it: an entry of the prot
 ``special_case`` (a limit), ``invariant`` (a conservation), ``symmetry`` or ``second_implementation`` whose ``check`` or
 ``reference`` names the equation (:func:`property_check_for`). Without one the equation is ``unprotected``: the plan is
 asked once (in its one request about the checks) for a worked example or such a check, and when none comes the record
-says plainly that the core equation is not tested at all (:func:`write_note`), which the paper's limitations repeat.
+says plainly that the core equation is not tested at all (:func:`write_note`), which the paper repeats.
 """
 
 from __future__ import annotations
@@ -94,7 +94,7 @@ MARK = "EQUATION_TESTS:"
 OK, MISMATCH, CONTRACT, ERROR = "ok", "mismatch", "contract", "error"
 #: The function returned its outputs by name (a mapping) for a formula that defines several names, and the plan's
 #: example gives one value: the test cannot tell which output the value is for. The equation is not tested before the
-#: run (:func:`cannot_judge_note`, said in the limitations); it is never a failure that stops the study.
+#: run (:func:`cannot_judge_note`, said in the discussion); it is never a failure that stops the study.
 OUTPUTS = "outputs"
 #: The kinds of check of the protocol that count as another check of an equation declared untestable.
 PROPERTY_KINDS = ("special_case", "invariant", "symmetry", "second_implementation")
@@ -1093,14 +1093,14 @@ def untested_core(protocol: dict[str, Any] | None) -> list[str]:
 
 
 def write_note(protocol: dict[str, Any] | None) -> str:
-    """For the write prompt: the core equations nothing tests, to be said plainly in the limitations. ``""`` when none."""
+    """For the write prompt: the core equations nothing tests, to be said plainly in the discussion. ``""`` when none."""
     ids = untested_core(protocol)
     if not ids:
         return ""
     return ("The equation" + ("s " if len(ids) > 1 else " ") + ", ".join(ids) + (" that generate" if len(ids) > 1 else " that generates")
             + " the study's data " + ("are" if len(ids) > 1 else "is")
             + " not tested at all: the plan says it has no closed form for its output and gave no limit, symmetry, "
-              "conservation or second implementation to check it with. Say so plainly in the limitations, and do not "
+              "conservation or second implementation to check it with. Say so plainly in the discussion, and do not "
               "present the quantities that depend on it as verified.")
 
 
@@ -1113,7 +1113,7 @@ UNCONFIRMED_KEY = "unconfirmed"
 
 def unconfirmed_note(eid: str, reason: str) -> str:
     """The plain sentence for an equation whose test still failed after the code was repaired and the plan was asked about
-    its example (the record's ``not_tested`` and so QUALITY.md and the paper's Limitations). It does not say whether the
+    its example (the record's ``not_tested`` and so QUALITY.md and the paper). It does not say whether the
     code or the example is wrong, because FI could not tell."""
     return (f"equation {eid} is not confirmed before the run: its test still failed after the code was repaired and the plan "
             f"was asked about the worked example ({reason}); FI could not tell whether the code or the example is wrong, so "

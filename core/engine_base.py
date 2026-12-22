@@ -3368,7 +3368,7 @@ def _rejudges_oracles_after(manifest_status: Any, failed_script: Any) -> bool:
 
 def _claim_findings_parts(quest_root: Path) -> list[str]:
     """What the second model's reading of the code left open, for the claim check: the engine's own list (the same one
-    the paper's limitations carry) under a header that says how to weigh it; when no second model read the code and
+    the paper carries) under a header that says how to weigh it; when no second model read the code and
     nothing else is open, one neutral line."""
     code_dir = quest_root / "code"
     try:
@@ -5821,9 +5821,9 @@ def _format_evidence_note(
         + (f": {ev.get('rationale')}" if ev.get("rationale") else "")
         + (f" Specific gaps: {gaps}." if gaps else "")
         + " Honour this: report only what the sources/data actually support, "
-        "state the limitation plainly (an honest, scoped paper is the goal), "
+        "state the shortfall plainly (an honest, scoped paper is the goal), "
         "and do NOT manufacture confidence the evidence doesn't carry. This is "
-        "a scientific limitation of the study — do not phrase it as a failure "
+        "a scientific shortfall of the study — do not phrase it as a failure "
         "of any tool or pipeline.\n"
     )
 
@@ -6320,7 +6320,7 @@ def _format_review_for_writer(state: QuestState, *, refine_round: bool = False) 
         lines += [
             "Objections to the design that no check of FI's confirms (the study is not changed for them; FI keeps them "
             "in its quality report, not in the paper. Where one names a real limit of this study, say so in the "
-            "Limitations in your own words; never write that the study answers them):",
+            "discussion in your own words; never write that the study answers them):",
             *(f"  - {item}" for item in [*objections, *([blocking] if blocking else [])]),
         ]
     unsupported = _review_items((state.get("claim_grounding") or {}).get("unsupported"))

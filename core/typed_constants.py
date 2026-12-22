@@ -282,7 +282,7 @@ def plain_note(found: list[Typed], protocol: dict[str, Any] | None) -> str:
 def writer_note(found: list[Typed], protocol: dict[str, Any] | None) -> str:
     where = "; ".join(t.says() for t in found[:3])
     return (f"The model's code has numbers written into it that the plan does not give ({where}). Say plainly, in the "
-            "limitations, that the result depends on numbers that are not in the plan and were not derived from the model's "
+            "discussion, that the result depends on numbers that are not in the plan and were not derived from the model's "
             "equations, and do not describe the model as computed from the plan alone.")
 
 

@@ -1071,7 +1071,7 @@ def _paper_problems(q: _Quest) -> list[dict[str, str]]:
         out.append(_problem("paper", f"Figure {f['number']}: {what} declared as {_one(f['label'], 80)} {said}; {shown}.",
                             "FI's check of the figure's values against its record",
                             "left out" if not f.get("drawn", True) else "disclosed", str(f.get("record") or "")))
-    # A reference the plan gives for a result a figure draws, and the figure does not draw (the paper says so in its Limitations).
+    # A reference the plan gives for a result a figure draws, and the figure does not draw (the paper says so).
     from . import paper_facts as _pf
 
     try:

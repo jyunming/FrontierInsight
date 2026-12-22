@@ -7,7 +7,7 @@ line ``y = x``), annotations and the colour, size and style arguments are not da
 
 A script with such a call is sent back once or twice to draw the figure from the run's saved results. When it still has
 one, the figures it saves are not used: ``figures_to_drop`` says which (the one the call is saved into, when the
-script's own ``savefig`` names it, otherwise every figure the script saves), and the paper says so in its limitations.
+script's own ``savefig`` names it, otherwise every figure the script saves), and the paper says so.
 """
 
 from __future__ import annotations
@@ -376,7 +376,7 @@ def directive(findings: list[TypedSeries]) -> str:
 
 
 def plain_note(removed: list[str], where: list[TypedSeries]) -> str:
-    """The sentence for the paper's limitations when figures were left out, and for run.log."""
+    """The sentence for the paper when figures were left out, and for run.log."""
     names = ", ".join(f"figures/{n}" for n in removed) or "the figure(s) it saves"
     calls = "; ".join(f.says() for f in where[:4])
     return (f"{names} {'was' if len(removed) == 1 else 'were'} left out: the code that drew "
