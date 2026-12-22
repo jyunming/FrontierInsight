@@ -1896,7 +1896,7 @@ class WriteStageMixin:
                 # on the sentences asked now, and the stretch it came from may have been brought in by another sentence
                 # before.
                 rest = _format_lit_excerpt(src.text, src.title, query=" ".join(sentences),
-                                           budget=max(_CITATION_SOURCE_CHARS - len(first), 0),
+                                           budget=max(_CITATION_SOURCE_CHARS * len(sentences) - len(first), 0),
                                            numbers=cited_numbers(sentences),
                                            holds=[lambda chunk, q=q: _quote_lookup(q, chunk) != "absent"
                                                   for q in quoted or []]
