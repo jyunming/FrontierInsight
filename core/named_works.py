@@ -194,19 +194,11 @@ def _record(item: dict[str, Any]) -> dict[str, Any] | None:
 
 
 def _same_title(a: Any, b: Any) -> bool:
-<<<<<<< origin/pr/full-references
-    """Whether two titles of one identifier are one work's: three quarters of their words are shared (a preprint's title
-    changes a little between its versions), or one is the start of the other (a subtitle left out)."""
-    x, y = (_words(re.sub(r"<[^>]+>", "", str(t or ""))) for t in (a, b))
-    short, long = sorted((x, y), key=len)
-    return bool(short) and (4 * len(set(x) & set(y)) >= 3 * len(set(x) | set(y))
-=======
     """Whether two titles of one identifier are one work's: three quarters of their words are shared in the same order (a
     preprint's title changes a little between its versions), or one is the start of the other (a subtitle left out)."""
     x, y = (_words(re.sub(r"<[^>]+>", "", str(t or ""))) for t in (a, b))
     short, long = sorted((x, y), key=len)
     return bool(short) and (4 * len(set(x) & set(y)) >= 3 * len(set(x) | set(y)) and SequenceMatcher(None, x, y, False).ratio() >= 0.75
->>>>>>> HEAD
                             or (len(short) >= 4 and long[:len(short)] == short))
 
 
