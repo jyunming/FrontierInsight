@@ -256,10 +256,30 @@ def probe_key(cell: dict[str, Any], runs: int) -> str:
     return f"{int(runs)}|{_tr.cell_key(cell)}"
 
 
-def probe_cells(grid: dict[str, list[Any]]) -> list[tuple[str | None, int | None, dict[str, Any]]]:
-    """The settings to time: ``(setting, index of its value, the cell)``; the first is the base (``None, None``)."""
+def _staged(grid: dict[str, list[Any]]) -> bool:
+    """Whether the study is one of sub-studies (its settings are theirs, not every combination of the values)."""
+    return bool(getattr(grid, "sub_studies", None)) and len(axes_of(grid)) == len(grid)
+
+
+def base_indexes(grid: dict[str, list[Any]]) -> dict[str, int]:
+    """The place of each setting's value in the base, the setting every other timing is compared with: the middle value of
+    each; in a study of sub-studies, the middle setting of its largest one. The middle of every axis together is no setting
+    of such a study, and one it never runs can cost thousands of times what its settings do."""
     axes = axes_of(grid)
     mids = {name: len(values) // 2 for name, values in axes}
+    if not _staged(grid):
+        return mids
+    sizes = [size for _name, size in _search.sub_study_sizes(grid)]
+    cell = _search.part_cells(grid)[sizes.index(max(sizes))][1]
+    return {name: next((i for i, v in enumerate(values) if v == cell[name]), mids[name]) for name, values in axes}
+
+
+def probe_cells(grid: dict[str, list[Any]]) -> list[tuple[str | None, int | None, dict[str, Any]]]:
+    """The settings to time: ``(setting, index of its value, the cell)``; the first is the base (``None, None``). Each is a
+    setting the study runs: in a study of sub-studies an end none of them has together with the base's other values is
+    left out (the parts' own settings are timed too, :func:`measure`)."""
+    axes = axes_of(grid)
+    mids = base_indexes(grid)
     base = {name: values[mids[name]] for name, values in axes}
     out: list[tuple[str | None, int | None, dict[str, Any]]] = [(None, None, dict(base))]
     varying = sorted([a for a in axes if len(a[1]) >= 2], key=lambda a: -len(a[1]))[:MAX_AXES]
@@ -274,7 +294,28 @@ def probe_cells(grid: dict[str, list[Any]]) -> list[tuple[str | None, int | None
         if n >= QUARTERS_FROM:
             inner.extend((name, index, {**base, name: values[index]})
                          for index in sorted({n // 4, (3 * n) // 4} - {mids[name], 0, n - 1}))
-    return out + inner
+    return [out[0], *(p for p in out[1:] + inner if not _staged(grid) or _search.has_setting(grid, p[2]))]
+
+
+def part_end_cells(grid: dict[str, list[Any]], timed: list[dict[str, Any]]) -> list[tuple[int, dict[str, Any]]]:
+    """``[(number of the sub-study, setting)]``: the first and last value of each setting that only sub-studies without the
+    base vary (:func:`probe_cells` has no end of it), at the middle setting of the largest sub-study that varies it. ``timed``:
+    the settings timed anyway, not given again."""
+    if not _staged(grid):
+        return []
+    ends = {axis for axis, _i, _c in probe_cells(grid) if axis is not None}
+    sizes, middles = [size for _n, size in _search.sub_study_sizes(grid)], _search.part_cells(grid)
+    out: list[tuple[int, dict[str, Any]]] = []
+    for name, values in axes_of(grid):
+        parts = [k for k, sub in enumerate(grid.sub_studies) if name in sub["vary"]]  # type: ignore[attr-defined]
+        if name in ends or len(values) < 2 or not parts:
+            continue
+        k = max(parts, key=lambda k: sizes[k])
+        for value in (values[0], values[-1]):
+            cell = {**middles[k][1], name: value}
+            if cell not in timed and (k, cell) not in out:
+                out.append((k, cell))
+    return out
 
 
 #: A setting whose end costs at least this many times the base is "costly".
@@ -326,11 +367,15 @@ def costly_ends(grid: dict[str, list[Any]], probes: list[Probe]) -> dict[str, in
 
 
 def corner_cell(grid: dict[str, list[Any]], costly: dict[str, int]) -> dict[str, Any]:
-    """The base with every costly setting at its costly end: the most expensive setting the study has."""
+    """The base with every costly setting at its costly end: the most expensive setting the study has. In a study of
+    sub-studies that may be no setting of it; then the one with the most of them at their costly end."""
     cell = dict(probe_cells(grid)[0][2])
-    for name, values in axes_of(grid):
-        if name in costly:
-            cell[name] = values[costly[name]]
+    ends = {name: values[costly[name]] for name, values in axes_of(grid) if name in costly}
+    for n in range(len(ends), 0, -1):
+        for names in itertools.combinations(ends, n):
+            corner = {**cell, **{name: ends[name] for name in names}}
+            if not _staged(grid) or _search.has_setting(grid, corner):
+                return corner
     return cell
 
 
@@ -372,9 +417,9 @@ def estimate(grid: dict[str, list[Any]], runs: int, deterministic: bool, probes:
     ratios: dict[str, dict[str, float]] = {}
     per_axis: list[list[float]] = []
     complete = sum(1 for p in probes if p.axis not in (CORNER, PART)) == len(probe_cells(grid))
+    at_base = base_indexes(grid)
     for name, values in axes:
-        mid = len(values) // 2
-        known = {mid: 1.0}
+        known = {at_base[name]: 1.0}
         for p in probes:
             if p.axis == name and p.index is not None:
                 known[p.index] = p.seconds / base.seconds
@@ -386,7 +431,7 @@ def estimate(grid: dict[str, list[Any]], runs: int, deterministic: bool, probes:
         mean_ratio *= sum(per_value) / len(per_value)
     total_ratio = cells * mean_ratio
     # Sub-studies: the settings of the study are those of each sub-study (not every combination), so the cost is summed over them.
-    staged = bool(getattr(grid, "sub_studies", None)) and len(axes) == len(grid)
+    staged = _staged(grid)
     if staged:
         total_ratio = _search.grid_weight(grid, {name: per_axis[k] for k, (name, _v) in enumerate(axes)})
     costly = costly_ends(grid, probes)
@@ -395,8 +440,12 @@ def estimate(grid: dict[str, list[Any]], runs: int, deterministic: bool, probes:
     if corner is not None and len(costly) >= 2:
         c = corner.seconds / base.seconds
         product = 1.0
+        # in a study of sub-studies the corner may leave out a costly end no setting has with the others: the corner is then
+        # not the dearest setting, and caps none
+        ends = {name for name, values in axes if name in costly and corner.cell.get(name) == values[costly[name]]}
+        cap = max(c, 1.0) if len(ends) == len(costly) else math.inf
         for (name, _values), per_value in zip(axes, per_axis):
-            if name in costly:
+            if name in ends:
                 product *= per_value[costly[name]]
         scale = max(1.0, c / product) if product > 0 else 1.0
         together = {"cell": dict(corner.cell), "ratio": round(c, 3)}
@@ -404,9 +453,9 @@ def estimate(grid: dict[str, list[Any]], runs: int, deterministic: bool, probes:
             total_ratio = 0.0
             for combo in (itertools.product(*per_axis) if not staged else
                           ([per_axis[k][i] for k, i in enumerate(picked)] for picked in _search.iter_grid_indexes(grid))):
-                total_ratio += min(math.prod(combo) * scale, max(c, 1.0))
+                total_ratio += min(math.prod(combo) * scale, cap)
         else:
-            total_ratio = min(total_ratio * scale, cells * max(c, 1.0))
+            total_ratio = min(total_ratio * scale, cells * cap)
     seconds, at_least = base.seconds * total_ratio, any(p.at_least for p in probes)
     sizes = _search.sub_study_sizes(grid) if staged else []
     timed_parts: dict[int | None, Probe] = {}
@@ -421,7 +470,10 @@ def estimate(grid: dict[str, list[Any]], runs: int, deterministic: bool, probes:
         for k, (name, size) in enumerate(sizes):
             probe = timed_parts.get(k)
             part_costs.append((name, size, probe.seconds if probe is not None else base.seconds))
-        seconds = max(seconds, sum(size * cost for _n, size, cost in part_costs))
+        # A setting two parts share runs once: it is counted in the dearer of them.
+        dearest = sorted(range(len(sizes)), key=lambda k: -part_costs[k][2])
+        once = _search.settings_once(grid, dearest) if cells <= ENUM_LIMIT else {k: size for k, (_n, size) in enumerate(sizes)}
+        seconds = max(seconds, sum(once[k] * cost for k, (_n, _size, cost) in enumerate(part_costs)))
         at_least = at_least or len(timed_parts) < len(sizes)
     once_s, once_axes = _once_cost(grid, probes, base, axes, staged)
     # a part of the study pays at least what its own timed setting paid the first time
@@ -479,7 +531,7 @@ def _once_cost(grid: dict[str, list[Any]], probes: list[Probe], base: Probe, axe
     for k, (name, values) in enumerate(axes):
         timed = [p for p in probes if p.axis == name and p.index is not None]
         if any(p.once_s > 0 for p in timed):
-            known = {len(values) // 2: 1.0}
+            known = {base_indexes(grid)[name]: 1.0}
             for p in timed:
                 known[int(p.index)] = max(p.once_s / paid, 1e-6)  # type: ignore[arg-type]
             per_axis[k] = _interpolated(known, len(values))
@@ -511,8 +563,9 @@ def setting_cost(grid: dict[str, list[Any]], probes: list[Probe]) -> Any:
     if base is None or base.seconds <= 0:
         return None
     by_axis: dict[str, dict[str, float]] = {}
+    at_base = base_indexes(grid)
     for name, values in axes_of(grid):
-        known = {len(values) // 2: 1.0}
+        known = {at_base[name]: 1.0}
         for p in probes:
             if p.axis == name and p.index is not None:
                 known[p.index] = p.seconds / base.seconds
@@ -582,11 +635,13 @@ async def measure(
     # new value pays once and what each setting pays. ``None`` until the base was timed.
     shares: list[bool | None] = [None]
 
-    async def time_cell(axis: str | None, index: int | None, cell: dict[str, Any], most_s: float = 0.0) -> tuple[bool, str]:
+    async def time_cell(axis: str | None, index: int | None, cell: dict[str, Any], *,
+                        longer_now: bool = True) -> tuple[bool, str]:
         """Time one setting into ``probes``; ``(False, why)`` when the simulation could not be timed."""
         key = probe_key(cell, runs)
-        if cached and key in cached:
-            hit = cached[key]
+        # a setting two parts share, or the base again, is timed once
+        hit = next((p for p in probes if probe_key(p.cell, runs) == key), None) or (cached or {}).get(key)
+        if hit is not None:
             probes.append(Probe(axis, index, cell, hit.seconds, hit.at_least, dict(hit.spread), [dict(t) for t in hit.trials],
                                 hit.fixed_s, hit.per_trial_s, hit.timed_trials, hit.call_s, hit.first_s))
             if axis is None:
@@ -595,14 +650,14 @@ async def measure(
         left = budget_s - (time.monotonic() - started)
         if probes and left < 5:
             return True, "budget"
-        timeout = int(max(5, min(max(allowance, most_s), max(left, 60.0) if not probes else left)))
+        timeout = int(max(5, min(allowance, max(left, 60.0) if not probes else left)))
         probe, why = await _time_one(executor, python, quest_root, module, cell, runs=runs, deterministic=deterministic,
                                      timeout_s=timeout, env=env, thresholds=thresholds, in_each_run=in_each_run)
         if probe is None:
             return False, f"at {_tr.cell_key(cell) or 'its only setting'}: {why}"
         left = budget_s - (time.monotonic() - started)
         longer = int(min(max(allowance, limit_s / 20.0), left))
-        if probe.at_least and longer > timeout:
+        if probe.at_least and longer_now and longer > timeout:
             # A setting ran past its share of the time allowed: a lower bound says nothing of what it costs, and its first
             # run may pay what later settings reuse, so it is given up to a twentieth of the time allowed (within the time
             # for timing) before the study is sized on a lower bound.
@@ -629,26 +684,43 @@ async def measure(
 
     cells = probe_cells(grid)
     # A study of separate parts: one setting of every part is timed right after the base, before the time for timing runs out.
-    # A setting of a part that does not finish in (the time allowed / the part's settings) shows the part alone is over the limit,
-    # so that is the most a part's setting is given (a lower bound it leaves is then already over).
     parts = [(PART, k, cell) for k, (_name, cell) in enumerate(_search.part_cells(grid))]
     sizes = [size for _name, size in _search.sub_study_sizes(grid)]
     # The part's costliest-looking setting is timed too (after every part's middle one): a part whose middle setting is cheap
     # but whose large settings are not was costed at the cheap one, and the study's estimate missed hours.
     big = [(PART, k, cell) for k, (_name, cell) in enumerate(_search.costly_part_cells(grid))
            if cell != parts[k][2]]
+    big += [(PART, k, cell) for k, cell in part_end_cells(grid, [c for _a, _k, c in cells + parts + big])]
+    each = 1 if deterministic else max(1, int(runs))
     for axis, index, cell in cells[:1] + parts + big + cells[1:]:
-        ok, why = await time_cell(axis, index, cell, math.ceil(limit_s / max(1, sizes[index])) + 1 if axis == PART else 0.0)
+        ok, why = await time_cell(axis, index, cell, longer_now=axis != PART)
         if not ok:
             return None, why
         if why == "budget":
             return probes, ""
-        if probes[-1].at_least and axis is None:
+        if probes[-1].at_least and axis is None and not parts:
             return probes, ""  # the base alone is already past what the study allows: nothing more to learn by timing the rest
+    # A part's setting that ran past the allowance is given more time only now, the largest part first: every other setting has
+    # been timed, so one part that does not finish says nothing of what the others cost.
+    slow = sorted((k for k, p in enumerate(probes) if p.axis == PART and p.at_least), key=lambda k: -sizes[probes[k].index or 0])
+    for n, k in enumerate(slow):
+        p = probes[k]
+        share = math.ceil(limit_s / max(1, sizes[p.index or 0] * each)) + 1  # past it, the part alone is over the limit
+        longer = int(min(max(share, limit_s / 20.0), (budget_s - (time.monotonic() - started)) / (len(slow) - n)))
+        if longer <= allowance:
+            continue
+        again, why = await _time_one(executor, python, quest_root, module, p.cell, runs=runs, deterministic=deterministic,
+                                     timeout_s=longer, env=env, thresholds=thresholds, in_each_run=in_each_run)
+        if again is None:
+            return None, f"at {_tr.cell_key(p.cell) or 'its only setting'}: {why}"
+        if again.seconds > p.seconds or not again.at_least:
+            again.axis, again.index = p.axis, p.index
+            probes[k] = again
     # Settings that are each costly may not multiply: the most expensive setting (all costly ends together) is timed itself.
     costly = costly_ends(grid, probes)
-    if len(costly) >= 2:
-        ok, why = await time_cell(CORNER, None, corner_cell(grid, costly))
+    corner = corner_cell(grid, costly)
+    if sum(corner[name] == values[costly[name]] for name, values in axes_of(grid) if name in costly) >= 2:
+        ok, why = await time_cell(CORNER, None, corner)
         if not ok:
             return None, why
     return probes, ""
@@ -657,11 +729,11 @@ async def measure(
 async def _time_one(
     executor: Any, python: Path | str, quest_root: Path, module: Path | str, cell: dict[str, Any], *, runs: int,
     deterministic: bool, timeout_s: int, env: dict[str, str] | None, thresholds: dict[str, Any] | None,
-    in_each_run: dict[str, list[Any]] | None = None, name: str = "pilot", kind: str = "scan",
+    in_each_run: dict[str, list[Any]] | None = None, name: str = "pilot", kind: str = "scan", only_run: int | None = None,
 ) -> tuple[Probe | None, str]:
     """Time one setting as FI calls it (``kind``: what the call is told it is, ``FI_CELL_KIND``: ``"scan"`` for a row of
     the study, ``"search"`` for a design a search evaluates; a code that does more for one than for the other is timed
-    at what the run will ask of it)."""
+    at what the run will ask of it). ``only_run``: time that one run of the setting alone (its number, from 0)."""
     work = quest_root / ".fi" / "trials"
     work.mkdir(parents=True, exist_ok=True)
     harness = quest_root / _tr.HARNESS_PATH
@@ -677,8 +749,9 @@ async def _time_one(
     key = _tr.cell_key(cell)
     # A stochastic setting: its first trial, then more until the later ones have taken TIMING_LATER_S (at most
     # TIMING_TRIALS, never more than the setting's runs), so what one run costs is measured, not read off one short trial.
-    n = 1 if deterministic else min(max(1, int(runs)), TIMING_TRIALS)
-    trials = [{"trial": t, "seed": None if deterministic else _tr.trial_seed(0, key, t)} for t in range(n)]
+    n = 1 if deterministic or only_run is not None else min(max(1, int(runs)), TIMING_TRIALS)
+    trials = [{"trial": t, "seed": None if deterministic else _tr.trial_seed(0, key, t)}
+              for t in (range(n) if only_run is None else [int(only_run)])]
     nonce = f"pilot{time.time_ns()}"
     inside = {str(k): list(v) for k, v in (in_each_run or {}).items()}
     spec.write_text(json.dumps({"module": str(module).replace("\\", "/"), "entry": "run_cell" if deterministic else "run_trial",
@@ -764,6 +837,101 @@ async def _time_one(
     return Probe(None, None, cell, max(seconds, 1e-6), at_least=cut_short, spread=spread,
                  trials=[dict(r.get("values") or {}) for r in done[:2]], fixed_s=fixed, per_trial_s=per_trial,
                  timed_trials=len(done), call_s=sum(durations), peak_mb=getattr(result, "peak_mb", None)), ""
+
+
+#: A setting's last run that takes less than this share of its first ones does less work than they do.
+LATE_SHARE = 1.0 / 3.0
+#: Fewer dear first runs than this may be chance, not something the simulation does in its first runs only.
+DEAR_RUNS = 4
+
+
+def runs_alone_too_long(grid: dict[str, list[Any]], runs: int, deterministic: bool, probes: list[Probe], limit_s: float, *,
+                        at_once: int = 1, slowdown: float = 1.0) -> bool:
+    """Whether the study's runs take longer than ``limit_s`` and half again (:data:`SAFETY`, here for an estimate that may be
+    too high) with every setting's start left out. Settings that
+    share a process save the starts and nothing else, so trying it (it runs every setting) cannot make such a study fit.
+    ``False`` when a timed setting's start and runs were not measured apart."""
+    bare = []
+    for p in probes:
+        if p.per_trial_s is None or p.fixed_s is None:
+            return False
+        seconds = max(max(1, int(runs)) * p.per_trial_s, 1e-6)
+        bare.append(Probe(p.axis, p.index, dict(p.cell), seconds, p.at_least, fixed_s=0.0, per_trial_s=p.per_trial_s))
+    est = estimate(grid, runs, deterministic, bare, at_once=at_once, slowdown=slowdown)
+    return est is not None and est.seconds > limit_s * SAFETY
+
+
+async def later_runs(
+    executor: Any, python: Path | str, quest_root: Path, module: Path | str, probes: list[Probe], *, runs: int,
+    budget_s: float, env: dict[str, str] | None = None, thresholds: dict[str, Any] | None = None,
+    in_each_run: dict[str, list[Any]] | None = None,
+) -> tuple[list[Probe], int | None]:
+    """``(the timings with what every run of a setting costs, how many of the first runs are the dear ones)``.
+
+    A setting is timed on its first runs, and its cost was those times all of its runs. A simulation may do more in its
+    first runs than in the rest (a sweep the plan asks for in ten of three hundred runs): the study was then costed at up to
+    thirty times what it takes. So the last run of each timed setting is timed too, the dearest setting first; where it takes
+    less than :data:`LATE_SHARE` of the first ones, FI finds how many runs are dear by timing runs in between (one that has
+    not finished in a few times the last run's time is a dear one), once for the study. Fewer than :data:`DEAR_RUNS` dear ones
+    say nothing of a rule (a run's time can differ by its random numbers, and the first pays what later ones reuse): a run is
+    then costed at the mean of all the runs timed. ``None``: every run costs the same, the few dear ones may be chance, or it
+    could not be measured in ``budget_s``."""
+    started = time.monotonic()
+    out = list(probes)
+    dear: int | None = None
+
+    def left() -> float:
+        return budget_s - (time.monotonic() - started)
+
+    async def one(cell: dict[str, Any], run: int, timeout_s: float) -> Probe | None:
+        got, _why = await _time_one(executor, python, quest_root, module, cell, runs=runs, deterministic=False,
+                                    timeout_s=int(max(5, timeout_s)), env=env, thresholds=thresholds, in_each_run=in_each_run,
+                                    only_run=run)
+        return got
+
+    done: dict[str, Probe] = {}
+    for k in sorted(range(len(out)), key=lambda k: -out[k].seconds):
+        p = out[k]
+        first = p.per_trial_s if p.per_trial_s is not None else p.seconds / max(1, int(runs))
+        key = _tr.cell_key(p.cell)
+        if key in done:
+            q = done[key]
+            out[k] = Probe(p.axis, p.index, p.cell, q.seconds, q.at_least, dict(p.spread), [dict(t) for t in p.trials],
+                           q.fixed_s, q.per_trial_s, p.timed_trials, p.call_s, p.first_s, p.peak_mb)
+            continue
+        if int(runs) <= max(2, p.timed_trials) or first < TIMING_LATER_S or left() < 5:
+            continue
+        last = await one(p.cell, int(runs) - 1, min(left(), 2 * first + 30))
+        if last is None or last.at_least or last.call_s is None or last.call_s >= LATE_SHARE * first:
+            if dear is None and last is not None and not last.at_least:
+                return out, None  # the dearest setting's runs all cost the same: so do the others'
+            continue
+        cheap = [last.call_s]  # this setting's own: another setting's runs say nothing of what its runs cost
+        if dear is None:
+            # Runs 0 and 1 were timed as dear, the last one is not: doubled until one is cheap, then halved in between.
+            quick = 3 * last.seconds + 5  # the whole process of the last run, its start included
+            low, high, step = min(1, int(runs) - 2), int(runs) - 1, 2
+            while high - low > 1 and left() >= 5:
+                at = min(low + step, high - 1) if high == int(runs) - 1 else (low + high) // 2
+                mid = await one(p.cell, at, min(quick, left()))
+                if mid is None:
+                    return out, None
+                if mid.at_least or (mid.call_s or 0.0) >= LATE_SHARE * first:
+                    low, step = at, step * 2
+                else:
+                    high = at
+                    cheap.append(mid.call_s or 0.0)
+            dear = high  # when the time ran out in between, every run not shown cheap counts as dear
+        start = max(0.0, last.seconds - last.call_s)
+        if dear < DEAR_RUNS:
+            mean = (dear * first + sum(cheap)) / (dear + len(cheap))
+            done[key] = out[k] = Probe(p.axis, p.index, p.cell, start + int(runs) * mean, p.at_least, dict(p.spread),
+                                       [dict(t) for t in p.trials], start, mean, p.timed_trials, p.call_s, p.first_s, p.peak_mb)
+            continue
+        fixed = start + dear * max(0.0, first - last.call_s)
+        done[key] = out[k] = Probe(p.axis, p.index, p.cell, fixed + int(runs) * last.call_s, p.at_least, dict(p.spread),
+                                   [dict(t) for t in p.trials], fixed, last.call_s, p.timed_trials, p.call_s, p.first_s, p.peak_mb)
+    return out, dear if dear is None or dear >= DEAR_RUNS else None
 
 
 async def slowdown_at_once(

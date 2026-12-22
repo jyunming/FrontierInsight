@@ -439,7 +439,8 @@ def run_trial(cell, trial, seed):
 
 @pytest.mark.asyncio
 async def test_a_study_that_keeps_state_is_refused_sharing_by_the_real_check_and_still_gets_its_runs_lowered(
-        tmp_path: Path) -> None:
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(run_estimate, "runs_alone_too_long", lambda *_a, **_k: False)  # the check itself is what is tested
     eng, model, runner, ex = await _sizing(tmp_path, timeout_s=8, min_runs_per_setting=8, sharing=True, source=STATE_SIM)
     assert await eng._size_the_run({"iteration": 0}, runner, sys.executable, None) is None
     protocol = plan.load_design(eng.quest_root)[0]["protocol"]
@@ -448,6 +449,18 @@ async def test_a_study_that_keeps_state_is_refused_sharing_by_the_real_check_and
     record = run_estimate.read_record(eng.quest_root)
     assert not record.get("shared_groups") and int(record.get("per_process") or 1) == 1
     assert "differed" in _log(eng) and "FI made the experiment smaller" in _log(eng)
+
+
+@pytest.mark.asyncio
+async def test_a_study_whose_runs_alone_are_far_too_long_is_not_checked_for_sharing(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    async def never(*_a: Any, **_k: Any) -> None:
+        raise AssertionError("the check runs every setting and cannot make this study fit")
+
+    monkeypatch.setattr(trial_runner, "measure_grouping", never)
+    eng, model, runner, ex = await _sizing(tmp_path, timeout_s=8, min_runs_per_setting=8, sharing=True)
+    assert await eng._size_the_run({"iteration": 0}, runner, sys.executable, None) is None
+    assert "saves only their starts" in _log(eng) and "FI made the experiment smaller" in _log(eng)
 
 
 @pytest.mark.asyncio
@@ -1054,6 +1067,7 @@ async def test_a_kept_speed_up_makes_fi_measure_again_before_it_chooses_how_sett
     """A study over the time allowed was checked for sharing processes on the slow simulation, then a speed-up was kept, and
     the faster simulation was never checked again: it ran one process per setting on timings of the slow one (the slowdown
     at once, the verdict on sharing). After a kept speed-up both are measured again, once."""
+    monkeypatch.setattr(run_estimate, "runs_alone_too_long", lambda *_a, **_k: False)  # so the check of sharing is tried
     _every_study_is_long(monkeypatch)
     eng, model, runner, ex = await _sizing(tmp_path, timeout_s=8, min_runs_per_setting=8, grid={"n": [1, 2, 4], "m": [1, 2, 3, 4]})
     runner.at_once = 4

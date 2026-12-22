@@ -151,7 +151,7 @@ async def test_the_sizing_fit_asks_for_the_parts_that_set_the_size_and_changes_o
     assert "about 400 settings fit" in model.prompts[0] and "`thresholds`" not in model.prompts[0].split("Change only")[1]
     after = path.read_text(encoding="utf-8")
     assert plan.raw_design_block(after)["protocol"]["optimisation"]["evaluation_budget"] == SMALLER
-    _only_these_changed(before, after, "optimisation")
+    _only_these_changed(before, after, "optimisation", "simplifications")
     assert (eng.fi_dir / "plan_answers" / "001.txt").is_file(), "the raw reply is kept"
     assert plan.history(eng.quest_root)[-1]["by"] == "engine"
 
@@ -167,7 +167,7 @@ async def test_a_sizing_reply_that_names_a_part_outside_the_size_is_refused_and_
     assert "Your last answer was not used" in model.prompts[1] and "protocol.thresholds" in model.prompts[1]
     after = path.read_text(encoding="utf-8")
     assert plan.raw_design_block(after)["protocol"]["thresholds"] == {"max_error": 0.05}, "the threshold is the plan's own"
-    _only_these_changed(before, after, "optimisation")
+    _only_these_changed(before, after, "optimisation", "simplifications")
     assert len(list((eng.fi_dir / "plan_answers").glob("*.txt"))) == 2, "both raw replies are kept"
 
 
@@ -654,3 +654,123 @@ def test_a_change_whose_design_cannot_be_read_is_taken_as_it_came_with_a_warning
     unreadable = "# Plan\n\nno design block\n"
     assert eng._keep_limits_direction(before, unreadable) == unreadable
     assert any("could not be read" in s and "taken as it came" in s for s in said), said
+
+
+# --- the plan says it was made smaller only when FI's own count of what it keeps is smaller ---------------------------
+
+GRID_FIT = {"seconds_per_setting": 2.0, "at_least": False, "settings": 12, "settings_that_fit": 6, "limit_s": 36.0,
+            "search": False}
+GRID_STATE = {**FIT_STATE, "exec_result": {**FIT_STATE["exec_result"], "too_long_fit": GRID_FIT}}
+SMALLER_NOTE = {"id": "S9", "replaces": "every value of x", "because": "made smaller to fit the time; its own claim: 3 settings",
+                "effect": "the curve in x is coarser", "probe": "rerun at the dropped values of x and compare"}
+
+
+def _grid_design() -> dict[str, Any]:
+    design = _design()
+    design["study_type"] = "measure"
+    design["protocol"].pop("optimisation")
+    design["protocol"].update({"grid": {"x": [1, 2, 3, 4], "y": [10, 20, 30]}, "runs_per_setting": 4})
+    return design
+
+
+def _grid_planned(tmp_path: Path) -> tuple[Engine, Path, str]:
+    eng, path, text = _planned(tmp_path, _grid_design())
+    assert plan.raw_design_block(text)["protocol"]["grid"]["x"] == [1, 2, 3, 4], "the fixture's grid is read"
+    return eng, path, text
+
+
+def _simplifications(text: str) -> list[Any]:
+    return plan.raw_design_block(text)["protocol"].get("simplifications") or []
+
+
+def _refused_grid_reply() -> dict[str, Any]:
+    # drops `y` altogether: FI's reader refuses the grid (a setting the plan compared may not leave), the entry is readable
+    return {"protocol": {"grid": {"x": [1, 2]}, "simplifications": [SMALLER_NOTE]}}
+
+
+@pytest.mark.asyncio
+async def test_an_answer_whose_grid_is_refused_records_no_cut_and_is_asked_once_more(tmp_path: Path) -> None:
+    eng, path, before = _grid_planned(tmp_path)
+    model = Scripted(eng, [_refused_grid_reply(),
+                           {"protocol": {"grid": {"x": [1, 4], "y": [10, 20, 30]}, "simplifications": [SMALLER_NOTE]}}])
+    patch = await eng._node_evidence_gate(dict(GRID_STATE))
+    assert len(model.prompts) == 2, "the one second ask the engine already made"
+    assert "Your last answer was not used" in model.prompts[1] and "`y`" in model.prompts[1]
+    assert patch["evidence_assessment"]["route"] == "redesign"
+    after = path.read_text(encoding="utf-8")
+    assert plan.raw_design_block(after)["protocol"]["grid"]["x"] == [1, 4]
+    assert [e["id"] for e in _simplifications(after)] == ["S9"]
+
+
+@pytest.mark.asyncio
+async def test_an_answer_whose_grid_is_refused_twice_leaves_the_plan_without_the_entry_and_the_stop_stands(tmp_path: Path) -> None:
+    eng, path, before = _grid_planned(tmp_path)
+    Scripted(eng, [_refused_grid_reply(), _refused_grid_reply()])
+    patch = await eng._node_evidence_gate(dict(GRID_STATE))
+    assert patch["evidence_assessment"]["route"] == "stuck"
+    assert path.read_text(encoding="utf-8") == before and not _simplifications(before)
+
+
+@pytest.mark.asyncio
+async def test_an_accepted_smaller_grid_is_recorded_with_its_entry(tmp_path: Path) -> None:
+    eng, path, before = _grid_planned(tmp_path)
+    model = Scripted(eng, [{"protocol": {"grid": {"x": [1, 4], "y": [10, 20, 30]}, "simplifications": [SMALLER_NOTE]}}])
+    patch = await eng._node_evidence_gate(dict(GRID_STATE))
+    assert len(model.prompts) == 1 and patch["evidence_assessment"]["route"] == "redesign"
+    after = path.read_text(encoding="utf-8")
+    assert plan.raw_design_block(after)["protocol"]["grid"]["x"] == [1, 4]
+    assert [e["id"] for e in _simplifications(after)] == ["S9"]
+    why = _simplifications(after)[0]["because"]
+    assert "FI's count: 12 settings -> 6, 4 runs each -> 4, 48 trials -> 24" in why, why
+    assert "its own claim" not in why, "the model's own reason is dropped"
+    entry = _simplifications(after)[0]
+    assert entry["replaces"] == "the study as planned: 12 settings, 4 runs each, 48 trials", entry["replaces"]
+
+
+@pytest.mark.asyncio
+async def test_a_runs_only_answer_is_taken_and_the_entry_states_fis_counts(tmp_path: Path) -> None:
+    eng, path, before = _grid_planned(tmp_path)
+    model = Scripted(eng, [{"protocol": {"runs_per_setting": 1, "simplifications": [SMALLER_NOTE]}}])
+    patch = await eng._node_evidence_gate(dict(GRID_STATE))
+    assert len(model.prompts) == 1 and patch["evidence_assessment"]["route"] == "redesign"
+    after = path.read_text(encoding="utf-8")
+    assert plan.raw_design_block(after)["protocol"]["runs_per_setting"] == 1
+    why = _simplifications(after)[0]["because"]
+    assert "FI's count: 12 settings -> 12, 4 runs each -> 1, 48 trials -> 12" in why, why
+
+
+@pytest.mark.asyncio
+async def test_an_accepted_grid_that_is_not_smaller_records_no_cut(tmp_path: Path) -> None:
+    eng, path, before = _grid_planned(tmp_path)
+    same = {"protocol": {"grid": {"x": [1, 2, 3, 4], "y": [10, 20, 30]}, "simplifications": [SMALLER_NOTE]}}
+    Scripted(eng, [same, same])
+    patch = await eng._node_evidence_gate(dict(GRID_STATE))
+    assert patch["evidence_assessment"]["route"] == "stuck"
+    assert path.read_text(encoding="utf-8") == before and not _simplifications(path.read_text(encoding="utf-8"))
+
+
+def test_what_counts_as_a_study_made_smaller_is_fi_own_count_of_settings_and_evaluations() -> None:
+    from core.engine import _fit_made_smaller
+
+    grid = {"x": [1, 2, 3, 4], "y": [10, 20]}
+    assert _fit_made_smaller({"grid": grid}, {"grid": {"x": [1, 4], "y": [10, 20]}})
+    assert not _fit_made_smaller({"grid": grid}, {"grid": grid})
+    assert _fit_made_smaller({"grid": grid, "runs_per_setting": 8}, {"grid": grid, "runs_per_setting": 2}), "fewer trials"
+    assert _fit_made_smaller({"grid": grid, "runs_per_setting": 2}, {"grid": {"x": [1], "y": [10]}, "runs_per_setting": 5}), "fewer trials"
+    assert not _fit_made_smaller({"grid": grid, "runs_per_setting": 2}, {"grid": {"x": [1, 2, 3, 4], "y": [10]}, "runs_per_setting": 6})
+    big = {"optimisation": {"evaluation_budget": {"starts": 4, "per_start": 60}}}
+    small = {"optimisation": {"evaluation_budget": SMALLER}}
+    assert _fit_made_smaller(big, small) and not _fit_made_smaller(small, big) and not _fit_made_smaller(big, big)
+    assert _fit_made_smaller({}, {"grid": grid}), "a protocol FI cannot count is not judged"
+
+
+@pytest.mark.asyncio
+async def test_an_answer_taken_with_no_entry_of_its_own_gets_one_written_by_fi(tmp_path: Path) -> None:
+    eng, path, before = _grid_planned(tmp_path)
+    Scripted(eng, [{"protocol": {"runs_per_setting": 1}}])
+    patch = await eng._node_evidence_gate(dict(GRID_STATE))
+    assert patch["evidence_assessment"]["route"] == "redesign"
+    entry, = _simplifications(path.read_text(encoding="utf-8"))
+    assert entry["id"] == "FIT1" and entry["replaces"] == "the study as planned: 12 settings, 4 runs each, 48 trials"
+    assert "FI's count: 12 settings -> 12, 4 runs each -> 1, 48 trials -> 12" in entry["because"], entry["because"]
+    assert entry["effect"] and entry["probe"]
