@@ -380,6 +380,19 @@ def test_a_setting_of_every_part_is_a_real_setting_of_that_part() -> None:
     assert search.part_cells({"kind": ["a", "b"]}) == []  # a grid without parts has none
 
 
+def test_a_setting_two_parts_share_is_counted_once_in_the_dearer_of_them() -> None:
+    grid = search.study_grid({"grid": {"kind": ["a", "b"], "n": [1, 2]}, "sub_studies": [
+        {"name": "one", "vary": ["n"], "hold": {"kind": "a"}}, {"name": "two", "vary": ["n"], "hold": {"kind": "a"}},
+        {"name": "kinds", "vary": ["kind"], "hold": {"n": 2}}]})
+    assert search.grid_size(grid) == 3 and search.settings_once(grid, [1, 0, 2]) == {1: 2, 0: 0, 2: 1}
+    base = est.Probe(None, None, {"kind": "a", "n": 2}, 1.0)
+    parts = [est.Probe(est.PART, 0, {"kind": "a", "n": 2}, 1.0), est.Probe(est.PART, 1, {"kind": "a", "n": 2}, 1.0),
+             est.Probe(est.PART, 2, {"kind": "b", "n": 2}, 10.0)]
+    got = est.estimate(grid, 1, True, [base, *parts])
+    assert got is not None and got.seconds == 2 * 10.0 + 1.0, "three settings run, not six"
+    assert [(n, size) for n, size, _c in got.part_costs] == [("one", 2), ("two", 2), ("kinds", 2)]
+
+
 def test_the_cost_is_summed_per_part_so_one_costly_part_is_not_averaged_away() -> None:
     grid = _parts_grid()
     base = est.Probe(None, None, {"kind": "a", "n": 4, "m": 2}, 1.0)
@@ -389,7 +402,7 @@ def test_the_cost_is_summed_per_part_so_one_costly_part_is_not_averaged_away() -
     old = est.estimate(grid, 1, True, [base])  # what the timing of the base alone says: every setting costs about 1 s
     new = est.estimate(grid, 1, True, [base, fast, slow, last])
     assert old is not None and new is not None and old.seconds < 20 and not old.at_least
-    assert new.seconds >= 6 * 1.0 + 6 * 100.0 + 3 * 1.0 and new.parts == 3 and new.parts_timed == 3
+    assert new.seconds == 5 * 1.0 + 6 * 100.0 + 3 * 1.0 and new.parts == 3 and new.parts_timed == 3
     assert [(n, size) for n, size, _c in new.part_costs] == [("as", 6), ("bs", 6), ("ms", 3)]
     # a part not timed counts at the base's cost, and the estimate says it is a lower bound
     cut = est.estimate(grid, 1, True, [base, fast])
@@ -789,3 +802,148 @@ def test_a_setting_is_timed_as_the_call_it_stands_for(tmp_path: Path) -> None:
         return probe.seconds
 
     assert timed() - timed(kind="search") > 2.0  # the process start is in both
+
+
+# --- only settings the study runs are timed ------------------------------------------------------------------------------------
+
+OUTLETS_GRID = {"flow": ["free", "piped"], "tanks": [10, 20, 30], "head": [0, 1, 2, 3]}
+OUTLETS = [{"name": "heads", "vary": ["head", "tanks"], "hold": {"flow": "free"}},
+           {"name": "piped", "vary": ["flow"], "hold": {"tanks": 10, "head": 0}}]
+
+
+def test_replay_a_study_of_sub_studies_is_timed_at_its_own_settings_only() -> None:
+    """The middle of every setting together (piped, 20 tanks, head 2) is in no sub-study. FI timed it first, it did not finish,
+    and the whole study was costed at it: 6,711 times the time left, for a study whose settings take seconds."""
+    grid = search.study_grid({"grid": OUTLETS_GRID, "sub_studies": OUTLETS})
+    assert search.has_setting(grid, {"flow": "free", "tanks": 20, "head": 2})
+    assert not search.has_setting(grid, {"flow": "piped", "tanks": 20, "head": 2})
+    assert search.has_setting({"flow": ["free"]}, {"flow": "free"}), "a plain grid has every combination"
+    cells = est.probe_cells(grid)
+    assert cells[0] == (None, None, {"flow": "free", "tanks": 20, "head": 2}), "the middle of the largest sub-study"
+    assert len(cells) > 1 and all(search.has_setting(grid, c) for _a, _i, c in cells)
+    # every end the study has is still timed, and none of them is the base's own value
+    assert sorted((a, i) for a, i, _c in cells[1:]) == [("head", 0), ("head", 3), ("tanks", 0), ("tanks", 2)]
+    # the costly ends together: only a setting the study has
+    assert est.corner_cell(grid, {"flow": 1, "tanks": 2}) in (
+        {"flow": "free", "tanks": 30, "head": 2}, {"flow": "piped", "tanks": 10, "head": 0})
+
+
+class _PipedNeverEnds(SharedInterpreterExecutor):
+    """Runs the toy simulation; a piped setting runs out of its allowance."""
+
+    def __init__(self) -> None:
+        super().__init__(python_version="3.11")
+        self.piped: list[int] = []
+        self.cells: list[dict] = []
+
+    async def execute(self, cmd, *, cwd, timeout_s, env=None):  # noqa: ANN001, ANN201
+        import json
+
+        cell = json.loads((Path(cwd) / cmd[2]).read_text(encoding="utf-8"))["cell"]
+        self.cells.append(cell)
+        if cell["flow"] == "piped":
+            self.piped.append(int(timeout_s))
+            return ExecutionResult(returncode=-1, stdout="", stderr="", duration_s=float(timeout_s), timed_out=True)
+        return await super().execute(cmd, cwd=cwd, timeout_s=timeout_s, env=env)
+
+
+def test_replay_one_part_that_never_finishes_is_not_what_the_others_are_costed_at(tmp_path: Path) -> None:
+    root = _quest(tmp_path, TOY_CELL.replace('0.2 * cell["n"]', '0.001 * cell["tanks"]').replace('cell["n"]', 'cell["head"]'))
+    grid, ex = search.study_grid({"grid": OUTLETS_GRID, "sub_studies": OUTLETS}), _PipedNeverEnds()
+    probes, why = asyncio.run(est.measure(ex, sys.executable, root, "code/simulate.py", grid, runs=1, deterministic=True,
+                                          limit_s=6000.0, budget_s=6000.0))
+    assert why == "" and probes is not None
+    assert all(search.has_setting(grid, c) for c in ex.cells)
+    # the part that does not finish is given more time only after every other setting was timed
+    assert ex.cells[-1]["flow"] == "piped" and ex.piped[-1] > ex.piped[0]
+    e = est.estimate(grid, 1, True, probes)
+    assert e is not None and e.at_least
+    costs = {name: cost for name, _size, cost in e.part_costs}
+    assert costs["heads"] < 30 < costs["piped"], "each part at its own cost"
+
+
+FIRST_RUNS_DEAR = '''
+import time
+
+def run_trial(cell, trial, seed):
+    time.sleep(cell["slow"] if trial < 7 else 0.01)
+    return {"y": 1.0 + trial}
+'''
+
+
+def test_replay_a_setting_whose_first_runs_do_more_is_not_costed_at_them(tmp_path: Path) -> None:
+    """A simulation that sweeps in the first runs of a setting only was costed at all its runs: 30 times too long."""
+    root = _quest(tmp_path, FIRST_RUNS_DEAR)
+    ex = SharedInterpreterExecutor(python_version="3.11")
+
+    def timed(slow: float) -> est.Probe:
+        got, why = asyncio.run(est._time_one(ex, sys.executable, root, "code/simulate.py", {"slow": slow}, runs=200,
+                                             deterministic=False, timeout_s=60, env=None, thresholds=None))
+        assert got is not None, why
+        return got
+
+    dear, dearer = timed(2.0), timed(3.0)
+    assert dear.seconds > 390, "every run at the first ones' time"
+    out, first = asyncio.run(est.later_runs(ex, sys.executable, root, "code/simulate.py", [dear, dearer], runs=200, budget_s=300))
+    assert first == 7, "found by timing runs in between"
+    assert [p.cell for p in out] == [{"slow": 2.0}, {"slow": 3.0}]
+    assert 14 < out[0].seconds < 30 and 21 < out[1].seconds < 40
+    assert 14 < out[0].at(100, 200).seconds < 30, "fewer runs leave the dear ones"
+
+
+def test_a_setting_whose_runs_all_cost_the_same_keeps_its_timing(tmp_path: Path) -> None:
+    root = _quest(tmp_path, FIRST_RUNS_DEAR.replace("trial < 7", "True"))
+    ex = SharedInterpreterExecutor(python_version="3.11")
+    p, _why = asyncio.run(est._time_one(ex, sys.executable, root, "code/simulate.py", {"slow": 1.2}, runs=200,
+                                        deterministic=False, timeout_s=60, env=None, thresholds=None))
+    assert p is not None
+    assert asyncio.run(est.later_runs(ex, sys.executable, root, "code/simulate.py", [p], runs=200, budget_s=300)) == ([p], None)
+
+
+def test_two_slow_first_runs_may_be_chance_and_count_in_the_mean_of_the_timed_runs(tmp_path: Path) -> None:
+    root = _quest(tmp_path, FIRST_RUNS_DEAR.replace("trial < 7", "trial < 2"))
+    ex = SharedInterpreterExecutor(python_version="3.11")
+    p = est.Probe(None, None, {"slow": 2.0}, 400.0, fixed_s=0.0, per_trial_s=2.0, timed_trials=2)
+    out, first = asyncio.run(est.later_runs(ex, sys.executable, root, "code/simulate.py", [p], runs=200, budget_s=300))
+    assert first is None
+    assert 100 < out[0].seconds < 300, "two of the four runs timed were slow: neither all of them nor none"
+    slower = est.Probe(None, None, {"slow": 1.5}, 300.0, fixed_s=0.0, per_trial_s=1.5, timed_trials=2)
+    out, _first = asyncio.run(est.later_runs(ex, sys.executable, root, "code/simulate.py", [p, slower], runs=200, budget_s=300))
+    assert 190 < out[1].seconds < 260, "its own three timed runs, not the other setting's cheap ones"
+
+
+def test_the_ask_for_a_smaller_study_says_which_part_takes_the_time() -> None:
+    from core.engine_base import _resize_request
+
+    fit = {"settings": 14, "settings_that_fit": 2, "limit_s": 3600.0, "seconds_per_setting": 900.0, "margin": 1.5}
+    said = _resize_request("too long", fit, {"grid": OUTLETS_GRID, "sub_studies": OUTLETS, "runs_per_setting": 10},
+                           parts=[("heads", 12, 10.0), ("piped", 2, 940.0)])
+    assert "`piped`: 2 settings of about 940 s each, 94% of the time; `heads`: 12 settings of about 10 s each, 6%" in said
+    assert "down to about 0.14 of what it is now" in said and "Cut no further than this needs" in said
+
+
+def test_a_setting_only_a_smaller_sub_study_varies_is_timed_at_both_its_ends() -> None:
+    grid = search.study_grid({"grid": {"a": list(range(1, 10)), "b": list(range(1, 10)), "m": ["p", "q", "r", "s"]},
+                              "sub_studies": [{"name": "map", "vary": ["a", "b"], "hold": {"m": "p"}},
+                                              {"name": "methods", "vary": ["m"], "hold": {"a": 1, "b": 1}}]})
+    assert "m" not in {axis for axis, _i, _c in est.probe_cells(grid)}
+    ends = est.part_end_cells(grid, [])
+    assert [(k, c["m"]) for k, c in ends] == [(1, "p"), (1, "s")]
+    assert all(search.has_setting(grid, c) for _k, c in ends)
+    assert est.part_end_cells(grid, [ends[0][1]]) == ends[1:]
+    assert est.part_end_cells({"a": [1, 2]}, []) == []
+
+
+def test_sharing_processes_is_not_tried_when_the_runs_alone_do_not_fit() -> None:
+    grid = {"a": list(range(20))}
+
+    def timed(start: float, run: float) -> list[est.Probe]:
+        return [est.Probe(axis, index, cell, start + 10 * run, fixed_s=start, per_trial_s=run, timed_trials=3)
+                for axis, index, cell in est.probe_cells(grid)]
+
+    # 20 settings of 10 runs: 40 s of runs each is 800 s, whatever the starts cost
+    assert est.runs_alone_too_long(grid, 10, False, timed(1.0, 4.0), 500.0)
+    assert not est.runs_alone_too_long(grid, 10, False, timed(100.0, 1.0), 500.0), "the starts are what does not fit"
+    assert not est.runs_alone_too_long(grid, 10, False, timed(1.0, 4.0), 500.0, at_once=4, slowdown=2.0)
+    unknown = [est.Probe(p.axis, p.index, p.cell, p.seconds) for p in timed(1.0, 4.0)]
+    assert not est.runs_alone_too_long(grid, 10, False, unknown, 500.0), "not measured apart: it is tried"

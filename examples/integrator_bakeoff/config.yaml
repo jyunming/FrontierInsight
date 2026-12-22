@@ -5,9 +5,9 @@ commission: commission.yaml
 
 title: bakeoff-integrators-fi-redesign
 
-# What the result is for (explore, research or decision). Left out, a quest is an exploration and its paper
-# is marked preliminary.
-result_use: research
+# What the result is for: explore (one run, its paper is marked preliminary), research or decision (the strict
+# checks are on, you read the plan before it runs, and the reviewers must not all run on one model).
+result_use: explore
 
 # The only thing to set before you run this: which model answers. `openai` reads the key from the environment variable
 # OPENAI_API_KEY (or a .env file in the folder you run from) and uses gpt-5. Any other provider works: gemini,

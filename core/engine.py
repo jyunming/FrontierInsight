@@ -84,8 +84,8 @@ from .engine_base import (  # noqa: F401
     _figure_overlap_directive, _figure_overlap_findings, _figure_plan, _figure_record_note, _figure_reference_end,
     _figure_with_sentence, _figures_drawn, _figures_section, _fill_changed_more, _fill_scope,
     _finalize_after_citation_edits, _finalize_paper_sources, _finalize_paper_sources_numbered, _finalize_with_numbering,
-    _finding_repair, _fit_request,
-    _fit_scope, _flat_fact_sentence, _flat_moved, _flat_request, _flat_shown, _format_claim_grounding,
+    _finding_repair, _fit_answer_taken, _fit_made_smaller, _fit_request,
+    _fit_scope, _fit_size, _flat_fact_sentence, _flat_moved, _flat_request, _flat_shown, _format_claim_grounding,
     _format_clarify, _format_cross_check, _format_evidence_note, _format_lit, _format_lit_excerpt,
     _format_lit_from_state, _format_lit_header, _format_reflect_history, _format_review_for_writer, _forms,
     _frozen, _function_steps, _further_reading_block,
@@ -162,6 +162,7 @@ from .engine_write import WriteStageMixin
 from .engine_review import ReviewStageMixin
 from . import agent_runners as _agent_runners
 from . import commission as _commission
+from . import quest_title as _quest_title
 
 
 class _StepGraph(StateGraph):
@@ -707,6 +708,9 @@ class Engine(IdeasStageMixin, PlanStageMixin, DataStageMixin, CodeStageMixin, Im
                     else:
                         payload = initial
                         if self._step() is not None and (seeded := await self._step_seed()) is not None:
+                            given = (self.config.title or "").strip()
+                            if given and not _quest_title.is_run_name(given):  # this step's own title over the earlier step's
+                                seeded[0].update(title=given, title_confirmed=True)
                             if seeded[1]:  # a step that does not start the graph: its state is written as the node before it finished
                                 await graph.aupdate_state(run_config, {**initial, **seeded[0]}, as_node=seeded[1])
                                 payload = None

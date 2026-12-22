@@ -340,7 +340,8 @@ class StudyContract(_Strict):
 
 # --- reading a plan ------------------------------------------------------------------------------------------------------
 
-_NOTE_KEYS = ("seed_policy", "ci_method", "failure_policy", "acceptance", "simplifications", "definitions", "named_results")
+_NOTE_KEYS = ("seed_policy", "ci_method", "failure_policy", "acceptance", "simplifications", "definitions", "named_results",
+              "setting_notes")
 _DESIGN_NOTES = ("hypothesis", "method", "expected_outcome", "rationale", "variables")
 #: Protocol keys the reader places; any other key goes to the notes and is named in the gaps.
 _PLACED = {"grid", "sub_studies", "in_each_run", "numerical_settings", "constants", "thresholds", "runs_per_setting",

@@ -530,12 +530,15 @@ def assess(
             f"({str(environment['packages_error'])[:160]}; see needs/ENVIRONMENT.json)"
         )
     elif isinstance(environment, dict) and environment.get("packages_source"):
-        # Listed without pip (pip freeze failed): versions are known, but an editable or direct install among them may
-        # not be installable again as it was.
-        matched_gaps.append(
-            "the packages the run had were listed without pip (pip freeze failed), so an editable or local install among "
-            "them may not be installable again as it was (see needs/ENVIRONMENT.json)"
-        )
+        # Listed without pip (pip freeze failed): every version is known, so only an editable or direct install (written
+        # ``name @ url``) may not be installable again as it was. A list with none of them is as good as pip's own.
+        local = [str(p) for p in environment.get("packages") or [] if " @ " in str(p)]
+        if local:
+            matched_gaps.append(
+                "the packages the run had were listed without pip (pip freeze failed), so an editable or local install "
+                f"among them may not be installable again as it was ({', '.join(p.split(' @ ')[0] for p in local[:4])}; "
+                "see needs/ENVIRONMENT.json)"
+            )
     if isinstance(environment, dict) and environment.get("isolated") is False:
         matched_gaps.append(
             "the run shared its Python environment with other quests (execution.shared_interpreter / "

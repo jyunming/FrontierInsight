@@ -278,6 +278,28 @@ def sub_levels(levels, axes):
     return [dict(zip([n for n, _v in chosen], combo)) for combo in itertools.product(*[v for _n, v in chosen])] if chosen else []
 
 
+def _pairs(text, names):
+    """``[(name, value text)]`` of a key written ``name=value[,name=value]``, taken apart at the names FI knows and not at
+    every comma: a name the plan gives a setting may itself hold a comma or an equals sign (``"dose (forward, at pH = 7)"``),
+    and so may a text value. ``[]`` when the key does not start with one of ``names``."""
+    longest = sorted((str(n) for n in names), key=len, reverse=True)
+    out, start = [], 0
+    while True:
+        at = start + len(text[start:]) - len(text[start:].lstrip())
+        name = next((n for n in longest if text.startswith(n, at) and text[at + len(n):].lstrip().startswith("=")), None)
+        if name is not None:
+            start = text.index("=", at + len(name)) + 1
+            out.append([name, ""])
+        elif not out:
+            return []
+        comma = text.find(",", start)
+        if comma < 0:
+            out[-1][1] += text[start:]
+            return [(n, v.strip().rstrip(",").strip()) for n, v in out]
+        out[-1][1] += text[start:comma + 1]
+        start = comma + 1
+
+
 def axes_of_key(key, known=None):
     """The factor names a returned key names (``("pitch", "gap")`` for ``"gap=80,pitch=74"``, in the order it wrote them),
     or ``None`` when the key is not written ``factor=value[,factor=value]``. With ``known`` (the names of what each run
@@ -286,8 +308,12 @@ def axes_of_key(key, known=None):
     text = str(key).strip()
     if "=" not in text:
         return None
-    names = tuple(n for n in (part.partition("=")[0].strip() for part in text.split(",") if "=" in part)
-                  if known is None or n in known)
+    if known:
+        while not _pairs(text, known) and "," in text:
+            text = text.split(",", 1)[1]  # a part before the first known name names no factor of the run
+        names = tuple(n for n, _v in _pairs(text, known))
+    else:
+        names = tuple(part.partition("=")[0].strip() for part in text.split(",") if "=" in part)
     return names if names and len(set(names)) == len(names) else None  # one factor named twice is not a level
 
 
@@ -316,16 +342,13 @@ def _level_of(key, levels):
                 (only,) = level.values()
                 if isinstance(only, str) and text == only:
                     return level
-    pairs = {}
     if "=" in text:
-        for part in text.split(","):
-            name, _, raw = part.partition("=")
-            if name.strip() in pairs:
-                return None  # one factor named twice ("pitch=0,pitch=74") is not a level; never keep just one of them
-            pairs[name.strip()] = raw.strip()
-        factors = factors_of(levels)
-        names = [n for n, _v in factors]
-        if not pairs or not set(pairs) <= set(names):
+        names = [n for n, _v in factors_of(levels)]
+        written = _pairs(text, names)
+        pairs = dict(written)
+        if len(pairs) < len(written):
+            return None  # one factor named twice ("pitch=0,pitch=74") is not a level; never keep just one of them
+        if not pairs:
             return None
         if len(pairs) < len(names):
             for level in sub_levels(levels, set(pairs)):

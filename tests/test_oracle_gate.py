@@ -179,15 +179,15 @@ _PROTOCOL = {"runs_per_setting": 300}
 
 
 def _cfg(tmp_path: Path, **engine: Any) -> Config:
+    # A quest whose result is for a decision stops at a failed check; an exploration goes on by itself. Set after the
+    # config is built: written in it, it also turns the research settings on, which these small engines leave out.
     return Config(
         topic="smoke topic for the oracle gate", title="oracle-smoke", provider=ProviderConfig(name="openai"),
-        # A quest whose result is for a decision stops at a failed check; an exploration goes on by itself.
-        result_use="decision",
         engine=EngineConfig(max_iterations=1, review_loop=False, auto_accept_on_pass=True, execute_replicates=1,
                             pilot_run=False, **engine),
         execution=ExecutionConfig(sandbox="venv", timeout_s=120, split_analysis=False),
         knowledge=KnowledgeConfig(enabled=False), output=OutputConfig(output_dir=tmp_path / "outputs"),
-    )
+    ).model_copy(update={"result_use": "decision"})
 
 
 def _fake(calls: list[str], *, implement: str, repair: str | None = None, protocol: dict[str, Any] | None = None,

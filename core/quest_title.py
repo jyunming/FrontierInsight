@@ -27,6 +27,25 @@ from typing import Any
 
 MAX_LENGTH = 200
 
+# Lower-case words and numbers joined by - or _ with no space ("tank-drain_v2"): how a run or a file is named.
+_RUN_NAME_RE = re.compile(r"[a-z0-9]+(?:[-_]+[a-z0-9]+)+")
+
+
+def is_run_name(title: str) -> bool:
+    """Whether a config's or commission's ``title`` is written like a file name: it then names the run and its folder, and
+    the writer authors the paper's title. A rename writes any title into the finished paper; only a paper written again asks this."""
+    return bool(_RUN_NAME_RE.fullmatch(str(title or "").strip()))
+
+
+def for_the_writer(state: Any) -> str:
+    """What the writer is told of the title: the person's own, or the run's name with the title left to the writer (also
+    for a study stored when a run's name still counted as the person's title)."""
+    title = str(state.get("title") or "")
+    if state.get("title_confirmed") and title and not is_run_name(title):
+        return f"The user chose this title; use it as the paper's title: {title}"
+    return f"Filename slug (you author the paper's title): {title or 'Untitled'}"
+
+
 # The same first-``# ``-heading rule the paper generator uses to lift the title (generation/paper.py:_FIRST_H1_RE).
 _FIRST_H1_RE = re.compile(r"^# +(.+?)[ \t]*(?=\r?$)", re.MULTILINE)
 _FRONTMATTER_RE = re.compile(r"\A---[ \t]*\r?\n(.*?\r?\n)---[ \t]*(?:\r?\n|\Z)", re.DOTALL)

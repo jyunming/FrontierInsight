@@ -515,10 +515,13 @@ def test_the_one_setting_worker_is_the_text_it_was_before_sharing_existed() -> N
     # 43db227e...
     # It moves again for one clause of the ``Cell`` docstring naming ``tested`` (no code changed), and only for that. It
     # was 3ab6f759..., and the text without the audit lines was b668c1c0...
+    # It moves again for a returned key being taken apart at the names of the run's settings, not at every comma
+    # (`_pairs` in core/in_run.py, read by `axes_of_key` and `_level_of`), and only for that. It was cd02a7b4..., and the
+    # text without the audit lines was b5be8827...
     assert hashlib.sha256(trial_runner.HARNESS_SOURCE.encode("utf-8")).hexdigest() == (
-        "cd02a7b4724fb4cd758bc85c56143fc56cb996e2c9b4cdc0a0ff9a6a7c3579ed")
+        "51ee1e6cdcc0b5c80be8b7cf6d790da420a35eb09cca4160e5d1b3d8fa42c416")
     assert hashlib.sha256(trial_runner._without_audit(trial_runner.HARNESS_SOURCE).encode("utf-8")).hexdigest() == (
-        "b5be8827b01521b8da945d4deffb94133e5cb38f7b595f891ac9206f341b4b42")
+        "f30d922d1f5fcf5b2b0e4ec0d66681a0acd9c53eab0a16e2a7466a41fdd98dc6")
     assert trial_runner.GROUP_HARNESS_SOURCE != trial_runner.HARNESS_SOURCE and "members" in trial_runner.GROUP_HARNESS_SOURCE
 
 

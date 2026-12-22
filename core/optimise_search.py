@@ -3554,6 +3554,17 @@ def sub_study_sizes(grid):
             for i, sub in enumerate(getattr(grid, "sub_studies", None) or [], start=1)]
 
 
+def settings_once(grid, order):
+    """``{sub-study: settings}`` of a :class:`StudyGrid`, a setting two sub-studies share counted only in the one that comes
+    first in ``order`` (indexes of its sub-studies): the settings add up to the ones that run."""
+    subs, seen, out = getattr(grid, "sub_studies", None) or [], set(), {}
+    for k in order:
+        before = len(seen)
+        seen.update(itertools.product(*_axis_choices(grid, subs[k])))
+        out[k] = len(seen) - before
+    return out
+
+
 def part_cells(grid):
     """``[(name, setting)]``: for each sub-study of a :class:`StudyGrid`, one real setting of it (every setting it varies at its
     middle value, every other at the value it holds), else ``[]``. A part can cost far more than another (what a run of it
@@ -3580,6 +3591,15 @@ def costly_part_cells(grid):
             picks.append(max(numbers)[1] if len(choices) > 1 and len(numbers) == len(choices) else choices[len(choices) // 2])
         out.append((sub.get("name") or f"sub-study {i}", {name: values[k] for (name, values), k in zip(grid.items(), picks)}))
     return out
+
+
+def has_setting(grid, cell):
+    """Whether ``cell`` is a setting the study runs: for a :class:`StudyGrid`, one of at least one of its sub-studies."""
+    subs = getattr(grid, "sub_studies", None)
+    if not subs:
+        return True
+    at = [_value_index(values, cell.get(name)) for name, values in grid.items()]
+    return any(all(i in choices for i, choices in zip(at, _axis_choices(grid, sub))) for sub in subs)
 
 
 def check_listable(grid):

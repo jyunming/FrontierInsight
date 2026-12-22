@@ -299,6 +299,7 @@ class PlanStageMixin:
             if moved_parts:
                 self._log.warning("[plan] the draft wrote %s beside `protocol`; FI moved %s under it",
                                   ", ".join(f"`{m}`" for m in moved_parts), "it" if len(moved_parts) == 1 else "them")
+            design = self._short_setting_names(design)
         study_repairs = _optim.repair_study_type(design)
         normalized, why = _plan.normalize_design(design)
         repaired_notes: list[str] = list(study_repairs)
@@ -1031,6 +1032,13 @@ class PlanStageMixin:
             kept.pop("sub_studies", None)
         return {**design, "protocol": kept}
 
+    def _short_setting_names(self, design: Any) -> Any:
+        """The design with each setting under its name alone (:func:`core.plan.short_setting_names`), said in run.log."""
+        kept, short = _plan.short_setting_names(design)
+        for name, head in short.items():
+            self._log.info("[plan] the setting `%s` is called `%s`; the remark is kept beside it", name, head)
+        return kept
+
     def _move_misplaced_parts(self) -> list[str]:
         """A protocol part the plan's model wrote beside ``protocol`` (at the top level of the design block, as the search
         block was in a real plan) is moved under it in plan.md, as a version FI wrote itself, and said in run.log: the
@@ -1434,10 +1442,15 @@ class PlanStageMixin:
             wrong = f"it held {len(objects)} separate JSON objects, not one"
         else:
             wrong = "its JSON object was empty"
+        until = getattr(self, "_plan_calls_until", None)  # the most calls the request asking may make (_revise_plan_parts)
+        if until is not None and int(getattr(self, "_plan_chat_calls", 0) or 0) >= until:
+            raise ValueError(f"your answer could not be read ({wrong}); plan.md is unchanged")
         if not objects and (text or "").strip():
             merged = await self._reask_unreadable_keys(prompt, text, node="plan_revise", want=("protocol",), ok=bool)
             if merged is not None and merged[1]:
                 return self._as_design_parts(merged[1])
+            if until is not None and int(getattr(self, "_plan_chat_calls", 0) or 0) >= until:
+                raise ValueError(f"your answer could not be read ({wrong}); plan.md is unchanged")
         self._log.warning("[plan] the plan step's reply could not be used (%s); asking once more for the whole answer (one "
                           "short JSON object): nothing in it could be read", wrong)
         echo = (f"\nYour previous reply, for reference (say the same things, in the asked-for shape):\n\n{text}\n"
@@ -1456,7 +1469,7 @@ class PlanStageMixin:
 
     async def _revise_plan_parts(
         self, request: str, path: Path, *, scope: _plan_scope.PartScope, note: str, by: str = "engine",
-        finish: Any = None, passages: str = "",
+        finish: Any = None, passages: str = "", max_calls: int | None = None,
     ) -> dict[str, Any]:
         """The way every repair of the plan asks its model for a change: the plan is shown read-only and the model returns
         ONLY the parts ``scope`` names, as one small JSON object (:meth:`_complete_plan_parts`); FI merges them into the plan
@@ -1464,7 +1477,8 @@ class PlanStageMixin:
         design block and of the prose stays as it was, and the sections FI shows from the block are shown again by FI. A reply
         that names a part outside ``scope``, or a part that cannot be read, is refused with FI's reason and asked once more
         with that reason. ``finish(text)``: may return the text to write instead, or ``None`` / raise ``ValueError`` for an
-        answer that must not be used. ``ValueError`` (plan.md unchanged) when neither answer can be used."""
+        answer that must not be used. ``ValueError`` (plan.md unchanged) when neither answer can be used. ``max_calls``: the
+        most model calls this request makes in all, its retries included (no retry is asked past it)."""
         expect = path.read_text(encoding="utf-8")
         asked = request.rstrip() + "\n\n" + scope.describe()
 
@@ -1496,17 +1510,25 @@ class PlanStageMixin:
 
         problem = ""
         self._direction_refused = []
-        for attempt in (1, 2):
-            ask = asked + (("\n\nYour last answer was not used. The reason, exactly:\n" + problem
-                            + "\nFix that, and keep everything the plan already has.") if problem else "")
-            try:
-                written = await self._complete_plan_parts(ask, path, expect=expect, keep=keep, note=note, by=by)
-                self._record_direction_refused()
-                return written
-            except ValueError as e:  # FI's refusal, or a reply with no JSON object (already re-asked once, shorter)
-                self._direction_refused = []
-                problem = " ".join(str(e).split())[:1500]
-                self._log.warning("[plan] the plan's model answer was refused (attempt %d of 2): %s", attempt, problem)
+        start = int(getattr(self, "_plan_chat_calls", 0) or 0)
+        self._plan_calls_until = None if max_calls is None else start + int(max_calls)
+        tries = 1 if max_calls is not None and int(max_calls) < 2 else 2
+        try:
+            for attempt in range(1, tries + 1):
+                if self._plan_calls_until is not None and int(getattr(self, "_plan_chat_calls", 0) or 0) >= self._plan_calls_until:
+                    break
+                ask = asked + (("\n\nYour last answer was not used. The reason, exactly:\n" + problem
+                                + "\nFix that, and keep everything the plan already has.") if problem else "")
+                try:
+                    written = await self._complete_plan_parts(ask, path, expect=expect, keep=keep, note=note, by=by)
+                    self._record_direction_refused()
+                    return written
+                except ValueError as e:  # FI's refusal, or a reply with no JSON object (already re-asked once, shorter)
+                    self._direction_refused = []
+                    problem = " ".join(str(e).split())[:1500]
+                    self._log.warning("[plan] the plan's model answer was refused (attempt %d of %d): %s", attempt, tries, problem)
+        finally:
+            self._plan_calls_until = None
         raise ValueError(f"the model's answer could not be used ({problem}); plan.md is unchanged")
 
     async def _complete_plan_parts(self, request: str, path: Path, *, expect: str, keep: Any, note: str,
@@ -4489,11 +4511,15 @@ class PlanStageMixin:
             if moved_parts:
                 self._log.warning("[design] the redesign wrote %s beside `protocol`; FI moved %s under it",
                                   ", ".join(f"`{m}`" for m in moved_parts), "it" if len(moved_parts) == 1 else "them")
+            if _frozen.load(self.quest_root) is None:  # a frozen plan's names stay: its code and its records use them
+                design = self._short_setting_names(design)
             design = await self._complete_a_drafted_search(state, design, iteration=iteration)
             design = await self._complete_drafted_parts(state, design, iteration=iteration)
             design = self._inherit_plan_parts(state, design, iteration=iteration)
             design = await self._ask_figures_of_a_redesign(state, design)
             design = await self._ask_design_for_the_grid(state, design, iteration=iteration)
+            if _frozen.load(self.quest_root) is None:  # once more: a part asked for above may name a new setting
+                design = self._short_setting_names(design)
             self._check_the_ledger_of_a_redesign(state, design)
         self._stop_if_no_settings_to_vary(state, design)
         self._stop_if_the_search_cannot_start(state, design)
