@@ -29,22 +29,27 @@ def _rows(table: rbs.Table) -> list[tuple[str, str]]:
     return [(r[table.columns.index("x")], r[table.columns.index("y")]) for r in table.rows]
 
 
-def test_a_part_of_the_study_is_not_cut_away_and_its_held_axis_is_a_dash() -> None:
+def test_a_part_of_the_study_is_not_cut_away_and_every_row_shows_its_held_setting() -> None:
     built = _two_part_built()
     assert len(built.tables[0].rows) == 37
     cut = rbs._slice(built)[0]
     rows = _rows(cut)
-    # part A at the first, middle and last x; y is held there, so it shows a dash and not 2
-    assert [r for r in rows if r[1] == rbs.HELD_AXIS] == [("1", "–"), ("18", "–"), ("34", "–")]
-    # part B at the first, middle and last y it varies, x held
-    assert [r for r in rows if r[0] == rbs.HELD_AXIS] == [("–", "1"), ("–", "3"), ("–", "4")]
-    assert len(rows) == 6
-    assert "marks a setting a part of the study holds fixed" in cut.caption
+    # part A at the first, middle and last x with the y it holds, part B at the first, middle and last y with its x
+    assert sorted(rows) == sorted([("1", "2"), ("18", "2"), ("34", "2"), ("17", "1"), ("17", "3"), ("17", "4")])
+
+
+def test_two_parts_that_hold_a_setting_at_two_values_are_told_apart() -> None:
+    """Both parts vary x at another y: with y written as a dash, their rows read as one setting with two results."""
+    cells = [_cell(x, y) for y in (2, 4) for x in (1, 2, 3)]
+    protocol = {"grid": {"x": [1, 2, 3], "y": [2, 4]},
+                "sub_studies": [{"name": "small", "vary": ["x"], "hold": {"y": 2}}, {"name": "large", "vary": ["x"], "hold": {"y": 4}}]}
+    cut = rbs._slice(rbs.build(cells, protocol, {}))[0]
+    assert sorted(_rows(cut)) == sorted((str(x), str(y)) for y in (2, 4) for x in (1, 2, 3))
 
 
 def test_a_slice_over_the_cap_keeps_the_first_and_last_value_of_each_part() -> None:
     cut = rbs._slice(_two_part_built(), cap=4)[0]
-    assert sorted(_rows(cut)) == sorted([("1", "–"), ("34", "–"), ("–", "1"), ("–", "4")])
+    assert sorted(_rows(cut)) == sorted([("1", "2"), ("34", "2"), ("17", "1"), ("17", "4")])
     assert "first and last value" in cut.caption
 
 
@@ -53,17 +58,10 @@ def test_a_fully_crossed_grid_keeps_its_old_picks() -> None:
     plan = {"grid": {"x": X, "y": Y}}
     cut = rbs._slice(rbs.build(cells, plan, {}))[0]
     assert sorted(_rows(cut)) == sorted((str(x), str(y)) for x in (1, 18, 34) for y in (1, 3, 4))
-    assert all("–" not in r for r in cut.rows)
     assert cut.caption.endswith("Only the first, middle and last value of each setting are shown here.")
     # sub_studies left empty in the plan: the same table
     again = rbs._slice(rbs.build(cells, {**plan, "sub_studies": []}, {}))[0]
     assert again.rows == cut.rows and again.caption == cut.caption
-
-
-def test_the_dash_of_a_held_axis_is_written_for_latex() -> None:
-    cut = rbs._slice(_two_part_built())[0]
-    assert "–" in "".join(r[1] for r in cut.rows) and "–" not in rbs.latex(cut)
-    assert " -- " in rbs.latex(cut)
 
 
 def test_a_declared_largest_gets_fis_value_per_group_not_a_mean_of_two_designs(tmp_path) -> None:

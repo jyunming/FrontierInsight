@@ -170,8 +170,10 @@ def test_a_value_with_an_interval_shows_it_in_the_table(tmp_path):
     root = _quest(tmp_path)
     (root / "raw" / "trials.json").write_text(json.dumps({"cells": cells}), encoding="utf-8")
     marked = _engine(root)._with_fi_blocks(REWRITTEN, {})
-    row = next(ln for ln in pf.without_marks(marked).splitlines() if ln.startswith("| Decay rate"))
-    assert re.search(r"\(95% CI [\d.]+ to [\d.]+; 5 trials\)", row), row  # plain, no word about the plan or the estimator
+    rows = [ln for ln in pf.without_marks(marked).splitlines() if ln.startswith("| Decay rate")]
+    assert len(rows) == 3  # asked at no setting, and it changes along one: a row at each dose, not the first dose alone
+    for row in rows:
+        assert re.search(r"\(95% CI [\d.]+ to [\d.]+; 5 trials\)", row), row  # plain, no word about the plan or the estimator
     assert pv.placed_metrics(marked) == {"decay_rate"} and _unplaced(root, marked) == []
 
 

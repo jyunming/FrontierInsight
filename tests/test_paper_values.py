@@ -1596,6 +1596,44 @@ def test_a_setting_asked_as_text_names_the_records_number():
     assert rec.filling_key("rate", {"dose": 2}).key == got.key  # the same key as the number itself
 
 
+def test_what_answers_a_quantity_asked_at_no_setting():
+    assert [k.key for k in pv.from_cells(_dose_cells(_TWO_DOSES)).answer_keys("rate")] == ["rate @ dose=all"]
+    three = pv.from_cells(_dose_cells({**_TWO_DOSES, 3.0: [0.90, 0.92, 0.88, 0.91]}))  # the rate changes with dose
+    assert [k.key for k in three.answer_keys("rate")] == ["rate @ dose=1", "rate @ dose=2", "rate @ dose=3"]
+    assert [k.key for k in three.answer_keys("rate", {"dose": 2})] == ["rate @ dose=2"]
+
+    def crossed(per_dose: float) -> pv.Records:
+        return pv.from_cells([{"cell": {"dose": d, "temp": t}, "key": f"dose={d},temp={t}", "planned": 4, "ok": 4, "failed": 0,
+                               "metrics": {"rate": {"values": [per_dose * d + 100 * t + e for e in (0.0, 0.1, -0.1, 0.05)]}}}
+                              for d in (1, 2) for t in (1, 2)])
+
+    # with temperature alone: a row at each temperature; along both: no key, never the first setting of the record
+    assert [k.key for k in crossed(0.0).answer_keys("rate")] == ["rate @ dose=all, temp=1", "rate @ dose=all, temp=2"]
+    assert crossed(10.0).answer_keys("rate") == [] and crossed(10.0).filling_key("rate") is not None
+
+
+def test_a_value_every_trial_gives_alike_has_no_interval_of_no_width():
+    """A threshold read off a grid inside the run: 0.3 in every trial was printed "0.300000 (95% CI 0.300000 to 0.300000)"."""
+    rec = pv.from_cells(_dose_cells({1.0: [0.3] * 5, 2.0: [0.3, 0.31, 0.29, 0.3, 0.3]}))
+    for form in ("mean_ci", "pm"):
+        assert pv.resolve("{{v:rate:%s @ dose=1}}" % form, rec).text == "0.3000 (the same in all 5 trials)"
+    none = pv.resolve("{{v:rate:ci @ dose=1}}", rec)
+    assert not none.filled and "the same in all 5 trials" in none.hit.reason
+    assert "95% CI" in pv.resolve("{{v:rate:mean_ci @ dose=2}}", rec).text
+    # a comparison still reads the value: against a reference it is above or below, not "no interval"
+    plan = {"metrics": [{"id": "rate", "reference": {"value": "rate", "formula": "0.25"}}]}
+    above = pv.resolve("{{v:rate:mean @ dose=1 | vs ref}}", pv.from_cells(_dose_cells({1.0: [0.3] * 5, 2.0: [0.2] * 5}), plan))
+    assert above.filled and "above" in above.text, above
+
+
+def test_a_quantity_with_no_one_value_is_said_so_to_the_writer():
+    cells = [{"cell": {"dose": d, "temp": t}, "key": f"dose={d},temp={t}", "planned": 4, "ok": 4, "failed": 0,
+              "metrics": {"rate": {"values": [10 * d + 100 * t + e for e in (0.0, 0.1, -0.1, 0.05)]}}} for d in (1, 2) for t in (1, 2)]
+    told = pv.asked_lines(pv.from_cells(cells), [{"name": "the rate", "metric": "rate"}])
+    assert "no row in FI's table" in told and "e.g. {{v:rate @ dose=1, temp=1}}" in told
+    assert "no row" not in pv.asked_lines(pv.from_cells(_dose_cells(_TWO_DOSES)), [{"name": "the rate", "metric": "rate"}])
+
+
 def _spacing_cells(spacings: tuple) -> list[dict]:
     return [{"cell": {"spacing": s}, "key": f"spacing={s}", "planned": 2, "ok": 2, "failed": 0,
              "metrics": {"rate": {"values": [i * 10 + 1.0, i * 10 + 1.2]}}} for i, s in enumerate(spacings)]

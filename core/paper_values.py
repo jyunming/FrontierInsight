@@ -243,6 +243,9 @@ class Measured:
     #: Of a range over a declared extreme's settings: the ``how`` of the setting each end of ``parts`` comes from, so an
     #: end that is an "at least" ("at most") is rounded outward (:func:`core.extremes.outward`), a point to the nearest.
     sides: list[str] = field(default_factory=list)
+    #: Of an interval of no width, since every trial gave the same number: the kind the number alone is written as. A
+    #: check that compares the interval with another value still reads its (equal) ends.
+    same: str = ""
 
 
 def ci_name(method: str) -> str:
@@ -262,6 +265,8 @@ def fmt(m: Measured, form: str = "mean", percent: bool = False, bare: bool = Fal
     (``bare``), the interval's ends (``ci``) and ``pm`` do not."""
     if m.kind == "words":
         return m.words
+    if m.same:
+        return fmt(Measured(m.value, m.same), form, percent, bare)
     if m.kind == "int":
         return f"{int(m.value)}"
     if m.kind in ("exact", "whole"):  # every trial gave this one value: it is printed as the record holds it (a percent shifts the point)
@@ -542,7 +547,8 @@ class Records:
 
         ``at`` (the plan's map of a topic quantity: ``{setting: value}``, the setting the topic asks the quantity at) gives
         exactly one key, :meth:`asked_value`'s. It fills or it is ``None``; it never falls back to the mean over every
-        setting or to another setting."""
+        setting or to another setting. Without ``at`` the key shows how one is written; what answers a quantity asked at no
+        setting is :meth:`answer_keys`'s, never the first setting that fills."""
         if at:
             got = self.asked_value(metric, at)
             return got if got.filled else None
@@ -564,6 +570,28 @@ class Records:
             if got.filled:
                 return got
         return None
+
+    #: The most values of one setting a quantity asked at no setting is given a row for (:meth:`answer_keys`).
+    MAX_ROWS_PER_QUANTITY = 8
+
+    def answer_keys(self, metric: str, at: dict[str, Any] | None = None) -> list[Value]:
+        """The keys that answer a quantity the topic asks for: the one at the setting it asks (``at``), or the value over
+        every setting; when that is refused because the quantity changes along one setting alone, its value at each value of
+        that setting. ``[]`` when it changes along several settings, or when no key fills: the first setting of the record
+        is not the answer to a quantity asked at none."""
+        first = self.filling_key(metric, at)
+        if first is None or at or metric in self.answers:
+            return [first] if first is not None else []
+        pooled = self.asked_value(metric, {})
+        if pooled.filled:
+            return [pooled]
+        for axis in self.varied():
+            values = self.values_of(metric, axis)
+            if 1 < len(values) <= self.MAX_ROWS_PER_QUANTITY:
+                got = [self.asked_value(metric, {axis: v}) for v in values]
+                if all(g.filled for g in got):
+                    return got
+        return []
 
     def asked_value(self, metric: str, at: dict[str, Any]) -> Value:
         """``metric`` at the setting ``at`` (``{setting: value}``, the plan's map of a topic quantity) pooled over every
@@ -1393,6 +1421,13 @@ def _measure_cells(rec: Records, metric: str, form: str, arg: str, cells: list[d
         mean, lo, hi, words, n, symmetric, _se, draws = _interval(rec, cells, metric)
         if lo is None or hi is None:
             raise _Unfilled("too few trials for an interval")
+        if hi - lo <= 1e-9 * abs(mean):
+            # Every trial gave the same number (a threshold read off a grid inside the run, say): the spread says nothing
+            # about how far it is from the truth, and "8.00000 (95% CI 8.00000 to 8.00000)" read as great precision.
+            same = f"the same in all {n} trials" if n else "the same in every trial"
+            if form == "ci":
+                raise _Unfilled(f"{metric} is {same}, so its trials give no interval")
+            return Measured(mean, "interval", lo, hi, words, n, symmetric=symmetric, draws=draws, same=exact or "plain", note=f" ({same})")
         return Measured(mean, "interval", lo, hi, words, n, symmetric=symmetric, draws=draws)
     if form == "se":
         _mean, _lo, _hi, _words, _n, _sym, se, _draws = _interval(rec, cells, metric)
@@ -2264,7 +2299,7 @@ def _resolve(text: str, rec: Records | None, prose: bool = False, typed_stop: bo
             _refuse_mean_over_changing_axis(rec, key)  # after the value, so a refusal that names the cause comes first
         if key.form == "sd" and not key.op:  # a spread is written with its own interval, as a mean's is
             measured = _measure(rec, key.metric, "sd_ci", key.form_arg, key.where)
-        out = fmt(measured, key.form, key.percent) + _design_tail(rec, key)
+        out = fmt(measured, key.form, key.percent) + measured.note + _design_tail(rec, key)
         return Value(shown, out, numbers=[measured.value] + ([measured.lower, measured.upper] if measured.lower is not None else []),
                      inputs=_inputs(rec, key), bare=fmt(measured, key.form, key.percent, bare=True))
     except _Unfilled as why:
@@ -2917,7 +2952,11 @@ def asked_lines(rec: Records | None, asked: list[dict[str, Any]]) -> str:
         if got is None:
             continue
         label = f" ({a['label']})" if a.get("label") else ""
-        lines.append(f"- {a['name']}: `{a['metric']}`{label}, e.g. {placeholder(got.key)} -> {got.text}")
+        answers = rec.answer_keys(a["metric"], a.get("at"))
+        got = answers[0] if answers else got
+        apart = "" if answers else (" (it changes along several settings, so it has no one value and no row in FI's table: "
+                                    "place it at each setting the text speaks of)")
+        lines.append(f"- {a['name']}: `{a['metric']}`{label}{apart}, e.g. {placeholder(got.key)} -> {got.text}")
     if not lines:
         return ""
     return ("The results the topic asks for (the key shown fills, and any other key of the same quantity can be placed "

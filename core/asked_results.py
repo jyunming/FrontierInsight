@@ -53,10 +53,11 @@ def _with_interval(rec: Any, got: Any) -> Any:
 
 def table(rec: Any, asked: list[dict[str, Any]], protocol: dict[str, Any] | None) -> str:
     """The table's markdown (its caption numbered ``{n}``), ``""`` when FI holds a value for none of the quantities
-    asked. One row per quantity, in the topic's order; the value cell is the key that fills, so the paper's value
+    asked. One row per key, in the topic's order; the value cell is the key that fills, so the paper's value
     checks read it as they read any other number. A quantity asked at a setting (its ``at``) is that one key
-    (:meth:`core.paper_values.Records.filling_key`), and no row when it does not fill; quantities given one key are one
-    row. ``rec`` is :class:`core.paper_values.Records`."""
+    (:meth:`core.paper_values.Records.answer_keys`), and no row when it does not fill; one asked at no setting has the row
+    of its value over all of them, or a row at each value of the one setting it changes along, and none when it changes
+    along several; quantities given one key are one row. ``rec`` is :class:`core.paper_values.Records`."""
     from . import paper_values as _values
     from . import results_by_setting as _rbs
 
@@ -65,9 +66,8 @@ def table(rec: Any, asked: list[dict[str, Any]], protocol: dict[str, Any] | None
     rows: list[tuple[str, str, str]] = []
     done: set[str] = set()
     varied = set(rec.varied())
-    for a in asked:
-        one = rec.filling_key(a["metric"], a.get("at"))
-        if one is None or one.key in done:  # two asked quantities given one key are one row
+    for a, one in [(a, one) for a in asked for one in rec.answer_keys(a["metric"], a.get("at"))]:
+        if one.key in done:  # two asked quantities given one key are one row
             continue
         done.add(one.key)
         got = _with_interval(rec, one)
