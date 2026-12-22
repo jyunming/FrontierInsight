@@ -1601,6 +1601,8 @@ def test_what_answers_a_quantity_asked_at_no_setting():
     three = pv.from_cells(_dose_cells({**_TWO_DOSES, 3.0: [0.90, 0.92, 0.88, 0.91]}))  # the rate changes with dose
     assert [k.key for k in three.answer_keys("rate")] == ["rate @ dose=1", "rate @ dose=2", "rate @ dose=3"]
     assert [k.key for k in three.answer_keys("rate", {"dose": 2})] == ["rate @ dose=2"]
+    twelve = pv.from_cells(_dose_cells({float(d): [d, d + 0.02, d - 0.02, d + 0.01] for d in range(1, 13)}))
+    assert len(twelve.answer_keys("rate")) == 12
 
     def crossed(per_dose: float) -> pv.Records:
         return pv.from_cells([{"cell": {"dose": d, "temp": t}, "key": f"dose={d},temp={t}", "planned": 4, "ok": 4, "failed": 0,
@@ -1620,6 +1622,9 @@ def test_a_value_every_trial_gives_alike_has_no_interval_of_no_width():
     none = pv.resolve("{{v:rate:ci @ dose=1}}", rec)
     assert not none.filled and "the same in all 5 trials" in none.hit.reason
     assert "95% CI" in pv.resolve("{{v:rate:mean_ci @ dose=2}}", rec).text
+    # a real spread far below the mean is still a spread
+    narrow = pv.from_cells(_dose_cells({1.0: [1e6, 1e6 + 1e-4, 1e6 - 1e-4, 1e6, 1e6]}))
+    assert "the same" not in pv.resolve("{{v:rate:mean_ci @ dose=1}}", narrow).text
     # a comparison still reads the value: against a reference it is above or below, not "no interval"
     plan = {"metrics": [{"id": "rate", "reference": {"value": "rate", "formula": "0.25"}}]}
     above = pv.resolve("{{v:rate:mean @ dose=1 | vs ref}}", pv.from_cells(_dose_cells({1.0: [0.3] * 5, 2.0: [0.2] * 5}), plan))

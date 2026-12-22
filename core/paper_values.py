@@ -572,13 +572,13 @@ class Records:
         return None
 
     #: The most values of one setting a quantity asked at no setting is given a row for (:meth:`answer_keys`).
-    MAX_ROWS_PER_QUANTITY = 8
+    MAX_ROWS_PER_QUANTITY = 20
 
     def answer_keys(self, metric: str, at: dict[str, Any] | None = None) -> list[Value]:
         """The keys that answer a quantity the topic asks for: the one at the setting it asks (``at``), or the value over
         every setting; when that is refused because the quantity changes along one setting alone, its value at each value of
-        that setting. ``[]`` when it changes along several settings, or when no key fills: the first setting of the record
-        is not the answer to a quantity asked at none."""
+        that setting. ``[]`` when it changes along several settings or along one of more values than a table row each
+        suits, or when no key fills: the first setting of the record is not the answer to a quantity asked at none."""
         first = self.filling_key(metric, at)
         if first is None or at or metric in self.answers:
             return [first] if first is not None else []
@@ -1421,7 +1421,7 @@ def _measure_cells(rec: Records, metric: str, form: str, arg: str, cells: list[d
         mean, lo, hi, words, n, symmetric, _se, draws = _interval(rec, cells, metric)
         if lo is None or hi is None:
             raise _Unfilled("too few trials for an interval")
-        if hi - lo <= 1e-9 * abs(mean):
+        if hi - lo <= 1e-12 * abs(mean):  # equal but for the rounding of their mean
             # Every trial gave the same number (a threshold read off a grid inside the run, say): the spread says nothing
             # about how far it is from the truth, and "8.00000 (95% CI 8.00000 to 8.00000)" read as great precision.
             same = f"the same in all {n} trials" if n else "the same in every trial"
@@ -2954,7 +2954,7 @@ def asked_lines(rec: Records | None, asked: list[dict[str, Any]]) -> str:
         label = f" ({a['label']})" if a.get("label") else ""
         answers = rec.answer_keys(a["metric"], a.get("at"))
         got = answers[0] if answers else got
-        apart = "" if answers else (" (it changes along several settings, so it has no one value and no row in FI's table: "
+        apart = "" if answers else (" (it changes with the settings, so it has no one value and no row in FI's table: "
                                     "place it at each setting the text speaks of)")
         lines.append(f"- {a['name']}: `{a['metric']}`{label}{apart}, e.g. {placeholder(got.key)} -> {got.text}")
     if not lines:
