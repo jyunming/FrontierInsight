@@ -280,7 +280,7 @@ def fmt(m: Measured, form: str = "mean", percent: bool = False, bare: bool = Fal
     if m.kind == "over_settings":
         if bare:
             return f"{sig(m.value * scale, 4)}{tail}"
-        return f"{sig(m.value * scale, 4)}{tail} (mean over {m.n} settings, one run each)"
+        return f"{sig(m.value * scale, 4)}{tail} (mean over {m.n} settings, one {m.words or 'run'} each)"
     if m.kind == "interval":
         assert m.lower is not None and m.upper is not None
         v, lo, hi = interval_places(m.value * scale, m.lower * scale, m.upper * scale)
@@ -579,7 +579,12 @@ class Records:
         """The keys that answer a quantity the topic asks for: the one at the setting it asks (``at``), or the value over
         every setting; when that is refused because the quantity changes along one setting alone, its value at each value of
         that setting. ``[]`` when it changes along several settings or along one of more values than a table row each
-        suits, or when no key fills: the first setting of the record is not the answer to a quantity asked at none."""
+        suits, or when no key fills: the first setting of the record is not the answer to a quantity asked at none. A
+        quantity worked out from each setting's runs together (:meth:`worked_out`) is answered from its smallest to its
+        largest value over the settings, never with a mean of them: a mean count or share is no setting's value."""
+        spread = self._worked_out_range(metric, at or {}) if metric in self.worked_out() else None
+        if spread is not None:
+            return [spread]
         first = self.filling_key(metric, at)
         if first is None or at or metric in self.answers:
             return [first] if first is not None else []
@@ -593,6 +598,17 @@ class Records:
                 if all(g.filled for g in got):
                     return got
         return []
+
+    def _worked_out_range(self, metric: str, at: dict[str, Any]) -> Value | None:
+        """The smallest to largest value of ``metric`` over the settings that ``at`` leaves open; ``None`` when they have
+        one value (its own key says it) or the range does not fill."""
+        where, _why = self._at_where(metric, at)
+        if where is None:
+            return None
+        held = {a for c in self.carrying(metric) for a in c["cell"]}
+        each = {a: Pick("each") if isinstance(p, Pick) and a in held else p for a, p in where.items()}
+        got = resolve(_line_key(metric, "mean", each, self.aliases())[:-2] + " | range}}", self)
+        return got if got.filled and len(set(got.numbers)) > 1 else None
 
     def asked_value(self, metric: str, at: dict[str, Any]) -> Value:
         """``metric`` at the setting ``at`` (``{setting: value}``, the plan's map of a topic quantity) pooled over every
@@ -638,6 +654,20 @@ class Records:
                               f"value {what}")
             where[axis] = named[0]
         return where, ""
+
+    def worked_out(self) -> frozenset[str]:
+        """The quantities the analysis worked out for a setting from its runs together (:func:`with_derived`): one value a
+        setting, with no interval and no count of runs."""
+        return self._once("worked_out", lambda: frozenset(
+            str(n) for c in self.cells for n, m in c["metrics"].items() if isinstance(m, dict) and m.get("derived")))
+
+    def worked_out_counts(self) -> frozenset[str]:
+        """The worked-out quantities that are a whole number at every setting: a count, printed as one (3, not 3.000). One
+        that is only ever 0 or 1 may be a share, and is printed as any other value."""
+        def make() -> frozenset[str]:
+            seen = {m: [v for c in self.carrying(m) for v in _tt._values(c["metrics"][m])] for m in self.worked_out()}
+            return frozenset(m for m, vs in seen.items() if all(v.is_integer() for v in vs) and not set(vs) <= {0.0, 1.0})
+        return self._once("worked_out_counts", make)
 
     def mean_sources(self) -> dict[str, set[str]]:
         """``{quantity: {per-trial quantity}}`` for each quantity the analysis worked out per setting from one quantity the
@@ -848,7 +878,7 @@ def load(quest_root: Path | str, protocol: dict[str, Any] | None = None,
         from . import trial_checks as _checks
 
         # no key reads the error or interval of a setting whose reported uncertainty FI measured not to match
-        cells = _checks.without_withheld(_with_derived([c for c in cells if isinstance(c, dict)], quest_root),
+        cells = _checks.without_withheld(with_derived([c for c in cells if isinstance(c, dict)], quest_root),
                                          _checks.withheld_values(quest_root))
     rec = from_cells(cells, protocol, unread, left_out) if isinstance(cells, list) else None
     if rec is not None:
@@ -856,32 +886,18 @@ def load(quest_root: Path | str, protocol: dict[str, Any] | None = None,
     return rec
 
 
-#: Where the analysis FI writes keeps the quantities it worked out (core/analysis_frame.py).
-DERIVED = Path("data") / "results" / "derived.json"
-
-
-def _with_derived(cells: list[dict[str, Any]], quest_root: Path | str) -> list[dict[str, Any]]:
-    """``cells`` with each quantity the analysis worked out for a setting (``data/results/derived.json``, ``by_setting``) put in
+def with_derived(cells: list[dict[str, Any]], quest_root: Path | str) -> list[dict[str, Any]]:
+    """``cells`` with each quantity the analysis worked out for a setting (core/worked_out.py ``by_setting``) put in
     that setting's cell as a metric of one value: it has no interval (n is 1) and no key reads more of it than it is. A quantity
-    a trial returned keeps its own record, and a number that is not finite is not kept. Without that file, or for a quantity
+    a trial returned keeps its own record, and a number that is not finite is not kept. Without a record, or for a quantity
     worked out once for the whole study, the cells are as they were."""
-    try:
-        data = json.loads((Path(quest_root) / DERIVED).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return cells
-    items = data.get("derived") if isinstance(data, dict) else None
-    if not isinstance(items, dict):
-        return cells
-    from . import frame_table as _table
+    from . import frame_table as _table, worked_out as _worked_out
 
     extra: dict[str, dict[str, Any]] = {}
-    for ident, item in items.items():
-        by_setting = item.get("by_setting") if isinstance(item, dict) and item.get("status") == "ok" else None
-        inputs = [str(i) for i in item.get("inputs") or [] if str(i).strip()] if isinstance(item, dict) else []
-        for key, value in (by_setting.items() if isinstance(by_setting, dict) else []):
-            if _table.finite(value):
-                extra.setdefault(str(key), {})[str(ident)] = {"values": [float(value)], "trials": [0], "derived": True,
-                                                              **({"inputs": inputs} if inputs else {})}
+    for ident, item in _worked_out.by_setting(quest_root).items():
+        for key, value in item["by_setting"].items():
+            extra.setdefault(key, {})[ident] = {"values": [value], "trials": [0], "derived": True,
+                                                **({"inputs": item["inputs"]} if item["inputs"] else {})}
     if not extra:
         return cells
     out = []
@@ -1391,6 +1407,9 @@ def _measure_cells(rec: Records, metric: str, form: str, arg: str, cells: list[d
     if form == "ref":
         value, _kind = _reference(rec, metric, cells)
         return Measured(value)
+    worked_out = any(isinstance(c["metrics"].get(metric), dict) and c["metrics"][metric].get("derived") for c in cells)
+    if worked_out and form in ("n", "failed", "count"):
+        raise _Unfilled(f"{metric} is worked out from a setting's runs together (one value per setting), so it has no count of runs")
     if form == "n":
         return Measured(len(values), "int")
     if form == "failed":
@@ -1398,6 +1417,8 @@ def _measure_cells(rec: Records, metric: str, form: str, arg: str, cells: list[d
         if not all(isinstance(k, int) and not isinstance(k, bool) for k in counts):
             raise _Unfilled("the record does not say how many trials failed there")
         return Measured(sum(counts), "int")
+    if form == "mean" and metric in rec.worked_out_counts() and len({v for v in values}) == 1:
+        return Measured(values[0], "exact")
     summary = _tt.summary(values)
     # No spread: every trial (one or more) gave the same value, so it is that value; it is printed as the record holds it
     # when the usual four figures would change it (14281 is not 14280), and as before when they would not (0.1160).
@@ -1413,7 +1434,7 @@ def _measure_cells(rec: Records, metric: str, form: str, arg: str, cells: list[d
             # Every setting gave the same value at the places printed: it is that one value (a deterministic result),
             # not a mean of different ones, so it is printed as it is.
             return Measured(values[0])
-        return Measured(_tt.summary(values)["mean"], "over_settings", n=ran)
+        return Measured(_tt.summary(values)["mean"], "over_settings", n=ran, words="value" if worked_out else "")
     if form == "mean":
         if exact:
             return Measured(values[0], exact)
@@ -2393,7 +2414,10 @@ def fill_values(markdown: str, rec: Records | None, plain: Any = None, span_of: 
         own, typed_stop = own_sentence(text, m.start(), m.end()) if in_prose(text, m.start()) else (False, False)
         value = resolve(m.group(1), rec, own, typed_stop)
         values.append(value)
-        out += [text[pos:m.start()], value.marked]
+        # A value put straight after a formula's closing "$" ("$x=${{v:...}}") is set off by a space: "$x=$0.96" is no
+        # formula to pandoc, which reads a "$" before a digit as money, and the PDF then prints the dollar signs.
+        gap = " " if text[pos:m.start()].endswith("$") and value.text[:1].isdigit() else ""
+        out += [text[pos:m.start()], gap, value.marked]
         pos = m.end()
     out.append(text[pos:])
     return "".join(out), values
@@ -2686,8 +2710,8 @@ def _sheet_line(rec: Records, metric: str, where: dict[str, Any], sets: frozense
     study keeps ``:mean_ci``. A result the plan declares largest or smallest is offered with no form: FI's value of it is
     no mean, and its key prints the same text as the ``:mean_ci`` one."""
     short = rec.aliases()
-    # a value a setting sets has no interval
-    bare = metric in sets or no_interval or metric in rec.extremes()
+    # a value a setting sets, or one worked out from a setting's runs together, has no interval
+    bare = metric in sets or no_interval or metric in rec.extremes() or metric in rec.worked_out()
     key = _line_key(metric, "mean" if bare else "mean_ci", where, short)
     shown = resolve(key, rec)
     if shown.hit:

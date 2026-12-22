@@ -89,6 +89,12 @@ def _value_sentence(rec: Any, answers: dict[str, float], ident: str, label: str,
     :meth:`core.paper_values.Records.asked_value`, with its interval when FI holds one), or not held with that key's own
     reason; a value FI holds once for the whole study is not a value at a setting. No direction is written: FI computes
     none here, and says so."""
+    if rec is not None and ident in rec.worked_out() and ident not in answers:
+        # one value per setting, worked out from its runs together: the range the table of asked results prints, never a mean
+        got = next(iter(rec.answer_keys(ident, at)), None)
+        if got is not None and len(set(got.numbers)) > 1:
+            where = f"the settings with {_at_words(rec, at)}" if at else "the study's settings"
+            return f"{label}: {got.text} over {where}. FI computed no comparison across settings.", ""
     if at:
         from .asked_results import _with_interval  # the table's own value for the key
 
