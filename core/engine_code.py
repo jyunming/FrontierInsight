@@ -4901,6 +4901,8 @@ class CodeStageMixin:
         test_run_read = False  # the first measurement of the checks has been read as a test run of them
         went_on: list[dict[str, Any]] = []  # the failed checks the quest goes on with (automatic)
         not_computed: dict[str, str] = {}  # checks whose number FI cannot compute from the plan's measure: not run
+        no_numbers: dict[str, str] = {}  # checks set aside because they fix no number to judge by: the rest are judged
+        fi_numbers = self._fi_numbered_checks()
         while True:
             protocol = self._protocol_block(state) or protocol  # a plan edit, or the oracle declared just now
             # A check whose measure FI cannot read has no number whatever the code does: it is the plan's to fix, so it is
@@ -4913,6 +4915,17 @@ class CodeStageMixin:
                     self._log.warning("[oracle] the check %r is not run: %s; it is the plan's to fix and is not counted "
                                       "against the code", name, why)
             not_computed = left
+            # A check with no number to judge by checks nothing, and is set aside so the other checks are still measured
+            # and judged (one such check once left a gate with nine complete checks measuring none). The plan is asked
+            # first for its own such check, while it can be (before the freeze, with asks left); a check whose numbers
+            # are FI's own (a commission known value) is set aside without asking: no answer to the ask can complete it.
+            oracles, aside_now = _oracle.judgeable(
+                oracles, ask=plans_left > 0 and _frozen.load(self.quest_root) is None, fi_numbers=fi_numbers)
+            for name, why in aside_now.items():
+                if no_numbers.get(name) != why:
+                    self._log.warning("[oracle] the check %r is set aside: %s; the other checks are run without it, and "
+                                      "this one checks nothing", name, why)
+            no_numbers = aside_now
             incomplete = _oracle.unjudgeable(oracles)  # the engine judges: an oracle with no numbers to judge by is not run
             # A search for the best design calls the simulation with the conditions held fixed and the search's
             # numerical settings: an oracle's case (the baseline, say) is run with them too.
@@ -5040,6 +5053,9 @@ class CodeStageMixin:
                                   budget - plans_left + 1, budget)
                 plans_left -= 1
                 if not await self._declare_oracles(incomplete or None, unreadable=unreadable):
+                    if oracles and len(incomplete) < len(oracles):
+                        plans_left = 0  # the plan could not give the numbers: those checks are set aside, the rest judged
+                        continue
                     break
                 continue
             # A check a repair has called wrong is not the script's to fix: its proposal is recorded, and the script
@@ -5262,6 +5278,7 @@ class CodeStageMixin:
         self._oracle_record({
             "status": status, "judged_by": "engine", "attempts": attempts, "problems": found,
             **({"not_computed": not_computed} if not_computed else {}),
+            **({"no_numbers": no_numbers} if no_numbers else {}),
             **({"contract": "trial"} if getattr(self, "_trial_mode", False) else {}),
             **({"warnings": loose} if loose else {}),
             **({"proposed_changes": proposed} if proposed else {}),
@@ -5294,8 +5311,10 @@ class CodeStageMixin:
                     self._log.warning("[oracle] couldn't write what the look at the checks cost into plan.md: %r", e)
         if not found:
             self._log.info(
-                "[oracle] %d oracle(s) passed before the main run%s", len(attempts[-1]["oracles"]),
+                "[oracle] %d oracle(s) passed before the main run%s%s", len(attempts[-1]["oracles"]),
                 "" if len(attempts) == 1 else f" (after {len(attempts) - 1} repair(s))",
+                f"; {len(no_numbers)} set aside with no number to judge by ({', '.join(repr(n) for n in no_numbers)})"
+                if no_numbers else "",
             )
             return new_code
         if status == _accepted.WENT_ON:
@@ -5319,6 +5338,19 @@ class CodeStageMixin:
             return new_code
         # Reached with the checks on only by a commissioned study handed back (``_three_numbers_disagree``).
         return new_code
+
+    def _fi_numbered_checks(self) -> set[str]:
+        """The folded names of the known-answer checks whose numbers FI writes (one per commission known value,
+        core/known_values.py ``check_names``); empty for a study not run from a commission."""
+        from . import known_values as _known_values
+
+        if not self._commissioned():
+            return set()
+        try:
+            return _known_values.check_names(self._commission_data())
+        except Exception as e:  # noqa: BLE001 -- a commission that cannot be read names no check; the plan is asked as before
+            self._log.warning("[oracle] could not read the commission's known values (%r)", e)
+            return set()
 
     @staticmethod
     def _oracle_prints(oracles: list[dict[str, Any]]) -> dict[str, str]:

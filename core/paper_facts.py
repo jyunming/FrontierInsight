@@ -1689,7 +1689,8 @@ def checks_sentences(quest_root: Path | str) -> list[str]:
     """What FI's record of the known-answer checks it judged before the main run says (``needs/ORACLE_CHECK.json``, the
     last attempt that let the run go on): how many were met, and each check with the number FI measured, what it was
     checked against, and its verdict, in the words the analysis is given (:func:`core.oracle_check.analysis_note`: met on
-    part of its trials, not shown when a second model flagged the code that computes it). ``[]`` when FI judged none.
+    part of its trials, not shown when a second model flagged the code that computes it), then the checks it set
+    aside with no number to judge by (:func:`_set_aside_sentence`). ``[]`` when FI judged none and set none aside.
 
     A paper whose writer copied the plan's list called checks that ran and passed "planned" and printed the plan's
     values in place of the measured ones: the outcome is FI's own record, so FI writes it.
@@ -1704,7 +1705,7 @@ def checks_sentences(quest_root: Path | str) -> list[str]:
     root = Path(quest_root)
     judged = _oracle.last_judged(_read(root, "needs/ORACLE_CHECK.json"))
     if not judged:
-        return []
+        return _set_aside_sentence(root, set(), other=False)  # nothing judged: a check set aside is still named
     try:
         flagged = _code_review.flagged_checks(root, root / "code", [str(j.get("name")) for j in judged])
     except Exception:  # noqa: BLE001 - a record that cannot be read marks nothing; it never loosens a check
@@ -1739,7 +1740,7 @@ def checks_sentences(quest_root: Path | str) -> list[str]:
         items.append(f"{name}: {got} against {against}" + (f" ({inputs})" if inputs else "") + f", {verdict}")
         names.append(str(j.get("name")))
     if not items:
-        return []
+        return _set_aside_sentence(root, set(), other=False)
     counts = [f"{met} met" + (f" ({part} of them on part of their planned trials)" if part else "")]
     counts += [f"{failed} not met"] if failed else []
     counts += [f"{shown_not} not shown"] if shown_not else []
@@ -1748,13 +1749,36 @@ def checks_sentences(quest_root: Path | str) -> list[str]:
             + ", ".join(counts) + ".")
     published = _published_rows(root, judged)
     if published is None:
-        return [lead, "; ".join(items) + "."]
+        return [lead, "; ".join(items) + "."] + _set_aside_sentence(root, set())
     rows, grouped = published
     rest = [item for name, item in zip(names, items) if name not in grouped]
     out = [lead, f"The commission gives {_plural(str(len(rows)), 'published value')}: " + "; ".join(rows) + "."]
     if rest:
         out.append(f"The other {_plural(str(len(rest)), 'check')}: " + "; ".join(rest) + ".")
-    return out + ["The commission gives no published value for the study's other results."]
+    return out + _set_aside_sentence(root, grouped) + ["The commission gives no published value for the study's other "
+                                                       "results."]
+
+
+def _set_aside_sentence(root: Path, said: set[str], *, other: bool = True) -> list[str]:
+    """The checks the gate set aside with no number to judge by while it ran the others (``needs/ORACLE_CHECK.json``
+    ``no_numbers``, core/oracle_check.py ``judgeable``), except those a published value's row already names (``said``):
+    a declared check the paragraph's count leaves out is named, never left out without a word. ``other``: checks were
+    judged beside it (it is then called another check)."""
+    from . import known_values as _known_values
+
+    record = _read(root, "needs/ORACLE_CHECK.json")
+    left = record.get("no_numbers") if isinstance(record, dict) else None
+    folded = {_known_values._fold(n) for n in said}
+    names = [" ".join(str(n).split()) for n in left if _known_values._fold(n) not in folded] if isinstance(left, dict) else []
+    names = [n for n in names if n]
+    if not names:
+        return []
+    one = len(names) == 1
+    listed = ", ".join(f'"{n}"' for n in names[:-1]) + (" and " if not one else "") + f'"{names[-1]}"'
+    return [f"FI set aside {_plural(str(len(names)), 'other check' if other else 'check')} the plan declares, {listed}: "
+            "the plan gives "
+            + ("it" if one else "them") + " no number to judge by, so " + ("it checks" if one else "they check")
+            + " nothing in this study."]
 
 
 def _same_number(a: Any, b: Any) -> bool:
@@ -1886,6 +1910,10 @@ def _published_rows(root: Path, judged: list[dict[str, Any]]) -> tuple[list[str]
         return None
     labels = _run_facts.source_labels(root)
     by = {_known_values._fold(j.get("name")): j for j in judged}
+    # The checks the gate set aside, with no number to judge by, while it judged the others (``no_numbers``).
+    record = _read(root, "needs/ORACLE_CHECK.json")
+    aside = {_known_values._fold(n) for n in (record.get("no_numbers") if isinstance(record, dict)
+                                              and isinstance(record.get("no_numbers"), dict) else {})}
     rows: list[str] = []
     grouped: set[str] = set()
     for kv in known:
@@ -1901,7 +1929,11 @@ def _published_rows(root: Path, judged: list[dict[str, Any]]) -> tuple[list[str]
             continue  # a known value with no number is refused at the door (core/commission.py); never guessed here
         j = by.get(_known_values._fold(kv["name"]))
         own = by.get(_known_values._fold(_known_values.construction_name(kv["name"])))
-        if j is None:
+        if j is None and _known_values._fold(kv["name"]) in aside:
+            grouped.add(str(kv["name"]))  # named here, not again among the checks set aside
+            row = (f"{head} (published {published}): FI's check of it names no number FI can judge (the plan gave it "
+                   "no quantity to measure), so it was set aside and not judged")
+        elif j is None:
             row = f"{head} (published {published}): FI judged no check under this name"
         else:
             grouped.add(str(j.get("name")))

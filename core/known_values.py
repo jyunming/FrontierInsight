@@ -842,6 +842,14 @@ def _fold(name: Any) -> str:
     return re.sub(r"\s+", " ", str(name or "")).strip().lower()
 
 
+def check_names(data: Any) -> set[str]:
+    """The folded names of the checks FI writes the numbers of (:func:`fill_checks`): one per known value of the
+    commission ``data``. A limit's check under such a name keeps an expected value only with a measure, and an ask for
+    a check's numbers admits no measure, so a plan's answer cannot complete one that has none."""
+    return {_fold(kv.get("name")) for kv in (data.get("known_values") if isinstance(data, dict) else None) or []
+            if isinstance(kv, dict) and str(kv.get("name") or "").strip()}
+
+
 def labels(literature: list[Any], data: dict[str, Any], audience: str = "external") -> dict[str, str]:
     """Each supplied full text (its commission file) -> its label in the literature, numbered for ``audience`` as the
     paper's References are (``engine_base.build_references``: the same list)."""

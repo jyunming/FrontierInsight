@@ -445,6 +445,73 @@ async def test_an_oracle_with_no_numbers_is_completed_in_the_plan_before_anythin
     assert record["attempts"][1]["judged"][0]["passed_by_engine"] is True
 
 
+#: A check of the plan's own that fixes no number to judge by (the plan cannot be asked for one here: ``revise=False``).
+_BARE = {"name": "level after one hour", "kind": "special_case", "check": "the level after one hour", "tolerance": "small"}
+
+
+async def _run_gate(where: Path, monkeypatch: pytest.MonkeyPatch, oracles: list[dict[str, Any]], script: str
+                    ) -> tuple[list[str], dict[str, Any], Engine]:
+    calls: list[str] = []
+    monkeypatch.setattr("core.engine.LLMClient.chat", _fake(calls, implement=script, repair=script, revise=False,
+                                                            protocol={**_PROTOCOL, "oracles": oracles}))
+    engine = Engine(_cfg(where))
+    await engine.run()
+    return calls, _record(engine), engine
+
+
+@pytest.mark.asyncio
+async def test_a_check_with_no_number_is_set_aside_once_the_plan_cannot_give_one_and_the_failing_check_is_judged(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """One check with no number used to stop the gate from measuring any check: the record judged nothing and went on
+    with the bare check alone. Now the plan is asked first, and when it cannot give the numbers the check is set aside
+    and the failing check is measured, repaired and gone on with exactly as its twin without the bare check is."""
+    calls, record, engine = await _run_gate(tmp_path / "bare", monkeypatch, [ORACLE, _BARE], _FAILING)
+    twin_calls, twin, _twin = await _run_gate(tmp_path / "twin", monkeypatch, [ORACLE], _FAILING)
+    log = (engine.quest_root / ".fi" / "run.log").read_text(encoding="utf-8")
+    assert log.count("asking the plan for one (1 of") == 1 and twin_calls.count("PlanRevise") == 0, "asked first"
+    assert list(record["no_numbers"]) == [_BARE["name"]] and "no expected value" in record["no_numbers"][_BARE["name"]]
+    last = record["attempts"][-1]
+    assert [(j["name"], j["passed_by_engine"]) for j in last["judged"]] == [(ORACLE["name"], False)]
+    assert record["status"] == twin["status"] == "went_on_failing"
+    assert [e["name"] for e in record["went_on"]] == [e["name"] for e in twin["went_on"]] == [ORACLE["name"]]
+    assert calls.count("OracleRepair") == twin_calls.count("OracleRepair") == 2
+    assert "no_numbers" not in twin
+
+
+@pytest.mark.asyncio
+async def test_a_set_aside_check_beside_passing_ones_leaves_the_result_unchecked_against_it_and_the_paper_says_so(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from core import disclosure, evidence, paper_facts
+
+    _calls, record, engine = await _run_gate(tmp_path, monkeypatch, [ORACLE, _BARE], _PASSING)
+    assert record["status"] == "ok" and list(record["no_numbers"]) == [_BARE["name"]]
+    assert record["attempts"][-1]["judged"][0]["passed_by_engine"] is True
+    got = evidence.read(engine.quest_root) or {}
+    assert got.get("level") not in ("independently_validated", "publication_ready")
+    assert f"'{_BARE['name']}' was set aside" in json.dumps(got)
+    assert disclosure._no_numbers_sentence(engine.quest_root).startswith("The known-answer check")
+    # the paper itself: FI's Run paragraph names it after the judged check
+    named = '"' + _BARE["name"] + '": the plan gives it no number to judge by'
+    assert named in paper_facts.checks_sentences(engine.quest_root)[-1]
+    assert "1 set aside with no number to judge by ('level after one hour')" in (
+        engine.quest_root / ".fi" / "run.log").read_text(encoding="utf-8")
+
+
+@pytest.mark.asyncio
+async def test_a_check_whose_numbers_are_fis_is_set_aside_without_asking_the_plan(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A check named for a commission known value gets every part the ask admits from FI, so no answer can complete
+    it: it is set aside without the ask. The known negative is the test above: the plan's own check is asked first."""
+    monkeypatch.setattr(Engine, "_fi_numbered_checks", lambda self: {_BARE["name"].upper()})
+    calls, record, _engine = await _run_gate(tmp_path / "bare", monkeypatch, [ORACLE, _BARE], _PASSING)
+    twin_calls, _twin, _engine = await _run_gate(tmp_path / "twin", monkeypatch, [ORACLE], _PASSING)
+    assert calls.count("PlanRevise") == twin_calls.count("PlanRevise"), "no ask for its numbers"
+    assert record["status"] == "ok" and list(record["no_numbers"]) == [_BARE["name"]]
+
+
 # --- the gate under execution.split_analysis: true (a real quest's own generated code, not a fixture) -----------------
 
 # Every real two-script quest's simulate.py reads FI_RAW_DIR unconditionally at module level -- the split-experiment

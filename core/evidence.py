@@ -406,6 +406,13 @@ def _not_computed_names(oracle_record: Any) -> set[str]:
     return {str(n).strip().lower() for n in aside} if isinstance(aside, dict) else set()
 
 
+def _no_numbers(oracle_record: Any) -> dict[str, str]:
+    """The checks the check record set aside because they fix no number to judge by (``no_numbers``,
+    :func:`core.oracle_check.judgeable`), lower-cased name -> why."""
+    aside = oracle_record.get("no_numbers") if isinstance(oracle_record, dict) else None
+    return {str(n).strip().lower(): str(why) for n, why in aside.items()} if isinstance(aside, dict) else {}
+
+
 def assess(
     quest_root: Path, state: dict[str, Any], *, precision_missed: list[str] | None = None,
     settings: dict[str, str] | None = None, statistics_gaps: list[str] | None = None,
@@ -638,7 +645,8 @@ def assess(
         # Each oracle the protocol declares must have been measured and passed, not just one of them (a record written
         # before an oracle was added to the plan does not cover it). One FI left out because it cannot compute its number
         # from the plan's measure has its own gap below: running again would not close it.
-        unmeasured = [n for n in unmeasured if n.lower() not in _not_computed_names(oracle_record)]
+        unmeasured = [n for n in unmeasured if n.lower() not in _not_computed_names(oracle_record)
+                      and n.lower() not in _no_numbers(oracle_record)]
         if unmeasured:
             one = len(unmeasured) == 1
             valid_gaps.append(
@@ -656,6 +664,16 @@ def assess(
             f"{'it was' if one else 'they were'} not run and check nothing (the plan's formula must be rewritten; "
             "after the freeze only an amendment can)"
         )
+    if protocol is not None and (bare := [
+            str(o["name"]).strip() for o in _oracle_check.declared(protocol)
+            if str(o["name"]).strip().lower() in _no_numbers(oracle_record)]):
+        # Set aside while the other checks were judged: running again would not close it, the plan's check must change.
+        for name in bare:
+            valid_gaps.append(
+                f"the known-answer check {name!r} was set aside: {_no_numbers(oracle_record)[name.lower()]}, so FI did "
+                "not run it and it checks nothing (the plan must give it its numbers; after the freeze only an "
+                "amendment can)"
+            )
     if protocol is not None:
         # A check is evidence only if the code that computes its measure is not itself flagged: a second model's open
         # finding that names the check (core/code_review.py:flagged_checks) leaves it not shown, whatever it recorded.
