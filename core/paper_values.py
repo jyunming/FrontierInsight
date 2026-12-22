@@ -507,7 +507,8 @@ class Records:
         setting with that value added to its key; the trials, and so the seeds, are the setting's."""
         key = str(cell.get("key"))
         if key not in self.seeds and isinstance(cell.get("level"), dict) and cell["level"]:
-            key = ",".join(key.split(",")[: -len(cell["level"])])
+            level = "," + _in_run.level_key(cell["level"])  # a name or a value may hold a comma itself
+            key = key[: -len(level)] if key.endswith(level) else ",".join(key.split(",")[: -len(cell["level"])])
         return self.seeds.get(key, {})
 
     def share_draws(self, cells: list[dict[str, Any]]) -> bool:
