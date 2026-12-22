@@ -41,6 +41,7 @@ from pathlib import Path
 from typing import Any, Awaitable, Callable, Iterable
 
 from . import code_findings as _issues
+from . import extremes as _extremes
 from . import function_steps as _steps
 from . import optimise as _optimise
 from . import skeleton as _skeleton
@@ -74,6 +75,7 @@ HARNESS = '''
 import importlib.util, json, os, sys, traceback
 code_dir = os.path.abspath({code!r})
 sys.path.insert(0, code_dir)
+sys.path.append(os.path.abspath({helpers!r}))  # after code/ and the packages: only for FI's helper when code/ has none
 
 def where(e, path):
     place, at, line = "library", "", ""
@@ -148,24 +150,70 @@ print({mark!r} + json.dumps(out))
 
 
 #: What a script reads from the environment FI gives a run: the variable, the file it names (the paths the run itself uses,
-#: relative to the quest folder) and what a stand-in holds until the run has written the real one.
+#: relative to the quest folder) and what a stand-in holds until the run has written the real one (FI's file of declared
+#: extremes is made from the plan, :func:`_extremes_stand_in`).
 _RUN_FILES = (("FI_TRIALS", Path(_trials.RAW_DIRNAME) / _trials.SUMMARY_NAME, '{"cells": []}'),
               ("FI_OPTIMISATION", _optimise.LEDGER_PATH, ""),
               ("FI_BEST_DESIGN", _optimise.BEST_PATH, "{}"),
-              ("FI_EXTREMES", Path(_trials.RAW_DIRNAME) / "extremes.json", '{"metrics": {}}'))
+              ("FI_EXTREMES", Path(_trials.RAW_DIRNAME) / _extremes.FILE_NAME, '{"metrics": {}}'))
 STAND_IN_DIR = TEST_DIR / "_env"
 
 
-def run_environment(root: Path, raw_dir: str = _trials.RAW_DIRNAME, *, stand_ins: bool = True) -> dict[str, str]:
+def _plan_of(root: Path, protocol: Any) -> dict[str, Any] | None:
+    """The protocol a finding test's stand-ins follow: the one given (the draft, before the freeze), else the frozen one."""
+    if isinstance(protocol, dict) and protocol:
+        return protocol
+    from . import frozen_protocol as _frozen
+
+    frozen = _frozen.protocol_of(root)
+    return frozen if isinstance(frozen, dict) and frozen else None
+
+
+def _extremes_stand_in(root: Path, protocol: dict[str, Any] | None) -> str | None:
+    """FI's file of the declared extremes as a test gets it before the run has written it: FI's values of the run's record
+    when that record is there, else every result the plan declares with no value yet (what a run that recorded none would
+    give), so FI's helper draws nothing instead of raising for a declared result. ``None`` when the plan declares none."""
+    if not _extremes.declared(protocol):
+        return None
+    summary: Any = {"cells": []}
+    record = root / _RUN_FILES[0][1]
+    if record.is_file():
+        try:
+            summary = json.loads(record.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            summary = {"cells": []}
+    try:
+        return json.dumps(_extremes.document(summary, protocol), indent=1, allow_nan=False, default=str)
+    except (TypeError, ValueError, KeyError, AttributeError):
+        return json.dumps(_extremes.document({"cells": []}, protocol), indent=1, default=str)
+
+
+def run_environment(root: Path, raw_dir: str = _trials.RAW_DIRNAME, *, stand_ins: bool = True,
+                    protocol: dict[str, Any] | None = None) -> dict[str, str]:
     """The ``FI_*`` variables a finding test runs with, the ones the real run gives the code: the real file when the run
     has written it. Without it, a stand-in under ``.fi/finding_tests/_env/`` (never under ``raw/`` or ``results/``, never over
     a real file) when ``stand_ins`` is true, so a module that reads one while it is imported does not fail on a variable that
-    is not set; a test run after the real run (``stand_ins=False``) gets only real files, and a missing one makes it error."""
+    is not set; a test run after the real run (``stand_ins=False``) gets only real files, and a missing one makes it error.
+    FI's file of declared extremes follows ``protocol`` (else the frozen one, :func:`_plan_of`; :func:`_extremes_stand_in`),
+    rewritten on every call so it never lags the record or the plan. Nothing is written into ``code/`` (FI's helper that
+    reads the file is put there with the study's files, :func:`core.code_project.refresh`, and before every analysis FI
+    runs, :func:`core.extremes.provide`; for a study that has neither yet, a copy beside the stand-ins is found after
+    ``code/``, :data:`HARNESS`). FI's own helper is not a script of the study's."""
     env: dict[str, str] = {}
-    if not all(runs_nothing_on_import(f) for f in sorted((root / "code").glob("*.py"))):
+    try:  # the helper of an earlier call: this one writes it again when its plan and code call for it
+        (root / STAND_IN_DIR / _extremes.HELPER_FILE).unlink(missing_ok=True)
+    except OSError:
+        pass
+    if not all(runs_nothing_on_import(f) or _is_fis_helper(f) for f in sorted((root / "code").glob("*.py"))):
         # importing such a script would run the analysis again in the quest folder (and could rewrite its results):
         # it gets no FI_* variables, as before, so the import stops at the first one it reads
         return env
+    plan = _plan_of(root, protocol)
+    if stand_ins:
+        try:
+            _extremes.ensure_helper(root / STAND_IN_DIR, plan)
+        except OSError:
+            pass  # the test then runs without it, as before
     for var, rel, content in _RUN_FILES:
         if (root / rel).is_file():
             env[var] = rel.as_posix()
@@ -174,7 +222,9 @@ def run_environment(root: Path, raw_dir: str = _trials.RAW_DIRNAME, *, stand_ins
         try:
             if stand_ins:
                 (root / stand).parent.mkdir(parents=True, exist_ok=True)
-                if not (root / stand).is_file():
+                if var == _extremes.ENV:  # follows the plan and the record: written again on every call
+                    (root / stand).write_text(_extremes_stand_in(root, plan) or content, encoding="utf-8")
+                elif not (root / stand).is_file():
                     (root / stand).write_text(content, encoding="utf-8")
                 env[var] = stand.as_posix()
         except OSError:
@@ -188,6 +238,16 @@ def run_environment(root: Path, raw_dir: str = _trials.RAW_DIRNAME, *, stand_ins
         except OSError:
             pass
     return env
+
+
+def _is_fis_helper(path: Path) -> bool:
+    """Whether ``path`` is FI's helper for declared extremes (:data:`core.extremes.HELPER_FILE`) as FI writes it."""
+    if path.name != _extremes.HELPER_FILE:
+        return False
+    try:
+        return _extremes.is_helper(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError):
+        return False
 
 
 def runs_nothing_on_import(path: Path) -> bool:
@@ -583,7 +643,8 @@ def RUN(fn, path):
 def harness_source(code_dir: str, paths: list[str], capture: bool = False) -> str:
     """The harness that runs ``paths`` with ``code_dir`` on the path. ``capture``: also record, for a test that fails by its
     assertion, what the study's code gave it (:data:`CAPTURE`, in ``TestRun.held``)."""
-    return HARNESS.format(code=str(code_dir), paths=[str(p) for p in paths], mark=MARK, capture=CAPTURE if capture else "")
+    return HARNESS.format(code=str(code_dir), paths=[str(p) for p in paths], mark=MARK, helpers=STAND_IN_DIR.as_posix(),
+                          capture=CAPTURE if capture else "")
 
 
 @dataclass

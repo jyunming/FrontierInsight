@@ -856,9 +856,7 @@ async def _analysis(executor: Any, python: Path | str, code: Path, trials: Path,
     shutil.copy2(trials, out / "raw" / "trials.json")
     shutil.copytree(code, out / "code", ignore=_COPY_SKIP)
     env = {**(env or {}), "FI_TRIALS": "raw/trials.json", "FI_RAW_DIR": "raw", "FI_REPLICATE_SEED": "0", "FI_REPLICATE_INDEX": "0"}
-    if _extremes.write(out / "raw" / "trials.json", protocol) is not None:
-        env[_extremes.ENV] = f"raw/{_extremes.FILE_NAME}"
-        _extremes.ensure_helper(out / "code", protocol)
+    _extremes.provide(env, out, out / "raw" / "trials.json", protocol)
     return await _run(executor, python, ["code/experiment.py"], out, max(1, int(timeout_s)), env)
 
 

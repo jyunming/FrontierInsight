@@ -107,6 +107,41 @@ async def test_the_not_checked_record_of_a_search_reaches_the_analysis(tmp_path)
     assert not got.ok and got.kind == gate.FAULT and got.exception == "AttributeError"
 
 
+EXTREMES_SCRIPT = '''
+import json, os
+import fi_extremes
+
+def main():
+    groups = fi_extremes.read()["fill_s"]["groups"]
+    assert os.environ["FI_EXTREMES"] == "raw/extremes.json" and len(groups) == 3, groups
+    print("RESULT_JSON: {}")
+
+if __name__ == "__main__":
+    main()
+'''
+
+
+@pytest.mark.parametrize("search", [False, True])
+async def test_the_analysis_finds_fis_file_of_declared_extremes_on_the_small_copy(tmp_path, search):
+    """The analysis draws a declared largest only through FI's file of it (core/extremes.py): the gate writes it from the
+    small copy and names it in FI_EXTREMES, as the run does, for a measurement and a search alike."""
+    protocol = {"grid": {"rate": [1, 2, 3]},
+                "metrics": [{"id": "fill_s", "kind": "largest", "over": ["run"], "estimand": "e", "unit": "s"}]}
+    quest = make_quest(tmp_path / "q")
+    code = make_code(tmp_path / "c", EXTREMES_SCRIPT)
+    got = await gate.analysis_gate(quest, code, protocol, timeout_s=60, search=search)
+    # the analysis ran to its end (what the gate judges after it, the values it printed, is not this test's)
+    assert got.stage != "derive" and not got.exception, (got.stage, got.kind, got.detail)
+    assert not (code / "fi_extremes.py").exists(), "FI's helper goes into the gate's copy, never the study's code"
+
+
+async def test_the_gate_hands_on_no_file_of_extremes_named_in_fis_own_environment(tmp_path, monkeypatch):
+    monkeypatch.setenv("FI_EXTREMES", "elsewhere/extremes.json")
+    script = 'import os\nassert "FI_EXTREMES" not in os.environ\nprint("RESULT_JSON: {}")\n'
+    got = await run_gate(tmp_path, script)
+    assert got.stage != "derive" and not got.exception, (got.stage, got.kind, got.detail)
+
+
 def test_the_small_copy_keeps_three_trials_of_every_setting(tmp_path):
     quest = make_quest(tmp_path / "q", trials=8, settings=4)
     assert gate.small_raw(quest, tmp_path / "scratch")

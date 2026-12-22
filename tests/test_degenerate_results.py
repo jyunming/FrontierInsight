@@ -285,6 +285,149 @@ def test_the_request_names_each_thing_and_ends_with_the_instruction() -> None:
     assert "`level`" in note and "`a.png`" in note and "limitations" in note and "left out" in note
 
 
+# ---- panels that draw the same lines of FI's values -------------------------------------------------------------------------
+
+
+def _fi(label: str, y: list[float], metric: str = "peak_yield", x: list[float] | None = None) -> dict[str, Any]:
+    """A line fi_extremes.draw drew, as the plot recorder keeps it (its tag, label and points)."""
+    return {"label": f"{metric} ({label})", "kind": "data", "x": x or [300.0, 350.0, 400.0], "y": y, "marker": "o",
+            "linestyle": "-", "gid": f"fi_extreme:{metric}"}
+
+
+PLAIN, TUNED = _fi("method=plain", [1.0, 1.5, 1.7]), _fi("method=tuned", [2.0, 2.5, 2.9])
+BARS = [{"line": "peak_yield (method=plain)", "lo": [0.8, 1.4, 1.6], "hi": [1.2, 1.6, 1.8]},
+        {"line": "peak_yield (method=tuned)", "lo": [1.9, 2.4, 2.8], "hi": [2.1, 2.6, 3.0]}]
+
+
+def _panels(tmp_path: Path, stem: str, panels: list[dict[str, Any]]) -> Path:
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    full = [{"title": "", "xlabel": "temperature", "xscale": "linear", "yscale": "linear", "lines": [],
+             "data_limits": {"x": [290.0, 410.0], "y": [0.5, 7.0]}, "grid": [1, len(panels), 0, 1, i, i + 1], **p} for i, p in enumerate(panels)]
+    (tmp_path / f"{stem}.seed0.json").write_text(json.dumps({"file": f"{stem}.png", "axes": full}), encoding="utf-8")
+    return tmp_path
+
+
+def test_panels_titled_for_different_settings_that_draw_the_same_lines_of_fis_values_are_caught(tmp_path: Path) -> None:
+    """One panel per method, each drawing every method's line (fi_extremes.draw without where): each panel shows lines that
+    are not its own, under a title that says they are."""
+    ref = {"label": "_nolegend_", "kind": "hline", "x": [0.0, 1.0], "y": [1.0, 1.0]}
+    records = _panels(tmp_path, "fig", [{"title": "plain", "lines": [PLAIN, TUNED, ref],
+                                         "data_limits": {"x": [290.0, 410.0], "y": [0.5, 3.0]}},
+                                        {"title": "tuned", "lines": [TUNED, PLAIN],
+                                         "data_limits": {"x": [290.0, 410.0], "y": [0.9, 3.0]}}])
+    got = dr.figure_problems(records, ["fig.png"])
+    assert [(p.figure, p.kind) for p in got] == [("fig.png", "same_lines")]
+    # a panel's own wider data stretches its x limits without hiding any of the shared lines: still the same lines
+    wide = _panels(tmp_path / "wide", "wide", [
+        {"title": "plain", "lines": [PLAIN, TUNED, _line([200.0, 300.0, 500.0], [1.0, 2.0, 3.0])],
+         "data_limits": {"x": [190.0, 510.0], "y": [0.9, 3.1]}},
+        {"title": "tuned", "lines": [PLAIN, TUNED], "data_limits": {"x": [295.0, 405.0], "y": [0.9, 3.0]}}])
+    assert [p.kind for p in dr.figure_problems(wide, ["wide.png"])] == ["same_lines"]
+    # the same limits on both panels leave the same point outside both: still the same view of the same lines
+    both = {"x": [290.0, 410.0], "y": [0.9, 2.7]}
+    clipped = _panels(tmp_path / "clipped", "clipped", [{"title": "plain", "lines": [PLAIN, TUNED], "data_limits": both},
+                                                         {"title": "tuned", "lines": [PLAIN, TUNED], "data_limits": both}])
+    assert [p.kind for p in dr.figure_problems(clipped, ["clipped.png"])] == ["same_lines"]
+    # each panel's own data has error bars too, as many as a line of FI's has and around its points: not that line's bars
+    own_bars = _panels(tmp_path / "own_bars", "own_bars", [
+        {"title": "plain", "lines": [PLAIN, TUNED], "errorbars": [{"line": None, "lo": [0.9, 1.4, 1.6], "hi": [1.1, 1.6, 1.8]}, *BARS]},
+        {"title": "tuned", "lines": [PLAIN, TUNED], "errorbars": [{"line": "runs", "lo": [1.9, 2.4, 2.8], "hi": [2.1, 2.6, 3.0]}, *BARS]}])
+    assert [p.kind for p in dr.figure_problems(own_bars, ["own_bars.png"])] == ["same_lines"]
+    said = got[0].says()
+    assert '"plain"' in said and '"tuned"' in said and "the same 2 lines of FI's values of `peak_yield`" in said
+    text = dr.directive(got, [])
+    assert "where={" in text and text.rstrip().endswith("Change nothing else.")
+    assert "shows nothing" not in text
+    note = dr.writer_note(got, [])
+    assert "left out" in note and "limitations" in note and "showed nothing" not in note and "same lines" in note
+    assert "show nothing" not in dr.plain_note(got, [])
+    # the note names the figure file as it is (a capital in it kept) and agrees with how many are left out
+    upper = [dr.FigureProblem("Fig_A.png", "plain", "same_lines", "x")]
+    assert "The figure `Fig_A.png` is left out" in dr.writer_note(upper, [])
+    two = [*upper, dr.FigureProblem("Fig_B.png", "", "empty")]
+    assert "The figures `Fig_A.png`, `Fig_B.png` are left out" in dr.writer_note(two, [])
+
+
+def test_panels_with_their_own_lines_other_metrics_one_line_or_one_panel_are_not_caught(tmp_path: Path) -> None:
+    """Each panel drawing its own lines (draw with where), panels of different metrics, a single line of FI's values
+    (a where could not split it), one panel holding every line, another scale of the same lines, the same title, and a
+    twin axis are not identical panels titled for different settings."""
+    other = _fi("method=plain", [1.0, 1.5, 1.7], metric="loss")
+    cases = {
+        "own": [{"title": "plain", "lines": [PLAIN]}, {"title": "tuned", "lines": [TUNED]}],
+        "metrics": [{"title": "yield", "lines": [PLAIN, TUNED]},
+                    {"title": "loss", "lines": [other, _fi("method=tuned", [2.0, 2.5, 2.9], metric="loss")]}],
+        "single": [{"title": "plain", "lines": [PLAIN]}, {"title": "with runs", "lines": [PLAIN, _line([1, 2, 3], [4, 5, 6])]}],
+        "one_panel": [{"title": "all methods", "lines": [PLAIN, TUNED]}],
+        "scale": [{"title": "linear", "lines": [PLAIN, TUNED]}, {"title": "log", "yscale": "log", "lines": [PLAIN, TUNED]}],
+        "same_title": [{"title": "yield", "lines": [PLAIN, TUNED]}, {"title": "yield", "lines": [PLAIN, TUNED]}],
+        "twin": [{"title": "left", "lines": [PLAIN, TUNED], "grid": [1, 1, 0, 1, 0, 1]},
+                 {"title": "right", "lines": [PLAIN, TUNED], "grid": [1, 1, 0, 1, 0, 1]}],
+        # a zoom on part of the x range of the overview (its x limits differ)
+        "zoom": [{"title": "overview", "lines": [PLAIN, TUNED], "data_limits": {"x": [290.0, 410.0], "y": [0.9, 3.0]}},
+                 {"title": "near 300", "lines": [PLAIN, TUNED], "data_limits": {"x": [295.0, 320.0], "y": [0.9, 3.0]}}],
+        # a zoom along y that leaves points of the lines outside the panel
+        "y_zoom": [{"title": "all", "lines": [PLAIN, TUNED], "data_limits": {"x": [290.0, 410.0], "y": [0.9, 3.0]}},
+                   {"title": "low values", "lines": [PLAIN, TUNED], "data_limits": {"x": [290.0, 410.0], "y": [0.9, 1.8]}}],
+        # a zoom that holds every point and leaves the end of an error bar outside
+        "bar_zoom": [{"title": "all", "lines": [PLAIN, TUNED], "errorbars": BARS,
+                      "data_limits": {"x": [290.0, 410.0], "y": [0.5, 3.5]}},
+                     {"title": "near the points", "lines": [PLAIN, TUNED], "errorbars": BARS,
+                      "data_limits": {"x": [290.0, 410.0], "y": [0.9, 3.0]}}],
+        # a record whose bars are no list says nothing about them; the panels' limits still tell the two views apart
+        "bars_no_list": [{"title": "all", "lines": [PLAIN, TUNED], "errorbars": 0},
+                         {"title": "near 300", "lines": [PLAIN, TUNED], "errorbars": True,
+                          "data_limits": {"x": [295.0, 320.0], "y": [0.9, 3.0]}}],
+        # what the panels show of the lines was not recorded
+        "no_limits": [{"title": "all", "lines": [PLAIN, TUNED], "data_limits": None},
+                      {"title": "part", "lines": [PLAIN, TUNED], "data_limits": None}],
+        "bad_limits": [{"title": "all", "lines": [PLAIN, TUNED], "data_limits": {"x": [290.0, 410.0]}},
+                       {"title": "part", "lines": [PLAIN, TUNED], "data_limits": {"x": [290.0, 410.0], "y": [None, 3.0]}}],
+        # where the panels sit was not recorded: not shown to be two places
+        "no_place": [{"title": "plain", "lines": [PLAIN, TUNED], "grid": None},
+                     {"title": "tuned", "lines": [PLAIN, TUNED], "grid": None}],
+    }
+    for stem, panels in cases.items():
+        assert dr.figure_problems(_panels(tmp_path / stem, stem, panels), [f"{stem}.png"]) == [], stem
+
+
+EXTREMES_FIGURE = (
+    "import sys; sys.path.insert(0, 'code'); import fi_extremes\n"
+    "fig, axes = plt.subplots(1, 2, sharey=True)\n"
+    "for ax, method in zip(axes, ['plain', 'tuned']):\n"
+    "    fi_extremes.draw(ax, 'peak_yield', x='temperature'@@WHERE@@)\n"
+    "    ax.set_title(method); ax.set_xlabel('temperature')\n"
+    "fig.savefig('per_method.png')\n"
+)
+
+
+def _extremes_quest(tmp_path: Path) -> None:
+    """FI's file of a declared largest for a 3 x 2 grid (temperature x method) and its helper beside the code."""
+    from core import extremes
+
+    cells = [{"cell": {"temperature": t, "method": m}, "key": f"temperature={t},method={m}",
+              "metrics": {"peak_yield": {"values": [1.0 + s + t / 1000, 1.4 + s + t / 1000], "trials": [0, 1]},
+                          "peak_yield_error": {"values": [0.01, 0.01], "trials": [0, 1]}}}
+             for m, s in (("plain", 0.0), ("tuned", 1.0)) for t in (300, 350, 400)]
+    protocol = {"metrics": [{"id": "peak_yield", "kind": "largest", "over": ["run"], "estimand": "e", "unit": "u"}],
+                "grid": {"temperature": [300, 350, 400], "method": ["plain", "tuned"]}}
+    (tmp_path / "raw").mkdir(parents=True)
+    (tmp_path / "raw" / "trials.json").write_text(json.dumps({"cells": cells}), encoding="utf-8")
+    assert extremes.provide({}, tmp_path, tmp_path / "raw" / "trials.json", protocol) == {"FI_EXTREMES": "raw/extremes.json"}
+
+
+@pytest.mark.parametrize("where, caught", [("", True), (", where={'method': method}", False)])
+def test_a_figure_drawn_with_fis_helper_is_read_from_its_record(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, where: str,
+                                                                caught: bool) -> None:
+    """Through the real helper and the real plot recorder: one panel per method drawn without where is caught; with where
+    each panel draws its own line and nothing is flagged."""
+    _extremes_quest(tmp_path)
+    monkeypatch.setenv("FI_EXTREMES", "raw/extremes.json")
+    records = _draw(tmp_path, EXTREMES_FIGURE.replace("@@WHERE@@", where))
+    got = dr.figure_problems(records, ["per_method.png"])
+    assert [p.kind for p in got] == (["same_lines"] if caught else [])
+
+
 # ---- through the engine ---------------------------------------------------------------------------------------------------
 
 

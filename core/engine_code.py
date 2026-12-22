@@ -2780,7 +2780,7 @@ class CodeStageMixin:
             out: dict[str, Any] = {}
             for path in paths:  # each test in its own process: one test cannot change what another sees
                 _rc, text, _err = await self._run_in_env(["-c", _finding_repair.harness_source("code", [path], capture=capture)],
-                                                         timeout_s=180, env=self._finding_test_env())
+                                                         timeout_s=180, env=self._finding_test_env(protocol=protocol))
                 out.update(_finding_repair.parse_runs(text, [path]))
             return out
 
@@ -2860,7 +2860,7 @@ class CodeStageMixin:
         accepted = [p for p in record.get("accepted_tests") or [] if isinstance(p, str)]
         for path in accepted:  # each test in its own process: one test cannot change what another sees
             _rc, text, _err = await self._run_in_env(["-c", _finding_repair.harness_source("code", [path])], timeout_s=300,
-                                                     env=self._finding_test_env())
+                                                     env=self._finding_test_env(protocol=protocol))
             for got, run in _finding_repair.parse_runs(text, [path]).items():
                 out[f"finding:{got}"] = run.status
         return out
@@ -3008,13 +3008,15 @@ class CodeStageMixin:
                               " (the run's results decide whether the study stops)" if v.get("headline") else "")
         return None
 
-    def _finding_test_env(self, *, stand_ins: bool = True) -> dict[str, str]:
+    def _finding_test_env(self, *, stand_ins: bool = True, protocol: Any = None) -> dict[str, str]:
         """The environment a finding test runs in: the process's own plus the ``FI_*`` variables the run gives the code
         (:func:`core.finding_repair.run_environment`), so a module that reads them when it is imported can be tested. Before
-        the run a stand-in holds a file the run has not written yet; at the evidence gate (``stand_ins=False``) only real files
-        are used."""
+        the run a stand-in holds a file the run has not written yet (FI's file of declared extremes made from ``protocol``,
+        the draft before the freeze, else the frozen one); at the evidence gate (``stand_ins=False``) only real files are
+        used."""
         return {**scrub_secrets(), **_finding_repair.run_environment(
-            self.quest_root, _split_run.env_value(self._raw_root(), self.quest_root), stand_ins=stand_ins)}
+            self.quest_root, _split_run.env_value(self._raw_root(), self.quest_root), stand_ins=stand_ins,
+            protocol=protocol if isinstance(protocol, dict) else None)}
 
     def _time_note(self, state: QuestState) -> str:
         """What the plan is told about the topic's own runtime request next to FI's enforced limit (read the way the

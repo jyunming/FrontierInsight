@@ -4,6 +4,7 @@ Neutral code (a mass on a damped spring)."""
 from __future__ import annotations
 
 import asyncio
+import json
 import re
 import string
 import subprocess
@@ -846,6 +847,120 @@ def test_after_the_run_a_missing_file_is_no_stand_in_and_the_test_errors(tmp_pat
     (tmp_path / "raw").mkdir()
     (tmp_path / "raw" / "trials.json").write_text('{"cells": [1]}', encoding="utf-8")
     assert fr.run_environment(tmp_path, stand_ins=False) == {"FI_TRIALS": "raw/trials.json", "FI_RAW_DIR": "raw"}
+
+
+PEAK_PLAN = {"protocol": {"metrics": [{"id": "peak_yield", "kind": "largest", "over": ["run"], "estimand": "e", "unit": "u"}],
+                          "grid": {"temperature": [300, 350], "method": ["plain", "tuned"]}}}
+# a figure function that draws a declared largest with FI's helper, one panel for one method
+DRAWS = ('import fi_extremes\n\n\nclass Ax:\n    def __init__(self):\n        self.n = 0\n\n'
+         '    def plot(self, *a, **k):\n        self.n += 1\n        return [Line()]\n\n'
+         '    def errorbar(self, *a, **k):\n        self.n += 1\n        return type("E", (), {"lines": [Line()]})()\n\n\n'
+         'class Line:\n    def set_gid(self, g):\n        pass\n\n    def get_color(self):\n        return "k"\n\n\n'
+         'def panel(metric, **where):\n    ax = Ax()\n    fi_extremes.draw(ax, metric, x="temperature", where=where or None)\n    return ax.n\n')
+
+
+def _drawing_quest(root: Path, frozen: bool) -> None:
+    """A study whose figure function draws a declared largest, with FI's helper beside it (as core/code_project.refresh
+    puts it there with the study's files)."""
+    from core import extremes
+
+    (root / "code").mkdir(exist_ok=True)
+    (root / "code" / "figures.py").write_text(DRAWS, encoding="utf-8")
+    extremes.ensure_helper(root / "code", PEAK_PLAN["protocol"])
+    if frozen:
+        from core import frozen_protocol
+
+        frozen_protocol.freeze(root, PEAK_PLAN["protocol"], approved_by="engine", source="test")
+
+
+def test_before_the_run_fis_file_of_declared_extremes_holds_each_declared_result_with_no_value_yet(tmp_path: Path) -> None:
+    """A finding test of a figure function that draws a declared largest, run before the run (the plan's protocol, not
+    frozen yet): FI's helper (put beside the code with the study's files, core/code_project.refresh) draws nothing from
+    the stand-in, as it would from a run that recorded no value, instead of raising because the stand-in names no result
+    at all; a result the plan does not declare still raises."""
+    _drawing_quest(tmp_path, frozen=False)
+    plan = {"protocol": PEAK_PLAN["protocol"]}
+    draws = "import figures\n\n\ndef test_a():\n    assert figures.panel('peak_yield', method='plain') == 0\n"
+    assert _run_finding_test(tmp_path, draws, **plan).status == "pass"
+    wrong = "import figures\n\n\ndef test_a():\n    figures.panel('not_declared')\n"
+    got = _run_finding_test(tmp_path, wrong, **plan)
+    assert got.status == "error" and "not_declared" in got.detail
+    assert not (tmp_path / "raw").exists(), "no stand-in under the run's folders"
+    # FI's own helper beside the code is not a script of the study's that runs something when imported
+    assert fr.run_environment(tmp_path, **plan)["FI_EXTREMES"] == ".fi/finding_tests/_env/extremes.json"
+
+
+def test_a_study_without_fis_files_beside_its_code_still_finds_fis_helper_in_a_test_before_the_run(tmp_path: Path) -> None:
+    """A study whose code FI did not lay out as a project has no helper in code/ before its first analysis: a finding test
+    of a module that imports it still runs, nothing is written into code/, and a module of the study's own with that name
+    is the one imported."""
+    (tmp_path / "code").mkdir()
+    (tmp_path / "code" / "figures.py").write_text(DRAWS, encoding="utf-8")
+    plan = {"protocol": PEAK_PLAN["protocol"]}
+    draws = "import figures\n\n\ndef test_a():\n    assert figures.panel('peak_yield', method='plain') == 0\n"
+    got = _run_finding_test(tmp_path, draws, **plan)
+    assert got.status == "pass", got.detail
+    assert [p.name for p in (tmp_path / "code").glob("*.py")] == ["figures.py"]
+    (tmp_path / "code" / "fi_extremes.py").write_text("def helper():\n    return 1\n", encoding="utf-8")
+    own = "import fi_extremes\n\n\ndef test_a():\n    assert fi_extremes.helper() == 1\n"
+    assert _run_finding_test(tmp_path, own, **plan).status == "pass"
+
+
+def test_a_studys_own_module_of_the_helpers_name_is_never_replaced_and_a_stand_in_follows_the_plan(tmp_path: Path) -> None:
+    """A test run never writes into code/ (a file of the study's that has the helper's name stays as it is); and a stand-in
+    made for an earlier plan is replaced when the plan no longer declares the result, so a test cannot pass on a result
+    the plan dropped."""
+    _drawing_quest(tmp_path, frozen=False)
+    own = "def helper():\n    return 1\n"
+    (tmp_path / "code" / "fi_extremes.py").write_text(own, encoding="utf-8")
+    fr.run_environment(tmp_path, protocol=PEAK_PLAN["protocol"])
+    assert (tmp_path / "code" / "fi_extremes.py").read_text(encoding="utf-8") == own
+    (tmp_path / "code" / "fi_extremes.py").unlink()
+    fr.run_environment(tmp_path, protocol=PEAK_PLAN["protocol"])
+    assert sorted(p.name for p in (tmp_path / "code").iterdir()) == ["figures.py"]
+    stand = tmp_path / ".fi" / "finding_tests" / "_env" / "extremes.json"
+    assert "peak_yield" in json.loads(stand.read_text(encoding="utf-8"))["metrics"]
+    assert (stand.parent / "fi_extremes.py").is_file()
+    dropped = {"protocol": {"metrics": [{"id": "peak_yield", "kind": "mean"}]}}
+    fr.run_environment(tmp_path, **dropped)
+    assert json.loads(stand.read_text(encoding="utf-8"))["metrics"] == {}
+    got = _run_finding_test(tmp_path, "import fi_extremes\n\n\ndef test_a():\n    assert fi_extremes\n", **dropped)
+    assert got.status != "pass" and "fi_extremes" in got.detail, "FI's helper went with the result it was there for"
+    fr.run_environment(tmp_path, protocol=PEAK_PLAN["protocol"])
+    assert (stand.parent / "fi_extremes.py").is_file()
+    fr.run_environment(tmp_path, stand_ins=False, protocol=PEAK_PLAN["protocol"])
+    assert not (stand.parent / "fi_extremes.py").exists(), "a test after the run gets only what the run has"
+    fr.run_environment(tmp_path, protocol=PEAK_PLAN["protocol"])
+    (tmp_path / "code" / "unsafe.py").write_text("print('run')\n", encoding="utf-8")
+    assert fr.run_environment(tmp_path, **dropped) == {}
+    assert not (stand.parent / "fi_extremes.py").exists(), "nor does one stay when the code gets no variables at all"
+
+
+def test_with_the_runs_record_but_no_file_the_stand_in_is_fis_file_of_that_record_and_follows_it(tmp_path: Path) -> None:
+    """The run's record is there and FI's file of it is not (a record written before FI wrote the file): the finding test
+    gets FI's values of that record, written beside the other stand-ins and never under raw/, and an older stand-in
+    is replaced."""
+    from core import extremes
+
+    _drawing_quest(tmp_path, frozen=True)
+    stand = tmp_path / ".fi" / "finding_tests" / "_env" / "extremes.json"
+    stand.parent.mkdir(parents=True)
+    stand.write_text('{"metrics": {}}', encoding="utf-8")
+    cells = [{"cell": {"temperature": t, "method": m}, "key": f"temperature={t},method={m}",
+              "metrics": {"peak_yield": {"values": [1.0 + s, 1.5 + s], "trials": [0, 1]},
+                          "peak_yield_error": {"values": [0.01, 0.01], "trials": [0, 1]}}}
+             for m, s in (("plain", 0.0), ("tuned", 1.0)) for t in (300, 350)]
+    (tmp_path / "raw").mkdir()
+    (tmp_path / "raw" / "trials.json").write_text(json.dumps({"cells": cells}), encoding="utf-8")
+    env = fr.run_environment(tmp_path)
+    assert env["FI_EXTREMES"] == ".fi/finding_tests/_env/extremes.json" and not (tmp_path / "raw" / "extremes.json").exists()
+    assert json.loads(stand.read_text(encoding="utf-8")) == json.loads(json.dumps(
+        extremes.document({"cells": cells}, PEAK_PLAN["protocol"]), default=str))
+    draws = "import figures\n\n\ndef test_a():\n    assert figures.panel('peak_yield', method='plain') == 1\n"
+    assert _run_finding_test(tmp_path, draws).status == "pass"
+    # the run's own file, once it is there, is what the test gets
+    extremes.write(tmp_path / "raw" / "trials.json", PEAK_PLAN["protocol"])
+    assert fr.run_environment(tmp_path)["FI_EXTREMES"] == "raw/extremes.json"
 
 
 def test_a_script_that_runs_its_analysis_when_imported_gets_no_run_files(tmp_path: Path) -> None:
