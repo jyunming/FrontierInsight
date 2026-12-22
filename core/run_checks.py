@@ -2285,7 +2285,8 @@ class RunChecksMixin:
         each step of the chain ran: an earlier step from its first ``quest_started`` to its receipt (without one, to its
         trace's last event), this folder's from its first start to now. The wait between two steps is not the study's: a
         compute step run again hours after its design step had one second left of twelve hours. With an earlier step whose
-        trace cannot be read, all the time since the first start known counts, so its hours are never taken as unused."""
+        trace cannot be read (its events are not given at all), all the time since the first start known counts, and the
+        start in the name FI gives the folder this step runs after is one, so its hours are not taken as unused."""
         if not getattr(self.config, "commission", None):  # type: ignore[attr-defined]
             return None
         from datetime import datetime
@@ -2314,6 +2315,10 @@ class RunChecksMixin:
                     starts[trace] = min(at, starts.get(trace, at))
             step = getattr(getattr(self.config, "step", None), "name", None)  # type: ignore[attr-defined]
             unread = bool(step) and bool(_rerun_from.unread_steps(self.quest_root, step))  # type: ignore[attr-defined]
+            if unread:
+                named = re.match(r"(\d{9,})-", Path(str(getattr(self.config.step, "after", None) or "")).name)  # type: ignore[attr-defined]
+                if named:
+                    starts["(the step before)"] = float(named.group(1))
         except Exception:  # noqa: BLE001 -- an unreadable record leaves the step's own limit, as before
             return None
         if not starts:

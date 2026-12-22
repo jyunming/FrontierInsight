@@ -291,9 +291,13 @@ def test_the_wait_between_two_steps_does_not_use_the_commission_s_hours(monkeypa
         eng._chain_events = lambda given=given: given
         left = RunChecksMixin._study_left_s(eng)  # type: ignore[arg-type]
         assert left is not None and 12 * 3600.0 - 1900.0 - 5.0 <= left <= 12 * 3600.0 - 1900.0 + 0.01
-    unread.append("design")  # a trace that cannot be read: its hours are never taken as unused
+    # a trace that cannot be read gives no event: the start in the name of its folder counts, so its hours are not taken
+    # as unused
+    unread.append("design")
+    eng._chain_events = lambda: events[2:]
+    eng.config.step.after = f"D:/runs/{int(now - 41500.0)}-a-study-1a2b3c"
     left = RunChecksMixin._study_left_s(eng)  # type: ignore[arg-type]
-    assert left is not None and 12 * 3600.0 - 41500.0 - 5.0 <= left <= 12 * 3600.0 - 41500.0 + 0.01
+    assert left is not None and 12 * 3600.0 - 41501.0 - 5.0 <= left <= 12 * 3600.0 - 41500.0 + 1.01
 
 
 def test_without_a_commission_s_hours_or_a_recorded_start_the_limit_is_as_before() -> None:
