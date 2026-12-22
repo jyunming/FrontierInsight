@@ -42,6 +42,7 @@ from .engine_base import (  # noqa: F401
 
 
 from . import asked_results as _asked_results
+from . import named_works as _named_works
 from . import quality_pointer as _quality_pointer
 from . import quest_title as _quest_title
 from . import supplement as _supplement
@@ -1852,7 +1853,8 @@ class WriteStageMixin:
                 label=label, title=str(meta.get("title") or ""), text=text, full=_has_full_text(meta),
                 authors=[str(a) for a in (who if isinstance(who, list) else [who])],
                 retracted=_retractions.is_retracted(meta), usable=(not label.startswith("W")) or label in listed,
-                flagged=bool(meta.get(_source_text.FLAGS_KEY)), whole_limit=caps.get(i) if held_whole(meta, raw[i][2]) else None)
+                flagged=bool(meta.get(_source_text.FLAGS_KEY)), second_hand=meta.get("source") == _named_works.SOURCE,
+                whole_limit=caps.get(i) if held_whole(meta, raw[i][2]) else None)
         own = _cs.OwnNumbers(re.findall(r"\d+(?:\.\d+)?(?:[eE][-+]?\d+)?", " ".join(
             json.dumps(x, default=str) for x in (
                 state.get("result_json"), state.get("result_json_replicates"), state.get("analysis"),

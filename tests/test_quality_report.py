@@ -581,3 +581,13 @@ def test_every_unsupported_claim_left_in_the_paper_is_listed_in_full_with_its_re
     _w(root / ".fi" / "unsupported_claims.json", {"claims": []})
     assert "### Sentences the claim check found unsupported" not in qr.render(qr.build(root)), "none: no section"
 
+
+
+def test_a_citation_backed_by_what_another_source_says_is_said_so(tmp_path: Path) -> None:
+    root = tmp_path / "q"
+    row = {"sentence": "The bound holds.", "label": "2", "title": "Two outlets", "status": "supported", "passage": "Hill et al. prove it."}
+    _w(root / "paper" / "citations.json", {"counts": {"citations": 2, "supported": 2}, "citations": [
+        {**row, "kind": "what another source says of it"}, {**row, "label": "1", "kind": "full text"}]})
+    text = qr.render(qr.build(root))
+    assert '- [2] The bound holds. -- backed by what another source says of it: "Hill et al. prove it."' in text
+    assert '- [1] The bound holds. -- backed by: "Hill et al. prove it."' in text

@@ -328,7 +328,7 @@ Every study starts from a commission: one YAML file that says what FI is asked t
 | `method` | how the study gets its evidence: `simulate` (FI runs an experiment; the default when left out, so every earlier commission stays valid), `analyze_data` (you put the data in the study's `data/` folder) or `review_literature` (no experiment and no data: a review of the sources you give). `fi check` refuses any other word. A config that sets `engine.no_simulation: true` or `engine.survey_mode: true` is refused unless the commission's `method` says the same |
 | `scope` | what the study covers and leaves out |
 | `limits` | `hours` and `model_calls` the study may use |
-| `known_values` | values already known, each with `name`, `value`, `tolerance`, `case` (the situation it applies to), `passage` (the sentence of the source that states it) and `source` (`title`, `file`: the full text as .pdf, .md or .txt, `doi` when it has one (an arXiv paper: `arXiv:<id>`), and `authors` (a list of names) and `year` so the paper's References cite it in full). When the source gives only a limit ("exceeds 0.9"), add `bound: at_least` (or `at_most`): FI then checks that the result is not below (above) the value by more than the tolerance |
+| `known_values` | values already known, each with `name`, `value`, `tolerance`, `case` (the situation it applies to), `passage` (the sentence of the source that states it) and `source` (`title`, `file`: the full text as .pdf, .md or .txt, `doi` when it has one (an arXiv paper: `arXiv:<id>`), and `authors` (a list of names) and `year` so the paper's References cite it in full). When the source gives only a limit ("exceeds 0.9"), add `bound: at_least` (or `at_most`): FI then checks that the result is not below (above) the value by more than the tolerance. A work your words credit by its authors ("due to Hill and Moore") can be cited too when a source's reference list gives its DOI: FI looks the DOI up in Crossref and may say of the work what your source says of it, and the paper's References say it was not read. The work is left out when no sentence of your source can be shown for it (a numbered citation "[12]" gives none), or when the same words fit more than one listed work |
 | `no_known_values` | `true` when `known_values` is `[]` because none is known |
 | `success`, `failure` | lists of a `condition` and how to `verify` it |
 | `doubts` | what you already doubt, one sentence each; `[]` when none |
@@ -816,8 +816,9 @@ sees; PowerPoint shows them as native equations.
   or the poster are generated again with those problems in the prompt. The
   version that checks best is kept. A redo is skipped for poster layout
   findings (empty space, uneven columns), which a new reply would not change.
-  The paper is never rewritten: when its last page holds only a line or two,
-  it is recompiled once with a text area one line taller. `slides.pptx` is
+  The paper is never rewritten: when its last page holds only a few lines
+  (nine or fewer and no figure, or one or two beside a figure), it is recompiled once with a text area one line
+  taller, or three in the default `article` template if one is not enough. `slides.pptx` is
   checked once, after the slides have settled: it comes from the same
   `slides.md`, so a slides redo already made a new one.
 - **Report:** `.fi/visual_check.json` in the quest folder, with the

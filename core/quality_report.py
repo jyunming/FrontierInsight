@@ -2025,7 +2025,9 @@ def render(report: dict[str, Any]) -> str:
             if str(r.get("action") or "").startswith("added"):
                 lines.append(f"- [{r['label']}] cited in the fixed sentence: \"{_one(r.get('passage'), 200)}\"")
                 continue
-            what = (f"backed by: \"{_one(r.get('passage'), 200)}\"" if r["status"] == "supported"
+            second = "what another source says of it"  # core/citation_support.py Source.kind(): FI has not read the work
+            backed = f"backed by {second}: " if r.get("kind") == second else "backed by: "
+            what = (f"{backed}\"{_one(r.get('passage'), 200)}\"" if r["status"] == "supported"
                     else f"{str(r['status']).replace('_', ' ')} ({_one(r.get('problem'), 160)})")
             lines.append(f"- [{r['label']}] {_one(r.get('sentence'), 90)} -- {what}")
     pdf = report.get("paper_pdf")

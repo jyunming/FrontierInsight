@@ -25,6 +25,8 @@ from generation._pdf_measure import (  # noqa: E402
     slides_report,
 )
 
+from generation import _pdf_measure as pm  # noqa: E402
+
 A1 = (1684.0, 2384.0)
 SLIDE = (960.0, 540.0)
 A4 = (595.0, 842.0)
@@ -468,6 +470,37 @@ def test_a_last_page_with_real_text_is_not_reported(tmp_path):
     assert report["metrics"]["last_page_lines"] == 10
 
 
+def test_a_last_page_of_a_few_lines_is_reported_and_one_of_ten_is_not(tmp_path):
+    # Eight lines under a heading is a nearly empty last page too, not only a stray line or two.
+    text = "x" * 70
+    page1 = _column(72, 760, 80, 10, text, 14) + _footer(1)
+    page2 = _column(72, 760, 760 - 7 * 14, 10, text, 14) + _footer(2)
+    report = paper_report(measure_pdf(_pdf(tmp_path, [(*A4, page1), (*A4, page2)])))
+    last = [f for f in report["findings"] if f["check"] == "last_page_nearly_empty"]
+    assert [(f["page"], f["severity"]) for f in last] == [(2, "medium")]
+    assert report["metrics"]["last_page_lines"] == 8
+
+
+def test_a_first_line_in_a_narrow_top_margin_is_text_but_a_running_header_is_not(tmp_path):
+    # Text may start in the top 8% of the page (a narrow margin): its words differ from page to page, so it is
+    # not a running header. A line with the same words at the same height on two pages is one.
+    page1 = [("text", "The first page begins with these words in the narrow margin", 10, 72, 790, False)] + _footer(1)
+    page2 = [("text", "A different line opens the last page of the paper", 10, 72, 790, False),
+             ("text", "Frontier Insight running header", 8, 72, 820, False),
+             ("text", "Second line of the last page of the paper here", 10, 72, 776, False)] + _footer(2)
+    page1.append(("text", "Frontier Insight running header", 8, 72, 820, False))
+    doc = measure_pdf(_pdf(tmp_path, [(*A4, page1), (*A4, page2)]))
+    assert pm._last_page_text_lines(doc) == 2
+
+
+def test_a_last_page_with_a_figure_and_a_few_lines_is_not_nearly_empty(tmp_path):
+    text = "x" * 70
+    page1 = _column(72, 760, 80, 10, text, 14) + _footer(1)
+    page2 = (_column(72, 760, 760 - 3 * 14, 10, text, 14) + [("image", 72, 380, 472, 700)] + _footer(2))
+    report = paper_report(measure_pdf(_pdf(tmp_path, [(*A4, page1), (*A4, page2)])))
+    assert not [f for f in report["findings"] if f["check"] == "last_page_nearly_empty"]
+
+
 def test_a_one_page_paper_is_never_reported_as_a_nearly_empty_last_page(tmp_path):
     page = [("text", "A one-line note.", 10, 72, 760, False)] + _footer(1)
     report = paper_report(measure_pdf(_pdf(tmp_path, [(*A4, page)])))
@@ -543,3 +576,14 @@ def test_a_lone_surrogate_half_becomes_the_replacement_character():
 
     assert _utf16_text("a\ud835b") == "a\ufffdb"
     assert _utf16_text("plain") == "plain"
+
+
+def test_a_vector_figure_on_the_last_page_counts_as_a_figure(tmp_path):
+    # A figure drawn as vector paths is no image object of the page; its numbered caption tells of it.
+    text = "x" * 70
+    page1 = _column(72, 760, 80, 10, text, 14) + _footer(1)
+    tail = _column(72, 760, 700, 10, text, 14)
+    for caption, reported in (("Figure 3. Mean drain time against outlet width.", False), ("Figure 3 shows the drain time.", True)):
+        page2 = [("text", caption, 10, 72, 400, False), *tail, *_footer(2)]
+        report = paper_report(measure_pdf(_pdf(tmp_path, [(*A4, page1), (*A4, page2)])))
+        assert bool([f for f in report["findings"] if f["check"] == "last_page_nearly_empty"]) is reported, caption

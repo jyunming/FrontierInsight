@@ -149,11 +149,12 @@ def _network_failure(e: BaseException) -> str:
     return f"a network error ({type(e).__name__})"
 
 
-async def _ask(client: httpx.AsyncClient, batch: list[str]) -> tuple[dict[str, dict[str, Any]] | None, str, bool]:
+async def _ask(client: httpx.AsyncClient, batch: list[str],
+               fields: str = "DOI,updated-by") -> tuple[dict[str, dict[str, Any]] | None, str, bool]:
     """Crossref's records for ``batch`` by DOI; or ``None``, why there is no answer, and whether Crossref could not be
     reached at all (the batches after it are then not tried)."""
     params = {"filter": ",".join(f"doi:{d}" for d in batch), "rows": str(len(batch) * 2),
-              "select": "DOI,updated-by"}
+              "select": fields}
     r: httpx.Response | None = None
     for attempt in (1, 2):
         try:
@@ -183,6 +184,32 @@ async def _ask(client: httpx.AsyncClient, batch: list[str]) -> tuple[dict[str, d
     except Exception:  # noqa: BLE001
         return None, "Crossref's answer could not be read", False
     return {normalize_doi(i.get("DOI")): i for i in items if isinstance(i, dict)}, "", False
+
+
+async def records_of(
+    dois: list[str], fields: str, *, transport: httpx.AsyncBaseTransport | None = None,
+) -> tuple[dict[str, dict[str, Any]], str]:
+    """``({doi: Crossref's record with ``fields``}, why some could not be asked)`` for the normalized ``dois``; an arXiv DOI
+    is not sent. Never raises."""
+    ask = [d for d in dict.fromkeys(dois) if d and not d.startswith(_ARXIV_PREFIX)]
+    out: dict[str, dict[str, Any]] = {}
+    failed = ""
+    if not ask:
+        return out, failed
+    try:
+        async with httpx.AsyncClient(timeout=_TIMEOUT_S, transport=transport, follow_redirects=True,
+                                     headers={"User-Agent": _USER_AGENT}) as client:
+            for start in range(0, len(ask), BATCH_SIZE):
+                if start:
+                    await _sleep(_GAP_S)
+                found, why, unreachable = await _ask(client, ask[start:start + BATCH_SIZE], fields)
+                out.update(found or {})
+                failed = failed or why
+                if unreachable:
+                    break
+    except Exception as e:  # noqa: BLE001 -- a lookup never stops a quest
+        failed = failed or f"the lookup failed ({type(e).__name__})"
+    return out, failed
 
 
 async def check_dois(
