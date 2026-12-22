@@ -830,6 +830,9 @@ same PR that adds, splits or renames one.
   References, the claim check's source block and the quality report say the work was not read (`reference_note`).
   Called once by `IdeasStageMixin._works_the_commission_names` after `given_sources`; off with `knowledge.offline`. The
   citation check shows such an entry as `what another source says of it` (`citation_support.Source.second_hand`).
+  `fill_in` gives a supplied source that came with a DOI or an arXiv id but no authors, year or journal the missing ones
+  from doi.org's record of that identifier (`retractions.reference_of`), only when the record's title is the source's; called
+  by `IdeasStageMixin._fill_in_the_references`.
 - `core/source_text.py` — retrieved text is data, not instructions. `fence` puts every block of retrieved text a
   prompt carries (the prior-work blocks `engine._format_lit` / `_format_lit_from_state`, analyze's title list, the
   claim check's sources, plan_criteria's search, figure captions

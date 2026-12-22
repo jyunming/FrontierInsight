@@ -42,7 +42,7 @@ import unicodedata
 from collections import Counter
 from pathlib import Path
 from typing import Any, Callable
-from urllib.parse import unquote
+from urllib.parse import quote, unquote
 
 import httpx
 
@@ -210,6 +210,29 @@ async def records_of(
     except Exception as e:  # noqa: BLE001 -- a lookup never stops a quest
         failed = failed or f"the lookup failed ({type(e).__name__})"
     return out, failed
+
+
+async def reference_of(
+    doi: str, *, transport: httpx.AsyncBaseTransport | None = None,
+) -> tuple[dict[str, Any], str]:
+    """``(the reference doi.org gives for ``doi``, why there is none)``, as a CSL record (title, author, issued,
+    container-title). doi.org passes the question to the agency the identifier is registered with, so an arXiv one is
+    answered too, which Crossref does not hold. Never raises."""
+    try:
+        async with httpx.AsyncClient(timeout=_TIMEOUT_S, transport=transport, follow_redirects=True, headers={
+                "User-Agent": _USER_AGENT, "Accept": "application/vnd.citationstyles.csl+json"}) as client:
+            r = await client.get("https://doi.org/" + quote(doi, safe="/"))
+        if r.status_code != 200:
+            return {}, (f"doi.org has no record of {doi}" if r.status_code == 404
+                        else f"doi.org answered with an error (status {r.status_code})")
+        record = r.json()
+        return (record, "") if isinstance(record, dict) else ({}, "doi.org's answer could not be read")
+    except httpx.TimeoutException:
+        return {}, "doi.org did not answer in time"
+    except ValueError:
+        return {}, "doi.org's answer could not be read"
+    except Exception as e:  # noqa: BLE001 -- a lookup never stops a quest
+        return {}, f"doi.org could not be reached: {_network_failure(e)}"
 
 
 async def check_dois(
