@@ -1159,8 +1159,9 @@ same PR that adds, splits or renames one.
   (`_supplied_caps`, the plan's and writer's, over all the paper's supplied papers) whose whole text FI holds (not a pinned
   `local_paper`, not one whose `full_text_path` is gone, not retracted) carries `Source.whole_limit` and is shown whole
   (`Source.whole()`, headed `(full text) (whole text)`) by the node's `passage_block` to the reader, the verify pass and the
-  repair (the repair's `$sources` section, each source once, and absent when no source is whole); any other source gets the
-  `_CITATION_SOURCE_CHARS` excerpt and the repair the nearest passage. `Source.flagged` puts `source_text.FLAG_TAG` on the
+  repair (the repair's `$sources` section, each source once, and absent when no source is whole); any other source gets an
+  excerpt of `_CITATION_SOURCE_CHARS` for each sentence that cites it (the pairs are asked in the order of their sources,
+  `BATCH_PAIRS` a call) and the repair the nearest passage. `Source.flagged` puts `source_text.FLAG_TAG` on the
   header. `Engine._finalize_after_citation_edits` numbers the sources
   again and rebuilds References. Receipt `needs/receipts/citation_check.json` (read by `core/evidence.py`); QUALITY.md lists every citation.
 - `core/review_pairs.py` — one model writes, a different model reviews: each reviewer's own step (`READER_STEP`:

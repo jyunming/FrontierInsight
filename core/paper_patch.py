@@ -55,7 +55,14 @@ _AMBIGUITY_MARGIN = 0.05
 # paper written again in disguise.
 _MAX_REPLACED_SHARE = 0.4
 
-_SENTENCE_END_RE = re.compile(r"(?<=[.!?])\s+(?=[A-Z0-9(\[\\$])")
+#: Where a sentence ends: a stop, then a space, then what a sentence starts with. The stop of an abbreviation that always
+#: leads to more words ends nothing ("Fig. 3", "e.g. [2]"), and "et al." ends one only before a capital letter
+#: ("Ruiz et al. [4] measured ..." is one sentence, "... by Ruiz et al. We measured ..." is two).
+SENTENCE_END_RE = re.compile(
+    r"(?<=[.!?])"
+    r"(?<!\be\.g\.)(?<!\bi\.e\.)(?<!\bcf\.)(?<!\bvs\.)(?<!\b[Ff]ig\.)(?<!\b[Ff]igs\.)(?<!\b[Ee]q\.)(?<!\b[Ee]qs\.)"
+    r"(?<!\bSec\.)(?<!\bRef\.)(?<!\bRefs\.)"
+    r"(?:(?<!\bal\.)\s+(?=[A-Z0-9(\[\\$])|(?<=\bal\.)\s+(?=[A-Z]))")
 _LIST_MARK_RE = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+")
 _IMAGE_RE = re.compile(r"!\[(?P<alt>(?:[^\[\]]|\[[^\[\]]*\])*)\]\((?P<src>[^)\s]+)")
 _HEADING_RE = re.compile(r"^#{1,6}[ \t].*$", re.MULTILINE)
@@ -124,7 +131,7 @@ def sentence_units(text: str) -> list[tuple[int, int, int]]:
         seg = text[start:end]
         mark = _LIST_MARK_RE.match(seg)
         cut = start + (mark.end() if mark else 0)
-        for m in _SENTENCE_END_RE.finditer(seg):
+        for m in SENTENCE_END_RE.finditer(seg):
             if start + m.start() > cut:
                 units.append((cut, start + m.start(), block))
             cut = start + m.end()

@@ -58,8 +58,9 @@ MAX_VERIFY_CALLS = 1
 MAX_CALLS_IN_QUEST = 24
 #: Pairs the reader judges in one call. A paper with more is read in several calls, so a normal paper is covered whole
 #: within the cap: the cap for a paper is one call per batch plus ``MAX_JUDGE_CALLS - 1`` for the pairs a reply left out
-#: or backed with a passage too short.
-BATCH_PAIRS = 40
+#: or backed with a passage too short. Each pair brings its own share of its source's text
+#: (``core.engine_base._CITATION_SOURCE_CHARS``), so a call holds about 120,000 characters of sources.
+BATCH_PAIRS = 20
 
 #: A sentence that names this many words its source's title, authors and stored text do not, when that text is only a
 #: snippet, a contents list or a title, says more than the source shows (the same bar as the title-only rule).
@@ -390,9 +391,13 @@ def _bracket_text(labels: list[str]) -> str:
     return ", ".join(out + sorted({x for x in labels if not x.isdigit()}, key=lambda w: int(w[1:])))
 
 
+#: What stands between two brackets of one list of citations: "[2], [3]", "[2] and [3]", "[2], or [3]", "[2][3]".
+_BETWEEN_BRACKETS_RE = re.compile(r"\s*[,;]?\s*(?:(?:and|or|&)\s*)?")
+
+
 def rewrite_brackets(sentence: str, *, remove: set[str], add: list[str] | None = None) -> str:
     """``sentence`` with the ``remove`` labels taken out of its brackets (a bracket left empty goes, with the space before
-    it) and the ``add`` labels put in its last bracket, or before its closing punctuation when none is left."""
+    it, what joined it to the next bracket, and the parentheses that held only citations) and the ``add`` labels put in its last bracket, or before its closing punctuation when none is left."""
     spans = [(m.start(), m.end()) for m in _NOT_PROSE_RE.finditer(sentence)]
     pieces: list[str] = []
     last = 0
@@ -404,16 +409,31 @@ def rewrite_brackets(sentence: str, *, remove: set[str], add: list[str] | None =
         kept.append((m.start(), m.end(), labels))
     add = [a for a in (add or []) if a]
     placed = False
-    for idx, (a, b, labels) in enumerate(kept):
-        if add and idx == len(kept) - 1 and not placed:
-            labels = labels + [x for x in add if x not in labels]
-            placed = True
-        start = a
-        if not labels:
+    if add and kept:
+        a, b, labels = kept[-1]
+        kept[-1] = (a, b, labels + [x for x in add if x not in labels])
+        placed = True
+    runs: list[list[tuple[int, int, list[str]]]] = []  # brackets with nothing but "," ";" "and" "or" between them
+    for one in kept:
+        if runs and _BETWEEN_BRACKETS_RE.fullmatch(sentence[runs[-1][-1][1]:one[0]]):
+            runs[-1].append(one)
+        else:
+            runs.append([one])
+    for run in runs:
+        start, stop = run[0][0], run[-1][1]
+        left = [i for i, (_a, _b, labels) in enumerate(run) if labels]
+        text = ""
+        for i in left:
+            # the joint before the last bracket stays the run's last one ("[2], [3] or [4]"), the others the one before them
+            joint = i if i != left[-1] else len(run) - 1
+            text += (sentence[run[joint - 1][1]:run[joint][0]] if text else "") + f"[{_bracket_text(run[i][2])}]"
+        if not left:
+            if sentence[start - 1:start] == "(" and sentence[stop:stop + 1] == ")":  # "([2], [3])" goes with its parentheses
+                start, stop = start - 1, stop + 1
             while start > last and sentence[start - 1] in " \t":
                 start -= 1
-        pieces += [sentence[last:start], f"[{_bracket_text(labels)}]" if labels else ""]
-        last = b
+        pieces += [sentence[last:start], text]
+        last = stop
     pieces.append(sentence[last:])
     out = "".join(pieces)
     if add and not placed:
@@ -738,6 +758,7 @@ async def check_paper(
     # pairs whose "supported" came with a passage the source has but too short: asked once more, the passage held here
     short: dict[str, str] = dict(record.get("short") or {})
     to_ask = [(pid, s, lb) for pid, s, lb in pairs if pid not in problems and pid not in judged]
+    to_ask.sort(key=lambda t: (t[2].startswith("W"), int(t[2].lstrip("W") or 0)))  # a source's sentences in one call
     judge_failed = False
     cap = max(int(record.get("judge_cap") or 0), -(-len(to_ask) // BATCH_PAIRS) + MAX_JUDGE_CALLS - 1)
     record["judge_cap"] = cap
