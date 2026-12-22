@@ -194,6 +194,12 @@ def test_template_can_make_its_text_area_taller(fmt: str) -> None:
     hook = txt.find("$if(fi-extra-lines)$")
     assert hook >= 0, f"{fmt}/template.tex has no fi-extra-lines hook"
     assert hook < txt.rindex("\n\\begin{document}")
+    if fmt == "article":
+        # One line from the footer's slack (the footer stays put), the rest from the top margin.
+        assert r"\addtolength{\textheight}{\dimexpr\numexpr\FIup+1\relax\baselineskip\relax}" in txt
+        assert r"\addtolength{\footskip}{-\baselineskip}" in txt
+        assert r"\addtolength{\topmargin}{-\dimexpr\FIup\baselineskip\relax}" in txt
+        return
     assert r"\addtolength{\textheight}{$fi-extra-lines$\baselineskip}" in txt
     # The footer moves up by the same amount, so it stays on the page.
     assert r"\addtolength{\footskip}{-$fi-extra-lines$\baselineskip}" in txt
