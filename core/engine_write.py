@@ -46,6 +46,7 @@ from . import named_works as _named_works
 from . import quality_pointer as _quality_pointer
 from . import quest_title as _quest_title
 from . import supplement as _supplement
+from . import worked_out as _worked_out
 
 
 _FURTHER_LABEL = re.compile(r"^\s*[-*]\s*\[(W\d+)\]")
@@ -208,6 +209,7 @@ class WriteStageMixin:
             evidence_note = f"{evidence_note}\n\n{run_note}".strip()
         if drafted_note := self._drafted_parts_note():
             evidence_note = f"{evidence_note}\n\n{drafted_note}".strip()
+        self._keep_worked_out(state.get("result_json"), state)  # a study run by an earlier FI has no such record yet
         try:
             trial_rows = _trial_table.write(self.quest_root, _skeleton.diagnostic_names(self._protocol_block(state)),
                                             _metric_spec.proportion_ids(self._protocol_block(state)),
@@ -2799,12 +2801,21 @@ class WriteStageMixin:
             )
         return found
 
+    def _keep_worked_out(self, result_json: Any, state: QuestState) -> None:
+        """Keep what the study's own analysis worked out for each setting (core/worked_out.py), for FI's tables of every
+        setting and the values the writer names. Best-effort: without it they hold what the trials returned."""
+        try:
+            _worked_out.keep(self.quest_root, result_json, self._protocol_block(state))
+        except Exception as e:  # noqa: BLE001 -- the tables are then of what the trials returned
+            self._log.warning("[execute] the results worked out for each setting could not be kept (%s)", e)
+
     def _keep_analysis_answers(self, result_json: Any, state: QuestState, runs: list[Any] | None = None,
                                scheduled: int | None = None) -> None:
         """Keep the value the run recorded under each name the plan gives a quantity, so the paper's key for a quantity no
         trial returns can be filled (core/paper_values.py::write_answers). Best-effort. When FI wrote the analysis
         (core/analysis_frame.py), the numbers come from FI's own record of it (``data/results/derived.json``): every quantity
         it worked out once for the study, by the plan's formula or a function of derive.py, as well as the printed results."""
+        self._keep_worked_out(result_json, state)
         try:
             if self._analysis_on():
                 record = _analysis_frame.read_record(self.quest_root)
