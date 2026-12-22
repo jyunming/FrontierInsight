@@ -4504,6 +4504,8 @@ class PlanStageMixin:
             design = self._inherit_plan_parts(state, design, iteration=iteration)
             design = await self._ask_figures_of_a_redesign(state, design)
             design = await self._ask_design_for_the_grid(state, design, iteration=iteration)
+            if _frozen.load(self.quest_root) is None:  # once more: a part asked for above may name a new setting
+                design = self._short_setting_names(design)
             self._check_the_ledger_of_a_redesign(state, design)
         self._stop_if_no_settings_to_vary(state, design)
         self._stop_if_the_search_cannot_start(state, design)
