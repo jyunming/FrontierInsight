@@ -542,10 +542,11 @@ async def test_a_commissioned_grid_that_does_not_fit_is_made_smaller_by_its_plan
     """The failing input of backlog -705: a commissioned grid of which fewer than one in ten settings fit was handed back as
     'a commissioned grid of settings is not made smaller'. Now its plan is asked to make it smaller, with FI's cost, before
     the speed-up and the shared-process check, and the smaller study is timed again and runs."""
-    from core import plan, run_estimate
+    from core import paper_facts, plan, run_estimate
     from core.engine_base import RESIZE_NOTE
 
     eng, runner = await _too_long(tmp_path)
+    assert not [i for i in paper_facts.required_items(eng.quest_root) if i.name == paper_facts.SMALLER_STUDY_NAME]
     eng.config.commission = _commission(tmp_path / "order")
     shared: list[int] = []
 
@@ -566,10 +567,40 @@ async def test_a_commissioned_grid_that_does_not_fit_is_made_smaller_by_its_plan
     entry = protocol["simplifications"][-1]
     assert "FI's count: 60 settings -> 15" in entry["because"], "FI writes the size of the cut from its own count"
     assert any(r.get("note") == RESIZE_NOTE for r in plan.history(eng.quest_root))
+    said = [i.sentence for i in paper_facts.required_items(eng.quest_root) if i.name == paper_facts.SMALLER_STUDY_NAME]
+    assert len(said) == 1 and "15 settings instead of 60" in said[0], "the paper says how much smaller the study is"
     record = run_estimate.read_record(eng.quest_root)
     assert record["fits"] is True and record["cells"] == 15, "the smaller study was timed again and fits"
     assert eng._design_after_sizing(state)["protocol"]["grid"] == FITS
     assert not (eng.quest_root / "needs" / "STUCK.json").exists()
+    # designed again since: the study is no longer the one the cut gave, so nothing is said of the cut
+    text = plan.plan_path(eng.quest_root).read_text(encoding="utf-8")
+    again = plan.edit_design_block(text, lambda d: {**d, "protocol": {**d["protocol"], "runs_per_setting": 1}})
+    plan.plan_path(eng.quest_root).write_text(again, encoding="utf-8")
+    assert not [i for i in paper_facts.required_items(eng.quest_root) if i.name == paper_facts.SMALLER_STUDY_NAME]
+
+
+@pytest.mark.asyncio
+async def test_the_plan_is_asked_for_the_time_left_after_the_check_of_shared_processes(
+        tmp_path: Path, _timing: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A live study spent 3 h on that check and its plan was then asked to fit the 6 h 13 min there had been before it."""
+    from tests.test_too_big_to_fit import _sizing
+
+    eng, _model, runner = await _sizing(tmp_path, timeout_s=150, grid={"n": [1, 2, 4], "k": list(range(20))})
+    eng.config.commission = _commission(tmp_path / "order")
+    clock, given = {"left": 150.0}, []
+
+    async def sharing(*_a: Any, **_k: Any) -> None:
+        clock["left"] = 80.0
+
+    async def resize(_state: Any, _est: Any, limit_s: float, _probes: Any) -> None:
+        given.append(limit_s)
+
+    eng._time_left_s = lambda: clock["left"]  # type: ignore[method-assign]
+    eng._group_settings, eng._resize_commissioned = sharing, resize  # type: ignore[method-assign]
+    monkeypatch.setattr("core.run_estimate.runs_alone_too_long", lambda *_a, **_k: False)  # the check is worth running
+    await eng._size_the_run({"iteration": 0}, runner, sys.executable, None)
+    assert clock["left"] == 80.0 and given and set(given) == {80.0}, (clock, given)
 
 
 @pytest.mark.asyncio

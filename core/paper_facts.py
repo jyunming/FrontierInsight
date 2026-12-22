@@ -137,6 +137,8 @@ PAGE_RECORD = Path(".fi") / "page_limit.json"
 RUN_DIFFERENCE_NAME = "difference from the run record"
 #: The name of the item the paper must place when FI ran fewer runs per setting than the plan asked for (to fit a time limit).
 FEWER_RUNS_NAME = "fewer runs than the plan asked for"
+#: The name of the item the paper must place when the plan made the study smaller to fit the time FI measured.
+SMALLER_STUDY_NAME = "study smaller than planned"
 #: The name of the item the paper must place when FI ran the plan's settings only up to the time limit.
 CUT_SHORT_NAME = "study cut at the time limit"
 _ID_PREFIX = {NOT_DONE: "topic", LEFT_OUT: "left-out", NOT_COMPUTED: "not-computed", PRECISION: "precision",
@@ -602,6 +604,11 @@ def required_items(quest_root: Path | str) -> list[Item]:
         short = _osearch.runs_short_of_plan(root, _frozen.protocol_of(root))
         if short and (said := fewer_runs_text(short)):
             add(FEWER_RUNS, FEWER_RUNS_NAME, _sentence(f"The experiment ran {said}"), key="runs")
+    from . import engine_base as _base  # late: it reads this module
+
+    if (smaller := _base._made_smaller_text(root)):
+        add(FEWER_RUNS, SMALLER_STUDY_NAME, _sentence(
+            f"The study was made smaller than planned before it ran, to fit its time limit: {smaller}"), key="smaller")
     if (cut_said := _disclosure.cut_short_text(root)):
         add(CUT_SHORT, CUT_SHORT_NAME, _sentence(cut_said), key="cut")
     manifest = _read(root, "needs/RUN_MANIFEST_CHECK.json")

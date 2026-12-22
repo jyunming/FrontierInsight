@@ -2093,7 +2093,7 @@ class RunChecksMixin:
                     _estimate.write_record(self.quest_root, {**base, "fits": False, "reduced": reduced})  # type: ignore[attr-defined]
                     await self._settle_plan_sources(state, protocol=self._draft_protocol(state))  # type: ignore[attr-defined]
                     continue  # the fewer runs are timed again, then the study is cut at what FI lists
-            if oversized and await resized(est, hard_s, probes, inside):
+            if oversized and await resized(est, limit_s, probes, inside):
                 continue
             if oversized:
                 fits_in = self._what_fits(est, hard_s)
@@ -2126,6 +2126,11 @@ class RunChecksMixin:
                         **base, "fits": True, "per_process": runner.per_process, "shared_groups": runner.shared_groups,
                         "group_allowance_s": runner.group_allowance_s})
                     return None
+                # That check spent the step's time too: what follows is decided, asked and said with what is left now.
+                hard_s = self._time_left_s()
+                by_topic = topic_s is not None and topic_s < hard_s
+                limit_s = float(topic_s) if by_topic else hard_s  # type: ignore[arg-type]
+                base.update(limit_s=limit_s, limit="topic" if by_topic else "execution.timeout_s", hard_limit_s=hard_s)
             protocol = self._protocol_block(state) or {}  # type: ignore[attr-defined]
             if cut_done:
                 # The shorter run, timed again, is still over: over the topic's limit but within FI's own, it runs and the
@@ -2184,14 +2189,14 @@ class RunChecksMixin:
                         _estimate.write_record(self.quest_root, {**base, "fits": False, "over_topic_limit": {"note": note}})  # type: ignore[attr-defined]
                         return None
             if fit is None:
-                if await resized(est, hard_s, probes, inside):
+                if await resized(est, limit_s, probes, inside):
                     continue
                 text = self._too_long_text(est, hard_s)
                 return self._cut_grid(state, runner, est, hard_s, probes, base=base, detail=text, stop_text=text)
             note = self._lower_the_runs(state, runs, fit, est, limit_s, grid, protocol, topic=by_topic, over_topic=over_topic,
                                         unconfirmed=unconfirmed)
             if note is None:
-                if await resized(est, hard_s, probes, inside):
+                if await resized(est, limit_s, probes, inside):
                     continue
                 text = self._too_long_text(est, hard_s)
                 return self._cut_grid(state, runner, est, hard_s, probes, base=base, detail=text, stop_text=text)
