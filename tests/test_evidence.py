@@ -1020,6 +1020,26 @@ def test_a_check_fi_cannot_compute_is_a_gap_that_running_again_would_not_close(t
     assert any("did not measure 'unreadable_check'" in g and "run the experiment again" in g for g in gaps(tmp_path / "b", False))
 
 
+def test_a_check_set_aside_with_no_number_is_its_own_gap_and_never_checked_against_known_answers(tmp_path: Path) -> None:
+    """The gate set aside a check that fixes no number to judge by and judged the others, which passed (``no_numbers``):
+    the record says ok, yet the result is not checked against known answers, and the gap says the plan's check must
+    change, not that the experiment should run again."""
+    bare = {"name": "drain rate at full tank", "kind": "published_value", "tolerance": 0.02}
+    oracles = [CITED, bare]
+    root = _quest(tmp_path, freeze=False, protocol_status="ok", oracle_status="ok", protocol={"oracles": oracles})
+    frozen_protocol.freeze(root, {"oracles": oracles}, approved_by="test", source="plan.md", sources=SOURCES)
+    (root / "needs" / "ORACLE_CHECK.json").write_text(json.dumps({
+        "status": "ok", "judged_by": "engine", "contract": "trial",
+        "attempts": [{"judged": [{"name": CITED["name"], "value": 2.0, "passed_by_engine": True, "measured_by": "engine"}]}],
+        "no_numbers": {bare["name"]: "the plan gives it no expected value, case or measure"}}), encoding="utf-8")
+    got = evidence.assess(root, _state(design={"hypothesis": "h", "protocol": {"oracles": oracles}}), settings=ON)
+    said = got["all_gaps"]["independently_validated"]
+    assert any("'drain rate at full tank' was set aside: the plan gives it no expected value, case or measure" in g
+               and "checks nothing" in g for g in said), said
+    assert not any("did not measure 'drain rate at full tank'" in g for g in said), "running again would not close it"
+    assert got["levels"]["independently_validated"] is False
+
+
 def test_one_check_from_a_source_or_a_second_implementation_is_enough(tmp_path: Path) -> None:
     """The known positive: a literature value, or a second implementation that shares no code, still validates."""
     assert not _rests_on_derivation(_checked(tmp_path / "a", [DERIVED, CITED]))

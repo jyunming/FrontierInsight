@@ -900,6 +900,27 @@ def _not_computed_sentence(quest_root: Path) -> str:
             + ("it checks" if len(named) == 1 else "they check") + " nothing in this study.")
 
 
+def _no_numbers_sentence(quest_root: Path) -> str:
+    """The known-answer checks the gate set aside because they fix no number to judge by while it ran the others
+    (``needs/ORACLE_CHECK.json`` ``no_numbers``, :func:`core.oracle_check.judgeable`), named in the plan's words: they
+    check nothing, so a result they were to check is not confirmed by them."""
+    from . import accepted_checks as _accepted
+    from . import frozen_protocol as _frozen
+
+    record = _read_json(Path(quest_root) / "needs" / _accepted.ORACLE_RECORD)
+    left = record.get("no_numbers") if isinstance(record, dict) else None
+    if not isinstance(left, dict) or not left:
+        return ""
+    protocol = _frozen.protocol_of(Path(quest_root)) or {}
+    oracles = {str(o.get("name") or "").strip().lower(): o for o in protocol.get("oracles") or [] if isinstance(o, dict)}
+    named = [f"\"{_check_words(oracles[n.strip().lower()]) or n}\"" if n.strip().lower() in oracles else f"\"{n}\""
+             for n in left]
+    listed = named[0] if len(named) == 1 else ", ".join(named[:-1]) + " and " + named[-1]
+    return ((f"The known-answer check {listed} was" if len(named) == 1 else f"The known-answer checks {listed} were")
+            + " not run: the plan gives " + ("it" if len(named) == 1 else "them") + " no number to judge by, so "
+            + ("it checks" if len(named) == 1 else "they check") + " nothing in this study.")
+
+
 def _failed_checks_sentence(quest_root: Path) -> str:
     """For each known-answer check the quest went on with although it failed (``needs/ORACLE_CHECK.json``), the reported
     results that rest on it, once: a check, its result and the results computed from that one come from the same
@@ -1144,6 +1165,7 @@ def run_record(quest_root: Path, *, topic: str = "", duration_s: float | None = 
     parts.append(_widened_sentence(_read_json(quest_root / ".fi" / "oracle_review.json")))
     parts.append(_failed_checks_sentence(quest_root))
     parts.append(_not_computed_sentence(quest_root))
+    parts.append(_no_numbers_sentence(quest_root))
     parts.append(_objections_sentence(_read_json(quest_root / OBJECTIONS_RECORD)))
     parts.append(unresolved_sentence(_read_json(quest_root / OBJECTIONS_RECORD)))
     parts.append(last_review_sentence(last_review_points(quest_root)))

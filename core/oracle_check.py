@@ -932,6 +932,51 @@ def unjudgeable(oracles: list[dict[str, Any]]) -> list[str]:
     return out
 
 
+def _fold_name(name: Any) -> str:
+    return re.sub(r"\s+", " ", str(name or "")).strip().lower()
+
+
+def _no_numbers_why(oracle: dict[str, Any]) -> str:
+    """Why a check fixes no number FI can judge it by, from what the plan leaves out of it."""
+    expected, _limit, mode = limit_of(oracle)
+    if expected is not None and mode == "relative" and _num(oracle.get("tolerance")) is not None:
+        return "its tolerance is relative around an expected value of 0, so it allows nothing"
+    if (tolerance := _num(oracle.get("tolerance"))) is not None and tolerance < 0:
+        return "its tolerance is negative, so it allows nothing"
+    missing = [words for key, words in (("expected", "expected value"), ("tolerance", "tolerance"),
+                                        ("case", "case"), ("measure", "measure"))
+               if (_num(oracle.get(key)) is None if key in ("expected", "tolerance")
+                   else not (oracle.get(key) if key == "case" else str(oracle.get(key) or "").strip()))]
+    listed = missing[0] if len(missing) == 1 else ", ".join(missing[:-1]) + " or " + missing[-1]
+    return f"the plan gives it no {listed}, so it names no number FI can judge it by"
+
+
+def judgeable(oracles: list[dict[str, Any]], *, ask: bool = False,
+              fi_numbers: Any = ()) -> tuple[list[dict[str, Any]], dict[str, str]]:
+    """``(the checks to measure and judge, {name: why} for the checks set aside)``: a check that fixes no number FI can
+    judge it by (:func:`unjudgeable`) checks nothing, so it is set aside and every other check is still measured and
+    judged; one such check never silences the rest. When no check has numbers, nothing is set aside: the caller's own
+    path for a plan with no number to judge by (ask the plan, else "not judged") is unchanged.
+
+    ``ask``: the plan can still be asked for the numbers (before the freeze, with asks left). Then only a check whose
+    numbers are FI's own is set aside without asking (``fi_numbers``: the folded names of the checks FI writes the
+    numbers of, one per commission known value; core/known_values.py ``check_names``): FI writes every part of such a
+    check the ask admits, so no answer to it can complete one. The plan's own checks are kept, for the caller to ask.
+
+    A check under a name another check shares (compared without case, as :func:`duplicate_names` compares) is never
+    set aside: every record names a check by its name, so the two
+    could not be told apart, and the caller's guard against a duplicate name has to see both."""
+    complete = [o for o in oracles if not unjudgeable([o])]
+    if not complete:
+        return list(oracles), {}
+    own = {_fold_name(n) for n in fi_numbers or ()}
+    keys = [str(o.get("name") or "").strip().lower() for o in oracles]  # as :func:`duplicate_names` compares names
+    set_aside = [bool(unjudgeable([o])) and keys.count(key) == 1 and (not ask or _fold_name(o.get("name")) in own)
+                 for o, key in zip(oracles, keys)]
+    return ([o for o, out in zip(oracles, set_aside) if not out],
+            {str(o["name"]).strip(): _no_numbers_why(o) for o, out in zip(oracles, set_aside) if out})
+
+
 def computable(oracles: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], dict[str, str]]:
     """``(the checks FI can compute, {name: why} for those it cannot)``. A check whose `measure` is a formula FI cannot
     read (:func:`core.oracle_forms.unreadable_measure`, decided from the plan alone) has no number FI could compute

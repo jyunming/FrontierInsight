@@ -277,6 +277,9 @@ def offer(found: list[str], oracles: list[dict[str, Any]],
 
     if not oracles:
         return [], "the plan has no known-answer check, so there is no failed check to go on with"
+    # A check with no number to judge by is set aside (the gate records it apart, ``no_numbers``): the measured
+    # failures of the others are still what the gate goes on with. Only when no check has numbers was nothing judged.
+    oracles = _oracle.judgeable(oracles)[0]
     if _oracle.unjudgeable(oracles):
         return [], "a check gives no number to compare with, so nothing was judged and there is no failure to record"
     duplicate = _oracle.duplicate_names(oracles)

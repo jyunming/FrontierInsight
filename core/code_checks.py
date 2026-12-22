@@ -368,7 +368,11 @@ async def _oracle_verdict(quest_root: Path, protocol: dict[str, Any] | None, *, 
     # A check whose number FI cannot compute from the plan's own measure is the plan's to fix: not run, never a failure of
     # the code (it is named in the details).
     oracles, not_computed = _oracle.computable(_oracle.declared(protocol))
-    aside = {"not_computed": sorted(not_computed)} if not_computed else {}
+    # A check with no number to judge by is set aside and the others are judged (one such check never silences the rest;
+    # the gate, which runs first, has asked the plan for its own such checks): named in the details.
+    oracles, no_numbers = _oracle.judgeable(oracles)
+    aside = {**({"not_computed": sorted(not_computed)} if not_computed else {}),
+             **({"no_numbers": sorted(no_numbers)} if no_numbers else {})}
     if not oracles or not simulate.is_file():
         return Verdict("known_answers", None, ("no known-answer check of the plan has a number FI can compute" if not_computed
                                                else "the plan declares no known-answer check to run") if not oracles
@@ -428,7 +432,9 @@ async def _oracle_verdict(quest_root: Path, protocol: dict[str, Any] | None, *, 
         return Verdict("known_answers", None if left else True,
                        f"{passing} known-answer check(s) measured by running the simulation passed{by}{beside}"
                        + (f" ({len(not_computed)} not run: FI cannot compute its number from the plan's measure)"
-                          if not_computed else ""), {"checks": seen, **aside, **({"from_gate": True} if by else {})})
+                          if not_computed else "")
+                       + (f" ({len(no_numbers)} set aside: the plan gives it no number FI can judge it by)"
+                          if no_numbers else ""), {"checks": seen, **aside, **({"from_gate": True} if by else {})})
     parts = [f"check {j['name']!r}: measured {_number(j.get('value'))}, outside what the plan allows" for j in wrong]
     parts += [f"check {j['name']!r}: " + ("the trials could not decide it" if j.get("undecided") else "no number could be measured")
               for j in unmeasured]
