@@ -853,16 +853,15 @@ def _same_value(a: Any, b: Any) -> bool:
         and a == b)
 
 
-def _picked_by_part(built: Built, ends_only: bool = False) -> list[set[str]] | None:
-    """For a study run as sub-studies, the axes each part varies and, for each distinct setting, the parts that keep it:
-    ``[set of vary-axes of the keeping parts]`` per setting, or ``None`` when the settings are not all covered by the parts
-    (then the slice is cut as for a full cross). A part keeps the settings that hold its ``hold`` values and take, on each
+def _picked_by_part(built: Built, ends_only: bool = False) -> list[bool] | None:
+    """For a study run as sub-studies, whether some part keeps each distinct setting, or ``None`` when the settings are not
+    all covered by the parts (then the slice is cut as for a full cross). A part keeps the settings that hold its ``hold`` values and take, on each
     axis it varies, the first, middle or last of that part's values; an axis it holds is not picked."""
     settings = built.distinct.settings
     parts = [p for p in built.sub_studies if isinstance(p.get("vary"), list) and isinstance(p.get("hold") or {}, dict)]
     if not parts or not settings:
         return None
-    kept_by: list[set[str]] = [set() for _ in settings]
+    kept = [False] * len(settings)
     member_of_any = [False] * len(settings)
     for part in parts:
         hold = part.get("hold") or {}
@@ -880,22 +879,15 @@ def _picked_by_part(built: Built, ends_only: bool = False) -> list[set[str]] | N
         for i in members:
             member_of_any[i] = True
             if all(any(_same_value(settings[i].setting[a], w) for w in picked[a]) for a in vary if a in settings[i].setting):
-                kept_by[i] |= set(vary)
-                kept_by[i].add("")  # marks the setting as kept by at least one part
+                kept[i] = True
     if not all(member_of_any):
         return None
-    return kept_by
-
-
-#: What a cell of an axis a sub-study holds but does not vary shows in a slice: the value there is only the part's fixed
-#: setting, not one the part compares.
-HELD_AXIS = "–"
+    return kept
 
 
 def _slice(built: Built, cap: int | None = None) -> list[Table]:
     """The tables cut to the settings at the first, middle and last value of each axis that takes more than three. A study
-    run as sub-studies is cut part by part (each part's own axes; the axes it holds show :data:`HELD_AXIS`), not as a full
-    cross, in which a whole part could be cut away; when that is more than ``cap`` rows, only the first and last value of
+    run as sub-studies is cut part by part (each part's own axes), not as a full cross, in which a whole part could be cut away; when that is more than ``cap`` rows, only the first and last value of
     each axis a part varies are kept."""
     more = " Only the first, middle and last value of each setting are shown here."
     by_part = _picked_by_part(built) if built.sub_studies else None
@@ -921,8 +913,9 @@ def _slice(built: Built, cap: int | None = None) -> list[Table]:
                   t.paper_caption + more if t.paper_caption else "") for t in built.tables]
 
 
-def _slice_by_part(t: Table, built: Built, by_part: list[set[str]], more: str) -> Table:
-    """``t`` cut to the settings some sub-study keeps, in plan order, the axes a keeping part holds shown as a dash."""
+def _slice_by_part(t: Table, built: Built, kept: list[bool], more: str) -> Table:
+    """``t`` cut to the settings some sub-study keeps, in plan order. Every row shows all its settings, those its part holds
+    fixed too: written as a dash, rows of two parts that hold a setting at two values read as one setting with two results."""
     settings = built.distinct.settings
     n_axes = next((i - 1 for i in range(len(t.columns) - 1, 0, -1) if t.columns[i] == t.value and t.columns[i - 1] == "n"), 0)
     axis_cols = t.columns[:n_axes]
@@ -930,17 +923,9 @@ def _slice_by_part(t: Table, built: Built, by_part: list[set[str]], more: str) -
     by_text: dict[tuple[str, ...], int] = {}
     for i, s in enumerate(settings):
         by_text.setdefault(tuple(_axis_text(s.setting.get(a, "")) if a in s.setting else "" for a in axis_cols), i)
-    rows = []
-    for row in t.rows:
-        i = by_text.get(tuple(row[:n_axes]))
-        if i is None or "" not in by_part[i]:
-            continue
-        shown = [HELD_AXIS if (a in settings[i].setting and a not in by_part[i]) else v for a, v in zip(axis_cols, row[:n_axes])]
-        rows.append(shown + row[n_axes:])
-    dash = (f" A dash ({HELD_AXIS}) marks a setting a part of the study holds fixed rather than varies."
-            if any(HELD_AXIS in r[:n_axes] for r in rows) else "")
-    return Table(t.label, t.caption + more + dash, t.columns, t.align, rows, t.value, t.name,
-                 t.paper_caption + more + dash if t.paper_caption else "")
+    rows = [row for row in t.rows if (i := by_text.get(tuple(row[:n_axes]))) is not None and kept[i]]
+    return Table(t.label, t.caption + more, t.columns, t.align, rows, t.value, t.name,
+                 t.paper_caption + more if t.paper_caption else "")
 
 
 def writer_note(trial_rows: list[dict[str, Any]], built: Built | None, cap: int | None = None) -> str:
