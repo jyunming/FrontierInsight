@@ -635,19 +635,33 @@ async def test_a_commissioned_study_still_too_long_after_two_asks_is_handed_back
 @pytest.mark.asyncio
 async def test_the_resizes_of_a_study_make_three_model_calls_at_most_also_across_a_resume(tmp_path: Path,
                                                                                          _timing: None) -> None:
-    """Review finding: two re-sizes with the ask's built-in retry could make four calls. The first ask may be asked once
-    more with FI's reason, the second has no retry, and the calls are counted in the quest's record."""
+    """Review finding: two re-sizes with the ask's built-in retry could make four calls. A refused answer is asked once
+    more with FI's reason while calls are left (here the first ask took two), and the calls are counted in the quest's
+    record."""
     from core import run_checks
 
     eng, runner = await _too_long(tmp_path)
     eng.config.commission = _commission(tmp_path / "order")
     asked = _resize_answers(eng, [{"protocol": {}}, _smaller(TOO_BIG, 10), {"protocol": {}}, _smaller(FITS, 2, "S92")])
     record = await _handed_back(eng, await eng._size_the_run({"iteration": 0}, runner, sys.executable, None))
-    assert len(asked) == 3, "the refused first answer, its retry, and the second ask with no retry"
+    assert len(asked) == 3, "the refused first answer, its retry, and the second ask, with no call left for a retry"
     assert record["return_reason"] == "scope_exceeds_cap"
     assert json.loads((eng.quest_root / ".fi" / run_checks.RESIZE_CALLS_FILE).read_text(encoding="utf-8")) == {"calls": 3}
     # a resume (a new session, the same quest) asks no more
     assert await eng._size_the_run({"iteration": 0}, runner, sys.executable, None) is not None and len(asked) == 3
+
+
+@pytest.mark.asyncio
+async def test_a_refused_second_answer_is_asked_once_more_when_the_first_ask_needed_no_retry(tmp_path: Path,
+                                                                                            _timing: None) -> None:
+    """A commissioned study was handed back over one refused second answer although one of its three calls was left."""
+    from core import plan
+
+    eng, runner = await _too_long(tmp_path)
+    eng.config.commission = _commission(tmp_path / "order")
+    asked = _resize_answers(eng, [_smaller(TOO_BIG, 10), {"protocol": {}}, _smaller(AGAIN, 2, sid="S91")])
+    assert await eng._size_the_run({"iteration": 0}, runner, sys.executable, None) is None, "the study goes on to its run"
+    assert len(asked) == 3 and plan.load_design(eng.quest_root)[0]["protocol"]["grid"] == AGAIN
 
 
 @pytest.mark.asyncio

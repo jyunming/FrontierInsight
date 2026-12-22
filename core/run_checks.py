@@ -213,10 +213,10 @@ SEARCH_SAMPLE_DESIGNS = 3
 #: code/, which is held to the time still left: ``Engine._check_code_project``).
 WRITING_RESERVE_S = 600.0
 #: How many times a commissioned study that does not fit is given back to the plan to be made smaller
-#: (:meth:`RunChecksMixin._resize_commissioned`): once, and once more with FI's timing of the first answer.
+#: (:meth:`RunChecksMixin._resize_commissioned`): once, and once more with FI's timing of the first answer (each may be asked again when its answer is refused).
 MAX_RESIZES = 2
-#: The most model calls all the re-sizes of one commissioned study make (the first ask and its one retry with FI's reason,
-#: the second ask with none), counted in :data:`RESIZE_CALLS_FILE` so that a resume does not ask again.
+#: The most model calls all the re-sizes of one commissioned study make (each ask may be asked once more with FI's
+#: reason while calls are left), counted in :data:`RESIZE_CALLS_FILE` so that a resume does not ask again.
 MAX_RESIZE_CALLS = 3
 #: The record of those calls, in the quest's ``.fi``: ``{"calls": n}``, written before each ask as if every call it may
 #: make were made, then set to the calls made.
@@ -3254,10 +3254,11 @@ class RunChecksMixin:
         def finish(text: str) -> str:
             return _resize_answer_taken(before, text, getattr(self, "_answer_refused", None))
 
-        # The calls of every re-size together stay within MAX_RESIZE_CALLS, counted in the quest's record: the first ask
-        # may be asked once more with FI's reason, the second has no retry.
+        # The calls of every re-size together stay within MAX_RESIZE_CALLS, counted in the quest's record: an ask whose
+        # answer is refused is asked once more with FI's reason, the second one too when the first needed no retry (a
+        # study was handed back over one such answer with a call left).
         used = self._resize_calls_used()
-        allowed = min(2 if done == 0 else 1, MAX_RESIZE_CALLS - used)
+        allowed = min(2, MAX_RESIZE_CALLS - used)
         if allowed <= 0:
             return None
         self._log.warning("[execute] %s; FI asks the plan to make the commissioned study smaller to the time it measured "  # type: ignore[attr-defined]
