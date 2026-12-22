@@ -2,7 +2,7 @@
 
 FI states two facts itself, from its own records, and the writer is told not to: what the search for the best design
 found against the baseline (the first line of the "Best design found" section, ``core/best_design_report.py``) and which
-checks of the code against a known answer did not pass (the Limitations, ``core/paper_facts.py::known_answer_items``).
+checks of the code against a known answer did not pass (QUALITY.md, ``core/paper_facts.py::known_answer_items``).
 A writer can still word either in its own sentence, and a reading of free text cannot tell which of such sentences is
 true, so this decides nothing: it never asks for a rewrite, never takes a sentence out and never stops a quest. It finds
 the sentences that touch the two facts while FI's record says the opposite of a plain reading (so that a person is told
@@ -199,8 +199,8 @@ def take_out_unsupported_numbers(
     verdict FI could not read); the engine passes every such claim and ``holds_number`` always true, so no wording or
     number of the sentence is read to decide. Only for a claim judged before faults were named (a record an older FI wrote)
     does the engine pass the rule that FI applied: the sentence goes when it states a number. A sentence like that is not delivered: FI cannot say which value or source
-    the writer meant, so it does not put one in, and the Limitations say that it was taken out. A claim whose fault keeps
-    its sentence (its words go beyond the record) stays, and is stated as unconfirmed in the Limitations.
+    the writer meant, so it does not put one in, and QUALITY.md says that it was taken out. A claim whose fault keeps
+    its sentence (its words go beyond the record) stays as written, and QUALITY.md lists it as unconfirmed.
 
     A sentence is cut only when it is identified exactly, never by likeness of wording: its keyed text must equal the claim's
     own passage (``where`` in the claim list, the writer's sentence with its keys). A claim with no passage, or none that equals

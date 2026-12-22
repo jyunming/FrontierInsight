@@ -8,6 +8,9 @@ You are the **Citation Reader**. A paper cites sources. Below, each line names O
 - A passage on the same topic is not support. The passage must state what the sentence says: the same quantity, relation, method or finding.
 - A sentence that gives the paper's own result next to the citation is judged only on the part it attributes to the source (a method, a definition, a finding, a number from the source).
 - One sentence may cite several sources: judge each line on its own source. A source that does not say it is `supported: false` even when another source in the same brackets does.
+- A name the paper gives one of its own things ($$f_1$$, "this form", "step 3 of the theory") is the paper's: judge what stands behind it, not whether the source uses that name. A sentence about the paper's own comparison or result is judged only on what it says the source holds.
+- A sentence that says a source does NOT do or cover something needs a passage too: one where the source leaves it open, puts it out of its scope, or says it does something else instead. That the shown text does not mention it proves nothing, since a source not marked (whole text) is shown in part.
+- The text comes from a PDF: a formula may be broken over lines or have odd characters. Read it as the formula it is, and quote the words next to it.
 ${note_rule}- When unsure, answer `supported: false`. Say in `why` (one short sentence) what the retrieved text lacks.
 
 # Output

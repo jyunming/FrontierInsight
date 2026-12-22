@@ -308,7 +308,7 @@ def plain_note(found: list[Mismatch]) -> str:
 def writer_note(found: list[Mismatch]) -> str:
     names = ", ".join(f"`{m.path}`" for m in found[:4])
     return (f"{plain_note(found)}. The values reported in {names} are left out. Do not report, describe or quote a value for a "
-            "setting from them: say plainly, in the limitations, that the per-setting results were reported under the wrong "
+            "setting from them: say plainly, in the discussion, that the per-setting results were reported under the wrong "
             "setting and are left out.")
 
 

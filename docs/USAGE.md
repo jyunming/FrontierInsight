@@ -389,8 +389,9 @@ FI runs the study as written and never changes it. It does not search the litera
 # below). Its question is the topic, so this config needs no `topic:` (one that says anything else is refused).
 # FI does not search the literature, and reads only the full texts the commission supplies, whatever this file sets for those
 # steps (run.log names a setting not used). The run's time limit is the smaller of execution.timeout_s and the
-# commission's limits.hours, which cover the whole study from its first step: the run stops early enough to leave
-# about 10 minutes of them for the analysis and the paper (limits.model_calls is shown to the plan, not counted). A config without `commission:`
+# commission's limits.hours, which cover every step the study runs (not a wait between two steps): the run stops early
+# enough to leave about 10 minutes of them for the analysis and the paper (limits.model_calls is shown to the plan, not
+# counted). A config without `commission:`
 # is refused before anything runs, and so is a commission with a key missing or wrong, naming it; a study that
 # does not fit the time allowed is made smaller by the plan, told the time FI measured, and timed again; one that
 # still does not fit is handed back (needs/STUCK.json, return_reason first). FI itself never cuts it.

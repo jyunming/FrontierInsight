@@ -19,8 +19,7 @@ statement returns a number are typed in like a literal. A counter the code reall
 is computed, not typed, and passes.
 
 A simulation with such a key is sent back once or twice to compute it from the simulation or to leave it out. When it
-still has one, that quantity is left out of the results the paper may use (:func:`strip_keys`), and the paper says so
-in its limitations.
+still has one, that quantity is left out of the results the paper may use (:func:`strip_keys`), and the paper says so.
 """
 
 from __future__ import annotations
@@ -324,7 +323,7 @@ def directive(findings: list[TypedResult]) -> str:
 
 
 def plain_note(keys: list[str], where: list[TypedResult]) -> str:
-    """The sentence for the paper's limitations and for run.log when quantities were left out."""
+    """The sentence for the paper and for run.log when quantities were left out."""
     names = ", ".join(f"`{k}`" for k in keys)
     calls = "; ".join(f.says(with_value=False) for f in where[:4])
     return (f"{names} {'was' if len(keys) == 1 else 'were'} left out of the results: the simulation returned "

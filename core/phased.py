@@ -1818,7 +1818,7 @@ def write_note(quest_root: Path) -> str:
         return ""
     differs = [str(d.get("name")) for d in (record or {}).get("confirm_differs") or [] if isinstance(d, dict)]
     named = (" On the held-back rows these results differ from what exploration found (in sign, or by more than a "
-             f"quarter): {', '.join(differs[:12])}. Say so plainly in the limitations, naming them, without quoting "
+             f"quarter): {', '.join(differs[:12])}. Say so plainly in the discussion, naming them, without quoting "
              "exploration's values." if differs and status(record) == CONFIRMED else "")
     return ("This quest ran in two stages, exploration then confirmation. State this in the methods, in these terms: "
             + summary(record) + " Report only the numbers in the results you are given as the findings, and do not "

@@ -21,7 +21,7 @@ exempt.
 Only a quantity the plan itself says is estimated from the data (:func:`plan_estimates`: the plan's metrics, the names of a
 known value, the metric the run's size is set for) is questioned: sent back, then left
 out. Any other flat quantity (a theory value that depends on the fixed design only, a design constant, a count) is kept in the
-results and the limitations say, from FI's record, that it was identical at all the settings (:func:`kept_note`). The
+results and the paper says, from FI's record, that it was identical at all the settings (:func:`kept_note`). The
 all-identical case is :mod:`core.flat_output`'s; this is the quantity that is flat while others are not.
 """
 
@@ -602,7 +602,7 @@ def split_flat(quantities: list[QuantityProblem], protocol: dict[str, Any] | Non
                ) -> tuple[list[QuantityProblem], list[QuantityProblem]]:
     """``(judged, kept)``: a flat quantity is judged (sent back, then left out) only when the plan says it is estimated from
     the data (:func:`plan_estimates`, the same name matching as for a setting); any other flat quantity is kept and stated in
-    the limitations from FI's record. A theory value, a design constant and a count are flat by nature, and a name the plan
+    the paper from FI's record. A theory value, a design constant and a count are flat by nature, and a name the plan
     never ties to the data is not a name FI can say is wrong. A name matched only to what a check measures and the plan
     expects to stay put (:func:`_check_constants`: the difference between two implementations) is not judged either: the
     exemption took the exact name only, so a code that reported two variants of such a difference was sent back for them."""
@@ -642,12 +642,12 @@ def kept_says(q: QuantityProblem) -> str:
 
 
 def kept_note(kept: list[QuantityProblem]) -> str:
-    """For the writer: flat quantities the plan does not say are estimated from the data stay in the results; the limitations
-    say what FI saw."""
+    """For the writer: flat quantities the plan does not say are estimated from the data stay in the results; the paper
+    says what FI saw."""
     shown = "; ".join(kept_says(q) for q in kept[:6])
     one = len(kept) == 1
     return (f"FI's record of the trials shows that {shown}. The plan does not say {'it is' if one else 'they are'} estimated from "
-            f"the data, so {'it stays' if one else 'they stay'} in the results. Say plainly, in the limitations, "
+            f"the data, so {'it stays' if one else 'they stay'} in the results. Say plainly, beside those results, "
             f"what the record shows of {'it' if one else 'each of them'}, as stated here.")
 
 
@@ -671,7 +671,7 @@ def writer_note(figures: list[FigureProblem], quantities: list[QuantityProblem])
     return (f"{plain_note(figures, quantities)}. {said} {'are' if many else 'is'} "
             "left out of the results. Do not report, describe or quote anything from "
             f"{'them' if len(gone) > 1 or len(quantities) + len({p.figure for p in figures}) > 1 else 'it'}: say plainly, in the "
-            f"limitations, that it was left out because {_why_left_out(figures, quantities)}.")
+            f"discussion, that it was left out because {_why_left_out(figures, quantities)}.")
 
 
 def _why_left_out(figures: list[FigureProblem], quantities: list[QuantityProblem]) -> str:

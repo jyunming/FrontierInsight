@@ -100,9 +100,9 @@ async def test_a_typed_in_result_that_stays_is_left_out_with_a_plain_note_and_is
     record = json.loads((eng.quest_root / "needs" / "TYPED_RESULTS_CHECK.json").read_text(encoding="utf-8"))
     assert record["removed_quantities"] == ["lid_on"] and "typed into the code" in record["note"]
     note = eng._run_checks_note()
-    assert "`lid_on` was left out" in note and "limitations" in note and "not computed by the simulation" in note
+    assert "`lid_on` was left out" in note and "in the discussion" in note and "not computed by the simulation" in note
     log = (eng.quest_root / ".fi" / "run.log").read_text(encoding="utf-8")
-    assert "The paper does not use it and says so in its limitations" in log
+    assert "The paper does not use it and says so." in log
     # The quantity is not in the result the analysis hands on.
     assert eng._without_typed_results({"final_temp": 1.0, "lid_on": 1.0, "rows": [{"lid_on": 1}]}) == {
         "final_temp": 1.0, "rows": [{}]}

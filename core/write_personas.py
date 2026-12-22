@@ -1,7 +1,7 @@
 """The headings a write persona forbids, in one place: the persona's prompt (``agents/write_persona_<name>.md``, where
-``@FORBIDDEN_HEADINGS@`` stands for this list, filled by ``Engine._load_persona_prefix``) and FI's own placing of the
-Limitations (``core/paper_facts.py``: a format that forbids the heading gets a ``**Limitations.**`` paragraph instead)
-read the same list."""
+``@FORBIDDEN_HEADINGS@`` stands for this list, filled by ``Engine._load_persona_prefix``) and the code that reads a
+record an older FI wrote (``core/paper_facts.py``: such a format got a ``**Limitations.**`` paragraph instead of the
+heading) read the same list. FI writes no Limitations heading or paragraph for a new paper."""
 
 from __future__ import annotations
 

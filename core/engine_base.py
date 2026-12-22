@@ -1571,7 +1571,7 @@ _SOURCE_SLIDE_MAX = 6
 _CITATION_PART = r"(?:W\d+|\d+(?:\s*[–-]\s*\d+)?)"
 _CITATION_BRACKET_RE = re.compile(rf"\[({_CITATION_PART}(?:\s*[,;]\s*{_CITATION_PART})*)\]")
 _REFERENCES_HEADING_RE = re.compile(r"^#{1,6}\s*references\s*$", re.IGNORECASE | re.MULTILINE)
-_SENTENCE_END_RE = re.compile(r"(?<=[.!?])\s+(?=[A-Z0-9(\[])")
+_SENTENCE_END_RE = paper_patch.SENTENCE_END_RE  # one rule for where a sentence ends
 
 
 def _citation_labels(inside: str) -> list[str]:
@@ -1885,8 +1885,11 @@ def _apply_title_only_rule(
 # opening chunk and one 1,200-character passage fit, so a source cited by six
 # sentences showed one passage, and supported citations were rejected.
 _CLAIM_SOURCE_CHARS = 6000
-# The citation check shows the reader this much of each cited source: the passages most related to the sentences citing it.
-_CITATION_SOURCE_CHARS = 2500
+# The citation check shows the reader this much of a cited source for EACH sentence that cites it: the passages most
+# related to those sentences. With 2,500 characters for all of them together the reader called 29 of a paper's 45
+# citations unsupported and FI cut them, although the full texts bore out every one that was about the source; with this
+# much it accepts them and still refuses every planted false one.
+_CITATION_SOURCE_CHARS = 6000
 # A quote shorter than this could be found in almost any source. Measured on stored papers: a 15-character span of one
 # topic's sources turned up in another topic's about 4% of the time (25 characters: 1%), while at 25 nearly every
 # rejected quote under 25 characters (19 of 21: a formula, a bound, a percentage) was in its source as written.
@@ -3365,7 +3368,7 @@ def _rejudges_oracles_after(manifest_status: Any, failed_script: Any) -> bool:
 
 def _claim_findings_parts(quest_root: Path) -> list[str]:
     """What the second model's reading of the code left open, for the claim check: the engine's own list (the same one
-    the paper's limitations carry) under a header that says how to weigh it; when no second model read the code and
+    the paper carries) under a header that says how to weigh it; when no second model read the code and
     nothing else is open, one neutral line."""
     code_dir = quest_root / "code"
     try:
@@ -5818,9 +5821,9 @@ def _format_evidence_note(
         + (f": {ev.get('rationale')}" if ev.get("rationale") else "")
         + (f" Specific gaps: {gaps}." if gaps else "")
         + " Honour this: report only what the sources/data actually support, "
-        "state the limitation plainly (an honest, scoped paper is the goal), "
+        "state the shortfall plainly (an honest, scoped paper is the goal), "
         "and do NOT manufacture confidence the evidence doesn't carry. This is "
-        "a scientific limitation of the study — do not phrase it as a failure "
+        "a scientific shortfall of the study — do not phrase it as a failure "
         "of any tool or pipeline.\n"
     )
 
@@ -6317,7 +6320,7 @@ def _format_review_for_writer(state: QuestState, *, refine_round: bool = False) 
         lines += [
             "Objections to the design that no check of FI's confirms (the study is not changed for them; FI keeps them "
             "in its quality report, not in the paper. Where one names a real limit of this study, say so in the "
-            "Limitations in your own words; never write that the study answers them):",
+            "discussion in your own words; never write that the study answers them):",
             *(f"  - {item}" for item in [*objections, *([blocking] if blocking else [])]),
         ]
     unsupported = _review_items((state.get("claim_grounding") or {}).get("unsupported"))

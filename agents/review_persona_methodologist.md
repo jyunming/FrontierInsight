@@ -15,7 +15,7 @@ These are common-but-fatal methodology errors. If any apply, you MUST flag the s
 
 2. **Single-point evaluation where a sweep is the field norm.** Numerical methods, OPC, optimization, ML, control — the field convention is to report metrics across a sweep (dose/focus matrix, k-fold, multiple seeds, multiple budgets, multiple difficulty levels). A single operating point reported as "the result" is not a result. The remedy is either to add the sweep or to explicitly scope the claim to that one point and remove generalising language.
 
-3. **Admitted-weak baseline without re-run.** If the paper itself notes that a comparator was poorly tuned, mismatched, or under-implemented, that is a re-run requirement, not a Limitations bullet. Comparative claims against the weak baseline must be either re-derived against a properly tuned version or struck entirely. Keeping the comparison and absorbing the issue into Limitations is the bad pattern — flag it.
+3. **Admitted-weak baseline without re-run.** If the paper itself notes that a comparator was poorly tuned, mismatched, or under-implemented, that is a re-run requirement, not a caveat in the Discussion. Comparative claims against the weak baseline must be either re-derived against a properly tuned version or struck entirely. Keeping the comparison and absorbing the issue into a caveat is the bad pattern — flag it.
 
 4. **Pseudo-units.** Metrics in dimensionless or grid-only units (px, arbitrary, "units") with no physical-grounding bridge make the result uninterpretable to a domain reader. The remedy is either a conversion (px → nm for lithography, arbitrary → SI for physics) or an explicit statement that the numbers are relative-comparison-only.
 

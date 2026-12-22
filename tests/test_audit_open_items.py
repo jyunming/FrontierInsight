@@ -78,7 +78,7 @@ def test_a_path_the_protocol_has_no_home_for_is_kept_open_with_the_audits_full_t
     block = json.loads(eng._code_design_block({"design": DRAFT}))
     shown = block["proposed_by_the_methodology_audit_not_applied"]["items"]
     assert shown[0]["proposed"] == ANCHOR and shown[0]["audit_said"].startswith("the methods are anchored")
-    assert ANCHOR in ao.writer_note(eng.quest_root) and "limitations" in ao.writer_note(eng.quest_root)
+    assert ANCHOR in ao.writer_note(eng.quest_root) and "in the discussion" in ao.writer_note(eng.quest_root)
 
 
 def test_a_misspelt_name_next_to_a_real_part_is_still_reported_and_not_applied() -> None:

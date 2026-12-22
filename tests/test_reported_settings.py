@@ -86,7 +86,7 @@ def test_the_request_says_what_differs_and_ends_with_the_instruction() -> None:
     assert text.startswith("FI compared what the analysis reports for each setting with the settings that really ran")
     assert "The study's settings are `rate`." in text
     assert text.rstrip().endswith("Change nothing else.") and 'entry["cell"]' in text
-    assert "left out" in rs.writer_note(found) and "limitations" in rs.writer_note(found)
+    assert "left out" in rs.writer_note(found) and "in the discussion" in rs.writer_note(found)
     assert rs.keys_to_leave_out(found) == ["series", "rate_hz"]
 
 
@@ -143,7 +143,7 @@ async def test_results_that_do_not_match_what_ran_are_sent_back_like_a_failed_ru
     assert eng._left_out_quantities() == {"rate_hz", "series"}
     assert eng._without_typed_results({"series": [1], "rate_hz": 1, "mean_gain": 5.0}) == {"mean_gain": 5.0}
     note = eng._run_checks_note()
-    assert "left out" in note and "limitations" in note and "reports `rate_hz`" in note
+    assert "left out" in note and "in the discussion" in note and "reports `rate_hz`" in note
     # a new design iteration has its own repairs, and a clean run removes the record
     again, _ = await eng._results_match_run({"iteration": 1}, _run(eng), None, True)
     assert again.returncode == 1

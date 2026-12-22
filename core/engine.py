@@ -2675,7 +2675,7 @@ class Engine(IdeasStageMixin, PlanStageMixin, DataStageMixin, CodeStageMixin, Im
                 return "redesign"
             # The model's reasons were nearly always a run that failed or left settings out: a fault of the code, which
             # the evidence check sends back from its own record, never a reason to redesign after results were seen. A
-            # precision target missed that a larger run cannot reach in time is said in the paper's limitations
+            # precision target missed that a larger run cannot reach in time is said in the paper
             # (core/disclosure.py:run_record).
             self._log.info("[cross_check] the analysis asks to run the experiment again (%s), but FI's record shows no "
                            "precision target missed that a larger run could reach in the time allowed; the evidence "

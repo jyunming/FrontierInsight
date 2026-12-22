@@ -506,7 +506,7 @@ async def test_metrics_the_plan_defines_itself_are_recorded_and_the_writer_is_to
     assert eng._topic_covered_read()["unsourced_definitions"] == ["base_temperature"]
     assert plan_ledger.read_ledger(eng.fi_dir / "ledger.json")["unsourced_definitions"] == ["base_temperature"]
     note = tr.write_note(eng.quest_root)
-    assert "the study's own definitions" in note and "base_temperature" in note and "in the limitations" in note
+    assert "the study's own definitions" in note and "base_temperature" in note and "in the discussion" in note
     sourced = _engine(tmp_path / "s", [])
     Model(sourced, [], _draft(metrics=[METRIC], simplifications=[SIMPLIFICATION], definitions=[DEFINITION]))
     await sourced._node_plan(_state(literature=LITERATURE))

@@ -2002,7 +2002,7 @@ def _check_left_out(rec: Records, key: Key) -> None:
         if name and name in rec.left_out:
             note = rec.left_out[name].strip().rstrip(".")
             raise _Unfilled(f"FI left {name} out of the results" + (f": {note}" if note else "")
-                            + "; say in the limitations that it was left out, do not report it")
+                            + "; say in the discussion that it was left out, do not report it")
 
 
 def placeholder(key: str) -> str:
@@ -2520,7 +2520,7 @@ def records_of(quest_root: Path | str, protocol: dict[str, Any] | None) -> Recor
     if rec is None or not rec.cells:
         return rec
     # A quantity that breaks a range the plan expected, and one an equation FI could not confirm may reach, carry the same
-    # mark beside each of their printed numbers (the Limitations and QUALITY.md say which of the two it is).
+    # mark beside each of their printed numbers (the paper and QUALITY.md say which of the two it is).
     rec.bound_breaks = bound_break_names(protocol, _checks.marked_quantities(root))
     from . import paper_facts as _facts
 

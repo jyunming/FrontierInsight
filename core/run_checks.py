@@ -829,7 +829,7 @@ class RunChecksMixin:
         except OSError as exc:
             self._log.warning("[execute] could not write needs/%s (%r)", TYPED_RECORD, exc)  # type: ignore[attr-defined]
         self._log.warning(  # type: ignore[attr-defined]
-            "[execute] %s The paper does not use %s and says so in its limitations.", note,
+            "[execute] %s The paper does not use %s and says so.", note,
             "it" if len(keys) == 1 else "them")
         return rewrote
 
@@ -1093,14 +1093,14 @@ class RunChecksMixin:
 
     def _run_checks_note(self) -> str:
         """For the writer: quantities left out because they were typed into the code, and a run FI made smaller to fit the
-        time allowed, so the limitations say so."""
+        time allowed, so the paper says so."""
         parts: list[str] = []
         record = _read_json(self.quest_root / "needs" / TYPED_RECORD)  # type: ignore[attr-defined]
         note = record.get("note")
         if isinstance(note, str) and note.strip():
             names = ", ".join(f"`{k}`" for k in record.get("removed_quantities") or [])
             parts.append(f"{self._withhold_left_out_values(note)} Do not report, describe or quote any value for {names or 'them'}: say plainly, in the "
-                         "limitations, that this quantity was not computed by the simulation and is left out.")
+                         "discussion, that this quantity was not computed by the simulation and is left out.")
         if checked := self._result_checks_note():  # type: ignore[attr-defined]  # core/result_checks.py
             parts.append(self._withhold_left_out_values(checked))
         if static := self._static_checks_note():  # type: ignore[attr-defined]  # core/static_checks.py
@@ -1114,21 +1114,21 @@ class RunChecksMixin:
             if p.get("code_version") and p["code_version"] != now:
                 # The code was repaired again after this was found, and no check looked at it again.
                 parts.append(f"FI's checks of an earlier version of the code found this: {p['text']}. The code was "
-                             "repaired again after that and this was not checked again. Say it in the limitations as "
+                             "repaired again after that and this was not checked again. Say it in the discussion as "
                              "not known to be fixed, not as a fact of the results.")
                 continue
             if p.get("check") == "figure_fi_fault":
                 # a figure FI itself could not draw: the results stand; say it plainly and as FI's fault, not as a finding about the code
-                parts.append(f"{p['text']} Say this plainly in the limitations, in these words or very close to them: the figure is "
+                parts.append(f"{p['text']} Say this plainly in the discussion, in these words or very close to them: the figure is "
                              "missing because of a fault of FI's own, not because of the study, and the numbers it would have "
                              "shown are in the results table. Do not describe, cite or draw conclusions from that figure.")
                 continue
             if p.get("check") == "figure_pass_fault":
-                parts.append(f"{p['text']}. Say this once, plainly, in the limitations: the figures' sentences were not checked by FI.")
+                parts.append(f"{p['text']}. Say this once, plainly, in the discussion: the figures' sentences were not checked by FI.")
                 continue
             parts.append(f"FI's checks of the code before the run found this, and the repairs did not remove it: {p['text']}. "
                          f"It is {_stop_power.source_words(p.get('source'))}, so the run went on. Say it in the "
-                         "limitations as " + ("what FI saw on a small copy of the results" if p.get("source") == _stop_power.COPY
+                         "discussion as " + ("what FI saw on a small copy of the results" if p.get("source") == _stop_power.COPY
                                               else "FI's reading of the code") + ", not as a fact of the results.")
         if observed := self._no_difference_note():
             parts.append(observed)
@@ -2280,32 +2280,53 @@ class RunChecksMixin:
         return factor
 
     def _study_left_s(self) -> float | None:
-        """What is left of the commission's ``limits.hours`` for the whole study, counted from the start of its first step
-        (the first ``quest_started`` of the chain's traces, this folder's included), or ``None`` (no commission, no hours,
-        no start in the traces). The hours cover everything the study does, the analysis and the paper too."""
+        """What is left of the commission's ``limits.hours`` for the whole study, or ``None`` (no commission, no hours, no
+        start in the traces). The hours cover everything the study does, the analysis and the paper too. Used is the time
+        each step of the chain ran: an earlier step from its first ``quest_started`` to its receipt (without one, to its
+        trace's last event), this folder's from its first start to now. The wait between two steps is not the study's: a
+        compute step run again hours after its design step had one second left of twelve hours. With an earlier step whose
+        trace cannot be read (its events are not given at all), all the time since the first start known counts, and the
+        start in the name FI gives the folder this step runs after is one, so its hours are not taken as unused."""
         if not getattr(self.config, "commission", None):  # type: ignore[attr-defined]
             return None
         from datetime import datetime
 
         from . import commission as _commission
+        from . import rerun_from as _rerun_from
 
         try:
             limits = self._commission_data().get("limits")  # type: ignore[attr-defined]
             hours = limits.get("hours") if isinstance(limits, dict) else None
             if not _commission.hours_ok(hours):
                 return None
-            starts = []
+            starts: dict[str, float] = {}  # each step's trace ("": this folder's own) -> its first start
+            ends: dict[str, float] = {}
+            receipts: dict[str, float] = {}
             for event in self._chain_events():  # type: ignore[attr-defined]
-                if event.get("kind") == "quest_started" and isinstance(event.get("ts"), str):
-                    try:
-                        starts.append(datetime.fromisoformat(event["ts"]).timestamp())
-                    except ValueError:
-                        continue
+                try:
+                    at = datetime.fromisoformat(str(event.get("ts") or "")).timestamp()
+                except ValueError:
+                    continue
+                trace = str(event.get("_trace") or "")
+                ends[trace] = max(at, ends.get(trace, at))
+                if event.get("kind") == "step_receipt":  # a title changed later is an event of its trace too
+                    receipts[trace] = at
+                if event.get("kind") == "quest_started":
+                    starts[trace] = min(at, starts.get(trace, at))
+            step = getattr(getattr(self.config, "step", None), "name", None)  # type: ignore[attr-defined]
+            unread = bool(step) and bool(_rerun_from.unread_steps(self.quest_root, step))  # type: ignore[attr-defined]
+            if unread:
+                named = re.match(r"(\d{9,})-", Path(str(getattr(self.config.step, "after", None) or "")).name)  # type: ignore[attr-defined]
+                if named:
+                    starts["(the step before)"] = float(named.group(1))
         except Exception:  # noqa: BLE001 -- an unreadable record leaves the step's own limit, as before
             return None
         if not starts:
             return None
-        return float(hours) * 3600.0 - max(0.0, time.time() - min(starts))
+        now = time.time()
+        used = (max(0.0, now - min(starts.values())) if unread else
+                sum(max(0.0, (receipts.get(trace, ends[trace]) if trace else now) - at) for trace, at in starts.items()))
+        return float(hours) * 3600.0 - used
 
     def _time_left_s(self) -> float:
         """The time the study's run may still take: ``execution.timeout_s``, less, in a commission's compute step, what this
@@ -4004,7 +4025,7 @@ class RunChecksMixin:
     def _gate_standing(self, result: Any) -> None:
         """What the gate found in the code that stays: ok clears the record, anything else (a fault no repair is left for,
         too few trials to tell, the time, a Docker quest) goes to the problems FI could not repair as FI's reading, so
-        QUALITY.md and the paper's limitations say it and the quest goes on (core/stop_power.py). A run of the code on the small
+        QUALITY.md and the paper says it and the quest goes on (core/stop_power.py). A run of the code on the small
         copy that raised an error or drew nothing is FI's own observation (``COPY``); only a gate that could not check is a
         reading."""
         self._clear_cannot_repair("gate")  # type: ignore[attr-defined]

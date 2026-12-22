@@ -645,7 +645,7 @@ async def test_analyze_is_told_a_deterministic_study_needs_no_repeat_count(tmp_p
     })
     assert "This study is deterministic" in prompt
     assert "convergence, conservation and analytic-limit" in prompt
-    assert "Do not list missing repeats as a limitation" in prompt
+    assert "Do not list missing repeats as a shortcoming" in prompt
     assert "was not replicated because" not in prompt
     assert "ONE measurement here" not in prompt
 

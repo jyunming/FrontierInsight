@@ -1053,19 +1053,19 @@ class CodeStageMixin:
             record_path.write_text(json.dumps(_figdata.record(sorted(removed), wherever), indent=1), encoding="utf-8")
         except OSError as exc:
             self._log.warning("[execute] could not write needs/FIGURE_DATA_CHECK.json (%r)", exc)
-        self._log.warning("[execute] %s The paper does not use %s and says so in its limitations.", note,
+        self._log.warning("[execute] %s The paper does not use %s and says so.", note,
                           "it" if len(removed) == 1 else "them")
         return [n for n in figures if n not in removed]
 
     def _typed_figures_note(self) -> str:
-        """For the writer: figures left out because they showed typed-in numbers, so the limitations say so."""
+        """For the writer: figures left out because they showed typed-in numbers, so the paper says so."""
         record = _read_json_or_none_path(self.quest_root / "needs" / "FIGURE_DATA_CHECK.json")
         note = record.get("note") if isinstance(record, dict) else None
         if not isinstance(note, str) or not note.strip():
             return ""
         return (f"{note} Do not show, describe or quote anything from "
                 f"{'that figure' if len(record.get('removed_figures') or []) == 1 else 'those figures'}: say plainly, in "
-                "the limitations, that a figure was left out because it was not drawn from the run's results.")
+                "the discussion, that a figure was left out because it was not drawn from the run's results.")
 
     def _ran_once_note(self) -> str:
         """For the analysis and the paper: the frozen protocol still says N runs per setting, but FI ran each setting
@@ -2456,7 +2456,7 @@ class CodeStageMixin:
         (``final=True``), where the version that will run is read with the one reading the early call may not spend, and
         nothing is repaired any more (a repaired version would be unread). ``.fi/code_review.json`` keeps the readings, the
         open findings in each, whether the repairs converged and whether the final version was read, so a resume does not
-        repeat a reading. What is open at the end is said in the limitations; a high-severity finding about a headline
+        repeat a reading. What is open at the end is said in the discussion; a high-severity finding about a headline
         quantity ends in the honest stop after the run unless the results contradict it. Always ``None``: the code goes on."""
         code = self.quest_root / "code"
         if (self.config.engine.oracle_check == "off" or not self._runs_code(state)
@@ -2999,7 +2999,7 @@ class CodeStageMixin:
         """The code, read and repaired as far as the budget goes, still has findings open in the reader's view. The reader
         can be wrong, so nothing stops before the run. After it, a high-severity finding about a headline quantity that
         the run's results do not contradict ends in the honest stop (:meth:`_no_results_verdict`); what the results do
-        hold is recorded as a disagreement; anything else open is said in the paper's limitations."""
+        hold is recorded as a disagreement; anything else open is said in the paper."""
         problems = [v for v in record.get("problems") or [] if isinstance(v, dict)]
         for v in problems:
             self._log.warning("[code_review] still %s after the repairs: %s%s",
@@ -3214,7 +3214,7 @@ class CodeStageMixin:
         may be other models) from the function's description alone, and the two are run on the same inputs in the quest's
         environment (core/second_impl.py). A difference is settled by a judge; the first function is repaired only if the
         repair still passes its own checks. What cannot be settled is recorded (``.fi/second_impl.json``) and said in the
-        paper's limitations; nothing here stops a quest or asks anyone. Counts are saved before each request, so a resume
+        paper; nothing here stops a quest or asks anyone. Counts are saved before each request, so a resume
         asks nothing twice. ``True`` when a repair changed the model's package."""
         ex = self.config.execution
         try:
@@ -3327,10 +3327,10 @@ class CodeStageMixin:
                                    "again: the first is kept and the quality report says why", name)
                 elif status == _second_impl.UNRESOLVED:
                     self._log.warning("[implement] a second version of %s differs from the first and FI could not settle which "
-                                      "is right; the paper's limitations say so", name)
+                                      "is right; the paper says so", name)
                 elif status == _second_impl.UNCONFIRMED:
-                    self._log.info("[implement] a second version of %s could not be compared with the first (%s); the paper's "
-                                   "limitations say so", name, e.get("why") or "no reason recorded")
+                    self._log.info("[implement] a second version of %s could not be compared with the first (%s); the paper "
+                                   "says so", name, e.get("why") or "no reason recorded")
                 elif status == _second_impl.SKIPPED:
                     self._log.info("[implement] %s was not compared with a second version: %s", name, e.get("why") or "skipped")
             return self._package_snapshot() != before
@@ -3738,7 +3738,7 @@ class CodeStageMixin:
             if failures and all(str(f.get("id")) in held and f.get("status") == _equation_tests.MISMATCH for f in failures):
                 break  # the study already goes on with these; nothing is repaired or asked about them again
             # The test could not judge it (one value for outputs returned by name): not tested before the run, said so in the
-            # record and the limitations; never a failure that stops the study (FI's tool, not the code, fell short).
+            # record and the paper; never a failure that stops the study (FI's tool, not the code, fell short).
             shape = [str(r.get("id")) for r in results if r.get("status") == _equation_tests.OUTPUTS]
             for eid in shape:
                 note = _equation_tests.cannot_judge_note(eid)
@@ -3841,8 +3841,8 @@ class CodeStageMixin:
         reads an equation's text only when it defines one name). The code is repaired as before (the whole script, up to
         ``engine.exec_reflect_max_iterations`` times, each repair after one failed run of this gate). Only when those repairs
         are spent and the plan, asked about the example, gave no new one, the study goes on with the equation **not
-        confirmed**: the record says so (``unconfirmed``, and a ``not_tested`` sentence that QUALITY.md and the paper's
-        Limitations repeat) and the quantities of the plan that the equation's function may reach are listed in the quality report
+        confirmed**: the record says so (``unconfirmed``, and a ``not_tested`` sentence that QUALITY.md and the paper
+        repeat) and the quantities of the plan that the equation's function may reach are listed in the quality report
         (:func:`core.equation_tests.unconfirmed_marks`). Never so for an example that FI computed
         from the equation as written and found equal to the example (the code is wrong), an example the plan reworked (two
         derivations of the plan disagree with the code), or a failure that is not a wrong number (the function cannot be
@@ -4296,7 +4296,7 @@ class CodeStageMixin:
         """Write down, before the study runs, that FI's repairs of the code ended with a problem that stands, what the
         problem rests on (``source``, :mod:`core.stop_power`) and which check found it (``check``). One FI measured, or that
         two sources agree on, ends the run step in the honest stop (no paper) without running the script. One that rests
-        on FI's reading of the code is kept for QUALITY.md and the paper's limitations, and the quest goes on. A reading
+        on FI's reading of the code is kept for QUALITY.md and the paper, and the quest goes on. A reading
         never replaces a measured problem of the same text. Nobody is asked to change code."""
         problems = self._cannot_repair_problems()
         same = next((p for p in problems if p.get("text") == text), None)
@@ -4631,12 +4631,12 @@ class CodeStageMixin:
                                                                  _metric_spec.proportion_ids(protocol), protocol)
                 words = _evidence.precision_per_setting_words(per_setting) if per_setting else ""
                 if words:
-                    return (f"{words[0].upper()}{words[1:]}. Say so in the limitations and do not claim a precision the "
+                    return (f"{words[0].upper()}{words[1:]}. Say so in the discussion and do not claim a precision the "
                             f"trials do not give.")
             return ""
         return (
             f"The protocol's target 95% half-width of ±{float(target):g} was not reached for {len(missed)} of the "
-            f"quantities it is on: {', '.join(missed[:6])}. Say so in the limitations and do not claim a precision the "
+            f"quantities it is on: {', '.join(missed[:6])}. Say so in the discussion and do not claim a precision the "
             f"trials do not give."
         )
 
@@ -4908,7 +4908,7 @@ class CodeStageMixin:
         while True:
             protocol = self._protocol_block(state) or protocol  # a plan edit, or the oracle declared just now
             # A check whose measure FI cannot read has no number whatever the code does: it is the plan's to fix, so it is
-            # not run, never sent to a repair of the code, and said in the record (and so in the paper's limitations). Only
+            # not run, never sent to a repair of the code, and said in the record (and so in the paper). Only
             # where FI computes the measures (the trial contract): a one-script study's oracle() reports each check itself.
             oracles, left = (_oracle.computable(_oracle.declared(protocol)) if getattr(self, "_trial_mode", False)
                              else (_oracle.declared(protocol), {}))
