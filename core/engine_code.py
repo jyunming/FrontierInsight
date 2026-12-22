@@ -5446,8 +5446,11 @@ class CodeStageMixin:
         """``name==version`` of every distribution the interpreter ``py`` has installed (importlib.metadata, no pip, no
         version-control probe), sorted; ``None`` when it cannot be listed."""
         # The first distribution of a name on sys.path is the one imported (as pip lists it); an editable or direct
-        # install is written as pip would (``name @ url``) and marked, since its version alone cannot bring it back.
-        code = ("import importlib.metadata as m, json\n"
+        # install is written as pip would (``name @ url``) and marked, since its version alone cannot bring it back. An
+        # older kind of editable install, or a source folder on the path, records no url: it is told by where it lies.
+        # The folder FI was started in is on the path of a ``-c`` run and is no install: what lies there is left out.
+        code = ("import importlib.metadata as m, json, pathlib, sys\n"
+                "sys.path[:] = [p for p in sys.path if p]\n"
                 "rows = {}\n"
                 "for d in m.distributions():\n"
                 "    n = (d.metadata['Name'] or '').strip()\n"
@@ -5461,6 +5464,8 @@ class CodeStageMixin:
                 "    if isinstance(u, dict) and u.get('url'):\n"
                 "        ed = (u.get('dir_info') or {}).get('editable')\n"
                 "        line = f\"{n} @ {u['url']}\" + (' (editable)' if ed else '')\n"
+                "    elif not {'site-packages', 'dist-packages'} & set(pathlib.Path(d.locate_file('')).resolve().parts):\n"
+                "        line = f\"{n} @ {pathlib.Path(d.locate_file('')).resolve().as_uri()} (editable)\"\n"
                 "    rows[n] = line\n"
                 "print('\\n'.join(sorted(rows.values())))\n")
         try:

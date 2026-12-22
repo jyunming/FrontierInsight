@@ -45,12 +45,17 @@ async def test_a_timed_out_pip_freeze_stops_with_everything_it_started(
     quest_root = tmp_path / "quest"
     quest_root.mkdir()
     checks: list[str] = []
+
+    async def no_list(_py: object) -> None:
+        return None
+
     fake_engine = SimpleNamespace(
         quest_root=quest_root,
         config=SimpleNamespace(execution=SimpleNamespace(
             sandbox="venv", shared_interpreter=False, system_site_packages=False)),
         executor=SimpleNamespace(python_path=lambda _root: Path(sys.executable)),
         _audit_check=lambda kind, *a, **k: checks.append(kind),
+        _installed_distributions=no_list,
     )
     started = time.monotonic()
     await engine_mod.Engine._record_environment(fake_engine, stage="after installing the packages")
