@@ -792,6 +792,36 @@ async def test_the_next_round_is_told_which_files_were_left_out(quest: Path, tmp
     assert "did not carry these files" not in standin.calls()[-1]["prompt"]
 
 
+async def test_a_helper_script_that_opens_a_path_beside_code_is_left_out_and_the_round_is_kept(
+        quest: Path, tmp_path: Path, standin) -> None:
+    """Old code: twenty minutes of a study's finished code were thrown away because a scratch script the agent had
+    written for itself read ``../experiment.py``."""
+    standin.plan([{"write": "simulate.py", "text": GOOD_SIM},
+                  {"write": "scratch_look.py", "text": "print(open('../experiment.py').read())\n"}])
+    coder = ac.AgentCoder(quest, _host(tmp_path, standin), max_fixes=2, timeout_s=60, startup=[])
+    res = await coder.write("task")
+    assert res.ok and not res.cheats and "simulate.py" in res.copied and res.left_out == ["scratch_look.py"]
+    assert not (quest / "code" / "scratch_look.py").exists()
+    standin.plan([])
+    await coder.continue_("go on")
+    prompt = standin.calls()[-1]["prompt"]
+    assert "code/scratch_look.py: a helper script that opens a path outside code/" in prompt
+    assert "cannot read their type" not in prompt
+
+
+@pytest.mark.parametrize("helper, sim", [
+    ("print(open('../experiment.py').read())\n", GOOD_SIM + "import scratch_look\n"),  # the study uses it
+    ("print(open('../../quest/plan.md').read())\n", GOOD_SIM),                           # further than one step
+    ("import os\nprint(open(os.path.join('..', '..', 'plan.md')).read())\n", GOOD_SIM),
+    ("print(open('../.fi/oracle_values.json').read())\n", GOOD_SIM),                     # FI's own check values
+])
+async def test_a_helper_script_that_is_used_or_reaches_further_still_drops_the_round(
+        quest: Path, tmp_path: Path, standin, helper: str, sim: str) -> None:
+    standin.plan([{"write": "simulate.py", "text": sim}, {"write": "scratch_look.py", "text": helper}])
+    res = await ac.AgentCoder(quest, _host(tmp_path, standin), timeout_s=60, startup=[]).write("task")
+    assert not res.ok and res.copied == [] and res.cheats
+
+
 async def test_a_real_reach_outside_still_drops_the_round_beside_a_file_fi_cannot_read(
         quest: Path, tmp_path: Path, standin, caplog) -> None:
     """The known positive: the same round with code that opens a path climbing out of its folder is still not kept, and
