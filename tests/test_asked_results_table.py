@@ -427,3 +427,165 @@ def test_a_row_of_a_declared_largest_names_the_point_of_its_at_least_value_where
                    "candidates judged together over the settings; from the candidate at temperature = 300, material = B (the "
                    "best design found), which gives 0.6000; 2 of the 4 candidates are not shown to fall below 0.5910), some "
                    "candidates at the starting design |"), row
+
+
+# ---- a topic that compares the values of a setting: they are set side by side ------------------------------------------
+
+COMPARING = {**REQ, "factors": [{"name": "kind of coating", "main": True, "compared": True}]}
+COATED = {
+    "grid": {"coating": ["wax", "resin"], "depth": [1, 2]},
+    "metrics": [{"id": "decay_rate", "label": "Decay rate", "role": "result"},
+                {"id": "peak_load", "label": "Peak load (N)", "role": "result"},
+                {"id": "always_same", "label": "Colour number", "role": "result"},
+                {"id": "drift", "label": "Drift of the integrator", "role": "diagnostic"}],
+    "topic_map": [{"item": "Q1", "by": "metric:decay_rate"}, {"item": "F1", "by": "setting:coating"}],
+}
+
+
+def _coated(rate=lambda c, d: {"wax": 1.0, "resin": 4.0}[c] + d, wide: bool = True) -> list[dict]:
+    def one(coating: str, depth: int) -> dict:
+        of = {"decay_rate": rate(coating, depth), "peak_load": {"wax": 20.0, "resin": 35.0}[coating], "always_same": 7.0,
+              "drift": 0.001 * depth}
+        return {"cell": {"coating": coating, "depth": depth}, "key": f"coating={coating},depth={depth}", "planned": 1, "ok": 1,
+                "failed": 0, "metrics": {k: {"values": [v], "trials": [0], "count": 1, "total": v, "non_finite": 0} for k, v in of.items()}}
+    return [one(c, d) for c in ("wax", "resin") for d in (1, 2)]
+
+
+def _compared(cells: list[dict], protocol: dict = COATED) -> str:
+    from core import asked_results as ar
+    from core import topic_requirements as tr
+
+    rec = pv.from_cells(cells, protocol)
+    asked = gc.asked_answers(COMPARING, protocol, rec.fillable())
+    return re.sub(r"<!--.*?-->", "", pv.fill(ar.table(rec, asked, protocol, list(tr.compared_axes(COMPARING, {}, protocol))), rec)[0])
+
+
+def test_the_values_the_topic_compares_stand_side_by_side(tmp_path):
+    text = _compared(_coated())
+    head, wax, resin = [ln for ln in text.splitlines() if ln.startswith("| ")]
+    assert "Decay rate" in head and "Peak load (N)" in head
+    assert wax.startswith("| wax | 2.000 to 3.000 | 20.00 |") and resin.startswith("| resin | 5.000 to 6.000 | 35.00 |")
+    assert "Colour number" not in text and "Drift" not in text  # the same at both, and a diagnostic
+    assert text.startswith("**Table {n}.** The results for each coating. A range is the smallest to the largest value")
+    assert "set out to determine" not in text  # the asked quantity is in the comparison, so it has no second row
+
+
+def test_a_quantity_the_comparison_does_not_give_keeps_its_row_in_a_second_table(tmp_path):
+    from core import asked_results as ar
+
+    rec = pv.from_cells(_coated(), COATED)
+    rec.answers["settling_limit"] = 12.3456
+    asked = [{"name": "decay rate", "metric": "decay_rate", "at": {}}, {"name": "settling limit", "metric": "settling_limit", "at": {}}]
+    block = ar.table(rec, asked, COATED, ["coating"])
+    text = ar.numbered(block, "**Table 1.** Settings.\n\nx\n", 30)
+    assert text.index("**Table 2.** The results for each coating.") < text.index("**Table 3.** The quantities the study set out")
+    assert "settling_limit" in text.split("**Table 3.**")[1] and "{n" not in text
+    # a number a later caption holds is not used twice
+    later = ar.numbered(block, "x\n**Table 2.** Later.\n", 0)
+    assert "**Table 3.**" in later and "**Table 4.**" in later
+
+
+def test_a_margin_is_said_in_the_caption(tmp_path):
+    cells = _coated(rate=lambda c, d: 1.0)
+    for c in cells:
+        c["metrics"]["decay_rate"].update(values=[1.0, 1.2, 0.9, 1.1], trials=[0, 1, 2, 3], count=4, total=4.2)
+        c.update(planned=4, ok=4)
+    text = _compared(cells)
+    assert "\u00b1" in next(ln for ln in text.splitlines() if ln.startswith("| wax"))
+    assert "is the half-width of the 95% confidence interval." in text.splitlines()[0]
+
+
+def _one(coating: str, depth: int, *rates: float) -> dict:
+    return {"cell": {"coating": coating, "depth": depth}, "key": f"coating={coating},depth={depth}", "planned": len(rates),
+            "ok": len(rates), "failed": 0, "metrics": {"decay_rate": {
+                "values": list(rates), "trials": list(range(len(rates))), "count": len(rates), "total": sum(rates), "non_finite": 0}}}
+
+
+def test_a_value_run_at_fewer_other_settings_gets_its_range_never_a_mean_of_them(tmp_path):
+    cells = [_one("wax", 1, 1.0, 1.1), _one("wax", 2, 3.0, 3.1), *(_one("resin", d, 4.0 * d, 4.0 * d + 0.1) for d in (1, 2, 3))]
+    text = _compared(cells)
+    assert "| wax | 1.050 to 3.050 |" in text and "| resin | 4.050 to 12.05 |" in text
+
+
+def test_a_value_a_key_cannot_name_leaves_the_table_of_one_row_per_quantity(tmp_path):
+    cells = [_one(c, 1, r, r) for c, r in (("alloy, 6061", 1.0), ("copper", 2.0), ("iron", 3.0))]
+    text = _compared(cells)
+    assert "for each coating" not in text and "copper" not in text  # never "each" with one of them missing
+
+
+def test_a_quantity_that_changes_along_another_setting_alone_keeps_a_row_for_each_of_its_values(tmp_path):
+    from core import asked_results as ar
+
+    cells = _coated(rate=lambda c, d: 10.0 * d)  # the same for both coatings; the peak load differs between them
+    for c in cells:
+        c["metrics"]["decay_rate"].update(values=[c["cell"]["depth"] * 10.0, c["cell"]["depth"] * 10.0 + 0.1], trials=[0, 1], count=2)
+    rec = pv.from_cells(cells, COATED)
+    asked = [{"name": "decay rate", "metric": "decay_rate", "at": {}}]
+    text = ar.table(rec, asked, COATED, ["coating"])
+    assert "for each coating" in text and "| depth = 1 |" in text and "| depth = 2 |" in text
+
+
+def test_rounding_noise_is_no_range(tmp_path):
+    cells = [_one("wax", 1, 0.3), _one("wax", 2, 0.1 + 0.2), _one("resin", 1, 0.5), _one("resin", 2, 0.5)]
+    assert " to " not in _compared(cells).split("|---")[1]
+
+
+def test_no_comparison_when_nothing_differs_or_the_study_searches_for_a_best_design(tmp_path):
+    from core import asked_results as ar
+
+    same = _coated(rate=lambda c, d: float(d))
+    for c in same:
+        c["metrics"]["peak_load"]["values"] = [1.0]
+        c["metrics"]["peak_load"]["total"] = 1.0
+    assert "for each coating" not in _compared(same)
+    rec = pv.from_cells(_coated(), COATED)
+    asked = [{"name": "decay rate", "metric": "decay_rate", "at": {}}]
+    assert "for each" not in ar.table(rec, asked, {**COATED, "optimisation": {"variables": {}}}, ["coating"])
+    assert "for each" not in ar.table(rec, asked, COATED, [])  # the topic compares nothing
+
+
+def test_a_quantity_asked_at_one_of_the_values_is_in_the_comparison_and_at_another_setting_is_not(tmp_path):
+    from core import asked_results as ar
+
+    rec = pv.from_cells(_coated(), COATED)
+    here = [{"name": "decay rate", "metric": "decay_rate", "at": {}}, {"name": "load of wax", "metric": "peak_load", "at": {"coating": "wax"}}]
+    assert "set out to determine" not in ar.table(rec, here, COATED, ["coating"])
+    deep = [here[0], {"name": "decay rate, deep", "metric": "decay_rate", "at": {"coating": "wax", "depth": 2}}]
+    assert "set out to determine" in ar.table(rec, deep, COATED, ["coating"])
+
+
+def test_values_that_print_as_one_number_are_that_number_in_a_study_without_random_draws(tmp_path):
+    """1.0 and 1.0000001 differ, so no mean over them is given; they are one number as the paper writes them, not a gap."""
+    from core import asked_results as ar
+
+    cells = [_one("wax", 1, 1.0), _one("wax", 2, 1.0000001), _one("resin", 1, 5.0), _one("resin", 2, 6.0)]
+    rec = pv.from_cells(cells, COATED)
+    rec.drew = False
+    text = _rendered(rec, ar.table(rec, [{"name": "decay rate", "metric": "decay_rate", "at": {}}], COATED, ["coating"]))
+    assert "| wax | 1.000 |" in text and "| resin | 5.000 to 6.000 |" in text
+
+
+def test_a_setting_run_without_one_of_the_axes_is_one_of_the_settings_of_the_range(tmp_path):
+    cells = [_one("wax", 1, 1.0, 1.1), _one("wax", 2, 3.0, 3.1), _one("resin", 1, 4.0, 4.1), _one("resin", 2, 8.0, 8.1)]
+    for c in cells[1:]:
+        c["cell"]["speed"], c["key"] = 5, c["key"] + ",speed=5"  # the first ran without a speed
+    text = _compared(cells)
+    assert "| wax | 1.050 to 3.050 |" in text and "| resin | 4.050 to 8.050 |" in text
+
+
+def test_the_one_setting_that_gave_a_number_says_so(tmp_path):
+    cells = [_one("wax", 1, 1.0, 1.1), _one("wax", 2, float("nan"), float("nan")), _one("resin", 1, 4.0, 4.1), _one("resin", 2, 8.0, 8.1)]
+    cells[1]["metrics"]["decay_rate"].update(values=[], trials=[], count=0, total=0.0, non_finite=2)
+    assert "| wax | 1.050 (1 of 2 settings) |" in _compared(cells)
+
+
+def test_a_setting_without_an_axis_is_said_to_have_none_of_it(tmp_path):
+    cells = [_one("wax", 1, 5.0, 5.1), _one("wax", 2, 3.0, 3.1), _one("resin", 1, 1.0, 1.1), _one("resin", 2, 2.0, 2.1)]
+    for c in cells[1:]:
+        c["cell"]["speed"], c["key"] = 5, c["key"] + ",speed=5"
+    rec = pv.from_cells(cells, COATED)
+    key = "{{v:decay_rate @ coating=each, depth=each, speed=each | %s}}"
+    assert pv.resolve(key % "argmax", rec).text == "at coating = wax, depth = 1, no speed"
+    cells[0]["metrics"]["decay_rate"].update(values=[], trials=[], count=0, total=0.0, non_finite=2)
+    text = pv.resolve(key % "range", pv.from_cells(cells, COATED)).text
+    assert text.endswith("(no number at coating = wax, depth = 1, no speed)"), text
