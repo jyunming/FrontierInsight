@@ -5254,6 +5254,7 @@ class CodeStageMixin:
             settled = (self._oracle_challenges.get(str(c.get("name") or "")) or {}).get("outcome") or {}
             if settled.get("outcome") == "unsettled":
                 c["disagreement"] = settled["text"]
+            self._keep_computed(c, oracles, attempts)
         status = ("ok" if not found else "warned" if self.config.engine.oracle_check == "warn"
                   else _accepted.WENT_ON if went_on else "stopped")
         proposed = list(self._oracle_proposals.values())

@@ -895,7 +895,11 @@ class _Tuple(list):
 
 
 class _Other(str):
-    """A result of a type the script could not carry; two of the same type name are taken as equal."""
+    """A result of a type the script could not carry (an object, a function): its type name, never a value to compare."""
+
+
+class _Uncompared(str):
+    """In the list of what was not compared: a result that both versions return, one of them as a :class:`_Other`."""
 
 
 def _close(a: float, b: float, rel: float, abs_tol: float = 0.0) -> bool:
@@ -981,6 +985,11 @@ def compare_shared(a: Any, b: Any, rel: float = REL, path: str = "", abs_tol: fl
             notes += cnotes
             missing += cmiss
         return n, differs, notes, missing
+    if isinstance(a, _Other) or isinstance(b, _Other):
+        # An object or a function says nothing of the numbers in it: neither its type's name against another's (an image
+        # object against a function that gives the image was read as two results) nor the same name twice.
+        kind = a if isinstance(a, _Other) else b
+        return 0, False, [], [_Uncompared(f"{path or 'the result'} (an object of type {kind})")]
     return 1, not same(a, b, rel, abs_tol), [], []
 
 
@@ -1068,7 +1077,11 @@ def judge_rows(rows: list[dict[str, Any]], inputs: list[dict[str, Any]], rel: fl
     out: dict[str, Any] = {"status": status, "compared": compared - unshared, "excluded": excluded, "disagreements": bad}
     if notes:
         out["shape_notes"] = notes[:3]
-    if status == UNCONFIRMED and missing:
+    opaque = [m for m in missing if isinstance(m, _Uncompared)]
+    if status == UNCONFIRMED and opaque and len(opaque) == len(missing):
+        out["why"] = f"FI cannot compare {', '.join(opaque[:3])}: it holds no number or text to set side by side"
+    elif status == UNCONFIRMED and missing:
+        missing = [m for m in missing if not isinstance(m, _Uncompared)]
         out["why"] = f"the second version does not return {', '.join(missing[:3])}, so that was not compared"
     elif status == UNCONFIRMED and unshared:
         out["why"] = "the two versions return no value in common to compare"

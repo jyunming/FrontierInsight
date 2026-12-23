@@ -366,6 +366,28 @@ def conditions_text(check: dict[str, Any]) -> str:
     return "; ".join(parts)
 
 
+def computed_words(entry: dict[str, Any]) -> str:
+    """What the number a second script computed from the study's own equations says of a failed check (``computed``,
+    :func:`core.oracle_challenge.separate_computation`), as a clause, or ``""`` when there is none or it cannot tell the run
+    from the expected value: which of the two it agrees with, so a wrong expected value is not read as a fault of the
+    simulation. The check stays failed and unconfirmed either way."""
+    from . import oracle_check as _oracle
+
+    found = entry.get("computed")
+    if not isinstance(found, dict) or found.get("value") is None or found.get("agrees_with") == "both":
+        return ""
+    said = ("a second script, which computes the number directly from the study's equations, gives "
+            f"{_oracle.fmt_digits(found['value'])}")
+    side = found.get("agrees_with")
+    if side == "simulation" and found.get("by_form"):
+        return f"{said}, as the run does"
+    if side == "simulation":
+        return f"{said}, as the run does, so the expected value the plan worked out is likely the wrong one"
+    if side == "plan":
+        return f"{said}, as the plan expects, so the simulation is likely wrong in this case"
+    return f"{said}, which agrees with neither the run nor the expected value"
+
+
 def gap(entry: dict[str, Any]) -> str:
     """The evidence's sentence for one failed check the quest went on with."""
     name = str(entry.get("name") or "")
@@ -392,8 +414,9 @@ def gap(entry: dict[str, Any]) -> str:
                 f"construction of the known value '{entry['source_construction']}' (the check '{name}': {how}), so the "
                 f"study's model may not be the source's; it is marked {UNCONFIRMED}")
     if entry.get("by") == AUTOMATIC:
+        computed = computed_words(entry)
         return (f"FI went on by itself although the known-answer check '{name}' failed ({how}); "
-                f"it is marked {UNCONFIRMED}")
+                + (f"{computed}; " if computed else "") + f"it is marked {UNCONFIRMED}")
     return f"{entry.get('by')} chose to go on although the known-answer check '{name}' failed ({how})"
 
 

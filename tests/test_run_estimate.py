@@ -1155,3 +1155,11 @@ def test_a_growing_results_file_is_read_on_and_another_file_under_its_name_from_
     assert rows.sweep().trials(a) == 0 and rows.trials(b) == 6
     path.unlink()
     assert rows.sweep().trials(b) == 0
+
+
+def test_a_results_file_that_could_not_be_opened_is_asked_for_again_by_the_next_setting(tmp_path: Path) -> None:
+    a, b = {"out": "g.jsonl", "nonce": "a"}, {"out": "g.jsonl", "nonce": "b"}
+    rows = trial_runner.RowLines(tmp_path).sweep()
+    assert rows.trials(a) == 0
+    (tmp_path / "g.jsonl").write_text(_row("a", 0) + _row("b", 0), encoding="utf-8")
+    assert rows.trials(b) == 1 and rows.trials(a) == 1

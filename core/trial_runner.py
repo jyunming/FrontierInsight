@@ -961,8 +961,9 @@ class RowLines:
                         index.setdefault(found.group(1).decode("utf-8", "replace"), []).append((at, end, b'"status"' in line))
                     head = head or line[:200]
                     at = end
-        except OSError:
+        except OSError:  # not there yet, or held by another program: the next setting asks again
             self._files.pop(out, None)
+            self._now.discard(out)
             return {}
         self._files[out] = (at, head, index)
         return index

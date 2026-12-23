@@ -535,6 +535,50 @@ async def test_a_referee_whose_answer_could_only_be_said_is_not_asked_on_the_stu
     assert "points_to" not in triage[0], "not asked points to neither side"
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("number, side", [(0.5, "simulation"), (1.0, "plan"), (0.75, "neither")])
+async def test_a_check_the_gate_had_no_time_to_compute_is_computed_after_the_run_and_the_paper_says_which_side_it_agrees_with(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, number: float, side: str,
+) -> None:
+    """A stored study's plan worked an expected value out from a wrong formula; its simulation was right. The gate did not
+    compute the number from the definitions (its time would have been the run's), so the study said its simulation
+    had failed the check. After the run the time is there: the record and the paper say which side the number agrees with."""
+    from core import paper_facts
+
+    calls: list[str] = []
+    monkeypatch.setattr("core.engine.LLMClient.chat", _referee_fake(calls, number))
+    monkeypatch.setattr(Engine, "_run_time_counted", lambda self, spend_s=0.0: True)
+    engine = Engine(_referee_cfg(tmp_path, referee="model-a", oracle_repair_attempts=1))
+    await engine.run()
+    record = _record(engine)
+    assert record["status"] == "went_on_failing", "the check is still not passed"
+    assert calls.count("Numeric") == 1, "once, after the run"
+    (entry,) = record["went_on"]
+    assert entry["computed"]["agrees_with"] == side and entry["computed"]["same_model"] is True
+    triage = [t for a in record["attempts"] for t in a.get("triage") or [] if t.get("kind") == "referee"]
+    assert [t["outcome"] for t in triage] == ["after_run"]
+    ((_key, _name, said),) = paper_facts.known_answer_items(engine.quest_root)
+    assert "did not pass" in said and "not validated against it" in said
+    words = {"simulation": "the expected value the plan worked out is likely the wrong one",
+             "plan": "the simulation is likely wrong in this case", "neither": "agrees with neither"}
+    assert [k for k, w in words.items() if w in said] == [side]
+    assert words[side] in record["summary"]
+
+
+@pytest.mark.asyncio
+async def test_with_no_time_left_after_the_run_the_failed_check_is_not_computed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[str] = []
+    monkeypatch.setattr("core.engine.LLMClient.chat", _referee_fake(calls, 0.5))
+    monkeypatch.setattr(Engine, "_run_time_counted", lambda self, spend_s=0.0: True)
+    monkeypatch.setattr(Engine, "_time_room_s", lambda self: 5.0)
+    engine = Engine(_referee_cfg(tmp_path, referee="model-a", oracle_repair_attempts=1))
+    await engine.run()
+    record = _record(engine)
+    assert calls.count("Numeric") == 0 and "computed" not in record["went_on"][0]
+
+
 def _check_named(name: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     return [{**_WORKED, "name": name}], [{"name": name, "value": 0.5, "passed_by_engine": False}]
 

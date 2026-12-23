@@ -670,6 +670,8 @@ def known_answer_items(root: Path) -> list[tuple[str, str, str]]:
     could not decide it, or the simulation and the plan's own working of the known value disagree; an entry with no name:
     no check could be judged). The writer is told the same, but whether the paper says it never rests on the writer. More
     than :data:`_MAX_SETTING_ITEMS` are one item; the line the Limitations keep counts the checks, not the items."""
+    from . import accepted_checks as _accepted
+
     entries = went_on_checks(root)
     if not entries:
         return []
@@ -716,7 +718,8 @@ def known_answer_items(root: Path) -> list[tuple[str, str, str]]:
             said = f"{lead} could not be run on its case"
         else:
             kinds.append("did not pass")
-            said = f"{lead} did not pass ({gave})"
+            computed = _accepted.computed_words(e)
+            said = f"{lead} did not pass ({gave})" + (f"; {computed}" if computed else "")
         out.append((name, f"known-answer check {name}", _sentence(f"{said}; the results are not validated against it")))
     if len(out) > _MAX_SETTING_ITEMS:
         listed = "; ".join(f'"{words.get(k) or k}"' for k, _n, _s in out)

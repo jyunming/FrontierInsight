@@ -393,15 +393,19 @@ def _covers(values: list[Any], factor: dict[str, Any]) -> str | None:
         have = {" ".join(str(v).lower().split()) for v in values if isinstance(v, str)}
         if not have:
             return None  # numbers standing for named levels: a reader judges them
-        have_tokens = [_tokens(h) for h in have]
-        missing = [w for w in wanted if not any(_tokens(w) <= t or t <= _tokens(w) for t in have_tokens if t)]
+
+        def named(w: Any, h: str) -> bool:
+            # A level of words that say nothing by themselves ("with", "without") is that level only as written.
+            mine, its = _tokens(w), _tokens(h)
+            return " ".join(str(w).lower().split()) == h or bool(mine and its and (mine <= its or its <= mine))
+
+        missing = [w for w in wanted if not any(named(w, h) for h in have)]
         if not missing:
             return ""
         # A name cannot tell an abbreviation from another level (``bh`` for Benjamini-Hochberg, ``holm`` for nothing the topic
         # states): it is a gap here only when no value is left over that could stand for the missing level, and otherwise a
         # reader judges (the values left over are shown to it with the settings).
-        spare = [h for h, t in zip(have, have_tokens)
-                 if not any(t and (_tokens(w) <= t or t <= _tokens(w)) for w in wanted)]
+        spare = [h for h in have if not any(named(w, h) for w in wanted)]
         if len(spare) >= len(missing):
             return None
         return (f"the levels {', '.join(str(m) for m in missing[:6])} are not among its settings"
