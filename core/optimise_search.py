@@ -3565,6 +3565,28 @@ def settings_once(grid, order):
     return out
 
 
+def own_settings(grid):
+    """``{sub-study: [setting indexes]}`` of a :class:`StudyGrid`: the settings no other of its sub-studies has. What a run
+    computes can depend on which sub-study asks for the setting, so a setting two share says nothing of the rest of either."""
+    each = [set(itertools.product(*_axis_choices(grid, sub))) for sub in getattr(grid, "sub_studies", None) or []]
+    count = {}
+    for picked in itertools.chain.from_iterable(each):
+        count[picked] = count.get(picked, 0) + 1
+    return {k: sorted(p for p in one if count[p] == 1) for k, one in enumerate(each)}
+
+
+def parts_with(grid, at):
+    """The sub-studies of a :class:`StudyGrid` that have the setting ``at`` (:func:`index_of`)."""
+    return [k for k, sub in enumerate(getattr(grid, "sub_studies", None) or [])
+            if all(i in choices for i, choices in zip(at, _axis_choices(grid, sub)))]
+
+
+def index_of(grid, cell):
+    """A setting of the study as the index of its value on every axis (:func:`iter_grid_indexes`); ``None`` for an axis without
+    that value."""
+    return tuple(_value_index(values, cell.get(name)) for name, values in grid.items())
+
+
 def part_cells(grid):
     """``[(name, setting)]``: for each sub-study of a :class:`StudyGrid`, one real setting of it (every setting it varies at its
     middle value, every other at the value it holds), else ``[]``. A part can cost far more than another (what a run of it
@@ -3590,6 +3612,22 @@ def costly_part_cells(grid):
                        if isinstance(values[k], (int, float)) and not isinstance(values[k], bool)]
             picks.append(max(numbers)[1] if len(choices) > 1 and len(numbers) == len(choices) else choices[len(choices) // 2])
         out.append((sub.get("name") or f"sub-study {i}", {name: values[k] for (name, values), k in zip(grid.items(), picks)}))
+    return out
+
+
+def own_costly_cells(grid, timed=()):
+    """``[(sub-study, setting)]``: for each sub-study of a :class:`StudyGrid`, the setting only it has (:func:`own_settings`) that
+    looks the costliest: its numbers are the largest. Left out when it has no setting of its own, or when one that looks as
+    costly is among the settings ``timed`` anyway."""
+    names, out, given = list(grid), [], {index_of(grid, c) for c in timed}
+    for k, own in own_settings(grid).items():
+        varied = [i for i, choices in enumerate(_axis_choices(grid, grid.sub_studies[k])) if len(choices) > 1]
+        ranked = [(i, sorted(range(len(grid[names[i]])), key=grid[names[i]].__getitem__)) for i in varied
+                  if all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in grid[names[i]])]
+        size = {p: sum(order.index(p[i]) / len(order) for i, order in ranked) for p in own}
+        best = max(own, key=size.__getitem__, default=None)
+        if own and not any(p in given and size[p] >= size[best] for p in own):
+            out.append((k, {name: grid[name][i] for name, i in zip(names, best)}))
     return out
 
 

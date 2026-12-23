@@ -473,7 +473,24 @@ def estimate(grid: dict[str, list[Any]], runs: int, deterministic: bool, probes:
         # A setting two parts share runs once: it is counted in the dearer of them.
         dearest = sorted(range(len(sizes)), key=lambda k: -part_costs[k][2])
         once = _search.settings_once(grid, dearest) if cells <= ENUM_LIMIT else {k: size for k, (_n, size) in enumerate(sizes)}
-        seconds = max(seconds, sum(once[k] * cost for k, (_n, _size, cost) in enumerate(part_costs)))
+        # The settings only this part has are costed at the dearest one of them that was timed: a setting two parts share does
+        # the work of both, so it says nothing of the rest of either.
+        own = _search.own_settings(grid) if cells <= ENUM_LIMIT else {}
+        own_cost: dict[int, float] = {}
+        shared_cost: dict[int, float] = {}
+        for p in probes if own else []:
+            at = _search.index_of(grid, p.cell)
+            for k in _search.parts_with(grid, at):
+                held = own_cost if at in own[k] else shared_cost
+                held[k] = max(held.get(k, 0.0), p.seconds)
+        by_part = 0.0
+        for k, (name, size, cost) in enumerate(part_costs):
+            alone = len(own.get(k) or [])
+            mine, both = alone * own_cost.get(k, cost), shared_cost.get(k, cost)
+            by_part += mine + (once[k] - alone) * both
+            part_costs[k] = (name, size, (mine + (size - alone) * both) / max(1, size))  # what the plan is told a setting takes
+        # The per-setting reading stays the floor: it knows of a dear value no part's own timed setting has.
+        seconds = max(seconds, by_part)
         at_least = at_least or len(timed_parts) < len(sizes)
     once_s, once_axes = _once_cost(grid, probes, base, axes, staged)
     # a part of the study pays at least what its own timed setting paid the first time
@@ -691,8 +708,14 @@ async def measure(
     big = [(PART, k, cell) for k, (_name, cell) in enumerate(_search.costly_part_cells(grid))
            if cell != parts[k][2]]
     big += [(PART, k, cell) for k, cell in part_end_cells(grid, [c for _a, _k, c in cells + parts + big])]
+    # One setting that only this part has: the ones above can all be settings it shares with a dearer part (:func:`estimate`).
+    # Timed last: without it the part is costed at its dearest timed setting.
+    last: list[tuple[str | None, int | None, dict[str, Any]]] = []
+    if parts and cell_count(grid) <= ENUM_LIMIT:
+        given = [c for _a, _k, c in cells + parts + big]
+        last = [(PART, k, cell) for k, cell in _search.own_costly_cells(grid, given)]
     each = 1 if deterministic else max(1, int(runs))
-    for axis, index, cell in cells[:1] + parts + big + cells[1:]:
+    for axis, index, cell in cells[:1] + parts + big + cells[1:] + last:
         ok, why = await time_cell(axis, index, cell, longer_now=axis != PART)
         if not ok:
             return None, why
