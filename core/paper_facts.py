@@ -415,6 +415,14 @@ def required_items(quest_root: Path | str) -> list[Item]:
     by_reason: dict[str, list[str]] = {}
     for item in _analysis.not_computed(_read(root, _analysis.DERIVED_PATH.as_posix()) or {}):
         by_reason.setdefault(item["status"] if item["status"] in reasons else "other", []).append(item["id"])
+    from . import metric_spec as _metric_spec
+    from . import trial_checks as _trial_checks
+
+    aside = _trial_checks.set_aside(root)
+    declared = {str(m.get("id")) for m in _metric_spec.declared((_frozen.load(root) or {}).get("protocol")) if m.get("id")} if aside else set()
+    for q in [q for q in aside if q in declared]:
+        add(LEFT_OUT, q, _sentence(f"{_said(root, q)} is not reported: {aside[q]}"))
+    by_reason = {k: [q for q in qs if q not in aside] for k, qs in by_reason.items()}
     # One sentence for the quantities that failed for the same reason, naming each (a list of one line each repeated the
     # same words); a single one keeps its own sentence and item.
     for status, qs in by_reason.items():

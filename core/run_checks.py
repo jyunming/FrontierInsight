@@ -935,7 +935,9 @@ class RunChecksMixin:
             return set(_checks.left_out_by_record(self.quest_root))  # type: ignore[attr-defined]
         pilot = {str(d.get("metric")) for d in _estimate.read_pilot_record(self.quest_root).get("left_out") or []  # type: ignore[attr-defined]
                  if isinstance(d, dict) and d.get("metric")}
-        return set(typed) | self._result_check_keys() | pilot  # type: ignore[attr-defined]
+        from . import trial_checks as _trial_checks
+
+        return set(typed) | self._result_check_keys() | pilot | set(_trial_checks.set_aside(self.quest_root))  # type: ignore[attr-defined]
 
     def _without_typed_results(self, result_json: Any) -> Any:
         """``result_json`` without the left-out quantities and the per-trial lists FI's frame writes beside each of them

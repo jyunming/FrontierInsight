@@ -174,7 +174,8 @@ def takes_out(record: dict[str, Any], check: dict[str, Any]) -> bool:
 def left_out_by_record(quest_root: Path | str) -> dict[str, str]:
     """The quantities FI left out of the results, each with the check's own note: what the results check
     (``needs/RESULT_CHECK.json``) and the typed-number check (``needs/TYPED_RESULTS_CHECK.json``) wrote as
-    ``removed_quantities``, and the results the pilot left out as never a number (``.fi/pilot_check.json`` ``left_out``). The one place that names them; the analysis (core/run_checks.py) and the paper's values
+    ``removed_quantities``, the results the pilot left out as never a number (``.fi/pilot_check.json`` ``left_out``), and
+    an estimate that only serves to check the code (``.fi/trial_checks.json`` ``set_aside``). The one place that names them; the analysis (core/run_checks.py) and the paper's values
     (core/paper_values.py) both read it."""
     out: dict[str, str] = {}
     for name in (RECORD, TYPED_RECORD):
@@ -192,6 +193,10 @@ def left_out_by_record(quest_root: Path | str) -> dict[str, str]:
     for d in pilot.get("left_out") or []:
         if isinstance(d, dict) and d.get("metric"):
             out.setdefault(str(d["metric"]), str(d.get("says") or ""))
+    from . import trial_checks as _trial_checks
+
+    for name, why in _trial_checks.set_aside(quest_root).items():  # an estimate that only checks the code (core/trial_checks.py)
+        out.setdefault(name, why)
     return out
 
 
