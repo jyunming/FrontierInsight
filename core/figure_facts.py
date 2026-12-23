@@ -393,7 +393,12 @@ def series_drawn(record_panel: Any, lines_panel: Any, budget: int = _MAX_SERIES)
     span = abs(ylim[1] - ylim[0]) if isinstance(ylim, list) and len(ylim) == 2 and all(map(_num, ylim)) else None
     recorded = bool(isinstance(lines_panel, dict) and lines_panel.get("bars_recorded"))
     seen: set[str] = set()
-    for line in (lines_panel.get("lines") if isinstance(lines_panel, dict) else None) or []:
+    #: the entries whose marks FI found under no name of their own (a legend key; core/plot_style.py ``_fi_axes``)
+    keys = {_one(s.get("label"), 60) for s in (record_panel.get("series") if isinstance(record_panel, dict) else None) or []
+            if isinstance(s, dict) and s.get("shows") != "no points"}
+    lines = (lines_panel.get("lines") if isinstance(lines_panel, dict) else None) or []
+    keys -= {_one(x.get("label"), 60) for x in lines if isinstance(x, dict) and x.get("x")}  # drawn under its own name
+    for line in lines:
         if not isinstance(line, dict) or line.get("kind") != "data" or not isinstance(line.get("x"), list):
             continue
         label = _one(line.get("label"), 60)
@@ -405,7 +410,7 @@ def series_drawn(record_panel: Any, lines_panel: Any, budget: int = _MAX_SERIES)
         marked = str(line.get("marker") or "None").lower() not in _NO_MARKER
         word = _STYLE_WORDS.get(style, "")
         if n == 0:
-            how = "a legend entry with no data"
+            how = "drawn as separate marks" if label in keys else "a legend entry with no data"
         elif has_line and n == 2 and not marked:
             how = f"a straight {word + ' ' if word else ''}line of two points, no markers"
         elif has_line and marked:

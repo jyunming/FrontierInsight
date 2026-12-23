@@ -26,8 +26,9 @@ the analysis. This module builds, from FI's own records and with no model in bet
   PDF, :func:`csv_text` for every row, :func:`reference_section` / :func:`reference_section_latex` for the paragraph
   of reference values in Methods, :func:`paper_block` for the tables FI puts into the paper (``{{results_table}}``,
   core/paper_facts.py).
-* **What the writer gets** (:func:`writer_note`): the full trial table while it fits; otherwise these tables while they
-  fit; otherwise a slice (the first, middle and last value of each axis) with the file named; otherwise only the file.
+* **What the writer and the claim check get** (:func:`writer_note`): the full trial table while it fits; otherwise these
+  tables while they fit; otherwise every setting on one line with all its results (:func:`one_line_each`) while that
+  fits; otherwise a slice (the first, middle and last value of each axis) with the file named; otherwise only the file.
 """
 
 from __future__ import annotations
@@ -69,6 +70,9 @@ TALLY_MAX = 6
 #: The most of that note the claim check is given. ``writer_note`` caps its rows, not their width; the largest of 35
 #: delivered papers' notes was about 26,000 characters, under this.
 CLAIM_NOTE_MAX_CHARS = 40_000
+#: The most characters every setting on one line may take in that note (:func:`one_line_each`): it leaves room for the
+#: note's own sentences under :data:`CLAIM_NOTE_MAX_CHARS`.
+ONE_LINE_MAX_CHARS = 32_000
 
 
 # --- which grid axes the simulation reads ----------------------------------------------------------------------------
@@ -526,6 +530,9 @@ class Built:
     #: ``design_note`` in its count form (the settings at the starting design counted, pointing to the files' note): what
     #: the writer is given and what a table cut to fit the paper opens with, so the one list stands once.
     design_count: str = ""
+    #: The settings behind each row's ``setting`` label. A row's own fields (``n``, ``mean``, ...) take the place of a setting
+    #: of the same name, so a setting is read from here, never from the row.
+    where: dict[str, dict[str, Any]] = field(default_factory=dict)
 
 
 def _quantities(protocol: dict[str, Any] | None, values: list[str]) -> tuple[list[tuple[str, str]], list[str]]:
@@ -655,11 +662,14 @@ def build(summarised: list[dict[str, Any]], protocol: dict[str, Any] | None, fil
     all_levels = levels
     tables: list[Table] = []
     rows: list[dict[str, Any]] = []
+    where = {s.label: dict(s.setting) for s in found.settings}
     for value, metric in quantities:
         if extremes and value in extremes:
             table, extra = _extreme_table(value, extremes[value], protocol)
             tables.append(table)
             rows.extend(extra)
+            for key, g in (extremes[value].get("groups") or {}).items():
+                where.setdefault(str(key), dict(g.get("where") or {}))
             continue
         if extremes and _trial_table._reserved(extremes, value):
             continue  # its error, design record or selection value: read by FI's computation, no result of its own
@@ -784,7 +794,7 @@ def build(summarised: list[dict[str, Any]], protocol: dict[str, Any] | None, fil
         notes.append("The trials returned no value that varies, so there is nothing to tabulate.")
     parts = (protocol or {}).get("sub_studies") if isinstance(protocol, dict) else None
     return Built(found, computed, tables, notes, rows, diagnostics, [paper_notes.get(n, n) for n in notes],
-                 [p for p in parts if isinstance(p, dict)] if isinstance(parts, list) else [])
+                 [p for p in parts if isinstance(p, dict)] if isinstance(parts, list) else [], where=where)
 
 
 # --- renderings (pure) -------------------------------------------------------------------------------------------------
@@ -973,10 +983,84 @@ def _slice_by_part(t: Table, built: Built, kept: list[bool], more: str) -> Table
                  t.paper_caption + more if t.paper_caption else "", t.worked_out)
 
 
+def one_line_each(built: Built, max_chars: int | None = None) -> str:
+    """Every setting on one line with all its results side by side (mean and half-width of the 95% interval, rounded; the
+    reference beside it when there is one; a one-sided bound as the bound with its point): a table for each group of
+    settings that return the same results. Named once above it: its settings that do not vary, how many trials stand behind
+    each number, and each result none of them has a number for. Without the half-widths when it is longer than ``max_chars``
+    (default :data:`ONE_LINE_MAX_CHARS`) with them, and ``""`` when it is longer still. A slice of long tables left out most
+    settings, and a sentence about one of those was judged as not backed: the check wrote "not shown at that setting" of
+    a setting the study ran."""
+    limit = ONE_LINE_MAX_CHARS if max_chars is None else max_chars
+    by_setting: dict[str, dict[str, dict[str, Any]]] = {}
+    for r in built.rows:
+        by_setting.setdefault(str(r.get("setting") or ""), {})[str(r.get("value") or "")] = r
+    where = {key: built.where.get(key, {}) for key in by_setting}
+    axes = list(dict.fromkeys(k for s in built.distinct.settings for k in s.setting))
+    axes += [k for k in dict.fromkeys(k for w in where.values() for k in w) if k not in axes]
+    groups: dict[tuple[str, ...], list[str]] = {}
+    for key, values in by_setting.items():
+        groups.setdefault(tuple(values), []).append(key)
+
+    def number(v: Any) -> bool:
+        return isinstance(v, (int, float)) and math.isfinite(v)
+
+    def cell(r: dict[str, Any], width: bool) -> str:
+        mean, lower, upper = r.get("mean"), r.get("ci_lower"), r.get("ci_upper")
+        if not number(mean) or r.get("status"):
+            return str(r.get("status") or "no value")
+        text = _sig(mean, 3)
+        if number(lower) != number(upper):  # largest or smallest over candidates: one side holds, the point was picked
+            return f"≥{_sig(lower, 3)} (point {text})" if number(lower) else f"≤{_sig(upper, 3)} (point {text})"
+        if width and number(lower):
+            text += f"±{_sig(max(mean - lower, upper - mean, 0.0), 1)}"
+        reference, said = r.get("reference"), str(r.get("comparison") or "")
+        if not number(reference):
+            return text
+        # what is as expected goes without saying; a value apart from its reference, or one nothing can be said of, does not
+        said = "" if said in ("agrees", "within bound") else f", {said}"
+        side = {"bound": "≤", "lower_bound": "≥"}.get(str(r.get("reference_kind") or ""), "")
+        return f"{text} (ref {side}{_sig(reference, 3)}{said})"
+
+    def at(key: str, axis: str) -> str:
+        return _axis_text(where[key][axis]) if axis in where[key] else "–"
+
+    def text(width: bool) -> str:
+        parts = []
+        for given, keys in groups.items():
+            with_number = [v for v in given if any(number(by_setting[k][v].get("mean")) for k in keys)]
+            values = with_number or list(given)
+            vary = [a for a in axes if len({at(k, a) for k in keys}) > 1]
+            held = [f"{a}={at(keys[0], a)}" for a in axes if a not in vary and a in where[keys[0]]]
+            runs = sorted({int(r["n"]) for k in keys for v in with_number for r in (by_setting[k][v],)
+                           if number(r.get("n")) and number(r.get("mean"))})
+            head = f"{len(keys)} setting{'s' if len(keys) != 1 else ''}" + (f" at {', '.join(held)}" if held else "")
+            if runs:
+                head += (f"; {runs[0]}" + (f" to {runs[-1]}" if len(runs) > 1 else "") +
+                         f" trial{'s' if runs[-1] != 1 else ''} behind each number")
+            if none := [v for v in given if v not in values]:
+                head += f"; no value at any of them: {', '.join(none)}"
+            design = {k: " / ".join(dict.fromkeys(str(r[_optimise_search.DESIGN_FROM]) for r in by_setting[k].values()
+                                                  if r.get(_optimise_search.DESIGN_FROM))) for k in keys}
+            extra = ["design"] if len(set(design.values())) > 1 else []
+            lines = [head + ":", "|".join(_md_cell(c) for c in (*vary, *extra, *values))]
+            lines += ["|".join(_md_cell(c) for c in (*(at(k, a) for a in vary), *([design[k] or "–"] if extra else []),
+                                                     *(cell(by_setting[k][v], width) for v in values))) for k in keys]
+            parts.append("\n".join(lines))
+        return "\n\n".join(parts)
+
+    for width in (True, False):
+        whole = text(width)
+        if whole and len(whole) <= limit:
+            return whole
+    return ""
+
+
 def writer_note(trial_rows: list[dict[str, Any]], built: Built | None, cap: int | None = None) -> str:
     """What the writer is given of FI's tables: the full trial table while it has at most ``cap`` rows (default
-    :data:`core.trial_table.WRITER_MAX_ROWS`); otherwise the per-setting tables while they fit; otherwise their slice at
-    the first, middle and last value of each setting, naming the file with every row; otherwise only the file."""
+    :data:`core.trial_table.WRITER_MAX_ROWS`); otherwise the per-setting tables while they fit; otherwise every
+    setting on one line (:func:`one_line_each`) while that fits; otherwise the tables' slice at the first, middle and last
+    value of each setting, naming the file with every row; otherwise only the file."""
     cap = _trial_table.WRITER_MAX_ROWS if cap is None else cap
     if trial_rows and len(trial_rows) <= cap:
         lead = _counted(built, [built.design_note])[0] + "\n\n" if built is not None and built.design_note else ""
@@ -986,14 +1070,22 @@ def writer_note(trial_rows: list[dict[str, Any]], built: Built | None, cap: int 
         return lead + _trial_table.write_note(trial_rows) + "".join("\n\n" + markdown(t) for t in worked)
     if built is None or not built.tables:
         return ""
-    head = (f"FI's tables of every setting the study computed ({built.distinct.n_settings} distinct settings; "
-            "also in paper/results_by_setting.md, every number in paper/results_by_setting.csv). Each value is the mean "
-            "± the half-width of its 95% interval; the reference is computed by FI from the frozen plan. Take a number "
-            "about these values from here rather than working it out again.")
+    first = (f"FI's tables of every setting the study computed ({built.distinct.n_settings} distinct settings; "
+             "also in paper/results_by_setting.md, every number in paper/results_by_setting.csv). ")
+    last = ("the reference is computed by FI from the frozen plan. Take a number about these values from here rather than "
+            "working it out again.")
+    head = f"{first}Each value is the mean ± the half-width of its 95% interval; {last}"
     extra = "\n".join(_counted(built, built.notes))
     total = sum(len(t.rows) for t in built.tables)
     if total <= cap:
         return head + ("\n\n" + extra if extra else "") + "\n\n" + "\n".join(markdown(t) for t in built.tables)
+    # the claim check is given this note cut at its own limit: the settings must fit under it with the sentences before them
+    if every := one_line_each(built, min(ONE_LINE_MAX_CHARS, CLAIM_NOTE_MAX_CHARS - len(head) - len(extra) - 500)):
+        each = ("Each value is the mean ± the larger side of its 95% interval" if "±" in every else
+                "Each value is the mean, without its interval (that is in the file)")
+        return (f"{first}Here every setting is on one line with all its results, rounded. {each}; {last} A value agrees with "
+                "its reference, or is within its limit (ref ≤ or ref ≥), unless it says otherwise." +
+                ("\n\n" + extra if extra else "") + "\n\n" + every)
     cut = _slice(built, cap)
     if 0 < sum(len(t.rows) for t in cut) <= cap:
         return (head + f" They have {total} rows, too many for this note, so here is a slice." +

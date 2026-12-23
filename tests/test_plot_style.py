@@ -830,6 +830,38 @@ def _recorded_axes(tmp_path, body: str) -> list[dict]:
     return json.loads((records / "f.json").read_text(encoding="utf-8"))["axes"]
 
 
+def test_a_legend_key_names_every_mark_in_its_colour_whatever_the_marks_shape(tmp_path) -> None:
+    """Two keys in one legend, colour for the recipe and shape for the outcome, drawn with empty plot calls: a panel whose
+    marks all had the second shape was recorded as "no points" for every recipe, and a paper called the full panel
+    empty; in another panel a recipe's odd mark was left out and the rest read as "flat"."""
+    keys = ("    a.plot([], [], 'o', color='#0e6e6b', label='recipe A')\n    a.plot([], [], 'o', color='#c2693c', label='recipe B')\n"
+            "    a.plot([], [], 's', mfc='none', color='k', label='spoiled')\n    a.plot([], [], 'o', color='#111199', label='recipe C')\n"
+            "    a.set_ylim(0, 1.05)\n")
+    axes = _recorded_axes(tmp_path, (
+        "fig, axs = plt.subplots(1, 2)\nteal, rust = '#0e6e6b', '#c2693c'\n"
+        "for x, y, c, m in [(1, .9, teal, 's'), (2, .7, teal, 's'), (1, .8, rust, 's')]:\n"
+        "    axs[0].errorbar(x, y, yerr=.05, fmt=m, color=c, mfc='none')\n"
+        "for x, y, c, m in [(1, 1., teal, 'o'), (2, 1., teal, 'o'), (3, .2, teal, 's'), (1, .5, rust, 'o')]:\n"
+        "    axs[1].errorbar(x, y, yerr=.05, fmt=m, color=c, mfc='none' if m == 's' else c)\n"
+        "for a in axs:\n" + keys))
+    first, second = ({s["label"]: (s.get("min"), s.get("max"), s["shows"]) for s in a["series"]} for a in axes)
+    assert first == {"recipe A": (.7, .9, "yes"), "recipe B": (.8, .8, "yes"), "spoiled": (.7, .9, "yes"),
+                     "recipe C": (None, None, "no points")}
+    assert second["recipe A"] == (.2, 1., "yes") and second["spoiled"] == (.2, .2, "yes")
+
+
+def test_a_key_alone_with_its_shape_takes_no_mark_by_its_colour(tmp_path) -> None:
+    """Colour is what a key names only when another key has the same shape: a black triangle in the legend is not every
+    black circle, and two keys of two shapes name shapes, so crosses in the first key's colour are neither's."""
+    marker, shapes = _recorded_axes(tmp_path, (
+        "fig, (a, b) = plt.subplots(1, 2)\n"
+        "a.plot([1, 2, 3], [.2, .4, .9], 'ko', label='data'); a.plot([4], [.95], 'ko'); a.plot([], [], 'k^', label='limit')\n"
+        "b.plot([], [], 'o', color='#0e6e6b', label='key A'); b.plot([], [], 's', color='#c2693c', label='key B')\n"
+        "b.scatter([1, 2], [.1, .2], marker='x', color='#0e6e6b'); b.set_ylim(0, 1)\n"))
+    assert {s["label"]: s["shows"] for s in marker["series"]} == {"data": "yes", "limit": "no points"}
+    assert {s["label"]: s["shows"] for s in shapes["series"]} == {"key A": "no points", "key B": "no points"}
+
+
 def test_a_hidden_line_is_not_recorded_as_drawn(tmp_path) -> None:
     axes = _recorded_axes(tmp_path, (
         "fig, a = plt.subplots(); a.plot([1,2,3],[1,2,3],label='A'); l,=a.plot([1,2,3],[3,2,1],label='Hidden')\n"
