@@ -223,3 +223,35 @@ def test_the_audit_may_change_how_the_study_is_divided_not_what_it_is_judged_by(
     got, changed = eng._keep_what_the_results_are_judged_by(before, _measure(grid, subs))
     assert got["protocol"]["grid"] == grid and [s["name"] for s in got["protocol"]["sub_studies"]] == ["p1", "p2", "p3"]
     assert not changed
+
+
+# -- a part taken out of the settings for one that cannot be read ------------------------------------------------------
+
+SETUPS = {"alpha": [1, 2, 3], "setup": ["main", "printed_case"]}
+SETUP_PARTS = [{"name": "main", "vary": ["alpha"], "hold": {"setup": "main"}},
+               {"name": "beside the printed value", "vary": ["setup"], "hold": {"alpha": 2}}]
+
+
+def test_a_part_the_study_runs_is_not_lost_for_a_replacement_that_cannot_be_read(tmp_path: Path) -> None:
+    """The audit took a value out of the settings and wrote the part that ran it anew, holding a name the settings do not
+    have: applying the first and refusing the second would leave the study without the part."""
+    before = _measure(SETUPS, SETUP_PARTS)
+    amended = _measure({"alpha": [1, 2, 3], "setup": ["main"]},
+                       [SETUP_PARTS[0], {"name": "beside the printed value", "vary": ["alpha"], "hold": {"width_mm": 4}}])
+    design, not_applied = _critique_engine(tmp_path, [])._hold_audit_repairs_to_the_schema(copy.deepcopy(before), amended)
+    assert design["protocol"]["grid"] == SETUPS and design["protocol"]["sub_studies"] == SETUP_PARTS
+    assert {n["key"] for n in not_applied} == {"protocol.grid", "protocol.sub_studies"}
+    assert "`setup=printed_case`" in not_applied[0]["reason"] and "width_mm" in not_applied[0]["reason"]
+
+
+def test_known_positive_an_unreadable_part_that_costs_no_value_is_left_out_alone(tmp_path: Path) -> None:
+    amended = _measure({**SETUPS, "alpha": [1, 2, 3, 4]}, [*SETUP_PARTS, {"name": "extra", "vary": ["width_mm"], "hold": {}}])
+    design, not_applied = _critique_engine(tmp_path, [])._hold_audit_repairs_to_the_schema(_measure(SETUPS, SETUP_PARTS), amended)
+    assert design["protocol"]["grid"]["alpha"] == [1, 2, 3, 4] and design["protocol"]["sub_studies"] == SETUP_PARTS
+    assert len(not_applied) == 1 and "width_mm" in not_applied[0]["reason"]
+
+
+def test_known_positive_a_value_and_its_part_taken_out_together_are_made(tmp_path: Path) -> None:
+    amended = _measure({"alpha": [1, 2, 3], "setup": ["main"]}, SETUP_PARTS[:1])
+    design, not_applied = _critique_engine(tmp_path, [])._hold_audit_repairs_to_the_schema(_measure(SETUPS, SETUP_PARTS), amended)
+    assert design["protocol"]["grid"]["setup"] == ["main"] and not not_applied
