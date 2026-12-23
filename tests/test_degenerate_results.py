@@ -957,14 +957,17 @@ def test_a_setting_varied_only_in_another_group_still_makes_a_result_depending_o
 
 def test_something_that_never_happens_is_a_result_and_not_a_quantity_that_shows_nothing() -> None:
     """A share of runs of 0 at every setting (the plant never died) was called broken: the simulation was sent back, and
-    the finding was left out of the paper. A mean at 0 and a share stuck between 0 and 1 are still questioned."""
+    the finding was left out of the paper. A mean at 0, a mean stuck at the top of a scale from 0 to 1, a share stuck
+    between 0 and 1 and a metric of its own that is only named like the share are still questioned."""
     plan = {"grid": {"rate": [1, 2, 3]}, "metrics": [
-        {"id": "died", "kind": "proportion"}, {"id": "flowered", "kind": "mean", "range": {"min": 0, "max": 1}},
+        {"id": "died", "kind": "proportion"}, {"id": "flowered", "kind": "proportion"},
+        {"id": "died_day", "kind": "mean"}, {"id": "vigour", "kind": "mean", "range": {"min": 0, "max": 1}},
         {"id": "height", "kind": "mean"}, {"id": "wilted", "kind": "proportion"}, {"id": "drift", "kind": "mean"}]}
-    names = {"died", "died_hi", "flowered", "height", "wilted", "drift"}
-    cells = _cells(died=0.0, died_hi=0.02, flowered=1.0, height=lambda r: 3 * r, wilted=0.25, drift=0.0)
+    names = {"died", "died_hi", "died_lo", "flowered", "height", "wilted", "drift", "died_day", "vigour"}
+    cells = _cells(died=0.0, died_hi=0.02, died_lo=0.0, died_day=0.0, vigour=1.0, flowered=1.0, height=lambda r: 3 * r, wilted=0.25, drift=0.0)
     judged, kept = dr.split_flat(dr.quantity_problems(cells, names, set(), plan), plan)
-    assert sorted(q.name for q in judged) == ["drift", "wilted"] and sorted(q.name for q in kept) == ["died", "flowered"]
+    assert sorted(q.name for q in judged) == ["died_day", "drift", "vigour", "wilted"]
+    assert sorted(q.name for q in kept) == ["died", "flowered"]
     note = dr.kept_note(kept)
     assert "`died` was 0 at all 8 settings: what it counts happened in no run" in note
     assert "`flowered` was 1 at all 8 settings: what it counts happened in every run" in note

@@ -605,16 +605,11 @@ def _depends_on_settings(protocol: dict[str, Any] | None) -> set[str]:
 
 
 def _shares(protocol: dict[str, Any] | None) -> set[str]:
-    """The plan's results that are the share of runs in which something happens: a metric of kind ``proportion``, or one
-    whose declared range is 0 to 1."""
-    p = protocol if isinstance(protocol, dict) else {}
-    out: set[str] = set()
-    for m in p.get("metrics") if isinstance(p.get("metrics"), list) else []:
-        if isinstance(m, dict) and m.get("id"):
-            r = m.get("range") if isinstance(m.get("range"), dict) else {}
-            if m.get("kind") == "proportion" or (r.get("min") == 0 and r.get("max") == 1):
-                out.add(str(m["id"]))
-    return out
+    """The plan's results that are the share of runs in which something happens: a metric of kind ``proportion`` (a mean on a
+    scale from 0 to 1 is not one: stuck at 0 or 1 it counts nothing)."""
+    metrics = protocol.get("metrics") if isinstance(protocol, dict) else None
+    return {str(m["id"]) for m in metrics if isinstance(m, dict) and m.get("id") and m.get("kind") == "proportion"
+            } if isinstance(metrics, list) else set()
 
 
 def split_flat(quantities: list[QuantityProblem], protocol: dict[str, Any] | None
@@ -631,11 +626,14 @@ def split_flat(quantities: list[QuantityProblem], protocol: dict[str, Any] | Non
         return any(name == n or _rs.names_setting(name, n) or _rs.names_setting(n, name) for n in names)
 
     named, shares = plan_estimates(protocol) - (_check_constants(protocol) - _depends_on_settings(protocol)), _shares(protocol)
+    metrics = protocol.get("metrics") if isinstance(protocol, dict) else None
+    own = {str(m.get("id")) for m in metrics if isinstance(m, dict)} - shares if isinstance(metrics, list) else set()
     quantities = [replace(q, kind="always" if q.value else "never")
-                  if q.kind == "constant" and q.value in (0, 1) and among(q.name, shares) else q for q in quantities]
+                  if q.kind == "constant" and q.value in (0, 1) and q.name not in own and among(q.name, shares) else q
+                  for q in quantities]
     seen = {q.name for q in quantities if q.kind in ("never", "always")}
     # the ends of such a share's interval are as flat as the share: neither a fault nor worth a word of their own
-    quantities = [q for q in quantities if q.name in seen or not among(q.name, seen)]
+    quantities = [q for q in quantities if q.name in shares or q.name in own or not among(q.name, seen - {q.name})]
     judged = [q for q in quantities if q.name not in seen and among(q.name, named)]
     return judged, [q for q in quantities if q not in judged]
 
@@ -679,8 +677,8 @@ def kept_note(kept: list[QuantityProblem]) -> str:
     said = []
     if seen:
         said.append(f"FI's record of the trials shows that {'; '.join(kept_says(q) for q in seen[:6])}. That is a result: report "
-                    "it with the number of runs it rests on, and claim no more than that these runs did not show it otherwise "
-                    "(something not seen in the runs made can still be possible).")
+                    "it with the number of runs it rests on, and claim it for these runs only (more runs, or other settings, "
+                    "could still show it otherwise).")
     return " ".join(said + ([_flat_note(flat)] if flat else []))
 
 
