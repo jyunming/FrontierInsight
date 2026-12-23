@@ -288,6 +288,22 @@ def test_how_a_series_is_drawn_is_kept_without_its_label_even_a_label_holding_a_
     assert drawn(record("batch a: run 2", 3, 0.1, (0.0, 4.0))) == base
 
 
+def test_a_legend_key_whose_marks_were_found_is_not_called_empty() -> None:
+    from core.figure_facts import series_drawn
+
+    def empty(label: str) -> dict:
+        return {"kind": "data", "label": label, "x": [], "linestyle": "None", "marker": "o"}
+
+    panel = {"ylim": [0.0, 1.0], "series": [{"label": "recipe A", "min": 0.2, "max": 0.9, "shows": "yes"},
+                                            {"label": "recipe B", "shows": "no points"},
+                                            {"label": "recipe C", "min": 0.1, "max": 0.3, "shows": "yes"}]}
+    own = {"kind": "data", "label": "recipe C", "x": [1, 2, 3], "linestyle": "-", "marker": "None"}
+    texts = series_drawn(panel, {"lines": [empty("recipe A"), empty("recipe B"), empty("recipe C"), own]})[0]
+    assert texts[:3] == ["recipe A: drawn as separate marks", "recipe B: a legend entry with no data",
+                         "recipe C: a legend entry with no data"]
+    assert texts[3].startswith("recipe C: a solid line")
+
+
 def test_a_field_no_group_names_stays_in_what_a_figure_draws() -> None:
     """A field added later is in the fingerprint until it is classified: at worst one edit round is refused."""
     from core.figure_facts import drawn
