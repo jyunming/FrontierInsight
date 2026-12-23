@@ -2559,8 +2559,10 @@ def writer_section(quest_root: Path | str, *, fallback_s: Any = None) -> str:
     if has_table:
         lines.append("{{results_table}}: FI's tables of every setting the study computed (each value with its 95% "
                      "interval beside the reference FI worked out from the plan). Put the placeholder on a line of its "
-                     "own in the Results, where the tables belong; left out, FI puts it at the end of the Results. Discuss "
-                     "the tables, but do not copy them into a table of your own.")
+                     "own in the Results; left out, FI puts it at the end of the Results. The delivered paper keeps the "
+                     "tables in its supplement and has one sentence of FI's at that place saying so: write no sentence "
+                     "that introduces them (that they follow, or are below). Discuss their values, but do not copy them "
+                     "into a table of your own.")
     if over_note:
         lines.append(f"Time limit: {over_note} Say this in the paper.")
     if known_answer:

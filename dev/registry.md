@@ -1142,7 +1142,8 @@ same PR that adds, splits or renames one.
 - `core/citation_support.py` — the last check before delivery: every (sentence, source) pair the final paper cites is read
   against the source's retrieved text and what is unsupported is fixed, never by a person (`find_sites` lists the pairs from
   the text itself, each number of `[2, 5]` and each `[W3]`, never inside FI's Run paragraph, `_FI_RUN_RE`; `pre_problem` / `post_problem` are the rules no reply can loosen:
-  retracted or no text, a number neither in the source nor among the study's own results (`OwnNumbers`), a snippet or contents
+  retracted or no text, a number neither in the source nor among the study's own results (`OwnNumbers`; `own_here` adds
+  every number inside a value FI filled in that sentence), a snippet or contents
   list that is shown less than the sentence says, a quote not in the source's own text; the numbers and snippet rules read
   the label's own part of the sentence, `own_part`: a bracket closes the part before it, a bracket in a list shares the claim
   before it, the text after the last bracket goes to every label, a one-bracket sentence is read whole; a pair this frees that
