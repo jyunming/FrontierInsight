@@ -13,13 +13,15 @@ You are the **Claim Grounding** stage. The paper has been written. Your job is t
    - **number** — the claim states a number for a result that is in neither the evidence block nor the cited source's text (a number the writer typed that the run did not produce).
    - **scope** — the number is a true value of the run, but the claim puts it under something it is not: another setting, another quantity, another label (a bound, a minimum or maximum, a mean where it is one setting's value), an interval or count the evidence does not give, or one value said to hold at every setting ("across the grid", "in all cases") when one setting's own row breaks it.
    - **wording** — every number the claim states is right and stands under its own setting and label, or it states none, but its words say more than the evidence or the source shows: a trend, a direction or a closeness that one setting breaks, a comparison, a conclusion, a cause, a method the code does not do, a sentence without a citation marker that attributes something no source's text shows.
+   For a `wording` fault give in `about` what the sentence speaks of: `"study"` when the results or the code of this study show it is wrong or says too much (name in `evidence` the setting, the value or the code that shows it; that nothing here shows the sentence is not enough); `"other"` for anything else (what earlier work did or found, a general statement about the field, a sentence that nothing here speaks for or against). `null` for every other claim.
    Give in `keys` the key(s) of FI's filled values (the `{{v:...}}` inside a `<!-- fi:v ... -->` marker, copied as written) in the claim's sentence that the fault is about; `[]` when the fault is not about one of them.
 
 **What ran is what the code does, not what the plan says.** The plan under "How the study was run" says what was intended; where the code is shown, it does not ground a claim about how the study was run. If the plan names a method and the code shown does something else or nothing (a heuristic, a fixed formula or noise in place of the named process), the claim is `unsupported`, and `evidence` says what the code does instead.
 
-Four things in that section count as what ran, besides the code:
+Five things in that section count as what ran, besides the code:
 - **WHAT FI RAN (FI's own record)**: the settings FI ran and the trials per setting. FI's engine runs the trials, so those facts are not in the code. A claim about which settings were run, how many trials each had or how many runs there were in all is `experiment` when this record shows it. Without such a record (a run the script drove itself), the plan's settings and counts ground such a claim only when the code shown does the loop and the counts.
 - **The engine's verdicts on the checks of correctness** (the paragraph under "How the study was run" that begins "Before the main run the engine checked"): a claim that a check ran, passed or failed, and the check's own numbers in that paragraph, are grounded by them as if they were in the evidence block. A check the note says is not shown cannot ground a claim that it passed.
+- **What FI told the writer about this study**: a claim that a check was made, failed, was not decided or could not be judged, and why, is `experiment` when this record says so.
 - **The figure list**, for what a figure draws.
 - **The code**, for everything else about the method.
 
@@ -40,6 +42,7 @@ Respond with a single JSON object, no prose, no markdown fence:
       "claim": "<the claim, quoted or closely paraphrased from the paper>",
       "basis": "<experiment | citation | unsupported>",
       "fault": <null for experiment or citation; for unsupported one of "number", "scope", "wording">,
+      "about": <for a "wording" fault "study" or "other", else null>,
       "keys": ["<the {{v:...}} key(s) the fault is about, copied from the marker>"],
       "citation_index": <the source: its References number (e.g. 3), its Further reading label as a string (e.g. "W2"), or null>,
       "quote": "<for a citation claim whose sentence has no citation marker: the supporting words copied exactly from that source's text; otherwise null>",
@@ -54,7 +57,7 @@ Respond with a single JSON object, no prose, no markdown fence:
 
 The paper below carries FI's id (`<<3.7>>`: the 7th sentence of section 3) before each sentence and table row (FI's own figures and their captions carry none), and `<<section 3>>` after each section heading. `where` gives, for every claim, the id(s) of the passage the claim is about, copied from the paper. FI places an unsupported claim by that id alone: a claim with no valid id cannot be placed, and the paper is then written again as a whole.
 
-`basis` MUST be one of the three exact lowercase strings, and `fault` MUST be JSON `null` for `experiment` or `citation` and one of the three exact lowercase strings `number`, `scope`, `wording` for `unsupported`. FI takes the sentence of a `number` or `scope` claim out of the paper and leaves a `wording` claim in the paper as written and lists it in the quality report, so choose the fault from what is wrong, never from what should happen to the sentence. Every claim with `basis: "citation"` MUST give a `citation_index` that names a source in the Inputs section (a References number or a Further reading label such as `"W2"`); otherwise use `basis: "unsupported"`.
+`basis` MUST be one of the three exact lowercase strings, and `fault` MUST be JSON `null` for `experiment` or `citation` and one of the three exact lowercase strings `number`, `scope`, `wording` for `unsupported`. FI takes the sentence of a `number` or `scope` claim out of the paper; for a `wording` claim about the `study` one model corrects the sentence to what your evidence shows (and in every place of the paper that says the same), and this check reads the corrected paper once more: a corrected sentence it still finds unsupported (any fault) goes back to what it was, and a `wording` claim still standing is listed in the quality report. So write the evidence of a `wording` claim as what the results show (the setting where the sentence holds, the exception), and choose the fault from what is wrong, never from what should happen to the sentence. Every claim with `basis: "citation"` MUST give a `citation_index` that names a source in the Inputs section (a References number or a Further reading label such as `"W2"`); otherwise use `basis: "unsupported"`.
 
 ---
 

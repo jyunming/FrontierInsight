@@ -1,0 +1,228 @@
+"""Sentences the study's own results contradict: the parts of correcting them that need no model and no engine state.
+
+FI's last claim check (``Engine._node_claim_check``) finds sentences whose words the results contradict (a statement that
+holds at one setting written as if it held at all, an exception the sentence leaves out) and writes the evidence. Such a
+sentence has fault ``wording``, so FI used to deliver it as written and list it in QUALITY.md, where a reader of the paper
+never sees the evidence. Deleting them was measured and rejected (most flagged sentences are true), so
+``Engine._correct_refuted_sentences`` asks one model call to correct each one to what the evidence shows, reads the changed
+paper once more with the same claim check, and keeps a corrected sentence only when that reading accepts it.
+
+This module holds: which claims go to the correction (:func:`is_candidate`), every place of the paper that states one
+(:func:`plan`), the prompt's blocks (:func:`claims_block`, :func:`passages_block`), the reply (:func:`parse_reply`), what a
+corrected sentence may not do (:func:`replacement_problem`) and the second reading's verdict (:func:`flagged_in`). The
+edits are applied by :func:`core.paper_patch.apply_edits`, so every character outside a corrected sentence stays as it was.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from typing import Any
+
+from . import paper_patch
+
+#: The most places one correction call is given.
+MAX_PLACES = 24
+_PLACEHOLDER_RE = re.compile(r"\{\{.*?\}\}")
+_NOT_PROSE = ("|", "#", "![", "```", "~~~", "<!--")
+_BLOCK_ONLY_RE = re.compile(r"\{\{[^{}\s]+\}\}")
+
+
+def is_candidate(claim: Any) -> bool:
+    """Whether ``claim`` (one of the claim check's) is a sentence to correct: unsupported with fault ``wording``, and the
+    check says the study's own results or code show it (``about``: ``study``). A sentence on earlier work or on the field
+    in general, which nothing here speaks for or against, is left: a correction could only make it vaguer."""
+    if not isinstance(claim, dict) or claim.get("basis") != "unsupported" or claim.get("fault") != "wording" \
+            or claim.get("about") != "study":
+        return False
+    text = str(claim.get("claim") or "").strip()
+    return bool(text) and claim.get("citation_index") is None and not paper_patch._CITE_RE.search(text)
+
+
+@dataclass
+class Place:
+    """One passage of the paper (in the writer's placeholder form) that states a claim to correct."""
+
+    id: int
+    start: int
+    end: int
+    text: str
+    claims: list[int] = field(default_factory=list)  # indexes into the claims given to :func:`plan`
+
+
+def _find_once(keyed: str, end: int, passage: str) -> tuple[int, int] | None:
+    """Where ``passage`` (spacing aside) stands exactly once in ``keyed[:end]``, else ``None``."""
+    words = passage.split()
+    if not words:
+        return None
+    found = list(re.finditer(r"\s+".join(re.escape(w) for w in words), keyed[:end]))
+    return (found[0].start(), found[0].end()) if len(found) == 1 else None
+
+
+def _prose(text: str) -> bool:
+    stripped = text.strip()
+    return bool(stripped) and not stripped.startswith(_NOT_PROSE) and not _BLOCK_ONLY_RE.fullmatch(stripped) \
+        and "<!--" not in stripped
+
+
+def plan(keyed: str, end: int, claims: list[dict[str, Any]], same_statement: Callable[[str, str], bool]) -> list[Place]:
+    """The places to correct: for each claim, every passage the check stored for it that stands exactly once in ``keyed``
+    (the paper in the writer's placeholder form, before ``end`` where the source lists begin), and every other sentence
+    that states the same thing (``same_statement``, so the Abstract, Results, Discussion and Conclusion are corrected
+    together). A passage with a citation marker is left out (the citation check reads it); so is anything that is not
+    the writer's prose (a heading, a table row, a figure, one of FI's blocks). Places never overlap."""
+    units = [(s, e) for s, e, _b in paper_patch.sentence_units(keyed[:end]) if _prose(keyed[s:e])]
+    places: list[Place] = []
+
+    def add(index: int, start: int, stop: int) -> None:
+        text = keyed[start:stop]
+        if not _prose(text) or paper_patch._CITE_RE.search(text):
+            return
+        for p in places:
+            if start < p.end and p.start < stop:
+                if (p.start, p.end) == (start, stop) and index not in p.claims:
+                    p.claims.append(index)
+                return
+        places.append(Place(len(places) + 1, start, stop, text, [index]))
+
+    for index, claim in enumerate(claims):
+        for w in claim.get("where") or []:
+            passage = " ".join(str(w.get("passage") or "").split()) if isinstance(w, dict) else ""
+            if span := _find_once(keyed, end, passage):
+                add(index, *span)
+        said = str(claim.get("claim") or "")
+        for s, e in units:
+            if same_statement(said, keyed[s:e]):
+                add(index, s, e)
+    places = sorted(places, key=lambda p: p.start)[:MAX_PLACES]
+    for n, p in enumerate(places, 1):
+        p.id = n
+    return places
+
+
+def claims_block(claims: list[dict[str, Any]], places: list[Place]) -> str:
+    """What the check said about each claim that has a place, for the prompt."""
+    lines: list[str] = []
+    for index, claim in enumerate(claims):
+        where = [p.id for p in places if index in p.claims]
+        if not where:
+            continue
+        lines.append(f"### Claim {index + 1} (stated in passage{'s' if len(where) > 1 else ''} "
+                     f"{', '.join(str(i) for i in where)})\n"
+                     f"The check read: {' '.join(str(claim.get('claim') or '').split())}\n"
+                     f"What the evidence shows: {' '.join(str(claim.get('evidence') or '').split()) or '(none given)'}")
+    return "\n\n".join(lines)
+
+
+def passages_block(places: list[Place]) -> str:
+    """The passages with their ids, each as a JSON string (its quotes and backslashes already as the reply needs them)."""
+    return "\n".join(f"{p.id}. (claim{'s' if len(p.claims) > 1 else ''} "
+                     f"{', '.join(str(i + 1) for i in p.claims)}) {json.dumps(p.text, ensure_ascii=False)}"
+                     for p in places)
+
+
+def parse_reply(reply: str) -> dict[int, str]:
+    """``{place id: corrected text}`` from the reply: a JSON array of ``{"id", "replace"}`` (or an object holding it as
+    ``edits``). A passage the reply leaves out stays as it is. Raises :class:`paper_patch.PatchError` for a reply that is
+    not that (a whole paper, prose, JSON of another shape)."""
+    text = (reply or "").strip()
+    if not text:
+        raise paper_patch.PatchError("the reply is empty")
+    if text.startswith("#"):
+        raise paper_patch.PatchError("the reply is a whole paper, not corrections")
+    data = paper_patch._load_json(text)
+    if isinstance(data, dict):
+        data = data.get("edits", data.get("corrections"))
+    if not isinstance(data, list):
+        raise paper_patch.PatchError("the reply is not a list of corrections")
+    out: dict[int, str] = {}
+    for item in data:
+        if not isinstance(item, dict):
+            raise paper_patch.PatchError("a correction is not an id with a replacement")
+        try:
+            ident = int(item.get("id"))  # type: ignore[arg-type]
+        except (TypeError, ValueError):
+            raise paper_patch.PatchError("a correction has no id") from None
+        replace = item.get("replace")
+        if isinstance(replace, str):
+            out[ident] = _with_latex(replace).strip()
+    return out
+
+
+def _with_latex(text: str) -> str:
+    """``text`` with the LaTeX commands a JSON reply broke by writing one backslash put back: ``\\times`` reads as a tab and
+    ``imes``. A line break inside inline math is one too (``\\nu``): a formula in a sentence never holds a real one."""
+    text = paper_patch._latex_from_json_escapes(text.replace("\r\n", "\n"))
+    parts = re.split(r"(?<!\\)(\$)", text)
+    inside = False
+    for i, part in enumerate(parts):
+        if part == "$":
+            inside = not inside
+        elif inside:
+            parts[i] = part.replace("\n", "\\n")
+    return text if inside else "".join(parts)  # an odd dollar: which part is math is not known
+
+
+def replacement_problem(original: str, new: str, untraced: Callable[[str], set[str]]) -> str:
+    """``""`` when ``new`` may stand for ``original``, else why not, in plain words. A corrected sentence is one passage of
+    words: it keeps FI's keys it had and adds none, cites nothing, types no number FI cannot trace that the original did not
+    already hold (``untraced``: the numbers of a text FI cannot trace to the plan, the topic or its records), and stays
+    one paragraph of about the same length."""
+    if not new.strip():
+        return "it is empty"
+    if re.search(r"\n\s*(\n|[-*+] |\d+[.)] |#|\|)", new) or new.lstrip().startswith(("#", "![", "|", "<!--")):
+        return "it is more than a passage of text"
+    if not set(_PLACEHOLDER_RE.findall(new)) <= set(_PLACEHOLDER_RE.findall(original)):
+        return "it adds a value key or placeholder the passage did not have"
+    # a list that repeats a number ("block sizes [48, 1, 1]") is data: a citation names each source once
+    marks = [re.findall(r"W?\d+", m.group()) for m in paper_patch._CITE_RE.finditer(new)]
+    if any(len(set(m)) == len(m) for m in marks):
+        return "it adds a citation"
+    if "fi:" in new and "<!--" in new:
+        return "it holds one of FI's markers"
+    if not untraced(new) <= untraced(original):
+        return "it types a number FI cannot trace to the plan or its records"
+    if len(new) > 3 * len(original) + 300:
+        return "it is much longer than the passage"
+    return ""
+
+
+def about(claim: dict[str, Any], text: str, same_statement: Callable[[str, str], bool]) -> bool:
+    """Whether ``claim`` (of a claim check) is about ``text``: the passage the check stored for it and the text hold one
+    another; a claim the check did not place is about the text it says (``same_statement``). A claim with its own passage
+    elsewhere is never matched by shared words: a long corrected passage shares words with many claims."""
+    flat = " ".join(text.split())
+    passages = [" ".join(str(w.get("passage") or "").split()) for w in claim.get("where") or [] if isinstance(w, dict)]
+    passages = [p for p in passages if p]
+    if passages:  # the check placed the claim: it is about this text only where it placed it, never by shared words
+        return any(p in flat or flat in p for p in passages)
+    return same_statement(str(claim.get("claim") or ""), flat)
+
+
+def flagged_in(claims: list[dict[str, Any]], text: str, same_statement: Callable[[str, str], bool]) -> str:
+    """The fault of the first claim of the second reading that is unsupported and about ``text`` (a corrected passage);
+    ``""`` when the reading finds nothing wrong with it. Any fault counts, ``wording`` too: a corrected sentence the claim
+    check still cannot accept is not delivered (measured on three stored papers: a model that corrects from evidence the
+    check itself later doubts writes a new account of the study that the second reading flags again as ``wording``)."""
+    for claim in claims:
+        if isinstance(claim, dict) and claim.get("basis") == "unsupported" and about(claim, text, same_statement):
+            return str(claim.get("fault") or "unsupported")
+    return ""
+
+
+def spread(places: list[Place], bad: set[int], corrected: set[int]) -> set[int]:
+    """``bad`` (ids of places that cannot keep their correction) widened to every corrected place of a claim that has one:
+    a correction that cannot stand in one of its places is made in none of them. (A place the step was not given, such as a
+    sentence that cites a source, or one the model left as right, does not count.)"""
+    bad = set(bad)
+    while True:
+        grew = False
+        for index in {i for p in places for i in p.claims}:
+            ids = {p.id for p in places if index in p.claims}
+            if ids & bad and (ids & corrected) - bad:
+                bad |= ids & corrected
+                grew = True
+        if not grew:
+            return bad
