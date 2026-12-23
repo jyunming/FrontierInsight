@@ -25,7 +25,8 @@ that trace twice:
   adds itself on a name bound exactly once and never emptied (:func:`_stable`), never a name bound twice
   (``settings = cell`` then ``settings = {..}`` keeps the name rule's read). One exception, kept on purpose: a dict FI
   cannot trace that IS called ``cell`` / ``setting`` / ``settings`` is still judged when the name read is spelt like a
-  setting the study varies (``settings.get("rat", 1.0)`` beside ``rate``), unless the module binds that name exactly once
+  setting the study varies (``settings.get("rat", 1.0)`` beside ``rate``; not a plain ``settings["rat"]``, which stops the
+  run when the name is not there), unless the module binds that name exactly once
   to a dict of its own and never fills it (:func:`_module_own`). Said plainly, what the drop rests on: that no path FI
   follows brings the cell to the dict; a path it does not follow (a function's return value, a list or an attribute
   the cell is stored in) is not seen, and a read through one is dropped like a read of the code's own dict.
@@ -94,6 +95,7 @@ class Read:
     keys: tuple[str, ...]
     default: str
     fallback: bool = False
+    quiet: bool = True  # a name that is not there can pass without an error (``.get``, a guarded ``x["k"]``)
     planned: int | None = None  # set for a fixed count of runs per setting (:func:`counts`): what the protocol says
 
     def says(self, supplied: list[str]) -> str:
@@ -1373,11 +1375,36 @@ def reads(source: str, script: str, provenance: Provenance | None = None) -> lis
     return [r for r, _nodes in _reads_of(tree, script, provenance)]
 
 
+def _guards(tree: ast.Module) -> tuple[set[str], set[int]]:
+    """What lets ``x["k"]`` pass without an error when ``k`` is not there: the names tested with ``in`` anywhere in the
+    script, and the (ids of the) subscripts inside a ``try`` or ``suppress`` that takes the error."""
+    def takes(node: ast.AST | None) -> bool:
+        return node is None or any(n in {"KeyError", "LookupError", "Exception", "BaseException"} for n in (
+            x.id if isinstance(x, ast.Name) else x.attr if isinstance(x, ast.Attribute) else "" for x in ast.walk(node)))
+
+    tested: set[str] = set()
+    caught: set[int] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Compare) and isinstance(node.ops[0], (ast.In, ast.NotIn)) \
+                and isinstance(node.left, ast.Constant) and isinstance(node.left.value, str):
+            tested.add(node.left.value)
+        body: list[ast.stmt] = []
+        if isinstance(node, ast.Try) and any(takes(h.type) for h in node.handlers):
+            body = node.body
+        elif isinstance(node, (ast.With, ast.AsyncWith)) and any(
+                isinstance(i.context_expr, ast.Call) and "suppress" in ast.dump(i.context_expr.func)
+                and any(takes(a) for a in i.context_expr.args) for i in node.items):
+            body = node.body
+        caught |= {id(n) for stmt in body for n in ast.walk(stmt) if isinstance(n, ast.Subscript)}
+    return tested, caught
+
+
 def _reads_of(tree: ast.Module, script: str, provenance: Provenance | None) -> list[tuple[Read, frozenset[int]]]:
     """:func:`reads` of a parsed script, each read with the ids of the nodes it is made of. With no provenance it is the
     name rule exactly as it always read (no copy, no key a copy adds, no name given something else, no loop binding a
     name again): the reads :func:`problems` starts from."""
     found: dict[int, tuple[ast.AST, str, ast.AST | None]] = {}
+    tested, caught = _guards(tree)
     may = provenance is not None and provenance.may
     own_by = _seen_own_keys(tree, script, provenance) if provenance is not None else {}
     for scope, names in _scopes(tree, provenance, script):
@@ -1464,7 +1491,10 @@ def _reads_of(tree: ast.Module, script: str, provenance: Provenance | None) -> l
                              and id(found[i][2]) not in found), None)
         first = found[members[0]][0]
         out.append((Read(script=script, line=int(getattr(first, "lineno", 0)), keys=keys, default=_text(last_default),
-                         fallback=last_default is not None), frozenset(members)))
+                         fallback=last_default is not None,
+                         quiet=bool(set(keys) & tested) or not all(
+                             isinstance(found[i][0], ast.Subscript) and i not in caught for i in members)),
+                    frozenset(members)))
     return sorted(out, key=lambda r: (r[0].line, r[0].keys))
 
 
@@ -2006,7 +2036,9 @@ def problems(files: dict[str, str], protocol: dict[str, Any] | None, design: dic
             # setting the study varies, so a copy carrying the cell's values under a misspelt name is caught. It is the
             # name rule kept for those names only; the same dict under any other name is not judged, nor a name the
             # module binds once to a dict of its own and never fills (:func:`_module_own`).
-            if not of_the_cell and (not any(_alike(k, axes) for k in r.keys) or nodes <= own):
+            # Nor is a read that cannot be answered in silence: ``settings["spacing"]`` of such a dict stops the run when the
+            # name is not there, and a run that passes shows it is; only ``.get`` or a guard (:func:`_guards`) can hide it.
+            if not of_the_cell and (not r.quiet or not any(_alike(k, axes) for k in r.keys) or nodes <= own):
                 continue
             if set(r.keys) & allowed:
                 continue
