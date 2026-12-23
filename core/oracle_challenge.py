@@ -535,6 +535,22 @@ def settle_referee(oracle: dict[str, Any], measured: float | None, plan_value: f
            else "agrees with neither the simulation nor the plan's expected value"))}
 
 
+def separate_computation(oracle: dict[str, Any], measured: float | None, plan_value: float | None,
+                         numeric: dict[str, Any] | None, *, independent: bool) -> dict[str, Any] | None:
+    """What a failing check the study goes on with keeps of the number computed from the definitions (the referee's):
+    ``{"value", "agrees_with": "simulation" | "plan" | "both" | "neither", "how", "same_model"}``, or ``None`` when it gave no
+    number. It is said beside the check's failure, so a check whose own expected value is wrong is not read as a fault of
+    the simulation, nor the other way round; it never makes the check pass. ``same_model``: the script was written by the
+    model that wrote the simulation (never shown its code or its number)."""
+    value = _triage_num((numeric or {}).get("value"))
+    if value is None:
+        return None
+    with_code, with_plan = _within(oracle, value, measured), _within(oracle, value, plan_value)
+    side = "both" if with_code and with_plan else "simulation" if with_code else "plan" if with_plan else "neither"
+    return {"value": value, "agrees_with": side, "how": str((numeric or {}).get("how") or ""),
+            "same_model": not independent, **({"by_form": True} if zero_by_form(oracle) else {})}
+
+
 def referee_expected(oracle: dict[str, Any]) -> float | None:
     """The plan's expected value the referee judges a failing check against: the number the check uses, whether the
     plan worked it out or typed it (either is the plan model's claim, never ground truth). ``None`` for a published

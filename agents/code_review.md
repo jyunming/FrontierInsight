@@ -47,7 +47,9 @@ Rules:
 - Do not answer "looks fine". A reply with no `findings`, no `checked`, and no requirement that says where it was found is no review and is asked again.
 - Never write an expected value, a number the result should have, or a tolerance.
 
-# Topic (for context only)
+# The topic: what the study is asked to do
+
+A setting, a shape or a definition the topic states holds for the code also where the plan leaves it out. Code that uses another value there, or says it assumes one the topic gives, is a finding.
 
 $topic
 

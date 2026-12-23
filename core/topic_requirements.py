@@ -393,15 +393,19 @@ def _covers(values: list[Any], factor: dict[str, Any]) -> str | None:
         have = {" ".join(str(v).lower().split()) for v in values if isinstance(v, str)}
         if not have:
             return None  # numbers standing for named levels: a reader judges them
-        have_tokens = [_tokens(h) for h in have]
-        missing = [w for w in wanted if not any(_tokens(w) <= t or t <= _tokens(w) for t in have_tokens if t)]
+
+        def named(w: Any, h: str) -> bool:
+            # A level of words that say nothing by themselves ("with", "without") is that level only as written.
+            mine, its = _tokens(w), _tokens(h)
+            return " ".join(str(w).lower().split()) == h or bool(mine and its and (mine <= its or its <= mine))
+
+        missing = [w for w in wanted if not any(named(w, h) for h in have)]
         if not missing:
             return ""
         # A name cannot tell an abbreviation from another level (``bh`` for Benjamini-Hochberg, ``holm`` for nothing the topic
         # states): it is a gap here only when no value is left over that could stand for the missing level, and otherwise a
         # reader judges (the values left over are shown to it with the settings).
-        spare = [h for h, t in zip(have, have_tokens)
-                 if not any(t and (_tokens(w) <= t or t <= _tokens(w)) for w in wanted)]
+        spare = [h for h in have if not any(named(w, h) for w in wanted)]
         if len(spare) >= len(missing):
             return None
         return (f"the levels {', '.join(str(m) for m in missing[:6])} are not among its settings"
@@ -1362,13 +1366,14 @@ def topic_for_code(topic: Any, req: Any = None) -> str:
     return "\n".join(kept).strip()
 
 
-def code_block(topic: Any, req: Any = None, *, limit: int = 6000, scrub: Any = None) -> str:
+def code_block(topic: Any, req: Any = None, *, limit: int = 6000, scrub: Any = None, given: str = "") -> str:
     """The text every request that writes or repairs code is shown about the topic: the topic itself (minus any result it
     states) and the formulas it states, which are the specification the plan's equations are to agree with. ``scrub(text)``
     (when given) takes out the numbers the plan's checks hold. The size cap is for the whole block, formulas included: the
-    formulas are kept first (at most a third of it), the topic fills the rest."""
-    body = topic_for_code(topic, req)
-    if not body:
+    formulas are kept first (at most a third of it), the topic fills the rest. ``given``: what a commission fixes besides
+    its question (:func:`core.commission.study_text`), shown whole and outside the cap."""
+    body, given = topic_for_code(topic, req), topic_for_code(given, req)
+    if not body and not given:
         return "(the topic is not available)"
     formulas = [f for f in (req.get("formulas") if isinstance(req, dict) else None) or [] if isinstance(f, dict)]
     tail = ""
@@ -1382,6 +1387,8 @@ def code_block(topic: Any, req: Any = None, *, limit: int = 6000, scrub: Any = N
     room = max(0, limit - len(tail))
     if len(body) > room:
         body = body[:max(0, room - 40)].rstrip() + "\n(the rest of the topic is not shown)"
+    if given:
+        body = f"{body}\n\n{given}".strip()
     return body + tail
 
 

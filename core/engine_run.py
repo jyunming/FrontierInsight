@@ -1105,6 +1105,8 @@ class RunStageMixin:
         patch["run_manifest_analysis_only"] = manifest_analysis_only
         if _rejudges_oracles_after(manifest_status, failed_script):
             await self._rejudge_oracles_on_delivered_run(state, seed_path)
+        if run_accepted and not failed_script:
+            await self._compute_failed_checks_after_run(state)
         run_context = await self._attempt_context({**state, **patch}, kind="after_run")
 
         def _run_record() -> dict[str, Any] | None:

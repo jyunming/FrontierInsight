@@ -954,6 +954,8 @@ def _failed_checks_sentence(quest_root: Path) -> str:
                     f"({_accepted.conditions_text({k: v for k, v in e.items() if k != 'measure'})})")
         else:
             what = f"failed ({_accepted.conditions_text({k: v for k, v in e.items() if k != 'measure'})})"
+            if computed := _accepted.computed_words(e):
+                what += f"; {computed}"
         shown = [labels.get(i, i) for i in ids]
         listed = shown[0] if len(shown) == 1 else ", ".join(shown[:-1]) + " and " + shown[-1]
         said.append(f"The known-answer check \"{named}\" {what}; the reported "

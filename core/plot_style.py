@@ -1680,9 +1680,9 @@ _PAPER_SOURCE = '''\
             return (type(artist).__name__, id(artist))
 
         def _fi_mergeable(groups):
-            # One legend for several panels says a name is drawn alike in every panel: only when it is, and no
-            # legend names two series alike.
-            styles = {}
+            # One legend for several panels says a name is drawn alike in every panel, and a look has one name in all
+            # of them: only when that is so, and no legend names two series alike.
+            styles, looks = {}, {}
             for entries in groups:
                 names = [label for label, _ in entries]
                 if len(set(names)) != len(names):
@@ -1690,6 +1690,9 @@ _PAPER_SOURCE = '''\
                 for label, handle in entries:
                     style = _fi_key_style(handle)
                     if styles.setdefault(label, style) != style:
+                        return False
+                for look in {styles[label] for label in names}:
+                    if looks.setdefault(look, {n for n in names if styles[n] == look}) != {n for n in names if styles[n] == look}:
                         return False
             return True
 
@@ -1829,6 +1832,11 @@ _PAPER_SOURCE = '''\
                 if _fi_mergeable(groups):
                     new = _fi_figure_legend(fig, [leg for _, _, leg in still], "outside lower center", renderer, True)
                     if new is not None:
+                        # a panel whose own legend names the same series needs it no more (over empty axes it reads as data)
+                        named = {label for label, _ in _fi_legend_entries(new)}
+                        for leg in shown:
+                            if leg is not None and {label for label, _ in _fi_legend_entries(leg)} <= named:
+                                leg.set_visible(False)
                         moved += [{"panel": index, "to": "below the panels"} for index, _, _ in still]
                         below.append(new)
                         return moved, below, renderer
@@ -1848,6 +1856,43 @@ _PAPER_SOURCE = '''\
                 moved.append({"panel": index, "to": "below the axes"})
                 below.append(new)
             return moved, below, renderer
+
+        def _fi_legends_under_panels(panels, renderer):
+            # The legends the script set under its panels, each under its own, as the figure is drawn: [(index, axes, legend)].
+            under = []
+            for index, ax in enumerate(panels):
+                leg = ax.get_legend()
+                if (leg is not None and leg.get_visible() and _fi_legend_entries(leg)
+                        and leg.get_window_extent(renderer).y1 <= ax.get_window_extent(renderer).y0 + 1):
+                    under.append((index, ax, leg))
+            return under
+
+        def _fi_join_legends_under(fig, panels, under, width, constrained):
+            # The copy is narrower than the figure was drawn, and the legends under panels side by side run into each other
+            # there. One legend for the figure when they draw each name alike (and the layout makes room for it); else each
+            # in as many columns as its panel's share of the copy holds. The canvas has the copy's size (`width` inches)
+            # and its text already.
+            if len({round(float(ax.get_position().x0), 2) for _, ax, _ in under}) < 2:
+                return [], []
+            columns = len({round(float(ax.get_position().x0), 2) for ax in panels})
+            renderer = fig.canvas.get_renderer()
+            shown = [leg for leg in (ax.get_legend() for ax in panels) if leg is not None and leg.get_visible()]
+            if constrained and _fi_mergeable([_fi_legend_entries(leg) for leg in shown]):
+                new = _fi_figure_legend(fig, [leg for _, _, leg in under], "outside lower center", renderer, True)
+                if new is not None:  # its columns and its room are settled with the figure's other legends
+                    return [{"panel": index, "to": "below the panels"} for index, _, _ in under], []
+            made = []
+            for _, ax, leg in under:
+                entries, title, kw = _fi_legend_entries(leg), leg.get_title().get_text(), _fi_legend_kwargs(leg)
+                labels, handles = [label for label, _ in entries], [handle for _, handle in entries]
+
+                def make(ncol, ax=ax, labels=labels, handles=handles, title=title, kw=kw):
+                    return _fi_titled(ax.legend(handles, labels, loc="upper center", ncol=ncol, frameon=False,
+                                                fontsize=_FI_PAPER["legend_pt"], title=title or None, **kw), title)
+                new = _fi_fitted_legend(make, len(labels), 0.95 * width * fig.dpi / columns, renderer, 6)
+                new.set_bbox_to_anchor((0.5, _fi_below(fig, ax, renderer)), transform=ax.transAxes)
+                made.append(new)
+            return [{"panel": index, "to": "below the axes"} for index, _, _ in under], made
 
         def _fi_wrap(text, lines):
             # The label on `lines` lines of about equal length, broken at spaces outside
@@ -1944,6 +1989,7 @@ _PAPER_SOURCE = '''\
             measure_failed = False
             try:
                 first = _fi_draw(fig)
+                under_panels = _fi_legends_under_panels(panels, first)
                 # Every visible Axes, a twin, an inset and a colorbar's included: the copy is made from this very
                 # figure, so each is the same object before and after.
                 measured_axes = [ax for ax in _fi_all_axes(fig) if ax.get_visible()]
@@ -1951,6 +1997,7 @@ _PAPER_SOURCE = '''\
                                          ax.get_window_extent(first).height / fig.dpi) for ax in measured_axes}
             except Exception:
                 drawn_panels = None
+                under_panels = []
                 measured_axes = []
                 measure_failed = True
             fig.set_layout_engine(mode)
@@ -1977,6 +2024,7 @@ _PAPER_SOURCE = '''\
             else:
                 drop(titles)
             _fi_paper_text(fig)
+            joined, own_under = _fi_join_legends_under(fig, panels, under_panels, width, constrained)
             rasterized = _fi_rasterize_big(fig)
             pre_wrapped = []
             try:
@@ -2013,10 +2061,11 @@ _PAPER_SOURCE = '''\
                 _fi_flatten_figure_legends(fig, renderer)
                 renderer = _fi_draw(fig)
             moved, below = _fi_outside_figure_legends(fig, renderer) if constrained else ([], [])
+            below += own_under
             if moved:
                 renderer = _fi_draw(fig)
             more, under, renderer = _fi_move_legends(fig, panels, renderer, several, constrained)
-            moved += more
+            moved += joined + more
             below += under
             if below:
                 # A legend set under the plot takes room of its own: the canvas grows by

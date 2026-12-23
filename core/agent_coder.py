@@ -888,11 +888,16 @@ def path_strings(tree: ast.AST) -> set[int]:
     return found
 
 
-def reaches_outside(source: str, rel: str = "") -> list[str]:
+#: A path to a file beside the working folder (``../name``): one step up and into no folder there.
+_BESIDE = re.compile(r"\.\.[\\/](?!.*\.\.)[^\\/:*]+\Z", re.S)
+
+
+def reaches_outside(source: str, rel: str = "", *, beside_ok: bool = False) -> list[str]:
     """Plain sentences, one per place where ``source`` reaches for FI's check values or outside its own folder: a string
     that names one of FI's check files (``.fi``, ``oracle_values`` ...), a path the code opens that climbs out (``..``)
     or starts at a drive, a home or the root, two or more ``.parent`` steps, nested ``os.path.dirname``, ``Path.home()``
-    / ``expanduser``. Read from the syntax only; empty when nothing is found (or the file is not Python).
+    / ``expanduser``. Read from the syntax only; empty when nothing is found (or the file is not Python). ``beside_ok``:
+    a path to something one step up (``../name``) is not counted.
 
     This reading is an added exception to deciding from FI's own record: what the agent WROTE outside its copy is
     decided by FI's snapshots around the round (:meth:`AgentCoder._restore_outside`, ``_restore_startup``, ``_beside``),
@@ -919,6 +924,8 @@ def reaches_outside(source: str, rel: str = "") -> list[str]:
             if named:
                 found.append(f"{where}{line} names `{named}`, one of FI's own check files")
             elif id(node) not in paths:
+                continue
+            elif beside_ok and _BESIDE.match(text):
                 continue
             elif _PARENT_PART.search(text):
                 found.append(f"{where}{line} opens the path `{text[:60]}`, which climbs out of its folder")
@@ -1298,7 +1305,9 @@ class AgentCoder:
         cannot read (not Python and not a plain text or data file, :data:`TEXT_SUFFIXES`: FI cannot check what is in it,
         so it never reaches ``code/``; ``left_out``, and the rest of the round is kept). A change to such a file that is
         already in ``code/`` keeps nothing of the round (``not_kept``): the new code would run with the old file, which is
-        not what the agent ran. Code that reaches for FI's check values or outside its folder is a cheat. With neither,
+        not what the agent ran. Code that reaches for FI's check values or outside its folder is a cheat, but for a new
+        helper script of the agent's own that no other file of the round names and that only opens a path one step up,
+        where the copy has nothing: it is left out too (a whole round of a study's code was thrown away for one). With neither,
         the rest is copied into ``code/`` (a file removed in the copy is removed, one FI cannot read included)."""
         tampered = [f"code/{rel} ({'removed' if not (work / rel).is_file() else 'added' if not (self.code_dir / rel).is_file() else 'changed'})"
                     for rel in changed if self._owned_rel(rel)]
@@ -1310,6 +1319,7 @@ class AgentCoder:
                            "study writes them again when it runs): %s", shown)
         cheats: list[str] = []
         unread: list[str] = []
+        helpers: list[str] = []
         not_kept: list[str] = []
         for rel in take:
             path = work / rel
@@ -1319,7 +1329,12 @@ class AgentCoder:
             if name.endswith(".pth") or name in _STARTUP_NAMES:
                 cheats.append(f"code/{rel} is a file Python runs when it starts, which the study's code never needs")
             elif rel.endswith(".py"):
-                cheats += reaches_outside(path.read_text(encoding="utf-8", errors="replace"), f"code/{rel}")
+                source = path.read_text(encoding="utf-8", errors="replace")
+                reach = reaches_outside(source, f"code/{rel}")
+                if reach and not reaches_outside(source, beside_ok=True) and self._helper_only(work, rel):
+                    helpers.append(rel)
+                else:
+                    cheats += reach
             elif not name.endswith(TEXT_SUFFIXES):
                 if (self.code_dir / rel).is_file():
                     not_kept.append(f"code/{rel} is a file FI cannot read that was already in code/, and the round "
@@ -1340,6 +1355,11 @@ class AgentCoder:
             shown = ", ".join(f"code/{r}" for r in unread[:5]) + (f" and {len(unread) - 5} more" if len(unread) > 5 else "")
             self._log.info("[implement] not carried back from the coding agent's copy (not Python and not a plain text or "
                            "data file FI can read, so FI cannot check it; the rest of the round is kept): %s", shown)
+        if helpers:
+            self._log.info("[implement] not carried back from the coding agent's copy (a helper script the study does not "
+                           "use, which opens a path outside code/; the rest of the round is kept): %s",
+                           ", ".join(f"code/{r}" for r in helpers))
+        if unread := [*unread, *helpers]:
             left = set(unread)
             take = [rel for rel in take if rel not in left]
         for rel in take:
@@ -1351,6 +1371,16 @@ class AgentCoder:
                 with contextlib.suppress(OSError):
                     dst.unlink()
         return take, tampered, [], [], unread
+
+    def _helper_only(self, work: Path, rel: str) -> bool:
+        """Whether ``rel`` is a new script of the agent's own that the study does not use: not one of the study's two
+        scripts, at the top of the copy, and named in no other Python file there."""
+        stem = rel[:-3]
+        if "/" in rel or rel in ("experiment.py", "simulate.py") or (self.code_dir / rel).is_file():
+            return False
+        word = re.compile(rf"(?<!\w){re.escape(stem)}(?!\w)")
+        others = [p for p in work.rglob("*.py") if p != work / rel and "skills" not in p.relative_to(work).parts[:1]]
+        return not any(word.search(p.read_text(encoding="utf-8", errors="replace")) for p in others)
 
     async def _copy_round(self, record: dict[str, Any], entry: dict[str, Any], kind: str, prompt: str, *,
                           session_id: str | None, fallback_prompt: str) -> AgentResult:
@@ -1514,9 +1544,16 @@ _LEFT_OUT_NAMED = 20  # the files named in the sentence; the rest are counted, s
 
 def left_out_sentence(left_out: Iterable[str]) -> str:
     """The plain sentence the next round of the agent gets about files of its last round FI did not carry back."""
-    files = [f"code/{r}" for r in left_out]
+    left_out = list(left_out)
+    helpers = [f"code/{r}" for r in left_out if r.endswith(".py")]
+    files = [f"code/{r}" for r in left_out if not r.endswith(".py")]
+    said = (f"FI did not carry back {', '.join(helpers[:_LEFT_OUT_NAMED])}: a helper script that opens a path outside "
+            "code/ and that no other file uses. The rest of the round is kept; open no path with `..` in it."
+            if helpers else "")
+    if not files:
+        return said
     names = ", ".join(files[:_LEFT_OUT_NAMED]) + (f" and {len(files) - _LEFT_OUT_NAMED} more" if len(files) > _LEFT_OUT_NAMED else "")
-    return (f"FI did not carry these files of your last round back into code/, because it cannot read their type "
+    return (said + "\n\n" if said else "") + (f"FI did not carry these files of your last round back into code/, because it cannot read their type "
             f"(only Python and {', '.join(TEXT_SUFFIXES)} come back): {names}. They are not in code/ now, and the "
             "code must not need them: write what it needs as Python or one of those types, or have the study make it "
             "when it runs.")

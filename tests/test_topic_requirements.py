@@ -449,6 +449,15 @@ async def test_a_mapping_to_something_the_plan_does_not_have_does_not_save_a_mis
     assert seen == [] and "lid material" in _went_on(eng)
 
 
+def test_levels_of_words_that_say_nothing_by_themselves_are_not_matched_by_every_value() -> None:
+    """"with" and "without" hold no word a name match keeps, and nothing is part of everything: two values that say neither
+    passed as both. The reader decides; the levels as written still match."""
+    factor = {"name": "shield", "levels": ["with", "without"]}
+    assert tr._covers(["best", "none"], factor) is None
+    assert tr._covers(["with", "without"], factor) == ""
+    assert "without" in str(tr._covers(["With"], factor))
+
+
 def test_a_mapping_is_checked_for_the_levels_it_must_cover() -> None:
     req = tr.parse(EXTRACTION)
     short = tr.view(_draft(grid={"cover_kind": ["paper", "foam"]}, topic_map=[{"item": "lid material", "by": "setting:cover_kind"}]))

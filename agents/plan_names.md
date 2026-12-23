@@ -20,7 +20,7 @@ For each name, give one answer:
 - "diagnostic": a number the code returns or computes only to check itself; not reported as a finding.
 - "derived": not returned by a run; computed afterwards from the reported numbers (a width, a threshold, a fitted slope, a count of settings). Give "inputs", the reported numbers it is computed from.
 - "label": only another word for several reported numbers (for example one number per method or per setting), with nothing computed from them under that name. Give "inputs", all of those reported numbers; FI then reads the name as those numbers.
-For "derived", when the number is the answer to one of the topic's questions listed above, also give "question": that question's id (only when the questions are listed above). For "result", "reference", "derived" and "label" also give "what" (what it is, in a few words).
+For "derived", when the number is the answer to one of the topic's questions listed above, also give "question": that question's id (only when the questions are listed above). For "result", "reference", "derived" and "label" also give "what" (what it is, in one sentence of at most 40 words, with every condition and limit that defines it in your plan and none your plan does not give).
 $again
 Answer with one JSON object and nothing else:
 {"names": {"<name>": {"answer": "<one of the five>", "what": "<words>", "formula": "<for a reference>", "equation": "<for a reference>", "inputs": ["<reported number>"], "question": "<id, for a derived>"}}}

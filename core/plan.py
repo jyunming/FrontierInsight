@@ -566,6 +566,20 @@ def _values_gone(old_grid: Any, new_grid: Any) -> list[str]:
     return [f"`{a}={v}`" for a, values in lists[0].items() for v in values if v not in lists[1].get(a, [])]
 
 
+def _fixed_elsewhere(container: dict[str, Any], grid: Any) -> dict[str, tuple[Any, list[Any]]]:
+    """``{setting: (its number in ``constants``, its values in the grid)}`` for each setting the plan states as a fixed
+    number and compares at other values only: no part of the study would run at the number the plan states."""
+    constants = container.get("constants")
+    out: dict[str, tuple[Any, list[Any]]] = {}
+    for axis, value in constants.items() if isinstance(constants, dict) and isinstance(grid, dict) else ():
+        values = grid.get(axis)
+        values = values if isinstance(values, list) else [values]
+        numbers = [v for v in [value, *values] if isinstance(v, (int, float)) and not isinstance(v, bool)]
+        if len(numbers) == len(values) + 1 and value not in values:
+            out[str(axis)] = (value, values)
+    return out
+
+
 def audit_scan_division(old: Any, new: Any, where: str = "protocol") -> tuple[dict[str, Any], str | None, list[str]]:
     """``(container, why, refused)``: ``new`` (the settings container an audit rewrote: ``protocol``, or the search block
     ``protocol.optimisation``, named by ``where``) with the settings to compare (``grid``) and the parts of the study
@@ -582,6 +596,8 @@ def audit_scan_division(old: Any, new: Any, where: str = "protocol") -> tuple[di
       refused.
     * The audit gave a setting that had one value more of them: a part that does not say its value stays at the one it had
       (:func:`parts_at_the_value_they_had`).
+    * The audit made a fixed number of the plan a setting at another value only (:func:`_fixed_elsewhere`: the value one part
+      needs): a setting with one value is that for every part, so the whole study would run at it, and the change is refused.
 
     On a refusal both are put back as the plan had them, ``why`` says plainly what could not be read and ``refused`` names
     the keys the audit had changed (``grid``, ``sub_studies``). Otherwise ``why`` is ``None``, ``refused`` empty and
@@ -593,7 +609,10 @@ def audit_scan_division(old: Any, new: Any, where: str = "protocol") -> tuple[di
     new_subs = new.get("sub_studies", old.get("sub_studies"))
     grid_changed = new_grid != old.get("grid")
     subs_changed = new_subs != old.get("sub_studies")
-    if not (grid_changed or subs_changed) or not isinstance(new_subs, list) or not new_subs:
+    had = _fixed_elsewhere(old, old.get("grid"))
+    moved = {a: v for a, v in _fixed_elsewhere({"constants": new.get("constants", old.get("constants"))}, new_grid).items()
+             if grid_changed and a not in had}
+    if not (grid_changed or subs_changed) or not moved and (not isinstance(new_subs, list) or not new_subs):
         return new, None, []  # nothing changed, or no parts to keep with the settings
     said_subs, filled = parts_at_the_value_they_had(old, new)
     if filled:
@@ -602,10 +621,18 @@ def audit_scan_division(old: Any, new: Any, where: str = "protocol") -> tuple[di
     inside = new.get("in_each_run", old.get("in_each_run"))
     grid = ({str(a): (v if isinstance(v, list) else [v]) for a, v in new_grid.items()}
             if isinstance(new_grid, dict) else new_grid)
-    _read, why = _sub_studies(new_subs, grid, inside)
+    why = _sub_studies(new_subs, grid, inside)[1] if isinstance(new_subs, list) and new_subs else None
+    if moved:
+        why = ALSO.join([why] * bool(why) + [
+            f"`{axis}` is {value} in `{where}.constants`, but `protocol.grid` has it at {', '.join(str(v) for v in values)} "
+            f"only, so nothing in the study would run at {value}: "
+            + (f"list {value} and every other value a part needs in `protocol.grid`, and say in the `hold` of each part of "
+               "`protocol.sub_studies` the one it runs at" if isinstance(new_subs, list) and new_subs else
+               f"list {value} there too when the study compares it with the others, or leave `{axis}` out of `protocol.grid`")
+            for axis, (value, values) in moved.items()])
     if why is None:
         return new, None, []
-    if subs_changed:
+    if subs_changed and not moved:
         entries, _reasons = readable_sub_studies(new_subs, grid, inside)
         gone = _values_gone(old.get("grid"), grid)
         if entries and _sub_studies(entries, grid, inside)[1] is None:

@@ -916,10 +916,83 @@ def _collect(quest_root: Path, plan: list[dict[str, Any]], results: dict[int, An
     return TrialRun(cells=runs, ledger_path=ledger, summary_path=summary, most_at_once=most_at_once)
 
 
+_NONCE_IN_LINE = re.compile(rb'"nonce":\s*"([^"]*)"')
+
+
+class RowLines:
+    """The lines of results files by the setting that wrote them (its nonce). A file that many settings share is read once
+    for all of them, and read on from where it stopped while it grows: read again for each setting, the results of a study
+    of hundreds of thousands of settings in shared processes, computed in minutes, took days to take in."""
+
+    def __init__(self, root: Path | str) -> None:
+        self._root = Path(root)
+        self._files: dict[str, tuple[int, bytes, dict[str, list[tuple[int, int, bool]]]]] = {}
+        self._now: set[str] = set()  # the files brought up to date since the last sweep()
+
+    def sweep(self) -> "RowLines":
+        """What the files hold now: each file asked for from here on is looked at again (once)."""
+        self._now.clear()
+        return self
+
+    def _of(self, out: str) -> dict[str, list[tuple[int, int, bool]]]:
+        """``{nonce: [(start, end, whether the line has a status)]}`` of one results file."""
+        upto, head, index = self._files.get(out, (0, b"", {}))
+        if out in self._now:
+            return index
+        self._now.add(out)
+        try:
+            with open(self._root / out, "rb") as fh:
+                if fh.read(len(head)) != head:  # another file under the same name: read from its start
+                    upto, head, index = 0, b"", {}
+                fh.seek(0, 2)
+                if fh.tell() < upto:
+                    upto, head, index = 0, b"", {}
+                fh.seek(upto)
+                at = upto
+                for line in fh:
+                    end = at + len(line)
+                    found = _NONCE_IN_LINE.search(line)
+                    if not line.endswith(b"\n"):
+                        try:
+                            json.loads(line)
+                        except ValueError:
+                            break  # still being written: read again from its start next time
+                    if found:
+                        index.setdefault(found.group(1).decode("utf-8", "replace"), []).append((at, end, b'"status"' in line))
+                    head = head or line[:200]
+                    at = end
+        except OSError:  # not there yet, or held by another program: the next setting asks again
+            self._files.pop(out, None)
+            self._now.discard(out)
+            return {}
+        self._files[out] = (at, head, index)
+        return index
+
+    def trials(self, task: dict[str, Any]) -> int:
+        """How many trials of a setting its results file holds."""
+        return sum(1 for _start, _end, status in self._of(task["out"]).get(task["nonce"], ()) if status)
+
+    def lines(self, task: dict[str, Any]) -> list[str]:
+        """A setting's own lines of its results file, in the order written."""
+        places = self._of(task["out"]).get(task["nonce"])
+        if not places:
+            return []
+        try:
+            with open(self._root / task["out"], "rb") as fh:
+                out = []
+                for start, end, _status in places:
+                    fh.seek(start)
+                    out.append(fh.read(end - start).decode("utf-8"))
+                return out
+        except (OSError, UnicodeDecodeError):
+            return []
+
+
 def _collect_cells(quest_root: Path, plan: list[dict[str, Any]], results: dict[int, Any], fh: Any, *, run_id: str,
                    not_reported: str, walls: dict[int, float] | None = None) -> list["CellRun"]:
     """Each cell's rows (see :func:`_collect`), with the ledger written to ``fh`` as they are read."""
     runs: list[CellRun] = []
+    files = RowLines(quest_root)
     for task in plan:
         key, trials, nonce = task["key"], task["trials"], task["nonce"]
         per_cell = len(trials)
@@ -935,16 +1008,12 @@ def _collect_cells(quest_root: Path, plan: list[dict[str, Any]], results: dict[i
         twice: set[int] = set()
         out_path = quest_root / task["out"]
         try:
-            lines = out_path.read_text(encoding="utf-8").splitlines() if out_path.is_file() else []
-        except OSError:
-            lines = []
-        try:
             seen = json.loads(Path(str(out_path) + OPENED_SUFFIX).read_text(encoding="utf-8"))
             if isinstance(seen, dict) and isinstance(seen.get("opened"), list):
                 run.opened = sorted({str(x) for x in seen["opened"]})
         except (OSError, ValueError):
             pass
-        for line in lines:
+        for line in files.lines(task):
             try:
                 row = json.loads(line)
             except ValueError:
@@ -1110,11 +1179,11 @@ async def run_trials(
             timed_out = bool(getattr(result, "timed_out", False))
             bad = timed_out or getattr(result, "returncode", 0) not in (0, None)
             hung: dict[str, Any] | None = None
+            rows = RowLines(quest_root)
             for number, member in enumerate(members):
                 if took:
                     walls[member["index"]] = took / len(members)
-                done = _reported_trials(quest_root, member) >= len(member["trials"])
-                if not bad or done:
+                if not bad or _reported_trials(rows, member) >= len(member["trials"]):
                     # a setting that reported everything ends as a process of its own would end
                     results[member["index"]] = _ProcessEnd(result, clean=True, stderr=parts[number])
                 elif timed_out and not took:
@@ -1298,14 +1367,10 @@ def _stderr_parts(result: Any, members: list[dict[str, Any]]) -> list[str]:
     return [p if not p or p.endswith("\n") else p + "\n" for p in parts]
 
 
-def _reported_trials(quest_root: Path, task: dict[str, Any]) -> int:
+def _reported_trials(rows: RowLines, task: dict[str, Any]) -> int:
     """How many of the setting's trials its (group's) results file holds, by the setting's own nonce."""
     seen: set[Any] = set()
-    try:
-        lines = (quest_root / task["out"]).read_text(encoding="utf-8").splitlines()
-    except OSError:
-        return 0
-    for line in lines:
+    for line in rows.lines(task):
         try:
             row = json.loads(line)
         except ValueError:
@@ -2333,6 +2398,7 @@ class TrialsRunner:
         #: The settings whose numbers the analysis is not given (most of their trials failed, the repairs were spent).
         self.left_out_settings: list[str] = []
         self._plan_seen: list[dict[str, Any]] | None = None
+        self._rows = RowLines(quest_root)  # the results files as far as they were read
         self._plan_started = 0.0
         self._baseline: dict[str, int] = {}  # per setting: trials already in its results when it was planned (reused, not run now)
         self._outs: dict[str, str] = {}  # per setting: its results file as planned (a setting run again alone gets another)
@@ -2351,6 +2417,7 @@ class TrialsRunner:
             record = _estimate.read_record(self.quest_root)
             self._alarm_ref = (record.get("range_s"), record.get("estimate_s"), bool(record.get("range_said")))
         self._plan_seen = plan
+        self._rows.sweep()
         for task in plan:
             if task["nonce"] not in self._baseline:
                 self._baseline[task["nonce"]] = self._trials_in(task)
@@ -2359,11 +2426,7 @@ class TrialsRunner:
                     self._alarm_off = True  # the range is for the whole study, and part of it was not run now
 
     def _trials_in(self, task: dict[str, Any]) -> int:
-        try:
-            lines = (self.quest_root / task["out"]).read_text(encoding="utf-8").splitlines()
-        except OSError:
-            return 0
-        return sum(1 for ln in lines if '"status"' in ln and task["nonce"] in ln)
+        return self._rows.trials(task)
 
     def progress_text(self) -> str:
         """For the "still running" line: how many settings are done and how long is left, in plain words; empty when the
@@ -2374,6 +2437,7 @@ class TrialsRunner:
         from . import run_estimate as _estimate
 
         done_trials = done_cells = new_trials = 0
+        self._rows.sweep()
         for task in plan:
             if self._outs.get(task["nonce"], task["out"]) != task["out"]:
                 self._alarm_off = True  # run again alone after a shared process died: what was done is not counted whole

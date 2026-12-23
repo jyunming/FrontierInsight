@@ -4,6 +4,7 @@ simulation whose per-trial time is set by its settings, and the plain words."""
 from __future__ import annotations
 
 import asyncio
+import json
 import sys
 from pathlib import Path
 
@@ -1108,3 +1109,57 @@ def test_the_timing_of_a_study_ends_with_a_setting_only_one_part_has(monkeypatch
                                           deterministic=True, limit_s=28800.0, budget_s=3600.0))
     assert why == "" and probes is not None
     assert seen[-1] == {"form": "b", "k": 2, "load": 5} and (probes[-1].axis, probes[-1].index) == (est.PART, 1)
+
+
+# ---- a results file many settings share ----------------------------------------------------------------------------------
+
+
+def _row(nonce: str, trial: int, **more) -> str:  # type: ignore[no-untyped-def]
+    return json.dumps({"nonce": nonce, "trial": trial, "seed": None, "status": "ok", **more}) + "\n"
+
+
+def test_a_results_file_many_settings_share_is_read_once_for_all_of_them(tmp_path: Path, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    """The file was read whole again for each of its settings: 365,070 settings computed in minutes took days to take in."""
+    names = [f"n{i}" for i in range(50)]
+    (tmp_path / "g.jsonl").write_text("".join(_row(n, t, values={"y": i + t}) for i, n in enumerate(names) for t in (0, 1)), encoding="utf-8")
+    plan = [{"index": i, "key": n, "cell": {"k": i}, "entry": "run_trial", "nonce": n, "out": "g.jsonl",
+             "trials": [{"trial": 0, "seed": None}, {"trial": 1, "seed": None}]} for i, n in enumerate(names)]
+    indexed = []
+    search = trial_runner._NONCE_IN_LINE
+
+    class Counting:
+        def search(self, line):  # type: ignore[no-untyped-def]
+            indexed.append(1)
+            return search.search(line)
+
+    monkeypatch.setattr(trial_runner, "_NONCE_IN_LINE", Counting())
+    with open(tmp_path / "ledger.jsonl", "w", encoding="utf-8") as fh:
+        runs = trial_runner._collect_cells(tmp_path, plan, {i: trial_runner._ProcessEnd(None, clean=True) for i in range(50)}, fh,
+                                           run_id="r", not_reported="")
+    assert [[r["values"]["y"] for r in run.rows] for run in runs] == [[i, i + 1] for i in range(50)]
+    assert len(indexed) == 100, "each line is looked at once, not once per setting"
+
+
+def test_a_growing_results_file_is_read_on_and_another_file_under_its_name_from_its_start(tmp_path: Path) -> None:
+    path, a, b = tmp_path / "g.jsonl", {"out": "g.jsonl", "nonce": "a"}, {"out": "g.jsonl", "nonce": "b"}
+    rows = trial_runner.RowLines(tmp_path)
+    assert rows.trials(a) == 0 and rows.lines(a) == []
+    path.write_text(_row("a", 0) + _row("b", 0)[:20], encoding="utf-8")  # b's line is being written
+    assert rows.sweep().trials(a) == 1 and rows.trials(b) == 0
+    path.write_text(_row("a", 0) + _row("b", 0) + _row("a", 1).rstrip("\n"), encoding="utf-8")  # whole, but for its line end
+    assert rows.trials(b) == 0, "looked at once until the next sweep"
+    assert rows.sweep().trials(a) == 2 and rows.trials(b) == 1 and json.loads(rows.lines(b)[0])["trial"] == 0
+    path.write_text(_row("a", 0) + _row("b", 0) + _row("a", 1) + _row("b", 1), encoding="utf-8")
+    assert rows.sweep().trials(a) == 2 and rows.trials(b) == 2
+    path.write_text(_row("b", 7) + _row("b", 8) * 5, encoding="utf-8")
+    assert rows.sweep().trials(a) == 0 and rows.trials(b) == 6
+    path.unlink()
+    assert rows.sweep().trials(b) == 0
+
+
+def test_a_results_file_that_could_not_be_opened_is_asked_for_again_by_the_next_setting(tmp_path: Path) -> None:
+    a, b = {"out": "g.jsonl", "nonce": "a"}, {"out": "g.jsonl", "nonce": "b"}
+    rows = trial_runner.RowLines(tmp_path).sweep()
+    assert rows.trials(a) == 0
+    (tmp_path / "g.jsonl").write_text(_row("a", 0) + _row("b", 0), encoding="utf-8")
+    assert rows.trials(b) == 1 and rows.trials(a) == 1

@@ -28,6 +28,7 @@ from .engine_base import (  # noqa: F401
     node_provider_for, os, re, resolve_endpoint_async, step_provider_config, step_provider_lines,
 )
 from . import breakdown as _breakdown
+from . import code_review as _code_review
 from . import commission as _commission
 from . import known_values as _known_values
 from .oracle_challenge import NUMERIC_NODE, numeric_timeout
@@ -1708,15 +1709,24 @@ class PlanStageMixin:
         """The topic and the formulas it states, as every request that writes or repairs code is shown them
         (:func:`core.topic_requirements.code_block`): a sentence that states a result is left out."""
         frozen = _frozen.load(self.quest_root)
+        planned, _why = _plan.load_design(self.quest_root)
+        planned = planned if isinstance(planned, dict) else {}
         protocol = frozen.get("protocol") if isinstance(frozen, dict) else None
         if not isinstance(protocol, dict):
-            planned, _why = _plan.load_design(self.quest_root)
-            protocol = planned.get("protocol") if isinstance(planned, dict) else None
-        # A number of the topic that is also a number of the plan's checks (an expected value, a tolerance, a worked
-        # example) is taken out whether or not the topic marked it as a result; formula constants and settings stay.
-        values = _pairs.plan_values(protocol if isinstance(protocol, dict) else None)
-        return _topic_req.code_block(self.config.topic, self._topic_requirements_read(),
-                                     scrub=lambda text: _pairs.scrub(text, values))
+            protocol = planned.get("protocol")
+        # A number of the topic that is also an answer of the plan's checks (an expected value, a tolerance, a worked
+        # example's output) is taken out whether or not the topic marked it as a result; formula constants and settings stay.
+        values = _code_review.answers(planned, protocol)
+
+        def scrub(text: str) -> str:
+            return _pairs.scrub(text, values)
+
+        return _topic_req.code_block(self.config.topic, self._topic_requirements_read(), scrub=scrub,
+                                     given=self._study_text(scrub))
+
+    def _study_text(self, scrub: Any = None) -> str:
+        """What a commissioned study's commission fixes besides its question; ``""`` for a study started from a topic."""
+        return _commission.study_text(self._commission_data(), scrub) if self._commissioned() else ""  # type: ignore[attr-defined]
 
     def _reader_and_planner(self, node: str) -> tuple[str, str, bool | None]:
         """``(reviewer, planner, same_model)`` for the last call under ``node``, as :meth:`_review_oracles` decides it."""

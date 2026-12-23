@@ -2287,3 +2287,18 @@ def test_the_comparison_keeps_the_values_at_the_example_inputs_and_clears_them_w
     (root / "code" / "pkg" / "model.py").write_text(DECAY_MAIN + "\n", encoding="utf-8")
     rec2 = asyncio.run(build(root, Fake(), [decay_spec()], decay_protocol(), repair_by_writer=True).run_all())
     assert "at_example" not in rec2["functions"]["decay_rate"]
+
+
+def test_an_object_or_a_function_is_not_a_result_to_compare() -> None:
+    """The first version returned an object that holds the curve and the second a function that gives it: their types' names
+    were compared, and the study said the two versions gave different results. The same name twice is no agreement either."""
+    one = [{"x": 1.0}]
+    for other in ("function", "Curve"):
+        v = si.judge_rows([{"main": {"r": "Curve"}, "ref": {"r": other}}], one, si.REL)
+        assert v["status"] == si.UNCONFIRMED and v["compared"] == 0 and not v["disagreements"], other
+        assert "an object of type Curve" in v["why"]
+    part = {"d": {"y": 2.0, "curve": {"r": "Curve"}}}
+    v = si.judge_rows([{"main": part, "ref": part}], one, si.REL)
+    assert v["status"] == si.UNCONFIRMED and "curve (an object of type Curve)" in v["why"]
+    v = si.judge_rows([{"main": part, "ref": {"d": {"y": 3.0, "curve": {"r": "Curve"}}}}], one, si.REL)
+    assert v["status"] == si.DISAGREE, "a number that differs is still found"

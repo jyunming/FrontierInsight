@@ -646,6 +646,85 @@ class ImproveStageMixin:
             self._log.info("[oracle] still not decided on the delivered run's own trials: %s", ", ".join(reworded))
         return names
 
+    def _keep_computed(self, entry: dict[str, Any], oracles: list[dict[str, Any]], attempts: list[dict[str, Any]],
+                       numeric: dict[str, Any] | None = None) -> bool:
+        """Put the number the referee's script computed from the definitions (``numeric``, else the last one the gate had)
+        on the entry of a failed check the study goes on with (``computed``,
+        :func:`core.oracle_challenge.separate_computation`). Whether there was one."""
+        name = str(entry.get("name") or "")
+        oracle = next((o for o in oracles if str(o.get("name") or "").strip() == name), None)
+        measured = _oracle_triage.num(entry.get("measured"))
+        if oracle is None or measured is None or entry.get("undecided"):
+            return False
+        if numeric is None:
+            told = [t["numeric"] for a in attempts for t in a.get("triage") or []
+                    if isinstance(t, dict) and t.get("kind") == "referee" and str(t.get("check")) == name
+                    and isinstance(t.get("numeric"), dict)]
+            numeric = told[-1] if told else None
+        found = _oracle_challenge.separate_computation(oracle, measured, _oracle_challenge.referee_expected(oracle), numeric,
+                                                       independent=self._referee_independent())
+        if found is not None:
+            entry["computed"] = found
+        return found is not None
+
+    async def _compute_failed_checks_after_run(self, state: QuestState) -> list[str]:
+        """After the main run: each failed known-answer check whose number the gate did not have computed from the
+        definitions, because the time would have come out of the run (:meth:`_referee_failing_checks`, ``not_asked``), is
+        computed now, when time is left: the run has what it needed. It changes no verdict and no code; it says which side
+        the number agrees with, so a study whose plan worked an expected value out wrongly does not report its simulation as
+        failing (one did, with a simulation that was right). The names computed."""
+        record = self._oracle_record_read()
+        if not record or record.get("status") != _accepted.WENT_ON or not record.get("attempts"):
+            return []
+        last = record["attempts"][-1]
+        waiting = {str(t.get("check")) for t in last.get("triage") or []
+                   if isinstance(t, dict) and t.get("kind") == "referee" and t.get("outcome") == "not_asked"}
+        oracles = _oracle.declared(self._protocol_block(state) or {})
+        done: list[str] = []
+        for entry in record.get("went_on") or []:
+            name = str(entry.get("name") or "") if isinstance(entry, dict) else ""
+            oracle = next((o for o in oracles if str(o.get("name") or "").strip() == name), None)
+            if (name not in waiting or oracle is None or entry.get("computed") or entry.get("disagreement")
+                    or entry.get("fingerprint") != _accepted.fingerprint(oracle)):
+                continue
+            room = self._time_room_s()
+            # The script's own limit, once more for its one fix, and the two requests.
+            if room is not None and room < 3 * _oracle_challenge.numeric_timeout(self.config.execution.timeout_s):
+                self._log.info("[oracle] no time is left to compute the failed check %r from the definitions", name)
+                break
+            try:
+                numeric = await self._numeric_reference(state, oracle)
+            except Exception as e:  # noqa: BLE001 -- a number said for information never stops a study that has run
+                self._log.warning("[oracle] the failed check %r could not be computed from the definitions: %r", name, e)
+                continue
+            if numeric.get("value") is None:  # nothing was computed: the check still waits for its number
+                self._log.warning("[oracle] the failed check %r was not computed from the definitions: %s", name,
+                                  numeric.get("error") or numeric.get("how") or "the script gave no number")
+                continue
+            kept = _oracle_triage.read(self.fi_dir)  # a later pass of the gate uses it at no cost
+            known = kept.get(_oracle_challenge.REFEREE_KEY)
+            _oracle_triage.write(self.fi_dir, {**kept, _oracle_challenge.REFEREE_KEY: {
+                **(known if isinstance(known, dict) else {}), self._referee_key(state, oracle): {"name": name, **numeric}}})
+            tried = _oracle_challenge.settle_referee(oracle, _oracle_triage.num(entry.get("measured")),
+                                                     _oracle_challenge.referee_expected(oracle), numeric.get("value"),
+                                                     str(numeric.get("how") or ""))["text"]
+            last["triage"] = [t for t in last["triage"] if not (isinstance(t, dict) and t.get("kind") == "referee"
+                                                                and str(t.get("check")) == name)]
+            last["triage"].append({"kind": "referee", "check": name, "outcome": "after_run",
+                                   "tried": tried + " (computed after the run; the check stays unconfirmed)",
+                                   "numeric": {k: numeric.get(k) for k in ("value", "error", "how", "model", "script", "fixed_after")
+                                               if k in numeric}})
+            self._keep_computed(entry, oracles, [], numeric)
+            self._log.warning("[oracle] after the run, '%s': %s", name, tried)
+            done.append(name)
+        if done:
+            record["summary"] = "; ".join(_accepted.gap(e) for e in record["went_on"])
+            sides = {(e.get("computed") or {}).get("agrees_with") for e in record["went_on"]}
+            if len(sides) == 1 and (leaning := {"simulation": "check", "plan": "script"}.get(next(iter(sides)) or "")):
+                record["explained"] = {"leaning": leaning, "why": _accepted.computed_words(record["went_on"][0])}
+            self._oracle_record(record)
+        return done
+
     def _judged_checks(self) -> list[dict[str, Any]]:
         """The engine's verdicts on the plan's checks of the last gate, with the checks that a second model's reading of the
         code flags marked (``core/code_review.py:flagged_checks``): the one list the note to the analysis and the criteria read."""
@@ -992,12 +1071,7 @@ class ImproveStageMixin:
                 continue  # a published value, or a check FI cannot judge
             self._oracle_refereed.add(name)
             fp = _oracle_triage.fingerprint(oracle)
-            # Kept by what the script is shown (the model's equations, the check's words, case and measure), so a
-            # plan changed since never reuses an old number.
-            shown = _oracle_challenge.numeric_prompt(
-                self._prompts["oracle_numeric_reference"], topic=str(state.get("topic") or self.config.topic or ""),
-                oracle=oracle, protocol=self._protocol_block(state))
-            cache = fp + "|" + hashlib.sha256(shown.encode("utf-8")).hexdigest()[:16]
+            cache = self._referee_key(state, oracle)
             numeric = record.get(cache) if isinstance(record.get(cache), dict) else None
             if numeric is None and not can_act:
                 if spend_run_time is None:
@@ -1050,6 +1124,14 @@ class ImproveStageMixin:
         if changed:
             _oracle_triage.write(self.fi_dir, {**_oracle_triage.read(self.fi_dir), key: record})
         return acted
+
+    def _referee_key(self, state: QuestState, oracle: dict[str, Any]) -> str:
+        """What a referee's number is kept by in ``.fi/oracle_triage.json``: the check's version and what the script is shown
+        (the model's equations, the check's words, case and measure), so a plan changed since never reuses an old number."""
+        shown = _oracle_challenge.numeric_prompt(
+            self._prompts["oracle_numeric_reference"], topic=str(state.get("topic") or self.config.topic or ""),
+            oracle=oracle, protocol=self._protocol_block(state))
+        return _oracle_triage.fingerprint(oracle) + "|" + hashlib.sha256(shown.encode("utf-8")).hexdigest()[:16]
 
     def _referee_independent(self) -> bool:
         """Whether the referee's script is written by another model than every one that wrote the simulation."""
