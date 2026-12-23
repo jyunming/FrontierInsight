@@ -738,16 +738,21 @@ def _apply_answers(p: dict[str, Any], design: dict[str, Any], answer: dict[str, 
     """The plan's ``topic_map`` with an ``at`` on the entry of each quantity asked about (the plan's own ``by`` is kept, except for a
     derived result the names step made for that very question; any other derived result the model names that is worked out from
     it is recorded as ``other_candidate``, disclosed and never used), and
-    an entry added where the plan had none and the model named a result; ``none`` adds nothing. Where the result an entry ends
+    an entry added where the plan had none that names a result (one that names a setting is replaced) and the model named one;
+    ``none`` adds nothing. Where the result an entry ends
     on is in another unit than the question asks in, the entry carries ``unit_conflict`` (both units): the paper states them
     beside the answer, and FI converts nothing."""
     rows = [dict(m) for m in p.get("topic_map") or [] if isinstance(m, dict)]
+    plan = _topic_req.view({}, p)  # as FI judged it when it asked (:func:`core.topic_requirements.quantities_to_place`)
     for ident, q in asked.items():
         row = answer[ident]
         at = row.get("at") if isinstance(row.get("at"), dict) else {}
         keys = {_topic_req._name_key(ident), _topic_req._name_key(q["name"])}
         mine = [m for m in rows if _topic_req._name_key(m.get("item")) in keys]
         by = str(row.get("by") or "").strip()
+        if by:  # an entry that names no result of the study (a setting, say) gives its place to the answer
+            void = [m for m in mine if not _topic_req.names_a_result(plan, m.get("by"))]
+            rows, mine = [m for m in rows if m not in void], [m for m in mine if m not in void]
         if q.get("shared") and by == "none":
             # The answer says no result of the study is this quantity: it is left unanswered, never given another one's number.
             rows = [m for m in rows if m not in mine]

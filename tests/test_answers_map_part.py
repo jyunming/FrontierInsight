@@ -464,3 +464,45 @@ def test_a_new_result_takes_the_name_of_a_number_the_plan_lists_but_declares_now
     assert [n["id"] for n in p.get("named_results") or []] == ["peak_alias"]
     assert {r["item"]: r["by"] for r in p["topic_map"]}["Q2"] == "metric:nutrient_500"
     assert cp.with_new_results(plan, []) is plan
+
+
+def test_a_quantity_mapped_to_a_setting_is_asked_and_the_answer_takes_its_place() -> None:
+    """A setting is what a result is read along, never the answer: such an entry answers nothing, with an ``at`` or without."""
+    for entry in ({"item": "Q1", "by": "setting:temp"}, {"item": "Q1", "by": "setting:temp", "at": {}}):
+        plan = {**PROTOCOL, "topic_map": [entry, {"item": "Q2", "by": "metric:bloom", "at": {}}, {"item": "Q3", "by": "bloom", "at": {}}]}
+        asked = tr.quantities_to_place({"quantities": REQ["quantities"][:1]}, plan)
+        assert list(asked) == ["Q1"] and asked["Q1"]["by"] == "" and "shared" not in asked["Q1"]
+        out, seen = _ask({**DESIGN, "protocol": plan}, [{"answers": {"Q1": {"by": "metric:algae_peak"}}}], asked)
+        assert "[the plan maps it to `" not in seen[0]
+        assert [r for r in out.design["protocol"]["topic_map"] if r["item"] == "Q1"] == [
+            {"item": "Q1", "by": "metric:algae_peak", "at": {}}]
+
+
+def test_two_quantities_mapped_to_one_setting_do_not_share_a_number() -> None:
+    plan = {**PROTOCOL, "topic_map": [{"item": "Q1", "by": "setting:temp", "at": {}}, {"item": "Q2", "by": "setting:temp", "at": {}},
+                                      {"item": "Q3", "by": "metric:bloom", "at": {}}]}
+    asked = tr.quantities_to_place(REQ_TWO, plan)
+    assert list(asked) == ["Q1", "Q2"] and not any("shared" in q for q in asked.values())
+
+
+def test_a_quantity_mapped_to_an_equation_or_a_bare_result_name_is_placed() -> None:
+    plan = {**PROTOCOL, "model": {"equations": [{"id": "E1", "formula": "a = b"}]},
+            "topic_map": [{"item": "Q1", "by": "equation:E1", "at": {}}, {"item": "Q2", "by": "algae_peak", "at": {}},
+                          {"item": "Q3", "by": "metric:bloom", "at": {}}]}
+    assert tr.quantities_to_place(REQ_TWO, plan) == {}
+
+
+def test_a_result_shared_beside_an_entry_for_a_setting_is_still_shared() -> None:
+    plan = {**PROTOCOL, "topic_map": [{"item": "Q1", "by": "setting:temp", "at": {}}, {"item": "Q1", "by": "metric:bloom", "at": {}},
+                                      {"item": "Q3", "by": "metric:bloom", "at": {}}]}
+    asked = tr.quantities_to_place(REQ_TWO, plan)
+    assert asked["Q1"]["shared"] == ["Q3"] and asked["Q3"]["shared"] == ["Q1"]
+
+
+def test_a_quantity_mapped_to_what_only_the_design_lists_gets_the_answer() -> None:
+    """A dependent variable the protocol does not measure is no result: it is asked about, and the answer is kept."""
+    plan = {**PROTOCOL, "topic_map": [{"item": "Q1", "by": "metric:clarity", "at": {}}]}
+    asked = tr.quantities_to_place({"quantities": REQ["quantities"][:1]}, plan)
+    out, _seen = _ask({**DESIGN, "variables": {"dependent": ["clarity"]}, "protocol": plan},
+                      [{"answers": {"Q1": {"by": "metric:algae_peak"}}}], asked)
+    assert out.design["protocol"]["topic_map"] == [{"item": "Q1", "by": "metric:algae_peak", "at": {}}]

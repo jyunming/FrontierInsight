@@ -486,6 +486,15 @@ def _one_value(value: Any) -> Any:
         return str(value).strip()
 
 
+def names_a_result(plan: dict[str, Any], by: Any) -> bool:
+    """Whether a map entry's ``by`` names something that can be the answer to a quantity: a result of the plan (written
+    ``metric:<id>`` or as its bare id) or one of its equations. A setting is what a quantity is read along, never its answer."""
+    head, sep, name = str(by or "").partition(":")
+    head, name = (head.strip().lower(), name) if sep else ("metric", head)
+    ids = [i for i, _t in plan["metrics"]] if head == "metric" else [e["id"] for e in plan["equations"]] if head == "equation" else []
+    return any(_name_key(i) == _name_key(name) for i in ids if _name_key(i))
+
+
 def shared_answers(req: dict[str, Any], protocol: dict[str, Any]) -> dict[str, list[str]]:
     """``{FI's id: [the other ids]}`` for the main quantities of the topic that the plan's map answers with one entry each,
     the same result at the same setting with the same statistic: the paper would print one number for different questions
@@ -495,15 +504,16 @@ def shared_answers(req: dict[str, Any], protocol: dict[str, Any]) -> dict[str, l
     for index, item in enumerate(req.get("quantities") or []):
         if not isinstance(item, dict) or item.get("main") is not True:
             continue
-        entries = map_entries(req, plan, "quantities", item)
+        entries = [m for m in map_entries(req, plan, "quantities", item) if names_a_result(plan, m.get("by"))]
         if len(entries) == 1 and (key := answer_key(entries[0])) is not None:
             by_key.setdefault(key, []).append(_item_id("quantities", index))
     return {i: [j for j in ids if j != i] for ids in by_key.values() if len(ids) > 1 for i in ids}
 
 
 def quantities_to_place(req: dict[str, Any], protocol: dict[str, Any]) -> dict[str, dict[str, Any]]:
-    """The main quantities of the topic whose map in the plan does not yet say where in the study they are answered (no entry,
-    or an entry without an ``at``), and those the map answers with the same number as another (:func:`shared_answers`):
+    """The main quantities of the topic whose map in the plan does not yet say where in the study they are answered (no entry
+    that names a result of the study, :func:`names_a_result`, or one without an ``at``), and those the map answers with the
+    same number as another (:func:`shared_answers`):
     ``{FI's id: {"name", "stated", "by"[, "shared"]}}``, ``by`` being the plan's own map (``""`` for none) and ``shared`` the
     other quantities given that number. The plan is asked once for these (core/contract_parts.py, the ``answers`` part)."""
     plan = view({}, protocol)
@@ -513,7 +523,7 @@ def quantities_to_place(req: dict[str, Any], protocol: dict[str, Any]) -> dict[s
         if not isinstance(item, dict) or item.get("main") is not True:
             continue
         ident = _item_id("quantities", index)
-        entries = map_entries(req, plan, "quantities", item)
+        entries = [m for m in map_entries(req, plan, "quantities", item) if names_a_result(plan, m.get("by"))]
         if entries and all("at" in m for m in entries) and ident not in shared:
             continue
         out[ident] = {"name": str(item.get("name") or ""), "stated": str(item.get("stated") or ""),
