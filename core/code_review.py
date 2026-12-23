@@ -593,7 +593,7 @@ def hidden_values(design: dict[str, Any] | None, protocol: dict[str, Any] | None
 def answers(design: dict[str, Any] | None, protocol: dict[str, Any] | None) -> list[float]:
     """The hidden values (:func:`hidden_values`) taken out of the topic's own text where code is written: a check's
     expected value or tolerance and a worked example's output. A number a worked example is computed AT is a setting, and
-    one digit (a 2, a 0.1) names no answer: taken out, either leaves a hole where the topic fixes the study."""
+    one significant digit (2, 0.1, 100) names no answer: taken out, either leaves a hole where the topic fixes the study."""
     protocol = protocol if isinstance(protocol, dict) else {}
     from . import equation_tests as _equation_tests
 

@@ -1867,16 +1867,17 @@ _PAPER_SOURCE = '''\
                     under.append((index, ax, leg))
             return under
 
-        def _fi_join_legends_under(fig, panels, under, width):
+        def _fi_join_legends_under(fig, panels, under, width, constrained):
             # The copy is narrower than the figure was drawn, and the legends under panels side by side run into each other
-            # there. One legend for the figure when they draw each name alike; else each in as many columns as its panel's
-            # share of the copy holds. The canvas has the copy's size (`width` inches) and its text already.
-            columns = len({round(float(ax.get_position().x0), 2) for _, ax, _ in under})
-            if columns < 2:
+            # there. One legend for the figure when they draw each name alike (and the layout makes room for it); else each
+            # in as many columns as its panel's share of the copy holds. The canvas has the copy's size (`width` inches)
+            # and its text already.
+            if len({round(float(ax.get_position().x0), 2) for _, ax, _ in under}) < 2:
                 return [], []
+            columns = len({round(float(ax.get_position().x0), 2) for ax in panels})
             renderer = fig.canvas.get_renderer()
             shown = [leg for leg in (ax.get_legend() for ax in panels) if leg is not None and leg.get_visible()]
-            if _fi_mergeable([_fi_legend_entries(leg) for leg in shown]):
+            if constrained and _fi_mergeable([_fi_legend_entries(leg) for leg in shown]):
                 new = _fi_figure_legend(fig, [leg for _, _, leg in under], "outside lower center", renderer, True)
                 if new is not None:  # its columns and its room are settled with the figure's other legends
                     return [{"panel": index, "to": "below the panels"} for index, _, _ in under], []
@@ -2023,7 +2024,7 @@ _PAPER_SOURCE = '''\
             else:
                 drop(titles)
             _fi_paper_text(fig)
-            joined, own_under = _fi_join_legends_under(fig, panels, under_panels, width)
+            joined, own_under = _fi_join_legends_under(fig, panels, under_panels, width, constrained)
             rasterized = _fi_rasterize_big(fig)
             pre_wrapped = []
             try:

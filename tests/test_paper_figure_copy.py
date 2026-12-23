@@ -197,6 +197,20 @@ fig.subplots_adjust(bottom=0.35)
 fig.savefig('figures/under.png')
 finish(fig)
 """,
+    # The middle panel has no legend: the two beside it still have a third of the copy each, not half.
+    "legends_under_outer_panels": """
+fig, axes = plt.subplots(1, 3, figsize=(16, 6), sharey=True)
+x = np.linspace(0, 1, 20)
+for i, ax in enumerate(axes):
+    for k, name in enumerate(['clay soil', 'silt soil', 'sand soil', 'peat soil']):
+        ax.plot(x, k + x, color=f'C{k + i}', marker='o', label=name)
+    ax.set_xlabel('depth (m)')
+    if i != 1:
+        ax.legend(loc='upper center', bbox_to_anchor=(0.5, -0.18), ncol=2)
+fig.subplots_adjust(bottom=0.35)
+fig.savefig('figures/outer.png')
+finish(fig)
+""",
     "dup_label_one_legend": """
 fig, ax = plt.subplots(figsize=(7, 4.3))
 x = np.linspace(0, 1, 200)
@@ -399,6 +413,13 @@ def test_a_look_two_panels_name_differently_keeps_each_panels_legend(tmp_path_fa
     assert paper["legend"] == slide["legend"]
     assert len(paper["legend_boxes"]) == 3 and _apart(paper["legend_boxes"])
     assert all(b[0] >= -0.02 and b[2] <= 1.02 and b[1] >= -0.01 for b in paper["legend_boxes"])
+
+
+def test_two_legends_with_a_panel_between_them_stay_under_their_own_panels(tmp_path_factory: pytest.TempPathFactory) -> None:
+    _slide, paper = _slide_and_paper(_case(tmp_path_factory, "legends_under_outer_panels", True))
+    boxes = sorted(paper["legend_boxes"])
+    assert len(boxes) == 2 and boxes[0][0] >= -0.02 and boxes[1][2] <= 1.02
+    assert all(b[2] - b[0] <= 0.36 for b in boxes)
 
 
 def _paper_info(run: dict) -> dict:

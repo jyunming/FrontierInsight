@@ -1372,8 +1372,8 @@ def code_block(topic: Any, req: Any = None, *, limit: int = 6000, scrub: Any = N
     (when given) takes out the numbers the plan's checks hold. The size cap is for the whole block, formulas included: the
     formulas are kept first (at most a third of it), the topic fills the rest. ``given``: what a commission fixes besides
     its question (:func:`core.commission.study_text`), shown whole and outside the cap."""
-    body = topic_for_code(topic, req)
-    if not body:
+    body, given = topic_for_code(topic, req), topic_for_code(given, req)
+    if not body and not given:
         return "(the topic is not available)"
     formulas = [f for f in (req.get("formulas") if isinstance(req, dict) else None) or [] if isinstance(f, dict)]
     tail = ""
@@ -1387,8 +1387,8 @@ def code_block(topic: Any, req: Any = None, *, limit: int = 6000, scrub: Any = N
     room = max(0, limit - len(tail))
     if len(body) > room:
         body = body[:max(0, room - 40)].rstrip() + "\n(the rest of the topic is not shown)"
-    if given := topic_for_code(given, req):
-        body += "\n\n" + given
+    if given:
+        body = f"{body}\n\n{given}".strip()
     return body + tail
 
 

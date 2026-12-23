@@ -1709,13 +1709,14 @@ class PlanStageMixin:
         """The topic and the formulas it states, as every request that writes or repairs code is shown them
         (:func:`core.topic_requirements.code_block`): a sentence that states a result is left out."""
         frozen = _frozen.load(self.quest_root)
-        planned = frozen if isinstance(frozen, dict) and isinstance(frozen.get("protocol"), dict) else None
-        if planned is None:
-            planned, _why = _plan.load_design(self.quest_root)
+        planned, _why = _plan.load_design(self.quest_root)
         planned = planned if isinstance(planned, dict) else {}
+        protocol = frozen.get("protocol") if isinstance(frozen, dict) else None
+        if not isinstance(protocol, dict):
+            protocol = planned.get("protocol")
         # A number of the topic that is also an answer of the plan's checks (an expected value, a tolerance, a worked
         # example's output) is taken out whether or not the topic marked it as a result; formula constants and settings stay.
-        values = _code_review.answers(planned, planned.get("protocol"))
+        values = _code_review.answers(planned, protocol)
 
         def scrub(text: str) -> str:
             return _pairs.scrub(text, values)

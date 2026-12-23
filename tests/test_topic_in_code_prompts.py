@@ -187,3 +187,8 @@ def test_the_reader_of_a_commissioned_study_s_code_is_given_the_scope(tmp_path: 
     assert "inner radius 0.88 m" in eng._study_text() and "0.25" not in eng._study_text()
     text = (Path(__file__).resolve().parent.parent / "agents" / "code_review.md").read_text(encoding="utf-8")
     assert "also where the plan leaves it out" in text and "context only" not in text
+
+
+def test_a_commission_s_scope_is_shown_when_nothing_of_the_question_may_be() -> None:
+    shown = tr.code_block("The expected value is 0.3.", None, given="a grid of 64 cells")
+    assert shown == "a grid of 64 cells"
