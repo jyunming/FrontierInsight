@@ -644,3 +644,115 @@ def test_a_frozen_studys_old_search_key_is_made_from_the_texts_the_record_was_wr
         "831539879b828b617986db62e3137e8d6026958d2463d008c5eea4fb53019f9c")
     assert hashlib.sha256(optimise._LEGACY_SEARCH_LF).hexdigest() == (
         "2021750ea1b0c98244144b278258a142ac8ca3127ed7c93131fb694df52038af")
+
+
+# ---- the known-answer checks ----------------------------------------------------------------------------------------------
+
+CHECK = {"name": "square of two", "expected": 4.0, "tolerance": 0.1, "case": {"x": 2}, "measure": "f"}
+
+
+def _answers(root: Path, check: dict[str, Any] = CHECK, limit_s: int = 60, **reading: Any) -> reuse_key.Inputs:
+    return reuse_key.computed("known_answers", root, {"oracles": [check]}, config={"checks": [check], "reading": reading, "limit_s": limit_s})
+
+
+def _measured(**mc: Any) -> list[dict[str, Any]]:
+    return [{"name": "square of two", "value": 4.0, "measured_by": "engine", **({"mc": mc} if mc else {})}]
+
+
+def test_the_checks_are_measured_once_per_version_of_the_simulation(tmp_path: Path) -> None:
+    root = _toy(tmp_path)
+    assert trial_runner.kept_known_answers(root, _answers(root)) is None
+    assert trial_runner.keep_known_answers(root, _answers(root), _measured(), [])
+    (root / "code" / "experiment.py").write_text("print('the analysis changed')\n", encoding="utf-8")
+    assert trial_runner.kept_known_answers(root, _answers(root)) == _measured()
+    # another check, another reading of the trials, another simulation: measured again
+    assert trial_runner.kept_known_answers(root, _answers(root, {**CHECK, "expected": 5.0})) is None
+    assert trial_runner.kept_known_answers(root, _answers(root, paired=True)) is None
+    assert trial_runner.kept_known_answers(root, _answers(root, limit_s=120)) is None  # more time: more trials could run
+    (root / "code" / "simulate.py").write_text(SIM.replace("** 2", "** 3"), encoding="utf-8")
+    assert trial_runner.kept_known_answers(root, _answers(root)) is None
+    assert trial_runner.keep_known_answers(root, _answers(root), [{**_measured()[0], "value": 8.0}], [])
+    (root / "code" / "simulate.py").write_text(SIM, encoding="utf-8")  # a change given up: the version before it is still known
+    assert trial_runner.kept_known_answers(root, _answers(root)) == _measured()
+
+
+@pytest.mark.parametrize("checks, problems, kept", [
+    (_measured(verdict="pass", why=""), [], True),
+    (_measured(verdict="partial", why="time"), [], True),  # it passed on the trials there was time for, in the same time
+    (_measured(verdict="fail", why=""), [], True),
+    (_measured(verdict="undecided", why="failed_trials", failed_example="a settled state was not reached"), [], False),
+    (_measured(verdict="undecided", why="time"), [], False),
+    (_measured(verdict="undecided", why="failed_trials", failed_example="MemoryError"), [], False),
+    (_measured(verdict="fail", why="", confirm={"trials": 0, "value": None, "verdict": None}), [], False),
+    ([{**_measured()[0], "value": None}], [], False),
+    ([{**_measured()[0], "measured_by": "script"}], [], False),
+    (_measured(), ["the simulation could not be run on its case"], False),
+    ([], [], False),
+])
+def test_only_a_measurement_a_second_run_could_not_better_is_kept(tmp_path: Path, checks: Any, problems: Any, kept: bool) -> None:
+    root = _toy(tmp_path)
+    assert trial_runner.keep_known_answers(root, _answers(root), checks, problems) is kept
+    assert (trial_runner.kept_known_answers(root, _answers(root)) is not None) is kept
+
+
+def test_a_check_that_could_not_be_settled_does_not_send_the_others_through_again(tmp_path: Path) -> None:
+    root = _toy(tmp_path)
+    plan = [{**CHECK, "name": n} for n in ("first", "second", "third")]
+    passed = [{"name": n, "value": 4.0, "measured_by": "engine", "mc": {"verdict": "pass", "why": ""}} for n in ("first", "third")]
+    opened = {"name": "second", "value": 0.0, "measured_by": "engine", "mc": {"verdict": "undecided", "why": "failed_trials"}}
+    assert trial_runner.keep_known_answers(root, _answers(root), [passed[0], opened, passed[1]], [])
+    kept = trial_runner.kept_known_answers(root, _answers(root))
+    assert kept == passed
+    assert trial_runner.still_to_measure(plan, kept) == [plan[1]] and trial_runner.still_to_measure(plan, None) == plan
+    assert trial_runner.in_plan_order(plan, kept, [opened]) == [passed[0], opened, passed[1]]
+    twins = [plan[0], {**plan[0], "expected": 5.0}]  # two checks of one name: whose number it is could not be told
+    assert trial_runner.still_to_measure(twins, passed) == twins
+
+
+def test_checks_whose_runs_read_a_file_the_key_does_not_compare_are_not_kept(tmp_path: Path) -> None:
+    root = _toy(tmp_path)
+    assert not trial_runner.keep_known_answers(root, _answers(root), _measured(), [], {"code/simulate.py", "code/table.npy"})
+    assert trial_runner.kept_known_answers(root, _answers(root)) is None
+    assert trial_runner.keep_known_answers(root, _answers(root), _measured(), [], {"code/simulate.py"})
+
+
+def test_any_change_of_fis_own_code_measures_the_checks_again(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = _toy(tmp_path)
+    assert trial_runner.keep_known_answers(root, _answers(root), _measured(), [])
+    fi = tmp_path / "fi"
+    fi.mkdir()
+    for f in Path(reuse_key.__file__).parent.glob("*.py"):
+        (fi / f.name).write_bytes(f.read_bytes() + (b"\n# fixed\n" if f.name == "oracle_forms.py" else b""))
+    monkeypatch.setattr(reuse_key, "__file__", str(fi / "reuse_key.py"))
+    assert trial_runner.kept_known_answers(root, _answers(root)) is None
+
+
+# ---- FI's own file beside the code, written by an earlier version of FI ------------------------------------------------
+
+
+def test_fis_own_file_of_an_earlier_version_is_not_part_of_the_simulation(tmp_path: Path) -> None:
+    """A study that goes on under a newer FI: the helper FI wrote for the analysis holds FI's text of then. It counted as the
+    study's own file, so a main run of an hour and a half was made again for nothing."""
+    import hashlib
+
+    from core import code_layout, code_project, extremes, finding_repair
+
+    root = tmp_path / "q"
+    (root / "code").mkdir(parents=True)
+    (root / ".fi").mkdir()
+    (root / "code" / "simulate.py").write_text(SIM, encoding="utf-8")
+    helper = root / "code" / extremes.HELPER_FILE
+    helper.write_text(extremes.helper_text(), encoding="utf-8")
+    same = {p.name for p in code_layout.simulation_inputs(root)}
+    old = "# FI's helper as an earlier version wrote it\n" + extremes.helper_text()
+    helper.write_bytes(old.encode("utf-8"))
+    assert extremes.HELPER_FILE in {p.name for p in code_layout.simulation_inputs(root)}  # nothing says FI wrote it
+    (root / code_project.RECORD).write_text(
+        json.dumps({extremes.HELPER_FILE: hashlib.sha256(old.encode("utf-8")).hexdigest()}), encoding="utf-8")
+    assert {p.name for p in code_layout.simulation_inputs(root)} == same
+    assert finding_repair._is_fis_helper(helper)
+    helper.write_bytes(old.replace("\n", "\r\n").encode("utf-8"))  # the same text as Windows writes it
+    assert {p.name for p in code_layout.simulation_inputs(root)} == same
+    helper.write_bytes((old + "VALUE = 3\n").encode("utf-8"))  # changed after FI wrote it: the study's own from then on
+    assert extremes.HELPER_FILE in {p.name for p in code_layout.simulation_inputs(root)}
+    assert not finding_repair._is_fis_helper(helper)

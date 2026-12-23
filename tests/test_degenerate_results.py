@@ -117,7 +117,11 @@ def test_panels_that_draw_something_pass(tmp_path: Path) -> None:
                                                            _line([1.0, 2.0, 3.0], [1.0, 4.0, 9.0])]},
         {"title": "Constant y at a few x", "lines": [_line([1.0, 2.0, 3.0], [2.0, 2.0, 2.0])]},
     ])
-    assert dr.figure_problems(tmp_path, ["fine.png"]) == []
+    _record(tmp_path, "boundary", [
+        {"title": "A boundary that stays, on a map", "draws_other": True, "lines": [_line([3.5] * 4, [0.0, 1.0, 2.0, 3.0])]},
+        {"title": "Repeats at each setting", "lines": [_line([x] * 3, [1.0, 1.1, 1.2]) for x in (12.0, 20.0)]},
+        {"title": "Beside a trend", "lines": [_line([5.0] * 3, [1.0, 2.0, 3.0]), _line([1.0, 2.0, 3.0], [1.0, 4.0, 9.0])]}])
+    assert dr.figure_problems(tmp_path, ["fine.png", "boundary.png"]) == []
     assert dr.figure_problems(tmp_path, ["nothing_recorded.png"]) == []
     (tmp_path / "broken.json").write_text("{", encoding="utf-8")
     assert dr.figure_problems(tmp_path, ["broken.png"]) == []
@@ -514,6 +518,41 @@ async def test_a_run_that_saved_no_figure_though_the_plan_has_some_keeps_its_res
     # a plan without figures asks for none
     (eng.quest_root / "needs" / "RESULT_CHECK.json").unlink()
     result, _ = await eng._results_match_run({"iteration": 5, "design": {"figures_planned": []}}, _run(), None, True)
+    assert result.returncode == 0 and not (eng.quest_root / "needs" / "RESULT_CHECK.json").exists()
+
+
+@pytest.mark.asyncio
+async def test_a_planned_figure_the_run_did_not_save_is_sent_back_and_then_said(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    eng = _engine(tmp_path, monkeypatch)
+    (eng.quest_root / "figures" / "empty_one.png").unlink()
+    record = {"cells": [{"cell": c["cell"], "metrics": {n: {"values": v} for n, v in c["metrics"].items()}}
+                        for c in _cells(gain=lambda r: 3 * r, level=lambda r: r * r)]}
+    (eng.quest_root / "raw" / "trials.json").write_text(json.dumps(record), encoding="utf-8")
+    plan = ["figures/fine.pdf (one panel)", "shares.png: a share against the rate", "Figure 3"]
+    ran = _run()
+    ran = ExecutionResult(0, "figure shares failed: ValueError('x')\n" + ran.stdout, "", 1.0, False)
+    for n in (1, 2):
+        (eng.quest_root / "figures" / "fine.png").write_bytes(b"png")
+        result, script = await eng._results_match_run({"iteration": 0, "design": {"figures_planned": plan}}, ran, None, True)
+        assert result.returncode == 1 and script == "experiment.py", n
+        assert "`shares.png`" in result.stderr and "fine" not in result.stderr and "Figure 3" not in result.stderr
+        assert "figure shares failed" in result.stdout
+    (eng.quest_root / "figures" / "fine.png").write_bytes(b"png")
+    result, _ = await eng._results_match_run({"iteration": 0, "design": {"figures_planned": plan}}, ran, None, True)
+    assert result.returncode == 0 and (eng.quest_root / "figures" / "fine.png").exists()
+    assert "this figure was not drawn" in eng._run_checks_note()
+    # one the plan's model said cannot be drawn, the same name in other letters, a figure under another name: nothing to say
+    drop = {"figure_declarations": {"shares.png": {"drop": True, "why": "no numbers for it"}}}
+    seen = lambda design: [f.note for f in eng._undrawn_figure_findings({"design": design})]  # noqa: E731
+    assert seen({"figures_planned": plan, "protocol": drop}) == [] and seen({"figures_planned": ["Fine.png"]}) == []
+    assert seen({"figures_planned": plan, "protocol": {"figures": ["fine.png"]}}) == [] and len(seen({"figures_planned": plan})) == 1
+    (eng.quest_root / "figures" / "share_of_all.png").write_bytes(b"png")
+    assert seen({"figures_planned": plan}) == [] and len(seen({"figures_planned": [*plan, "third.png"]})) == 1
+    (eng.quest_root / "figures" / "share_of_all.png").unlink()
+    # every planned figure saved: nothing to say
+    (eng.quest_root / "needs" / "RESULT_CHECK.json").unlink()
+    (eng.quest_root / "figures" / "shares.png").write_bytes(b"png")
+    result, _ = await eng._results_match_run({"iteration": 0, "design": {"figures_planned": plan}}, ran, None, True)
     assert result.returncode == 0 and not (eng.quest_root / "needs" / "RESULT_CHECK.json").exists()
 
 

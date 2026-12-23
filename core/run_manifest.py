@@ -379,6 +379,12 @@ def _parse_cell(key: Any) -> dict[str, str] | None:
     return parsed
 
 
+#: The value of an axis a run compares inside it (``protocol.in_each_run``), at a setting where the run gives one number and
+#: not one per value: added to that axis by :func:`metric_grid` for a metric FI's record holds both ways (a sweep gives it per
+#: direction, a single run gives it once).
+PER_RUN = "(one number per run)"
+
+
 def _canonicalize_cell(key: Any, grid: dict[str, list[Any]]) -> tuple[frozenset[tuple[str, Any]] | None, str | None]:
     """The setting a manifest's cell key names, as a hashable set of ``(axis, the protocol's own value object)`` pairs so
     two keys for the same setting compare equal regardless of key order or number formatting — or ``(None, why)`` when the
@@ -387,7 +393,8 @@ def _canonicalize_cell(key: Any, grid: dict[str, list[Any]]) -> tuple[frozenset[
     parsed = _parse_cell(key)
     if parsed is None:
         return None, f"cell key {key!r} does not look like `axis=value[,axis=value...]`"
-    grid_axes, key_axes = set(grid), set(parsed)
+    per_run = [a for a in grid if a not in parsed and any(v is PER_RUN for v in grid[a])]
+    grid_axes, key_axes = set(grid) - set(per_run), set(parsed)
     if key_axes != grid_axes:
         parts = []
         if missing := sorted(grid_axes - key_axes):
@@ -401,7 +408,7 @@ def _canonicalize_cell(key: Any, grid: dict[str, list[Any]]) -> tuple[frozenset[
         if matched is _NO_MATCH:
             return None, f"cell key {key!r} sets {axis}={raw!r}, and the protocol's grid for {axis} is {_fmt(grid[axis])}"
         canon.append((axis, matched))
-    return frozenset(canon), None
+    return frozenset(canon + [(a, PER_RUN) for a in per_run]), None
 
 
 def _all_cells(grid: dict[str, list[Any]]) -> set[frozenset[tuple[str, Any]]]:
@@ -856,6 +863,10 @@ def _printed_summaries(result_json: Any, metric_id: str, grid: dict[str, list[An
             if pairs and _path_cells(path[:-1], grid) == pairs:
                 pairs = None  # the last key adds nothing to the setting: a quantity of its own beside the setting's
             named = frozenset(c for c in _all_cells(grid) if pairs <= c) if stats and pairs else frozenset()
+            if len(named) > 1:  # a whole setting named by the settings alone, where a run gives one number: that number
+                rest = {(a, PER_RUN) for a in grid if any(v is PER_RUN for v in grid[a]) and a not in dict(pairs)}
+                one = frozenset(pairs | rest)
+                named = frozenset({one}) if rest and one in named else named
             if len(named) == 1:  # one whole setting: a part of the grid may be a stratum of it the key does not name
                 found.append((named, stats, "/".join(_segment_text(x) for x in path + (metric_id,))))
             for k, v in node.items():
@@ -965,7 +976,7 @@ def _account(result_json: Any, metric_id: str, grid: dict[str, list[Any]], recor
 
     def label(under: Any) -> str:
         if isinstance(under, tuple) and len(under) == 2 and under[0] == "cells":
-            return ",".join(f"{a}={v}" for a, v in sorted(under[1], key=lambda p: list(grid).index(p[0])))
+            return ",".join(f"{a}={v}" for a, v in sorted(under[1], key=lambda p: list(grid).index(p[0])) if v is not PER_RUN)
         return str(under)
 
     def of_cell(cell: frozenset[tuple[str, Any]]) -> tuple[int, int]:
@@ -1515,7 +1526,8 @@ def metric_grid(protocol: dict[str, Any] | None, metric: str,
                 recorded_by_cell: dict[str, Any] | None) -> dict[str, list[Any]]:
     """The settings ``metric`` is recorded over: the protocol's grid, and, for a number each run gives per value of what it
     compares inside it (``protocol.in_each_run``; FI keeps it under the value's own key, core/in_run.py), those values too.
-    A number per run is counted once per run, a number per value once per value: never one as the other."""
+    A number per run is counted once per run, a number per value once per value: never one as the other. A metric that is
+    given per value at some settings and once per run at others is owed both ways (:data:`PER_RUN`)."""
     protocol = protocol if isinstance(protocol, dict) else {}
     grid = _search.study_grid(protocol)
     inside = protocol.get("in_each_run") if isinstance(protocol.get("in_each_run"), dict) else {}
@@ -1525,12 +1537,15 @@ def metric_grid(protocol: dict[str, Any] | None, metric: str,
     # ``temperature_K=...`` alone, a number per estimator under ``estimator=...`` alone. The metric is owed over the
     # axes FI's own record keeps it under, read from the keys that hold it, never over every axis the study lists.
     kept: list[str] = []
+    held: list[dict[str, str]] = []  # the settings of FI's record that hold the metric
     for key, by_name in (recorded_by_cell or {}).items():
         parsed = _parse_cell(key)
-        if parsed and set(parsed) & set(inside) and recorded_counts(by_name, metric) is not None:
+        if parsed and recorded_counts(by_name, metric) is not None:
+            held.append(parsed)
             kept.extend(a for a in inside if a in parsed and a not in kept)
     if kept:
-        return _search.with_everywhere(grid, {a: inside[a] for a in inside if a in kept})
+        return _search.with_everywhere(grid, {a: [*inside[a], *([PER_RUN] if any(a not in p for p in held) else [])]
+                                              for a in inside if a in kept})
     return grid
 
 

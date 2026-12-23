@@ -4853,7 +4853,7 @@ class CodeStageMixin:
         # ``construction_checks``), read from the commission and FI's record, never from the plan's words: each is sent
         # to ONE repair, told the source's parameters, and then goes on unconfirmed; the coding agent is told the
         # parameters (never the expected value) in ``_oracle_agent_notes``.
-        from . import known_values as _known_values
+        from . import known_values as _known_values, reuse_key as _reuse_key
 
         self._oracle_fi_computed: dict[str, dict[str, Any]] = (
             _known_values.construction_checks(self.quest_root) if self._commissioned() else {})
@@ -4948,20 +4948,45 @@ class CodeStageMixin:
                     # The trial contract. An oracle with a case is measured by the ENGINE: it calls the simulation function
                     # on that case in its own process and reads the measure from what comes back, so no number of the
                     # script's own making stands in for the simulation. The rest fall back to the script's oracle().
+                    paired = _mc_error.paired(protocol, self.quest_root)
+                    repeated = _mc_error.quest_repeats_trials(self.quest_root, protocol)
+                    inputs, kept = None, None
+                    try:
+                        inputs = _reuse_key.computed(
+                            "known_answers", self.quest_root, protocol, seed=int(env.get("FI_REPLICATE_SEED") or 0),
+                            config={"checks": run_oracles, "reading": {"paired": paired, "repeated": repeated}, "limit_s": limit_s})
+                        kept = _trial_runner.kept_known_answers(self.quest_root, inputs)
+                    except Exception as e:  # noqa: BLE001 -- what cannot be compared is measured
+                        self._log.warning("[oracle] FI could not look for an earlier run of the checks (%r); they are run", e)
+                    todo = _trial_runner.still_to_measure(run_oracles, kept)
+                    if kept is not None and len(todo) < len(run_oracles):
+                        self._log.info("[oracle] the simulation, the plan and the checks are unchanged: the %d known answer(s) FI already "
+                                       "measured on it are used %s%s", len(kept), _reuse_key.COMPARED,
+                                       f"; {len(todo)} that could not be settled then will be measured again" if todo else "")
+                    else:
+                        kept = None
+                    if kept is not None and not todo:
+                        return {"checks": kept, "engine_measured": True}, 0, False, getattr(self, "_packages_note", ""), []
                     try:
                         # (A case that ran out of time says so among the problems: the retry below reads it there.)
-                        checks, trial_problems, _ = await _trial_runner.measure_oracles(
-                            self.executor, py, self.quest_root, seed_path.relative_to(self.quest_root).as_posix(),
-                            run_oracles, timeout_s=limit_s, env=env,
-                            thresholds=protocol.get("thresholds") if isinstance(protocol.get("thresholds"), dict) else None,
-                            case_env=dict(_replicate_env(exec_env, 0, stride)), in_each_run=_in_run.of_study(protocol),
-                            mean_names=_mc_error.mean_names(protocol), paired=_mc_error.paired(protocol, self.quest_root),
-                            proportion_names=_mc_error.proportion_names(protocol),
-                            repeated=_mc_error.quest_repeats_trials(self.quest_root, protocol), protocol=protocol,
-                            log=self._log, at_once=self._settings_at_once(),
-                        )
+                        with _trial_runner.opened_by_the_checks() as opened:
+                            checks, trial_problems, _ = await _trial_runner.measure_oracles(
+                                self.executor, py, self.quest_root, seed_path.relative_to(self.quest_root).as_posix(),
+                                todo, timeout_s=limit_s, env=env,
+                                thresholds=protocol.get("thresholds") if isinstance(protocol.get("thresholds"), dict) else None,
+                                case_env=dict(_replicate_env(exec_env, 0, stride)), in_each_run=_in_run.of_study(protocol),
+                                mean_names=_mc_error.mean_names(protocol), paired=paired,
+                                proportion_names=_mc_error.proportion_names(protocol),
+                                repeated=repeated, protocol=protocol,
+                                log=self._log, at_once=self._settings_at_once(),
+                                among=run_oracles,
+                            )
                     except Exception as e:  # noqa: BLE001 -- a run that cannot start is a problem to report
-                        checks, trial_problems = [], [f"the oracles could not be run: {e!r}"[:300]]
+                        checks, trial_problems = kept or [], [f"the oracles could not be run: {e!r}"[:300]]
+                    else:
+                        checks = _trial_runner.in_plan_order(run_oracles, kept, checks) if kept else checks
+                        if inputs is not None:
+                            _trial_runner.keep_known_answers(self.quest_root, inputs, checks, trial_problems, opened)
                     reported = {"checks": checks, "engine_measured": True}
                     stderr_tail = getattr(self, "_packages_note", "") + "; ".join(trial_problems)
                     return reported, returncode, False, stderr_tail, trial_problems

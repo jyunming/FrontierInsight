@@ -17,7 +17,7 @@ from typing import Any
 
 import pytest
 
-from core import oracle_forms as of, oracle_triage as ot, plan, protocol_check as pc
+from core import trial_runner, oracle_forms as of, oracle_triage as ot, plan, protocol_check as pc
 from core.config import Config, EngineConfig, ExecutionConfig, KnowledgeConfig, OutputConfig, PausesConfig, ProviderConfig
 from core.engine import Engine
 from core.execution import SharedInterpreterExecutor
@@ -554,3 +554,59 @@ async def test_rk4_slip_in_the_plans_working_confirmed_by_another_model_is_corre
     assert after["expected"] == pytest.approx(computes) and after["tolerance"] == 1e-09
     corrected = json.loads((engine.fi_dir / "oracle_corrections.json").read_text(encoding="utf-8"))
     assert corrected["rk4_closed_form_h01"]["confirmed_by"]["source"] == "recompute"
+
+
+@pytest.mark.asyncio
+async def test_a_second_pass_over_the_same_simulation_uses_what_fi_measured(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every repair of the analysis passes this gate again: the checks of a simulation that did not change are not run again
+    and the verdict is the same one; a changed simulation is measured."""
+    engine = Engine(_config(tmp_path))
+    ran: list[int] = []
+    real = trial_runner.measure_oracles
+
+    async def counted(*args: Any, **kw: Any) -> Any:
+        ran.append(len(args[4]))
+        return await real(*args, **kw)
+
+    monkeypatch.setattr(trial_runner, "measure_oracles", counted)
+    read: list[set[str]] = []
+    keep = trial_runner.keep_known_answers
+    monkeypatch.setattr(trial_runner, "keep_known_answers", lambda *a: (read.append(set(a[4])), keep(*a))[1])
+
+    check = {"name": "decay", "kind": "closed_form", "check": "the error at t = 1", "expected": 3.33241e-07, "tolerance": 1e-9,
+             "case": {"dt": 0.1}, "measure": "error"}
+    await _gate(engine, [check], RK4_SOURCE)
+    first = _record(engine)
+    await _gate(engine, [check], RK4_SOURCE)
+    assert ran == [1]
+    assert any(name.startswith("code/") for name in read[0])  # what the check's run read is known, and compared
+    again = _record(engine)
+    assert first["status"] == again["status"] == "ok" and first["attempts"][-1]["judged"] == again["attempts"][-1]["judged"]
+    await _gate(engine, [check], RK4_SOURCE + "\n# another version\n")
+    assert ran == [1, 1]
+
+
+@pytest.mark.asyncio
+async def test_a_second_pass_measures_only_the_check_it_could_not_settle(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """One check with failed trials is open; the others stand, and the record is what one run of them all gives."""
+    engine = Engine(_config(tmp_path))
+    ran: list[tuple[list[str], int]] = []
+    real = trial_runner.measure_oracles
+
+    async def one_open(*args: Any, **kw: Any) -> Any:
+        ran.append(([o["name"] for o in args[4]], len(kw["among"])))
+        checks, problems, late = await real(*args, **kw)
+        return [{**c, "mc": {"verdict": "undecided", "why": "failed_trials", "started": 10, "failed_trials": 2, "trials": 8}}
+                if c["name"] == "open" else c for c in checks], problems, late
+
+    monkeypatch.setattr(trial_runner, "measure_oracles", one_open)
+    base = {"kind": "closed_form", "check": "the error at t = 1", "expected": 3.33241e-07, "tolerance": 1e-9,
+            "case": {"dt": 0.1}, "measure": "error"}
+    checks = [{**base, "name": n} for n in ("decay", "open", "decay again")]
+    await _gate(engine, checks, RK4_SOURCE)
+    first, passes = _record(engine), len(ran)
+    await _gate(engine, checks, RK4_SOURCE)
+    assert ran[0] == (["decay", "open", "decay again"], 3) and ran[passes:] and all(r == (["open"], 3) for r in ran[passes:])
+    again = _record(engine)
+    assert [c["name"] for c in again["attempts"][-1]["checks"]] == ["decay", "open", "decay again"]
+    assert first["status"] == again["status"] and first["attempts"][-1]["judged"] == again["attempts"][-1]["judged"]

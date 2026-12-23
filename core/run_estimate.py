@@ -65,11 +65,12 @@ import itertools
 import json
 import math
 import os
+import platform
 import statistics
 import time
-from dataclasses import dataclass, field, replace as _replace
+from dataclasses import dataclass, field, fields, replace as _replace
 from pathlib import Path
-from typing import Any, Iterable, Sequence
+from typing import Any, Callable, Iterable, Sequence
 
 from . import execution as _execution
 from . import in_run as _in_run
@@ -102,6 +103,8 @@ MIN_RUNS_FOR_LIMIT = 10
 #: little of the plan says little of what the plan asked.
 FEW_FIT_SHARE = 0.10
 RECORD = Path(".fi") / "run_estimate.json"
+#: The settings timed so far, kept while the timing goes on (:func:`keep_timed`).
+TIMED_RECORD = Path(".fi") / "timed_settings.json"
 #: The range FI's time estimate could be in (kept in the record only, as the reference the running study is checked against), from the share of the study's settings it timed: the estimate divided by
 #: ``RANGE_LOW / sqrt(share timed)`` up to the estimate times ``RANGE_HIGH``. Chosen on 246 stored studies (actual wall time inside
 #: the range at the start: 90%; the other candidates are scored in C:/fi_runs/replays/2026-11-25_s6_time_range/scores.md).
@@ -198,6 +201,8 @@ class Probe:
     first_s: float | None = None
     #: The most memory (MB) the timed process held, when the executor measured it.
     peak_mb: float | None = None
+    #: The time the timed run was allowed (s): a lower bound is learned no better by a run allowed no more than this.
+    given_s: float | None = None
 
     @property
     def once_s(self) -> float:
@@ -254,6 +259,66 @@ class Estimate:
 def probe_key(cell: dict[str, Any], runs: int) -> str:
     """What a timing of one setting depends on: the setting and the runs per setting (the cost of the whole setting)."""
     return f"{int(runs)}|{_tr.cell_key(cell)}"
+
+
+def _timed_inputs(quest_root: Path, *, deterministic: bool, thresholds: dict[str, Any] | None,
+                  in_each_run: dict[str, list[Any]] | None, where: Sequence[str]) -> Any:
+    from . import reuse_key as _reuse
+
+    return _reuse.computed("timings", quest_root, None, config={
+        "deterministic": deterministic, "thresholds": dict(thresholds or {}), "in_each_run": dict(in_each_run or {}),
+        "machine": [platform.node(), os.cpu_count(), *where]})
+
+
+def _written(p: Probe) -> dict[str, Any]:
+    """A timed setting as the record holds it: a label that is not a setting's name (:data:`PART`) is written as ``label``."""
+    out = {f.name: getattr(p, f.name) for f in fields(p)}
+    return {**out, "axis": None, "label": p.axis.name} if isinstance(p.axis, _Label) else out
+
+
+def keep_timed(quest_root: Path, timed: dict[str, Probe], *, deterministic: bool, thresholds: dict[str, Any] | None = None,
+               in_each_run: dict[str, list[Any]] | None = None, where: Sequence[str] = ()) -> bool:
+    """Keep the settings timed so far (``timed``, by :func:`probe_key`), so a study stopped during its timing does not time them
+    again when it goes on (``where``: what runs the simulation, the executor and its python). Whether they were kept: a record
+    that cannot be written only means they are timed again."""
+    from . import reuse_key as _reuse
+
+    try:
+        inputs = _timed_inputs(quest_root, deterministic=deterministic, thresholds=thresholds, in_each_run=in_each_run, where=where)
+        if not inputs.complete:
+            return False
+        path = Path(quest_root) / TIMED_RECORD
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(path.name + ".tmp")
+        tmp.write_text(json.dumps({"reuse": _reuse.stamp(inputs), "timed": {k: _written(p) for k, p in timed.items()}}), encoding="utf-8")
+        os.replace(tmp, path)
+        return True
+    except (OSError, TypeError, ValueError, KeyError, AttributeError):
+        return False
+
+
+def timed_before(quest_root: Path, limit_s: float, *, deterministic: bool, thresholds: dict[str, Any] | None = None,
+                 in_each_run: dict[str, list[Any]] | None = None, where: Sequence[str] = ()) -> dict[str, Probe]:
+    """The settings timed before (:func:`keep_timed`) on the same simulation, data, thresholds and machine; ``{}`` without any.
+    One that did not finish in less than this ``limit_s`` would give it is left out (a part's is given its time by
+    :func:`measure` itself)."""
+    from . import reuse_key as _reuse
+
+    try:
+        record = json.loads((Path(quest_root) / TIMED_RECORD).read_text(encoding="utf-8"))
+        inputs = _timed_inputs(quest_root, deterministic=deterministic, thresholds=thresholds, in_each_run=in_each_run, where=where)
+        labels = {CORNER.name: CORNER, PART.name: PART}
+        if not _reuse.matches(record, inputs, "timings"):
+            return {}
+        timed: dict[str, Probe] = {}
+        for key, kept in record["timed"].items():
+            label = kept.pop("label", None)
+            timed[str(key)] = Probe(**kept)
+            if label is not None:
+                timed[str(key)].axis = labels[label]
+        return {k: p for k, p in timed.items() if not p.at_least or p.axis == PART or 1.1 * (p.given_s or 0.0) >= limit_s / 20.0}
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        return {}
 
 
 def _staged(grid: dict[str, list[Any]]) -> bool:
@@ -635,12 +700,13 @@ async def measure(
     executor: Any, python: Path | str, quest_root: Path, module: Path | str, grid: dict[str, list[Any]], *, runs: int,
     deterministic: bool, limit_s: float, budget_s: float, env: dict[str, str] | None = None,
     thresholds: dict[str, Any] | None = None, cached: dict[str, Probe] | None = None,
-    in_each_run: dict[str, list[Any]] | None = None,
+    in_each_run: dict[str, list[Any]] | None = None, keep: Callable[[Probe], None] | None = None,
 ) -> tuple[list[Probe] | None, str]:
     """Time the settings of :func:`probe_cells`. ``(probes, "")``, or ``(None, why)`` when the simulation could not be timed
     (it failed, or could not be loaded: the real run's repair is what handles that). ``budget_s`` is the most time all the
     timing together may take; the settings not reached are left out (the estimate then says it is not complete).
-    ``cached``: settings already timed on this grid (by their key), not timed again. ``in_each_run``: the values each run
+    ``cached``: settings already timed on this grid (by their key), not timed again. ``keep`` is given each setting as soon as
+    it is timed. ``in_each_run``: the values each run
     goes through together; a timed run is given all of them, as the study gives them, so one run's time is one trial's."""
     quest_root = Path(quest_root)
     total_trials = trial_count(grid, runs, deterministic)
@@ -660,7 +726,7 @@ async def measure(
         hit = next((p for p in probes if probe_key(p.cell, runs) == key), None) or (cached or {}).get(key)
         if hit is not None:
             probes.append(Probe(axis, index, cell, hit.seconds, hit.at_least, dict(hit.spread), [dict(t) for t in hit.trials],
-                                hit.fixed_s, hit.per_trial_s, hit.timed_trials, hit.call_s, hit.first_s))
+                                hit.fixed_s, hit.per_trial_s, hit.timed_trials, hit.call_s, hit.first_s, given_s=hit.given_s))
             if axis is None:
                 shares[0] = hit.first_s is not None
             return True, ""
@@ -697,6 +763,8 @@ async def measure(
                 shares[0] = probe.first_s is not None
         probe.axis, probe.index = axis, index
         probes.append(probe)
+        if keep is not None:
+            keep(probe)
         return True, ""
 
     cells = probe_cells(grid)
@@ -730,8 +798,8 @@ async def measure(
         p = probes[k]
         share = math.ceil(limit_s / max(1, sizes[p.index or 0] * each)) + 1  # past it, the part alone is over the limit
         longer = int(min(max(share, limit_s / 20.0), (budget_s - (time.monotonic() - started)) / (len(slow) - n)))
-        if longer <= allowance:
-            continue
+        if longer <= allowance or ((p.given_s or 0.0) > allowance and longer <= 1.1 * (p.given_s or 0.0)):
+            continue  # (the second: it was given its longer time before the study was stopped and went on)
         again, why = await _time_one(executor, python, quest_root, module, p.cell, runs=runs, deterministic=deterministic,
                                      timeout_s=longer, env=env, thresholds=thresholds, in_each_run=in_each_run)
         if again is None:
@@ -739,6 +807,10 @@ async def measure(
         if again.seconds > p.seconds or not again.at_least:
             again.axis, again.index = p.axis, p.index
             probes[k] = again
+        else:
+            p.given_s = again.given_s
+        if keep is not None:
+            keep(probes[k])
     # Settings that are each costly may not multiply: the most expensive setting (all costly ends together) is timed itself.
     costly = costly_ends(grid, probes)
     corner = corner_cell(grid, costly)
@@ -825,7 +897,7 @@ async def _time_one(
         per_trial = timeout_s / (len(done) + 1)
         seconds = per_trial * (1 if deterministic else max(1, int(runs)))
         return Probe(None, None, cell, seconds, at_least=True, timed_trials=len(done),
-                     peak_mb=getattr(result, "peak_mb", None)), ""
+                     peak_mb=getattr(result, "peak_mb", None), given_s=float(timeout_s)), ""
     if len(done) < wanted:
         return None, f"the trial did not report (exit code {getattr(result, 'returncode', '?')})"
     durations = [float(r.get("duration_s") or 0.0) for r in done]
@@ -866,7 +938,7 @@ async def _time_one(
     cut_short = bool(getattr(result, "timed_out", False)) and len(done) < n
     return Probe(None, None, cell, max(seconds, 1e-6), at_least=cut_short, spread=spread,
                  trials=[dict(r.get("values") or {}) for r in (done if exact else done[:2])], fixed_s=fixed, per_trial_s=per_trial,
-                 timed_trials=len(done), call_s=sum(durations), peak_mb=getattr(result, "peak_mb", None)), ""
+                 timed_trials=len(done), call_s=sum(durations), peak_mb=getattr(result, "peak_mb", None), given_s=float(timeout_s)), ""
 
 
 #: A setting's last run that takes less than this share of its first ones does less work than they do.
@@ -931,9 +1003,13 @@ async def later_runs(
             continue
         if int(runs) <= max(2, p.timed_trials) or first < TIMING_LATER_S or left() < 5:
             continue
-        last = await one(p.cell, int(runs) - 1, min(left(), 2 * first + 30))
+        # Past this it is no cheaper than the first ones, which is all that is asked (of first runs that did not finish only
+        # the least they cost is known, so the last one gets all of that): no use in waiting for its end.
+        enough = (first if p.at_least else LATE_SHARE * first) + max(30.0, p.fixed_s or 0.0)  # (its start is not the run)
+        allowed = min(left(), enough)
+        last = await one(p.cell, int(runs) - 1, allowed)
         if last is None or last.at_least or last.call_s is None or last.call_s >= LATE_SHARE * first:
-            if dear is None and last is not None and not last.at_least:
+            if dear is None and last is not None and (not last.at_least or allowed >= enough):
                 return out, None  # the dearest setting's runs all cost the same: so do the others'
             continue
         cheap = [last.call_s]  # this setting's own: another setting's runs say nothing of what its runs cost

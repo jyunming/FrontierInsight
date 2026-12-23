@@ -58,6 +58,23 @@ def test_a_loop_in_the_simulation_is_still_a_difference() -> None:
     assert [(m.kind, m.name) for m in found] == [("grid", "pi1")] and "simulate.py" in found[0].where
 
 
+def test_a_scan_inside_a_run_finer_than_the_plans_settings_is_not_a_difference() -> None:
+    """A run that goes through its own finer list of an axis's values holds every value of the plan: nothing the plan asks for
+    is lost. The live case: the plan was made smaller, the run's scan stayed as fine as before, and the coding agent was told
+    to make the scan as coarse as the plan's list, after the main run had used the fine one."""
+    simulate = ("PI1_GRID = [0.0, 0.01, 0.02, 0.05, 0.1, 0.2, 0.3]\n\n"
+                "def run_trial(cell, trial_id, seed):\n    return {'onset': scan(cell['m'], PI1_GRID, cell['pi1'])}\n")
+    analysis = {"experiment.py": "print('RESULT_JSON: {}')\n"}
+    assert pc.check(PROTOCOL, {"simulate.py": simulate, **analysis}) == []
+    lost = simulate.replace("0.02, 0.05, 0.1", "0.02, 0.1")  # 0.05, a setting of the plan, is not in it
+    assert [(m.kind, m.name, m.left_out()) for m in pc.check(PROTOCOL, {"simulate.py": lost, **analysis})] == [("grid", "pi1", [0.05])]
+    beside = "PI1_VALUES = [0.05, 0.2]\n" + simulate  # the finer list does not hide a list that leaves a setting out
+    assert [(m.kind, m.name) for m in pc.check(PROTOCOL, {"simulate.py": beside, **analysis})] == [("grid", "pi1")]
+    # A script that runs its own grid (no run_trial) decides the settings itself: one more is a different study.
+    own = simulate.replace("def run_trial(cell, trial_id, seed)", "def run_all(cell, trial_id, seed)")
+    assert ("grid", "pi1") in [(m.kind, m.name) for m in pc.check(PROTOCOL, {"simulate.py": own, **analysis})]
+
+
 def test_a_list_the_analysis_names_after_the_axis_is_still_a_difference() -> None:
     scripts = _scripts()
     scripts["experiment.py"] += "\nPI1_VALUES = [0.05, 0.2]\n"

@@ -1,6 +1,6 @@
 """One key per kind of work FI decides "this was already done, reuse it" for.
 
-Every place that reuses a computed record (the trials, the search for the best design, the timing of a run) builds its key
+Every place that reuses a computed record (the trials, the search for the best design, the timing of a run, the known answers) builds its key
 here, with the same function for the writer and the reader, and the record keeps what went into the key
 (:class:`Inputs`), so a later reader can say in plain words what changed (:meth:`Inputs.changed`).
 
@@ -42,16 +42,19 @@ SCHEMA = 2
 #: What each kind's decision means: raised when FI changes the rule that decided it, so a record made under another
 #: rule is decided again (a ``fits`` timing written before the speed-up rule existed was reused, and the study was never
 #: sped up).
-RULES = {"trials": 2, "search": 2, "search_study": 2, "search_study_bytes": 2, "sizing": 3, "rerun": 2}
+RULES = {"trials": 2, "search": 2, "search_study": 2, "search_study_bytes": 2, "sizing": 3, "rerun": 2, "known_answers": 1,
+         "timings": 1}
 
 #: The plain words :meth:`Inputs.changed` uses for what is not a file.
 _SETTING_WORDS = {
     "block": "the plan's search block", "thresholds": "the plan's thresholds", "seed": "the seed",
     "entry": "the simulation's entry function", "rounds": "the extra rounds of the search", "stops": "the search's stop settings",
     "protocol": "the plan", "runs": "the number of runs", "deterministic": "how the simulation is run (once per setting or not)",
-    "limit_s": "the time allowed", "at_once": "how many settings run at once",
+    "limit_s": "the time allowed", "at_once": "how many settings run at once", "checks": "the known-answer checks",
+    "reading": "how the checks' trials are read",
+    "in_each_run": "what each run goes through", "machine": "the machine",
 }
-_FI_WORDS = {"harness": "FI's own trial harness", "search": "FI's own search code"}
+_FI_WORDS = {"harness": "FI's own trial harness", "search": "FI's own search code", "judge": "FI's own code"}
 
 
 def _sha(data: bytes) -> str:
@@ -352,6 +355,9 @@ def _fi_code(kind: str) -> dict[str, str]:
     out = {"harness": _sha(_trials.HARNESS_SOURCE.encode("utf-8"))}
     if kind in ("search", "search_study", "search_study_bytes"):
         out["search"] = _sha(Path(_search.__file__).read_bytes())
+    if kind == "known_answers":
+        # A check's number passes through many of FI's modules (its formula, its case, its reading): any change of FI measures again.
+        out["judge"] = _sha(b"".join(f.name.encode() + f.read_bytes() for f in sorted(Path(__file__).parent.glob("*.py"))))
     return out
 
 
@@ -390,12 +396,25 @@ def computed(kind: str, quest_root: Path | str, protocol: Any = None, *, seed: i
     ``protocol`` is the plan's protocol (the whole of it is in the key). ``search``: ``protocol`` is the normalised
     optimisation block; ``config`` has ``entry``, ``thresholds`` and ``stops``. ``search_study`` and
     ``search_study_bytes``: a search without the seed, the rounds and the stops, by the study's version (tokens) or its
-    bytes: what a frozen study's record is found by."""
+    bytes: what a frozen study's record is found by. ``known_answers``: one measurement of the plan's known-answer checks;
+    ``config`` has ``checks`` (the checks as they are run), ``reading`` (what decides how their trials are read) and
+    ``limit_s`` (the time they are given). ``timings``: the settings FI timed
+    before a run (whatever the plan's grid is: each is kept by its own setting); ``config`` has ``deterministic``,
+    ``thresholds``, ``in_each_run`` and ``machine``."""
     root = Path(quest_root)
     cfg = dict(config or {})
     if kind in ("trials", "sizing"):
         extra = {k: cfg[k] for k in ("limit_s", "at_once", "cut") if k in cfg}
         return _build_trials(root, protocol, int(cfg.get("runs") or 1), int(seed), bool(cfg.get("deterministic")), kind, extra)
+    if kind == "known_answers":
+        found = files(root, "simulation")
+        settings = {"protocol": protocol, "seed": int(seed), "checks": cfg.get("checks"), "reading": cfg.get("reading"),
+                    "limit_s": cfg.get("limit_s")}
+        return Inputs(kind, RULES[kind], found.digests, settings, _fi_code(kind), found.complete, found.unreadable)
+    if kind == "timings":
+        found = files(root, "simulation")
+        settings = {k: cfg.get(k) for k in ("deterministic", "thresholds", "in_each_run", "machine")}
+        return Inputs(kind, RULES[kind], found.digests, settings, _fi_code(kind), found.complete, found.unreadable)
     if kind == "search":
         from . import optimise as _optimise
 

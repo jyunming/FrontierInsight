@@ -4,7 +4,7 @@ When the topic compares the values of a setting, the table sets them side by sid
 
 Without it the results a topic asks for depend on where the writer happens to put them: a rewrite of the whole paper drops
 what the earlier draft placed. FI therefore lists each quantity the topic asks for and FI holds a value for
-(:func:`core.goal_coverage.asked_answers`) in a table: the plan's label of the quantity, its value as FI's key fills it
+(:func:`core.goal_coverage.asked_answers`) in a table: the plan's label of the quantity (:func:`_title`), its value as FI's key fills it
 everywhere else in the paper (a ``{{v:...}}`` key, so the value checks see it and the goal check counts it as placed), and
 the setting the value is at when the key names one. A quantity FI holds no value for is no row. The table is FI's block
 ``{{asked_results}}`` (core/paper_facts.py ``BLOCK_NAMES``): it is put in after every write round and replaced, never
@@ -44,6 +44,15 @@ _PLACEHOLDER = re.compile(r"\{\{\s*asked_results\s*\}\}")
 def _plain(name: str) -> str:
     """A name as a person reads it: an identifier of the code (``rate_constant``) is words."""
     return name.replace("_", " ") if _SNAKE.fullmatch(name.strip()) else name
+
+
+def _title(protocol: dict[str, Any] | None, metric: str) -> str:
+    """What the table calls a result: the plan's label of it, else its own name in words. Never the words of the question it was
+    listed under: the title says what the numbers are, and a question ("whether a new state appears") or a claim ("the worst
+    case found") over them says they answer it."""
+    from . import results_by_setting as _rbs
+
+    return _rbs.plain_label(protocol, metric, _plain(metric))
 
 
 def _cell(text: str) -> str:
@@ -112,7 +121,6 @@ def comparison(rec: Any, asked: list[dict[str, Any]], protocol: dict[str, Any] |
     same at all of them."""
     from . import paper_facts as _facts
     from . import paper_values as _values
-    from . import results_by_setting as _rbs
 
     plan = protocol if isinstance(protocol, dict) else {}
     if rec is None or not asked or not compared or plan.get("optimisation"):
@@ -121,7 +129,6 @@ def comparison(rec: Any, asked: list[dict[str, Any]], protocol: dict[str, Any] |
         logging.getLogger(__name__).info("[write] %d settings are too many for a comparison table; the results are listed "
                                          "one by one", len(rec.cells))
         return "", {}
-    names = {a["metric"]: _plain(a["name"]) for a in reversed(asked)}
     wanted = list(dict.fromkeys(a["metric"] for a in asked))
     others = [str(m["id"]) for role in ("result", "physical_bound") for m in plan.get("metrics") or []
               if isinstance(m, dict) and m.get("id") and m.get("role") == role]
@@ -147,7 +154,7 @@ def comparison(rec: Any, asked: list[dict[str, Any]], protocol: dict[str, Any] |
             SOME if any(_SOME.search(c.text) for c in filled) else "") + (
             MARGINS % _facts.interval_level_percent() if any("\u00b1" in c.text for c in filled) else "")
         setting = _plain(rec.label(axis))
-        head = [setting[:1].upper() + setting[1:], *(_rbs.plain_label(protocol, m, names.get(m, _plain(m))) for m, _c in columns)]
+        head = [setting[:1].upper() + setting[1:], *(_title(protocol, m) for m, _c in columns)]
         said = setting[:1].lower() + setting[1:] if re.match(r"[A-Z][a-z]", setting) else setting
         lines = [COMPARED % (_cell(said), notes), "", "| " + " | ".join(map(_cell, head)) + " |",
                  "|" + "|".join(["---", *["---:"] * len(columns)]) + "|"]
@@ -169,7 +176,6 @@ def table(rec: Any, asked: list[dict[str, Any]], protocol: dict[str, Any] | None
     along several; quantities given one key are one row. ``rec`` is :class:`core.paper_values.Records`. With ``compared`` (the settings the topic compares) the block begins with the table
     of :func:`comparison`, and a quantity that table gives has no row of its own."""
     from . import paper_values as _values
-    from . import results_by_setting as _rbs
 
     if rec is None or not asked:
         return ""
@@ -208,7 +214,7 @@ def table(rec: Any, asked: list[dict[str, Any]], protocol: dict[str, Any] | None
         # the setting is named only along an axis the study varies and this quantity takes more than one value on
         axes = [(rec.real(k), p.value) for k, p in where if p.kind == "value" and rec.real(k) in varied
                 and len(rec.values_of(a["metric"], rec.real(k))) > 1]
-        label = _rbs.plain_label(protocol, a["metric"], _plain(a["name"]))
+        label = _title(protocol, a["metric"])
         said = _values.design_label(rec, got.key)  # which design its rows ran at, from FI's record (``design_from``)
         label += f", {said}" if said else ""
         setting = ", ".join(f"{_plain(rec.label(axis))} = {value}" for axis, value in axes)

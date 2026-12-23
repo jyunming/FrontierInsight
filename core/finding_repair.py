@@ -244,8 +244,11 @@ def _is_fis_helper(path: Path) -> bool:
     """Whether ``path`` is FI's helper for declared extremes (:data:`core.extremes.HELPER_FILE`) as FI writes it."""
     if path.name != _extremes.HELPER_FILE:
         return False
+    from . import code_project as _project
+
     try:
-        return _extremes.is_helper(path.read_text(encoding="utf-8"))
+        return (_extremes.is_helper(path.read_text(encoding="utf-8"))
+                or _project.written_by_fi(path.parent.parent, path.name))  # an earlier version of FI wrote it
     except (OSError, UnicodeDecodeError):
         return False
 

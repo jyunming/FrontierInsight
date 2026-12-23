@@ -520,6 +520,17 @@ def _sha(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
+def written_by_fi(quest_root: Path, name: str) -> bool:
+    """Whether ``code/<name>`` is the file FI last wrote there (:data:`RECORD`), line endings aside. It says so of a file
+    an earlier version of FI wrote too, which FI's text of today does not match."""
+    kept = _read_record(Path(quest_root)).get(name)
+    try:
+        text = (Path(quest_root) / "code" / name).read_bytes().decode("utf-8")
+        return bool(kept) and kept in (_sha(text), _sha(text.replace("\r\n", "\n")))
+    except (OSError, UnicodeDecodeError):
+        return False
+
+
 def _read_record(quest_root: Path) -> dict[str, str]:
     try:
         data = json.loads((quest_root / RECORD).read_text(encoding="utf-8"))

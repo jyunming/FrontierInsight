@@ -483,6 +483,9 @@ def check(protocol: dict[str, Any] | None, scripts: dict[str, str], *, analysis_
     setting of the grid, runs ``runs_per_setting`` trials of each and gives the analysis the protocol's thresholds, so
     none of those has to appear in the scripts: a script that names a different grid is still a
     contradiction, a script that names none is not (the run count is FI's own fact there: not read from the script).
+    In the simulation "different" is a list that leaves out a value of the plan (a run handed that value would run another
+    one). A list that holds every value of the plan and more is what a run goes through inside itself (a scan finer than the
+    settings the plan names), and takes nothing away from the settings FI runs.
 
     Under that contract a ``for`` loop over literals in the ANALYSIS script is not read as the grid (``analysis_loops``
     reads it again): the analysis runs nothing of the grid, it only reads FI's record, and a loop there is a computation
@@ -514,6 +517,8 @@ def check(protocol: dict[str, Any] | None, scripts: dict[str, str], *, analysis_
         if candidates:
             if not any(_same_set(f.values, want) for f in candidates):
                 best = max(candidates, key=lambda f: sum(_has(want, v) for v in f.values))
+                if fi_runs_trials and all(f.script == "simulate.py" and all(_has(f.values, v) for v in want) for f in candidates):
+                    continue
                 out.append(Mismatch("grid", str(axis), want, best.values, f"{best.name} in {best.script}, line {best.line}",
                                     part=part, from_loop=best.loop))
         elif not fi_runs_trials:  # under the trial contract FI hands the grid in: absent is expected, a contradiction is not

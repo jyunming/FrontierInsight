@@ -1917,3 +1917,37 @@ def test_known_positive_a_result_with_no_number_anywhere_still_has_no_key():
     cells = [_own_settings({"rate": [None, float("nan")], "wear": [1.0, 2.0]}, dose=d) for d in (1, 2)]
     rec = pv.from_cells(cells, None)
     assert rec.filling_key("rate") is None and "rate" not in rec.fillable() and "wear" in rec.fillable()
+
+
+# --- a mean over the trials that gave a value, when some gave none ------------------------------------------------------
+
+
+def _reaching(values, why=None):
+    cell = _own_settings({"limit": values}, dose=1)
+    cell["metrics"]["limit"].update({"values": values, "count": len(values), "why_missing": why or {}})
+    return pv.from_cells([cell, _own_settings({"limit": [1.0, 2.0]}, dose=2)], None)
+
+
+def test_a_mean_of_the_trials_that_gave_a_value_says_how_many_did():
+    """Before: a threshold 4 of 10 trials reached was printed '3.050 (95% CI ...; 4 trials)', as if four had been run."""
+    nan = float("nan")
+    rec = _reaching([3.0, 3.2, 2.9, 3.1] + [nan] * 6, {"no crossing up to 5": 6})
+    text = pv.resolve("limit:mean_ci @ dose=1", rec).text
+    assert text.endswith("; 4 of 10 trials gave a value)") and "; 4 trials" not in text, text
+    assert pv.resolve("limit @ dose=1", rec).text == "3.050 (4 of 10 trials gave a value)"
+    assert pv.resolve("limit:n @ dose=1", rec).text == "4"
+    same = _reaching([3.0] * 4 + [nan] * 6)
+    assert "(the same in the 4 of 10 trials that gave a value)" in pv.resolve("limit:mean_ci @ dose=1", same).text
+    assert pv.resolve("limit:mean_ci @ dose=2", rec).text.endswith("; 2 trials)")  # every trial gave one: as before
+
+
+def test_a_trial_that_does_not_measure_a_result_is_not_one_that_gave_none():
+    from core import engine_base as eb
+
+    nan = float("nan")
+    values = [3.0, 3.2, 2.9, 3.1] + [nan] * 6
+    all_reached = _reaching(values, {pv.NOT_MEASURED: 6})
+    assert pv.resolve("limit:mean_ci @ dose=1", all_reached).text.endswith("; 4 trials)")
+    some = _reaching(values, {"Not measured.": 4, "no crossing up to 5": 2})
+    assert pv.resolve("limit:mean_ci @ dose=1", some).text.endswith("; 4 of 6 trials gave a value)")
+    assert f'`"{pv.NOT_MEASURED}"`' in eb._SPLIT_PROTOCOL  # the reason FI reads is the one the code writer is told

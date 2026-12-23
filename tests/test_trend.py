@@ -252,10 +252,10 @@ def test_a_typed_trend_key_is_filled_between_markers_and_turned_back_for_the_nex
     rec = _grid(lambda s, g: 1.0 - 0.4 * (s - 10) / 30)
     typed = "The score drops: {{trend:score over size @ group=a}} as stated."
     filled, hits = pv.fill(typed, rec)
-    assert not hits and "<!-- fi:v {{v:trend:score over size @ group=a}} -->score over size at group = a: falls" in filled
+    assert not hits and "<!-- fi:v {{v:trend:score over size @ group=a}} -->from 0.9926 at size = 10 to 0.6033 at size = 40 (score at group = a falls: change " in filled
     assert pv.to_placeholders(filled) == typed
     assert pv.keys_in(typed) == ["trend:score over size @ group=a"]
-    assert pv.without_marks(filled).startswith("The score drops: score over size at group = a: falls")
+    assert pv.without_marks(filled).startswith("The score drops: from 0.9926 at size = 10 to 0.6033")
 
 
 def test_a_trend_key_places_no_quantity_for_the_check_of_asked_answers() -> None:
@@ -399,7 +399,7 @@ def test_a_setting_without_a_number_is_told_by_its_exception_not_by_its_wording(
 
 
 def test_a_statistic_that_cannot_be_worked_out_is_not_recorded_not_a_broken_write(monkeypatch) -> None:
-    def boom(rec, body):
+    def boom(rec, body, *_form):
         raise ZeroDivisionError("float division by zero")
 
     monkeypatch.setattr(tr, "trend_text", boom)
@@ -446,15 +446,50 @@ def test_the_sentence_form_is_used_only_where_the_mark_is_a_sentence_of_its_own(
     def one(text: str) -> str:
         return pv.without_marks(pv.fill_values(text, rec)[0])
 
-    for text in (f"The score drops: {mark} as stated.", f"Error (see {mark}).", f"We find that {mark}.", f"Is it so? {mark}, as stated."):
+    for text in (f"The score drops: {mark} as stated.", f"Error (see {mark}).", f"We find that {mark}."):
         out = one(text)
-        assert "score over size at group = a: falls" in out and "falls from" not in out and ".." not in out, out
+        assert " from 0.9926 at size = 10 to 0.6033 at size = 40 (score at group = a falls: change " in out, out
+        assert "over size" not in out and "falls from" not in out and ".." not in out, out
+    ended = one(f"The score goes, over size: {mark} It is clear.")  # the writer left the sentence's stop to FI
+    assert "interval; the last is 0.608 times the first, the means decrease at every step). It is clear." in ended, ended
+    assert one(f"The score goes {mark} and stays there.").count(").") == 0
+    for text in (f"Is it so? {mark}, as stated.", f"{mark} as stated."):  # it begins a sentence the writer's words go on
+        begun = one(text)
+        assert "score falls from 0.9926" in begun and "at every step, for group = a" in begun and "a. " not in begun, begun
+        assert begun.endswith("group = a, as stated." if "so?" in text else "group = a as stated."), begun
     alone = one(f"The drop is steady. {mark} It is clear.")
     assert "steady. score falls from " in alone and alone.count("a. It is clear") == 1
     typed = one(f"The drop is steady. {mark}")
     assert typed.endswith("for group = a.") and ".." not in one(f"{mark}.") and one(f"{mark}.").endswith("for group = a.")
     assert one(f"{mark}\n").startswith("score falls from ")
     assert one(f"**Finding.** {mark}").startswith("**Finding.** score falls from ")
+
+
+def test_the_later_check_of_the_marks_keeps_the_words_each_place_was_given() -> None:
+    """Before: the check worked a mark out as a list's, so a sentence FI had written became 'score over size at ...: falls, from'."""
+    rec = _grid(lambda s, g: 1.0 - 0.4 * (s - 10) / 30)
+    mark = "{{v:trend:score over size @ group=a}}"
+    paper = pv.fill_values(f"It drops. {mark} So it is. For a it goes {mark} here.\n\n- {mark}\n", rec)[0]
+    check = pv.verify_marks(paper, rec)
+    assert check.text == paper and check.checked == 3 and check.repaired == []
+    changed = pv.verify_marks(paper.replace("score falls from 0.9926", "score falls from 9.000"), rec)
+    assert changed.text == paper and len(changed.repaired) == 1
+
+
+def test_a_series_of_the_trials_that_reached_a_value_says_how_many_did() -> None:
+    """Before: a threshold 4 of 10 trials reached at the last size, and none at the size after it, read 'rises from .. to ..'
+    like a mean of all trials, and the size where none did was not named."""
+    a, b, c = [1.0, 1.1, 0.9, 1.05] * 2 + [1.0, 0.95], [3.0, 3.2, 2.9, 3.1] + [NAN] * 6, [NAN] * 10
+    rec = pv.from_cells([_cell({"size": s, "group": "a"}, limit=v) for s, v in ((40, b), (10, a), (80, c))])
+    said = "; trials that gave a value: 4 of 10 at size = 40, none at 80"
+    assert _say(rec, "limit over size @ group=a").text.endswith(said)
+    filled = pv.without_marks(pv.fill_values("It grows. {{v:trend:limit over size @ group=a}} So it is. It goes {{v:trend:limit over size @ group=a}} here.", rec)[0])
+    assert filled.count(said) == 2 and said + ". So it is." in filled and said + ") here." in filled, filled
+    each = pv.from_cells([_cell({"size": s, "group": g}, limit=v) for g in ("a", "b") for s, v in ((10, a), (40, b if g == "a" else a))])
+    text = _say(each, "limit over size @ group=each").text
+    assert text.count("trials that gave a value") == 1 and "4 of 10 at size = 40; at group = b" in text
+    assert "gave a value" not in _say(_grid(lambda s, g: 1.0), "score over size @ group=each").text  # every trial gave one
+    assert _say(rec, "limit over size @ group=a | order").text.count("4 of 10 at size = 40, none at 80") == 1
 
 
 def test_identical_random_trials_are_not_called_exact() -> None:

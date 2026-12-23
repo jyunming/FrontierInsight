@@ -284,6 +284,17 @@ def test_a_grid_of_panels_is_described_by_name_and_panel_count() -> None:
     assert _figure_caption_text("spread_grid.png", record, n_seeds=None).startswith("Spread grid (9 panels).")
 
 
+def test_a_grid_whose_titles_the_papers_copy_leaves_out_is_told_apart_in_the_caption() -> None:
+    """Before: "Depth against Width (4 panels)." under four maps with no title on them: nothing said which was which."""
+    titles = ["Wax: first pass", "Wax: second pass", "Resin: first pass", "Resin: second pass"]
+    record = {"axes": [{"title": t, "xlabel": "Width", "ylabel": "Depth", "series": [], "grid": [2, 2, i // 2, i // 2 + 1, i % 2, i % 2 + 1],
+                        "place": [0.1 + 0.5 * (i % 2), 0.6 - 0.5 * (i // 2), 0.35, 0.3]} for i, t in enumerate(titles)]}
+    assert _figure_caption_text("maps.png", record, n_seeds=None) == "Depth against Width (4 panels)."  # the titles stand on it
+    caption = _figure_caption_text("maps.png", {**record, "paper_dropped": titles}, n_seeds=None)
+    assert caption == ('Depth against Width ("Wax: first pass", top left; "Wax: second pass", top right; "Resin: first pass", '
+                       'bottom left; "Resin: second pass", bottom right).')
+
+
 def test_a_panel_that_draws_nothing_is_left_out_of_the_caption() -> None:
     record = {"axes": [{"ylabel": "Rate", "series": [{"label": "a", "shows": "yes"}]},
                        {"ylabel": "Odds", "series": [{"label": "b", "shows": "no points"}]}]}

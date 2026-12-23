@@ -847,9 +847,12 @@ def _trial_checks_summary(q: _Quest) -> dict[str, Any] | None:
                 + (f" ({_share3(t.get('given'))} over the trials that gave an estimate)"
                    if isinstance(t.get("given"), (int, float)) else "")
                 for t in shown) + (f"; and {len(marked) - 8} more" if len(marked) > 8 else ""))
-    from . import trial_checks as _tc
+    from . import trial_checks as _tc, worked_out as _worked_out
 
-    for u in [u for u in _list(rec.get("undefined")) if isinstance(u, dict)][:8]:
+    # a result the analysis worked out from all the runs of the setting has a value there, though no trial gave one
+    given = {(n, k) for n, item in _worked_out.by_setting(q.root).items() for k in item["by_setting"]}
+    for u in [u for u in _list(rec.get("undefined")) if isinstance(u, dict)
+              and not (u.get("all") and (u.get("metric"), u.get("key")) in given)][:8]:
         lines.append(_one(_tc.said_undefined(u), 300) + ("" if u.get("all") else " (not a failed trial; the paper says so)"))
     not_checked = [str(n) for n in _list(cal.get("not_checked"))]
     if not cal.get("checked"):

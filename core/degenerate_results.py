@@ -3,8 +3,9 @@
 After the run, before the paper, from FI's own records (the per-cell record and the figure records the run's plotting
 recorder wrote; never from the script's claims):
 
-* a figure panel that draws no data (no line, no bar, no image), and a plotted series whose points are all at one x
-  although it has several (a trend drawn against a column that never varied);
+* a figure panel that draws no data (no line, no bar, no image), and a panel whose every point is at one x although a
+  series of it has several (a trend drawn against a column that never varied). Beside other data, a series at one x is a
+  finding: the boundary of a map that does not move with the setting on y, the repeats at one setting;
 * panels of one figure with different titles that draw exactly the same lines of FI's value of a declared largest or
   smallest (the lines ``fi_extremes.draw`` tags ``fi_extreme:<id>``, same labels and points): one panel per value of a
   setting drawn without ``where``, so each panel shows every panel's lines under a title that says they are its own;
@@ -237,6 +238,9 @@ def figure_problems(records_dir: Path, figures: list[str]) -> list[FigureProblem
             if (drawn and all(_is_reference(line) for line in drawn) and not panel.get("draws_other") and named
                     and not _shares_place_with_data(panels, i)):
                 out.append(FigureProblem(Path(name).name, title, "empty"))
+                continue
+            if panel.get("draws_other") or len(_rs._distinct([v for line in drawn if not _is_reference(line)
+                                                             for v in _numbers(line.get("x"))])) > 1:
                 continue
             for line in drawn:
                 x, y = line.get("x"), line.get("y")

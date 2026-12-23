@@ -2690,6 +2690,31 @@ def _figure_left_out_items(taken: Any) -> list[tuple[str, str]]:
     return list(found.items())
 
 
+#: The end of an equation that works a value out to a number ("a = b = {{key}}"): what is before it is an equation by itself.
+_WORKED_OUT_TO = re.compile(r"^(\$+(?:(?!\{\{)[^=])*=(?:(?!\{\{).)*?)\s*(?:=|\\approx|\\simeq)\s*\{\{[^{}]*\}\}\s*(\$+)$", re.S)
+
+
+def _unfilled_in_math(markdown: str) -> tuple[str, list[dict[str, str]]]:
+    """``markdown`` with each equation (``fi:v-span``) that holds a key FI could not fill made ready for
+    :func:`take_out_unfilled`, and the entries to list. Where the key is only the number an equation comes to ("a = b = ...")
+    the equation stays without that last step; any other becomes the unfilled key alone, so the sentence or line that holds it
+    goes like every other. An equation FI filled is left as it is."""
+    taken: list[dict[str, str]] = []
+
+    def ready(m: re.Match[str]) -> str:
+        original, shown = m.group(1), m.group(2)
+        keys = _values.unfilled_in_span(original, shown)
+        if not keys:
+            return m.group(0)
+        head = _WORKED_OUT_TO.match(original.strip())
+        if head is None:
+            return " ".join(_values.Value(k, _values.NOT_RECORDED).marked for k in keys)
+        taken.append({"key": keys[0], "sentence": shown, "how": "number left out of its equation"})
+        return head.group(1) + head.group(2)
+
+    return _values._SPAN.sub(ready, markdown), taken
+
+
 def take_out_unfilled(markdown: str, *, figures_only: bool = False) -> tuple[str, list[dict[str, str]]]:
     """``markdown`` without the result keys FI could not fill (they read "not recorded"), for a paper no round is left to
     rewrite: ``(text, taken_out)``, ``taken_out`` having ``key``, ``sentence`` (as it read) and ``how`` for each.
@@ -2699,12 +2724,15 @@ def take_out_unfilled(markdown: str, *, figures_only: bool = False) -> tuple[str
     list item, a heading, a caption). A table left with no row of values goes whole, and so does one whose header or rule
     held the key. Nothing is filled with a guess. With ``figures_only`` only the figure statements are looked at (the
     result keys are left for the round that takes them out)."""
+    in_math: list[dict[str, str]] = []
+    if not figures_only:
+        markdown, in_math = _unfilled_in_math(markdown or "")
     # A figure statement is a mark of the second shape (<!-- fi:fact-figure-... -->): a whole sentence FI wrote or, unfilled, none.
     marks = sorted([*([] if figures_only else _values._MARK.finditer(markdown or "")),
                     *(m for m in _MARK.finditer(markdown or "") if _figure_parts(m.group(1)) is not None)],
                    key=lambda m: m.start())
     if not any(m.group(2).strip() == _values.NOT_RECORDED for m in marks):
-        return markdown, []
+        return markdown, in_math
     is_figure = [m.re is _MARK for m in marks]
     full_stop = [False] * len(marks)  # whether the token carries a full stop of its own
     # The text with each mark made one token, so a sentence is found as it reads: (token start, end, original start, end).
@@ -2738,7 +2766,7 @@ def take_out_unfilled(markdown: str, *, figures_only: bool = False) -> tuple[str
     edits: list[tuple[int, int]] = []
     gone_rows: set[int] = set()  # the lines that go whole (by number)
     rows_of: list[tuple[dict[str, str], int]] = []  # each result key's entry and the line that went with it (-1: none)
-    taken: list[dict[str, str]] = []
+    taken: list[dict[str, str]] = list(in_math)
     for (a, b), idx in groups.items():
         if b > a and flat[b - 1] == "\n":
             b -= 1  # the sentence ends its line: the line break is not its own

@@ -93,7 +93,7 @@ def test_fis_record_and_the_quality_report_state_the_count_over_every_trial(tmp_
         "true value in far fewer trials than 95% in 2 of 6 settings (s=0: 0.65, 130 of 200 trials, 1.00 of those that "
         "gave an estimate; s=1: 0.65, 130 of 200 trials, 1.00 of those that gave an estimate). FI judged the intervals on "
         "the trials that gave an estimate; the trials that gave none are stated apart."]
-    summary = quality_report._trial_checks_summary(SimpleNamespace(trial_checks=tc.read_record(root)))  # type: ignore[arg-type]
+    summary = quality_report._trial_checks_summary(SimpleNamespace(root=root, trial_checks=tc.read_record(root)))  # type: ignore[arg-type]
     assert summary is not None and summary["faults"] == 0
     assert any(line.startswith("counting each trial with no interval as a miss, grossly low at: s=0: 0.650 from 200 trials "
                                "(1.000 over the trials that gave an estimate)") for line in summary["lines"]), summary["lines"]

@@ -973,6 +973,10 @@ CHECKS: tuple[Check, ...] = (
           'execute', 'own_record', 'note',
           'The plan has figures and the run saved none; results stand, the writer is told and the paper '
           'says so'),
+    Check('planned_figure_not_drawn', 'core.result_checks', 'ResultChecksMixin._undrawn_figure_findings',
+          'execute', 'own_record', 'repair',
+          'The run saved figures but not every one the plan names; sent back to the analysis, then the writer is '
+          'told and the paper says so'),
     Check('result_check_gave_up', 'core.result_checks', 'ResultChecksMixin._result_check_gave_up',
           'execute_reflect', 'own_record', 'note',
           'Repair gave up on a run the results check sent back: the same code runs once more with repairs spent '

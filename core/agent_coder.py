@@ -111,7 +111,8 @@ _SKIP_FILES = {
     ".fi/model_calls.jsonl", ".fi/cost.jsonl", ".fi/audit.jsonl", ".fi/thinking.jsonl", ".fi/attempts.jsonl",
     ".fi/confirmations.jsonl", ".fi/branch_ledger.jsonl", ".fi/launch.log",
     # the records of FI's own runs and checks of the code
-    ".fi/small_run.json", ".fi/run_estimate.json", ".fi/cost_model.json", ".fi/pilot_check.json", ".fi/run_facts.json",
+    ".fi/small_run.json", ".fi/run_estimate.json", ".fi/timed_settings.json", ".fi/cost_model.json", ".fi/pilot_check.json", ".fi/run_facts.json",
+    ".fi/known_answers_measured.json",
     # (not .fi/equation_tests.json: FI writes it between rounds, and what it says decides which equations the study
     # goes on with, not confirmed, so a round that changes it is caught)
     ".fi/trial_checks.json", ".fi/code_review.json", ".fi/oracle_review.json",

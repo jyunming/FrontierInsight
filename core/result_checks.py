@@ -487,7 +487,42 @@ class ResultChecksMixin:
             found.extend(self._coverage_recount_findings(state, result_json))
         except Exception as exc:  # noqa: BLE001 -- a check that cannot be made flags nothing
             self._log.warning("[execute] could not recount the coverages the analysis reports (%r)", exc)  # type: ignore[attr-defined]
+        try:
+            found.extend(self._undrawn_figure_findings(state))
+        except Exception as exc:  # noqa: BLE001 -- a check that cannot be made flags nothing
+            self._log.warning("[execute] could not compare the figures drawn with the plan's (%r)", exc)  # type: ignore[attr-defined]
         return found
+
+    def _undrawn_figure_findings(self, state: Any) -> list[Found]:
+        """The run saved figures, but not every one the plan names (an analysis that prints a figure's error and goes on ends
+        like a good run): sent back to the analysis. A plan's figure is matched by its file name, in any format; one the plan
+        gives no file name for, or was said not to be drawable, is not judged, and nothing is said when as many figures the
+        plan does not name were saved (the missing one under another name). Where FI writes the analysis it has its own
+        record of each figure."""
+        saved = {Path(n).stem.lower() for n in self._saved_figures()}
+        if not saved or self._analysis_on():  # type: ignore[attr-defined]
+            return []
+        from . import engine as _e
+
+        design = state.get("design") or {}
+        protocol = design.get("protocol") if isinstance(design.get("protocol"), dict) else {}
+        planned = protocol["figures"] if "figures" in protocol else design.get("figures_planned")
+        said = protocol.get("figure_declarations") if isinstance(protocol.get("figure_declarations"), dict) else {}
+        names = [n for n in dict.fromkeys(figure_file(f) for f in (planned if isinstance(planned, list) else []) if str(f).strip())
+                 if Path(n).suffix.lower() in _e._FIGURE_SUFFIXES
+                 and not (isinstance(said.get(n), dict) and said[n].get("drop") is True)]
+        gone = [n for n in names if Path(n).stem.lower() not in saved]
+        if len(gone) <= len(saved - {Path(n).stem.lower() for n in names}):
+            return []
+        listed = ", ".join(f"`{n}`" for n in gone[:6])
+        one = len(gone) == 1
+        note = f"the plan has the figure{'' if one else 's'} {listed} and the run did not save {'it' if one else 'them'}"
+        directive = (f"FI looked at what the run produced: {note}. What the run printed about {'it' if one else 'them'}, if "
+                     "anything, is in its output. Find out why, and draw each from the saved results under that file name; an "
+                     "error while a figure is drawn has to end the run, not be printed and passed over. Change nothing else.")
+        say = (f"{note[0].upper()}{note[1:]}. Do not describe or cite {'it' if one else 'them'}: say plainly, in the discussion, "
+               f"that {'this figure was' if one else 'these figures were'} not drawn.")
+        return [Found("figure_not_drawn", ANALYSIS, directive, note, say)]
 
     def _coverage_recount_findings(self, state: Any, result_json: Any) -> list[Found]:
         """A coverage of a declared known value that the analysis reports and FI, counting the same trials against the

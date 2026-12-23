@@ -79,7 +79,7 @@ def test_a_correct_fdr_quest_does_not_stop_on_power_having_no_value_at_pi1_0(nam
 
     from core import quality_report
 
-    lines = quality_report._trial_checks_summary(SimpleNamespace(trial_checks=tc.read_record(root)))["lines"]
+    lines = quality_report._trial_checks_summary(SimpleNamespace(root=root, trial_checks=tc.read_record(root)))["lines"]
     assert any("has no value at" in ln and "pi1=0" in ln and "by its definition: every trial there" in ln for ln in lines)
     # with repairs left, nothing is sent back to be repaired either
     assert _judge(_load(name), repairs_left=True).action == tc.OK
