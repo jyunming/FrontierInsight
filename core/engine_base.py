@@ -7830,20 +7830,47 @@ def _note_from_calls(calls: dict[str, Any]) -> list[str]:
     return out
 
 
+def _panel_place(words: str) -> str:
+    """``"left"`` of "the left panel", ``""`` for a panel that is only counted."""
+    m = re.fullmatch(r"the (.+) panel", words or "")
+    return m.group(1) if m else ""
+
+
+#: A panel title that only gives the values of its settings ("$K$ = 0, N = 1000"): it reads as the words after "for".
+_SETTING_TITLE_RE = re.compile(r"[^=,]{1,40}=[^=,]*[^=,\s$][^=,]*(?:,[^=,]{1,40}=[^=,]*[^=,\s$][^=,]*)*")
+
+
+def _panels_said(what: str, panels: list[tuple[str, str]]) -> str:
+    """One sentence part for the panels that plot ``what``, each ``(title, place)``: ``Y against X for K = 0 (left) and K = 1
+    (right)`` when the titles give the panels' settings, else each title in quotes as the figure shows it (``Y against X
+    ("A", left)``), or the place alone."""
+    if what and all(_SETTING_TITLE_RE.fullmatch(title) for title, _place in panels):
+        return f"{what} for " + _and_list([title + (f" ({place})" if place else "") for title, place in panels])
+    if what and not any(title for title, _place in panels):
+        where = [place for _title, place in panels if place]
+        return what + (f" ({_and_list(where)})" if where else "")
+    named = [", ".join(x for x in (f'"{title}"' if title else "", place) if x) for title, place in panels if title or what]
+    listed = "; ".join(n for n in named if n)
+    return (f"{what} ({listed})" if listed else what) if what else listed
+
+
+def _and_list(items: list[str]) -> str:
+    return ", ".join(items[:-1]) + (" and " if items[1:] else "") + items[-1] if items else ""
+
+
 def _figure_caption_text(
     name: str, record: dict[str, Any] | None, *, n_seeds: int | None, facts: dict[str, str] | None = None,
     credit: dict[str, Any] | None = None, calls: dict[str, Any] | None = None, design: str = "",
 ) -> str:
-    """The caption FI writes for a figure, from its own records only: what each panel that draws data is (its axes: what
-    it plots against what, as the saved figure's axis labels say), the series it draws when there are at most five (one
-    drawn flat, or outside the plotted range, said so), its reference lines, the panels' layout (each panel named by its
-    title, quoted, else by its axis labels) and the line styles (``facts``, :func:`core.figure_facts.facts`), and whether
-    a line is a mean over seeds. A script's title is free text and is quoted only in the layout sentence, as the figure
-    shows it. A sourced figure (``credit``) says where it is from. Never empty: with no record at all, the file's own name
+    """The caption FI writes for a figure, from its own records only, as a published paper's: what each panel that draws data
+    plots against what (as the saved figure's axis labels say), with its title quoted and its place, its reference lines, a
+    legend's line that lies outside the plotted range, and whether a line is a mean over seeds. What the reader sees on the
+    figure itself (the names in its legend, its line styles, the arrangement of its panels, a line drawn flat) is not said:
+    the writer is told those from the same records (:func:`_figure_record_note`, :func:`core.figure_facts.facts`). A sourced figure (``credit``) says where it is from. Never empty: with no record at all, the file's own name
     describes it. ``design``: FI's words of which design the lines it has a record of come from
     (:func:`core.results_by_setting.extreme_line_design`); the caption of a figure the analysis drew itself ends with
-    them. Panels that carry a title and no axis label (two or three of them) are described by the layout sentence, which
-    quotes the titles, said once; one titled panel, or panels with neither, keep the file's name."""
+    them. Panels with a title and no axis label are described by their titles; one titled panel, or panels with neither,
+    keep the file's name."""
     stem = " ".join(Path(name).stem.replace("_", " ").replace("-", " ").split()) or "the figure"
     if credit:
         what = _caption_words(credit.get("caption"), 200) or stem
@@ -7863,7 +7890,7 @@ def _figure_caption_text(
     # read: a quantity the body worked out from several reads (an error from two values, a spread of a mean) is drawn
     # though it was not read under its own id, and a caption built from the reads named the wrong quantity or said a drawn
     # one was missing. A declared result no read of the body gave is recorded in run.log (``_unread_results``), not
-    # claimed in the caption. A panel's title is quoted in the layout sentence (``core.figure_facts``), not here.
+    # claimed in the caption.
     def shared_y(ax: dict[str, Any]) -> str:
         """The y label of the panels beside this one with the same y range, for a panel that writes none: panels that share
         their y axis carry its label once, on the first of them. "" when two of them say different things."""
@@ -7879,26 +7906,28 @@ def _figure_caption_text(
         y, x = _caption_words(ax.get("ylabel")) or shared_y(ax), _caption_words(ax.get("xlabel"))
         return f"{y} against {x}" if y and x else y or x
 
-    plotted = list(dict.fromkeys(t for t in (plots(ax) for ax in axes) if t))
+    places = _figure_facts.panel_places(record)
+    said = [(plots(ax), " ".join(_figure_facts._one(ax.get("title"), 80).split()), _panel_place(places.get(k - 1, "")))
+            for k, ax in numbered]
+    plotted = list(dict.fromkeys(what for what, _t, _w in said if what))
     if len(axes) > 3:
-        # A grid of panels: the file's own name says what the grid shows.
-        description = f"{stem} ({len(axes)} panels)"
+        # A grid of panels: what they all plot, each panel's title standing above it; the file's own name when they differ.
+        description = f"{'; '.join(plotted) if 1 <= len(plotted) <= 2 else stem} ({len(axes)} panels)"
+    elif len(axes) > 1 and len({what for what, _t, _w in said}) == 1 and plotted and not any(t for _y, t, _w in said):
+        description = f"{plotted[0]} ({len(axes)} panels)"
+    elif len(axes) > 1:
+        # Panels that plot the same thing are said once, each named by its title as the figure shows it and by its place.
+        description = "; ".join(x for x in (_panels_said(what, [(t, w) for y, t, w in said if y == what])
+                                            for what in dict.fromkeys(what for what, _t, _w in said)) if x) or stem
     else:
         description = "; ".join(plotted) or stem
-    # No panel says what it plots, but two or three carry the script's titles: the layout sentence, which quotes each title
-    # as the figure shows it, opens the caption instead of the file's name, and is not said again below. An added rule,
-    # until the plan gives each figure a plain title.
-    layout_fact = (facts or {}).get(f"{Path(name).stem}:layout", "")
-    layout_first = bool(not plotted and 2 <= len(axes) <= 3 and layout_fact
-                        and any(_caption_words(ax.get("title")) for ax in axes))
-    if layout_first:
-        description = layout_fact[0].upper() + layout_fact[1:]
-    parts = [description.rstrip(" .;,") + "."]
+    description = description.rstrip(" .;,")
+    if re.match(r"[a-z]{2,}(?![\w=])", description):
+        description = description[0].upper() + description[1:]
+    parts = [description + "."]
     appears: dict[str, list[str]] = {}
-    flat: dict[str, list[str]] = {}
     outside: dict[str, list[str]] = {}
-    marks: list[str] = []
-    places = _figure_facts.panel_places(record)  # as the layout sentence below names each panel
+    marks: dict[str, dict[str, list[str]]] = {}  # the reference line -> where it stands -> the panels it stands there in
     for k, ax in numbered:
         title = places.get(k - 1) or ("an inset" if places else f"panel {k}")
         for s in ax.get("series") or []:
@@ -7909,47 +7938,36 @@ def _figure_caption_text(
             if label.startswith("_"):
                 label = ""  # matplotlib's name for a line given no label
             if shows == "reference line" and isinstance(s.get("y"), (int, float)):
-                marks.append(f"{label or 'a reference line'} at {s['y']:.3g}")
+                marks.setdefault(label or "a reference line", {}).setdefault(f"{s['y']:.3g}", []).append(title)
             elif shows == "vertical line" and isinstance(s.get("x"), (int, float)):
-                marks.append(f"{label or 'a vertical line'} at {s['x']:.3g}")
+                marks.setdefault(label or "a vertical line", {}).setdefault(f"{s['x']:.3g}", []).append(title)
             elif label and shows != "no points":
                 appears.setdefault(label, []).append(title)
-                if shows == "flat":
-                    flat.setdefault(label, []).append(title)
-                elif shows == "outside the axis":
+                if shows == "outside the axis":
                     outside.setdefault(label, []).append(title)
-    if 1 <= len(appears) <= 5:
-        hidden = [label for label, where in outside.items() if len(where) == len(appears[label])]
-        drawn = [label for label in appears if label not in hidden]
-        if drawn:
-            parts.append("It draws " + ", ".join(drawn) + ".")
-        for label in hidden:
+    for label, where in outside.items():  # a line of the legend a reader will look for in vain
+        if len(where) == len(appears[label]):
             parts.append(f"{label} is not visible: it lies outside the plotted range.")
-        for found, words in ((flat, "is flat at this scale"), (outside, "lies outside the plotted range")):
-            for label, where in found.items():
-                if found is outside and label in hidden:
-                    continue
-                if len(where) == len(appears[label]):
-                    parts.append(f"{label} {words}.")
-                else:
-                    named = list(dict.fromkeys(where))
-                    parts.append(f"{label} {words} in " + (", ".join(named[:-1]) + " and " if named[1:] else "") + named[-1] + ".")
+        else:
+            seen = list(dict.fromkeys(where))
+            parts.append(f"{label} lies outside the plotted range in "
+                         + (", ".join(seen[:-1]) + " and " if seen[1:] else "") + seen[-1] + ".")
     for k, ax in numbered:
         loose = ax.get("unlabelled_curves")
         if isinstance(loose, dict) and loose.get("count"):
             place = places.get(k - 1) or ("an inset" if places else f"panel {k}")
-            who = "It also" if len(axes) == 1 else f"{place[0].upper()}{place[1:]} also"
+            who = "It" if len(axes) == 1 else f"{place[0].upper()}{place[1:]}"
             n = int(loose["count"])
-            parts.append(f"{who} draws {n} further curve{'s' if n > 1 else ''} with no legend label "
+            parts.append(f"{who} draws {n} curve{'s' if n > 1 else ''} with no legend label "
                          f"({loose['drawn']} curves in all).")
-    marks = list(dict.fromkeys(marks))
     if marks:
-        parts.append("Marked: " + "; ".join(marks) + ".")  # every reference line drawn, never a cut list
-    key = Path(name).stem
-    for kind in ("layout", "lines"):
-        sentence = (facts or {}).get(f"{key}:{kind}", "")
-        if sentence and (kind == "lines" or (len(axes) > 1 and not layout_first)):
-            parts.append(sentence[0].upper() + sentence[1:].rstrip(" .") + ".")
+        def stands(at: dict[str, list[str]]) -> str:
+            """The place of one line; the panels too when it stands at another place in another panel, or in one or two only."""
+            if len(at) == 1 and not 0 < len(set(next(iter(at.values())))) < min(len(axes), 3):
+                return next(iter(at))
+            return _and_list([f"{value} ({_and_list([_panel_place(w) or w for w in dict.fromkeys(where)])})" for value, where in at.items()])
+
+        parts.append("Marked: " + "; ".join(f"{line} at {stands(at)}" for line, at in marks.items()) + ".")  # every reference line drawn, never a cut list
     mean_of = ((record or {}).get("replicate_mean") or {}).get("n")
     single_seed = (record or {}).get("single_seed")
     if mean_of:

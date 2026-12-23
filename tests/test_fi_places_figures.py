@@ -4,6 +4,7 @@ writes from its own record of what the figure draws, and every image the draft w
 
 from __future__ import annotations
 
+import re
 import asyncio
 from pathlib import Path
 
@@ -87,7 +88,7 @@ def test_each_figure_goes_after_the_paragraph_that_first_names_its_number() -> N
     lines = out.split("\n")
     for number, name in enumerate(placed, start=1):
         at = _embed_line(out, name)
-        assert lines[at].startswith(f"![**Figure {number}.** {RECORDS[name]['axes'][0]['ylabel']}.")
+        assert lines[at].startswith(f"![**Figure {number}.** {RECORDS[name]['axes'][0]['ylabel'].capitalize()}.")
         assert f"Figure {number}" in _paragraph_above(lines, at)
     assert _embed_line(out, "spread_map.png") < lines.index("## References")
 
@@ -126,8 +127,8 @@ def test_the_figures_are_numbered_in_the_order_they_stand_and_every_reference_wi
     out, by_place = _number_figures_by_place(placed, state)  # type: ignore[arg-type]
     assert by_place == {"cost_by_size.png": 1, "error_vs_step.png": 2, "spread_map.png": 3}
     lines = out.split("\n")
-    assert lines[_embed_line(out, "cost_by_size.png")].startswith("![**Figure 1.** seconds.")
-    assert lines[_embed_line(out, "error_vs_step.png")].startswith("![**Figure 2.** error.")
+    assert lines[_embed_line(out, "cost_by_size.png")].startswith("![**Figure 1.** Seconds.")
+    assert lines[_embed_line(out, "error_vs_step.png")].startswith("![**Figure 2.** Error.")
     assert "Figure 1 shows the cost." in lines and "Figure 2 shows the error." in lines
     assert "As Figures 2 and 1 show, it holds." in lines  # a list names the same two figures
     assert "{{figure:fig2_extra:drawn @ series=a, panel=1}}" in lines, "FI's marks name a file, never a number"
@@ -261,26 +262,26 @@ def test_placing_the_figures_of_a_marked_draft_again_gives_the_same_paper() -> N
 
 # ---- the caption, from the records only --------------------------------------------------------------------------------
 
-def test_a_caption_is_the_panel_title_with_the_series_and_what_the_record_says_of_them() -> None:
+def test_a_caption_says_what_is_plotted_and_the_reference_lines_not_an_inventory_of_the_drawing() -> None:
     record = {"axes": [{"ylabel": "Energy drift", "series": [
         {"label": "scheme A", "shows": "yes"}, {"label": "scheme B", "shows": "flat"},
         {"label": "limit", "y": 0.5, "shows": "reference line"}]}]}
     caption = _figure_caption_text("drift.png", record, n_seeds=None)
-    assert caption == "Energy drift. It draws scheme A, scheme B. scheme B is flat at this scale. Marked: limit at 0.5."
+    assert caption == "Energy drift. Marked: limit at 0.5."
 
 
 def test_a_panel_with_no_title_is_described_by_its_axes() -> None:
     record = {"axes": [{"ylabel": "error", "xlabel": "step size", "series": []}]}
-    assert _figure_caption_text("e.png", record, n_seeds=None) == "error against step size."
+    assert _figure_caption_text("e.png", record, n_seeds=None) == "Error against step size."
 
 
 def test_a_figure_with_no_record_is_described_by_its_file_name_and_never_left_empty() -> None:
-    assert _figure_caption_text("cost_by_size.png", None, n_seeds=None) == "cost by size."
+    assert _figure_caption_text("cost_by_size.png", None, n_seeds=None) == "Cost by size."
 
 
 def test_a_grid_of_panels_is_described_by_name_and_panel_count() -> None:
     record = {"axes": [{"title": f"a={a}, b={b}", "series": []} for a in (1, 2, 3) for b in (4, 5, 6)]}
-    assert _figure_caption_text("spread_grid.png", record, n_seeds=None).startswith("spread grid (9 panels).")
+    assert _figure_caption_text("spread_grid.png", record, n_seeds=None).startswith("Spread grid (9 panels).")
 
 
 def test_a_panel_that_draws_nothing_is_left_out_of_the_caption() -> None:
@@ -290,11 +291,13 @@ def test_a_panel_that_draws_nothing_is_left_out_of_the_caption() -> None:
     assert "Rate" in caption and "Odds" not in caption
 
 
-def test_the_layout_and_line_styles_come_from_fis_figure_facts() -> None:
+def test_the_layout_and_the_line_styles_are_the_writer_s_facts_not_the_caption_s() -> None:
+    """The original failure: "Two panels side by side in one row (left: ...). Solid lines, dashed lines and markers are
+    drawn; no dotted line is drawn." under a paper's figure."""
     record = {"axes": [{"title": "Left", "series": []}, {"title": "Right", "series": []}]}
     facts = {"two:layout": "two panels side by side", "two:lines": "the dashed line is the reference"}
     caption = _figure_caption_text("two.png", record, n_seeds=None, facts=facts)
-    assert caption.endswith("Two panels side by side. The dashed line is the reference.")
+    assert caption == '"Left"; "Right".'
 
 
 def test_a_mean_over_seeds_is_said_in_the_caption() -> None:
@@ -349,7 +352,7 @@ def test_the_write_node_delivers_every_figure_with_fis_captions_without_spending
     written = Path(patch["paper_md"]).read_text(encoding="utf-8")
     for number, name in enumerate(["error_vs_step.png", "cost_by_size.png", "spread_map.png"], start=1):
         assert written.count(f"](figures/{name})") == 1, name
-        assert f"![**Figure {number}.** {RECORDS[name]['axes'][0]['ylabel']}." in written
+        assert f"![**Figure {number}.** {RECORDS[name]['axes'][0]['ylabel'].capitalize()}." in written
     assert "Nothing changes" not in written
     assert "iteration" not in patch, "placing the figures costs no iteration"
 
@@ -414,17 +417,17 @@ def test_the_paper_the_slides_and_the_poster_give_each_figure_the_number_of_its_
 
 # ---- after the first review -----------------------------------------------------------------------------------------
 
-def test_a_series_flat_in_one_of_two_untitled_panels_is_said_to_be_flat_there_only() -> None:
-    record = {"axes": [{"series": [{"label": "A", "shows": "flat"}]}, {"series": [{"label": "A", "shows": "yes"}]}]}
+def test_a_series_outside_the_range_of_one_of_two_untitled_panels_is_said_so_there_only() -> None:
+    record = {"axes": [{"series": [{"label": "A", "shows": "outside the axis"}]}, {"series": [{"label": "A", "shows": "yes"}]}]}
     caption = _figure_caption_text("a.png", record, n_seeds=None)
-    assert "A is flat at this scale in panel 1." in caption
-    assert "A is flat at this scale." not in caption
+    assert "A lies outside the plotted range in panel 1." in caption
+    assert "not visible" not in caption
 
 
 def test_a_series_outside_the_range_in_every_panel_is_not_listed_as_drawn() -> None:
     record = {"axes": [{"title": "Rate", "series": [{"label": "A", "shows": "yes"}, {"label": "B", "shows": "outside the axis"}]}]}
     caption = _figure_caption_text("a.png", record, n_seeds=None)
-    assert "It draws A." in caption and "B is not visible: it lies outside the plotted range." in caption
+    assert "It draws" not in caption and "B is not visible: it lies outside the plotted range." in caption
 
 
 def test_one_drawing_saved_in_two_formats_is_one_figure_shown_as_its_png() -> None:
@@ -466,9 +469,9 @@ def test_fis_figures_are_not_units_a_checker_can_name() -> None:
 
 
 def test_an_untitled_panel_is_named_by_its_place_in_the_saved_figure_when_an_empty_panel_is_left_out() -> None:
-    record = {"axes": [{"series": [{"label": "B", "shows": "no points"}]}, {"series": [{"label": "A", "shows": "flat"}]}, {"series": [{"label": "A", "shows": "yes"}]}]}
+    record = {"axes": [{"series": [{"label": "B", "shows": "no points"}]}, {"series": [{"label": "A", "shows": "outside the axis"}]}, {"series": [{"label": "A", "shows": "yes"}]}]}
     caption = _figure_caption_text("a.png", record, n_seeds=None)
-    assert "A is flat at this scale in panel 2." in caption, caption
+    assert "A lies outside the plotted range in panel 2." in caption, caption
 
 
 def _row(*panels: tuple[str, list[float], float], shows: str = "flat") -> dict:
@@ -479,11 +482,10 @@ def _row(*panels: tuple[str, list[float], float], shows: str = "flat") -> dict:
 
 def test_panels_that_share_a_y_axis_are_described_once_by_its_label_and_named_by_their_place() -> None:
     caption = _figure_caption_text("a.png", _row(("Rate", [0, 1], 0.1), ("", [0, 1], 0.1), ("", [0, 1], 0.1)), n_seeds=None)
-    assert caption.startswith("Rate against Dose. "), caption
-    assert "A is flat at this scale in the centre panel and the right panel." in caption, caption
+    assert caption == "Rate against Dose (3 panels).", caption
     # two panels beside it that say different things: neither label is taken for the third
     unsure = _figure_caption_text("a.png", _row(("Rate", [0, 1], 0.1), ("Share", [0, 1], 0.1), ("", [0, 1], 0.1)), n_seeds=None)
-    assert unsure.startswith("Rate against Dose; Share against Dose; Dose. "), unsure
+    assert unsure == "Rate against Dose (left); Share against Dose (centre); Dose (right).", unsure
 
 
 def test_the_caption_names_a_panel_as_its_layout_sentence_does() -> None:
@@ -493,13 +495,14 @@ def test_the_caption_names_a_panel_as_its_layout_sentence_does() -> None:
     def panel(k: int, shows: str, **more: object) -> dict:
         return {"title": f"T{k}", "place": [0.2 * k, 0.1, 0.15, 0.8], "grid": [3, 2, 0, 3, 0, 1],
                 "series": [{"label": "A", "shows": shows}], **more}
-    bars = {"axes": [panel(0, "flat"), panel(1, "flat"), panel(2, "yes"),
+    bars = {"axes": [panel(0, "outside the axis"), panel(1, "outside the axis"), panel(2, "yes"),
                      {"colorbar": True, "place": [0.16, 0.1, 0.01, 0.8], "grid": [3, 2, 1, 2, 1, 2], "series": []}]}
-    assert "A is flat at this scale in the left panel and the centre panel." in _figure_caption_text("a.png", bars, n_seeds=None)
-    after_blank = {"axes": [panel(0, "yes"), panel(1, "no points"), panel(2, "flat"), panel(3, "flat")]}
+    assert "A lies outside the plotted range in the left panel and the centre panel." in _figure_caption_text("a.png", bars, n_seeds=None)
+    after_blank = {"axes": [panel(0, "yes"), panel(1, "no points"), panel(2, "outside the axis"), panel(3, "outside the axis")]}
     caption = _figure_caption_text("a.png", after_blank, n_seeds=None, facts={"a:layout": layout_sentence(after_blank)})
-    assert "A is flat at this scale in the centre panel and the right panel." in caption and 'right: "T3"' in caption, caption
-    four = {"axes": [panel(k, "flat" if k else "yes") for k in range(4)]}
+    assert "A lies outside the plotted range in the centre panel and the right panel." in caption and '"T3", right' in caption, caption
+    assert 'right: "T3"' in layout_sentence(after_blank)
+    four = {"axes": [panel(k, "outside the axis" if k else "yes") for k in range(4)]}
     assert "in panel 2, panel 3 and panel 4." in _figure_caption_text("a.png", four, n_seeds=None)
     assert panel_places({"axes": [{"series": []}]}) == {} == panel_places(None)
 
@@ -507,7 +510,7 @@ def test_the_caption_names_a_panel_as_its_layout_sentence_does() -> None:
 @pytest.mark.parametrize("other", [("", [0, 5], 0.1), ("", [0, 1], 0.6)])
 def test_an_unlabelled_panel_on_its_own_scale_or_in_another_row_gets_no_label_of_another(other: tuple) -> None:
     caption = _figure_caption_text("a.png", _row(("Rate", [0, 1], 0.1), other), n_seeds=None)
-    assert caption.startswith("Rate against Dose; Dose. "), caption
+    assert re.fullmatch(r"Rate against Dose( \(\w+\))?; Dose( \(\w+\))?\.", caption), caption
 
 
 # ---- a caption never copies the script's own title -----------------------------------------------------------------
@@ -518,8 +521,7 @@ def test_a_caption_does_not_copy_a_title_that_names_a_line_the_figure_does_not_d
     facts = {"s:lines": "solid lines and markers are drawn; no dashed or dotted line is drawn"}
     caption = _figure_caption_text("s.png", record, n_seeds=None, facts=facts)
     assert "the model" not in caption
-    assert caption == ("Drift against noise. It draws n = 6. Solid lines and markers are drawn; "
-                       "no dashed or dotted line is drawn.")
+    assert caption == "Drift against noise."
 
 
 def test_a_figure_title_the_paper_copy_drops_is_not_copied_into_the_caption() -> None:
@@ -1183,8 +1185,8 @@ def test_a_free_figure_gets_no_sentence_of_which_design_its_own_rows_are_at(tmp_
     assert "best design" not in caption, caption
     assert caption.count("starting design") == 1, "only the one sentence about the study, nothing about its own rows"
     assert not caption.startswith("fig9 widget bars"), caption
-    assert caption.startswith('Two panels side by side in one row (left: "best found"; right: "starting").'), caption
-    assert caption.count("Two panels side by side") == 1, "the layout sentence is said once"
+    assert caption.startswith('"best found"'), caption
+    assert "side by side" not in caption, "how the panels stand is seen on the figure"
 
 
 def test_a_free_figure_gives_one_study_count_sentence_with_where_the_list_is(tmp_path: Path) -> None:
@@ -1203,11 +1205,11 @@ def test_a_free_figure_gives_one_study_count_sentence_with_where_the_list_is(tmp
                             f"is named in {osearch.LIST_IN_FILE}."), "the pass ran: its note names each one"
 
 
-def test_a_free_figure_of_a_study_at_the_best_design_is_captioned_as_before(tmp_path: Path) -> None:
-    """Known negative: every row at the best design found, and a figure with axis labels: the caption is unchanged."""
+def test_a_free_figure_of_a_study_at_the_best_design_says_nothing_of_a_design(tmp_path: Path) -> None:
+    """Known negative: every row at the best design found, and a figure with axis labels: what it plots, no more."""
     root = _widget_search(tmp_path, at="best")
     caption = _caption(_placed(root, [CURVE], {CURVE: CURVE_RECORD}), CURVE)
-    assert caption == "Widget yield against Batch. It draws line A.", caption
+    assert caption == "Widget yield against Batch.", caption
 
 
 def _extreme_figure_records(root: Path, name: str, labels: list[str], groups: dict) -> None:
@@ -1284,3 +1286,33 @@ def test_lines_of_an_extreme_the_script_labelled_itself_are_worded_together(tmp_
     said = results_by_setting.extreme_line_design(root, "fig8_widget_peak")
     assert said == ('Together, "first line" and "second line": best design found at 2 settings, starting design at '
                     "2."), said
+
+
+# ---- a caption reads as a published one --------------------------------------------------------------------------------
+
+def _two_and_three(titles: list[str], ylabel: str = "Yield") -> dict:
+    n = len(titles)
+    return {"axes": [{"title": t, "ylabel": ylabel, "xlabel": "Dose $d$", "ylim": [0, 1], "series": [],
+                      "grid": [1, n, 0, 1, k, k + 1], "place": [0.05 + k / n, 0.1, 0.8 / n, 0.8]} for k, t in enumerate(titles)]}
+
+
+def test_panels_that_plot_the_same_thing_are_said_once_with_what_each_is_for() -> None:
+    caption = _figure_caption_text("a.png", _two_and_three(["$k$ = 0, N = 10", "$k$ = 1.5, N = 10", "$k$ = 3, N = 10"]), n_seeds=None)
+    assert caption == "Yield against Dose $d$ for $k$ = 0, N = 10 (left), $k$ = 1.5, N = 10 (centre) and $k$ = 3, N = 10 (right)."
+
+
+@pytest.mark.parametrize("title", ["warm start", "N = 10, $k$ ="])
+def test_a_title_that_does_not_give_a_setting_s_value_is_quoted_as_the_figure_shows_it(title: str) -> None:
+    caption = _figure_caption_text("a.png", _two_and_three([title, "$k$ = 1"]), n_seeds=None)
+    assert caption == f'Yield against Dose $d$ ("{title}", left; "$k$ = 1", right).'
+
+
+def test_one_reference_line_at_another_place_in_each_panel_is_named_once() -> None:
+    record = _two_and_three(["$k$ = 0", "$k$ = 1"])
+    for ax, y in zip(record["axes"], (1.36, 1.21)):
+        ax["series"] = [{"label": "bound", "y": y, "shows": "reference line"}, {"label": "floor", "y": 0.5, "shows": "reference line"}]
+    caption = _figure_caption_text("a.png", record, n_seeds=None)
+    assert caption.endswith("Marked: bound at 1.36 (left) and 1.21 (right); floor at 0.5."), caption
+    del record["axes"][1]["series"][1]  # the floor stands in the left panel alone, and the caption says so
+    caption = _figure_caption_text("a.png", record, n_seeds=None)
+    assert caption.endswith("floor at 0.5 (left)."), caption
