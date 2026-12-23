@@ -360,7 +360,7 @@ def test_the_prompt_puts_the_task_first_then_the_requirements_the_plan_the_audit
     text = (Path(__file__).parent.parent / "agents" / "code_review.md").read_text(encoding="utf-8")
     filled = string.Template(text).substitute(topic="t", requirements="@@REQS@@", plan="@@PLAN@@", open_items="@@ITEMS@@", code="@@CODE@@",
                                               small_run="@@RUN@@", previous="@@PREV@@")
-    marks = ["# What to judge, for each requirement", "# What to judge about the logic", "# What to return", "# Topic",
+    marks = ["# What to judge, for each requirement", "# What to judge about the logic", "# What to return", "# The topic",
              "@@REQS@@", "@@PLAN@@", "@@ITEMS@@", "# The code", "@@RUN@@", "@@PREV@@"]
     at = [filled.index(m) for m in marks]
     assert at == sorted(at)
