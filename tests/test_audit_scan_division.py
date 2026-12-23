@@ -110,6 +110,47 @@ def test_the_audits_parts_that_vary_settings_its_own_grid_change_removed_are_ref
     assert "`beta`" in reasons["protocol.sub_studies"] and reasons["protocol.grid"] == reasons["protocol.sub_studies"]
 
 
+# -- a setting with one value gets more: the parts that do not say it stay at the value they had -------------------------
+
+ONE = {**OLD["grid"], "delta": [0.1]}
+
+
+def test_a_part_that_does_not_say_a_setting_that_had_one_value_stays_at_it(tmp_path: Path) -> None:
+    """The plan had one value of ``delta``, so no part had to say it; the audit gives it a second one and adds it to one
+    part. The change used to be refused whole, since the other part did not say its value."""
+    eng = _critique_engine(tmp_path, [])
+    before = _measure(ONE, PARTS)
+    subs = [PARTS[0], {**PARTS[1], "vary": ["gamma", "delta"]}]
+    design, not_applied = eng._hold_audit_repairs_to_the_schema(
+        copy.deepcopy(before), _measure({**ONE, "delta": [0.1, 0.5]}, subs))
+    assert not not_applied
+    assert design["protocol"]["grid"]["delta"] == [0.1, 0.5]
+    first, second = design["protocol"]["sub_studies"]
+    assert first["hold"] == {"gamma": "x", "delta": 0.1} and second["vary"] == ["gamma", "delta"]
+    assert "delta" not in second["hold"]
+
+
+def test_known_positive_a_value_no_part_would_run_is_refused_and_named(tmp_path: Path) -> None:
+    eng = _critique_engine(tmp_path, [])
+    before = _measure(ONE, PARTS)
+    design, not_applied = eng._hold_audit_repairs_to_the_schema(
+        copy.deepcopy(before), _measure({**ONE, "delta": [0.1, 0.5]}, PARTS))
+    assert design["protocol"] == before["protocol"]
+    assert [n["key"] for n in not_applied] == ["protocol.grid"], "only the change the audit made is named"
+    assert "0.5" in not_applied[0]["reason"] and "never be run" in not_applied[0]["reason"]
+
+
+def test_known_positive_nothing_is_filled_that_the_plan_did_not_say() -> None:
+    old = {"grid": ONE, "sub_studies": PARTS}
+    gone = {**old, "grid": {**ONE, "delta": [0.3, 0.5]}}  # the value the parts ran at has left the setting
+    assert plan.parts_at_the_value_they_had(old, gone) == (PARTS, [])
+    added = {**old, "grid": {**ONE, "epsilon": [1, 2]}}  # a setting the plan did not have
+    assert plan.parts_at_the_value_they_had(old, added) == (PARTS, [])
+    silent = [PARTS[0], {"name": "p2", "vary": ["gamma"], "hold": {"beta": 1}}]  # alpha had three values in the plan
+    kept, why, refused = plan.audit_scan_division(old, {"grid": {**ONE, "alpha": [1, 2, 3, 4]}, "sub_studies": silent})
+    assert why is not None and "`alpha`" in why and refused == ["grid", "sub_studies"] and kept == old
+
+
 # -- the same for a search's scan (the block's own grid and sub_studies) ------------------------------------------------
 
 SCAN = {"fin_spacing": [2.0, 3.0, 4.0], "fin_thickness": [0.5, 1.0], "fin_count": [10, 20]}
