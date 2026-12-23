@@ -128,9 +128,8 @@ def test_an_undeclared_zero_one_value_is_judged_by_wilson(tmp_path: Path) -> Non
     root = _record(tmp_path, _zero_one_cells([39, 30], 39))
     got = trial_table.per_setting_precision(root, "hit", 0.03)
     assert got is not None and got["met"] == 0 and got["widest"] > 0.04
-    # the results table keeps its t interval and says it is undeclared
-    row = trial_table.rows(root)[0]  # the setting with 39 of 39
-    assert row["method"].startswith(trial_table.T_INTERVAL) and "does not declare" in row["method"]
+    row = trial_table.rows(root)[0]  # the setting with 39 of 39: the results table gives the same interval, never 1 to 1
+    assert row["method"] == "Wilson"
 
 
 def test_a_declared_proportion_is_unchanged(tmp_path: Path) -> None:
