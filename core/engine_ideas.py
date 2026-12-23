@@ -825,14 +825,17 @@ class IdeasStageMixin:
         asked = [_fault_from_record(r) for n in not_applied for r in n.get("faults") or []]
         paths = list(dict.fromkeys(f.path for f in asked))
         asked_keys = {str(_reading.split(p)[1]) for p in paths if len(_reading.split(p)) > 1}
+        if asked_keys & {"grid", "sub_studies"}:  # they are read together, so a correction may need either
+            asked_keys |= {"grid", "sub_studies"}
         new_p = amended.get("protocol") if isinstance(amended.get("protocol"), dict) else {}
         self._log.warning("[design_self_critique] asking the audit once to correct %s, with FI's reason for each",
                           ", ".join(f"`{p}`" for p in paths))
         request = _reading.ask_text(asked, "Your amended design could not be used in full.") + (
             '\n\nReturn ONLY one JSON object of the form {"fixes": {"<path>": <the whole corrected part at that path>}} '
             "with one entry for each path above, written exactly as named. Fix only what the reason names; keep every other "
-            "part exactly as you wrote it and add nothing. If the fix also needs another part of the same protocol key (for "
-            "example the settings a part of the study varies), give that part too, by its path.")
+            "part exactly as you wrote it and add nothing. If the fix also needs another part of the same protocol key, give "
+            "that part too, by its path; the settings (`grid`) and the parts of the study that vary or hold them "
+            "(`sub_studies`) are read together, so give both when one needs the other changed.")
         try:
             raw_correction, reply = await self._chat_json(
                 request, node=node, want=("fixes",), usable=lambda p: isinstance(p.get("fixes"), dict))

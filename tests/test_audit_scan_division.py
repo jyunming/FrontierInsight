@@ -7,6 +7,8 @@ import copy
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from core import audit_open_items as audit_open
 from core import optimise_search as search
 from core import plan
@@ -255,3 +257,48 @@ def test_known_positive_a_value_and_its_part_taken_out_together_are_made(tmp_pat
     amended = _measure({"alpha": [1, 2, 3], "setup": ["main"]}, SETUP_PARTS[:1])
     design, not_applied = _critique_engine(tmp_path, [])._hold_audit_repairs_to_the_schema(_measure(SETUPS, SETUP_PARTS), amended)
     assert design["protocol"]["grid"]["setup"] == ["main"] and not not_applied
+
+
+# -- a fixed number of the plan that one part needs at another value ----------------------------------------------------
+
+
+def test_the_value_one_part_needs_is_not_put_on_the_whole_study(tmp_path: Path) -> None:
+    """The plan fixes ``load`` at 5; the audit let one part hold it at 2 and listed only 2 in the grid. A setting with one
+    value is that for every part, so the main part would have run at 2 as well. Listing both, each part at its own, is made."""
+    before = {**OLD, "sub_studies": PARTS, "constants": {"load": 5, "alpha": 2}}
+    at_two = [PARTS[0], {**PARTS[1], "hold": {**PARTS[1]["hold"], "load": 2}}]
+    only_two = {**before, "grid": {**OLD["grid"], "load": [2]}, "sub_studies": at_two}
+    kept, why, refused = plan.audit_scan_division(before, only_two)
+    assert refused == ["grid", "sub_studies"] and kept["grid"] == OLD["grid"] and kept["sub_studies"] == PARTS
+    assert "`load` is 5 in `protocol.constants`" in why and "at 2 only" in why and "`alpha`" not in why
+    kept, _why, refused = plan.audit_scan_division({**OLD, "constants": {"load": 5}}, {
+        **OLD, "constants": {"load": 5}, "grid": {**OLD["grid"], "load": [2]}})
+    assert refused == ["grid"] and "load" not in kept["grid"], "a plan without parts would run at 2 throughout too"
+    both = {**only_two, "grid": {**OLD["grid"], "load": [5, 2]},
+            "sub_studies": [{**PARTS[0], "hold": {**PARTS[0]["hold"], "load": 5}}, at_two[1]]}
+    assert plan.audit_scan_division(before, both) == (both, None, [])
+    moved = {**only_two, "constants": {"load": 2}}
+    assert plan.audit_scan_division(before, moved)[2] == [], "a number the audit changed itself agrees with the grid"
+
+
+@pytest.mark.asyncio
+async def test_a_correction_of_the_settings_may_give_the_parts_that_hold_them(tmp_path: Path) -> None:
+    """The refusal said that settings and parts are changed together, and the correction of the parts was then thrown away
+    as "not asked about", so the change to the settings could not be read a second time."""
+    eng = _critique_engine(tmp_path, [])
+    before = _measure(OLD["grid"], PARTS)
+    grid = {**OLD["grid"], "delta": [1, 2]}
+    amended = _measure(grid, PARTS)
+    design, not_applied = eng._hold_audit_repairs_to_the_schema(copy.deepcopy(before), amended)
+    assert [n["key"] for n in not_applied] == ["protocol.grid"]
+    subs = [{**PARTS[0], "vary": ["alpha", "beta", "delta"]}, {**PARTS[1], "hold": {**PARTS[1]["hold"], "delta": 1}}]
+    asked = []
+
+    async def reply(prompt: str, **_k: Any) -> tuple[str, dict[str, Any]]:
+        asked.append(prompt)
+        return "", {"fixes": {"protocol.grid": grid, "protocol.sub_studies": subs}}
+
+    eng._chat_json = reply
+    design, not_applied = await eng._ask_the_audit_to_correct_parts(before, amended, design, not_applied, "design_self_critique")
+    assert len(asked) == 1 and "give both when one needs the other changed" in asked[0]
+    assert not not_applied and design["protocol"]["grid"] == grid and design["protocol"]["sub_studies"] == subs
