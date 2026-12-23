@@ -662,8 +662,8 @@ same PR that adds, splits or renames one.
   never over a file), `check` is `fi check FILE` (`launch._check`: one sentence per problem, exit 2; no model call;
   a config is read for the commission it names). The file's
   rules live here only: `form_problems` (keys and types, a known value's `case`, a number tolerance, its value written
-  in its own passage, `number_in_text` / `number_value`: an exponent on the number's own line, none no float holds, a passage as long as `_quote_in_source` needs), `source_problems` (each full
-  text exists, has 200 characters of text, holds its passage by `engine_base._quote_in_source`), `problems` /
+  in its own passage, a source's own keys (`_source_form`), `number_in_text` / `number_value`: an exponent on the number's own line, none no float holds, a passage as long as `_quote_in_source` needs), `source_problems` (each full
+  text exists and has 200 characters of text; a known value's also holds its passage by `engine_base._quote_in_source`), `sources_of` (every source file it gives, the known values' and the plain `sources`; `staged_names` and `given_sources` read it), `problems` /
   `validate` (both; what another program runs too). The door is `door`, called by `launch.py` before any `Engine` is
   built (`_commission_refusal` before the Axon sidecar for a new quest or a fleet; then a new quest validated, a resumed
   or watched one compared with `recorded_sha` and with each file `stage` recorded, before `_refresh_quest_config`) and by

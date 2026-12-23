@@ -1278,7 +1278,7 @@ def test_fi_new_writes_a_template_the_check_refuses_until_it_is_filled_in(
     assert launch._new([]) == 0 and (tmp_path / "commission-2.yaml").is_file() and (tmp_path / "study-2.yaml").is_file()
     data = _yaml.safe_load(template.read_text(encoding="utf-8"))
     assert set(data) == {"question", "method", "scope", "limits", "known_values", "no_known_values", "success", "failure",
-                         "doubts"}
+                         "doubts", "sources"}
     data.update(question="How fast does a tank drain?", scope="three outlets", no_known_values=True,
                 success=[{"condition": "c", "verify": "v"}], failure=[{"condition": "c", "verify": "v"}])
     template.write_text(_yaml.safe_dump(data), encoding="utf-8")
@@ -1583,6 +1583,65 @@ async def test_a_title_written_like_a_file_name_names_the_run_and_the_writer_aut
     eng = _engine(tmp_path, _commission(tmp_path / "order", title=given))
     out = await eng._node_clarify({"topic": eng.config.topic})
     assert (out.get("title"), out.get("title_confirmed")) == ((given, True) if chosen else (None, None))
+
+
+OTHER = {"title": "A made-up outlet survey", "file": "survey.md", "authors": ["A. Reader"], "year": 2019}
+
+
+def _with_other_source(folder: Path, **changes: Any) -> Path:
+    path = _commission(folder, sources=[{**OTHER, **changes}])
+    (folder / "survey.md").write_text("Outlets of many sizes were surveyed in twelve tanks. " * 10, encoding="utf-8")
+    return path
+
+
+@pytest.mark.asyncio
+async def test_a_source_with_no_known_value_is_read_and_can_be_cited(tmp_path: Path) -> None:
+    order = _with_other_source(tmp_path / "order")
+    assert commission.problems(order) == []
+    eng = _engine(tmp_path, order)
+    copies = commission.stage(order, eng.quest_root)
+    assert "inputs/papers/survey.md" in copies and "inputs/papers/tank_note.md" in copies
+    out = await eng._node_literature({"topic": eng.config.topic})
+    by_title = {e["metadata"]["title"]: e for e in out["literature"]}
+    assert set(by_title) == {"A made-up tank note", "A made-up outlet survey"}
+    assert by_title["A made-up outlet survey"]["metadata"]["authors"] == ["A. Reader"]
+    assert "surveyed in twelve tanks" in by_title["A made-up outlet survey"]["content"]
+    block = eng._commission_block(out)
+    assert "A made-up outlet survey" in block and "Other sources" in block
+    assert "Other sources" not in commission.prompt_block(commission.read(_commission(tmp_path / "plain")), {})
+
+
+def test_a_file_given_twice_is_one_source(tmp_path: Path) -> None:
+    order = _commission(tmp_path, sources=[{"title": "The same note again", "file": "tank_note.md"},
+                                           {"title": "And again", "file": "./tank_note.md"}])
+    data = commission.read(order)
+    assert commission.problems(order) == [] and list(commission.staged_names(data)) == ["tank_note.md"]
+    entry = {"metadata": {"source": "user_supplied", "path": "inputs/papers/tank_note.md"}}
+    assert commission.given_sources([entry], data)[0]["metadata"]["title"] == "A made-up tank note"
+
+
+def test_a_file_two_known_values_name_is_cited_as_the_last_of_them_says(tmp_path: Path) -> None:
+    # as before `sources` was a key: a commission already written keeps what its paper cites
+    path = _commission(tmp_path)
+    data = commission.read(path)
+    second = {**data["known_values"][0], "name": "again"}
+    second["source"] = {**second["source"], "title": "The note's second title"}
+    data["known_values"].append(second)
+    entry = {"metadata": {"source": "user_supplied", "path": "inputs/papers/tank_note.md"}}
+    assert commission.given_sources([entry], data)[0]["metadata"]["title"] == "The note's second title"
+
+
+@pytest.mark.parametrize("sources, said", [
+    ("survey.md", "`sources` is not a list"), (["survey.md"], "source 1 is not a set of named keys"),
+    ([{"file": "survey.md"}], "source 1 has no `title`"), ([{"title": "T"}], "source 1 has no `file`"),
+    ([{**OTHER, "year": "soon"}], "`year` of source 1"), ([{**OTHER, "authors": "A"}], "`authors` of source 1"),
+    ([{**OTHER, "file": "nowhere.md"}], "'nowhere.md'")])
+def test_a_source_that_cannot_be_used_is_refused_by_name(tmp_path: Path, sources: Any, said: str) -> None:
+    path = _with_other_source(tmp_path)
+    data = commission.read(path)
+    path.write_text(json.dumps({**data, "sources": sources}), encoding="utf-8")
+    found = commission.problems(path)
+    assert len(found) == 1 and said in found[0], found
 
 
 def test_an_old_checkpoints_paper_venue_still_picks_the_write_persona_and_the_final_render(tmp_path: Path) -> None:

@@ -147,6 +147,40 @@ def modes(data: dict[str, Any]) -> tuple[bool, bool] | None:
     return method != "simulate", method == "review_literature"
 
 
+def _source_form(src: dict[str, Any], who: str) -> list[str]:
+    """What is missing or of the wrong type in one source (``who``: how the sentences name it)."""
+    out = [f"{who} has no `{k}`" for k in ("title", "file") if not _text(src.get(k))]
+    if "doi" in src and not isinstance(src["doi"], str):
+        out.append(f"the `doi` of {who} is not text")
+    if "authors" in src and not (isinstance(src["authors"], list) and all(_text(a) for a in src["authors"])):
+        out.append(f"the `authors` of {who} is not a list of names")
+    if "year" in src and not re.fullmatch(r"\d{4}", str(src["year"]).strip()):
+        out.append(f"the `year` of {who} is not a year")
+    return out
+
+
+def sources_of(data: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """Each source file the commission gives -> its source: those of the known values, then the ones it gives with no
+    known value (``sources``). A file given twice is one source, as the last known value that names it says, else as
+    ``sources`` gives it first; ``paper.md`` and ``./paper.md`` are one file there."""
+    out: dict[str, dict[str, Any]] = {}
+    for kv in data.get("known_values") or []:
+        src = kv.get("source") if isinstance(kv, dict) else None
+        if isinstance(src, dict) and str(src.get("file") or ""):
+            out[str(src["file"])] = src
+    given = {_same_file(raw) for raw in out}
+    for src in data.get("sources") or []:
+        if isinstance(src, dict) and str(src.get("file") or "") and _same_file(str(src["file"])) not in given:
+            given.add(_same_file(str(src["file"])))
+            out[str(src["file"])] = src
+    return out
+
+
+def _same_file(raw: str) -> str:
+    """One spelling for a path written in several ways (``./a.md``, ``x/../a.md``)."""
+    return os.path.normcase(os.path.normpath(os.path.expanduser(raw)))
+
+
 def form_problems(data: dict[str, Any]) -> list[str]:
     """What is missing or of the wrong type in the commission ``data``, one plain sentence each."""
     out = [f"the commission has no `{k}` (a sentence)" for k in ("question", "scope") if not _text(data.get(k))]
@@ -197,13 +231,14 @@ def form_problems(data: dict[str, Any]) -> list[str]:
         if src is None:
             out.append(f"{who} has no `source` (`title`, `file`, and `doi` when it has one)")
             continue
-        out += [f"the source of {who} has no `{k}`" for k in ("title", "file") if not _text(src.get(k))]
-        if "doi" in src and not isinstance(src["doi"], str):
-            out.append(f"the `doi` of the source of {who} is not text")
-        if "authors" in src and not (isinstance(src["authors"], list) and all(_text(a) for a in src["authors"])):
-            out.append(f"the `authors` of the source of {who} is not a list of names")
-        if "year" in src and not re.fullmatch(r"\d{4}", str(src["year"]).strip()):
-            out.append(f"the `year` of the source of {who} is not a year")
+        out += _source_form(src, f"the source of {who}")
+    others = data.get("sources")
+    if others is not None and not isinstance(others, list):
+        out.append("`sources` is not a list (each with a `title` and a `file`; leave it out when there are none)")
+        others = None
+    for i, src in enumerate(others or []):
+        out += (_source_form(src, f"source {i + 1}") if isinstance(src, dict)
+                else [f"source {i + 1} is not a set of named keys"])
     for key in ("success", "failure"):
         items = data.get(key)
         if not isinstance(items, list) or not items:
@@ -226,12 +261,13 @@ def source_problems(data: dict[str, Any], base: Path) -> list[str]:
 
     out: list[str] = []
     texts: dict[str, str | None] = {}
-    for kv in data.get("known_values") or []:
-        raw = str(kv["source"]["file"])
+    known = [(str(kv["source"]["file"]), kv) for kv in data.get("known_values") or []]
+    for raw, kv in known + [(raw, None) for raw in sources_of(data) if raw not in dict(known)]:
         if raw not in texts:
             path, texts[raw] = _resolve(raw, base), None
             if not path.is_file():
-                out.append(f"the source file {raw!r} of the known value {kv['name']!r} does not exist ({path})")
+                of = f" of the known value {kv['name']!r}" if kv else ""
+                out.append(f"the source file {raw!r}{of} does not exist ({path})")
             elif path.suffix.lower() not in (".pdf", ".md", ".txt"):
                 out.append(f"the source file {raw!r} is not one FI reads (.pdf, .md or .txt)")
             else:
@@ -245,7 +281,7 @@ def source_problems(data: dict[str, Any], base: Path) -> list[str]:
                         out.append(f"the source file {raw!r} has under {MIN_TEXT_CHARS} characters of text")
                     else:
                         texts[raw] = text
-        if texts[raw] is not None and not _quote_in_source(str(kv["passage"]), texts[raw]):
+        if kv and texts[raw] is not None and not _quote_in_source(str(kv["passage"]), texts[raw]):
             out.append(f"the passage of the known value {kv['name']!r} is not in its source file {raw!r}")
     return out
 
@@ -296,17 +332,16 @@ def staged_names(data: dict[str, Any]) -> dict[str, str]:
     aside), and never a name the papers reader skips (``engine_base._ingest_user_dropped_papers``: a leading "." or
     README.md)."""
     out: dict[str, str] = {}
-    for raw in (str((kv.get("source") or {}).get("file") or "") for kv in data.get("known_values") or []):
-        if raw and raw not in out:
-            path, n = Path(raw), 1
-            stem = path.stem.lstrip(".")
-            if path.name.startswith(".") or path.name.lower() == "readme.md":
-                stem = f"source_{stem}"
-            name = f"{stem}{path.suffix}"
-            while name.lower() in {v.lower() for v in out.values()}:
-                n += 1
-                name = f"{stem}-{n}{path.suffix}"
-            out[raw] = name
+    for raw in sources_of(data):
+        path, n = Path(raw), 1
+        stem = path.stem.lstrip(".")
+        if path.name.startswith(".") or path.name.lower() == "readme.md":
+            stem = f"source_{stem}"
+        name = f"{stem}{path.suffix}"
+        while name.lower() in {v.lower() for v in out.values()}:
+            n += 1
+            name = f"{stem}-{n}{path.suffix}"
+        out[raw] = name
     return out
 
 
@@ -462,7 +497,7 @@ def door(path: Path | None, quest_root: Path | None, *, topic: Any = None, asked
 def given_sources(literature: list[Any], data: dict[str, Any]) -> list[Any]:
     """The literature with each supplied full text titled from the commission, so it can be cited by a label."""
     names = staged_names(data)
-    by_name = {names[str(kv["source"]["file"])]: kv["source"] for kv in data.get("known_values") or []}
+    by_name = {names[raw]: src for raw, src in sources_of(data).items()}
     out = []
     for entry in literature:
         meta = entry.get("metadata") if isinstance(entry, dict) else None
@@ -514,6 +549,12 @@ def prompt_block(data: dict[str, Any], labels: dict[str, str]) -> str:
                  "the quantity itself, and a criterion on this check uses its `error`)" if bound else "")
         lines.append(f"- name {kv['name']!r}: {_given(kv)}{limit}, for "
                      f"{kv['case']}; stated in {where} ({kv['source']['title']}): \"{kv['passage']}\"")
+    of_known = {str(kv["source"]["file"]) for kv in known}
+    if others := {raw: src for raw, src in sources_of(data).items() if raw not in of_known}:
+        lines.append("Other sources the commission gives, with no known value to check (use and cite them where the study "
+                     "rests on them or is compared with them):")
+        for raw, src in others.items():
+            lines.append(f"- {f'[{labels[raw]}] ' if labels.get(raw) else ''}{src['title']}")
     for key, head in (("success", "Counts as supported"), ("failure", "Counts as not supported")):
         lines += [f"{head}:", *(f"- {i['condition']} (checked by: {i['verify']})" for i in data.get(key) or [])]
     doubts = data.get("doubts") or []
@@ -644,6 +685,12 @@ known_values: []
 
 # true when no value is known yet (the results then have no outside value to agree with).
 no_known_values: false
+
+# Other papers the study should read and may cite, with no value to check against: FI searches for none itself.
+# One block per paper (remove the leading "# "); doi, authors and year as above:
+# - title: ""
+#   file: ""          # its full text (.pdf, .md or .txt), relative to this file
+sources: []
 
 # What counts as the question answered yes, and how each is checked.
 success:

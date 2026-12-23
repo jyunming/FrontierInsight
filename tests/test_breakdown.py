@@ -227,6 +227,16 @@ async def test_a_reply_that_names_the_source_as_the_request_shows_it_is_checked_
     assert "among them (FI found each passage in its source): s1: drain constant" in model.plan[0]
 
 
+def test_a_source_with_no_known_value_is_found_by_its_title(tmp_path: Path) -> None:
+    said = "Outlets of many sizes were surveyed in twelve tanks."
+    (tmp_path / "inputs" / "papers").mkdir(parents=True)
+    (tmp_path / "inputs" / "papers" / "survey.md").write_text(f"{said} " * 10, encoding="utf-8")
+    data = {"known_values": [], "sources": [{"title": "A made-up outlet survey", "file": "survey.md"}]}
+    items, _ = breakdown.read([_part(inputs=[{"what": "tanks", "from": "A made-up outlet survey", "passage": said}])])
+    checked = breakdown.check_passages(items, breakdown.text_finder(tmp_path, data, {"s1"}))
+    assert checked[0]["inputs"][0]["passage_found"] is True
+
+
 def test_a_passage_said_to_be_in_the_commission_is_not_found_in_the_breakdown_itself(tmp_path: Path) -> None:
     only_here = "the outlet is closed for the first ten minutes of every run"
     given = [_part(inputs=[{"what": "closing time", "from": "commission", "passage": only_here}])]
