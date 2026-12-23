@@ -61,7 +61,7 @@ def _replace(judged: list[dict[str, Any]], name: str, **changes: Any) -> list[di
 
 LEAD = "Before the main run, FI checked the code against 4 known answers the plan gives: 4 met."
 OTHERS = "The other 2 checks of the code were met as well."
-CLOSING = "The commission gives no published value for the study's other results."
+CLOSING = "The study was given no published value for its other results."
 
 
 # ---- 1, 2: a met value and a met limit, the lead unchanged, the rest listed as today ---------------------------------
@@ -73,7 +73,7 @@ def test_a_met_value_reads_reproduced_and_a_met_limit_reads_at_or_above_it(tmp_p
     out = pf.checks_sentences(_quest(tmp_path))
     assert out == [
         LEAD,
-        f"The commission gives 2 published values: {DEFLECTION} [1], reproduced (3.62 against 3.6 ± 0.1); "
+        f"The check has its own runs, separate from the study's results. Against the 2 published values: {DEFLECTION} [1], reproduced (3.62 against 3.6 ± 0.1); "
         f"{FREQUENCY} [2], at or above the published limit 40.",
         OTHERS,
         CLOSING]
@@ -214,7 +214,7 @@ def test_a_published_tolerance_of_0_is_judged_at_the_band_fi_reads_it_as(tmp_pat
     data = {"known_values": [{**kv, "tolerance": 0.0} for kv in COMMISSION["known_values"]]}
     commission.staged_path(root).write_text(json.dumps(data), encoding="utf-8")
     out = pf.checks_sentences(root)
-    assert (f"The commission gives 2 published values: {DEFLECTION} [1], reproduced (3.6 against 3.6 ± 0); "
+    assert (f"The check has its own runs, separate from the study's results. Against the 2 published values: {DEFLECTION} [1], reproduced (3.6 against 3.6 ± 0); "
             f"{FREQUENCY} [2], at or above the published limit 40.") == out[1]
     _quest(tmp_path / "b", [judged_at_0(DEFLECTION, 3.6, 3.6), judged_at_0(FREQUENCY, 0.0, 1e-15)])
     commission.staged_path(tmp_path / "b").write_text(json.dumps(data), encoding="utf-8")
@@ -235,7 +235,7 @@ def test_a_known_value_with_no_judged_check_says_so_and_the_counts_add_up(tmp_pa
     out = pf.checks_sentences(_quest(tmp_path, judged))
     assert out[0] == "Before the main run, FI checked the code against 3 known answers the plan gives: 3 met."
     assert f"{FREQUENCY} [2] (published at least 40): FI judged no check under this name" in out[1]
-    assert out[1].startswith("The commission gives 2 published values:")
+    assert out[1].startswith("The check has its own runs, separate from the study's results. Against the 2 published values:")
     assert out[2] == OTHERS, "1 named + 2 others = the 3 of the lead"
 
 

@@ -506,11 +506,15 @@ async def test_metrics_the_plan_defines_itself_are_recorded_and_the_writer_is_to
     assert eng._topic_covered_read()["unsourced_definitions"] == ["base_temperature"]
     assert plan_ledger.read_ledger(eng.fi_dir / "ledger.json")["unsourced_definitions"] == ["base_temperature"]
     note = tr.write_note(eng.quest_root)
-    assert "the study's own definitions" in note and "base_temperature" in note and "in the discussion" in note
+    assert "defines these measures itself" in note and "in the discussion" not in note
+    assert "the one the code calls base_temperature" in note  # the plan gives no words for it, and the note says so
+    # the original failure: a paper's discussion listed the study's measures by their names in the code
+    told = tr.write_note(eng.quest_root, {"labels": {"base_temperature": "temperature of the plate"}})
+    assert "temperature of the plate" in told and "base_temperature" not in told
     sourced = _engine(tmp_path / "s", [])
     Model(sourced, [], _draft(metrics=[METRIC], simplifications=[SIMPLIFICATION], definitions=[DEFINITION]))
     await sourced._node_plan(_state(literature=LITERATURE))
-    assert "own definitions" not in tr.write_note(sourced.quest_root)
+    assert "defines these measures itself" not in tr.write_note(sourced.quest_root)
 
 
 @pytest.mark.asyncio

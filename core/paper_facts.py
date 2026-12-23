@@ -1703,8 +1703,8 @@ def checks_sentences(quest_root: Path | str) -> list[str]:
     values in place of the measured ones: the outcome is FI's own record, so FI writes it.
 
     A commissioned study's known values (the numbers a source publishes) are named first, each with what FI's judged
-    record shows of it (:func:`_published_rows`), then the other checks as above, then that the commission gives no
-    published value for the study's other results: the paper's reader is told which results reproduce a published
+    record shows of it (:func:`_published_rows`), then the other checks as above, then that the study was given no
+    published value for its other results: the paper's reader is told which results reproduce a published
     number and which are the study's own. Without a commission known value the list is as above."""
     from . import code_review as _code_review
     from . import oracle_check as _oracle
@@ -1759,14 +1759,14 @@ def checks_sentences(quest_root: Path | str) -> list[str]:
         return [lead, "; ".join(items) + "."] + _set_aside_sentence(root, set())
     rows, grouped = published
     rest = [item for name, item in zip(names, items) if name not in grouped]
-    out = [lead, f"The commission gives {_plural(str(len(rows)), 'published value')}: " + "; ".join(rows) + "."]
+    out = [lead, "The check has its own runs, separate from the study's results. Against the "
+           f"{'published value' if len(rows) == 1 else f'{len(rows)} published values'}: " + "; ".join(rows) + "."]
     if rest and all(item.endswith(", met") for item in rest):
         out.append("The other check of the code was met as well." if len(rest) == 1
                    else f"The other {len(rest)} checks of the code were met as well.")
     elif rest:
         out.append(f"The other {_plural(str(len(rest)), 'check')}: " + "; ".join(rest) + ".")
-    return out + _set_aside_sentence(root, grouped) + ["The commission gives no published value for the study's other "
-                                                       "results."]
+    return out + _set_aside_sentence(root, grouped) + ["The study was given no published value for its other results."]
 
 
 def _set_aside_sentence(root: Path, said: set[str], *, other: bool = True) -> list[str]:
