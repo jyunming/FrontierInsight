@@ -982,15 +982,12 @@ def _plan_progress(root: Path, seen: list[Any], elapsed_s: float) -> str:
     if not seen:
         return ""
     from . import run_estimate as _estimate
+    from .trial_runner import RowLines
 
-    plan = seen[-1]
+    plan, rows = seen[-1], RowLines(root)
     done_trials = done_cells = 0
     for task in plan:
-        try:
-            lines = (root / task["out"]).read_text(encoding="utf-8").splitlines()
-        except OSError:
-            continue
-        got = sum(1 for ln in lines if '"status"' in ln and task["nonce"] in ln)
+        got = rows.trials(task)
         done_trials += got
         done_cells += got >= len(task["trials"])
     return _estimate.progress_line(done_cells, len(plan), done_trials, sum(len(t["trials"]) for t in plan), elapsed_s)
