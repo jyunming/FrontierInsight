@@ -563,6 +563,25 @@ async def test_a_check_the_gate_had_no_time_to_compute_is_computed_after_the_run
              "plan": "the simulation is likely wrong in this case", "neither": "agrees with neither"}
     assert [k for k, w in words.items() if w in said] == [side]
     assert words[side] in record["summary"]
+    assert words[side] in " ".join(paper_facts.checks_sentences(engine.quest_root)), "the paper's own list says it too"
+    from core import accepted_checks
+
+    assert words[side] in accepted_checks.gap({**entry, "by": "the maintainer"}), "also when a person chose to go on"
+
+
+@pytest.mark.asyncio
+async def test_a_failed_check_whose_script_gave_no_number_after_the_run_still_waits_for_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[str] = []
+    monkeypatch.setattr("core.engine.LLMClient.chat", _referee_fake(calls, float("nan")))
+    monkeypatch.setattr(Engine, "_run_time_counted", lambda self, spend_s=0.0: True)
+    engine = Engine(_referee_cfg(tmp_path, referee="model-a", oracle_repair_attempts=1))
+    await engine.run()
+    record = _record(engine)
+    assert "Numeric" in calls and "computed" not in record["went_on"][0]
+    triage = [t for a in record["attempts"] for t in a.get("triage") or [] if t.get("kind") == "referee"]
+    assert [t["outcome"] for t in triage] == ["not_asked"]
 
 
 @pytest.mark.asyncio

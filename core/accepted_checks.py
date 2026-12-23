@@ -413,11 +413,12 @@ def gap(entry: dict[str, Any]) -> str:
         return (f"FI went on by itself although the code did not reproduce FI's own computation of the source's "
                 f"construction of the known value '{entry['source_construction']}' (the check '{name}': {how}), so the "
                 f"study's model may not be the source's; it is marked {UNCONFIRMED}")
+    computed = computed_words(entry)
     if entry.get("by") == AUTOMATIC:
-        computed = computed_words(entry)
         return (f"FI went on by itself although the known-answer check '{name}' failed ({how}); "
                 + (f"{computed}; " if computed else "") + f"it is marked {UNCONFIRMED}")
-    return f"{entry.get('by')} chose to go on although the known-answer check '{name}' failed ({how})"
+    return (f"{entry.get('by')} chose to go on although the known-answer check '{name}' failed ({how})"
+            + (f"; {computed}" if computed else ""))
 
 
 def failing_disclosure(record: Any) -> str:

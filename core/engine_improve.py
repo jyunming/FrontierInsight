@@ -697,11 +697,14 @@ class ImproveStageMixin:
             except Exception as e:  # noqa: BLE001 -- a number said for information never stops a study that has run
                 self._log.warning("[oracle] the failed check %r could not be computed from the definitions: %r", name, e)
                 continue
-            if numeric.get("value") is not None:  # a later pass of the gate uses it at no cost
-                kept = _oracle_triage.read(self.fi_dir)
-                known = kept.get(_oracle_challenge.REFEREE_KEY)
-                _oracle_triage.write(self.fi_dir, {**kept, _oracle_challenge.REFEREE_KEY: {
-                    **(known if isinstance(known, dict) else {}), self._referee_key(state, oracle): {"name": name, **numeric}}})
+            if numeric.get("value") is None:  # nothing was computed: the check still waits for its number
+                self._log.warning("[oracle] the failed check %r was not computed from the definitions: %s", name,
+                                  numeric.get("error") or numeric.get("how") or "the script gave no number")
+                continue
+            kept = _oracle_triage.read(self.fi_dir)  # a later pass of the gate uses it at no cost
+            known = kept.get(_oracle_challenge.REFEREE_KEY)
+            _oracle_triage.write(self.fi_dir, {**kept, _oracle_challenge.REFEREE_KEY: {
+                **(known if isinstance(known, dict) else {}), self._referee_key(state, oracle): {"name": name, **numeric}}})
             tried = _oracle_challenge.settle_referee(oracle, _oracle_triage.num(entry.get("measured")),
                                                      _oracle_challenge.referee_expected(oracle), numeric.get("value"),
                                                      str(numeric.get("how") or ""))["text"]

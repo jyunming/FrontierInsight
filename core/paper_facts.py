@@ -1718,6 +1718,7 @@ def checks_sentences(quest_root: Path | str) -> list[str]:
     record shows of it (:func:`_published_rows`), then the other checks as above, then that the study was given no
     published value for its other results: the paper's reader is told which results reproduce a published
     number and which are the study's own. Without a commission known value the list is as above."""
+    from . import accepted_checks as _accepted
     from . import code_review as _code_review
     from . import oracle_check as _oracle
 
@@ -1732,6 +1733,8 @@ def checks_sentences(quest_root: Path | str) -> list[str]:
     judged = _oracle.with_reader_flags(judged, flagged)
     checks = {str(c.get("name")): c for c in ((_read(root, "needs/ORACLE_CHECK.json") or {}).get("attempts") or [{}])[-1]
               .get("checks") or [] if isinstance(c, dict)}
+    went_on = {str(e.get("name")): e for e in (_read(root, "needs/ORACLE_CHECK.json") or {}).get("went_on") or []
+               if isinstance(e, dict)}
     met = part = failed = shown_not = undecided = 0
     items: list[str] = []
     names: list[str] = []
@@ -1756,7 +1759,11 @@ def checks_sentences(quest_root: Path | str) -> list[str]:
             failed += 1
         elif j.get("undecided"):
             undecided += 1
-        items.append(f"{name}: {got} against {against}" + (f" ({inputs})" if inputs else "") + f", {verdict}")
+        # Which side a direct computation agrees with: a check the plan worked out wrongly is not read as a fault of the code.
+        computed = (_accepted.computed_words(went_on.get(str(j.get("name"))) or {})
+                    if j.get("passed_by_engine") is False else "")
+        items.append(f"{name}: {got} against {against}" + (f" ({inputs})" if inputs else "") + f", {verdict}"
+                     + (f" ({computed})" if computed else ""))
         names.append(str(j.get("name")))
     if not items:
         return _set_aside_sentence(root, set(), other=False)

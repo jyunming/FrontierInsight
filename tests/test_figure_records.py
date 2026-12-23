@@ -116,10 +116,11 @@ def test_the_writer_is_told_about_the_lines_the_legend_does_not_name(tmp_path: P
     assert "also draws 1 dashed line with no legend label (0 to 0)" in note
 
 
-def _curve_records(tmp_path: Path, n_loose: int, *, blank_panel: bool = False) -> dict:
+def _curve_records(tmp_path: Path, n_loose: int, *, blank_panel: bool = False, marks: int = 0) -> dict:
     """A panel whose legend names 2 series while the loop behind them drew ``n_loose`` more solid curves."""
     names = [_line("a", "-", "o", [1.0, 2.0, 3.0]), _line("b", "-", "o", [1.0, 2.0, 4.0])]
     loose = [_line(f"_child{i}", "-", "o", [1.0, 2.0, 5.0 + i]) for i in range(n_loose)]
+    loose += [_line(f"_mark{i}", "None", "o", [1.0, 2.0]) for i in range(marks)]
     main = {"file": "sweep.png", "axes": [{"title": "t", "xlabel": "x", "ylabel": "y", "place": [0.1, 0.1, 0.4, 0.8],
                                            "series": [{"label": "a", "min": 1, "max": 3, "shows": "yes"},
                                                       {"label": "b", "min": 1, "max": 4, "shows": "yes"}]}]}
@@ -130,6 +131,15 @@ def _curve_records(tmp_path: Path, n_loose: int, *, blank_panel: bool = False) -
     (tmp_path / "sweep.json").write_text(json.dumps(main), encoding="utf-8")
     (tmp_path / "sweep.seed0.json").write_text(json.dumps(full), encoding="utf-8")
     return _read_figure_records(tmp_path, ["sweep.png"])
+
+
+def test_marks_set_on_some_points_of_a_curve_are_not_counted_as_curves(tmp_path: Path) -> None:
+    """A figure marked the points that had not settled with open circles and no line: its caption said it drew that many
+    more curves with no legend label."""
+    record = _curve_records(tmp_path, 0, marks=6)["sweep.png"]
+    assert "unlabelled_curves" not in record["axes"][0]
+    both = _curve_records(tmp_path, 2, marks=6)["sweep.png"]
+    assert both["axes"][0]["unlabelled_curves"] == {"count": 2, "drawn": 4}
 
 
 def test_curves_the_legend_does_not_name_are_counted_and_the_caption_says_so(tmp_path: Path) -> None:
