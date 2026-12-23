@@ -58,7 +58,7 @@ CLAIM = "Extinction is certain below R0 = 1.2 [3]."
 CAPTION = "**Figure 1.** Final size against R0 for the deterministic model and the mean of the simulations."
 NEW_CLAIM = "Extinction is likely at low R0 [3]."
 # The caption FI writes for the figure (it has no record here, so its file name describes it): the writer's is replaced.
-FI_CAPTION = "**Figure 1.** final size."
+FI_CAPTION = "**Figure 1.** Final size."
 
 # What the writer returns for a first draft (the engine lists the sources).
 DRAFT = (

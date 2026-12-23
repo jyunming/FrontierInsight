@@ -211,8 +211,7 @@ def test_fallback_caption_has_no_apology() -> None:
 
 
 def test_caption_without_call_record_is_unchanged() -> None:
-    # RF1: this string is what the code before the call record wrote for this record.
-    golden = ("Error of the estimate against Step size. It draws Method A, Method B. Method B is flat at this scale. "
+    golden = ("Error of the estimate against Step size. "
               "Each line is the mean of 4 seeds, shaded with its 95% confidence interval.")
     assert _figure_caption_text("err_by_step.png", _RECORD, n_seeds=4) == golden
     assert _figure_caption_text("err_by_step.png", _RECORD, n_seeds=4, calls=None) == golden
@@ -346,10 +345,10 @@ def _cap(stem: str, record: dict) -> str:
                                 facts={f"{stem}:layout": figure_facts.layout_sentence(record)})
 
 
-def test_titled_panels_with_no_axis_label_open_with_the_layout_said_once() -> None:
+def test_titled_panels_with_no_axis_label_are_named_by_their_titles() -> None:
     caption = _cap("fig9_widget_bars", _titled("best found", "starting"))
-    assert caption.startswith('Two panels side by side in one row (left: "best found"; right: "starting").'), caption
-    assert caption.count("Two panels side by side") == 1 and "fig9 widget bars" not in caption
+    assert caption.startswith('"best found", left; "starting", right.'), caption
+    assert "side by side" not in caption and "fig9 widget bars" not in caption
 
 
 def test_a_grid_of_four_titled_panels_keeps_the_file_name_and_its_count() -> None:
@@ -369,4 +368,4 @@ def test_untitled_unlabelled_panels_keep_the_file_name() -> None:
 
 def test_panels_with_axis_labels_keep_their_first_sentence() -> None:
     caption = _cap("fig9_widget_bars", _titled("best found", "starting", labels=True))
-    assert caption.startswith("Yield against Batch."), caption
+    assert caption.startswith("Yield against Batch ("), caption

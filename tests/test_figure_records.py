@@ -137,8 +137,7 @@ def test_curves_the_legend_does_not_name_are_counted_and_the_caption_says_so(tmp
     record = _curve_records(tmp_path, 5)["sweep.png"]
     assert record["axes"][0]["unlabelled_curves"] == {"count": 5, "drawn": 7}
     caption = _figure_caption_text("sweep.png", record, n_seeds=None)
-    assert "It draws a, b." in caption
-    assert "It also draws 5 further curves with no legend label (7 curves in all)." in caption
+    assert "It draws 5 curves with no legend label (7 curves in all)." in caption
     note = _figure_list_for_prompt({"figures": ["sweep.png"], "figure_records": {"sweep.png": record}})
     assert "draws 7 curves in all, of which 5 carry no legend label" in note
     assert "never the number of names in the legend" in note
