@@ -16,7 +16,7 @@ The grammar::
     <op>       diff (A - B) | ratio (A / B) | rel_diff (A / B - 1); the operand is ``ref``, ``@ <where2>`` (the same
                metric and form there) or ``<metric2>[:<form2>]`` (at the same where)
     <reducer>  min | max | range | max_abs | argmin | argmax | count_where:<word> (over the ``each`` axes);
-               ``range:brief`` counts the settings that gave no number where ``range`` names each
+               ``range:brief`` says how many settings gave a number where ``range`` names each
     vs         ``| vs ref`` or ``| vs <metric2>`` (a value the plan or each setting sets): the comparison itself, worded by
                FI setting by setting, e.g. ``below <metric2> at all 5 values of sigma (0.914 to 0.927 times <metric2>)``;
                "within" means the reference lies inside the measured value's 95% interval at that setting
@@ -78,7 +78,8 @@ OPS = ("diff", "ratio", "rel_diff")
 VALUE_REDUCERS = ("min", "max", "range", "max_abs")
 REDUCERS = ("min", "max", "range", "max_abs", "argmin", "argmax", "count_where")
 VS = "vs"
-#: ``| range:brief``: a range that counts the settings with no number instead of naming each.
+#: ``| range:brief``: a range for a table of FI's: over the settings the quantity was run at together with the ones the key
+#: names (a grid need not hold every combination), saying at how many of them it gave a number instead of naming each that gave none.
 RANGE_BRIEF = "brief"
 #: The forms ``vs`` can judge, and the interval form it judges them by (a comparison is decided by the interval, never by a
 #: fixed tolerance).
@@ -323,7 +324,7 @@ class Key:
     operand_metric: str = ""
     operand_form: str = "mean"
     reducer: str = ""
-    word: str = ""  # count_where:<word>; range:brief (the settings with no number counted, not named)
+    word: str = ""  # count_where:<word>; range:brief (how many settings gave a number, not which gave none)
     percent: bool = False
     form_arg: str = ""  # corr:<metric2>
     text: str = ""
@@ -1055,7 +1056,8 @@ def _matching(rec: Records, where: dict[str, Pick], metric: str) -> list[dict[st
     """The cells that carry ``metric`` at the setting ``where`` names; each setting's copies (the same trials under an
     axis nothing reads) once."""
     def at(c: dict[str, Any]) -> bool:
-        return all(p.kind != "value" or (a in c["cell"] and _key_names(c["cell"][a], p.value)) for a, p in where.items())
+        return all(p.kind != "value" or (c["cell"].get(a) is None if p.value is None else  # a setting without this axis
+                                         a in c["cell"] and _key_names(c["cell"][a], p.value)) for a, p in where.items())
 
     for axis in rec.in_run_axes():
         # A key that pools an axis compared inside each run is refused below; told here from the first matching cell of
@@ -1064,7 +1066,7 @@ def _matching(rec: Records, where: dict[str, Pick], metric: str) -> list[dict[st
             firsts = [c for c in (next((c for c in group if at(c)), None) for group in rec.levels(metric, axis)) if c]
             if len(firsts) > 1:
                 raise _pooled_inside(rec, axis, [c["cell"][axis] for c in sorted(firsts, key=rec.position)])
-    named = {a: p.value for a, p in where.items() if p.kind == "value"}
+    named = {a: p.value for a, p in where.items() if p.kind == "value" and p.value is not None}
     # A key that names every axis by its value is one setting: found by lookup, since a study with values compared
     # inside each run has a record per value (a real one had 455,292) and each key scanned them all.
     found = rec.at_setting(metric, named) if len(named) == len(where) else None
@@ -1582,7 +1584,7 @@ def _number_word(k: int) -> str:
 
 
 def _setting_words(setting: dict[str, Any]) -> str:
-    return ", ".join(f"{a} = {v}" for a, v in setting.items())
+    return ", ".join(f"no {a}" if v is None else f"{a} = {v}" for a, v in setting.items())
 
 
 def _missing_words(missing: list[tuple[Any, ...]], each: list[str], universe: list[tuple[Any, ...]]) -> str:
@@ -1591,8 +1593,11 @@ def _missing_words(missing: list[tuple[Any, ...]], each: list[str], universe: li
     its first axis until each part is such a clause. Nothing is cut off with a count: the words name every missing setting."""
     values = [distinct(c[i] for c in universe) for i in range(len(each))]
 
-    def either(vs: list[Any]) -> str:
-        return str(vs[0]) if len(vs) == 1 else ", ".join(str(v) for v in vs[:-1]) + f" or {vs[-1]}"
+    def at(name: str, vs: list[Any]) -> str:
+        """The values ``vs`` of one axis; ``None`` is a setting run without it."""
+        held = [str(v) for v in vs if v is not None]
+        said = [f"{name} = " + (", ".join(held[:-1]) + " or " if held[1:] else "") + held[-1]] if held else []
+        return " or ".join([*said, *([f"no {name}"] if len(held) < len(vs) else [])])
 
     def clause(group: list[tuple[Any, ...]], axes: list[int]) -> list[str]:
         seen = {i: distinct(c[i] for c in group) for i in axes}
@@ -1601,7 +1606,7 @@ def _missing_words(missing: list[tuple[Any, ...]], each: list[str], universe: li
             size *= len(seen[i])
         if size == len({freeze(tuple(c[i] for i in axes)) for c in group}):  # every combination of the values seen is missing
             every = [i for i in axes if len(seen[i]) > 1 and len(seen[i]) == len(values[i])]
-            said = [f"{each[i]} = {either(seen[i])}" for i in axes if i not in every]
+            said = [at(each[i], seen[i]) for i in axes if i not in every]
             if every:
                 said.append("for " + " and ".join(f"every {each[i]}" for i in every))
             return [", ".join(said)]
@@ -1615,10 +1620,27 @@ def _missing_words(missing: list[tuple[Any, ...]], each: list[str], universe: li
                 continue
             same = [w for w in seen[i] if rows[freeze(w)] == rows[freeze(v)]]
             done.update(freeze(w) for w in same)
-            out += [f"{each[i]} = {either(same)}" + (f", {t}" if t else "") for t in (clause([c for c in group if c[i] in same], rest) if rest else [""])]
+            out += [at(each[i], same) + (f", {t}" if t else "") for t in (clause([c for c in group if c[i] in same], rest) if rest else [""])]
         return out
 
     return "; ".join(clause(distinct(missing), list(range(len(each)))))
+
+
+def _as_one(value: Any) -> Any:
+    """``value`` as one text for every way Python holds it equal: 2, 2.0 and True == 1 are one setting (in a list too)."""
+    if isinstance(value, (list, tuple)):
+        return [_as_one(v) for v in value]
+    return float(value) if isinstance(value, (int, float)) else value
+
+
+def _combinations(cells: list[dict[str, Any]], each: list[str]) -> list[tuple[Any, ...]]:
+    """Each combination of values of the axes ``each`` among ``cells``, once, in their order (``None`` for an axis a cell
+    does not have)."""
+    found: dict[str, tuple[Any, ...]] = {}
+    for c in cells:
+        combo = tuple(c["cell"].get(a) for a in each)
+        found.setdefault(json.dumps([_as_one(v) for v in combo], default=str, sort_keys=True), combo)
+    return list(found.values())
 
 
 def _reduce(rec: Records, key: Key) -> tuple[Measured, str]:
@@ -1627,11 +1649,11 @@ def _reduce(rec: Records, key: Key) -> tuple[Measured, str]:
         raise _Unfilled(f"{key.reducer} works over axes marked =each; none is")
     if key.form not in _SCALAR and not (key.reducer == "count_where" and key.form == "mean"):
         raise _Unfilled(f"{key.reducer} works on one number per setting; {key.form} is not")
-    combos: list[tuple[Any, ...]] = []
-    for c in rec.carrying(key.metric):
-        combo = tuple(c["cell"].get(a) for a in each)
-        if combo not in combos:
-            combos.append(combo)
+    cells = rec.carrying(key.metric)
+    if key.word == RANGE_BRIEF:
+        named = {a: p.value for a, p in key.where.items() if p.kind == "value"}
+        cells = [c for c in cells if all(a in c["cell"] and _key_names(c["cell"][a], v) for a, v in named.items())]
+    combos = _combinations(cells, each)
     if not combos:
         raise _Unfilled(f"no trials of {key.metric}")
     combos_all = list(combos)
@@ -1659,7 +1681,7 @@ def _reduce(rec: Records, key: Key) -> tuple[Measured, str]:
     if not empty:
         note = ""
     elif key.word == RANGE_BRIEF:
-        note = f" (no number at {len(empty)} of {len(combos_all)} settings)"
+        note = f" ({len(kept)} of {len(combos_all)} settings)"
     else:
         note = f" (no number {'at' if len(empty) == 1 else 'where'} {_missing_words(empty, each, combos_all)})"
     xs = [m.value for m in results]
@@ -1692,6 +1714,8 @@ def _reduce(rec: Records, key: Key) -> tuple[Measured, str]:
     if r == "max_abs":
         return Measured(max(abs(x) for x in xs), kind, note=note), r
     if r == "range":
+        if key.word == RANGE_BRIEF and sig(min(xs), 4) == sig(max(xs), 4):
+            return Measured(xs[0], kind, note=note), r  # one number as the paper writes it, not "1.000 to 1.000"
         return Measured(min(xs), kind, parts=[min(xs), max(xs)], note=note), r
     pick = xs.index(min(xs) if r == "argmin" else max(xs))
     return Measured(xs[pick], "words", words=f"at {_setting_words(settings[pick])}", note=note), r
@@ -1926,11 +1950,7 @@ def _versus(rec: Records, key: Key) -> tuple[str, list[float]]:
     if key.form not in _VS_INTERVAL:
         raise _Unfilled(f"vs judges a mean, an sd or a corr by the 95% interval of the measured value; {key.form} has none "
                         f"(use form {', '.join(_VS_INTERVAL)})")
-    combos: list[tuple[Any, ...]] = []
-    for c in rec.carrying(key.metric):
-        combo = tuple(c["cell"].get(a) for a in each)
-        if combo not in combos:
-            combos.append(combo)
+    combos = _combinations(rec.carrying(key.metric), each)
     if not combos:
         raise _Unfilled(f"no trials of {key.metric}")
     # No axis kept apart: the key names one setting (every axis a value or =all, which _check_where has ensured), and
@@ -2991,7 +3011,7 @@ def asked_lines(rec: Records | None, asked: list[dict[str, Any]]) -> str:
         label = f" ({a['label']})" if a.get("label") else ""
         answers = rec.answer_keys(a["metric"], a.get("at"))
         got = answers[0] if answers else got
-        apart = "" if answers else (" (it changes with the settings, so it has no one value and no row in FI's table: "
+        apart = "" if answers else (" (it changes with the settings, so it has no one value: "
                                     "place it at each setting the text speaks of)")
         lines.append(f"- {a['name']}: `{a['metric']}`{label}{apart}, e.g. {placeholder(got.key)} -> {got.text}")
     if not lines:

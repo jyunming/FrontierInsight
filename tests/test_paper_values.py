@@ -1635,7 +1635,7 @@ def test_a_quantity_with_no_one_value_is_said_so_to_the_writer():
     cells = [{"cell": {"dose": d, "temp": t}, "key": f"dose={d},temp={t}", "planned": 4, "ok": 4, "failed": 0,
               "metrics": {"rate": {"values": [10 * d + 100 * t + e for e in (0.0, 0.1, -0.1, 0.05)]}}} for d in (1, 2) for t in (1, 2)]
     told = pv.asked_lines(pv.from_cells(cells), [{"name": "the rate", "metric": "rate"}])
-    assert "no row in FI's table" in told and "e.g. {{v:rate @ dose=1, temp=1}}" in told
+    assert "so it has no one value" in told and "e.g. {{v:rate @ dose=1, temp=1}}" in told
     assert "no row" not in pv.asked_lines(pv.from_cells(_dose_cells(_TWO_DOSES)), [{"name": "the rate", "metric": "rate"}])
 
 

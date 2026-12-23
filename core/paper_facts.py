@@ -2446,7 +2446,7 @@ def render(markdown: str, quest_root: Path | str, *, topic: str = "", fallback_s
             if name == "asked_results":  # a table of FI's with no row left leaves no trace; its number fits the paper's
                 if not block:
                     return ""
-                block = block.replace(_asked.NUMBER, str(_asked.number_at(text, m.start())))
+                block = _asked.numbered(block, text, m.start())
             if not block and name == "quality_pointer":  # no case, no sentence, and no trace of one a round put in before
                 return ""
             if not block:
