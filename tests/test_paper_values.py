@@ -1888,3 +1888,32 @@ def test_a_value_worked_out_from_all_runs_of_a_setting_has_no_interval_and_no_ru
 def test_one_trial_is_said_in_the_singular():
     m = pv.Measured(1.0, "interval", 0.21, 1.0, "95% Wilson interval", 1)
     assert pv.fmt(m, "mean_ci").endswith("; 1 trial)")
+
+
+def _own_settings(values: dict, **other) -> dict:
+    return {"cell": other, "key": ",".join(f"{k}={v}" for k, v in other.items()), "planned": 2, "ok": 2, "failed": 0,
+            "metrics": {k: {"values": v} for k, v in values.items()}}
+
+
+def test_a_result_run_at_fewer_settings_than_another_can_still_be_placed():
+    """One result changes with the dose; a second one was also run at two speeds, a setting the first never had."""
+    cells = [_own_settings({"rate": [10.0 * d, 10.0 * d + 1]}, dose=d) for d in (1, 2, 3)]
+    cells += [_own_settings({"wear": [d + s, d + s + 0.5]}, dose=d, speed=s) for d in (1, 2) for s in (5, 9)]
+    rec = pv.from_cells(cells, None)
+    assert rec.fillable() == {"rate", "wear"}
+    got = rec.filling_key("rate")
+    assert got is not None and got.key == "rate @ dose=1, speed=all" and got.text.startswith("10.5")
+    assert "`rate`" in pv.asked_lines(rec, [{"name": "the rate", "metric": "rate"}])
+
+
+def test_a_result_at_settings_no_key_can_name_is_given_as_its_range():
+    cells = [_own_settings({"rate": [float(k), float(k)]}, weights=str([k, 0.5])) for k in (1, 2, 4)]
+    rec = pv.from_cells(cells, None)
+    got = rec.filling_key("rate")
+    assert got is not None and got.filled and sorted(got.numbers)[0] == 1.0 and sorted(got.numbers)[-1] == 4.0
+
+
+def test_known_positive_a_result_with_no_number_anywhere_still_has_no_key():
+    cells = [_own_settings({"rate": [None, float("nan")], "wear": [1.0, 2.0]}, dose=d) for d in (1, 2)]
+    rec = pv.from_cells(cells, None)
+    assert rec.filling_key("rate") is None and "rate" not in rec.fillable() and "wear" in rec.fillable()

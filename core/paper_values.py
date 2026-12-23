@@ -548,7 +548,8 @@ class Records:
 
     def filling_key(self, metric: str, at: dict[str, Any] | None = None) -> Value | None:
         """The first key for ``metric`` that fills, as :func:`resolve` fills it (the quantity pooled over every setting
-        first, then each setting a trial recorded); ``None`` when none does (every value is missing or not a number).
+        first, then each setting a trial recorded, then its range over the settings); ``None`` when none does (every value
+        is missing or not a number).
 
         ``at`` (the plan's map of a topic quantity: ``{setting: value}``, the setting the topic asks the quantity at) gives
         exactly one key, :meth:`asked_value`'s. It fills or it is ``None``; it never falls back to the mean over every
@@ -564,9 +565,10 @@ class Records:
         tries = [{a: Pick("all") for a in axes}]
         seen: set[str] = set()
         for c in self.carrying(metric):
-            where = {a: c["cell"][a] for a in axes if a in c["cell"]}
-            mark = json.dumps(where, default=str, sort_keys=True)
-            if mark not in seen and all(_addressable(v) for v in where.values()):
+            # a setting this quantity was not run along (another result's) is pooled: a key names every setting of the study
+            where = {a: c["cell"].get(a, Pick("all")) for a in axes}
+            mark = json.dumps({a: v for a, v in where.items() if not isinstance(v, Pick)}, default=str, sort_keys=True)
+            if mark not in seen and all(isinstance(v, Pick) or _addressable(v) for v in where.values()):
                 seen.add(mark)
                 tries.append(where)
         short = self.aliases()
@@ -574,7 +576,7 @@ class Records:
             got = resolve(_line_key(metric, "mean", where, short), self)
             if got.filled:
                 return got
-        return None
+        return self._worked_out_range(metric, {})  # settings no key can name (a list of numbers): its range over them
 
     #: The most values of one setting a quantity asked at no setting is given a row for (:meth:`answer_keys`).
     MAX_ROWS_PER_QUANTITY = 20
