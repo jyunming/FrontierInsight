@@ -146,6 +146,20 @@ for ax in axes:
 fig.savefig('figures/lw.png')
 finish(fig)
 """,
+    # Two crowded panels and one whose series lie flat at the bottom: its own legend is over nothing.
+    "one_legend_for_three": """
+fig, axes = plt.subplots(1, 3, figsize=(14, 4))
+x = np.linspace(0, 1, 60)
+for i, ax in enumerate(axes):
+    for k, name in enumerate(['wet soil', 'dry soil']):
+        ax.plot(x, 0 * x if i == 1 else 0.5 + 0.5 * np.sin(40 * x + k), color=f'C{k}', label=name)
+        if i != 1:
+            ax.fill_between(x, 0, 1, color=f'C{k}', alpha=0.1)
+    ax.set_ylim(0, 1)
+    ax.legend(loc='center')
+fig.savefig('figures/three.png')
+finish(fig)
+""",
     "dup_label_one_legend": """
 fig, ax = plt.subplots(figsize=(7, 4.3))
 x = np.linspace(0, 1, 200)
@@ -319,6 +333,15 @@ def test_a_second_save_of_the_scripts_figure_is_unchanged(tmp_path_factory: pyte
     assert after_on["current"] is True and after_on["open"] == after_off["open"]
     stem = next(iter(on["records"]))
     assert on["records"][stem]["tick_pt"] == off["records"][stem]["tick_pt"]
+
+
+def test_one_legend_for_the_figure_leaves_no_panel_with_its_own_copy(tmp_path_factory: pytest.TempPathFactory) -> None:
+    """The legend set under the panels names every series; a panel whose series lie at the bottom kept its own beside it,
+    keys and all, where a reader takes them for data."""
+    slide, paper = _slide_and_paper(_case(tmp_path_factory, "one_legend_for_three", True))
+    names = [str(entry) for entry in paper["legend"]]
+    assert sum("wet soil" in n for n in names) == 1 and sum("dry soil" in n for n in names) == 1
+    assert sum("wet soil" in str(entry) for entry in slide["legend"]) == 3
 
 
 def _paper_info(run: dict) -> dict:

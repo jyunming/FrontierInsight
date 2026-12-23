@@ -1829,6 +1829,11 @@ _PAPER_SOURCE = '''\
                 if _fi_mergeable(groups):
                     new = _fi_figure_legend(fig, [leg for _, _, leg in still], "outside lower center", renderer, True)
                     if new is not None:
+                        # a panel whose own legend names the same series needs it no more (over empty axes it reads as data)
+                        named = {label for label, _ in _fi_legend_entries(new)}
+                        for leg in shown:
+                            if leg is not None and {label for label, _ in _fi_legend_entries(leg)} <= named:
+                                leg.set_visible(False)
                         moved += [{"panel": index, "to": "below the panels"} for index, _, _ in still]
                         below.append(new)
                         return moved, below, renderer
