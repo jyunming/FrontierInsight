@@ -2040,12 +2040,44 @@ def _harness_sha() -> str:
     return hashlib.sha256(AGGREGATE_HARNESS_SOURCE.encode("utf-8")).hexdigest()
 
 
+def names_run_cell(source: str, quest_root: Path | str) -> bool:
+    """Whether the name ``run_cell`` stands anywhere in the simulation's own files: ``source`` (simulate.py's text) and every
+    file it may read (:func:`core.code_layout.simulation_inputs`), but the ones FI writes at the top of ``code/`` (run.py
+    names it for every study). What the call record counts is a function of that name in the quest's code
+    (:data:`AGGREGATE_SPY_SOURCE`), so with the name in no file there is nothing it could count (a trial that starts a
+    Python child process is then not refused either: the child has no ``run_cell`` to run). A file that cannot be read
+    counts as naming it."""
+    if "run_cell" in source:
+        return True
+    from .agent_coder import FI_OWNED_FILES
+    from .code_layout import simulation_inputs
+
+    code = Path(quest_root) / "code"
+    for path in simulation_inputs(quest_root):
+        if path.parent == code and path.name in FI_OWNED_FILES:
+            continue
+        try:
+            with path.open("rb") as handle:  # a piece at a time: a person's data file may be larger than the memory
+                tail = b""
+                while piece := handle.read(1 << 20):
+                    if b"run_cell" in tail + piece:
+                        return True
+                    tail = piece[-7:]
+        except OSError:
+            return True
+    return False
+
+
 def trial_needs_call_record(source: str, quest_root: Path | str, probe: str | None = None) -> bool:
     """Whether FI has yet to call ``run_trial`` of this text of the file to see whether it runs ``run_cell``: the file
-    defines or imports ``run_trial``, and there is no usable record for this text of the code, this harness and (when
-    ``probe`` is given) these settings. Nothing in the code is read for where ``run_cell`` might be: the call sees it."""
+    defines or imports ``run_trial``, the simulation's files name ``run_cell`` at all (:func:`names_run_cell`: the call runs
+    one whole trial of every setting it takes to cover the plan, half an hour of a study with long trials, and with no
+    such name there is nothing to see), and there is no usable record for this text of the code, this harness and (when
+    ``probe`` is given) these settings. Where ``run_cell`` is reached from is not read from the code: the call sees it."""
     mod = _Module(source)
     if not mod.ok or ("run_trial" not in mod.nodes and "run_trial" not in mod.alias.values()):
+        return False
+    if not names_run_cell(source, quest_root):
         return False
     return _call_record(quest_root, source, probe) is None
 
