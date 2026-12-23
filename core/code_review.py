@@ -590,6 +590,20 @@ def hidden_values(design: dict[str, Any] | None, protocol: dict[str, Any] | None
             if not any(abs(v - n) <= 1e-6 * max(abs(v), abs(n)) for n in shown)]
 
 
+def answers(design: dict[str, Any] | None, protocol: dict[str, Any] | None) -> list[float]:
+    """The hidden values (:func:`hidden_values`) taken out of the topic's own text where code is written: a check's
+    expected value or tolerance and a worked example's output. A number a worked example is computed AT is a setting, and
+    one significant digit (2, 0.1, 100) names no answer: taken out, either leaves a hole where the topic fixes the study."""
+    protocol = protocol if isinstance(protocol, dict) else {}
+    from . import equation_tests as _equation_tests
+
+    rows = _equation_tests.example_rows(protocol)
+    inputs = [float(v) for row in rows for v in (row.get("inputs") or {}).values()
+              if isinstance(v, (int, float)) and not isinstance(v, bool)]
+    return [v for v in hidden_values(design, protocol)
+            if len(f"{abs(v):.12g}".split("e")[0].replace(".", "").strip("0")) > 1 and not _pairs.equals_one_of(v, inputs)]
+
+
 def _owned_values(oracle: dict[str, Any]) -> list[float]:
     """The values a check entry owns and hides: its expected value, tolerance and the result of its ``expected_formula``."""
     from . import oracle_forms as _forms

@@ -2545,6 +2545,7 @@ class CodeStageMixin:
         plan_dict = protocol if isinstance(protocol, dict) else None
         calls = _code_review.reading_calls(code, design, plan_dict, open_items=_audit_open.for_code(self.quest_root), reqs=reqs)
         topic = " ".join(str(state.get("topic") or self.config.topic or "").split())
+        topic = "\n\n".join(t for t in (topic, self._study_text()) if t)
         values = _pairs.plan_values(plan_dict)  # taken out of FI's own small-run text
         shown_values = _code_review.reportable_values(design, plan_dict)  # taken out of what the reader writes
         # What each request is given, from FI's own record: the files and line ranges, the plan's sections, a line cut.
@@ -2814,7 +2815,7 @@ class CodeStageMixin:
             keeps=lambda old, new, rel: (
                 _code_review.repair_problem(old, new, rel, equations=ids, package=package)
                 or _grid_keys.rejects({rel: old}, {rel: new}, *self._static_inputs(state))),
-            prompts=self._prompts, topic=_pairs.scrub(self._topic_block(), values) or "(not stated)",
+            prompts=self._prompts, topic=self._topic_block() or "(not stated)",
             equations=_code_review.equations_view(protocol if isinstance(protocol, dict) else None, values),
             scrub=lambda text: _pairs.scrub(text, values), log=self._log, package=package,
             other=(reader if same is False else ""), code_model=self._model_for_node("implement") or self.config.provider.model or "",

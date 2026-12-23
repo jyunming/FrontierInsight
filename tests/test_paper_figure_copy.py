@@ -67,8 +67,16 @@ def _legend(leg):
         out.append([t.get_text(), colour, size, shape])
     return out
 
+def _box(fig, leg):
+    # Where a legend is drawn, as shares of the canvas.
+    box = leg.get_window_extent()
+    return [round(float(v), 3) for v in (box.x0 / fig.bbox.width, box.y0 / fig.bbox.height,
+                                         box.x1 / fig.bbox.width, box.y1 / fig.bbox.height)]
+
 def _snap(fig):
     axes = []
+    boxes = [_box(fig, leg) for leg in [*fig.legends, *(ax.get_legend() for ax in fig.get_axes())]
+             if leg is not None and leg.get_visible()]
     legends = [e for leg in fig.legends for e in _legend(leg)]
     for ax in fig.get_axes():
         legends += _legend(ax.get_legend())
@@ -86,7 +94,7 @@ def _snap(fig):
             "texts": [t.get_text() for t in ax.texts],
             "ticks": sorted({round(float(t.get_fontsize()), 2) for t in ax.xaxis.get_ticklabels()}),
         })
-    return {"axes": axes, "legend": sorted(legends), "size": [float(v) for v in fig.get_size_inches()]}
+    return {"axes": axes, "legend": sorted(legends), "legend_boxes": boxes, "size": [float(v) for v in fig.get_size_inches()]}
 
 _print = backend_bases.FigureCanvasBase.print_figure
 
@@ -158,6 +166,49 @@ for i, ax in enumerate(axes):
     ax.set_ylim(0, 1)
     ax.legend(loc='center')
 fig.savefig('figures/three.png')
+finish(fig)
+""",
+    "legends_under_panels": """
+fig, axes = plt.subplots(1, 3, figsize=(16, 6), sharey=True)
+x = np.linspace(0, 1, 20)
+names = [['clay soil', 'silt soil', 'sand soil', 'peat soil', 'not measured'], ['clay soil', 'silt soil', 'sand soil', 'peat soil', 'not measured'], ['clay soil', 'not measured']]
+for ax, group in zip(axes, names):
+    for k, name in enumerate(group):
+        mark = name == 'not measured'
+        ax.plot(x, k + x, color='0.3' if mark else f'C{k}', marker='x' if mark else 'o', label=name)
+    ax.set_xlabel('depth (m)')
+    ax.legend(loc='upper center', bbox_to_anchor=(0.5, -0.18), ncol=2)
+fig.subplots_adjust(bottom=0.35)
+fig.savefig('figures/under.png')
+finish(fig)
+""",
+    # The third panel draws another series as the first panels draw theirs: one key for both would name it wrongly.
+    "legends_under_panels_look_shared": """
+fig, axes = plt.subplots(1, 3, figsize=(16, 6), sharey=True)
+x = np.linspace(0, 1, 20)
+names = [['clay soil', 'silt soil', 'sand soil', 'peat soil', 'not measured'], ['clay soil', 'silt soil', 'sand soil', 'peat soil', 'not measured'], ['loam field', 'not measured']]
+for ax, group in zip(axes, names):
+    for k, name in enumerate(group):
+        mark = name == 'not measured'
+        ax.plot(x, k + x, color='0.3' if mark else f'C{k}', marker='x' if mark else 'o', label=name)
+    ax.set_xlabel('depth (m)')
+    ax.legend(loc='upper center', bbox_to_anchor=(0.5, -0.18), ncol=2)
+fig.subplots_adjust(bottom=0.35)
+fig.savefig('figures/under.png')
+finish(fig)
+""",
+    # The middle panel has no legend: the two beside it still have a third of the copy each, not half.
+    "legends_under_outer_panels": """
+fig, axes = plt.subplots(1, 3, figsize=(16, 6), sharey=True)
+x = np.linspace(0, 1, 20)
+for i, ax in enumerate(axes):
+    for k, name in enumerate(['clay soil', 'silt soil', 'sand soil', 'peat soil']):
+        ax.plot(x, k + x, color=f'C{k + i}', marker='o', label=name)
+    ax.set_xlabel('depth (m)')
+    if i != 1:
+        ax.legend(loc='upper center', bbox_to_anchor=(0.5, -0.18), ncol=2)
+fig.subplots_adjust(bottom=0.35)
+fig.savefig('figures/outer.png')
 finish(fig)
 """,
     "dup_label_one_legend": """
@@ -342,6 +393,33 @@ def test_one_legend_for_the_figure_leaves_no_panel_with_its_own_copy(tmp_path_fa
     names = [str(entry) for entry in paper["legend"]]
     assert sum("wet soil" in n for n in names) == 1 and sum("dry soil" in n for n in names) == 1
     assert sum("wet soil" in str(entry) for entry in slide["legend"]) == 3
+
+
+def _apart(boxes: list) -> bool:
+    return all(a[2] <= b[0] or b[2] <= a[0] or a[3] <= b[1] or b[3] <= a[1]
+               for i, a in enumerate(boxes) for b in boxes[i + 1:])
+
+
+def test_legends_set_under_panels_side_by_side_are_one_in_the_copy(tmp_path_factory: pytest.TempPathFactory) -> None:
+    slide, paper = _slide_and_paper(_case(tmp_path_factory, "legends_under_panels", True))
+    assert len(slide["legend_boxes"]) == 3 and len(paper["legend_boxes"]) == 1
+    assert len(paper["legend"]) == 5
+    x0, y0, x1, y1 = paper["legend_boxes"][0]
+    assert x0 >= -0.01 and x1 <= 1.01 and y0 >= -0.01, "the legend is inside the copy"
+
+
+def test_a_look_two_panels_name_differently_keeps_each_panels_legend(tmp_path_factory: pytest.TempPathFactory) -> None:
+    slide, paper = _slide_and_paper(_case(tmp_path_factory, "legends_under_panels_look_shared", True))
+    assert paper["legend"] == slide["legend"]
+    assert len(paper["legend_boxes"]) == 3 and _apart(paper["legend_boxes"])
+    assert all(b[0] >= -0.02 and b[2] <= 1.02 and b[1] >= -0.01 for b in paper["legend_boxes"])
+
+
+def test_two_legends_with_a_panel_between_them_stay_under_their_own_panels(tmp_path_factory: pytest.TempPathFactory) -> None:
+    _slide, paper = _slide_and_paper(_case(tmp_path_factory, "legends_under_outer_panels", True))
+    boxes = sorted(paper["legend_boxes"])
+    assert len(boxes) == 2 and boxes[0][0] >= -0.02 and boxes[1][2] <= 1.02
+    assert all(b[2] - b[0] <= 0.36 for b in boxes)
 
 
 def _paper_info(run: dict) -> dict:
