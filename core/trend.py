@@ -182,6 +182,17 @@ def _reached(rec: _pv.Records, metric: str, where: dict[str, Pick], scope: dict[
 
 
 def _change(rec: _pv.Records, metric: str, a: _Point, b: _Point) -> _Change:
+    """:func:`_change_of_means`, its interval widened to the two sides each end's trials gave the value between
+    (core/trial_table.py ``with_sides``): a change no larger than those gaps is not shown, however little the trials spread."""
+    ch = _change_of_means(rec, metric, a, b)
+    (a_below, a_above), (b_below, b_above) = _pv._sides(a.cells, metric), _pv._sides(b.cells, metric)
+    down, up = b_below + a_above, b_above + a_below
+    if not (down or up) or ch.lower is None or ch.upper is None:
+        return ch
+    return _Change(ch.diff, ch.lower - down, ch.upper + up, f"{ch.how}, {_tt.TO_SIDES}", note=ch.note)
+
+
+def _change_of_means(rec: _pv.Records, metric: str, a: _Point, b: _Point) -> _Change:
     """``b`` minus ``a``: paired by random draw when the two settings ran on the same draws, else two independent samples."""
     da, db = _pv._draw_values(rec, a.cells, metric), _pv._draw_values(rec, b.cells, metric)
     common = [k for k in da if k in db]
@@ -213,7 +224,9 @@ def _change(rec: _pv.Records, metric: str, a: _Point, b: _Point) -> _Change:
 
 def _signed(ch: _Change) -> str:
     assert ch.lower is not None and ch.upper is not None
-    text = _pv.fmt(_pv.Measured(ch.diff, "interval", ch.lower, ch.upper, "", None, symmetric=True), "pm")
+    even = math.isclose(ch.upper - ch.diff, ch.diff - ch.lower, rel_tol=1e-6)
+    m = _pv.Measured(ch.diff, "interval", ch.lower, ch.upper, "", None, symmetric=even)
+    text = _pv.fmt(m, "pm") if even else f"{_pv.fmt(m, bare=True)} ({_pv.fmt(m, 'ci')})"
     return text if text.startswith("-") else "+" + text
 
 

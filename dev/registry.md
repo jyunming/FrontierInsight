@@ -503,6 +503,8 @@ same PR that adds, splits or renames one.
   `summaries` / `summary` (n, mean, SD, 0/1 flag with successes, index/constant flags, a digest of the values) are
   what the rows are computed from (`rows_of`, `interval`, `kept_values`), so a pooled or trimmed record gives the same
   numbers; each row carries its `cell`, and `settings(rows)` gives each label's settings to the provenance check.
+  `with_sides` puts on a result how far its trials' own `<name>_low` / `<name>_high` lie from it (a threshold located between two
+  steps of a scan); `widened` adds that to every interval, `core/trend.py::_change` to a change between settings.
 - `core/controls.py` — the study's own controls (`protocol.controls`: `name`, `setting` (a selector over the grid's
   settings), `quantity` (a declared result), `expected`, `tolerance`, `tolerance_mode`). `entry_fault` / `normalize`
   (called in `plan.protocol_fault`; `plan._repair_protocol` leaves out one entry that cannot be judged, with a note,

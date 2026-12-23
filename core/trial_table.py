@@ -61,7 +61,7 @@ def _record(quest_root: Path) -> list[dict[str, Any]]:
     from . import refinement_check as _refine
 
     # the numerical error FI measured at finer numerical settings, which an interval narrower than it is widened by
-    out = _refine.with_numerical_error(out, _refine.numerical_errors(quest_root))
+    out = with_sides(_refine.with_numerical_error(out, _refine.numerical_errors(quest_root)))
     if not gone:
         return out
     # FI's own record (raw/trials.json) is unchanged; what the writer and the reader are shown has no left-out quantity.
@@ -189,33 +189,89 @@ def summaries(cells: list[dict[str, Any]], proportions: Any = (), results: Any =
     return out
 
 
+#: A trial that finds the value of a setting where its answer changes returns the two values it lies between under these names
+#: beside its own (agents/implement_body.md): ``<name>_low`` and ``<name>_high``.
+SIDES = ("_low", "_high")
+
+#: What the method of an interval says when it was widened by them.
+TO_SIDES = "widened to the two sides each trial gives the value between"
+
+
+def _aligned(metric: Any) -> dict[Any, float]:
+    """A metric's finite values by trial number (by position in a record without the trial numbers)."""
+    raw = metric.get("values") if isinstance(metric, dict) else None
+    if not isinstance(raw, (list, tuple)):
+        return {}
+    trials = metric.get("trials")
+    keys = trials if isinstance(trials, (list, tuple)) and len(trials) == len(raw) else range(len(raw))
+    return {k: float(v) for k, v in zip(keys, raw)
+            if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(float(v))}
+
+
+def with_sides(cells: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """``cells`` with each result whose trials also returned the two sides it lies between (:data:`SIDES`) carrying how far
+    they are from it, ``sides``: the mean distance below and above. The spread between trials says nothing of that
+    distance (a scan that stops at the same step in every trial has none), so every interval of the result is widened by it
+    (:func:`widened`). A result with a trial whose two sides are missing or do not hold the value carries none. The cells
+    themselves are not changed."""
+    out = []
+    for c in cells:
+        metrics = c.get("metrics") if isinstance(c, dict) else None
+        added = {}
+        for name, m in (metrics.items() if isinstance(metrics, dict) else ()):
+            low, high = (metrics.get(f"{name}{end}") for end in SIDES)
+            if not isinstance(m, dict) or low is None or high is None:
+                continue
+            values, lows, highs = _aligned(m), _aligned(low), _aligned(high)
+            if not values or not all(k in lows and k in highs and lows[k] <= v <= highs[k] for k, v in values.items()):
+                continue
+            below = math.fsum(v - lows[k] for k, v in values.items()) / len(values)
+            above = math.fsum(highs[k] - v for k, v in values.items()) / len(values)
+            if below > 0 or above > 0:
+                added[name] = {**m, "sides": (below, above)}
+        out.append({**c, "metrics": {**metrics, **added}} if added else c)
+    return out
+
+
+def sides(metric: Any) -> tuple[float, float]:
+    """How far below and above the result its two sides lie on average (:func:`with_sides`); ``(0.0, 0.0)`` without them."""
+    found = metric.get("sides") if isinstance(metric, dict) else None
+    return (float(found[0]), float(found[1])) if found else (0.0, 0.0)
+
+
 def numerical(metric: Any) -> dict[str, Any]:
-    """The numerical error FI's check measured for this result here (core/refinement_check.py ``with_numerical_error``),
-    as a summary carries it; ``{}`` when none was measured."""
+    """What widens this result's interval here beyond its spread, as a summary carries it: the two sides its trials gave
+    (:func:`with_sides`) and the numerical error FI's check measured (core/refinement_check.py ``with_numerical_error``);
+    ``{}`` when there is neither."""
+    given = {"sides": sides(metric)} if any(sides(metric)) else {}
     e = metric.get("numerical_error") if isinstance(metric, dict) else None
     if not isinstance(e, (int, float)) or isinstance(e, bool) or not math.isfinite(float(e)) or e <= 0:
-        return {}
-    return {"numerical_error": float(e), "numerical_error_measured": bool(metric.get("numerical_error_measured")),
+        return given
+    return {**given, "numerical_error": float(e), "numerical_error_measured": bool(metric.get("numerical_error_measured")),
             "numerical_error_settings": int(metric.get("numerical_error_settings") or 0),
             **({"limits": metric["limits"]} if metric.get("limits") else {})}
 
 
 def widened(mean: float, lower: float | None, upper: float | None, method: str,
             s: dict[str, Any]) -> tuple[float | None, float | None, str]:
-    """``(lower, upper, method)`` widened by the summary's numerical error (:func:`numerical`) on each side when that
-    error is larger than the interval's own half-width: an interval narrower than the error of the numerical settings
-    would claim a precision the result does not have. Unchanged otherwise."""
-    e = s.get("numerical_error")
-    if lower is None or upper is None or not isinstance(e, float) or e <= max(mean - lower, upper - mean):
+    """``(lower, upper, method)`` widened to the two sides the trials gave the value between (:func:`with_sides`), always,
+    and by the summary's numerical error (:func:`numerical`) on each side when that error is larger than the interval's own
+    half-width: an interval narrower than either would claim a precision the result does not have. Unchanged otherwise."""
+    if lower is None or upper is None:
         return lower, upper, method
-    from . import refinement_check as _refine
+    e, (below, above) = s.get("numerical_error"), s.get("sides") or (0.0, 0.0)
+    if isinstance(e, float) and e > max(mean - lower, upper - mean):
+        from . import refinement_check as _refine
 
-    where = ("" if s.get("numerical_error_measured") else
-             f"; that of the nearest of the {s.get('numerical_error_settings') or 'few'} settings it ran again")
+        where = ("" if s.get("numerical_error_measured") else
+                 f"; that of the nearest of the {s.get('numerical_error_settings') or 'few'} settings it ran again")
+        lower, upper, method = lower - e, upper + e, f"{method}, {_refine.WIDENED} ({e:.3g}{where})"
+    elif not (below or above):
+        return lower, upper, method
+    if below or above:
+        lower, upper, method = lower - below, upper + above, f"{method}, {TO_SIDES}"
     low, high = s.get("limits") or (None, None)  # a share or a modulus is not said to reach where it cannot be
-    lower, upper = lower - e, upper + e
-    return (lower if low is None else max(lower, min(low, mean)), upper if high is None else min(upper, max(high, mean)),
-            f"{method}, {_refine.WIDENED} ({e:.3g}{where})")
+    return (lower if low is None else max(lower, min(low, mean)), upper if high is None else min(upper, max(high, mean)), method)
 
 
 def interval(s: dict[str, Any]) -> tuple[float | None, float | None, str]:
@@ -324,13 +380,16 @@ def kept_values(summarised: list[dict[str, Any]], hide: Any = ()) -> list[str]:
     """The value names the table reports, in the order they first appear: not a trial index (the trial number of FI's
     record in every trial of every setting that gave values, :func:`_is_index`, and never a result the plan declares),
     not one number in every
-    trial of every setting (a constant; see :func:`_constant_everywhere`), and not a name in ``hide`` (the names a plan in
+    trial of every setting (a constant; see :func:`_constant_everywhere`; one whose trials gave the two sides it lies between
+    was found, not set, and is kept with them: :func:`with_sides`), and not a name in ``hide`` (the names a plan in
     the contract form lets a trial return that are not its results: :func:`core.skeleton.diagnostic_names`)."""
     hidden = set(hide)
     by_metric: dict[str, list[dict[str, Any]]] = {}
     for c in summarised:
         for name, s in c["metrics"].items():
             by_metric.setdefault(name, []).append(s)
+    # a value found between two sides, and the two sides themselves, which the paper names
+    found = {f"{n}{end}" for n, per_cell in by_metric.items() if any(s.get("sides") for s in per_cell) for end in ("", *SIDES)}
     out = []
     for name, per_cell in by_metric.items():
         if name in hidden:
@@ -339,7 +398,7 @@ def kept_values(summarised: list[dict[str, Any]], hide: Any = ()) -> list[str]:
         if not shown:  # no setting gave a number: kept only when the table can say why (not run / no finite value)
             if any(s.get("status") for s in per_cell):
                 out.append(name)
-        elif not all(s["index"] for s in shown) and not _constant_everywhere(shown):
+        elif not all(s["index"] for s in shown) and (name in found or not _constant_everywhere(shown)):
             out.append(name)
     return out
 
