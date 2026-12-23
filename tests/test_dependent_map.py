@@ -277,3 +277,21 @@ def test_the_map_is_not_part_of_the_audited_design_and_a_new_ask_replaces_an_old
     answer = {"names": {"D1": {"answer": "not_reported"}, "D2": {"answer": "not_reported"}}}
     out = run(Fake([answer]), mapped)
     assert out.design["protocol"]["dependent_map"] == {ENTRY_PEAK: {"answer": "not_reported"}, ENTRY_TEMP: {"answer": "not_reported"}}
+
+
+def test_every_part_is_asked_with_the_whole_method_of_the_plan() -> None:
+    """What a result means stands at the end of the method: a question that showed only its start got a meaning made up
+    (a "good pond" by one of the plan's three limits)."""
+    d = design(ENTRY_NONE)
+    end = "A good pond has at most 40 algae, at least 5 mg of oxygen and a depth over 1 m."
+    d["method"] = "Each pond is sampled at ten places. " * 90 + end
+    fake = Fake([{"names": {"D1": {"answer": "not_reported"}}}])
+    prompts: list[str] = []
+
+    async def ask(prompt: str) -> str:
+        prompts.append(prompt)
+        return await fake(prompt)
+
+    asyncio.run(cp.ask_parts(d, ask, parse, TEMPL))
+    told = [p for p in prompts if "Each pond is sampled at ten places." in p]
+    assert len(told) >= 2 and all(end in p for p in told)

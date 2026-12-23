@@ -95,6 +95,12 @@ def _short(text: Any, n: int = 1800) -> str:
     return text if len(text) <= n else text[:n] + " ..."
 
 
+def _method(design: dict[str, Any]) -> str:
+    """The plan's own account of how the study measures, whole: what a result means (its conditions, its limits) stands
+    near the end of it, and a model shown only the start makes a meaning up."""
+    return _short(design.get("method"), 12000)
+
+
 def _settings_lines(p: dict[str, Any]) -> str:
     lines = []
     for key in ("grid", "in_each_run"):
@@ -141,14 +147,14 @@ def _formulas_prompt(templates: dict[str, string.Template], design: dict[str, An
     return templates["plan_formulas"].substitute(
         formulas="\n".join(f"- {i}: {rows.get(i, {}).get('formula')} ({why})" for i, why in faults.items()),
         known=", ".join(dict.fromkeys(known)) or "(nothing)", formula_language=_forms.ANALYSIS_FORMULA_LANGUAGE,
-        method=_short(design.get("method")), again=_problems_text(problems, last))
+        method=_method(design), again=_problems_text(problems, last))
 
 
 def _dependents_prompt(templates: dict[str, string.Template], design: dict[str, Any], entries: dict[str, str],
                        problems: list[str], last: str) -> str:
     p = design.get("protocol") or {}
     return templates["plan_dependents"].substitute(
-        method=_short(design.get("method")), settings=_settings_lines(p),
+        method=_method(design), settings=_settings_lines(p),
         results=_dependents.results_lines(p, _results_lines(p)), names=_dependents.names_lines(entries),
         again=_problems_text(problems, last))
 
@@ -317,7 +323,7 @@ def _figures_prompt(templates: dict[str, string.Template], design: dict[str, Any
         shows="\n".join([*lines, *(f"- {j}: {w} (the plan names it as returned for each setting; FI declares it if a figure shows it)"
                                    for j, w in _named_results(design).items())]) or "- (nothing)",
         settings=_settings_said(design, settings) or "(the study varies no setting)", max_panels=_contract.MAX_PANELS,
-        method=_short(design.get("method")), again=_problems_text(problems, last),
+        method=_method(design), again=_problems_text(problems, last),
         record="\n".join(_record_reads(design)), per_trial=", ".join(_per_trial(design)) or "(none)",
         references=_references_lines(design))
 
@@ -461,7 +467,7 @@ def _answers_prompt(templates: dict[str, string.Template], design: dict[str, Any
     eqs = ", ".join(sorted(_contract._model_equation_ids(design["protocol"]))) or "(none)"
     return templates["plan_answers"].substitute(
         quantities=quantities, statistics=", ".join(STATISTICS), shows="\n".join(lines) or "- (nothing)", equations=eqs, settings=settings or "- (none)",
-        method=_short(design.get("method")), again=_problems_text(problems, last))
+        method=_method(design), again=_problems_text(problems, last))
 
 
 def _worked_from(protocol: dict[str, Any], ident: str) -> list[str]:
@@ -1000,7 +1006,7 @@ def _prompt(part: str, templates: dict[str, string.Template], design: dict[str, 
             problems: list[str], last: str, derived: list[str], questions: dict[str, dict[str, str]] | None = None) -> str:
     p = design.get("protocol") or {}
     return templates[f"plan_{part}"].substitute(
-        method=_short(design.get("method")), settings=_settings_lines(p), results=_results_lines(p),
+        method=_method(design), settings=_settings_lines(p), results=_results_lines(p),
         names=_names_lines(names), equations=", ".join(sorted(_contract._model_equation_ids(p))) or "(none)",
         derived=", ".join(derived) or "(none)", again=_problems_text(problems, last),
         formula_language=_forms.EXPECTED_FORMULA_LANGUAGE, questions=_questions_lines(questions), titles=_extremes_text(p) + _titles_text(p),
