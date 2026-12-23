@@ -9,7 +9,7 @@ edit is kept only when every number the sample returns is the same (to nine digi
 by no more than :data:`ROUNDING` of how much that number varies over the sample and of the number itself,
 :func:`compare`; a speed-up must not
 change what the study measures) and the sample is faster by at least :data:`MIN_SAVING` and by more than the timing's own noise
-(:func:`fast_enough`), and then again in repeated timings of both versions, taken alternately, that do not overlap
+(:func:`fast_enough`), and then again in repeated timings of both versions, taken alternately, each new one below the old ones beside it
 (:func:`clearly_faster`). Nothing the code prints and no time the code reports is read: the harness times the calls.
 """
 
@@ -655,29 +655,36 @@ def fast_enough(before_s: float, after_s: float, noise_s: float = 0.0) -> bool:
 
 
 def clearly_faster(old_times: list[float], new_times: list[float]) -> bool:
-    """Whether repeated timings show the new version faster: EVERY timing of the new version is below EVERY timing of the old
-    one (the gain is larger than the spread of the repeats, so a change that does nothing, whose timings overlap the
-    old ones, is not kept), AND the medians differ by at least :data:`MIN_SAVING` of the old median. A busy machine slows
-    some runs, but the two versions alternate (:func:`alternate`), so it hits both. Needs at least two timings of each."""
+    """Whether timings made in turn (old, new, old, new..., :func:`alternate`) show the new version faster: EVERY timing of
+    the new version is below the timings of the old one made just before and just after it, AND the medians differ by at
+    least :data:`MIN_SAVING` of the old median. Only neighbours in time are compared, since the load of the machine changes
+    from one hour to the next: a new version that took 516 s between two runs of the old one at 809 and 894 s is faster,
+    though the old one took 476 s when the machine was idle. A change that does nothing has the order right about once in
+    thirty times by chance, and seldom the saving with it (once in 300 on the timings FI has recorded). Needs at least two timings of each."""
     if len(old_times) < 2 or len(new_times) < 2:
         return False
+    beside = all(new < old for k, new in enumerate(new_times) for old in old_times[k:k + 2])
     old_med, new_med = statistics.median(old_times), statistics.median(new_times)
-    return old_med > 0 and max(new_times) < min(old_times) and old_med - new_med >= MIN_SAVING * old_med
+    return old_med > 0 and beside and old_med - new_med >= MIN_SAVING * old_med
 
 
-async def alternate(time_old: Any, time_new: Any, pairs: int = CONFIRM_PAIRS) -> tuple[list[float], list[float], str]:
+async def alternate(time_old: Any, time_new: Any, pairs: int = CONFIRM_PAIRS,
+                    say: Any = None) -> tuple[list[float], list[float], str]:
     """Time the old and the new version ``pairs`` times each, alternating old, new, old, new... ``time_old`` and ``time_new``
     are async callables that put that version's code in place, run the sample once and return a :class:`Sample`. Returns
     ``(old times, new times, why)``; ``why`` is not empty when a run of the sample did not run (the timings so far are
-    then not enough to judge)."""
+    then not enough to judge). ``say``: told one line per timing, since they can take an hour together."""
     old_times: list[float] = []
     new_times: list[float] = []
+    total = 2 * max(1, int(pairs))
     for _ in range(max(1, int(pairs))):
-        for call, into in ((time_old, old_times), (time_new, new_times)):
+        for name, call, into in (("old", time_old, old_times), ("new", time_new, new_times)):
             sample = await call()
             if sample.failed or sample.seconds <= 0:
                 return old_times, new_times, sample.failed or "no time measured"
             into.append(sample.seconds)
+            if say is not None:
+                say(f"timing {len(old_times) + len(new_times)} of {total}: the {name} version took {sample.seconds:.1f} s")
     return old_times, new_times, ""
 
 
@@ -691,16 +698,16 @@ def can_afford_repeats(new_run_s: float, old_run_s: float, saves_on_study_s: flo
 async def confirm(root: Path, old_files: Any, new_files: Any, sample: Any, entry: dict[str, Any], after: Sample,
                   saves_on_study_s: float, *, before_s: float = 0.0, ignore: Any = frozenset(),
                   guards_touched: Any = None, unchanged: Sample | None = None,
-                  seen: Comparison | None = None) -> bool:
+                  seen: Comparison | None = None, say: Any = None) -> bool:
     """The second look at a change that looked faster at first (one timing of each version is not a measurement of speed):
     the old and the new code are timed alternately (:func:`alternate`; ``sample(1)`` runs the sample once) and the change
-    stays only when the timings do not overlap (:func:`clearly_faster`) and every run of the new code returns the same
+    stays only when each run of the new code beat the runs of the old one beside it (:func:`clearly_faster`) and every run of the new code returns the same
     numbers (:func:`compare`) as ``unchanged``, the unchanged code's sample, how much each number varies taken from it
     (its first run, ``after``, when none is given; ``ignore``: the numbers that differ between runs of the same code, see
     :func:`varying`). ``seen`` (the first comparison's :class:`Comparison`) takes the most numbers and the largest share at
     rounding level any repeat showed, so the record covers every comparison. Skipped (returns True) when the repeats would cost more than the change saves
     (:func:`can_afford_repeats`, on the wall time of a run of each version). ``guards_touched()`` lists the files FI judges the code by that
-    the runs changed (``outcome`` is then ``aborted``). Sets ``outcome`` and ``reason`` of ``entry`` when the change is not
+    the runs changed (``outcome`` is then ``aborted``). ``say`` is told one line per timing. Sets ``outcome`` and ``reason`` of ``entry`` when the change is not
     kept, and ``repeats_old`` / ``repeats_new`` when it was timed again. Leaves the new code in place."""
     from . import improve as _improve
 
@@ -726,7 +733,7 @@ async def confirm(root: Path, old_files: Any, new_files: Any, sample: Any, entry
         return out
 
     try:
-        old_t, new_t, why = await alternate(run_old, run_new)
+        old_t, new_t, why = await alternate(run_old, run_new, say=say)
     except BaseException:
         _improve.restore(root, old_files)  # whatever went wrong, the code is back to the version that was kept
         raise
@@ -744,7 +751,8 @@ async def confirm(root: Path, old_files: Any, new_files: Any, sample: Any, entry
         entry.update(outcome="not kept",
                      reason=f"not faster: timed again, old and new alternating, the old version took {min(old_t):.3f} to "
                             f"{max(old_t):.3f} s and the new one {min(new_t):.3f} to {max(new_t):.3f} s (the first look, "
-                            f"{after.seconds:.3f} s, was one timing); they overlap or differ by less than a tenth")
+                            f"{after.seconds:.3f} s, was one timing); a run of the new one was no faster than the old one's just before or after it, "
+                            "or the two differ by less than a tenth")
         return False
     return True
 

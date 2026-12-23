@@ -258,7 +258,7 @@ async def test_a_change_that_is_not_faster_is_put_back(fake_clock: None, tmp_pat
 SAME_SUM = "total = total + v * v"
 SAME = "    total = 0.0\n    for v in x:\n        " + SAME_SUM + "\n"
 #: The unchanged code's four timings (a busy machine: they spread by a tenth) and a change that does nothing, whose
-#: timings come from the same spread: its first look can pass by chance, its repeats overlap the old ones.
+#: timings come from the same spread: its first look can pass by chance, its repeats do not stay below the old ones beside them.
 BUSY_OLD = [1.0, 1.1, 0.95, 1.05]
 DO_NOTHING = [0.85, 1.0, 0.9, 1.05]
 REAL_GAIN = [0.70, 0.75, 0.68, 0.72]
@@ -269,8 +269,10 @@ def test_a_gain_inside_the_spread_of_the_repeats_is_not_a_gain_and_a_real_one_is
     assert sp.clearly_faster(BUSY_OLD, REAL_GAIN)
     # every new time under every old time, but the medians differ by less than a tenth: not kept
     assert not sp.clearly_faster([1.0, 1.02, 1.01, 1.03], [0.97, 0.98, 0.96, 0.99])
-    # the medians differ by a third, but one slow run of the new version is above the fastest old one: not kept
-    assert not sp.clearly_faster([1.0, 1.1, 1.05, 1.02], [0.6, 0.62, 0.61, 1.01])
+    # the medians differ by a third, but one run of the new version is slower than the old one's just before it: not kept
+    assert not sp.clearly_faster([1.0, 1.1, 1.05, 1.02], [0.6, 0.62, 0.61, 1.03])
+    # the machine got busy half way: each new run beats the old ones beside it, though the slowest new one is above the fastest old one
+    assert sp.clearly_faster([514.4, 475.6, 808.8, 893.7], [317.6, 384.4, 516.0, 444.3])
     # too few timings to judge
     assert not sp.clearly_faster([1.0], [0.5]) and not sp.clearly_faster([], [])
 
@@ -286,7 +288,9 @@ async def test_the_two_versions_are_timed_alternately_and_a_run_that_fails_ends_
             return sp.Sample(seconds=seconds[n - 1], failed="boom" if fail_at == n else "")
         return call
 
-    old_t, new_t, why = await sp.alternate(timer("old", BUSY_OLD), timer("new", REAL_GAIN), pairs=4)
+    said: list[str] = []
+    old_t, new_t, why = await sp.alternate(timer("old", BUSY_OLD), timer("new", REAL_GAIN), pairs=4, say=said.append)
+    assert len(said) == 8 and said[0].startswith("timing 1 of 8: the old version took") and "the new version" in said[-1]
     assert order == ["old", "new"] * 4 and old_t == BUSY_OLD and new_t == REAL_GAIN and why == ""
     order.clear()
     old_t, new_t, why = await sp.alternate(timer("old", BUSY_OLD), timer("new", REAL_GAIN, fail_at=2), pairs=4)
@@ -320,7 +324,8 @@ async def _one_round(engine: Engine, replace: str) -> dict[str, Any]:
 async def test_a_change_that_does_nothing_is_put_back_though_its_first_timing_looks_faster(
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """On a busy machine the first look (the least of two runs of each) can show a do-nothing change a tenth faster and
-    beyond the gap between two runs of the same code; the repeats, old and new alternating, show their timings overlap."""
+    beyond the gap between two runs of the same code; of the repeats, old and new alternating, one is not below the old
+    timings beside it."""
     engine = _engine(tmp_path, rounds=1)
     # first look: old 1.0 / 0.95 (two samples of the unchanged code, noise 0.05); new 0.85: a saving of 0.10 beyond the noise
     seen = _scripted(monkeypatch, engine, old=[1.0, 1.1, 1.05, 0.95] + BUSY_OLD, new=[0.85, 0.9] + DO_NOTHING)

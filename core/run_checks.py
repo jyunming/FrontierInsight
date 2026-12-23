@@ -4682,6 +4682,8 @@ class RunChecksMixin:
             _improve.restore(root, candidate)
             saved = _improve.guard_bytes(root)
             before_guard = _improve.guard_hashes(root)
+            log.info("[improve] Speed-up %d: %s FI runs its sample with the change (it took %.0f s without it).", used,
+                     " ".join(str(edit.why).split()).rstrip(" .")[:300] + ".", best["sample"].seconds)
             after = await sample()
             touched = _improve.changed(before_guard, _improve.guard_hashes(root))
             if touched:
@@ -4708,6 +4710,7 @@ class RunChecksMixin:
             elif not await _speed.confirm(root, best["files"], candidate, sample, entry, after,
                                           study_s(before_sample) - study_s(after), before_s=before_s,
                                           ignore=noisy, unchanged=first, seen=same,
+                                          say=lambda line: log.info("[improve] Speed-up %d looks faster; %s", used, line),
                                           guards_touched=lambda: _improve.changed(before_guard, _improve.guard_hashes(root))):
                 if entry.get("outcome") == "aborted":
                     _improve.put_back(root, saved)
