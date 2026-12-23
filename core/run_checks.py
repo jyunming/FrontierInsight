@@ -4196,7 +4196,7 @@ class RunChecksMixin:
             save=lambda: _code_review.save(self.quest_root, record),  # type: ignore[attr-defined]
             ask=ask, run_tests=run_tests, capture_tests=capture_tests, snapshot=snapshot, static=dict, keeps=lambda *a: "",
             prompts=self._prompts,  # type: ignore[attr-defined]
-            topic=_pairs.scrub(self._topic_block(), values) or "(not stated)",  # type: ignore[attr-defined]
+            topic=self._topic_block() or "(not stated)",  # type: ignore[attr-defined]
             equations=_code_review.equations_view(protocol, values), scrub=lambda text: _pairs.scrub(text, values),
             log=self._log, package=(self._package_in_use(state) or "") if state is not None else "")  # type: ignore[attr-defined]
         again = await _finding_repair.ask_again(env, issue, _finding_repair.target_file(issue, code), error)

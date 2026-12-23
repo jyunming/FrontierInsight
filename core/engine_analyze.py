@@ -1730,7 +1730,7 @@ class AnalyzeStageMixin:
             root=self.quest_root, code=copy_dir, record={"finding_calls": 0, "issues": {fid: scratch}}, save=lambda: None,
             ask=ask, run_tests=passes, snapshot=nothing, static=lambda: {},
             keeps=lambda old, new, r: _code_review.repair_problem(old, new, r, equations=ids, package=package),
-            prompts=self._prompts, topic=_pairs.scrub(self._topic_block(), values) or "(not stated)",
+            prompts=self._prompts, topic=self._topic_block() or "(not stated)",
             equations=_code_review.equations_view(protocol if isinstance(protocol, dict) else None, values),
             scrub=lambda text: _pairs.scrub(text, values), log=self._log, package=package)
         return await _finding_repair.repair_for_rerun(env, scratch, rel, problem)
@@ -1763,7 +1763,7 @@ class AnalyzeStageMixin:
         env = _finding_repair.Env(
             root=self.quest_root, code=code, record=record, save=lambda: _code_review.save(self.quest_root, record),
             ask=ask, run_tests=run_tests, capture_tests=capture_tests, snapshot=nothing, static=lambda: {}, keeps=lambda old, new, rel: "",
-            prompts=self._prompts, topic=_pairs.scrub(self._topic_block(), values) or "(not stated)",
+            prompts=self._prompts, topic=self._topic_block() or "(not stated)",
             equations=_code_review.equations_view(protocol if isinstance(protocol, dict) else None, values),
             scrub=lambda text: _pairs.scrub(text, values), log=self._log, package=self._package_in_use(state) or "")
         rel = _finding_repair.target_file(issue, code)

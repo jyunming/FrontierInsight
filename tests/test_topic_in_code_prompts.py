@@ -151,3 +151,39 @@ def test_the_size_cap_is_for_the_whole_block_formulas_included() -> None:
     assert len(shown) <= 3000
     assert "Formulas the topic states" in shown and "f0" in shown, "the formulas are kept first"
     assert "the rest of the topic is not shown" in shown
+
+
+def test_code_of_a_commissioned_study_is_written_from_its_scope_and_not_from_its_question_alone(tmp_path: Path) -> None:
+    from core import plan
+    from tests.test_commission import _commission, _engine
+
+    scope = ("three outlet diameters (12, 18 and 25 mm), one fill level of 40 cm; the lid is a ring of inner radius 0.88 m. "
+             "The drain time at the smallest outlet, 71.8 s in our own estimate, is a check.")
+    eng = _engine(tmp_path, _commission(tmp_path / "in", scope=scope))
+    eng.fi_dir.mkdir(parents=True, exist_ok=True)
+    design = {"hypothesis": "h", "study_type": "measure", "variables": {"independent": ["outlet"], "dependent": ["t"], "controls": []},
+              "method": "m", "expected_outcome": "e", "figures_planned": [], "dependencies": [],
+              "protocol": {"grid": {"outlet_mm": [12, 18, 25]},
+                           "oracles": [{"name": "smallest outlet", "kind": "special_case", "check": "the drain time", "expected": 71.8,
+                                        "tolerance": 0.1, "reference": "derivation: stated"}],
+                           "model": {"summary": "a draining tank", "equations": [
+                               {"id": "E1", "formula": "t = k*h", "role": "generates",
+                                "example": {"inputs": {"h": 40, "k": 2.35}, "expected": 94.0}}]}}}
+    plan.plan_path(eng.quest_root).parent.mkdir(parents=True, exist_ok=True)
+    plan.plan_path(eng.quest_root).write_text(plan.render(eng.config.topic, {"in_short": "s", "literature": [], "gap": "g"},
+                                                         plan.normalize_design(design)[0]), encoding="utf-8")
+    shown = eng._topic_block()
+    assert "How fast does a tank drain" in shown
+    assert "inner radius 0.88 m" in shown and "12, 18 and 25 mm" in shown, "a value the plan left out reaches the code"
+    assert "fill level of 40 cm" in shown, "a number a worked example is computed at is a setting, not an answer"
+    assert "the reference tank, half full, outlet open" in shown, "the setting a known value holds at"
+    assert "71.8" not in shown and "0.25" not in shown, "an answer of a check is not shown"
+
+
+def test_the_reader_of_a_commissioned_study_s_code_is_given_the_scope(tmp_path: Path) -> None:
+    from tests.test_commission import _commission, _engine
+
+    eng = _engine(tmp_path, _commission(tmp_path / "in", scope="a ring of inner radius 0.88 m"))
+    assert "inner radius 0.88 m" in eng._study_text() and "0.25" not in eng._study_text()
+    text = (Path(__file__).resolve().parent.parent / "agents" / "code_review.md").read_text(encoding="utf-8")
+    assert "also where the plan leaves it out" in text and "context only" not in text

@@ -327,6 +327,21 @@ def words_of(data: dict[str, Any]) -> str:
     return "\n".join(_strings({**{k: v for k, v in data.items() if k != "sources"}, "known_values": known}))
 
 
+def study_text(data: dict[str, Any], scrub: Any = None) -> str:
+    """What the commission fixes about how the study is done, for a request that writes or reads its code: the scope, and
+    the setting each known value holds at, without the value. The question alone names the parts of a study and gives
+    none of their values: code written from it and a plan that left one out had to assume it. ``scrub(text)`` takes the
+    answers of the plan's checks out of the scope; a setting a known value holds at is never one."""
+    scope = str(data.get("scope") or "").strip()
+    lines = ["The study's scope, as the person fixed it (its settings, its measures and their definitions hold for the code, "
+             "also where the plan leaves one out):", scrub(scope) if callable(scrub) else scope]
+    known = [kv for kv in data.get("known_values") or [] if isinstance(kv, dict) and str(kv.get("case") or "").strip()]
+    if known:
+        lines += ["", "The settings of the numbers FI checks the code against (FI keeps the numbers themselves):",
+                  *(f"- {kv.get('name')}: {' '.join(str(kv['case']).split())}" for kv in known)]
+    return "\n".join(lines)
+
+
 def staged_names(data: dict[str, Any]) -> dict[str, str]:
     """Each source file -> its name in inputs/papers/, from the file's words alone: numbered when two share one (case
     aside), and never a name the papers reader skips (``engine_base._ingest_user_dropped_papers``: a leading "." or
