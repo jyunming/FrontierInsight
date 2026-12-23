@@ -166,8 +166,8 @@ def _held(held: _Held, ident: str, label: str, degenerate: bool, at: dict[str, A
 
 def _asked_key(rec: Any, result: str, at: dict[str, Any]) -> str:
     """The key the table of asked results gives ``result`` at the setting ``at`` (:meth:`core.paper_values.Records.asked_key`:
-    one setting written two ways is one key, two settings the record keeps apart are two), so the items are the table's
-    rows; the setting as one text when the record has no such setting."""
+    one setting written two ways is one key, two settings the record keeps apart are two), so quantities the table answers
+    with one key are one item; the setting as one text when the record has no such setting."""
     if rec is not None and hasattr(rec, "asked_key") and result in rec.metrics():
         key = rec.asked_key(result, at)
         if key is not None:

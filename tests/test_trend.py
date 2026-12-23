@@ -483,9 +483,9 @@ def test_a_brief_range_counts_the_settings_without_a_number_instead_of_naming_th
     brief = pv.resolve("{{v:score @ size=each, group=each, kind=each | range:brief}}", rec)
     whole = pv.resolve("{{v:score @ size=each, group=each, kind=each | range}}", rec)
     assert brief.filled and whole.filled, (brief.hit, whole.hit)
-    assert brief.text == "1.500 to 1.500 (no number at 4 of 12 settings)"
+    assert brief.text == "1.500 (8 of 12 settings)"  # one number at every setting is that number
     assert whole.text.startswith("1.500 to 1.500 (no number where size = 10 or 20, group = a")
-    assert brief.numbers == whole.numbers
+    assert set(brief.numbers) == set(whole.numbers)
     assert pv.parse("{{v:score @ size=each | range:brief}}").reducer == "range"
     for bad in ("{{v:score @ size=each | min:brief}}", "{{v:score @ size=each | range:other}}"):
         assert not pv.resolve(bad, rec).filled

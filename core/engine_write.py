@@ -481,9 +481,9 @@ class WriteStageMixin:
         try:
             rec = self._paper_records(state)
             protocol = self._protocol_block(state)
-            asked = goal_coverage.asked_answers(_disclosure._read_json(self.fi_dir / _topic_req.FILE), protocol,
-                                                rec.fillable()) if rec is not None else []
-            text = _asked_results.table(rec, asked, protocol)
+            req = _disclosure._read_json(self.fi_dir / _topic_req.FILE)
+            asked = goal_coverage.asked_answers(req, protocol, rec.fillable()) if rec is not None else []
+            text = _asked_results.table(rec, asked, protocol, list(_topic_req.compared_axes(req, {}, protocol)))
             if text:
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text(text + "\n", encoding="utf-8")
