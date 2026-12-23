@@ -527,6 +527,37 @@ def sub_studies_without(subs: Any, names: Any) -> list[dict[str, Any]]:
     return out
 
 
+def parts_at_the_value_they_had(old: dict[str, Any], new: dict[str, Any]) -> tuple[Any, list[str]]:
+    """``(sub_studies, said)``: the parts of ``new`` with the value the study ran them at written out, for each setting that
+    had ONE value in the plan ``old`` (which no part had to say) and has more in ``new``: a part that neither varies nor
+    holds it stays at the value it had. Only what the plan already said: nothing is filled when that value left the
+    setting, or for a setting the plan gave several values or did not have. ``said``: one sentence per setting filled."""
+    subs, before, after = new.get("sub_studies", old.get("sub_studies")), old.get("grid"), new.get("grid", old.get("grid"))
+    if not (isinstance(subs, list) and isinstance(before, dict) and isinstance(after, dict)):
+        return subs, []
+    had: dict[str, Any] = {}
+    for axis, values in before.items():
+        one, now = values if isinstance(values, list) else [values], after.get(axis)
+        if len(one) == 1 and isinstance(now, list) and len(now) > 1 and any(v == one[0] for v in now):
+            had[str(axis)] = one[0]
+    out: list[Any] = []
+    filled: dict[str, list[str]] = {}
+    for number, sub in enumerate(subs, start=1):
+        vary, hold = (sub.get("vary"), sub.get("hold")) if isinstance(sub, dict) else (None, None)
+        if isinstance(vary, list) and (hold is None or isinstance(hold, dict)):
+            says = {str(a).strip() for a in [*vary, *(hold or {})]}
+            add = {axis: value for axis, value in had.items() if axis.strip() not in says}
+            if add:
+                sub = {**sub, "hold": {**(hold or {}), **add}}
+                for axis in add:
+                    filled.setdefault(axis, []).append(f"`{sub['name']}`" if sub.get("name") else f"entry {number}")
+        out.append(sub)
+    if not filled:
+        return subs, []
+    return out, [f"`{axis}` stays at {had[axis]!r}, its one value in the plan, in the parts that did not say it: "
+                 f"{', '.join(names)}" for axis, names in filled.items()]
+
+
 def audit_scan_division(old: Any, new: Any, where: str = "protocol") -> tuple[dict[str, Any], str | None, list[str]]:
     """``(container, why, refused)``: ``new`` (the settings container an audit rewrote: ``protocol``, or the search block
     ``protocol.optimisation``, named by ``where``) with the settings to compare (``grid``) and the parts of the study
@@ -539,10 +570,12 @@ def audit_scan_division(old: Any, new: Any, where: str = "protocol") -> tuple[di
     * The audit changed the parts: they must read against the settings it wrote. An entry that does not read is left to the
       caller's entry-by-entry repair as long as the entries that do read cover the settings; when none reads, or the rest
       cannot stand, the change to the parts and to the settings is refused.
+    * The audit gave a setting that had one value more of them: a part that does not say its value stays at the one it had
+      (:func:`parts_at_the_value_they_had`).
 
     On a refusal both are put back as the plan had them, ``why`` says plainly what could not be read and ``refused`` names
     the keys the audit had changed (``grid``, ``sub_studies``). Otherwise ``why`` is ``None``, ``refused`` empty and
-    ``new`` is returned as it was."""
+    ``new`` is returned as it was, but for the values written out above."""
     old = old if isinstance(old, dict) else {}
     if not isinstance(new, dict):
         return old, None, []
@@ -552,6 +585,10 @@ def audit_scan_division(old: Any, new: Any, where: str = "protocol") -> tuple[di
     subs_changed = new_subs != old.get("sub_studies")
     if not (grid_changed or subs_changed) or not isinstance(new_subs, list) or not new_subs:
         return new, None, []  # nothing changed, or no parts to keep with the settings
+    said_subs, filled = parts_at_the_value_they_had(old, new)
+    if filled:
+        new_subs = said_subs
+        new = {**new, "sub_studies": said_subs}
     inside = new.get("in_each_run", old.get("in_each_run"))
     grid = ({str(a): (v if isinstance(v, list) else [v]) for a, v in new_grid.items()}
             if isinstance(new_grid, dict) else new_grid)
@@ -576,8 +613,8 @@ def audit_scan_division(old: Any, new: Any, where: str = "protocol") -> tuple[di
         what = (f"the audit's change to the settings (`{where}.grid`) and to the parts of the study (`{where}.sub_studies`) "
                 f"are made together or not at all, and together they cannot be read: {why}")
     elif grid_changed:
-        what = (f"the audit's change to the settings (`{where}.grid`) would leave parts of the plan (`{where}.sub_studies`) "
-                f"without their settings, and the parts would be lost: {why}; settings and parts are changed together")
+        what = (f"the audit's change to the settings (`{where}.grid`) does not read with the parts of the plan "
+                f"(`{where}.sub_studies`): {why}; settings and parts are changed together")
     else:
         what = (f"the parts of the study the audit wrote (`{where}.sub_studies`) cannot be read against the plan's "
                 f"settings (`{where}.grid`): {why}")
