@@ -804,7 +804,10 @@ def _trial_checks_summary(q: _Quest) -> dict[str, Any] | None:
         lines.append(f"no trial failed in the {_int(rec.get('settings'))} setting(s)")
     for x in [*quantities, *consistency]:
         disclosed = rec.get("action") == "disclose" and x.get("fault") and x.get("kind") in ("coverage", "se_ratio")
-        state = ("measured not to match the trials, and the repairs did not remove it: the study went on and the paper "
+        aside = rec.get("action") == "set_aside" and x.get("fault")
+        state = ("not matched over the study; it only serves to check the code and passes its "
+                 "own known-answer checks, so the study went on without it and the paper says so" if aside else
+                 "measured not to match the trials, and the repairs did not remove it: the study went on and the paper "
                  "says at which settings; " + ("the interval reported there is" if x.get("kind") == "coverage" else
                                                "the standard error reported there, and any interval formed from it, is")
                  + " not presented as valid"

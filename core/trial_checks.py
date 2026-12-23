@@ -67,6 +67,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -1249,12 +1250,79 @@ def calibration_directive(faults: list[Quantity]) -> str:
 
 # ---- what FI does with them --------------------------------------------------------------------------------------------
 
-OK, REPAIR, STOP, LEAVE_OUT, DISCLOSE = "ok", "repair", "stop", "leave_out", "disclose"
+OK, REPAIR, STOP, LEAVE_OUT, DISCLOSE, SET_ASIDE = "ok", "repair", "stop", "leave_out", "disclose", "set_aside"
 #: The kinds of reported uncertainty whose disagreement with the trials, once the repairs are spent, is a measured property
 #: of the estimator rather than a code fault FI can name, and only while the error is right over all settings together (the
 #: pooled measure is inside its range): the quest goes on and the paper says, setting by setting, where it was measured. (``multiplier``: the code does not use the multiplier the plan fixes, a fault; ``missing``, ``bias`` and
-#: ``no_estimate`` concern the estimate itself: those still stop.)
+#: ``no_estimate`` concern the estimate itself: those still stop, unless the study can go on without the estimate,
+#: :func:`set_aside_names`.)
 DISCLOSABLE = ("coverage", "se_ratio")
+
+
+#: The parts of a protocol that may name an estimate without using its value for a result: how it is written, the checks of the
+#: code, which part of the system carries it, and the plan's own list of what it measures.
+_NOT_A_USE = ("labels", "oracles", "controls", "criteria", "system", "dependent_map")
+
+
+def set_aside_names(faults: list[Quantity], protocol: dict[str, Any] | None, record: Any) -> list[str]:
+    """The trial values of the estimates the ``faults`` are about, when the study can go on without them; else empty. Such an
+    estimate only serves to check the code: the plan's map of what the topic asks (``topic_map``) names a declared result, the
+    estimate is not the first thing the plan says it measures, and nothing in the protocol uses it (any other metric, worked-out
+    result, comparison, definition, search or map entry that names it, and any part FI does not know, counts as a use). The code
+    is then shown right where the estimate's true value is known: the plan has at least one known-answer check that reads the
+    estimate, and FI measured every one of them met (``record``, ``needs/ORACLE_CHECK.json``). What is off is where the true
+    value holds, or the error reported for it. Without all of this, or for a value the trials do not return or an interval that
+    is not the plan's: empty, and the study is repaired or stops as before."""
+    from . import oracle_check as _oracle
+
+    protocol = protocol if isinstance(protocol, dict) else {}
+    specs = {str(s["id"]): s for s in _metric_spec.declared(protocol) if s.get("id")}
+    asked = {str(m.get("by") or "").split(":", 1)[-1].strip() for m in protocol.get("topic_map") or [] if isinstance(m, dict)}
+    if not faults or not asked & set(specs):
+        return []
+    met = {str(j.get("name")): j.get("passed_by_engine") is True and not j.get("flagged_by_reader")
+           for j in _oracle.last_judged(record)}
+
+    def named(value: Any, names: list[str]) -> bool:
+        text = json.dumps(value, default=str, ensure_ascii=False)
+        return any(re.search(rf"(?<!\w){re.escape(n)}(?!\w)", text) for n in names)
+
+    out: list[str] = []
+    for q in faults:
+        mine = [s for s in specs.values() if (kv := s.get("known_value")) and q.kind in ("no_estimate", "coverage", "se_ratio", "bias")
+                and set(q.names) <= {kv.get("estimate"), kv.get("standard_error"), kv.get("variance"), *(kv.get("interval") or [])}]
+        if not mine:
+            return []
+        for spec in mine:
+            kv, ident = spec["known_value"], str(spec["id"])
+            names = [str(n) for n in dict.fromkeys([ident, kv.get("estimate"), kv.get("standard_error"), kv.get("variance"),
+                                                    *(kv.get("interval") or [])]) if n]
+            checks = [str(o.get("name")) for o in protocol.get("oracles") or [] if isinstance(o, dict)
+                      and named(o.get("measure"), [ident, str(kv.get("estimate"))])]
+            if not checks or not all(met.get(c) for c in checks):
+                return []
+            measured = protocol.get("dependent_map")
+            uses = {k: v for k, v in protocol.items() if k not in (*_NOT_A_USE, "metrics", "definitions")}
+            uses["metrics"] = [m for m in protocol.get("metrics") or [] if not (isinstance(m, dict) and m.get("id") == ident)]
+            uses["definitions"] = [d for d in protocol.get("definitions") or [] if not (isinstance(d, dict) and d.get("metric") == ident)]
+            uses["measured first"] = next(iter(measured.items()), None) if isinstance(measured, dict) else measured
+            if named(uses, names):
+                return []
+            out += names
+    return list(dict.fromkeys(out))
+
+
+def set_aside(quest_root: Path | str) -> dict[str, str]:
+    """``{trial value: why}`` for the estimates the last run went on without (:func:`set_aside_names`), from its record. The why
+    completes "it is not reported: ..."."""
+    rec = read_record(quest_root)
+    names = [str(n) for n in rec.get("set_aside") or []] if rec.get("action") == SET_ASIDE else []
+    off = {s.get("key") for q in (rec.get("calibration") or {}).get("quantities") or [] if isinstance(q, dict) and q.get("fault")
+           and q.get("kind") != "no_estimate" for s in q.get("settings") or [] if isinstance(s, dict) and s.get("gross")}
+    why = "it only serves to check the simulation against a known value; it agrees with it in the known-answer checks, but " + (
+        f"not at {len(off)} of the study's {int(rec.get('settings') or 0)} settings" if off else
+        "many runs of the study give no value for it") if names else ""
+    return dict.fromkeys(names, why)
 
 
 def of_settings(cell: dict[str, Any], keys: set[str]) -> bool:
@@ -1272,12 +1340,15 @@ class Verdict:
     numbers are left out of what the analysis is given, ``left_out``) or :data:`DISCLOSE` (the repairs are spent and the only
     fault standing is a reported standard error or interval measured not to match the trials at some settings only (right over all
     of them together), at the settings the record's
-    quantities mark ``gross``: the quest goes on, and the paper and the quality report say where)."""
+    quantities mark ``gross``: the quest goes on, and the paper and the quality report say where) or :data:`SET_ASIDE` (every
+    fault is about an estimate that only serves to check the code and passes its own known-answer
+    checks, :func:`set_aside_names`: the quest goes on without it, ``set_aside``, and the paper says so)."""
 
     fails: list[SettingFailures]
     calibration: Calibration
     action: str = OK
     left_out: list[str] = field(default_factory=list)
+    set_aside: list[str] = field(default_factory=list)
     directive: str = ""
     say: str = ""
     tried: list[str] = field(default_factory=list)
@@ -1289,6 +1360,7 @@ class Verdict:
 
     def record(self) -> dict[str, Any]:
         return {**summary(self.fails, self.calibration), "action": self.action, "left_out_settings": list(self.left_out),
+                **({"set_aside": list(self.set_aside)} if self.set_aside else {}),
                 "undefined": [u.as_dict() for u in self.undefined], **({"say": self.say} if self.say else {})}
 
 
@@ -1342,9 +1414,17 @@ def judge(cells: list[dict[str, Any]], protocol: dict[str, Any] | None = None, t
         # Only when the error is right over all the settings together: the check's own pooled measure, at the same range and
         # sampling-error rule as per setting, is inside its accepted range for every such quantity. A pooled measure that is
         # itself outside it (a fault everywhere, or a fault wide enough to move the whole) still stops.
-        if (out.action == STOP and cal.faults and not bad
+        if (cal.faults and not bad
                 and all(q.kind in DISCLOSABLE and q.pooled is not None and not q.pooled.gross for q in cal.faults)):
-            out.action = DISCLOSE
+            out.action = DISCLOSE if out.action == STOP else out.action
+        elif cal.faults and not bad and quest_root is not None:
+            # Judged before a repair too: a repair of a number the study does not report would run the whole study again.
+            out.set_aside = set_aside_names(cal.faults, protocol, _oracle_record(quest_root))
+            if out.set_aside:
+                out.action, out.directive = SET_ASIDE, ""
+                # What is held back is said once, as held back: not again with the counts of its trials.
+                cal.counted_as_misses = [q for q in cal.counted_as_misses if not set(q.names) <= set(out.set_aside)]
+                out.undefined = [u for u in out.undefined if u.metric not in out.set_aside]
         return out
     # Where the plan declares a true value, settings are left out only when what remains is shown sound: every remaining
     # setting's intervals and standard errors were judged against the truth (and passed, else there was a fault above).
@@ -1492,6 +1572,14 @@ def record_not_run(quest_root: Path | str, mode: str) -> None:
     """Record that the last run's trials were not FI's to check (``mode`` is a key of :data:`NOT_RUN`): the paper's
     required items and the quality report say so, instead of saying nothing."""
     write_record(quest_root, {"not_run": mode})
+
+
+def _oracle_record(quest_root: Path | str) -> Any:
+    """FI's record of the plan's known-answer checks, or ``None``."""
+    try:
+        return json.loads((Path(quest_root) / "needs" / "ORACLE_CHECK.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
 
 
 def read_record(quest_root: Path | str) -> dict[str, Any]:

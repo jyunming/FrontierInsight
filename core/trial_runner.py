@@ -2654,7 +2654,8 @@ class TrialsRunner:
         intervals and standard errors against the true values. A fault is sent back like a failed run of the simulation (the
         directive at the end of its stderr) while a repair is left; once they are spent, a fault in some settings leaves
         them out of what the analysis reads, a reported standard error or interval still measured not to match the trials goes on
-        and is disclosed (``DISCLOSE``), and any other fault is a failed run the engine stops on. ``None`` to go on."""
+        and is disclosed (``DISCLOSE``), and any other fault is a failed run the engine stops on. An estimate that only serves to check the code is left out at
+        once, with no repair (``SET_ASIDE``). ``None`` to go on."""
         from core.execution import ExecutionResult
 
         from . import trial_checks as _checks
@@ -2676,14 +2677,16 @@ class TrialsRunner:
         verdict = _checks.judge(cells, protocol, thresholds or None, reasons, repairs_left=bool(left),
                                 quest_root=self.quest_root, level_rule=level_rule)
         kept = _checks.write_record(self.quest_root, verdict.record())
-        if verdict.action == _checks.DISCLOSE and not (kept and _checks.withheld_values(self.quest_root)):
+        if (verdict.action == _checks.DISCLOSE and not (kept and _checks.withheld_values(self.quest_root))) or (
+                verdict.action == _checks.SET_ASIDE and not (kept and _checks.set_aside(self.quest_root))):
             # The columns FI keeps back are read from this record: without it nothing would be kept back, so it is a stop.
             verdict.action = _checks.STOP
             verdict.say = ("FI measured a reported standard error or interval that does not match the trials and could not "
                            "keep its record of which settings it is (.fi/trial_checks.json could not be written or read back), "
                            "so it could not keep that error and interval from the analysis")
             verdict.tried = [*verdict.tried, "tried to write and read back the record of the disclosure; it failed"]
-        if (verdict.calibration.counted_as_misses and verdict.action in (_checks.OK, _checks.DISCLOSE, _checks.LEAVE_OUT)
+        if (verdict.calibration.counted_as_misses and verdict.action in (_checks.OK, _checks.DISCLOSE, _checks.LEAVE_OUT,
+                                                                                 _checks.SET_ASIDE)
                 and not (kept and ((_checks.read_record(self.quest_root).get("calibration") or {}).get("counted_as_misses")))):
             # The paper and QUALITY.md state the coverage counted with each trial that gave no interval as a miss from this
             # record only: without it the study would go on and the statement would be gone, so it is a stop.
@@ -2721,6 +2724,12 @@ class TrialsRunner:
             if self.log is not None:
                 self.log.warning("[execute] the repairs are spent and a reported uncertainty still does not match the "
                                  "trials: the study goes on and the paper says at which settings (%s)", verdict.say[:600])
+            return None
+        if verdict.action == _checks.SET_ASIDE:
+            if self.log is not None:
+                self.log.warning("[execute] %s, which only serves to check the code and passes its own "
+                                 "known-answer checks, does not match its true value over the study: the study goes on "
+                                 "without it and the paper says so (%s)", verdict.set_aside[0], verdict.say[:600])
             return None
         if verdict.action == _checks.OK:
             return None

@@ -10,7 +10,7 @@ import random
 from pathlib import Path
 from typing import Any
 
-from core import frozen_protocol, paper_facts, quality_report, trial_checks as tc
+from core import frozen_protocol, paper_facts, quality_report, result_checks, trial_checks as tc
 
 from tests.test_trial_checks import _proto, known
 
@@ -363,3 +363,77 @@ def test_the_words_name_which_settings_are_withheld_and_which_are_kept_as_report
     assert "FI does not hand on the reported error or interval of the setting named above" in text
     assert "the reported error and interval of that setting are kept as reported" in text
     assert "these settings" not in text
+
+
+# ---- an estimate that only serves to check the code ---------------------------------------------------------------------------
+
+
+def _checked_plan(**over: Any) -> dict[str, Any]:
+    """The topic asks for ``speed``; ``x_hat`` has a true value only to check the code, at the settings of one check."""
+    plan = _plan()
+    plan["metrics"].append({"id": "speed", "label": "Speed", "estimand": "mean speed", "kind": "mean", "unit": "one trial",
+                            "role": "result"})
+    return {**plan, "topic_map": [{"item": "Q1", "by": "metric:speed"}],
+            "oracles": [{"name": "known mean", "measure": "x_hat", "expected": 1.0}], **over}
+
+
+def _off_everywhere() -> list[dict[str, Any]]:
+    """``x_hat`` is far from the true value at every setting, and only the first 60 of 200 runs give it."""
+    cells = _cells()
+    for c in cells:
+        for m in c["metrics"].values():
+            m["values"], m["trials"] = [v - 50 for v in m["values"][:60]], m["trials"][:60]
+        c["metrics"]["speed"] = {"values": [2.0 + i / 100 for i in range(N)], "trials": list(range(N))}
+    return cells
+
+
+def _with_check(tmp_path: Path, passed: bool | None) -> Path:
+    root = tmp_path / "q"
+    (root / "needs").mkdir(parents=True)
+    (root / "needs" / "ORACLE_CHECK.json").write_text(json.dumps({"status": "ok", "attempts": [
+        {"judged": [{"name": "known mean", "passed_by_engine": passed}]}]}), encoding="utf-8")
+    return root
+
+
+def test_replay_an_estimate_that_only_checks_the_code_does_not_stop_the_study(tmp_path: Path) -> None:
+    """A real study ran every trial and stopped on an estimate the topic does not ask for: its true value holds only at the
+    settings of its own checks, which it had passed, and the code gave it in the first runs of a setting only."""
+    root, cells = _with_check(tmp_path, True), _off_everywhere()
+    for left in (True, False):  # no repair either: it would run the whole study again for a number that is not reported
+        v = tc.judge(cells, _checked_plan(), None, None, repairs_left=left, quest_root=root)
+        assert v.action == tc.SET_ASIDE and v.set_aside == ["x_hat", "x_se"] and not v.directive
+    assert tc.judge(cells, _checked_plan(), None, None, repairs_left=False).action == tc.STOP  # with no record of the check
+    root = tmp_path / "ran"
+    (root / ".fi").mkdir(parents=True)
+    frozen_protocol.freeze(root, _checked_plan(runs_per_setting=N), approved_by="test", source="test")
+    tc.write_record(root, v.record())
+    assert set(result_checks.left_out_by_record(root)) == {"x_hat", "x_se"}  # what every later step reads
+    [item] = [i for i in paper_facts.required_items(root) if i.kind == paper_facts.LEFT_OUT]
+    assert "x_hat" in item.sentence and "not at 6 of the study's 6 settings" in item.sentence
+    assert any("the study went on without it" in ln
+               for ln in quality_report._trial_checks_summary(quality_report._Quest(root))["lines"])
+
+
+def test_a_fault_of_an_estimate_still_stops_when_it_matters_or_the_code_is_not_shown_right(tmp_path: Path) -> None:
+    root, cells = _with_check(tmp_path, True), _off_everywhere()
+
+    def act(plan: dict[str, Any], at: Path = root) -> str:
+        return tc.judge(cells, plan, None, None, repairs_left=False, quest_root=at).action
+
+    assert act(_checked_plan()) == tc.SET_ASIDE
+    assert act(_checked_plan(topic_map=[{"item": "Q1", "by": "metric:speed"}, {"item": "Q2", "by": "metric:x_hat"}])) == tc.STOP
+    assert act(_checked_plan(topic_map=[])) == tc.STOP, "the plan does not say what the topic asks"
+    assert act(_checked_plan(oracles=[])) == tc.STOP, "no check shows the code right"
+    plan = _checked_plan()
+    plan["metrics"][-1]["estimand"] = "x_hat times the length"
+    assert act(plan) == tc.STOP, "a result the topic asks for is defined by it"
+    for used in ({"topic_map": [{"item": "Q1", "by": "metric:speed"}, {"item": "Q2", "by": "x_hat"}]},
+                 {"derived": [{"id": "twice", "inputs": ["x_hat"]}]}, {"comparisons": [{"metric": "x_hat"}]},
+                 {"optimisation": {"objective": "x_se"}}, {"definitions": [{"metric": "speed", "defined_as": "2 * x_hat"}]},
+                 {"dependent_map": {"the mean": {"by": ["x_hat"]}}}, {"a_part_fi_does_not_know": "x_hat"}):
+        assert act(_checked_plan(**used)) == tc.STOP, used
+    for named in ({"definitions": [{"metric": "x_hat", "defined_as": "the mean of the draws"}]}, {"labels": {"x_hat": "Mean"}},
+                  {"dependent_map": {"the speed": {"by": ["speed"]}, "the mean": {"by": ["x_hat"]}}}):
+        assert act(_checked_plan(**named)) == tc.SET_ASIDE, named
+    for n, passed in enumerate((False, None)):
+        assert act(_checked_plan(), _with_check(tmp_path / str(n), passed)) == tc.STOP, "its own check is not met"
