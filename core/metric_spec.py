@@ -52,6 +52,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from . import frame_table as _table
 from . import stats as _stats
 
 KINDS = ("proportion", "mean")
@@ -221,7 +222,9 @@ KNOWN_VALUE_HELP = (
     "multiple, or \"normal\" for the normal quantile; when the study compares values of a factor that give the interval "
     "different multiples, give it per value, {<factor>: {<value>: <whole number or \"normal\">}}; leave it out when the "
     "multiple changes between settings in any other way), and `scale` (\"log\" only when the interval is symmetric on the log "
-    "scale of the estimate, the interval of ln(estimate) with the standard error of the estimate itself; leave it out otherwise)")
+    "scale of the estimate, the interval of ln(estimate) with the standard error of the estimate itself; leave it out otherwise), and "
+    "`holds_when` (only when the true value holds in some settings and not in others: {<grid parameter>: [<the values where it "
+    "holds>]})")
 
 
 #: What the plan is told about declaring a known true value (spliced into the plan request by the engine, after the
@@ -243,7 +246,10 @@ PLAN_RULE = (
     "FI recovers the multiplier the code used from the trials' own intervals and sends the code back when it differs "
     "from yours; a plan that leaves `degrees_of_freedom` out gets no such check. When the interval is symmetric on the log "
     "scale of the estimate (exp(ln(estimate) -/+ multiplier x s), with the standard error of the estimate itself reported), "
-    "give `scale`: \"log\"; FI does not guess the scale from the values. `true_value` is always a number the "
+    "give `scale`: \"log\"; FI does not guess the scale from the values. FI judges EVERY setting against the true value, so ask "
+    "where it holds: an estimate that has it only once a threshold is passed, only in one regime, or only for one of the "
+    "compared kinds gives a right number elsewhere that is not this one. Then name the settings where it holds in `holds_when`, "
+    "{<grid parameter>: [<values>]}. `true_value` is always a number the "
     "study itself fixes (a constant, a threshold, a grid parameter, or a formula of them). Never put there a value you "
     "worked out for a quantity that comes out of the simulation (a rate you derived, a limit you recalled): that is a "
     "derivation, it belongs in `oracles` with a `derivation:` reference, and FI reports it as unverified without "
@@ -306,6 +312,12 @@ def _known_value(ident: str, raw: Any) -> tuple[dict[str, Any] | None, str]:
         if "standard_error" not in out or "interval" not in out:
             return None, where + "`known_value.scale` describes the interval, so it needs both `standard_error` and `interval`"
         out["scale"] = raw["scale"]
+    if raw.get("holds_when") not in (None, {}):
+        when = raw["holds_when"]
+        if not isinstance(when, dict) or not all(isinstance(k, str) and k and v not in (None, [], ()) for k, v in when.items()):
+            return None, (where + "`known_value.holds_when` must map a grid parameter to the values where the true value holds, for "
+                          "example {\"load\": [2, 4]}; leave it out when it holds in every setting")
+        out["holds_when"] = {k: (list(v) if isinstance(v, (list, tuple)) else [v]) for k, v in when.items()}
     return out, ""
 
 
@@ -432,6 +444,16 @@ def known_value_problems(protocol: dict[str, Any] | None) -> list[str]:
                 if gone:
                     out.append(f"The metric `{spec['id']}` gives `degrees_of_freedom` for " + ", ".join(f"`{g}`" for g in gone[:3])
                                + f", which {'is' if len(gone) == 1 else 'are'} not among the values of `{axis}` in the protocol.")
+        for axis, values in ((spec.get("known_value") or {}).get("holds_when") or {}).items():
+            listed = next((protocol[k][axis] for k in ("grid", "in_each_run")
+                           if isinstance(protocol.get(k), dict) and axis in protocol[k]), None)
+            if listed is None:
+                out.append(f"The metric `{spec['id']}` says its true value holds at values of `{axis}` (`holds_when`), which is neither "
+                           "a grid parameter nor a value compared in each run of the protocol; name one that is.")
+            elif isinstance(listed, (list, tuple)) and (gone := [v for v in (values if isinstance(values, (list, tuple)) else [values]) if not _table.holds({axis: listed}, {axis: v})]):
+                out.append(f"The metric `{spec['id']}` says its true value holds at " + ", ".join(f"`{axis}={g}`" for g in gone[:3])
+                           + f", which {'is' if len(gone) == 1 else 'are'} not among the values of `{axis}` in the protocol; a value "
+                             "that is not run is judged nowhere.")
         truth = (spec.get("known_value") or {}).get("true_value")
         if isinstance(truth, str) and truth not in axes and fixed_value(truth, fixed) is None:
             out.append(f"The metric `{spec['id']}` declares its true value as `{truth}`, which is neither a threshold, a "

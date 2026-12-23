@@ -1397,15 +1397,18 @@ def _paired(cells: list[dict[str, Any]], a: str, b: str) -> tuple[list[float], l
 # --- one setting's measure ----------------------------------------------------------------------------------------
 
 
-def known_truth(protocol: dict[str, Any] | None, metric: str) -> float | None:
+def known_truth(protocol: dict[str, Any] | None, metric: str, cell: dict[str, Any] | None = None) -> float | None:
     """The true value the plan declares for ``metric`` (``known_value.true_value``) as a number FI computes from the plan's
     own fixed numbers, for the result or the estimate it names; ``None`` when the plan declares none or the value is a
-    setting's own (it differs between settings, so it is no one number)."""
-    from . import metric_spec as _spec
+    setting's own (it differs between settings, so it is no one number), and at a setting (``cell``) where the plan says it does
+    not hold (``known_value.holds_when``)."""
+    from . import frame_table as _table, metric_spec as _spec
 
     for m in (protocol or {}).get("metrics") or []:
         known = m.get("known_value") if isinstance(m, dict) else None
         if isinstance(known, dict) and metric in (m.get("id"), known.get("estimate")):
+            if cell is not None and not _table.holds(known.get("holds_when"), cell):
+                return None
             return _spec.fixed_value(known.get("true_value"), _spec.fixed_numbers(protocol))
     return None
 
@@ -1426,7 +1429,7 @@ def _reference(rec: Records, metric: str, cells: list[dict[str, Any]]) -> tuple[
             formula = next((q.get("formula") for q in computed["quantities"] if q.get("value") == metric), "")
             if row is None or metric not in kinds:
                 # No reference value of its own: the true value the plan declares for the result is what it is measured from.
-                truth = known_truth(rec.protocol, metric)
+                truth = known_truth(rec.protocol, metric, c["cell"])
                 rec._refs_cache[ident] = None if truth is None else (truth, "value", "")
             else:
                 rec._refs_cache[ident] = (row["reference"], kinds[metric], formula)
