@@ -554,3 +554,57 @@ def test_the_plan_step_asks_about_formulas_only_when_fi_writes_the_analysis(tmp_
     assert engine._fis_analysis_planned(design) is True
     assert engine._fis_analysis_planned({"protocol": {"grid": {"x": [1]}}}) is False  # no result declared: no frame
 
+
+
+# ---- a largest or smallest the plan declares: picked from candidates, or measured by each run ------------------------
+
+def _with_extremes() -> dict[str, Any]:
+    p = DESIGN["protocol"]
+    return {**DESIGN, "protocol": {**p, "metrics": [
+        *p["metrics"],
+        {"id": "bloom_start", "kind": "smallest", "over": ["run"], "estimand": "smallest nutrient step at which a pond blooms", "unit": "one ramp"},
+        {"id": "worst_peak", "kind": "largest", "over": ["run"], "estimand": "largest peak over the ponds", "unit": "one pond run"},
+        {"id": "best_mix", "kind": "largest", "over": ["design"], "select_by": "mix_pick", "estimand": "best mix found", "unit": "one search"},
+    ]}}
+
+
+_EXTREME_ROWS = {"results": {**ROLES["results"], **{i: {"role": "result", "depends_on": ["temp"], "returned": "each_run"}
+                                                    for i in ("bloom_start", "worst_peak", "best_mix")}}}
+
+
+@pytest.mark.asyncio
+async def test_a_smallest_each_run_measures_by_itself_is_kept_as_a_mean_and_a_pick_stays_a_pick() -> None:
+    fake = Fake(roles=[{**_EXTREME_ROWS, "extremes": {"bloom_start": "measured", "worst_peak": "picked"}}], names=[NAMES],
+                comparisons=[COMPARE])
+    out = await run(fake, _with_extremes())
+    asked = next(p for part, p in fake.prompts if part == "roles")
+    assert "- bloom_start: smallest nutrient step at which a pond blooms (declared the smallest over run)" in asked
+    assert "- worst_peak:" in asked and "- best_mix: best mix found (declared" not in asked  # picked on a separate sample
+    kept = {m["id"]: m for m in out.design["protocol"]["metrics"]}
+    assert kept["bloom_start"]["kind"] == "mean" and "over" not in kept["bloom_start"]
+    assert (kept["worst_peak"]["kind"], kept["worst_peak"]["over"]) == ("largest", ["run"])
+    assert (kept["best_mix"]["kind"], kept["best_mix"]["select_by"]) == ("largest", "mix_pick")
+    assert metric_spec.normalize(out.design["protocol"]["metrics"])[1] is None
+    # said in the plan's notes and kept in the record; the audit's verdict is on the plan as it was declared
+    assert out.parts["roles"]["measured_not_picked"] == {"bloom_start": {"kind": "smallest", "over": ["run"]}}
+    assert sum("each run measures it by itself" in n for n in out.notes) == 1
+    seen = {m["id"]: m for m in cp.without_answers(out.design)["protocol"]["metrics"]}
+    assert seen["bloom_start"] == next(m for m in _with_extremes()["protocol"]["metrics"] if m["id"] == "bloom_start")
+
+
+@pytest.mark.asyncio
+async def test_an_extreme_left_unanswered_is_asked_once_more_and_then_stays_as_declared() -> None:
+    replies = [{**_EXTREME_ROWS, "extremes": {"bloom_start": "maybe"}}, _EXTREME_ROWS]
+    out = await run(Fake(roles=replies, names=[NAMES], comparisons=[COMPARE]), _with_extremes())
+    assert out.parts["roles"]["valid"] and out.parts["roles"]["asks"] == 2 and out.form == "contract"
+    kept = {m["id"]: m["kind"] for m in out.design["protocol"]["metrics"]}
+    assert (kept["bloom_start"], kept["worst_peak"]) == ("smallest", "largest")
+    assert any("stays the largest or smallest" in n for n in out.notes)
+
+
+@pytest.mark.asyncio
+async def test_a_plan_with_no_extreme_is_asked_nothing_about_one() -> None:
+    fake = Fake(roles=[{**ROLES, "extremes": {"algae_peak": "measured"}}], names=[NAMES], comparisons=[COMPARE])
+    out = await run(fake)
+    assert '"extremes"' not in fake.prompts[0][1]
+    assert [m["kind"] for m in out.design["protocol"]["metrics"]] == ["mean", "proportion"]

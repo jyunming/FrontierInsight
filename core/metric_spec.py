@@ -202,7 +202,10 @@ EXTREME_RULE = (
     "case over the runs, the highest value over a set of methods) has `kind` `largest` or `smallest`, never a `mean`: "
     "the mean over runs of each run's largest is a different number. Such a metric also says in `over` what the "
     "candidates are: `run` (the runs of one setting), `design` (the designs a run or a search tries) and/or the name of "
-    "a setting of the protocol; each setting it does not name gets its own value. When the study picks the candidate "
+    "a setting of the protocol; each setting it does not name gets its own value. A number each run, sweep or setting "
+    "gives by itself is not one, whatever words define it: the smallest value of a swept setting at which something "
+    "holds (a threshold, a starting or an end point) and a count of the different states found are each measured "
+    "again by every repeat, so their `kind` is `mean`. When the study picks the candidate "
     "on one sample and measures it again on a separate one, `select_by` names the result the run returns for the value "
     "it was picked on; leave `select_by` out when the pick and the reported value come from the same data."
 )

@@ -22,8 +22,8 @@ cannot be used (at most :data:`MAX_ASKS` asks of a part in all):
   shows, along which setting, in how many panels (or that it cannot be drawn from the study's numbers). FI draws only the
   figures the contract declares, so a figure named only by file name would be drawn by nobody.
 
-The roles question also asks each result's shape (one number, a curve or a map in each run) and physical bound, a plain
-title for each sub-study and group of results named in code, and the studied system (its parts, what each carries by the
+The roles question also asks each result's shape (one number, a curve or a map in each run) and physical bound, what a
+result the plan declares the largest or smallest is taken over (:func:`_extremes_text`), a plain title for each sub-study and group of results named in code, and the studied system (its parts, what each carries by the
 plan's ids, what touches what); the figures question also asks each figure's reference lines. These are checked apart
 (:data:`EXTRA_WORDS`): one that cannot be used is asked again once, then left out alone with a note, and never changes the
 part's validity or the plan's form.
@@ -45,6 +45,7 @@ from typing import Any, Awaitable, Callable
 
 from . import contract as _contract
 from . import dependent_map as _dependents
+from . import metric_spec as _metric_spec
 from . import oracle_forms as _forms
 from . import plan as _plan
 from . import skeleton as _skeleton
@@ -68,6 +69,7 @@ _OWN_PARTS = ("formulas", "figures", "answers", "dependents")
 EXTRA_WORDS = {"titles": "a plain title for each sub-study and group of results named in code",
                "shape": "whether each result is one number, a curve or a map",
                "bound": "the physical bound of each result",
+               "extremes": "whether a largest or smallest is picked from several candidates",
                "system": "the studied system (its parts, what each carries and what touches what)",
                "references": "the reference lines each figure draws",
                "stale_bound": "a physical bound that still holds the redrafted plan's values"}
@@ -806,6 +808,39 @@ def _titles_text(protocol: dict[str, Any]) -> str:
             + "\n".join(f"- {n} ({what})" for n, what in wanted.items()) + "\n")
 
 
+def _extremes_to_ask(protocol: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """The results the plan declares the largest or smallest of several candidates and does not pick on a separate sample
+    (``select_by`` names what each candidate was picked on, so those are picks)."""
+    return {str(m["id"]): m for m in protocol.get("metrics") or [] if isinstance(m, dict) and m.get("id")
+            and m.get("kind") in _metric_spec.EXTREME_KINDS and not m.get("select_by")}
+
+
+def _extremes_text(protocol: dict[str, Any]) -> str:
+    """The roles question's paragraph on each largest or smallest (``""`` when none). A plan declared a threshold read off a
+    sweep ("the smallest value of the swept setting at which the response holds") the smallest over the runs, so ten runs
+    that all measured the same threshold were reported as one bound over ten candidates, far from every one of them."""
+    wanted = _extremes_to_ask(protocol)
+    if not wanted:
+        return ""
+    return ("\nYour plan declares each of these the largest or the smallest of several candidates, so the paper would report "
+            "only the one extreme candidate, never an average. Check each one, under \"extremes\" in the same JSON object beside "
+            "\"results\": {\"<number>\": \"picked\" or \"measured\"}.\n"
+            "- \"picked\": the study wants only the largest or the smallest value among several candidates: the best of the "
+            "designs tried or of the restarts of a search, or the worst case over the runs, methods or cases (the largest "
+            "error any run had). An average would hide what is asked.\n"
+            "- \"measured\": one run, one sweep or one setting gives this number by itself, and a repeat measures the same "
+            "quantity again. The value of a swept setting at which something starts, ends or crosses a limit is one, and so is "
+            "a count of the different states found, also when its definition has the word smallest or largest in it (\"the "
+            "smallest dose at which the culture stops growing\", found once in each run). The paper then gives its mean over "
+            "the repeats.\n"
+            + "\n".join(f"- {n}: {_short(m.get('estimand'), 200)} (declared the {m['kind']} over "
+                        f"{', '.join(str(x) for x in _as_list(m.get('over')))})" for n, m in wanted.items()) + "\n")
+
+
+def _as_list(value: Any) -> list[Any]:
+    return list(value) if isinstance(value, (list, tuple)) else [] if value is None else [value]
+
+
 def _roles_extras(got: Any, value: Any, design: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
     """``(bad, problems)`` for what the roles answer also says: each result's shape and physical bound, and the studied
     system (``got["system"]``, only when the answer has the key). ``bad``: ``{"shape": {id: why}, "bound": {id: why},
@@ -840,6 +875,12 @@ def _roles_extras(got: Any, value: Any, design: dict[str, Any]) -> tuple[dict[st
         said = got.get("titles") if isinstance(got, dict) and isinstance(got.get("titles"), dict) else {}
         bad["titles"] = {n: "; ".join(why) for n in wanted if (why := _contract.check_title(n, said.get(n)))}
         problems += list(bad["titles"].values())
+    picks = _extremes_to_ask(p)
+    if picks:
+        said = got.get("extremes") if isinstance(got, dict) and isinstance(got.get("extremes"), dict) else {}
+        bad["extremes"] = {n: f"`{n}`: extremes must say picked or measured" for n in picks
+                           if said.get(n) not in ("picked", "measured")}
+        problems += list(bad["extremes"].values())
     if isinstance(got, dict) and "system" in got:
         found = _contract.check_system(got["system"], p)
         if found:
@@ -850,17 +891,23 @@ def _roles_extras(got: Any, value: Any, design: dict[str, Any]) -> tuple[dict[st
 
 def _apply_role_extras(p: dict[str, Any], value: dict[str, Any], got: Any, bad: dict[str, Any]) -> dict[str, Any]:
     """``p`` with what the roles answer also says, where it can be used (``bad`` holds the rest, left out): a curve or a map on
-    the result's entry (``shape``, ``along``; a number writes nothing), a physical bound as the entry's ``range`` (``physical``:
+    the result's entry (``shape``, ``along``; a number writes nothing), a largest or smallest that each run measures by itself
+    as the ``mean`` it is (``extremes``; one answered as a pick, or not answered, stays as declared), a physical bound as the entry's ``range`` (``physical``:
     true; the range check holds every run to it), and the studied system as ``protocol.system``. Only a usable answer
     changes what the protocol holds: a bound, a shape or a system answered as none (null, missing, empty, no parts) or left
     out takes none away, so the protocol and its hash stay as they were; a result answered as one number drops a curve it
     held; a physical bound kept that no longer holds the redrafted plan (``bad["stale_bound"]``) goes; a range the plan
     wrote itself always stays."""
     metrics = []
+    picks = _extremes_to_ask(p)
+    kinds = got.get("extremes") if isinstance(got, dict) and isinstance(got.get("extremes"), dict) else {}
     for m in p.get("metrics") or []:
         row = value.get(str(m.get("id"))) if isinstance(m, dict) else None
         if isinstance(row, dict):
             rid = str(m["id"])
+            if rid in picks and kinds.get(rid) == "measured":
+                m = {**{k: v for k, v in m.items() if k != "over"}, "kind": "mean",
+                     "declared_as": {k: m[k] for k in ("kind", "over") if k in m}}
             if row.get("shape") not in (None, "") and rid not in bad.get("shape", {}):
                 m = {k: v for k, v in m.items() if k not in ("shape", "along")}
                 if row["shape"] in ("curve", "map"):
@@ -931,6 +978,7 @@ def _left_out_note(bad: dict[str, Any]) -> list[str]:
     out = []
     for key, what in (("titles", "its name is printed as written"), ("shape", "it is read as one number"),
                       ("bound", "it is held to no physical bound"),
+                      ("extremes", "it stays the largest or smallest the plan declares"),
                       ("stale_bound", "the bound kept from an earlier answer no longer holds the plan's values, so it is "
                        "held to no physical bound"),
                       ("references", "the figure is drawn without them")):
@@ -950,7 +998,7 @@ def _prompt(part: str, templates: dict[str, string.Template], design: dict[str, 
         method=_short(design.get("method")), settings=_settings_lines(p), results=_results_lines(p),
         names=_names_lines(names), equations=", ".join(sorted(_contract._model_equation_ids(p))) or "(none)",
         derived=", ".join(derived) or "(none)", again=_problems_text(problems, last),
-        formula_language=_forms.EXPECTED_FORMULA_LANGUAGE, questions=_questions_lines(questions), titles=_titles_text(p),
+        formula_language=_forms.EXPECTED_FORMULA_LANGUAGE, questions=_questions_lines(questions), titles=_extremes_text(p) + _titles_text(p),
         along=_along_words(p), names_in_plan=", ".join(_contract.system_names(p)) or "(none)")
 
 
@@ -1039,7 +1087,8 @@ def strip_fi_keys(design: Any) -> Any:
 
 def without_answers(design: Any) -> Any:
     """``design`` without what FI wrote into it from the answers to its questions after the plan: each metric's
-    ``role``, ``depends_on`` and ``returned``, the comparisons and derived quantities marked ``asked``, the named
+    ``role``, ``depends_on`` and ``returned`` (and the largest or smallest it was declared as before the answer made it a
+    mean), the comparisons and derived quantities marked ``asked``, the named
     results and the keys only FI writes. The methodology audit's verdict is on the rest (core/receipts.design_core)."""
     if not isinstance(design, dict) or not isinstance(design.get("protocol"), dict):
         return design
@@ -1053,7 +1102,8 @@ def without_answers(design: Any) -> Any:
         else:
             del protocol["labels"]
     if isinstance(protocol.get("metrics"), list):
-        protocol["metrics"] = [{k: v for k, v in m.items() if k not in _ANSWER_KEYS
+        protocol["metrics"] = [{k: v for k, v in {**m, **(m["declared_as"] if isinstance(m.get("declared_as"), dict) else {})}.items()
+                                if k not in _ANSWER_KEYS
                                 and not (k == "range" and isinstance(v, dict) and v.get("physical") is True)}
                                if isinstance(m, dict) else m for m in protocol["metrics"]]
     for key in _ASKED_ROWS:
@@ -1069,7 +1119,7 @@ def without_answers(design: Any) -> Any:
 
 
 _FI_KEYS = ("form", "parts_left_out", "names_not_asked")
-_ANSWER_KEYS = ("role", "depends_on", "returned", "shape", "along")
+_ANSWER_KEYS = ("role", "depends_on", "returned", "shape", "along", "declared_as")
 _ASKED_ROWS = ("comparisons", "derived")
 
 
@@ -1236,6 +1286,13 @@ async def ask_parts(design: Any, ask: Callable[[str], Awaitable[str]], parse: Ca
                                         "stated" if isinstance(got["system"], dict) and got["system"].get("parts") else "none")
                     if "system" in got:
                         record["system_answer"] = got["system"]
+                    changed = {str(m["id"]): m["declared_as"] for m in fixed["metrics"] if m.get("declared_as")
+                               and any(b.get("id") == m["id"] and b.get("kind") != m["kind"] for b in p["metrics"])}
+                    if changed:
+                        record["measured_not_picked"] = changed
+                        out.notes.extend(f"The plan declared `{i}` the {d.get('kind')} over "
+                                         f"{', '.join(map(str, _as_list(d.get('over'))))}; each run measures it by itself, so "
+                                         "the study reports its mean." for i, d in changed.items())
                 if extra_bad:
                     record["left_out"] = extra_bad
                 if part == "dependents" and unsure:
