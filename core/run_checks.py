@@ -44,6 +44,7 @@ from . import optimise_search as _optimise_search
 from . import oracle_forms as _forms
 from . import plan as _plan
 from . import run_estimate as _estimate
+from . import same_option as _same_option
 from .result_checks import TYPED_RECORD
 from . import skeleton as _skeleton
 from . import split_run as _split_run
@@ -1132,6 +1133,8 @@ class RunChecksMixin:
                                               else "FI's reading of the code") + ", not as a fact of the results.")
         if observed := self._no_difference_note():
             parts.append(observed)
+        if one_case := _same_option.note(self.quest_root):
+            parts.append(one_case)
         sized = _read_json(self.quest_root / _estimate.RECORD)  # type: ignore[attr-defined]
         reduced = sized.get("reduced")
         if isinstance(reduced, dict) and reduced.get("note"):
@@ -3607,6 +3610,8 @@ class RunChecksMixin:
         record = await self._small_run(state, py, exec_env)
         from .design_moves import disclose as _disclose_moves  # each design variable moved once, said (core/design_moves.py)
         await _disclose_moves(self, state, py, exec_env, record)
+        from .same_option import disclose as _disclose_same  # two options that are one, said (core/same_option.py)
+        await _disclose_same(self, state, py, exec_env, record)
         if record and not record.get("crashed"):
             checked = await self._small_run_checks(state, record)
             if checked is not None:

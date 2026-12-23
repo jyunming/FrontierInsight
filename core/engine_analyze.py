@@ -20,6 +20,7 @@ from .engine_base import (  # noqa: F401
     functools, json, scrub_secrets, shutil, tempfile, time,
 )
 from . import commission as _commission
+from . import same_option as _same_option
 
 
 
@@ -217,6 +218,8 @@ class AnalyzeStageMixin:
             fi_notes.append(f"[FI NOTE] {no_difference}")
         if once_note := self._ran_once_note():
             fi_notes.append(f"[FI NOTE] {once_note}")
+        if one_case := _same_option.note(self.quest_root):
+            fi_notes.append(f"[FI NOTE] {one_case}")
         # A search for the best design: FI's own account of it (core/best_design_report.py), the same the paper's
         # section carries; ``""`` for any other study.
         if search_note := _best_report.account_note(self.quest_root):
