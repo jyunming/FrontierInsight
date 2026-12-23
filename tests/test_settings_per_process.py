@@ -194,6 +194,49 @@ def run_cell(cell):
 '''
 
 
+TIMED = """
+import time
+
+def run_cell(cell):
+    return {"level": cell["rate"] * 3.0 + cell["size"], "seconds_used": time.time()}
+"""
+
+
+def test_a_timing_among_the_numbers_does_not_keep_the_settings_apart(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _virtual_time(monkeypatch)
+    got = _measure(_quest(tmp_path, TIMED), tmp_path)
+    assert got.same and not got.differences and got.reuse is not None
+    assert "Not compared: seconds_used" in got.says and got.not_compared == ["seconds_used"]
+
+
+def test_a_process_that_dies_in_the_check_leaves_its_reason(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _virtual_time(monkeypatch)
+    got = _measure(_quest(tmp_path, "import nothing_of_this_name\n" + TIMED), tmp_path)
+    assert not got.same and "exit code 3 (the simulation could not be loaded)" in got.says, got.says
+    said = trial_runner._ended_badly([SimpleNamespace(returncode=0), SimpleNamespace(returncode=1, stderr="a\nMemoryError\n")])
+    assert said.endswith("exit code 1, MemoryError")
+
+
+def test_state_kept_between_settings_is_found_beside_a_timing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _virtual_time(monkeypatch)
+    kept = TIMED.replace("def run_cell(cell):", "seen = []\n\ndef run_cell(cell):\n    seen.append(1)").replace(
+        '"level": cell', '"level": len(seen) + cell')
+    got = _measure(_quest(tmp_path, kept), tmp_path)
+    assert not got.same and all(d.endswith(": level") for d in got.differences), got.differences
+
+
+def test_a_setting_that_fails_the_same_way_every_time_is_the_same(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _virtual_time(monkeypatch)
+    fails = """
+def run_cell(cell):
+    if cell["rate"] == 2:
+        raise ValueError("no steady state")
+    return {"level": cell["rate"] * 3.0}
+"""
+    got = _measure(_quest(tmp_path, fails), tmp_path)
+    assert got.same, got.says
+
+
 def test_state_that_shows_only_between_later_settings_is_found(tmp_path: Path) -> None:
     root = _quest(tmp_path, MEMO)
     grid = {"rate": list(range(1, 11)), "size": [1, 2, 3]}
@@ -389,6 +432,19 @@ def test_the_time_is_scaled_to_the_runs_per_setting_and_padded(tmp_path: Path, m
     got, runner, me = _sizing(tmp_path, STOCHASTIC, settings=12, at_once=4, limit_s=20.0, deterministic=False, runs=30)
     assert got is None and runner.per_process == 1 and runner.shared_groups is None
     assert any("over the limit" in line for line in me._log.lines)
+
+
+def test_the_check_stops_once_the_runs_it_makes_show_that_all_of_them_cannot_fit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """300 runs per setting, of which the check makes 3: a real study ran every setting twice over (more than an hour of its
+    four) before the time of the first pass, known long before, was scaled to the 300."""
+    _virtual_time(monkeypatch, cost=lambda cell: 2.0)
+    got, runner, me = _sizing(tmp_path, STOCHASTIC, settings=12, at_once=4, limit_s=60.0, deterministic=False, runs=300)
+    assert got is None and runner.per_process == 1
+    assert any("had not finished" in line for line in me._log.lines), me._log.lines
+    assert me._pilot_spent < 6.0, me._pilot_spent  # not the whole first pass (three settings to a process), nor a second one
+    # known positive: the same settings with the runs the check makes are measured to the end and shared
+    got, runner, me = _sizing(tmp_path / "b", STOCHASTIC, settings=12, at_once=4, limit_s=600.0, deterministic=False, runs=3)
+    assert got is not None and runner.per_process == 3, me._log.lines
 
 
 def test_a_grouped_run_that_would_fit_once_padded_is_not_stopped_early(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
