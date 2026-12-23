@@ -52,6 +52,7 @@ flagged. So the writer no longer types these facts at all:
 
 from __future__ import annotations
 
+import functools
 import json
 import logging
 import re
@@ -2864,13 +2865,70 @@ def run_numbers(quest_root: Path | str | None, protocol: dict[str, Any] | None) 
     return frozenset(found)
 
 
+#: The parts of a plan that say what its results may be: a number in their text is a guess, never a number of the method.
+_FORESEEN = frozenset({"hypothesis", "expected_outcome", "result_assertions", "expected", "prediction", "predictions"})
+
+
+def plan_text_numbers(quest_root: Path | str | None) -> frozenset[Any]:
+    """The numbers the plan states in its own words (the text of ``plan.md``'s design block: a block size the method rounds to,
+    a range it searches, a published value it compares with), which the writer may type as the plan writes them. Left out:
+    a number the plan had in a setting or a count and has no more (FI made the study smaller and the plan's text was not
+    written again), so an old size does not pass; a number of the parts that say what the results may be (:data:`_FORESEEN`), so
+    a value foreseen does not pass as one measured; and the level of FI's intervals, which is ``{{interval_level}}``. Empty
+    without a plan that can be read."""
+    if quest_root is None:
+        return frozenset()
+    root = Path(quest_root)
+    try:
+        versions = tuple(sorted((root / ".fi" / "plan_versions").glob("*.md")))
+        written = (root / "plan.md").stat()
+    except OSError:
+        return frozenset()
+    return _plan_text_numbers(root / "plan.md", (written.st_mtime_ns, written.st_size), versions)
+
+
+@functools.lru_cache(maxsize=16)  # the check asks once per sentence; the plan's files are the key, with when plan.md was written and its size
+def _plan_text_numbers(plan_md: Path, _written: tuple[int, int], versions: tuple[Path, ...]) -> frozenset[Any]:
+    from . import plan as _plan  # the plan's reader; not needed to import this module
+
+    def design(path: Path) -> dict[str, Any]:
+        try:
+            return _plan.raw_design_block(path.read_text(encoding="utf-8")) or {}
+        except Exception:  # noqa: BLE001 -- a plan that cannot be read states nothing
+            return {}
+
+    said: set[Any] = set()
+
+    def leaves(o: Any, numeric: set[Any], text: set[Any] | None) -> None:
+        if isinstance(o, dict):
+            for k, v in o.items():
+                leaves(v, numeric, None if k in _FORESEEN else text)
+        elif isinstance(o, list):
+            for v in o:
+                leaves(v, numeric, text)
+        elif isinstance(o, (int, float)) and not isinstance(o, bool):
+            numeric.add(_typed._decimal(o))
+        elif isinstance(o, str) and text is not None:
+            text.update(_typed.numbers_in_text(o))
+
+    now: set[Any] = set()
+    before: set[Any] = set()
+    current = design(plan_md)
+    leaves(current, now, said)
+    for path in versions:
+        leaves(design(path).get("protocol"), before, None)
+    level = _typed._decimal(interval_level_percent())
+    return frozenset(d for d in said if d is not None and d.is_finite() and d not in before - now and d != level)
+
+
 def typed_hits(paper_md: str, protocol: dict[str, Any] | None, topic: str = "",
                quest_root: Path | str | None = None) -> list[str]:
     """Rule R1 (:mod:`core.typed_numbers`) on the writer's own text: a hit for each sentence that types a number which is not
-    a number of the plan or the topic, of FI's records of the run (:func:`run_numbers`), or a label. Run only on a paper
+    a number of the plan (its text too, :func:`plan_text_numbers`) or the topic, of FI's records of the run
+    (:func:`run_numbers`), or a label. Run only on a paper
     written under the rule."""
     return _typed.hits(to_placeholders(_disclosure.without_block(paper_md)), _typed.plan_numbers(protocol, topic), HIT,
-                       run_numbers(quest_root, protocol))
+                       run_numbers(quest_root, protocol) | plan_text_numbers(quest_root))
 
 
 def untraced_typed(paper_md: str, protocol: dict[str, Any] | None, topic: str = "",
@@ -2878,7 +2936,7 @@ def untraced_typed(paper_md: str, protocol: dict[str, Any] | None, topic: str = 
     """``(number, sentence)`` for each number the writer typed that FI cannot trace to the plan, the topic or its own records
     (the numbers :func:`typed_hits` reports), the paper left as it is."""
     return _typed.untraced(to_placeholders(_disclosure.without_block(paper_md)), _typed.plan_numbers(protocol, topic),
-                           run_numbers(quest_root, protocol))
+                           run_numbers(quest_root, protocol) | plan_text_numbers(quest_root))
 
 
 def plan_protocol(quest_root: Path | str, protocol: dict[str, Any] | None = None) -> dict[str, Any] | None:

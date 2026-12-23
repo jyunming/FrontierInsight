@@ -4,8 +4,8 @@ FI fills every result number a paper states from its own records (:mod:`core.pap
 module is the other half: it reads the writer's own text (never the values FI filled in, and never the sources) and asks of
 each number only one question, is it
 
-* a number of the frozen plan (a numeric field of ``needs/FROZEN_PROTOCOL.json``, or a number in one of its formulas) or of the
-  topic, written exactly as the plan writes it (a percent may be written as the plan's fraction times 100), or
+* a number of the frozen plan (a numeric field of ``needs/FROZEN_PROTOCOL.json``, a number in one of its formulas, or one the
+  plan states in its text, :func:`core.paper_facts.plan_text_numbers`) or of the topic, written exactly as the plan writes it (a percent may be written as the plan's fraction times 100), or
 * a structural label (``Figure 2``, ``Section 3``, ``Table 1``, ``[4]``, a heading's or list's number; not a percentile's
   or a confidence level's number), or
 * a whole number from 0 to 10 inside math (an exponent, an index, the 2 in ``sqrt(2(n-1))``)?
@@ -14,8 +14,9 @@ Anything else is a number the writer typed that FI did not fill, and is reported
 value" and no pool of candidates anywhere here: a typed result is wrong because the writer typed it, whether or not it
 happens to be right. A number in a sentence that cites a source is left to the claim check, which reads the source.
 
-The numbers of the plan are read from the plan as it is frozen, never from prose (``plan.md``) and never from a run fact the
-paper gets from FI (the runs per setting and the seeds): those are FI's, written in the paragraph ``{{run_facts}}``.
+A run fact the paper gets from FI (the runs per setting and the seeds) is not read from the plan's fields: those are FI's,
+written in the paragraph ``{{run_facts}}``. Holding the writer to the plan's fields alone made true sentences about the method
+false: of 151 numbers it flagged in stored studies, 122 stood in the plan's text, and the writer was told to leave them out.
 """
 
 from __future__ import annotations
@@ -343,9 +344,30 @@ def plan_numbers(protocol: dict[str, Any] | None, topic: str = "") -> frozenset[
     return frozenset(found)
 
 
+#: A minus that follows no word or number is a sign ("[-0.5, 0.5]", "from -2"), not a range ("3-5", "3 - 5").
+_SIGN = re.compile(r"(?<![\w)\]}.%])(?<![\w)\]}.%] )[-\u2212]$|(?<=[A-Za-z] )[-\u2212]$")
+_THOUSANDS = re.compile(r"(?<![\d.,])([1-9]\d{0,2})((?:(?:,|\{,\})\d{3})+)(?![\d]|,\d)")
+_DATE = re.compile(r"(?<!\d)\d{4}-\d{2}-\d{2}(?!\d)")
+
+
+def numbers_in_text(text: str) -> set[Decimal]:
+    """Every number written in ``text``: one with separated thousands ("5,000", "5{,}000") is one number, but not two numbers
+    of a list in brackets ("[1,500]"); a minus that follows no word or number is its sign; a date is no number."""
+    def joined(m: re.Match[str]) -> str:
+        return m.group(0) if plain[max(0, m.start() - 1):m.start()] == "[" and plain[m.end():m.end() + 1] == "]" else (
+            m.group(1) + re.sub(r"\D", "", m.group(2)))
+
+    plain = _DATE.sub(" ", text or "")
+    plain = _THOUSANDS.sub(joined, plain)
+    found = {_decimal(("-" if _SIGN.search(plain[max(0, m.start() - 3):m.start()]) else "") + m.group(0))
+             for m in _PLAN_NUMBER.finditer(plain)}
+    return {d for d in found if d is not None and d.is_finite()}
+
+
 def allowed(n: Typed, plan: frozenset[Decimal], facts: frozenset[Decimal] = frozenset()) -> bool:
     """Rule R1 for one typed number. ``facts`` are the numbers of FI's own records of the run (how many settings and trials,
-    the sizes of the plan's grid: :func:`core.paper_facts.run_numbers`), which the writer may state as FI states them."""
+    the sizes of the plan's grid: :func:`core.paper_facts.run_numbers`) and the numbers the plan states in its text
+    (:func:`core.paper_facts.plan_text_numbers`), which the writer may state as they stand there."""
     if n.structural:
         return True
     if n.power_of_ten and n.value == n.value.to_integral_value() and abs(n.value) < 400 and Decimal(10) ** int(n.value) in plan:
