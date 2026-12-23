@@ -59,11 +59,10 @@ def test_the_paper_s_interval_follows_the_plan_s_kind(tmp_path: Path) -> None:
     declared = paper_values.Records(cells=cells, protocol=PROPORTION)
     _mean, lo, hi, how, *_rest = paper_values._interval(declared, cells, "sprouted")
     assert (lo, hi) == stats.wilson_interval(3, 5) and how == "95% Wilson interval"
-    for protocol in (MEAN, None):
-        rec = paper_values.Records(cells=cells, protocol=protocol)
-        mean, lo, hi, how, n, _symmetric, _se, _draws = paper_values._interval(rec, cells, "sprouted")
-        assert how.startswith("95% t interval of the mean") and "does not declare" in how and n == 5
-        assert lo < mean < hi and (lo, hi) != stats.wilson_interval(3, 5)
+    rec = paper_values.Records(cells=cells, protocol=MEAN)  # the plan's own kind, "mean", wins
+    mean, lo, hi, how, n, _symmetric, _se, _draws = paper_values._interval(rec, cells, "sprouted")
+    assert how.startswith("95% t interval of the mean") and "does not declare" in how and n == 5
+    assert lo < mean < hi and (lo, hi) != stats.wilson_interval(3, 5)
 
 
 def test_the_precision_target_is_held_to_the_interval_the_plan_declares(tmp_path: Path) -> None:

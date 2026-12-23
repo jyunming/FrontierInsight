@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Any
 
 from core import extremes as _extremes
+from core import frame_table as _frame_table
 from core import in_run as _in_run
 from core import optimise_search as _optimise_search
 from core import stats as _stats
@@ -96,8 +97,8 @@ UNDECLARED = " (the plan does not declare it a proportion)"
 
 def summary(values: list[float], proportion: bool = False, index: bool = False) -> dict[str, Any]:
     """What the table needs of one value's trials in one setting, without the trials themselves: ``n``, ``mean``,
-    ``sd``, whether the plan declares the value a proportion and every trial gave 0 or 1 (``binary``: the only case with a
-    binomial interval; ``zero_one`` says only that every trial gave 0 or 1, and ``successes`` counts those), whether the
+    ``sd``, whether the value is a proportion (the plan declares it one, or :func:`core.frame_table.yes_no_results`) and every trial gave 0 or 1
+    (``binary``: the only case with a binomial interval; ``zero_one`` says only that every trial gave 0 or 1, and ``successes`` counts those), whether the
     values are the trial number FI gave each trial (``index``: :func:`_is_index` on FI's record, given by the caller), whether they are all one number (``constant``), and a ``digest`` of the values (two settings with the
     same digest gave the very same trials: copies, not independent runs)."""
     mean, sd, n = _stats.mean_std(values)
@@ -155,14 +156,14 @@ def declared_results(protocol: dict[str, Any] | None) -> frozenset[str]:
 def summaries(cells: list[dict[str, Any]], proportions: Any = (), results: Any = ()) -> list[dict[str, Any]]:
     """Each record of ``raw/trials.json`` as ``{"cell", "key", "level", "metrics": {name: summary}}`` (see
     :func:`summary`; ``proportions``: the ids the plan declares proportions, :func:`core.metric_spec.proportion_ids`;
-    ``results``: the names the plan declares results, :func:`declared_results`, never a trial index), in the record's order, with the record's counts of runs (``planned``, ``ok``, ``failed``) when it
+    a result that :func:`core.frame_table.yes_no_results` finds, and the plan does not name, is one too; ``results``: the names the plan declares results, :func:`declared_results`, never a trial index), in the record's order, with the record's counts of runs (``planned``, ``ok``, ``failed``) when it
     has them, whether a value is one the analysis worked out from the setting's runs (``derived``:
     :func:`core.paper_values.with_derived`; it has no interval, whatever it is), and which design it ran at in a search study (``design_from``, :func:`core.optimise_search.design_from`). A
     record with no metrics (the per-value records a study that compares values inside each run writes with nothing in them)
     is kept, with an empty ``metrics``."""
     out: list[dict[str, Any]] = []
-    declared = {str(p) for p in proportions or ()}
     named = {str(r) for r in results or ()}
+    shares = {str(p) for p in proportions or ()} | (_frame_table.yes_no_results(cells) - named)
     for c in cells:
         cell, level = c.get("cell"), c.get("level")
         setting: dict[str, Any] = dict(cell) if isinstance(cell, dict) else {}
@@ -175,7 +176,7 @@ def summaries(cells: list[dict[str, Any]], proportions: Any = (), results: Any =
         if isinstance(c.get(_optimise_search.DESIGN_FROM), dict):  # which design a search study's row ran at
             entry[_optimise_search.DESIGN_FROM] = dict(c[_optimise_search.DESIGN_FROM])
         for name, metric in c["metrics"].items():
-            one = {**summary(_values(metric), str(name) in declared, str(name) not in named and _is_index(metric)),
+            one = {**summary(_values(metric), str(name) in shares, str(name) not in named and _is_index(metric)),
                    **missing(metric), **numerical(metric)}
             if isinstance(metric, dict) and metric.get("derived"):  # one value worked out from the setting's runs, not a run
                 one.update(derived=True, binary=False)
@@ -218,8 +219,8 @@ def widened(mean: float, lower: float | None, upper: float | None, method: str,
 
 
 def interval(s: dict[str, Any]) -> tuple[float | None, float | None, str]:
-    """``(lower, upper, method)`` of the 95% interval of the mean from a :func:`summary`: Wilson for a value the plan declares
-    a proportion (every trial gave 0 or 1), otherwise a t interval, which says so when every trial gave 0 or 1 though the plan
+    """``(lower, upper, method)`` of the 95% interval of the mean from a :func:`summary`: Wilson for a
+    proportion (:func:`summary` ``binary``), otherwise a t interval, which says so when every trial gave 0 or 1 though the plan
     does not declare a proportion (the same numbers :func:`core.stats.wilson_interval` and
     :func:`core.stats.confidence_interval` give from the values)."""
     n = int(s.get("n") or 0)
@@ -293,7 +294,7 @@ def per_setting_precision(quest_root: Path, metric: str, target: float, proporti
             continue
         # A value that gave only 0 and 1 is judged by the Wilson interval though the plan does not declare it a proportion:
         # a t interval of 39 successes in 39 trials has width 0, which claims a precision 39 trials cannot show. (The
-        # results table keeps its t interval and says it is undeclared.)
+        # results table keeps its t interval, and says it is undeclared, for a result no setting shows to be a yes/no outcome.)
         lower, upper, _method = interval({**s, "binary": True} if s.get("zero_one") else s)
         if lower is None or upper is None:
             without += 1
@@ -474,8 +475,8 @@ def markdown(table: list[dict[str, Any]]) -> str:
         return ""
     lines = [
         "Computed by FI from the value every trial returned (raw/trials.json), with no model in between: per setting, "
-        "the trials that gave the value (n), their mean and SD, and a 95% interval of the mean (Wilson for a result the "
-        "plan declares a proportion, otherwise a t interval). Quantities the analysis derives from several values are not here."
+        "the trials that gave the value (n), their mean and SD, and a 95% interval of the mean (Wilson for a "
+        "share of the trials, otherwise a t interval). Quantities the analysis derives from several values are not here."
         + (" A result the plan declares the largest or smallest of several candidates has FI's own value instead, with how "
            "it was found." if any(r.get("extreme") is not None and "m" in r for r in table) else ""),
         "",

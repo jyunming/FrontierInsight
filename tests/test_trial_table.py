@@ -12,6 +12,7 @@ from typing import Any
 
 import pytest
 
+from core import frame_table
 from core import stats
 from core import trial_table
 
@@ -99,9 +100,34 @@ def test_a_value_the_plan_declares_a_proportion_gets_a_wilson_interval(tmp_path:
     (tmp_path / "raw" / "trials.json").write_text(json.dumps({"cells": cells}), encoding="utf-8")
     row = _row(trial_table.rows(tmp_path, (), {"any_false_discovery"}), "m=20", "any_false_discovery")
     assert row["method"] == "Wilson" and (row["ci_lower"], row["ci_upper"]) == stats.wilson_interval(3, 5)
-    # a plan that does not declare it a proportion gets a t interval, and the method column says so
-    row = _row(trial_table.rows(tmp_path), "m=20", "any_false_discovery")
+    # a result the plan names without calling it a proportion keeps its t interval, and the method column says so
+    row = _row(trial_table.rows(tmp_path, (), (), {"any_false_discovery"}), "m=20", "any_false_discovery")
     assert row["method"].startswith("t interval of the mean") and "does not declare" in row["method"]
+    # without the plan's word the record says it too: every trial of the study gave 0 or 1, and one setting gave both
+    row = _row(trial_table.rows(tmp_path), "m=20", "any_false_discovery")
+    assert row["method"] == "Wilson" and (row["ci_lower"], row["ci_upper"]) == stats.wilson_interval(3, 5)
+
+
+@pytest.mark.parametrize("elsewhere", [[2, 0, 1], [0.4, 1, 0]])
+def test_a_result_with_another_value_anywhere_keeps_its_t_interval(tmp_path: Path, elsewhere: list[float]) -> None:
+    # a code of three states and a fraction worked out inside each trial: their mean is no share of the trials
+    cells = [{"cell": {"m": m}, "key": f"m={m}", "metrics": {"outcome": {"values": vals}}}
+             for m, vals in ((20, [0, 1, 1, 0, 1]), (200, elsewhere))]
+    row = _row(trial_table.rows(_write_cells(tmp_path, cells)), "m=20", "outcome")
+    assert row["method"].startswith("t interval of the mean") and "does not declare" in row["method"]
+
+
+def test_a_result_each_setting_fixes_at_0_or_1_is_no_share_of_its_trials() -> None:
+    fixed = [{"metrics": {"above": {"values": [0, 0, 0]}}}, {"metrics": {"above": {"values": [1, 1, 1]}}}]
+    assert frame_table.yes_no_results(fixed) == frozenset()
+    mixed = [*fixed, {"metrics": {"above": {"values": [0, float("nan"), 1]}}}]
+    assert frame_table.yes_no_results(mixed) == {"above"}  # a trial that gave no number says nothing
+    worked_out = [{"metrics": {"above": {"values": [v], "derived": True}}} for v in (0, 1)]
+    assert frame_table.yes_no_results(worked_out) == frozenset()
+    number = [{"metrics": {"above": {"values": [0, 1], "trials": [0, 1]}}}] * 2
+    assert frame_table.yes_no_results(number) == frozenset()  # the number FI gave each of the two trials
+    outcome = [*number, {"metrics": {"above": {"values": [1, 0], "trials": [0, 1]}}}]
+    assert frame_table.yes_no_results(outcome) == {"above"}
 
 
 def test_the_file_and_the_writer_s_note(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

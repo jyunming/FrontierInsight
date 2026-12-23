@@ -27,8 +27,8 @@ recorded for the run (``.fi/analysis_answers.json``, :func:`write_answers`), the
 other. It has one form (the value, with ``| %`` for a percent); it has no settings to name.
 
 Naming every axis is deliberate: a key that left one out would render a pooled number that reads like a per-setting
-one. Pooling is defined once: the trials of the matching settings are concatenated (Wilson interval for a 0/1 value,
-t interval otherwise, :mod:`core.trial_table`). An ``sd`` is never pooled over settings: the settings the code reads have
+one. Pooling is defined once: the trials of the matching settings are concatenated (Wilson interval for a yes/no
+outcome, t interval otherwise, :mod:`core.trial_table`). An ``sd`` is never pooled over settings: the settings the code reads have
 different spreads, so one SD over several is the spread of none of them and the key is not filled (name one setting, or
 ``sd @ <axis>=each | range`` for the SD setting by setting). Only cells that share their random draws are pooled, over the
 draws.
@@ -55,6 +55,7 @@ from pathlib import Path
 from typing import Any
 
 from . import extremes as _extremes
+from . import frame_table as _frame_table
 from . import in_run as _in_run
 from . import metric_spec as _metric_spec
 from . import optimise_search as _optimise_search
@@ -292,7 +293,7 @@ def fmt(m: Measured, form: str = "mean", percent: bool = False, bare: bool = Fal
             return f"{v}{tail} ± {interval_places(0.0, -(m.upper - m.value) * scale, (m.upper - m.value) * scale)[2]}{tail}"
         if form == "pm":
             return f"{lo}{tail} to {hi}{tail}"
-        trials = (f"; {m.n} trials" if m.n else
+        trials = (f"; {m.n} trial{'' if m.n == 1 else 's'}" if m.n else
                   f"; {m.draws} random draws shared by the settings" if m.draws else "")
         over = f"mean over {m.settings} settings; " if m.settings > 1 and not bare else ""
         return f"{v}{tail} ({over}{ci_name(m.method)} {lo}{tail} to {hi}{tail}{trials})"
@@ -502,9 +503,11 @@ class Records:
     drew: bool | None = None
 
     def is_proportion(self, metric: str) -> bool:
-        """Whether the plan declares ``metric`` a proportion: the only thing that gives a result a binomial interval."""
+        """Whether ``metric`` is a proportion: the plan declares it one, or does not name it and it is a yes/no outcome of each trial
+        by the whole record (:func:`core.frame_table.yes_no_results`). Only then does it get a binomial interval."""
         if "proportions" not in self._derived:
-            self._derived["proportions"] = _metric_spec.proportion_ids(self.protocol)
+            self._derived["proportions"] = _metric_spec.proportion_ids(self.protocol) | (
+                _frame_table.yes_no_results(self.cells) - _tt.declared_results(self.protocol))
         return str(metric) in self._derived["proportions"]
 
     def seeds_of(self, cell: dict[str, Any]) -> dict[int, int]:
@@ -1439,6 +1442,12 @@ def _measure_cells(rec: Records, metric: str, form: str, arg: str, cells: list[d
         if not summary["zero_one"]:
             raise _Unfilled(f"{metric} is not a 0/1 value, so there is no count of successes")
         return Measured(summary["mean"], "count", n=summary["n"], successes=int(summary["successes"]))
+    if worked_out and len(values) == 1:
+        # One value for the setting, worked out from all its runs: it is no single trial, so it has no interval of its own.
+        if form not in ("mean", "mean_ci"):
+            raise _Unfilled(f"{metric} is worked out from the setting's runs together, so FI holds one value of it there and no "
+                            f"interval; use the value alone")
+        return Measured(values[0], exact or "plain")
     if form in ("mean", "mean_ci") and (ran := _one_run_each(cells, metric)):
         if exact:
             return Measured(values[0], exact)

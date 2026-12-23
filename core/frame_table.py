@@ -167,10 +167,34 @@ def quantile(values, q):
     return vals[lo] + (vals[hi] - vals[lo]) * (pos - lo)
 
 
+def yes_no_results(cells):
+    """The results that are a yes/no outcome of each trial by FI's whole record, though the plan does not declare them
+    proportions: every trial of every setting gave 0 or 1, and at one setting or more some gave 0 and some 1. Their mean is
+    the share of the trials that gave 1, so its interval is a share's (Wilson), which stays between 0 and 1. A result that
+    gives another value anywhere (a code of several states, a fraction worked out inside a trial), one that every
+    setting fixes at 0 or at 1, or one that is the number FI gave each trial (0 and 1 of two trials), is not one."""
+    other = set()
+    mixed = set()
+    varies = set()  # the results that somewhere are not the trial's own number
+    for c in cells:
+        for name, metric in (c.get("metrics") or {}).items():
+            if name in other or (isinstance(metric, dict) and metric.get("derived")):
+                continue
+            got = set(values_of(metric))
+            if got - {0.0, 1.0}:
+                other.add(str(name))
+            elif len(got) == 2:
+                mixed.add(str(name))
+            raw, trials = (metric.get("values"), metric.get("trials")) if isinstance(metric, dict) else (None, None)
+            if not isinstance(raw, (list, tuple)) or not isinstance(trials, (list, tuple)) or list(raw) != list(trials):
+                varies.add(str(name))
+    return frozenset((mixed & varies) - other)
+
+
 def summary(values, proportion=False):
     """``{"n", "mean", "sd", "binary", "zero_one", "successes"}`` of one value's trials in one setting. ``proportion``: the plan declares
-    the result a proportion; only then is it ``binary`` (every trial gave 0 or 1) and given a binomial interval. The kind
-    of interval is the plan's to declare, never read from the values: ``zero_one`` only says every trial happened to give 0 or 1."""
+    the result a proportion, or :func:`yes_no_results` finds it one; only then is it ``binary`` (every trial gave 0 or 1) and
+    given a binomial interval. ``zero_one`` only says every trial of this setting happened to give 0 or 1."""
     mean, sd, n = mean_std(values)
     zero_one = bool(values) and all(v in (0.0, 1.0) for v in values)
     return {"n": n, "mean": mean, "sd": sd, "binary": bool(proportion) and zero_one, "zero_one": zero_one,

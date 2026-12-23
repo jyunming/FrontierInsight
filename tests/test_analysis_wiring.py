@@ -545,7 +545,9 @@ PINS_AT_811719AF = {
     # "fe9fcb3e4ece84b6"
     # and again when run.py keeps the objective's own error as FI's search does (as above); it was "ce290e64521ecc46"
     # and again when run.py reads the objective's error only under its study `keep` (as above); it was "ede5a77d0122d886"
-    "run_framed": "c1cd0c325a4ef672",
+    # and again when the results table reads a result that is 0 or 1 in every trial as a share of the trials; it was
+    # "c1cd0c325a4ef672"
+    "run_framed": "8f94f45500de93d7",
 }
 
 

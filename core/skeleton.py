@@ -432,13 +432,16 @@ class Table:
         # every other read of the trials' values of it is refused, and a figure that draws one draws a result of the study.
         self.inputs = [str(n) for n in (inputs or ()) if n not in set(declared)]
         self.own = [str(n) for n in (own or ()) if n not in set(declared) and str(n) not in self.inputs]
-        self._kinds = dict(kinds or {})  # id -> "proportion" or "mean": a result gets a binomial interval only when the plan says proportion
+        self._kinds = dict(kinds or {})  # id -> "proportion" or "mean": a result gets a binomial interval when the plan says proportion or it is in ``_yes_no``
         self._known = dict(known or {})  # id -> {"interval": [low id, high id], "truth": number or "axis": name}: a result with a known true value
         self.gave_values = set()  # the ids a read returned data for (at least one finite value), since the last ``reset_reads``
         self.last_error = {}  # id -> "Type: message" of the last exception a read of that id raised, even if the caller caught it
         self.unheld = []  # FI's sentences of what its record holds where a read asked for a value it does not hold (``_not_held``)
         self.unheld_at = {}  # the same sentences by the setting each is about
         self._cells = [c for c in cells if isinstance(c, dict) and isinstance(c.get("metrics"), dict)]
+        import fi_table
+
+        self._yes_no = fi_table.yes_no_results(self._cells) - set(self._kinds)  # a yes/no outcome of each trial by the whole record, where the plan gives no kind
         self.declared = list(declared)
         self._references = dict(references or {})
         self._parts = dict(parts or {})
@@ -622,7 +625,7 @@ class Table:
         import fi_table
 
         self._check(name)
-        return fi_table.summary(fi_table.values_of(self._metric(name, key)), self._kinds.get(name) == "proportion")
+        return fi_table.summary(fi_table.values_of(self._metric(name, key)), self._kinds.get(name) == "proportion" or name in self._yes_no)
 
     @_noting
     def n(self, name, key):
@@ -647,7 +650,7 @@ class Table:
 
     @_noting
     def interval(self, name, key):
-        """``(lower, upper)`` of the 95% interval of the mean (Wilson for a result the plan declares a proportion, else a t interval);
+        """``(lower, upper)`` of the 95% interval of the mean (Wilson for a share of the trials, else a t interval);
         ``(None, None)`` when the trials give none."""
         import fi_table
 
