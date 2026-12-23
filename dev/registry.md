@@ -641,7 +641,7 @@ same PR that adds, splits or renames one.
   mean ± 95% half-width, SD, reference, `comparison`: agrees/differs, within bound / within bound, within uncertainty
   / above bound, and `TOO_FEW` below `MIN_TRIALS_TO_JUDGE` trials or past `MAX_HALF_WIDTH_SHARE`), pure renderings
   `markdown` / `latex` (booktabs) / `csv_text` / `reference_section` / `reference_section_latex`, `writer_note`
-  (trial table while it fits, else these tables, else a slice, else the file), `write` (`paper/results_by_setting.*`,
+  (trial table while it fits, else these tables, else every setting on one line with all its results (`one_line_each`), else a slice, else the file; the claim check reads the same text), `write` (`paper/results_by_setting.*`,
   `paper/reference_values.json`, and `PAPER_BLOCK` = `.fi/results_table.md` from `paper_block`: every row up to
   `PAPER_MAX_ROWS`, else the slice (a study run as sub-studies is sliced part by part: first, middle and last of the axes each part varies, a held axis shown as a dash), else the whole tables that fit, else one sentence naming the files; called in `Engine._write_whole_paper` beside
   `trial_table.write`), `keep_writer_note` (`WRITER_NOTE` = `.fi/writer_tables.md`, what the writer was given, kept at

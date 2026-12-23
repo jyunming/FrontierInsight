@@ -253,18 +253,78 @@ def test_kin_tables_every_setting_with_its_reference() -> None:
         sum(c["metrics"]["Ea_hat"]["mean"] for c in alone) / 5, rel=1e-12)
 
 
-def test_kin_writer_gets_the_settings_tables_instead_of_nothing() -> None:
+def test_kin_writer_gets_the_settings_tables_instead_of_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
     built = _build("kin_s1", P.kin_protocol())
     trial_rows = trial_table.rows_of(_summaries("kin_s1"))
     assert len(trial_rows) > trial_table.WRITER_MAX_ROWS and trial_table.write_note(trial_rows) == ""
     note = rbs.writer_note(trial_rows, built)
     assert "25 distinct settings" in note and note.count("| 2000 |") == 100
+    lines = rbs.writer_note(trial_rows, built, cap=40).split("\n")  # too many rows: every setting on one line instead
+    start = next(i for i, line in enumerate(lines) if line.startswith("25 settings"))
+    assert lines[start + 1].split("|")[:2] == ["sigma", "n_points"] and len(lines[start + 2:]) == 25
+    assert all("(ref " in line for line in lines[start + 2:])
+    monkeypatch.setattr(rbs, "ONE_LINE_MAX_CHARS", 100)  # longer than fits: the slice
     slice_note = rbs.writer_note(trial_rows, built, cap=40)
     assert "here is a slice" in slice_note and slice_note.count("| 2000 |") == 4 * 9  # 3 x 3 settings per table
     only_file = rbs.writer_note(trial_rows, built, cap=10)
     assert "even as a slice" in only_file and "| 2000 |" not in only_file
     small = trial_table.rows_of(_summaries("fdr_s1"))
     assert rbs.writer_note(small, _build("fdr_s1", P.fdr_protocol())) == trial_table.write_note(small)
+
+
+def test_every_setting_stands_on_one_line_with_all_its_results() -> None:
+    """A slice left out most settings of a long table, and a true sentence about one of those was judged as not backed."""
+    cells = [{"form": form, "k": k, "dt": 0.1} for form in ("a", "b") for k in (1.0, 2.0)]
+
+    def row(value: str, cell: dict, mean: float | None, **more: object) -> dict:
+        return {"value": value, "setting": f"form={cell['form']},k={cell['k']}", **cell, "mean": mean,
+                "ci_lower": None if mean is None else mean - 0.02, "ci_upper": None if mean is None else mean + 0.01, **more}
+
+    rows = [row("gain", c, 0.123456 * c["k"]) for c in cells]
+    rows += [row("loss", c, None, status="no finite value") for c in cells]
+    rows += [row("rate", c, 2.0, reference=2.0, comparison="agrees") for c in cells[:3]]
+    rows += [row("rate", cells[3], 2.0, reference=3.0, comparison="differs")]
+    settings = [rbs.Setting(setting=c, label=f"form={c['form']},k={c['k']}", cells=[], metrics={}) for c in cells]
+    built = rbs.Built(distinct=rbs.Distinct(settings=settings, unread=[]), references={}, tables=[], notes=[], rows=rows,
+                      where={s.label: s.setting for s in settings})
+    assert rbs.one_line_each(built).split("\n") == [
+        "4 settings at dt=0.1; no value at any of them: loss:", "form|k|gain|rate", "a|1.0|0.123±0.02|2±0.02 (ref 2)", "a|2.0|0.247±0.02|2±0.02 (ref 2)",
+        "b|1.0|0.123±0.02|2±0.02 (ref 2)", "b|2.0|0.247±0.02|2±0.02 (ref 3, differs)"]
+    short = rbs.one_line_each(built, max_chars=180)  # too long with the half-widths
+    assert "a|1.0|0.123|2 (ref 2)" in short and "±" not in short and rbs.one_line_each(built, max_chars=20) == ""
+
+
+def _one_line(wheres: list[dict[str, Any]], rows: list[dict[str, Any]]) -> str:
+    settings = [rbs.Setting(w, ",".join(f"{k}={v}" for k, v in w.items()), [], {}) for w in wheres]
+    full = [{"status": "", "ci_lower": None, "ci_upper": None, "reference": None, **r} for r in rows]
+    return rbs.one_line_each(rbs.Built(rbs.Distinct(settings, []), {}, [], [], full, where={s.label: s.setting for s in settings}))
+
+
+def test_one_line_keeps_a_setting_named_like_a_field_of_the_row() -> None:
+    text = _one_line([{"n": 50}, {"n": 100}], [{"setting": f"n={n}", "value": "err", "n": 10, "mean": m} for n, m in ((50, 1.0), (100, 2.0))])
+    assert text.split("\n") == ["2 settings; 10 trials behind each number:", "n|err", "50|1", "100|2"]
+
+
+def test_one_line_says_a_one_sided_bound_and_a_limit() -> None:
+    rows = [{"setting": "k=1", "value": "best", "n": 40, "mean": 3.0, "ci_lower": 2.5},
+            {"setting": "k=1", "value": "p", "n": 40, "mean": 0.04, "ci_lower": 0.03, "ci_upper": 0.05, "reference": 0.06,
+             "reference_kind": "bound", "comparison": "within bound"},
+            {"setting": "k=2", "value": "best", "n": 40, "mean": 4.0, "ci_upper": 4.5},
+            {"setting": "k=2", "value": "p", "n": 40, "mean": 0.08, "ci_lower": 0.07, "ci_upper": 0.09, "reference": 0.06,
+             "reference_kind": "bound", "comparison": "above bound"}]
+    assert _one_line([{"k": 1}, {"k": 2}], rows).split("\n")[1:] == [
+        "k|best|p", "1|≥2.5 (point 3)|0.04±0.01 (ref ≤0.06)", "2|≤4.5 (point 4)|0.08±0.01 (ref ≤0.06, above bound)"]
+
+
+def test_one_line_names_what_has_no_value_and_keeps_a_group_with_none() -> None:
+    rows = [{"setting": "k=1,j=2", "value": v, "n": 3 if v == "a" else 0, "mean": 1.0 if v == "a" else None} for v in ("a", "b")]
+    rows += [{"setting": "k=2", "value": "c", "n": 0, "mean": None, "status": "not run"},
+             {"setting": "k=3,j=4", "value": "a", "n": 3, "mean": float("nan")},
+             {"setting": "k=3,j=4", "value": "b", "n": 0, "mean": None}, {"setting": "k=4", "value": "a", "n": 2, "mean": 5.0},
+             {"setting": "k=4", "value": "b", "n": 0, "mean": None}]
+    assert _one_line([{"k": 1, "j": 2}, {"k": 2}, {"k": 3, "j": 4}, {"k": 4}], rows).split("\n") == [
+        "3 settings; 2 to 3 trials behind each number; no value at any of them: b:", "k|j|a", "1|2|1", "3|4|no value", "4|–|5",
+        "", "1 setting at k=2:", "c", "not run"]
 
 
 def test_renderings_markdown_latex_csv() -> None:
