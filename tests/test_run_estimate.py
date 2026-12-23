@@ -389,7 +389,7 @@ def test_a_setting_two_parts_share_is_counted_once_in_the_dearer_of_them() -> No
     parts = [est.Probe(est.PART, 0, {"kind": "a", "n": 2}, 1.0), est.Probe(est.PART, 1, {"kind": "a", "n": 2}, 1.0),
              est.Probe(est.PART, 2, {"kind": "b", "n": 2}, 10.0)]
     got = est.estimate(grid, 1, True, [base, *parts])
-    assert got is not None and got.seconds == 2 * 10.0 + 1.0, "three settings run, not six"
+    assert got is not None and got.seconds == 10.0 + 2 * 1.0, "three settings run, not six"
     assert [(n, size) for n, size, _c in got.part_costs] == [("one", 2), ("two", 2), ("kinds", 2)]
 
 
@@ -947,3 +947,94 @@ def test_sharing_processes_is_not_tried_when_the_runs_alone_do_not_fit() -> None
     assert not est.runs_alone_too_long(grid, 10, False, timed(1.0, 4.0), 500.0, at_once=4, slowdown=2.0)
     unknown = [est.Probe(p.axis, p.index, p.cell, p.seconds) for p in timed(1.0, 4.0)]
     assert not est.runs_alone_too_long(grid, 10, False, unknown, 500.0), "not measured apart: it is tried"
+
+
+# ---- settings two parts share do the work of both ----------------------------------------------------------------------------
+
+SHARED = {"grid": {"form": ["a", "b", "c", "d"], "k": [0, 1, 2, 3, 4], "load": [0, 5, 10, 15, 20]}, "sub_studies": [
+    {"name": "sweep", "vary": ["form", "k"], "hold": {"load": 10}},
+    {"name": "census", "vary": ["form", "k", "load"], "hold": {}}]}
+
+
+def _shared_probes(grid: search.StudyGrid) -> list[est.Probe]:
+    """A setting at load 10 is also swept: 125 s; one of the census alone: 25 s. What :func:`est.measure` would time."""
+    cells = est.probe_cells(grid)
+    timed = [(a, i, c) for a, i, c in cells]
+    timed += [(est.PART, k, c) for k, (_n, c) in enumerate(search.part_cells(grid))]
+    timed += [(est.PART, k, c) for k, (_n, c) in enumerate(search.costly_part_cells(grid))]
+    return [est.Probe(a, i, c, 125.0 if c["load"] == 10 else 25.0) for a, i, c in timed]
+
+
+def test_replay_the_settings_of_one_part_alone_are_not_costed_at_one_another_part_sweeps() -> None:
+    """A real study's largest part was costed at a setting that another part also swept, and the study was cut for it."""
+    grid = search.study_grid(SHARED)
+    assert {k: len(v) for k, v in search.own_settings(grid).items()} == {0: 0, 1: 80}
+    got = est.estimate(grid, 1, True, _shared_probes(grid))
+    assert got is not None and 20 * 125.0 + 80 * 25.0 <= got.seconds < 6000.0, "it was 100 x 125 s"
+    assert got.part_costs == [("sweep", 20, 125.0), ("census", 100, (20 * 125.0 + 80 * 25.0) / 100)]
+
+
+def test_a_part_whose_own_settings_are_dear_is_still_costed_at_them() -> None:
+    grid = search.study_grid(SHARED)
+    probes = [est.Probe(p.axis, p.index, p.cell, 300.0 if p.cell["load"] == 20 else p.seconds) for p in _shared_probes(grid)]
+    got = est.estimate(grid, 1, True, probes)
+    assert got is not None and got.seconds == 20 * 125.0 + 80 * 300.0
+
+
+def test_a_part_whose_own_settings_were_not_timed_is_costed_as_before() -> None:
+    grid = search.study_grid(SHARED)
+    probes = [p for p in _shared_probes(grid) if p.cell["load"] == 10]
+    got = est.estimate(grid, 1, True, probes)
+    assert got is not None and got.seconds == 100 * 125.0
+
+
+def test_a_setting_only_one_part_has_is_timed_when_the_others_are_all_shared() -> None:
+    grid = search.study_grid(SHARED)
+    shared = [{"form": "a", "k": 2, "load": 10}]
+    assert search.own_costly_cells(grid, shared) == [(1, {"form": "a", "k": 4, "load": 20})]
+    assert search.own_costly_cells(grid, [*shared, {"form": "c", "k": 4, "load": 20}]) == []
+    assert search.own_costly_cells({"form": ["a", "b"]}) == []
+
+
+def test_a_dear_value_the_parts_own_timed_setting_does_not_have_still_counts() -> None:
+    """The step's cost is known from the settings timed value by value; the part's own timed setting has the cheap step."""
+    grid = search.study_grid({"grid": {"step": [0.001, 0.01, 0.1], "load": [0, 5, 10, 15, 20]}, "sub_studies": [
+        {"name": "sweep", "vary": ["step"], "hold": {"load": 10}}, {"name": "census", "vary": ["step", "load"], "hold": {}}]})
+
+    def cost(c: dict) -> float:
+        return 2.0 * (0.1 / c["step"]) * (1 + c["load"] / 20)
+
+    timed = [*est.probe_cells(grid), *((est.PART, k, c) for k, (_n, c) in enumerate(search.part_cells(grid))),
+             *((est.PART, k, c) for k, (_n, c) in enumerate(search.costly_part_cells(grid)))]
+    got = est.estimate(grid, 1, True, [est.Probe(a, i, c, cost(c)) for a, i, c in timed])
+    truth = sum(cost({"step": s, "load": n}) for s in grid["step"] for n in grid["load"])
+    assert got is not None and abs(got.seconds - truth) < 0.05 * truth
+
+
+def test_a_setting_three_parts_share_is_counted_once_and_own_settings_apart() -> None:
+    grid = search.study_grid({"grid": {"n": [1, 2, 3], "k": [1, 2], "m": [1, 2]}, "sub_studies": [
+        {"name": "one", "vary": ["n"], "hold": {"k": 1, "m": 1}}, {"name": "two", "vary": ["k"], "hold": {"n": 1, "m": 1}},
+        {"name": "three", "vary": ["m"], "hold": {"n": 1, "k": 1}}]})
+    probes = [est.Probe(None, None, {"n": 1, "k": 1, "m": 1}, 9.0), est.Probe(est.PART, 0, {"n": 3, "k": 1, "m": 1}, 1.0),
+              est.Probe(est.PART, 1, {"n": 1, "k": 2, "m": 1}, 2.0), est.Probe(est.PART, 2, {"n": 1, "k": 1, "m": 2}, 4.0)]
+    assert [len(v) for v in search.own_settings(grid).values()] == [2, 1, 1]
+    got = est.estimate(grid, 1, True, probes)
+    assert got is not None and [c for _n, _s, c in got.part_costs] == [(2 * 1.0 + 9.0) / 3, (2.0 + 9.0) / 2, (4.0 + 9.0) / 2]
+
+
+def test_the_timing_of_a_study_ends_with_a_setting_only_one_part_has(monkeypatch) -> None:  # noqa: ANN001
+    grid = search.study_grid({"grid": {"form": ["a", "b"], "k": [1, 2], "load": [5, 10]}, "sub_studies": [
+        {"name": "sweep", "vary": ["form", "k"], "hold": {"load": 10}},
+        {"name": "low", "vary": ["form", "k", "load"], "hold": {}}]})
+    seen: list[dict] = []
+
+    async def fake(executor, python, root, module, cell, **_k):  # noqa: ANN001, ANN202
+        seen.append(dict(cell))
+        return est.Probe(None, None, dict(cell), 1.0), ""
+
+    monkeypatch.setattr(est, "_time_one", fake)
+    monkeypatch.setattr(search, "own_costly_cells", lambda g, given: [(1, {"form": "b", "k": 2, "load": 5})])
+    probes, why = asyncio.run(est.measure(None, sys.executable, Path("."), "code/simulate.py", grid, runs=1,
+                                          deterministic=True, limit_s=28800.0, budget_s=3600.0))
+    assert why == "" and probes is not None
+    assert seen[-1] == {"form": "b", "k": 2, "load": 5} and (probes[-1].axis, probes[-1].index) == (est.PART, 1)
