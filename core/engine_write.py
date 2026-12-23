@@ -201,7 +201,7 @@ class WriteStageMixin:
             evidence_note = f"{evidence_note}\n\n{audit_note}".strip()
         if code_note := _code_review.write_note(self.quest_root, self.quest_root / "code"):
             evidence_note = f"{evidence_note}\n\n{code_note}".strip()
-        if topic_note := _topic_req.write_note(self.quest_root):
+        if topic_note := _topic_req.write_note(self.quest_root, self._protocol_block(state)):
             evidence_note = f"{evidence_note}\n\n{topic_note}".strip()
         if core_note := _equation_tests.write_note(self._protocol_block(state)):
             evidence_note = f"{evidence_note}\n\n{core_note}".strip()

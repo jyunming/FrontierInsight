@@ -1277,9 +1277,9 @@ def plan_lines(req: dict[str, Any], gaps: list[dict[str, Any]], *, reviewer: str
     return lines
 
 
-def write_note(quest_root: Any) -> str:
+def write_note(quest_root: Any, protocol: dict[str, Any] | None = None) -> str:
     """For the writer: what the topic asked for that the plan could not include, so the paper says it was not studied.
-    Empty when nothing is open."""
+    Empty when nothing is open. ``protocol``: the plan, for the words a reader knows its results by."""
     from pathlib import Path
     try:
         record = json.loads((Path(quest_root) / ".fi" / COVERED_FILE).read_text(encoding="utf-8"))
@@ -1314,8 +1314,13 @@ def write_note(quest_root: Any) -> str:
                      + ", and do not present a metric's definition as taken from a source.")
     own = [str(m).strip() for m in (record.get("unsourced_definitions") if isinstance(record, dict) else None) or [] if str(m).strip()]
     if own:
-        parts.append(f"These metrics are the study's own definitions, not taken from a source: {', '.join(own)}. State plainly in "
-                     "the discussion which metrics are the study's own definitions, and do not cite a source for them.")
+        from .results_by_setting import plain_label
+
+        names = [label if (label := plain_label(protocol, m)) != m else f"the one the code calls {m}" for m in own]
+        parts.append("This study defines these measures itself, no source gives them: "
+                     f"{'; '.join(names)}. Define each where the Methods first use it, in words and "
+                     "symbols a reader knows (never by its name in the code), as this study's measure and with no citation for "
+                     "the definition; the paper needs no list of them.")
     raw = requirements.get("constraints") if isinstance(requirements, dict) else None
     constraints = [str(c).strip().rstrip(".").strip() for c in (raw if isinstance(raw, list) else [])]
     constraints = [c for c in constraints if c]
