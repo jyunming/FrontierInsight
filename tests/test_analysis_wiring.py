@@ -547,7 +547,7 @@ PINS_AT_811719AF = {
     # and again when run.py reads the objective's error only under its study `keep` (as above); it was "ede5a77d0122d886"
     # and again when the results table reads a result that is 0 or 1 in every trial as a share of the trials; it was
     # "c1cd0c325a4ef672"
-    "run_framed": "8f94f45500de93d7",
+    "run_framed": "982938bba37205a8",
 }
 
 

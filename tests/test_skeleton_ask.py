@@ -95,10 +95,10 @@ def _sans_frame(prompt: str) -> str:
 
 @pytest.mark.asyncio
 async def test_with_the_frame_off_the_code_request_is_what_it_was(tmp_path: Path) -> None:
-    """The request hash is that of the commit before this change (6ad6c160), except for the one placeholder line of the setup block, now "(none — no setup questions were asked)" (it said "clarify mode is off"), and the sentence on what a check's call is told it must compute (``oracle_check.CHECK_READS_RULE``; without it the hash is 47b10734...), and the sentence on the reason `"not measured"` for a quantity a trial does not measure (without it the hash is 8451c3eb...)."""
+    """The request hash is that of the commit before this change (6ad6c160), except for the one placeholder line of the setup block, now "(none — no setup questions were asked)" (it said "clarify mode is off"), and the sentence on what a check's call is told it must compute (``oracle_check.CHECK_READS_RULE``; without it the hash is 47b10734...), and the sentence on the reason `"not measured"` for a quantity a trial does not measure (without it the hash is 8451c3eb...), and the rule on a value where the answer switches (without it the hash is 45cb9782...)."""
     engine, model = await _implement(tmp_path, skeleton_on=False)
     text = model.prompts[0].replace(str(engine.quest_root), "<quest>").replace(str(tmp_path), "<tmp>")
-    assert hashlib.sha256(text.encode("utf-8")).hexdigest() == "45cb97822069c9b5e28efb2d07fae098b2e42c1d72fc81b58698ca7287049456"
+    assert hashlib.sha256(text.encode("utf-8")).hexdigest() == "ac2364c69c37ee2a942f35080df82df751d5253ca326ff0db089313c4e1fdfbc"
 
 
 @pytest.mark.asyncio

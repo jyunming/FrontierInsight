@@ -9,7 +9,9 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from core import refinement_check, trial_table
+import pytest
+
+from core import paper_values, refinement_check, trend, trial_table
 
 
 def _cell(key: str, a: float, values: list[float]) -> dict:
@@ -17,7 +19,7 @@ def _cell(key: str, a: float, values: list[float]) -> dict:
 
 
 def _quest(tmp_path: Path, errors: dict[str, float]) -> Path:
-    (tmp_path / "raw").mkdir()
+    (tmp_path / "raw").mkdir(parents=True)
     cells = [_cell("a=1,b=x", 1.0, [1.0, 1.001, 0.999, 1.0]), _cell("a=2,b=x", 2.0, [2.0, 2.001, 1.999, 2.0]),
              _cell("a=3,b=x", 3.0, [3.0, 3.1, 2.9, 3.0])]
     (tmp_path / "raw" / "trials.json").write_text(json.dumps({"cells": cells}), encoding="utf-8")
@@ -54,7 +56,7 @@ def test_a_setting_not_run_again_takes_the_error_of_the_nearest_one_that_was(tmp
 
 
 def test_without_the_checks_record_nothing_changes(tmp_path: Path) -> None:
-    (tmp_path / "raw").mkdir()
+    (tmp_path / "raw").mkdir(parents=True)
     (tmp_path / "raw" / "trials.json").write_text(json.dumps({"cells": [_cell("a=1,b=x", 1.0, [1.0, 1.001, 0.999])]}),
                                                   encoding="utf-8")
     half, how = _half(trial_table.rows(tmp_path), "a=1,b=x")
@@ -97,3 +99,57 @@ def test_a_change_within_the_margin_of_a_few_trials_is_no_error_measured(tmp_pat
         record = {"settings": {"dt": {"results": [{**row, "values": [1.0, 1.0 + change]}]}}}
         (root / refinement_check.RECORD).write_text(json.dumps(record), encoding="utf-8")
         assert bool(refinement_check.numerical_errors(root)) is kept
+
+
+# --- a value each trial finds between two sides -------------------------------------------------------------------
+
+
+def _between(tmp_path: Path, values: list[float], lows: list[float] | None, highs: list[float] | None,
+             second: tuple[float, float, float] = (5.0, 4.5, 5.0)) -> Path:
+    """Two settings whose trials return ``y`` with the two sides it lies between."""
+    def metrics(vs: list[float], ls: list[float] | None, hs: list[float] | None) -> dict:
+        given = {"y": vs, "y_low": ls, "y_high": hs}
+        return {k: {"values": v, "trials": list(range(len(v)))} for k, v in given.items() if v is not None}
+
+    n = len(values)
+    cells = [{"key": "a=1", "cell": {"a": 1, "b": "x"}, "metrics": metrics(values, lows, highs)},
+             {"key": "a=2", "cell": {"a": 2, "b": "x"}, "metrics": metrics(*([v] * n for v in second))}]
+    (tmp_path / "raw").mkdir(parents=True)
+    (tmp_path / "raw" / "trials.json").write_text(json.dumps({"cells": cells}), encoding="utf-8")
+    return tmp_path
+
+
+def test_a_value_the_same_in_every_trial_reaches_to_the_two_sides_it_lies_between(tmp_path: Path) -> None:
+    root = _between(tmp_path, [4.0] * 5, [3.0] * 5, [4.0] * 5)
+    row = next(r for r in trial_table.rows(root) if r["setting"] == "a=1" and r["metric"] == "y")
+    assert {"y_low", "y_high"} <= {r["metric"] for r in trial_table.rows(root)}  # the paper names the two sides
+    assert (row["ci_lower"], row["ci_upper"]) == (3.0, 4.0) and trial_table.TO_SIDES in row["method"]
+    text = paper_values.fill("{{v:y:mean_ci @ a=1}}", paper_values.load(root))[0]
+    assert "4.0 (95% CI 3.0 to 4.0, including the gap it lies in; 5 trials)" in text
+
+
+def test_the_sides_widen_an_interval_the_trials_spread_already_gives(tmp_path: Path) -> None:
+    root = _between(tmp_path, [4.0, 4.1, 3.9, 4.0], [3.5, 3.6, 3.4, 3.5], [4.5, 4.6, 4.4, 4.5])
+    row = next(r for r in trial_table.rows(root) if r["setting"] == "a=1" and r["metric"] == "y")
+    assert abs((row["ci_upper"] - row["ci_lower"]) / 2 - (0.5 + 0.13)) < 0.01
+
+
+@pytest.mark.parametrize("lows, highs", [(None, [4.5] * 3), ([4.2] * 3, [4.5] * 3), ([3.5, float("nan"), 3.5], [4.5] * 3),
+                                         ([4.0] * 3, [4.0] * 3)])
+def test_no_sides_when_one_is_missing_or_does_not_hold_the_value(tmp_path: Path, lows: list[float] | None,
+                                                                highs: list[float]) -> None:
+    rows = trial_table.rows(_between(tmp_path, [4.0] * 3, lows, highs))
+    assert not any(trial_table.TO_SIDES in r["method"] for r in rows if r["setting"] == "a=1")
+
+
+def test_a_change_no_larger_than_the_two_gaps_is_not_shown(tmp_path: Path) -> None:
+    near = paper_values.load(_between(tmp_path / "near", [4.0] * 3, [3.0] * 3, [4.0] * 3, (4.5, 3.5, 4.5)))
+    far = paper_values.load(_between(tmp_path / "far", [4.0] * 3, [3.0] * 3, [4.0] * 3, (9.0, 8.0, 9.0)))
+    assert "no change beyond its 95% interval" in trend.trend_text(near, "y over a @ b=x")[0]
+    assert "rises" in trend.trend_text(far, "y over a @ b=x")[0]
+
+
+def test_a_change_beyond_the_gaps_that_face_each_other_is_shown(tmp_path: Path) -> None:
+    rec = paper_values.load(_between(tmp_path, [4.0] * 3, [3.0] * 3, [4.0] * 3, (5.2, 5.2, 6.2)))
+    text = trend.trend_text(rec, "y over a @ b=x")[0]
+    assert "rises" in text and "+1.2 (1.2 to 3.2)" in text

@@ -306,7 +306,8 @@ def fmt(m: Measured, form: str = "mean", percent: bool = False, bare: bool = Fal
         if m.gave:
             trials = f"; {gave_words(m.gave)}" if m.n in (None, 0, m.gave[0]) else f"{trials}; {gave_words(m.gave)}"
         over = f"mean over {m.settings} settings; " if m.settings > 1 and not bare else ""
-        return f"{v}{tail} ({over}{ci_name(m.method)} {lo}{tail} to {hi}{tail}{trials})"
+        step = ", including the gap it lies in" if _tt.TO_SIDES in m.method else ""  # the gap each trial found the value in
+        return f"{v}{tail} ({over}{ci_name(m.method)} {lo}{tail} to {hi}{tail}{step}{trials})"
     digits = 3 if m.kind == "ratio" else 4
     text = sig(m.value * scale, digits) + tail
     if bare or m.kind not in ("plain", "exact", "whole"):
@@ -901,7 +902,7 @@ def load(quest_root: Path | str, protocol: dict[str, Any] | None = None,
         from . import refinement_check as _refine
 
         # an interval narrower than the numerical error FI measured at finer settings is widened by it
-        cells = _refine.with_numerical_error(cells, _refine.numerical_errors(Path(quest_root)))
+        cells = _tt.with_sides(_refine.with_numerical_error(cells, _refine.numerical_errors(Path(quest_root))))
     rec = from_cells(cells, protocol, unread, left_out) if isinstance(cells, list) else None
     if rec is not None:
         rec.seeds = _ledger_seeds(Path(quest_root))
@@ -1237,6 +1238,8 @@ def _interval(rec: Records, cells: list[dict[str, Any]], metric: str) -> tuple[f
         raise _Unfilled(f"each of the {ran} settings ran once, so their values are not repeated draws and there is no interval")
     obs, shared = _observations(rec, cells, metric)
     summary = {**_tt.summary(obs, rec.is_proportion(metric)), **_numerical(cells, metric)}
+    below, above = summary.get("sides") or (0.0, 0.0)
+    even = math.isclose(below, above, rel_tol=1e-9)  # the two sides lie as far below as above: the interval stays symmetric
     if shared:
         if len(obs) < 2:
             raise _Unfilled("the settings share their random draws and fewer than two different draws gave a value, "
@@ -1245,18 +1248,25 @@ def _interval(rec: Records, cells: list[dict[str, Any]], metric: str) -> tuple[f
         half = _stats._t95(len(obs) - 1) * se
         lo, hi, how = _tt.widened(summary["mean"], summary["mean"] - half, summary["mean"] + half,
                                   f"95% t interval over {len(obs)} different random draws, which the settings share", summary)
-        return summary["mean"], lo, hi, how, None, True, se, len(obs)
+        return summary["mean"], lo, hi, how, None, even, se, len(obs)
     lo, hi, how = _tt.interval(summary)
     se = summary["sd"] / math.sqrt(summary["n"]) if summary["n"] >= 2 else None
     return (summary["mean"], lo, hi, "95% Wilson interval" if how == "Wilson" else f"95% {how}", summary["n"],
-            how != "Wilson", se, None)
+            how != "Wilson" and even, se, None)
 
 
 def _numerical(cells: list[dict[str, Any]], metric: str) -> dict[str, Any]:
-    """The largest numerical error FI measured for ``metric`` over ``cells`` (:func:`core.trial_table.numerical`)."""
+    """The largest numerical error FI measured for ``metric`` over ``cells``, and the farthest its trials' two sides lie from it
+    there (:func:`core.trial_table.numerical`)."""
     found = [_tt.numerical((c.get("metrics") or {}).get(metric)) for c in cells if isinstance(c, dict)]
-    found = [f for f in found if f]
-    return max(found, key=lambda f: f["numerical_error"]) if found else {}
+    errors, sides = [f for f in found if "numerical_error" in f], _sides(cells, metric)
+    return {**(max(errors, key=lambda f: f["numerical_error"]) if errors else {}), **({"sides": sides} if any(sides) else {})}
+
+
+def _sides(cells: list[dict[str, Any]], metric: str) -> tuple[float, float]:
+    """The farthest below and above ``metric`` its trials' two sides lie in any of ``cells`` (:func:`core.trial_table.sides`)."""
+    found = [_tt.sides((c.get("metrics") or {}).get(metric)) for c in cells if isinstance(c, dict)]
+    return max((f[0] for f in found), default=0.0), max((f[1] for f in found), default=0.0)
 
 
 def _setting_values(cells: list[dict[str, Any]], metric: str) -> list[float] | None:
@@ -1387,15 +1397,18 @@ def _paired(cells: list[dict[str, Any]], a: str, b: str) -> tuple[list[float], l
 # --- one setting's measure ----------------------------------------------------------------------------------------
 
 
-def known_truth(protocol: dict[str, Any] | None, metric: str) -> float | None:
+def known_truth(protocol: dict[str, Any] | None, metric: str, cell: dict[str, Any] | None = None) -> float | None:
     """The true value the plan declares for ``metric`` (``known_value.true_value``) as a number FI computes from the plan's
     own fixed numbers, for the result or the estimate it names; ``None`` when the plan declares none or the value is a
-    setting's own (it differs between settings, so it is no one number)."""
-    from . import metric_spec as _spec
+    setting's own (it differs between settings, so it is no one number), and at a setting (``cell``) where the plan says it does
+    not hold (``known_value.holds_when``)."""
+    from . import frame_table as _table, metric_spec as _spec
 
     for m in (protocol or {}).get("metrics") or []:
         known = m.get("known_value") if isinstance(m, dict) else None
         if isinstance(known, dict) and metric in (m.get("id"), known.get("estimate")):
+            if cell is not None and not _table.holds(known.get("holds_when"), cell):
+                return None
             return _spec.fixed_value(known.get("true_value"), _spec.fixed_numbers(protocol))
     return None
 
@@ -1416,7 +1429,7 @@ def _reference(rec: Records, metric: str, cells: list[dict[str, Any]]) -> tuple[
             formula = next((q.get("formula") for q in computed["quantities"] if q.get("value") == metric), "")
             if row is None or metric not in kinds:
                 # No reference value of its own: the true value the plan declares for the result is what it is measured from.
-                truth = known_truth(rec.protocol, metric)
+                truth = known_truth(rec.protocol, metric, c["cell"])
                 rec._refs_cache[ident] = None if truth is None else (truth, "value", "")
             else:
                 rec._refs_cache[ident] = (row["reference"], kinds[metric], formula)

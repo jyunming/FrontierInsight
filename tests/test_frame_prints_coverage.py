@@ -68,6 +68,15 @@ def test_the_coverage_of_a_result_recorded_per_compared_value_is_printed_under_e
     assert printed[KEYS[1] + ",mode=b"]["growth_coverage"] == pytest.approx(0.0)
 
 
+def test_no_coverage_is_printed_where_the_true_value_does_not_hold(tmp_path: Path) -> None:
+    metrics = _metrics()
+    metrics[0]["known_value"] = {**KNOWN, "holds_when": {"rate": [0.1]}}
+    code, printed, _record, err = _run(_quest(tmp_path, _design(metrics=metrics), record=_record_with_intervals()))
+    assert code == 0, err
+    assert printed[KEYS[0]]["growth_coverage"] == pytest.approx(0.75)
+    assert all("growth_coverage" not in (printed.get(k) or {}) for k in KEYS[2:])  # rate = 0.2
+
+
 def test_a_failing_figure_does_not_take_the_coverage_or_the_other_figure_away(tmp_path: Path) -> None:
     figures = [{"id": "fig1", "file": "one.png", "shows": ["growth"], "x": "rate", "series": "dose"},
                {"id": "fig2", "file": "two.png", "shows": ["growth"], "x": "rate", "series": "dose"}]

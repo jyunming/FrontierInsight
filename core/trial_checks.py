@@ -76,7 +76,7 @@ from typing import Any, Iterable
 
 from . import in_run as _in_run
 from . import metric_spec as _metric_spec
-from .frame_table import hits as _table_hits
+from .frame_table import hits as _table_hits, holds as _holds
 from . import stats as _stats
 
 #: A setting where more than this share of the trials failed is a fault (its numbers rest on the trials that survived).
@@ -567,9 +567,13 @@ def _series(cell: dict[str, Any], name: str) -> dict[int, float]:
     return out
 
 
-def _truth_of(truth: Any, cell: dict[str, Any], thresholds: dict[str, Any]) -> float | None:
-    """The declared true value in one setting: the number itself, a threshold's value, or the setting's own value of a grid
-    parameter (``None`` when it is not a number there)."""
+def _truth_of(known: dict[str, Any], cell: dict[str, Any], thresholds: dict[str, Any]) -> float | None:
+    """The true value a ``known_value`` declares in one setting: the number itself, a threshold's value, or the setting's own
+    value of a grid parameter (``None`` when it is not a number there, or the plan says it does not hold there:
+    ``holds_when``)."""
+    truth = known.get("true_value")
+    if not _holds(known.get("holds_when"), cell.get("cell") or {}):
+        return None
     if not isinstance(truth, str):
         return _number(truth)
     if truth in thresholds:
@@ -1134,25 +1138,28 @@ def calibration(cells: list[dict[str, Any]], protocol: dict[str, Any] | None = N
         bias_per: list[tuple[Any, ...]] = []
         empty_per: list[tuple[str, int, int]] = []
         mine = [c for c in cells if _own_here(c, [est, spread, *(ends or [])])]  # a completed record counts for what it holds itself
-        judged_cells = [c for c in mine if (t0 := _truth_of(truth, c, thresholds)) is not None
+        # Where the plan says the true value does not hold, only what needs none is judged: the standard errors.
+        outside = {str(c.get("key")) for c in mine if not _holds(kv.get("holds_when"), c.get("cell") or {})}
+        judged_cells = [c for c in mine if (_truth_of(kv, c, thresholds) is not None or str(c.get("key")) in outside)
                         and not _undefined_here(spec.get("undefined_when") or {}, c) and est in (c.get("metrics") or {})]
         draw_weights = _draw_weights(judged_cells, protocol, quest_root, ledger)
         elsewhere = _only_elsewhere(mine, est)
         for c in mine:
             key = str(c.get("key"))
-            t = _truth_of(truth, c, thresholds)
-            if key in elsewhere or t is None or _undefined_here(spec.get("undefined_when") or {}, c) or est not in (c.get("metrics") or {}):
+            t = _truth_of(kv, c, thresholds)
+            if key in elsewhere or (t is None and key not in outside) or _undefined_here(spec.get("undefined_when") or {}, c) or est not in (c.get("metrics") or {}):
                 continue
-            e, s, hits = _cell_hits(c, kv, t)
+            e, s, hits = _cell_hits(c, kv, math.nan if t is None else t)
             w = (draw_weights or {}).get(key)
             ran = _ran(c)
             if others := _not_asked(c, est, ran, e):
                 if len(hits) == len(ran):
                     hits = [h for h, i in zip(hits, sorted(ran)) if i not in others]
                 ran = ran - others
-            cover_per.append((key, *_with_estimate(hits, ran, e, w)))
-            every_per.append((key, hits, [w.get(i, 1.0) for i in sorted(ran)] if w and hits else None))
-            if _own_here(c, [est]):  # the estimate is judged where the record keeps it, not again with each value compared
+            if t is not None:
+                cover_per.append((key, *_with_estimate(hits, ran, e, w)))
+                every_per.append((key, hits, [w.get(i, 1.0) for i in sorted(ran)] if w and hits else None))
+            if t is not None and _own_here(c, [est]):  # the estimate is judged where the record keeps it, not again with each value compared
                 bias_per.append((key, list(e.values()), t, _share(w, e)))
                 empty_per.append((key, len(ran), len(ran - set(e))))
             if ratio is not None:
@@ -1247,7 +1254,7 @@ def reported_coverage_mismatches(cells: list[dict[str, Any]], protocol: dict[str
                 continue
             hits: list[float] = []
             for c in chosen:
-                truth = _truth_of(kv["true_value"], c, thresholds)
+                truth = _truth_of(kv, c, thresholds)
                 if truth is not None:
                     hits.extend(_cell_hits(c, kv, truth)[2])
             if len(hits) < MIN_TRIALS:

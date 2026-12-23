@@ -433,7 +433,7 @@ class Table:
         self.inputs = [str(n) for n in (inputs or ()) if n not in set(declared)]
         self.own = [str(n) for n in (own or ()) if n not in set(declared) and str(n) not in self.inputs]
         self._kinds = dict(kinds or {})  # id -> "proportion" or "mean": a result gets a binomial interval when the plan says proportion or it is in ``_yes_no``
-        self._known = dict(known or {})  # id -> {"interval": [low id, high id], "truth": number or "axis": name}: a result with a known true value
+        self._known = dict(known or {})  # id -> {"interval": [low id, high id], "truth": number or "axis": name, "when": where it holds}: a result with a known true value
         self.gave_values = set()  # the ids a read returned data for (at least one finite value), since the last ``reset_reads``
         self.last_error = {}  # id -> "Type: message" of the last exception a read of that id raised, even if the caller caught it
         self.unheld = []  # FI's sentences of what its record holds where a read asked for a value it does not hold (``_not_held``)
@@ -680,7 +680,7 @@ class Table:
         for c in cells:
             held = held or any(n in (c.get("metrics") or {}) for n in spec["interval"])  # the interval is recorded here
             truth = spec.get("truth", (c.get("cell") or {}).get(spec.get("axis")))
-            if not fi_table.finite(truth):
+            if not fi_table.finite(truth) or not fi_table.holds(spec.get("when"), c.get("cell")):
                 continue
             got = fi_table.hits(c.get("metrics") or {}, spec["interval"], truth,
                                 estimate=(c.get("metrics") or {}).get(spec.get("estimate")))  # None: this record does not hold the interval
@@ -717,7 +717,7 @@ class Table:
         total, count = 0.0, 0
         for c in cells:
             truth = spec.get("truth", (c.get("cell") or {}).get(spec.get("axis")))
-            if not fi_table.finite(truth):
+            if not fi_table.finite(truth) or not fi_table.holds(spec.get("when"), c.get("cell")):
                 continue
             for v in fi_table.values_of((c.get("metrics") or {}).get(name)):
                 total += v - truth

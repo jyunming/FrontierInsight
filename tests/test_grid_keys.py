@@ -631,6 +631,24 @@ def test_a_dict_the_check_cannot_trace_is_still_judged_by_its_name_when_the_read
     assert _names({"simulate.py": SPELT_LIKE_AN_AXIS.replace("PARAM", "params")}) == []
 
 
+def test_a_short_name_the_code_gives_its_own_dict_is_not_a_misspelt_setting() -> None:
+    """The code packs the cell's values into a dict of its own under shorter names, in another function, and hands it to
+    the model as ``settings``: ``settings["step"]`` stops the run when the name is not there, so nothing can go wrong
+    unseen. The same short name read out of FI's own cell is still a fault, however it is read."""
+    files = {"simulate.py": "from model import level\n\n\ndef _pack(cell):\n    return {'step': cell['rate']}\n\n\n"
+                            "def run_trial(cell, trial_id=0):\n    return {'y': level(_pack(cell))}\n",
+             "model.py": "def level(settings):\n    return 2 * settings['rat']\n"}
+    assert _names(files) == []
+    assert _names({**files, "model.py": files["model.py"].replace("['rat']", ".get('rat')")}) == [("model.py", ("rat",))]
+    guarded = ["    return 2 * (settings['rat'] if 'rat' in settings else 1.0)\n",
+               "    try:\n        r = settings['rat']\n    except KeyError:\n        r = 1.0\n    return 2 * r\n",
+               "    r = 1.0\n    with contextlib.suppress(KeyError):\n        r = settings['rat']\n    return 2 * r\n"]
+    for body in guarded:  # the missing name is passed over in silence, as with .get
+        assert _names({**files, "model.py": "import contextlib\n\n\ndef level(settings):\n" + body}) == [("model.py", ("rat",))]
+    direct = {"simulate.py": "def run_trial(cell, trial_id=0):\n    return {'y': cell['rat']}\n"}
+    assert _names(direct) == [("simulate.py", ("rat",))]
+
+
 CONSTANT_DESIGN = {"_text": "Every run uses a declared reference level of 80 while the rate is swept."}
 CONSTANT_OLD = 'def reference(cell):\n    base = float(cell.get("reference_level", 80.0))\n    return base\n'
 CONSTANT_NEW = 'def reference(cell):\n    base = float(cell["rate"])\n    return base\n'
@@ -1175,8 +1193,8 @@ def test_functools_partial_and_an_executors_submit_hand_the_cell_to_the_function
 @pytest.mark.parametrize("src", [
     'from store import load\nsettings = {}\nload(settings)\nprint(settings.get("rat", 1.0))\n',
     'import json\n\ndef fill(d):\n    d.update(json.load(open("r.json"))[0]["cell"])\n\n'
-    'settings = {"rate": 1}\nfill(settings)\nprint(settings["rat"])\n',
-    'from store import load\nsettings = {}\nload(into=settings)\nprint(settings["rat"])\n',
+    'settings = {"rate": 1}\nfill(settings)\nprint(settings.get("rat"))\n',
+    'from store import load\nsettings = {}\nload(into=settings)\nprint(settings.get("rat"))\n',
 ], ids=["imported-loader", "own-filler", "keyword"])
 def test_the_modules_own_dict_handed_to_a_call_that_may_fill_it_keeps_the_name_rules_read(src: str) -> None:
     assert [k for _s, _l, k in _flags({"s.py": src})] == ["rat"]

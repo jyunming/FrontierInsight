@@ -147,7 +147,7 @@ def plan_of(design: dict[str, Any]) -> dict[str, Any]:
 
 def _known_values(protocol: dict[str, Any], c: Any) -> dict[str, dict[str, Any]]:
     """The results whose true value and interval the plan declares (``known_value``), for ``Table.coverage``: the two ends of the
-    interval, and the true value as a number or as the setting's own axis. Nothing is guessed: a true value that is neither
+    interval, and the true value as a number or as the setting's own axis, and where it holds (``holds_when``). Nothing is guessed: a true value that is neither
     is left out, and so is the result."""
     fixed = _metric_spec.fixed_numbers(protocol)
     # The settings a true value may run along, where the plan wrote them: a measurement's grid or a search's scan,
@@ -162,7 +162,8 @@ def _known_values(protocol: dict[str, Any], c: Any) -> dict[str, dict[str, Any]]
         ends, truth = kv.get("interval"), kv.get("true_value")
         number = _metric_spec.fixed_value(truth, fixed)
         if isinstance(ends, (list, tuple)) and len(ends) == 2 and (number is not None or truth in axes):
-            out[r.id] = {"interval": [str(e) for e in ends], **({"truth": number} if number is not None else {"axis": str(truth)})}
+            out[r.id] = {"interval": [str(e) for e in ends], **({"truth": number} if number is not None else {"axis": str(truth)}),
+                         **({"when": kv["holds_when"]} if kv.get("holds_when") else {})}
     return out
 
 

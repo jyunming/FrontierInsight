@@ -206,6 +206,26 @@ T_INTERVAL = "t interval of the mean"
 UNDECLARED = " (the plan does not declare it a proportion)"
 
 
+def holds(when, cell):
+    """Whether a true value the plan gives holds at the setting ``cell``: ``when`` (``known_value.holds_when``) maps a setting to the
+    values where it holds, and every one it names must match; without one it holds everywhere. A setting that does not carry a
+    named one (a record pooled over it) cannot say, so the value is not said to hold there."""
+    for axis, values in (when or {}).items():
+        if axis not in (cell or {}):
+            return False
+        if not any(_same(v, cell[axis]) for v in (values if isinstance(values, (list, tuple)) else [values])):
+            return False
+    return True
+
+
+def _same(a, b):
+    """Whether two ways of writing a setting's value are the same value (``4`` and ``4.0``, ``4`` and ``"4"``)."""
+    try:
+        return math.isclose(float(a), float(b), rel_tol=1e-9, abs_tol=1e-12)
+    except (TypeError, ValueError):
+        return str(a).strip() == str(b).strip()
+
+
 def interval(s):
     """``(lower, upper, method)`` of the 95% interval of the mean from a :func:`summary`; ``(None, None, "")`` without one."""
     n = int(s.get("n") or 0)

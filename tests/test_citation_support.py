@@ -860,3 +860,41 @@ def test_a_sentence_that_names_its_source_before_the_bracket_is_one_sentence():
     # the stop of "et al." still ends a sentence when a new one starts after it
     assert [text[a:b] for text in ["It was measured by Ruiz et al. We repeat it."]
             for a, b, _block in cs._pp.sentence_units(text)] == ["It was measured by Ruiz et al.", "We repeat it."]
+
+
+#: A sentence as the paper holds it when it is checked: FI's value with its key, a count of trials and an interval inside.
+_FILLED = ("At 12 posts the queue clears after <!-- fi:v {{v:clear_time:mean_ci @ posts=12, rate=45}} -->7.90 (95% CI 7.86 to "
+           "7.93; 250 of 300 trials gave a value)<!-- /fi:v --> minutes, near the bound of 8.12 in [3].")
+
+
+def test_the_numbers_inside_a_value_fi_filled_are_never_asked_of_the_source() -> None:
+    src = _src("3", "Queues", "The bound at 12 posts is 8.12 minutes for every rate.", full=True)
+    site = cs.find_sites(_FILLED + "\n")[0]
+    assert cs._numbers("At <!-- fi:v {{v:x @ rate=45}} -->7.90<!-- /fi:v --> [3].") == ["7.90"], "the key is not prose"
+    assert cs.pre_problem(site, "3", src, cs.OwnNumbers(["7.9"])) == ""
+    out = _drop_citation_run(_FILLED.replace("8.12 in [3]", "9.47 in [3]") + "\n", "none")
+    assert "9.47" in out.rows[0].problem and "250" not in out.rows[0].problem, "a number the writer typed is still asked for"
+
+
+def test_the_same_number_typed_beside_the_value_is_still_asked_of_its_source() -> None:
+    src = _src("3", "Queues", "The bound at 12 posts is 8.12 minutes for every rate.", full=True)
+    own = cs.OwnNumbers(["7.9"])
+    typed = _FILLED.replace("in [3].", "and a sample of 250 in [3].")
+    site = cs.find_sites(typed + "\n")[0]
+    assert "250" in cs.pre_problem(site, "3", src, own) and "250" in cs.pre_problem(site, "3", src, cs.own_here(own, site.text))
+    assert "250" in cs.own_here(own, _FILLED) and "250" not in cs.own_here(own, "It serves 250 people [3].")
+
+
+def test_an_aside_that_only_led_to_the_citation_goes_with_it() -> None:
+    own = cs.OwnNumbers(["22"])
+    said = "The queue clears after 22 minutes for one door (quoted from [3])"
+    middle = _drop_citation_run(_PROOF + said + ", and sooner for two. Next point.\n", "drop_citation", own=own)
+    assert "for one door, and sooner for two." in middle.paper and "quoted from" not in middle.paper
+    end = _drop_citation_run(_PROOF + said + ". Next point.\n", "drop_citation", own=own)
+    assert "The queue clears after 22 minutes for one door. Next point." in end.paper
+    # only the parenthesis that held the citation, and never one that states a number
+    assert cs.without_cut_aside("Two doors (and so on), as shown (quoted from [3]).", {"3"}) == "Two doors (and so on), as shown."
+    assert cs.without_cut_aside("One door (at 12 of [3]) and (as others found [3]).", {"3"}) == (
+        "One door (at 12 of [3]) and (as others found [3]).")
+    assert cs.without_cut_aside("One door (see [3]).", {"3"}) == "One door."
+    assert cs.without_cut_aside("One door (quoted from [4]).", {"3"}) == "One door (quoted from [4])."

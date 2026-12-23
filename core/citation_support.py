@@ -75,6 +75,10 @@ _NOT_PROSE_RE = re.compile(r"`[^`\n]*`|\$\$.*?\$\$|\$[^$\n]+\$", re.DOTALL)
 #: FI's Run paragraph (core/paper_facts.py ``run_facts_text``): FI's own words from its records, filled again on every
 #: render, labels included (a published value's source, as the References number it). Not the writer's citation.
 _FI_RUN_RE = re.compile(r"<!-- fi:fact-run_facts -->.*?<!-- /fi:fact-run_facts -->", re.DOTALL)
+#: A value FI wrote from its own records, with the key that names it (core/paper_values.py): every number of it, the count of
+#: trials and the ends of its interval too, is the study's own and never a source's.
+_FI_VALUE_RE = re.compile(r"<!-- fi:v (?:(?!-->).)*-->(.*?)<!-- /fi:v -->", re.DOTALL)
+_COMMENT_RE = re.compile(r"<!--.*?-->", re.DOTALL)
 _REFERENCES_RE = re.compile(r"^#{1,6}\s*references\s*$", re.IGNORECASE | re.MULTILINE)
 _FURTHER_READING_RE = re.compile(r"^#{1,6}\s*further\s+reading\s*$", re.IGNORECASE | re.MULTILINE)
 _NUMBER_RE = re.compile(r"(?<![\w.])\d+(?:[.,]\d+)*%?")
@@ -239,8 +243,9 @@ def _prose_sentences(text: str, title: str = "") -> int:
 
 def _numbers(sentence: str) -> list[str]:
     """The numbers a sentence states in its prose (not the citation brackets, not math or code): a decimal, a
-    percentage or an integer of two digits or more, and not a year. A lone digit is a count or a step, not a finding."""
-    text = _NOT_PROSE_RE.sub(" ", CITE_RE.sub(" ", sentence))
+    percentage or an integer of two digits or more, and not a year. A lone digit is a count or a step, not a finding. The
+    key of a value FI fills (in a comment) is not prose."""
+    text = _NOT_PROSE_RE.sub(" ", CITE_RE.sub(" ", _COMMENT_RE.sub(" ", sentence)))
     out: list[str] = []
     for m in _NUMBER_RE.finditer(text):
         tok = m.group(0).rstrip("%").replace(",", "")
@@ -283,6 +288,23 @@ class OwnNumbers:
 
     def __len__(self) -> int:
         return len(self.tokens)
+
+
+class _OwnHere:
+    """``own`` and, exactly as written, the numbers of the values FI itself wrote into one sentence."""
+
+    def __init__(self, own: Any, here: set[str]) -> None:
+        self.own, self.here = own, here
+
+    def __contains__(self, token: object) -> bool:
+        return token in self.here or token in self.own
+
+
+def own_here(own: Any, sentence: str) -> Any:
+    """The study's own numbers as one sentence is kept or changed: ``own``, and every number inside a value FI filled there
+    ("7.90 (250 of 300 trials gave a value)"), whether or not the results list it."""
+    here = {n for m in _FI_VALUE_RE.finditer(sentence) for n in _numbers(m.group(1))}
+    return _OwnHere(own, here) if here else own
 
 
 def _has_number(text: str, token: str) -> bool:
@@ -343,7 +365,9 @@ def pre_problem(site: Site, label: str, src: Source | None, own_numbers: Any, *,
     if kind == "nothing":
         return f"no text of [{label}] was retrieved, so nothing can be quoted from it"
     sentence = site.text if whole_sentence else own_part(site.text, label)
-    missing = [n for n in _numbers(sentence) if n not in own_numbers and not _has_number(src.text, n)]
+    # A number inside a value FI filled is the study's own; the same number typed beside it is asked of the source.
+    own_numbers = own_numbers.own if isinstance(own_numbers, _OwnHere) else own_numbers
+    missing = [n for n in _numbers(_FI_VALUE_RE.sub(" ", sentence)) if n not in own_numbers and not _has_number(src.text, n)]
     if missing:
         return (f"the sentence states {', '.join(missing[:4])}, which is neither in the retrieved text of [{label}] "
                 f"({kind}) nor among this study's own results")
@@ -637,6 +661,21 @@ def cut_off(sentence: str) -> bool:
     return bool(last) and last.group(1).lower() in _CANNOT_END and len(stripped) < len(sentence.rstrip())
 
 
+def without_cut_aside(sentence: str, remove: set[str]) -> str:
+    """``sentence`` without each parenthesis that only led to a citation in ``remove``: with that citation gone it would end
+    on a word nothing can end on ("(quoted from [9])"), or hold one word ("(see [9])"). One that states a number, or that held no such citation, stays."""
+    def cut(m: re.Match[str]) -> str:
+        inner = m.group(1)
+        if not any(set(labels_in(c.group(1))) & remove for c in CITE_RE.finditer(inner)):
+            return m.group(0)
+        left = rewrite_brackets(inner, remove=remove)
+        last = re.search(r"([A-Za-z]+)[\s*_]*$", left)
+        led_only = len(left.split()) < 2 or (last and last.group(1).lower() in _CANNOT_END)  # "see", or "quoted from"
+        return "" if led_only and not re.search(r"\d", left) else m.group(0)
+
+    return re.sub(r"[ \t]*\(([^()\n]*)\)", cut, sentence)
+
+
 def object_dropped(sentence: str, remove: set[str]) -> bool:
     """Whether a bracket that goes whole (every label in ``remove``) stands right after a word that cannot end a clause
     ("a contradiction of [3], because", "the statements in [2] and ..."): the bracket was that word's object, so taking it
@@ -844,7 +883,8 @@ async def check_paper(
         refused = False
         for t in targets:
             site = by_key[t["id"]]
-            plan, why = _judge_fix(site, t, fixes.get(t["id"]), sources, own_numbers, quote_ok, quote_short, quote_min_chars)
+            plan, why = _judge_fix(site, t, fixes.get(t["id"]), sources, own_here(own_numbers, site.text), quote_ok, quote_short,
+                                   quote_min_chars)
             if plan:
                 plans[site.key] = plan
             elif why and fixes[t["id"]].get("refused") != why:
@@ -905,7 +945,7 @@ async def check_paper(
             if not keeps_shape(site, new_text):
                 plan, fell_back = {}, True
         if fell_back:
-            action, new_text, note = settle(site, set(labels), own_numbers, claim_unsupported(site.text))
+            action, new_text, note = settle(site, set(labels), own_here(own_numbers, site.text), claim_unsupported(site.text))
             if not keeps_shape(site, new_text):
                 action, new_text = "drop_citation", rewrite_brackets(site.text, remove=set(labels))
                 note = note or "left in the paper with its citation taken out: removing more would change a heading or a figure"
@@ -916,12 +956,17 @@ async def check_paper(
             new_text = plan["text"]
         else:
             new_text = rewrite_brackets(site.text, remove=set(labels))
-        if (new_text and plan.get("action") in ("drop_citation", "drop_clause") and not cut_off(new_text)
+        aside = without_cut_aside(site.text, set(labels)) if new_text and plan.get("action") == "drop_citation" else site.text
+        whole = rewrite_brackets(aside, remove=set(labels)) if aside != site.text else ""
+        if whole and not cut_off(whole) and not object_dropped(aside, set(labels)) and keeps_shape(site, whole):
+            new_text = whole
+            note = note or "the words in parentheses that led to the citation were taken out with it"
+        elif (new_text and plan.get("action") in ("drop_citation", "drop_clause") and not cut_off(new_text)
                 and object_dropped(site.text, set(labels))):
             # The citation was the object of a word in the middle of the sentence ("a contradiction of [3], because"):
             # without it that word hangs, and no word can be taken out to mend it, so the sentence goes whole when it holds
             # no result of the study.
-            if (site.kind in ("prose", "list") and not any(n in own_numbers for n in _numbers(site.text))
+            if (site.kind in ("prose", "list") and not any(n in own_here(own_numbers, site.text) for n in _numbers(site.text))
                     and keeps_shape(site, "")):
                 plan, new_text = {"action": "drop_sentence", "text": ""}, ""
                 note = note or "the sentence was about the source itself and could not stand without it"
@@ -931,7 +976,7 @@ async def check_paper(
                 and cut_off(site.text) is False):
             # The citation was the object of the sentence's last words: without it the sentence stops mid-phrase and
             # cannot be repaired by taking a word out, so it goes whole when it holds no result of the study.
-            if (site.kind in ("prose", "list") and not any(n in own_numbers for n in _numbers(site.text))
+            if (site.kind in ("prose", "list") and not any(n in own_here(own_numbers, site.text) for n in _numbers(site.text))
                     and keeps_shape(site, "")):
                 plan, new_text = {"action": "drop_sentence", "text": ""}, ""
                 note = note or "the sentence was about the source itself and could not stand without it"

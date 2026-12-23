@@ -558,6 +558,14 @@ def parts_at_the_value_they_had(old: dict[str, Any], new: dict[str, Any]) -> tup
                  f"{', '.join(names)}" for axis, names in filled.items()]
 
 
+def _values_gone(old_grid: Any, new_grid: Any) -> list[str]:
+    """Each value of a setting to compare (`` `setting=value` ``) that ``old_grid`` runs and ``new_grid`` does not."""
+    if not isinstance(old_grid, dict) or not isinstance(new_grid, dict):
+        return []
+    lists = [{str(a): (v if isinstance(v, list) else [v]) for a, v in g.items()} for g in (old_grid, new_grid)]
+    return [f"`{a}={v}`" for a, values in lists[0].items() for v in values if v not in lists[1].get(a, [])]
+
+
 def audit_scan_division(old: Any, new: Any, where: str = "protocol") -> tuple[dict[str, Any], str | None, list[str]]:
     """``(container, why, refused)``: ``new`` (the settings container an audit rewrote: ``protocol``, or the search block
     ``protocol.optimisation``, named by ``where``) with the settings to compare (``grid``) and the parts of the study
@@ -568,8 +576,10 @@ def audit_scan_division(old: Any, new: Any, where: str = "protocol") -> tuple[di
       change that would leave a part of the plan without its settings would drop that part (:func:`sub_studies_without`),
       so the change is refused.
     * The audit changed the parts: they must read against the settings it wrote. An entry that does not read is left to the
-      caller's entry-by-entry repair as long as the entries that do read cover the settings; when none reads, or the rest
-      cannot stand, the change to the parts and to the settings is refused.
+      caller's entry-by-entry repair as long as the entries that do read cover the settings and the audit took no value of
+      the plan's settings out: a value taken out for a part that cannot be read would leave the study without what that
+      part ran. Then, when none reads, or when the rest cannot stand, the change to the parts and to the settings is
+      refused.
     * The audit gave a setting that had one value more of them: a part that does not say its value stays at the one it had
       (:func:`parts_at_the_value_they_had`).
 
@@ -597,8 +607,11 @@ def audit_scan_division(old: Any, new: Any, where: str = "protocol") -> tuple[di
         return new, None, []
     if subs_changed:
         entries, _reasons = readable_sub_studies(new_subs, grid, inside)
+        gone = _values_gone(old.get("grid"), grid)
         if entries and _sub_studies(entries, grid, inside)[1] is None:
-            return new, None, []  # the entries that read stand; the caller leaves the others out one by one
+            if not gone:
+                return new, None, []  # the entries that read stand; the caller leaves the others out one by one
+            why += f"; without that part the study would no longer run {', '.join(gone[:4])}, which the plan runs"
     why = " ".join(why.replace("`protocol.sub_studies`", f"`{where}.sub_studies`")
                    .replace("`protocol.grid`", f"`{where}.grid`")
                    .replace("`protocol.in_each_run`", f"`{where}.in_each_run`").split())
