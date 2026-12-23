@@ -415,6 +415,18 @@ try:
             except Exception:
                 return None
 
+        def _fi_ink(artist):
+            # The colour an artist is drawn in, whatever its marker is filled with; None when it cannot be read.
+            try:
+                from matplotlib.colors import to_hex
+
+                if hasattr(artist, "get_marker"):
+                    return to_hex(artist.get_color())
+                colours = artist.get_facecolor()
+                return to_hex(colours[0] if len(colours) else artist.get_edgecolor()[0])
+            except Exception:
+                return None
+
         def _fi_marker(artist):
             try:
                 if hasattr(artist, "get_marker"):
@@ -629,6 +641,10 @@ try:
             # failing that, the one labelled series with the same marker shape,
             # since an uncoloured call takes the next colour in the cycle.
             # Otherwise that series' first point alone reads as "flat".
+            # An entry drawn with no point of its own (ax.plot([], [], "o", color=c, label=name)) is a key of the
+            # legend. When two keys or more share one marker shape, colour is what tells them apart: every unlabelled
+            # marker in a key's colour is that key's, whatever its own shape (which another key may name). Such an entry
+            # read as "no points" in a panel full of its marks. A key alone with its shape names the shape, not a colour.
             groups, unlabelled, verticals = [], [], []
             for artist in artists:
                 label = names.get(id(artist)) or str(artist.get_label() or "")
@@ -661,32 +677,37 @@ try:
                     continue
                 style, marker = _fi_style(artist), _fi_marker(artist)
                 if label and not label.startswith("_"):
-                    groups.append((label, style, marker, ys))
+                    groups.append((label, style, marker, ys, None if ys else _fi_ink(artist)))
                 elif style is not None and (style[0] == "points" or style[3] not in ("None", "", " ")):
                     # Only markers join a series drawn by several calls: a band or a
                     # segment collection is not one of its points.
                     if hasattr(artist, "get_ydata") or isinstance(artist, _FiPathCollection):
-                        unlabelled.append((style, marker, ys))
+                        unlabelled.append((style, marker, ys, _fi_ink(artist)))
                 elif style is not None and style[0] == "line":
                     # A family of runs drawn in a loop, the label on the first only: the
                     # others join it when drawn in exactly its style, so the family's range
                     # is recorded, not the first run's (a real figure's labelled run lay
                     # flat at 1.0 while the others rose and fell).
-                    unlabelled.append((style, None, ys))
-            for style, marker, ys in unlabelled:
+                    unlabelled.append((style, None, ys, None))
+            shapes = [g[2] for g in groups if g[4] is not None]
+            by_colour = [g for g in groups if g[4] is not None and g[2] is not None and shapes.count(g[2]) > 1]
+            for style, marker, ys, ink in unlabelled:
                 same_style = [g for g in groups if g[1] == style]
                 same_marker = [g for g in groups if marker is not None and g[2] == marker]
                 if marker is None and not same_style:
                     continue  # a plain line joins only a series in exactly its style
-                target = same_style[0] if same_style else same_marker[0] if len(same_marker) == 1 else None
-                if target is not None:
+                same_ink = [g for g in by_colour if g[4] == ink]
+                targets = same_style[:1] or (same_marker if len(same_marker) == 1 else [])
+                if len(same_ink) == 1 and not any(g is same_ink[0] for g in targets):
+                    targets = targets + same_ink
+                for target in targets:
                     target[3].extend(ys)
             series = [
                 {"label": label, "y": ys[0], "shows": "reference line"}
                 if style and style[0] == "line" and style[2] in ("--", ":", "-.", "dashed", "dotted", "dashdot")
                 and len(ys) > 1 and max(ys) == min(ys)
                 else _fi_series(label, ys, lo, hi, log)
-                for label, style, _marker, ys in groups
+                for label, style, _marker, ys, _ink in groups
             ] + verticals  # a dashed line at one value is a reference drawn flat on purpose, not a flat series
             # The house style puts titles on the left, where get_title() alone misses them.
             title = " ".join(t for t in (ax.get_title("left"), ax.get_title(), ax.get_title("right")) if t)
