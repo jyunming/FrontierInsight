@@ -968,6 +968,9 @@ def test_something_that_never_happens_is_a_result_and_not_a_quantity_that_shows_
     judged, kept = dr.split_flat(dr.quantity_problems(cells, names, set(), plan), plan)
     assert sorted(q.name for q in judged) == ["died_day", "drift", "vigour", "wilted"]
     assert sorted(q.name for q in kept) == ["died", "flowered"]
+    end_only = [q for q in dr.quantity_problems(cells, names, set(), plan) if q.name == "died_lo"]  # the share itself varies
+    judged, ends = dr.split_flat(end_only, plan)
+    assert not judged and [q.kind for q in ends] == ["constant"] and "happened" not in dr.kept_note(ends)
     note = dr.kept_note(kept)
     assert "`died` was 0 at all 8 settings: what it counts happened in no run" in note
     assert "`flowered` was 1 at all 8 settings: what it counts happened in every run" in note

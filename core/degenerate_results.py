@@ -629,12 +629,13 @@ def split_flat(quantities: list[QuantityProblem], protocol: dict[str, Any] | Non
     metrics = protocol.get("metrics") if isinstance(protocol, dict) else None
     own = {str(m.get("id")) for m in metrics if isinstance(m, dict)} - shares if isinstance(metrics, list) else set()
     quantities = [replace(q, kind="always" if q.value else "never")
-                  if q.kind == "constant" and q.value in (0, 1) and q.name not in own and among(q.name, shares) else q
-                  for q in quantities]
+                  if q.kind == "constant" and q.value in (0, 1) and q.name in shares else q for q in quantities]
     seen = {q.name for q in quantities if q.kind in ("never", "always")}
     # the ends of such a share's interval are as flat as the share: neither a fault nor worth a word of their own
     quantities = [q for q in quantities if q.name in shares or q.name in own or not among(q.name, seen - {q.name})]
-    judged = [q for q in quantities if q.name not in seen and among(q.name, named)]
+    # an end at 0 or 1 of a share that does vary (a lower end of 0) is no fault, and says nothing of what happened
+    ends = {q.name for q in quantities if q.value in (0, 1) and q.name not in shares | own and among(q.name, shares)}
+    judged = [q for q in quantities if q.name not in seen | ends and among(q.name, named)]
     return judged, [q for q in quantities if q not in judged]
 
 

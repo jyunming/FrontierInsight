@@ -625,8 +625,10 @@ def audit_scan_division(old: Any, new: Any, where: str = "protocol") -> tuple[di
     if moved:
         why = ALSO.join([why] * bool(why) + [
             f"`{axis}` is {value} in `{where}.constants`, but `protocol.grid` has it at {', '.join(str(v) for v in values)} "
-            f"only, so no part of the study would run at {value}: list {value} and every other value a part needs in "
-            f"`protocol.grid`, and say in the `hold` of each part of `protocol.sub_studies` the one it runs at"
+            f"only, so nothing in the study would run at {value}: "
+            + (f"list {value} and every other value a part needs in `protocol.grid`, and say in the `hold` of each part of "
+               "`protocol.sub_studies` the one it runs at" if isinstance(new_subs, list) and new_subs else
+               f"list {value} there too when the study compares it with the others, or leave `{axis}` out of `protocol.grid`")
             for axis, (value, values) in moved.items()])
     if why is None:
         return new, None, []

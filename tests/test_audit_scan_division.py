@@ -274,6 +274,7 @@ def test_the_value_one_part_needs_is_not_put_on_the_whole_study(tmp_path: Path) 
     kept, _why, refused = plan.audit_scan_division({**OLD, "constants": {"load": 5}}, {
         **OLD, "constants": {"load": 5}, "grid": {**OLD["grid"], "load": [2]}})
     assert refused == ["grid"] and "load" not in kept["grid"], "a plan without parts would run at 2 throughout too"
+    assert "or leave `load` out of `protocol.grid`" in _why and "`hold`" not in _why, "it has no parts to write a value in"
     both = {**only_two, "grid": {**OLD["grid"], "load": [5, 2]},
             "sub_studies": [{**PARTS[0], "hold": {**PARTS[0]["hold"], "load": 5}}, at_two[1]]}
     assert plan.audit_scan_division(before, both) == (both, None, [])
