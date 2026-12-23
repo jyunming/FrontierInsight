@@ -813,6 +813,7 @@ async def test_a_helper_script_that_opens_a_path_beside_code_is_left_out_and_the
     ("print(open('../experiment.py').read())\n", GOOD_SIM + "import scratch_look\n"),  # the study uses it
     ("print(open('../../quest/plan.md').read())\n", GOOD_SIM),                           # further than one step
     ("import os\nprint(open(os.path.join('..', '..', 'plan.md')).read())\n", GOOD_SIM),
+    ("print(open('../needs/record.json').read())\n", GOOD_SIM),                          # into a folder beside
     ("print(open('../.fi/oracle_values.json').read())\n", GOOD_SIM),                     # FI's own check values
 ])
 async def test_a_helper_script_that_is_used_or_reaches_further_still_drops_the_round(

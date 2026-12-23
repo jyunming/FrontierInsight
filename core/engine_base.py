@@ -6830,7 +6830,7 @@ def _attach_unlabelled_lines(record: dict[str, Any], lines_path: Path) -> None:
         # Marks with no line through them (a flag on some points of a curve) are no curve.
         data = [ln for ln in got.get("lines") or []
                 if isinstance(ln, dict) and ln.get("kind") == "data" and len(ln.get("x") or []) >= 2
-                and str(ln.get("linestyle") or "None").strip().lower() not in ("none", "")]
+                and str(ln.get("linestyle", "-")).strip().lower() not in ("none", "")]
         if (not got.get("lines") and not got.get("draws_other") and not got.get("legend") and not got.get("has_text")
                 and not panel.get("series")):
             panel["blank"] = True

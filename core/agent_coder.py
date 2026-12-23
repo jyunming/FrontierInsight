@@ -888,8 +888,8 @@ def path_strings(tree: ast.AST) -> set[int]:
     return found
 
 
-#: A path to something beside the working folder (``../name``), one step up and no further.
-_BESIDE = re.compile(r"\.\.[\\/](?!.*\.\.)[^\\/:*]+(?:[\\/][^:*]*)?\Z", re.S)
+#: A path to a file beside the working folder (``../name``): one step up and into no folder there.
+_BESIDE = re.compile(r"\.\.[\\/](?!.*\.\.)[^\\/:*]+\Z", re.S)
 
 
 def reaches_outside(source: str, rel: str = "", *, beside_ok: bool = False) -> list[str]:
