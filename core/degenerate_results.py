@@ -19,6 +19,8 @@ there). A quantity the plan expects to stay put (what an invariant, symmetry or 
 that is one bare name, a check of any other kind whose bare measure the plan does not list as a metric, a declared bound) is
 exempt.
 
+A share of runs that is 0 or 1 at every setting is a result ("it never happened"), kept and said as that (:func:`split_flat`).
+
 Only a quantity the plan itself says is estimated from the data (:func:`plan_estimates`: the plan's metrics, the names of a
 known value, the metric the run's size is set for) is questioned: sent back, then left
 out. Any other flat quantity (a theory value that depends on the fixed design only, a design constant, a count) is kept in the
@@ -31,7 +33,7 @@ from __future__ import annotations
 import json
 import math
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -85,7 +87,7 @@ class FigureGap:
 @dataclass
 class QuantityProblem:
     name: str
-    kind: str  # "constant" | "saturated"
+    kind: str  # "constant" | "saturated"; "never" | "always": a share of runs, 0 or 1 at every setting (split_flat)
     value: float
     cells: int
     at: int
@@ -602,6 +604,19 @@ def _depends_on_settings(protocol: dict[str, Any] | None) -> set[str]:
             and isinstance(m.get("depends_on"), list) and m["depends_on"]} if isinstance(p.get("metrics"), list) else set()
 
 
+def _shares(protocol: dict[str, Any] | None) -> set[str]:
+    """The plan's results that are the share of runs in which something happens: a metric of kind ``proportion``, or one
+    whose declared range is 0 to 1."""
+    p = protocol if isinstance(protocol, dict) else {}
+    out: set[str] = set()
+    for m in p.get("metrics") if isinstance(p.get("metrics"), list) else []:
+        if isinstance(m, dict) and m.get("id"):
+            r = m.get("range") if isinstance(m.get("range"), dict) else {}
+            if m.get("kind") == "proportion" or (r.get("min") == 0 and r.get("max") == 1):
+                out.add(str(m["id"]))
+    return out
+
+
 def split_flat(quantities: list[QuantityProblem], protocol: dict[str, Any] | None
                ) -> tuple[list[QuantityProblem], list[QuantityProblem]]:
     """``(judged, kept)``: a flat quantity is judged (sent back, then left out) only when the plan says it is estimated from
@@ -609,9 +624,19 @@ def split_flat(quantities: list[QuantityProblem], protocol: dict[str, Any] | Non
     the paper from FI's record. A theory value, a design constant and a count are flat by nature, and a name the plan
     never ties to the data is not a name FI can say is wrong. A name matched only to what a check measures and the plan
     expects to stay put (:func:`_check_constants`: the difference between two implementations) is not judged either: the
-    exemption took the exact name only, so a code that reported two variants of such a difference was sent back for them."""
-    named = plan_estimates(protocol) - (_check_constants(protocol) - _depends_on_settings(protocol))
-    judged = [q for q in quantities if any(q.name == n or _rs.names_setting(q.name, n) or _rs.names_setting(n, q.name) for n in named)]
+    exemption took the exact name only, so a code that reported two variants of such a difference was sent back for them.
+    A share of runs that is 0 or 1 at every setting is kept too: "it never happened" (or always did) is what the runs
+    found, and it is said as that; the checks against known answers judge whether the code can see it happen."""
+    def among(name: str, names: set[str]) -> bool:
+        return any(name == n or _rs.names_setting(name, n) or _rs.names_setting(n, name) for n in names)
+
+    named, shares = plan_estimates(protocol) - (_check_constants(protocol) - _depends_on_settings(protocol)), _shares(protocol)
+    quantities = [replace(q, kind="always" if q.value else "never")
+                  if q.kind == "constant" and q.value in (0, 1) and among(q.name, shares) else q for q in quantities]
+    seen = {q.name for q in quantities if q.kind in ("never", "always")}
+    # the ends of such a share's interval are as flat as the share: neither a fault nor worth a word of their own
+    quantities = [q for q in quantities if q.name in seen or not among(q.name, seen)]
+    judged = [q for q in quantities if q.name not in seen and among(q.name, named)]
     return judged, [q for q in quantities if q not in judged]
 
 
@@ -640,6 +665,8 @@ def directive(figures: list[FigureProblem], quantities: list[QuantityProblem]) -
 
 def kept_says(q: QuantityProblem) -> str:
     """One kept flat quantity, in plain words, from FI's own record of the trials."""
+    if q.kind in ("never", "always"):
+        return f"`{q.name}` was {q.value:g} at all {q.cells} settings: what it counts happened in {'every run' if q.value else 'no run'}"
     if q.kind == "constant":
         return f"`{q.name}` was identical ({q.value:g}) at all {q.cells} settings"
     return f"`{q.name}` was at {q.value:g}, the largest or smallest value it takes anywhere, at {q.at} of the {q.cells} settings"
@@ -648,6 +675,16 @@ def kept_says(q: QuantityProblem) -> str:
 def kept_note(kept: list[QuantityProblem]) -> str:
     """For the writer: flat quantities the plan does not say are estimated from the data stay in the results; the paper
     says what FI saw."""
+    seen, flat = [q for q in kept if q.kind in ("never", "always")], [q for q in kept if q.kind not in ("never", "always")]
+    said = []
+    if seen:
+        said.append(f"FI's record of the trials shows that {'; '.join(kept_says(q) for q in seen[:6])}. That is a result: report "
+                    "it with the number of runs it rests on, and claim no more than that these runs did not show it otherwise "
+                    "(something not seen in the runs made can still be possible).")
+    return " ".join(said + ([_flat_note(flat)] if flat else []))
+
+
+def _flat_note(kept: list[QuantityProblem]) -> str:
     shown = "; ".join(kept_says(q) for q in kept[:6])
     one = len(kept) == 1
     return (f"FI's record of the trials shows that {shown}. The plan does not say {'it is' if one else 'they are'} estimated from "
