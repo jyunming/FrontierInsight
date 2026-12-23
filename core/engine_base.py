@@ -2004,7 +2004,8 @@ the line `# file: experiment.py`, then the `DEPS:` line, and nothing else.
   reason instead of returning a made-up value. A quantity the method cannot give at this setting (it diverged, there is
   no crossing in the range, the feature does not print) is `null`, with the reason under `"why_missing"`
   (`"why_missing": {"peak_day": "no outbreak"}`), never a stand-in number (0, -1, a bound): FI keeps the reason beside the
-  missing value and the tables say it. It does not write files, print results, or keep state between calls.
+  missing value and the tables say it, and the paper says how many trials gave a value. For a quantity this trial does not
+  measure at all (a sweep that only the first trials of a setting do) the reason is exactly `"not measured"`. It does not write files, print results, or keep state between calls.
 - When a protocol metric is a mean over the trials a proportion counts (`"given": "p_outbreak"`), the dict also holds,
   under that proportion's own id, 1 (this trial is in the subset) or 0 (it is not) for EVERY trial, and the value being
   averaged under that mean metric's own id (mean id `final_size_given_outbreak`:
@@ -7866,7 +7867,8 @@ def _figure_caption_text(
     """The caption FI writes for a figure, from its own records only, as a published paper's: what each panel that draws data
     plots against what (as the saved figure's axis labels say), with its title quoted and its place, its reference lines, a
     legend's line that lies outside the plotted range, and whether a line is a mean over seeds. What the reader sees on the
-    figure itself (the names in its legend, its line styles, the arrangement of its panels, a line drawn flat) is not said:
+    figure itself (the names in its legend, its line styles, the arrangement of its panels, a line drawn flat) is not said (the
+    titles of a grid of panels are, when the paper's copy leaves them out):
     the writer is told those from the same records (:func:`_figure_record_note`, :func:`core.figure_facts.facts`). A sourced figure (``credit``) says where it is from. Never empty: with no record at all, the file's own name
     describes it. ``design``: FI's words of which design the lines it has a record of come from
     (:func:`core.results_by_setting.extreme_line_design`); the caption of a figure the analysis drew itself ends with
@@ -7911,7 +7913,8 @@ def _figure_caption_text(
     said = [(plots(ax), " ".join(_figure_facts._one(ax.get("title"), 80).split()), _panel_place(places.get(k - 1, "")))
             for k, ax in numbered]
     plotted = list(dict.fromkeys(what for what, _t, _w in said if what))
-    if len(axes) > 3:
+    gone = {" ".join(str(t).split()) for t in (record or {}).get("paper_dropped") or []}  # the titles the paper's copy leaves out
+    if len(axes) > 3 and not any(" ".join(str(ax.get("title")).split()) in gone for ax in axes if ax.get("title")):
         # A grid of panels: what they all plot, each panel's title standing above it; the file's own name when they differ.
         description = f"{'; '.join(plotted) if 1 <= len(plotted) <= 2 else stem} ({len(axes)} panels)"
     elif len(axes) > 1 and len({what for what, _t, _w in said}) == 1 and plotted and not any(t for _y, t, _w in said):

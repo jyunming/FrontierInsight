@@ -93,7 +93,8 @@ AGENT_RULE = (
     "picked on under the plan's `select_by` name when it has one. Draw such a result only with "
     "`fi_extremes.draw(ax, \"<id>\", x=\"<setting>\")` (import fi_extremes; it reads FI's file `FI_EXTREMES`); it "
     "draws one line for each value of the other settings, so a panel for one value of another setting passes it as "
-    "`where={\"<other setting>\": value}`. Never "
+    "`where={\"<other setting>\": value}`. Over a map (both axes are settings) say which axis the value is measured along: "
+    "`value_on=\"x\"` or `value_on=\"y\"`. Never "
     "pick the largest or smallest over runs or designs yourself, in a figure or in a printed number."
 )
 
@@ -903,35 +904,56 @@ def series(metric_entry, x, where=None):
     return out
 
 
-def draw(ax, metric, x, path=None, where=None, **style):
+def _axes(settings, values, flat):
+    """The two lists in matplotlib's order: the setting along the horizontal axis, or the value there when ``flat``."""
+    return (values, settings) if flat else (settings, values)
+
+
+def _holds_a_map(ax):
+    """Whether ``ax`` already shows a map (an image, a mesh, filled contours): both of its axes are settings."""
+    return bool(getattr(ax, "images", None)) or any(
+        type(c).__name__ in ("QuadMesh", "PolyQuadMesh", "PolyCollection", "QuadContourSet", "TriContourSet")
+        and getattr(c, "get_array", lambda: None)() is not None for c in getattr(ax, "collections", None) or [])
+
+
+def draw(ax, metric, x, path=None, where=None, value_on=None, **style):
     """Draw FI's value of the declared extreme ``metric`` along the setting ``x`` on the matplotlib axes ``ax``, from
     FI's file (``path``, else ``FI_EXTREMES``): a value picked on a separate sample with its 95% interval; an "at least"
     as its bound, drawn as an upward triangle (a downward one for "at most"); a counted result (0 or 1 in every run) as
     plain points. One line for each value of the other settings; ``where`` (``{setting: value}``) keeps only the lines
     at those values (a panel for one value of another setting), and a setting, value or combination of values the
-    file does not hold raises KeyError naming what it holds. Each line is tagged ``fi_extreme:<metric>``. Returns the
+    file does not hold raises KeyError naming what it holds. The value goes on the vertical axis and the setting on the
+    horizontal one; ``value_on="x"`` turns them round (a threshold over a map whose horizontal axis is what it is measured in).
+    On an axes that holds a map both are settings, so ``value_on`` (``"x"`` or ``"y"``) must be given there. Each line is tagged ``fi_extreme:<metric>``. Returns the
     lines drawn."""
     entry = read(path).get(metric)
     if not entry:
         raise KeyError(f"FI's file of declared extremes has no `{metric}` (is it declared largest or smallest?)")
     if where:
         _check_where(entry, metric, where)
+    if value_on not in (None, "x", "y"):
+        raise ValueError(f"value_on is 'x' or 'y' (the axis `{metric}` is measured along), not {value_on!r}")
+    if value_on is None and _holds_a_map(ax):
+        raise ValueError(f"these axes hold a map, so say which of them `{metric}` is measured along: "
+                         f"draw(ax, {metric!r}, x={x!r}, value_on='x') when it is the horizontal one, value_on='y' when it is the vertical one")
+    flat = value_on == "x"
     drawn = []
     for label, points in series(entry, x, where).items():
         xs = [p[0] for p in points]
         split = [p[1] for p in points if p[1]["how"] == "split"]
         name = style.pop("label", None) or f"{metric}" + (f" ({label})" if label else "")
         if all(p[1]["how"] == "count" for p in points):  # a counted result: its values, no bound and no interval
-            line = ax.plot(xs, [g["value"] for _x, g in points], marker="o", label=name, **style)[0]
+            line = ax.plot(*_axes(xs, [g["value"] for _x, g in points], flat), marker="o", label=name, **style)[0]
         elif split and len(split) == len(points):
             ys = [g["value"] for _x, g in points]
             err = [[g["value"] - g["low"] for _x, g in points], [g["high"] - g["value"] for _x, g in points]]
-            made = ax.errorbar(xs, ys, yerr=err, marker="o", capsize=3, label=name, **style)
+            made = ax.errorbar(*_axes(xs, ys, flat), **{"xerr" if flat else "yerr": err}, marker="o", capsize=3, label=name, **style)
             line = made.lines[0]
         else:
             ys = [g.get("bound", g["value"]) if g["how"] != "split" else g["value"] for _x, g in points]
-            mark = "^" if entry.get("kind") == "largest" else "v"
-            line = ax.plot(xs, ys, marker=mark, label=name + (" (at least)" if mark == "^" else " (at most)"),
+            largest = entry.get("kind") == "largest"
+            mark = (">" if flat else "^") if largest else ("<" if flat else "v")  # it points where the value may still go
+            line = ax.plot(*_axes(xs, ys, flat), marker=mark, label=name + (" (at least)" if largest else " (at most)"),
                            **style)[0]
         line.set_gid(GID_PREFIX + metric)
         drawn.append(line)
@@ -939,7 +961,7 @@ def draw(ax, metric, x, path=None, where=None, **style):
         if marks:  # a design found with a confirmed value past the pick: marked, so the pick never reads as the best found
             word = HIGHER_LABEL if entry.get("kind") == "largest" else HIGHER_LABEL.replace("higher", "lower", 1)
             # in its series' colour, given outright: a mark takes no colour from the cycle, so the next series keeps its own
-            mark = ax.plot([p[0] for p in marks], [p[1] for p in marks], marker="o", linestyle="none",
+            mark = ax.plot(*_axes([p[0] for p in marks], [p[1] for p in marks], flat), marker="o", linestyle="none",
                            markerfacecolor="none", color=line.get_color(),
                            label=word + (f" ({label})" if label else ""))[0]
             mark.set_gid(GID_PREFIX + metric)

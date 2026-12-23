@@ -461,7 +461,7 @@ try:
             # caps (lines), all labelled "_nolegend_"; the label sits on their
             # container. The data line is the series; the bars and caps are one
             # run's error, which a redraw over the seeds replaces with their
-            # interval. Bars with no data line, or across x, are more than that.
+            # interval. Bars with no data line are more than that.
             names, pieces = {}, set()
             try:
                 from matplotlib.container import ErrorbarContainer
@@ -470,12 +470,13 @@ try:
                     if not isinstance(container, ErrorbarContainer):
                         continue
                     data_line, caps, bars = container.lines
-                    if data_line is None or container.has_xerr:
+                    if data_line is None:
                         continue
                     label = container.get_label()
                     if label and not str(label).startswith("_"):
                         names[id(data_line)] = str(label)
-                    pieces.update(id(artist) for artist in (*caps, *bars))
+                    # Bars across x are more than an interval of y: they stay as drawn. Their caps are no curves either way.
+                    pieces.update(id(artist) for artist in (caps if container.has_xerr else (*caps, *bars)))
             except Exception:
                 return {}, set()
             return names, pieces
@@ -1291,6 +1292,36 @@ try:
             return result
 
         _FiFigure.savefig = _fi_recording_savefig
+except Exception:
+    pass
+try:
+    # An error bar worked out as value minus lower end is -3e-17, not 0, where the
+    # two are the same number (a share of 0 of 11 runs), and matplotlib then
+    # refuses the whole figure. Such a length is 0; one that is really negative
+    # still fails. A bar chart's error bars come through here too.
+    import functools as _fi_functools
+
+    import numpy as _fi_np
+    from matplotlib.axes import Axes as _FiAxes
+
+    _fi_errorbar = _FiAxes.errorbar
+
+    def _fi_length(err, at):
+        if err is None:
+            return None
+        try:
+            size = _fi_np.asarray(err, dtype=float)
+            top = _fi_np.nanmax(_fi_np.abs(_fi_np.concatenate([size.ravel(), _fi_np.asarray(at, dtype=float).ravel()])))
+            small = (size < 0) & (size >= -1e-14 * top)
+            return _fi_np.where(small, 0.0, size) if small.any() else err
+        except Exception:
+            return err
+
+    @_fi_functools.wraps(_fi_errorbar)
+    def _fi_errorbar_of_lengths(self, x, y, yerr=None, xerr=None, *args, **kwargs):
+        return _fi_errorbar(self, x, y, _fi_length(yerr, y), _fi_length(xerr, x), *args, **kwargs)
+
+    _FiAxes.errorbar = _fi_errorbar_of_lengths
 except Exception:
     pass
 '''

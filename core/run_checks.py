@@ -35,6 +35,7 @@ from pathlib import Path
 from typing import Any
 
 from . import cost_model as _cost_model
+from . import cut_off as _cut_off
 from . import execution as _execution
 from . import frozen_protocol as _frozen
 from . import mc_error as _mc_error
@@ -1137,6 +1138,8 @@ class RunChecksMixin:
             parts.append(observed)
         if one_case := _same_option.note(self.quest_root):
             parts.append(one_case)
+        if at_cut_off := _cut_off.note(self.quest_root):  # type: ignore[attr-defined]
+            parts.append(at_cut_off)
         sized = _read_json(self.quest_root / _estimate.RECORD)  # type: ignore[attr-defined]
         reduced = sized.get("reduced")
         if isinstance(reduced, dict) and reduced.get("note"):
@@ -1901,6 +1904,14 @@ class RunChecksMixin:
         keyed_s = float(topic_s) if topic_s is not None and topic_s < stated_s else stated_s  # type: ignore[arg-type]
         budget_s = max(stated_s * float(self.config.engine.pilot_timeout_frac), 30.0)  # type: ignore[attr-defined]
         cached: dict[str, _estimate.Probe] = {}
+        timed_on: dict[str, Any] = {}  # what a timing holds for: read anew each round
+        from .reuse_key import COMPARED as _compared
+
+        def keep_timed(*probes: _estimate.Probe) -> None:
+            for p in probes:
+                cached[_estimate.probe_key(p.cell, runs)] = p
+            _estimate.keep_timed(self.quest_root, cached, **timed_on)  # type: ignore[attr-defined]
+
         prior = _estimate.read_record(self.quest_root)  # type: ignore[attr-defined]
         # The note of a cut made before a resume is kept, whether the sizing finished or not.
         reduced = prior.get("reduced") if prior.get("fits") is not None else None
@@ -1974,11 +1985,16 @@ class RunChecksMixin:
             if record.get("key") == key and record.get("stopped") and (
                     not record.get("fit_ask") or self._asks_plan_before_cut(state, self.quest_root, record.get("fit"))):  # type: ignore[attr-defined]
                 return self._stop_too_long(str(record["stopped"]), fit=record.get("fit"))
+            timed_on = {"deterministic": runner.deterministic, "thresholds": thresholds, "in_each_run": inside,
+                        "where": [type(self.executor).__name__, str(python)]}  # type: ignore[attr-defined]
+            if not _round and (before := _estimate.timed_before(self.quest_root, limit_s, **timed_on)):  # type: ignore[attr-defined]
+                cached.update(before)
+                self._log.info("[execute] %d setting(s) timed before are used again %s", len(before), _compared)  # type: ignore[attr-defined]
             probes, why = await _estimate.measure(
                 self.executor, python, self.quest_root, runner.simulate.relative_to(self.quest_root).as_posix(), grid,  # type: ignore[attr-defined]
                 runs=runs, deterministic=runner.deterministic, limit_s=limit_s,
                 budget_s=max(0.0, budget_s - self._pilot_spent), env=env,
-                thresholds=thresholds, cached=cached, in_each_run=inside)
+                thresholds=thresholds, cached=cached, in_each_run=inside, keep=keep_timed)
             if probes is None:
                 # A setting that fails when timed is a setting the simulation fails at: the same repair as a failed run, naming
                 # it (the error only; the repair is never given an expected value).
@@ -2004,8 +2020,7 @@ class RunChecksMixin:
                         probes, runs=runs, budget_s=max(budget_s / 4.0, budget_s - self._pilot_spent), env=env,
                         thresholds=thresholds, in_each_run=inside)
                     later_seen.update(_estimate.probe_key(p.cell, runs) for p in probes)
-                    for p in probes:
-                        cached[_estimate.probe_key(p.cell, runs)] = p
+                    keep_timed(*probes)
                     self._pilot_spent += time.monotonic() - t0
                     if dear is not None:
                         self._log.info("[execute] the first %d of a setting's %d runs take far longer than the rest; the "  # type: ignore[attr-defined]

@@ -292,6 +292,35 @@ def test_draw_without_where_draws_one_series_for_each_value_of_the_other_setting
     assert [c[3]["label"] for c in ax.calls] == ["peak_yield (method=plain) (at least)", "peak_yield (method=tuned) (at least)"]
 
 
+def test_over_a_map_the_call_says_which_axis_the_value_is_measured_along(tmp_path):
+    """A threshold over a map whose horizontal axis is what it is measured in was drawn with its two axes swapped."""
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    path = str(_two_methods(tmp_path))
+    pick = {"x": "temperature", "path": path, "where": {"method": "plain"}}
+    low = 1.5 - extremes.z_simultaneous(4) * 0.01
+    for show in (lambda ax: ax.pcolormesh([0, 1, 2], [300, 350], [[1, 2, 3], [4, 5, 6]], shading="nearest"),
+                 lambda ax: ax.imshow([[1, 2], [3, 4]]), lambda ax: ax.contourf([0, 1], [300, 350], [[1, 2], [3, 4]])):
+        fig, ax = plt.subplots()
+        show(ax)
+        with pytest.raises(ValueError, match="value_on='x'"):
+            extremes.draw(ax, "peak_yield", **pick)
+        [across] = extremes.draw(ax, "peak_yield", value_on="x", **pick)
+        [up] = extremes.draw(ax, "peak_yield", value_on="y", **pick)
+        assert list(across.get_ydata()) == [300, 350] == list(up.get_xdata())
+        assert list(across.get_xdata()) == list(up.get_ydata()) and across.get_xdata()[0] == pytest.approx(low, abs=0.02)
+        assert (across.get_marker(), up.get_marker()) == (">", "^") and across.get_gid() == "fi_extreme:peak_yield"
+        plt.close(fig)
+    fig, ax = plt.subplots()
+    ax.scatter([300, 350], [1.0, 1.1], c=[1.0, 1.1])  # coloured points are no map
+    assert extremes.draw(ax, "peak_yield", **pick)
+    with pytest.raises(ValueError, match="'x' or 'y'"):
+        extremes.draw(ax, "peak_yield", value_on="K", **pick)
+    plt.close(fig)
+
+
 def test_draw_where_keeps_only_the_series_of_the_named_values(tmp_path):
     """One panel for each value of another setting: each panel draws its own series, never every panel's."""
     path = _two_methods(tmp_path)

@@ -573,6 +573,37 @@ def test_a_setting_run_without_one_of_the_axes_is_one_of_the_settings_of_the_ran
     assert "| wax | 1.050 to 3.050 |" in text and "| resin | 4.050 to 8.050 |" in text
 
 
+def test_a_result_without_a_label_is_titled_by_its_own_name_never_by_the_question_it_was_listed_under(tmp_path):
+    """Before: a column of plain numbers stood under "whether the coating cracks", as if they answered it."""
+    from core import asked_results as ar
+
+    metrics = [{k: v for k, v in m.items() if k != "label" or m["id"] != "peak_load"} for m in COATED["metrics"]]
+    protocol = {**COATED, "metrics": metrics}
+    asked = [{"name": "whether the coating cracks", "metric": "peak_load"}]
+    rec = pv.from_cells(_coated(), protocol)
+    side_by_side = ar.table(rec, asked, protocol, ["coating"])
+    assert "| peak load |" in side_by_side and "cracks" not in side_by_side
+    alone = ar.table(rec, asked, protocol)
+    assert "peak load" in alone and "cracks" not in alone
+
+
+def test_the_settings_are_counted_not_the_values_compared_inside_each_run(tmp_path):
+    """Before: a study of 4 settings whose sweep has 3 steps said "11 of 12 settings"."""
+    cells = []
+    for c in _coated():
+        for step in (0, 1, 2):
+            one = {**c, "cell": {**c["cell"], "step": step}, "key": c["key"] + f",step={step}",
+                   "metrics": {k: {**m, "values": list(m["values"]), "trials": [0]} for k, m in c["metrics"].items()}}
+            if step == 2 and c["cell"] == {"coating": "wax", "depth": 1}:
+                one["metrics"]["decay_rate"].update(values=[], trials=[], count=0, total=0.0, non_finite=1)
+            cells.append(one)
+    protocol = {**COATED, "in_each_run": {"step": [0, 1, 2]}}
+    assert "| wax | 2.000 to 3.000 |" in _compared(cells, protocol)
+    for c in cells[:3]:
+        c["metrics"]["decay_rate"].update(values=[], trials=[], count=0, total=0.0, non_finite=1)
+    assert "| wax | 3.000 (1 of 2 settings) |" in _compared(cells, protocol)
+
+
 def test_the_one_setting_that_gave_a_number_says_so(tmp_path):
     cells = [_one("wax", 1, 1.0, 1.1), _one("wax", 2, float("nan"), float("nan")), _one("resin", 1, 4.0, 4.1), _one("resin", 2, 8.0, 8.1)]
     cells[1]["metrics"]["decay_rate"].update(values=[], trials=[], count=0, total=0.0, non_finite=2)

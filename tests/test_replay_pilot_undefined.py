@@ -553,4 +553,4 @@ async def test_a_finding_for_unchanged_code_is_reused_without_new_trials(tmp_pat
     before = ex.calls
     second = await eng._size_the_run(state, runner, "python", None)  # the repair changed nothing
     assert second is not None and est.read_pilot_record(eng.quest_root)["repairs"] == 2
-    assert ex.calls - before == len(est.probe_cells(_record()["grid"])) + 1, "only the timing trials ran again, not the pilot"
+    assert ex.calls == before, "neither the timing of the same simulation nor the pilot ran again"

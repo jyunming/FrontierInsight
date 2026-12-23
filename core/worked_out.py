@@ -8,13 +8,17 @@ reported" at the settings where the run held its value, and gave one setting's c
 from the run's result after each run (and again at the write step) and keeps them in :data:`RECORD`; :func:`by_setting` gives both records to FI's
 tables of every setting (core/results_by_setting.py) and to the values the writer names (core/paper_values.py).
 
-Only what FI can place is taken: a result the plan declares, that no trial returns, as a finite number under a key that is
-one of the settings that ran. One setting given two different numbers for a result keeps neither.
+Only what FI can place is taken: a result the plan declares, that no trial gave a number for (one a trial names without a
+value, because it takes all the runs of a setting, is such a result), as a finite number under a key that names one of the
+settings that ran. A key can leave settings out (``R0=1.5`` for ``R0=1.5,N=500``) where only one setting that ran has the
+values it gives, or only one of the sub-study that varies just the settings it names (:class:`_Settings`). One setting given
+two different numbers for a result keeps neither.
 """
 from __future__ import annotations
 
 import json
 import math
+import re
 from pathlib import Path
 from typing import Any
 
@@ -29,56 +33,179 @@ def _number(value: Any) -> float | None:
     return float(value) if ok else None
 
 
-def _settings(quest_root: Path) -> tuple[set[str], set[str]]:
-    """``(the keys of the settings that ran, the names their trials returned)`` from FI's trial record."""
+def _is_number(text: str) -> bool:
+    try:
+        float(text)
+    except ValueError:
+        return False
+    return "_" not in text
+
+
+def _plain(value: Any) -> str:
+    """A setting's value as a key says it, with a whole number said one way (``8`` and ``8.0`` are the same value)."""
+    from .frame_table import _fmt
+
+    text = value if isinstance(value, str) else _fmt(value)
+    if not _is_number(text):
+        return text.strip()
+    number = float(text)
+    return repr(int(number)) if math.isfinite(number) and number.is_integer() else repr(number)
+
+
+#: Where one setting of a key ends and the next begins (a value can hold a comma of its own).
+_NEXT = re.compile(r",\s*(?=[A-Za-z_]\w*\s*=)")
+
+
+def _named(key: str) -> dict[str, str] | None:
+    """``{setting: value}`` of a key like ``R0=1.5,N=500``; ``None`` for a key that is anything else."""
+    pairs = [part.partition("=") for part in _NEXT.split(key.strip())]
+    if any(not eq or not re.fullmatch(r"\s*[A-Za-z_]\w*\s*", name) for name, eq, _value in pairs):
+        return None
+    return {name.strip(): _plain(value) for name, _eq, value in pairs}
+
+
+class _Index:
+    """Settings by number, found by the values they have."""
+
+    def __init__(self, cells: list[dict[str, str]]) -> None:
+        self.cells = cells
+        self._with: dict[tuple[str, str], set[int]] = {}
+        for i, cell in enumerate(cells):
+            for pair in cell.items():
+                self._with.setdefault(pair, set()).add(i)
+        #: The values that are words, not numbers.
+        self.words = {v for _axis, v in self._with if not _is_number(v)}
+
+    def fitting(self, said: dict[str, str]) -> set[int]:
+        """The settings that have every value of ``said``."""
+        sets = sorted((self._with.get(pair, set()) for pair in said.items()), key=len)
+        return set.intersection(*sets) if sets else set(range(len(self.cells)))
+
+
+class _Settings:
+    """The settings that ran, and which of them a key of a result names."""
+
+    def __init__(self, cells: list[dict[str, Any]], protocol: dict[str, Any]) -> None:
+        self.raw = {str(c["key"]): c for c in cells if c.get("key")}
+        placed = [(k, c["cell"]) for k, c in self.raw.items() if isinstance(c.get("cell"), dict)]
+        self._names = [k for k, _cell in placed]
+        self._ran = _Index([{str(a): _plain(v) for a, v in cell.items()} for _k, cell in placed])
+        #: The names some trial gave a number for: FI's record of the trials holds those.
+        self.recorded = {str(n) for c in cells if isinstance(c.get("metrics"), dict) for n, m in c["metrics"].items() if has_value(m)}
+        subs = protocol.get("sub_studies")
+        self.parts = [(frozenset(map(str, s["vary"])), {str(k): _plain(v) for k, v in (s.get("hold") or {}).items()})
+                      for s in (subs if isinstance(subs, list) else [])
+                      if isinstance(s, dict) and isinstance(s.get("vary"), list) and isinstance(s.get("hold") or {}, dict)]
+        self._protocol = protocol
+        self._planned: _Index | None = None
+
+    def _not_run(self, said: dict[str, str]) -> list[dict[str, str]]:
+        """The plan's settings that have the values ``said`` and are none of those that ran."""
+        if self._planned is None:
+            from . import optimise_search as _search
+
+            try:
+                planned = _search.grid_cells(_search.study_grid(self._protocol))
+            except Exception:  # noqa: BLE001 -- a plan without a grid FI can list gives no setting
+                planned = []
+            self._planned = _Index([{str(k): _plain(v) for k, v in c.items()} for c in planned])
+        fit = [self._planned.cells[i] for i in self._planned.fitting(said)]
+        # a setting that ran can hold more than the plan's (the design a search found for it): then it is that setting
+        return [c for c in fit if not self._ran.fitting(c)]
+
+    def place(self, key: str, above: tuple[str, ...]) -> str | None:
+        """The one setting ``key`` names, under the keys ``above`` it in the result; ``None`` when it names none, or could
+        name another setting of the record or of the plan. A key above that gives settings is read with it."""
+        if key in self.raw:
+            return key
+        said = _named(key)
+        if said is None:
+            return None
+        words: list[str] = []
+        for outer in above:
+            more = _named(outer)
+            if more is None:
+                words.append(outer.strip())
+            elif any(said.get(k, v) != v for k, v in more.items()):
+                return None
+            else:
+                said = {**more, **said}
+        fit = self._ran.fitting(said)
+        parts = [hold for vary, hold in self.parts if vary == set(said)]
+
+        def held(cell: dict[str, str]) -> bool:  # a key of just the settings one part of the study varies: that part's setting
+            return not parts or any(all(cell.get(a, v) == v for a, v in hold.items()) for hold in parts)
+
+        fit = {i for i in fit if held(self._ran.cells[i])}
+        if len(fit) != 1 or any(held(c) for c in self._not_run(said)):
+            return None
+        (one,) = fit
+        # A word above it that is another setting's value contradicts it (a number there can be an index: it says nothing).
+        here = set(self._ran.cells[one].values())
+        return None if any(w in self._ran.words and w not in here for w in words) else self._names[one]
+
+
+def has_value(metric: Any) -> bool:
+    """Whether a trial record's ``metric`` holds a number of any trial."""
+    raw = metric.get("values") if isinstance(metric, dict) else None
+    return isinstance(raw, (list, tuple)) and any(_number(v) is not None for v in raw)
+
+
+def _settings(quest_root: Path, protocol: dict[str, Any]) -> _Settings:
+    """The settings that ran, from FI's trial record."""
     try:
         cells = json.loads((quest_root / "raw" / "trials.json").read_text(encoding="utf-8")).get("cells")
     except (OSError, ValueError, AttributeError):
-        return set(), set()
-    cells = [c for c in cells or [] if isinstance(c, dict) and not c.get("level")] if isinstance(cells, list) else []
-    return ({str(c["key"]) for c in cells if c.get("key")},
-            {str(n) for c in cells if isinstance(c.get("metrics"), dict) for n in c["metrics"]})
+        cells = None
+    return _Settings([c for c in cells if isinstance(c, dict) and not c.get("level")] if isinstance(cells, list) else [], protocol)
 
 
-def from_result(result: Any, keys: set[str], names: set[str]) -> dict[str, dict[str, float]]:
-    """``{result: {setting key: value}}`` of ``names`` in every mapping of ``result`` whose keys are setting ``keys``."""
+def from_result(result: Any, settings: _Settings, names: set[str]) -> dict[str, dict[str, float]]:
+    """``{result: {setting key: value}}`` of ``names`` in every mapping of ``result`` whose keys name ``settings``."""
     found: dict[str, dict[str, float]] = {}
     clash: set[tuple[str, str]] = set()
 
-    def walk(node: Any) -> None:
+    def walk(node: Any, above: tuple[str, ...]) -> None:
         if isinstance(node, list):
             for x in node:
-                walk(x)
+                walk(x, above)
         if not isinstance(node, dict):
             return
         for key, entry in node.items():
-            if str(key) in keys and isinstance(entry, dict):
-                for name in names & {str(n) for n in entry}:
-                    value = _number(entry.get(name))
-                    if value is None:
-                        continue
-                    had = found.setdefault(name, {}).setdefault(str(key), value)
-                    if had != value:
-                        clash.add((name, str(key)))
-            walk(entry)
+            mine = {n: v for n in names if (v := _number(entry.get(n))) is not None} if isinstance(entry, dict) else {}
+            where = settings.place(str(key), above) if mine else None
+            for name, value in mine.items() if where is not None else ():
+                if found.setdefault(name, {}).setdefault(where, value) != value:
+                    clash.add((name, where))
+            walk(entry, (*above, str(key)))
 
-    walk(result)
+    walk(result, ())
     for name, key in clash:
         found[name].pop(key, None)
     return {n: v for n, v in found.items() if v}
 
 
+def _where_defined(found: dict[str, dict[str, float]], settings: _Settings, plan: dict[str, Any]) -> dict[str, dict[str, float]]:
+    """``found`` without a result at a setting where the plan says it has no value (``undefined_when``)."""
+    from . import trial_checks as _trial_checks
+
+    none_at = dict(_trial_checks._metric_names(plan))
+    kept = {n: {k: v for k, v in by.items() if not _trial_checks._undefined_here(none_at.get(n) or {}, settings.raw[k])}
+            for n, by in found.items()}
+    return {n: by for n, by in kept.items() if by}
+
+
 def keep(quest_root: Path | str, result: Any, protocol: dict[str, Any] | None) -> dict[str, dict[str, float]]:
-    """Take the declared results no trial returns from the run's ``result`` and keep them; returns them. With none (or
+    """Take the declared results no trial gave a number for from the run's ``result`` and keep them; returns them. With none (or
     where FI wrote the analysis and keeps its own record) an earlier record is removed."""
     root = Path(quest_root)
     found: dict[str, dict[str, float]] = {}
     if not (root / DERIVED).is_file():
-        keys, returned = _settings(root)
         plan = protocol if isinstance(protocol, dict) else {}
+        ran = _settings(root, plan)
         names = {str(m["id"]) for key in ("metrics", "derived") for m in (plan.get(key) if isinstance(plan.get(key), list) else [])
                  if isinstance(m, dict) and m.get("id")}
-        found = from_result(result, keys, names - returned)
+        found = _where_defined(from_result(result, ran, names - ran.recorded), ran, plan)
     path = root / RECORD
     if found:
         path.parent.mkdir(parents=True, exist_ok=True)

@@ -308,16 +308,19 @@ def undefined(cells: list[dict[str, Any]], protocol: dict[str, Any] | None = Non
     out: list[Undefined] = []
     if not names:
         return out
+    elsewhere = {name: _only_elsewhere(cells, name) for name, _when in names}
     for rec in cells:
         metrics = rec.get("metrics") or {}
         ran = _ran(rec)
         for name, when in names:
             m = metrics.get(name)
-            if not isinstance(m, dict) or not ran or _undefined_here(when, rec):
+            if not isinstance(m, dict) or not ran or str(rec.get("key")) in elsewhere[name] or _undefined_here(when, rec):
                 continue
-            empty = len(ran - set(_series(rec, name)))
+            has = _series(rec, name)
+            asked = ran - _not_asked(rec, name, ran, has)
+            empty = len(asked - set(has))
             if empty:
-                out.append(Undefined(str(rec.get("key") or ""), name, empty, len(ran)))
+                out.append(Undefined(str(rec.get("key") or ""), name, empty, len(asked)))
     return out
 
 
@@ -945,6 +948,38 @@ def _cell_hits(cell: dict[str, Any], kv: dict[str, Any], truth: float) -> tuple[
     return e, s, _table_hits(held, ends, truth, estimate=held.get(kv["estimate"])) or []
 
 
+def _not_asked(rec: dict[str, Any], est: str, ran: set[int], estimates: dict[int, float]) -> set[int]:
+    """The trials of a setting that were not to measure ``est`` (the estimate of a known value, or a result). The record
+    counts the trials that say so in the fixed words (:data:`core.paper_values.NOT_MEASURED`) but not which they are: they
+    are taken from the end, or the start, of the trial numbers, past every trial that gave a number (only the first runs of
+    a setting do a costly sweep). Where there are not that many there, the words are used for trials that failed, and every
+    trial counts. A trial with no number for another reason always counts, and so does every trial of a setting where none
+    was to measure it (:func:`_only_elsewhere` says when such a setting is passed over)."""
+    from .paper_values import not_asked as _said
+
+    said = _said((rec.get("metrics") or {}).get(est))
+    if not said or said >= len(ran):
+        return set()
+    if not estimates:
+        return set(sorted(ran)[-said:])
+    after = sorted(i for i in ran if i > max(estimates))
+    before = sorted(i for i in ran if i < min(estimates))
+    if len(after) >= said:
+        return set(after[-said:])
+    return set(before[:said]) if len(before) >= said else set()
+
+
+def _only_elsewhere(cells: list[dict[str, Any]], est: str) -> set[str]:
+    """The settings (their keys) where no trial was to measure ``est`` while another setting has a number for it (one part of
+    the study measures it, another does not). Empty when no setting has a number: a result measured nowhere is said."""
+    from .paper_values import not_asked as _said
+
+    if not any(_series(c, est) for c in cells):
+        return set()
+    return {str(c.get("key")) for c in cells
+            if (ran := _ran(c)) and _said((c.get("metrics") or {}).get(est)) >= len(ran)}
+
+
 def _with_estimate(hits: list[float], ran: set[int], estimates: dict[int, float],
                    weights: dict[int, float] | None) -> tuple[list[float], list[float] | None]:
     """``(hits, weights)`` of the coverage the verdict reads: :func:`_cell_hits`'s ``hits`` (one per trial of ``ran``, in
@@ -1102,14 +1137,19 @@ def calibration(cells: list[dict[str, Any]], protocol: dict[str, Any] | None = N
         judged_cells = [c for c in mine if (t0 := _truth_of(truth, c, thresholds)) is not None
                         and not _undefined_here(spec.get("undefined_when") or {}, c) and est in (c.get("metrics") or {})]
         draw_weights = _draw_weights(judged_cells, protocol, quest_root, ledger)
+        elsewhere = _only_elsewhere(mine, est)
         for c in mine:
             key = str(c.get("key"))
             t = _truth_of(truth, c, thresholds)
-            if t is None or _undefined_here(spec.get("undefined_when") or {}, c) or est not in (c.get("metrics") or {}):
+            if key in elsewhere or t is None or _undefined_here(spec.get("undefined_when") or {}, c) or est not in (c.get("metrics") or {}):
                 continue
             e, s, hits = _cell_hits(c, kv, t)
             w = (draw_weights or {}).get(key)
             ran = _ran(c)
+            if others := _not_asked(c, est, ran, e):
+                if len(hits) == len(ran):
+                    hits = [h for h, i in zip(hits, sorted(ran)) if i not in others]
+                ran = ran - others
             cover_per.append((key, *_with_estimate(hits, ran, e, w)))
             every_per.append((key, hits, [w.get(i, 1.0) for i in sorted(ran)] if w and hits else None))
             if _own_here(c, [est]):  # the estimate is judged where the record keeps it, not again with each value compared

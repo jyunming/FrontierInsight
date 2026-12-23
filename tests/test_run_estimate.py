@@ -900,6 +900,33 @@ def test_a_setting_whose_runs_all_cost_the_same_keeps_its_timing(tmp_path: Path)
     assert asyncio.run(est.later_runs(ex, sys.executable, root, "code/simulate.py", [p], runs=200, budget_s=300)) == ([p], None)
 
 
+def test_a_last_run_as_dear_as_the_first_ones_is_not_waited_for(tmp_path: Path, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    """A setting whose runs take half an hour each: the last run is stopped once it is known to be no cheaper, and no other
+    setting is asked (it was given twice the first runs' time, then the next setting the same)."""
+    given: list[tuple[dict, int]] = []
+
+    async def never_ends(_ex, _py, _root, _module, cell, *, timeout_s, **_kw):  # noqa: ANN001, ANN003, ANN202
+        given.append((cell, timeout_s))
+        return est.Probe(None, None, cell, float(timeout_s), at_least=True, given_s=float(timeout_s)), ""
+
+    monkeypatch.setattr(est, "_time_one", never_ends)
+    unfinished = [est.Probe(None, None, {"n": n}, 200 * 1600.0, at_least=True) for n in (1, 2)]
+    out, dear = asyncio.run(est.later_runs(None, "python", tmp_path, "m.py", unfinished, runs=200, budget_s=9000))
+    assert (out, dear) == (unfinished, None) and given == [({"n": 1}, 1630)]
+    given.clear()
+    timed = [est.Probe(None, None, {"n": n}, 200 * 900.0, fixed_s=0.0, per_trial_s=900.0, timed_trials=2) for n in (1, 2)]
+    asyncio.run(est.later_runs(None, "python", tmp_path, "m.py", timed, runs=200, budget_s=9000))
+    assert given == [({"n": 1}, 330)], "a third of what the first ones took"
+    given.clear()
+    timed[0].fixed_s = 90.0
+    asyncio.run(est.later_runs(None, "python", tmp_path, "m.py", timed, runs=200, budget_s=9000))
+    assert given == [({"n": 1}, 390)], "a slow start is not taken for a dear run"
+    timed[0].fixed_s = 0.0
+    given.clear()
+    asyncio.run(est.later_runs(None, "python", tmp_path, "m.py", timed, runs=200, budget_s=100))
+    assert [c for c, _t in given] == [{"n": 1}, {"n": 2}], "stopped by the time for timing: nothing is known of it"
+
+
 def test_two_slow_first_runs_may_be_chance_and_count_in_the_mean_of_the_timed_runs(tmp_path: Path) -> None:
     root = _quest(tmp_path, FIRST_RUNS_DEAR.replace("trial < 7", "trial < 2"))
     ex = SharedInterpreterExecutor(python_version="3.11")
@@ -949,6 +976,49 @@ def test_sharing_processes_is_not_tried_when_the_runs_alone_do_not_fit() -> None
     assert not est.runs_alone_too_long(grid, 10, False, unknown, 500.0), "not measured apart: it is tried"
 
 
+# --- a study stopped during its timing ----------------------------------------------------------------------------------
+
+def test_the_settings_timed_before_a_stop_are_not_timed_again(tmp_path: Path) -> None:
+    root = _quest(tmp_path, TOY_CELL)
+    kept: dict[str, est.Probe] = {}
+
+    def keep(p: est.Probe) -> None:
+        kept[est.probe_key(p.cell, 1)] = p
+        assert est.keep_timed(root, kept, deterministic=True)
+        if len(kept) == 2:
+            raise KeyboardInterrupt  # the study is stopped after its second timed setting
+
+    def timing(cached: dict[str, est.Probe], keep) -> list[est.Probe]:  # noqa: ANN001
+        probes, why = asyncio.run(est.measure(
+            SharedInterpreterExecutor(python_version="3.11"), sys.executable, root, "code/simulate.py", {"n": [1, 2, 3]}, runs=1,
+            deterministic=True, limit_s=600.0, budget_s=600.0, cached=cached, keep=keep))
+        assert probes is not None and why == ""
+        return probes
+
+    try:
+        timing({}, keep)
+    except KeyboardInterrupt:
+        pass
+    before = est.timed_before(root, 600.0, deterministic=True)
+    assert before == kept and len(before) == 2
+    timed_now: list[est.Probe] = []
+    probes = timing(before, timed_now.append)
+    assert len(probes) == 3 and len(timed_now) == 1, "only the setting the stop left out"
+    # another simulation, or other thresholds: timed again
+    assert est.timed_before(root, 600.0, deterministic=True, thresholds={"tall": 2}) == {}
+    assert est.timed_before(root, 600.0, deterministic=True, where=["DockerExecutor", "python"]) == {}
+    (root / "code" / "simulate.py").write_text(TOY_CELL + "# another\n", encoding="utf-8")
+    assert est.timed_before(root, 600.0, deterministic=True) == {}
+
+
+def test_a_setting_that_did_not_finish_is_given_more_time_only_when_there_is_more(tmp_path: Path) -> None:
+    root = _quest(tmp_path, TOY_CELL)
+    slow = est.Probe("n", 1, {"n": 9}, 30.0, at_least=True, given_s=30.0)
+    part = est.Probe(est.PART, 0, {"n": 8}, 10.0, at_least=True, given_s=10.0)
+    assert est.keep_timed(root, {"1|a": slow, "1|b": part}, deterministic=True)
+    same = est.timed_before(root, 600.0, deterministic=True)
+    assert same == {"1|a": slow, "1|b": part} and same["1|b"].axis is est.PART
+    assert set(est.timed_before(root, 6000.0, deterministic=True)) == {"1|b"}, "a twentieth of the time allowed is now 300 s"
 # ---- settings two parts share do the work of both ----------------------------------------------------------------------------
 
 SHARED = {"grid": {"form": ["a", "b", "c", "d"], "k": [0, 1, 2, 3, 4], "load": [0, 5, 10, 15, 20]}, "sub_studies": [

@@ -82,6 +82,12 @@ def _names(rec: _pv.Records, setting: dict[str, Any], plain: bool = True) -> str
     return ", ".join(f"{rec.label(a) if plain else rec.short(a)} = {v}" for a, v in setting.items())
 
 
+def _in_words(rec: _pv.Records, metric: str) -> str:
+    """The plan's label of a result, else its own name as words (``peak_load``: "peak load"), for a sentence of the paper."""
+    label = rec.label(metric)
+    return label.replace("_", " ") if label == metric else label
+
+
 def _numeric(values: list[Any]) -> bool:
     return all(isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(float(v)) for v in values)
 
@@ -156,6 +162,25 @@ def _point(rec: _pv.Records, metric: str, where: dict[str, Pick], scope: dict[st
     return _Point(x, s["mean"], s["sd"], s["n"], cells)
 
 
+def _reached(rec: _pv.Records, metric: str, where: dict[str, Pick], scope: dict[str, Any], axis: str, points: list[_Point]) -> str:
+    """``; trials that gave a value: 4 of 10 at size = 40, none at 80``: where along the series some trials gave no number,
+    the values of ``axis`` that were run and gave none among them, so that a series of the runs that reached a threshold does
+    not read as one of all runs, nor its last value as the last one run. ``""`` when every trial gave one."""
+    named = {a: p for a, p in where.items() if p.kind == "value"} | {a: Pick("value", v) for a, v in scope.items()}
+    held, some = {_pv._exact(p.x): p.cells for p in points}, []
+    for x in sorted(rec.axes()[axis], key=float):
+        try:
+            gave = _pv._gave(held.get(_pv._exact(x)) or _pv._matching(rec, {**named, axis: Pick("value", x)}, metric), metric)
+        except _Unfilled:
+            continue  # not run there
+        if gave:
+            some.append((f"{gave[0]} of {gave[1]}" if gave[0] else "none", x))
+    if len(some) > MAX_SCOPES_LISTED:
+        return f"; not every trial gave a value at {len(some)} values of {rec.label(axis)}"
+    return ("; trials that gave a value: " + ", ".join(
+        f"{n} at " + (f"{rec.label(axis)} = {x}" if i == 0 else str(x)) for i, (n, x) in enumerate(some))) if some else ""
+
+
 def _change(rec: _pv.Records, metric: str, a: _Point, b: _Point) -> _Change:
     """``b`` minus ``a``: paired by random draw when the two settings ran on the same draws, else two independent samples."""
     da, db = _pv._draw_values(rec, a.cells, metric), _pv._draw_values(rec, b.cells, metric)
@@ -228,13 +253,23 @@ def _not_monotone(rec: _pv.Records, axis: str, points: list[_Point]) -> str:
     return f", the means are not monotone (lowest at {rec.label(axis)} = {lo.x}, highest at {rec.label(axis)} = {hi.x})"
 
 
-def _direction(rec: _pv.Records, metric: str, axis: str, points: list[_Point], prose: bool = False) -> tuple[str, str, float | None]:
+def _direction(rec: _pv.Records, metric: str, axis: str, points: list[_Point], prose: bool = False,
+               subject: str = "") -> tuple[str, str, float | None]:
     """``(word, the scope's sentence, the last-over-first ratio)``. ``prose``: the words run on from the result's name as one
-    sentence (no comma after the verb, 'and the means ...'), for a mark that stands in running text."""
+    sentence (no comma after the verb, 'and the means ...'), for a mark that stands in running text. ``subject``: the words go
+    on a sentence of the writer's, ``from ... to ... (<subject> rises: change ...)``."""
     first, last = points[0], points[-1]
     ch = _change(rec, metric, first, last)
     ratio = last.mean / first.mean if first.mean > 0 and last.mean > 0 else None
     ends = f"from {_pv.sig(first.mean)} at {rec.label(axis)} = {first.x} to {_pv.sig(last.mean)} at {rec.label(axis)} = {last.x}"
+    if subject:
+        ratio_words, shape = _ratio(first.mean, last.mean), _shape(rec, axis, points)
+        said = {"rises": "rises", "falls": "falls", "point": "changes",
+                "none": "shows no change" if ch.exact else "shows no change beyond its 95% interval"}[ch.word]
+        size = (f"the change is {_pv.sig(ch.diff)}{ratio_words}; {ch.how}, so there is no 95% interval" if ch.word == "point"
+                else f"change {_pv.sig(ch.diff)}{ratio_words}; {ch.exact}{shape}" if ch.exact
+                else f"change {_signed(ch)}, 95% interval{ratio_words}{ch.note}{shape}")
+        return ch.word, f"{ends} ({subject} {said}: {size})", ratio
     if ch.word == "point":
         lead = "changes"
         detail = (f" {ends} (the change is {_pv.sig(ch.diff)}{_ratio(first.mean, last.mean)}); {ch.how}, so there is no 95% "
@@ -326,9 +361,10 @@ def _order_words(rec: _pv.Records, axis: str, pairs: list[tuple[Any, Any, float 
     return text, values
 
 
-def trend_text(rec: _pv.Records, body: str, prose: bool = False) -> tuple[str, list[float], dict[str, Any]]:
+def trend_text(rec: _pv.Records, body: str, prose: bool = False, inside: bool = False) -> tuple[str, list[float], dict[str, Any]]:
     """``(the words, the numbers behind them, what they were computed from)`` for the key
-    ``<result> over <axis> @ <where> [| order | order_size]`` (without its ``trend:`` prefix)."""
+    ``<result> over <axis> @ <where> [| order | order_size]`` (without its ``trend:`` prefix). ``prose``: one series is a whole
+    sentence. ``inside``: one series goes on a sentence of the writer's: where it begins and ends, and the rest in brackets."""
     head, where_text, parts = _split(body)
     if " over " not in head:
         raise _Unfilled("say what changes along what: trend:<result> over <axis> @ <other settings>")
@@ -354,8 +390,12 @@ def trend_text(rec: _pv.Records, body: str, prose: bool = False) -> tuple[str, l
     _pv._check_where(rec, {**where, axis: Pick("each")})
     label_axes = [a for a, p in where.items() if p.kind == "each"]
     unit = f"values of {rec.label(label_axes[0])}" if len(label_axes) == 1 else "settings"
+    # One series placed inside a sentence of the writer's: what it is of and at which settings, for its brackets.
+    held = _names(rec, {a: p.value for a, p in where.items() if p.kind == "value"})
+    subject = "" if prose or order or label_axes or not inside else _in_words(rec, metric) + (f" at {held}" if held else "")
     results: list[tuple[dict[str, Any], str, str, float | None]] = []
     skipped: list[dict[str, Any]] = []
+    reached: list[str] = []  # beside ``results``: where trials gave no value
     order_numbers: list[float] = []
     for scope in _scopes(rec, [metric], where):
         try:
@@ -375,11 +415,12 @@ def trend_text(rec: _pv.Records, body: str, prose: bool = False) -> tuple[str, l
                 if inside:
                     text += ("; no order is given across " + ", ".join(f"{rec.label(axis)} = {x}" for x in inside)
                              + " (no numbers there), so the values on its two sides are not neighbouring")
-                results.append((scope, "", text, min(nums) if nums else None))
+                results.append((scope, "", text + _reached(rec, metric, where, scope, axis, points), min(nums) if nums else None))
                 order_numbers += [min(nums), max(nums)] if nums else []
             else:
-                word, text, ratio = _direction(rec, metric, axis, points, prose)
+                word, text, ratio = _direction(rec, metric, axis, points, prose, subject)
                 results.append((scope, word, text, ratio))
+                reached.append(_reached(rec, metric, where, scope, axis, points))
         except _Unfilled as why:
             raise _Unfilled(f"not computable{(' at ' + _names(rec, scope, False)) if scope else ''}: {why}") from None
     if not results:
@@ -411,16 +452,19 @@ def trend_text(rec: _pv.Records, body: str, prose: bool = False) -> tuple[str, l
     ratios = [r[3] for r in results if r[3] is not None]
     if k == 1 and prose and not order:
         where_words = at(results[0][0])
-        text = f"{rec.label(metric)} {results[0][2]}" + (f", for {where_words.replace(', ', ' and ')}" if where_words else "") + "."
+        text = f"{_in_words(rec, metric)} {results[0][2]}" + (f", for {where_words.replace(', ', ' and ')}" if where_words else "") + reached[0] + "."
+    elif k == 1 and subject and not order:
+        text = results[0][2][:-1] + reached[0] + ")"
     elif k == 1:
         where_words = at(results[0][0])
-        text = f"{rec.label(metric)} over {rec.label(axis)}" + (f" at {where_words}" if where_words else "") + f": {results[0][2]}"
+        text = f"{rec.label(metric)} over {rec.label(axis)}" + (f" at {where_words}" if where_words else "") + f": {results[0][2]}{reached[0]}"
     elif k <= MAX_SCOPES_LISTED:
         text = (f"{rec.label(metric)} over {rec.label(axis)}: {summary}. "
-                + "; ".join(("At" if i == 0 else "at") + f" {at(s)}: {t}" for i, (s, _w, t, _r) in enumerate(results)))
+                + "; ".join(("At" if i == 0 else "at") + f" {at(s)}: {t}{reached[i]}" for i, (s, _w, t, _r) in enumerate(results)))
     else:
         text = (f"{rec.label(metric)} over {rec.label(axis)}: {summary}"
-                + (f"; the last over the first value is {_pv.sig(min(ratios), 3)} to {_pv.sig(max(ratios), 3)}" if ratios else ""))
+                + (f"; the last over the first value is {_pv.sig(min(ratios), 3)} to {_pv.sig(max(ratios), 3)}" if ratios else "")
+                + (f"; not every trial gave a value at {sum(map(bool, reached))} of them" if any(reached) else ""))
     return text + left, ratios, inputs
 
 

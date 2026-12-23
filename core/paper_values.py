@@ -239,6 +239,9 @@ class Measured:
     #: The different settings a mean pools whose own means differ at the places printed (:func:`_pooled_settings`); 0
     #: for a mean at one setting, or over settings that all give one value. ``fmt`` then says it is a mean over them.
     settings: int = 0
+    #: ``(trials that gave a value, trials that were to give one)`` when some gave none (:func:`_gave`), else ``None``: a mean
+    #: over the runs that reached a threshold is not the mean of all of them, and the words after the value say so.
+    gave: tuple[int, int] | None = None
     #: An at-least value whose words say the design the candidate it comes from ran at (:func:`_point_words`): the words
     #: after the value then speak of the other candidates (:func:`_design_tail`), never of that one.
     own_design: bool = False
@@ -248,6 +251,10 @@ class Measured:
     #: Of an interval of no width, since every trial gave the same number: the kind the number alone is written as. A
     #: check that compares the interval with another value still reads its (equal) ends.
     same: str = ""
+
+
+def gave_words(gave: tuple[int, int]) -> str:
+    return f"{gave[0]} of {gave[1]} trials gave a value"
 
 
 def ci_name(method: str) -> str:
@@ -296,11 +303,16 @@ def fmt(m: Measured, form: str = "mean", percent: bool = False, bare: bool = Fal
             return f"{lo}{tail} to {hi}{tail}"
         trials = (f"; {m.n} trial{'' if m.n == 1 else 's'}" if m.n else
                   f"; {m.draws} random draws shared by the settings" if m.draws else "")
+        if m.gave:
+            trials = f"; {gave_words(m.gave)}" if m.n in (None, 0, m.gave[0]) else f"{trials}; {gave_words(m.gave)}"
         over = f"mean over {m.settings} settings; " if m.settings > 1 and not bare else ""
         return f"{v}{tail} ({over}{ci_name(m.method)} {lo}{tail} to {hi}{tail}{trials})"
     digits = 3 if m.kind == "ratio" else 4
     text = sig(m.value * scale, digits) + tail
-    return f"{text} (mean over {m.settings} settings)" if m.settings > 1 and m.kind == "plain" and not bare else text
+    if bare or m.kind not in ("plain", "exact", "whole"):
+        return text
+    said = ([f"mean over {m.settings} settings"] if m.settings > 1 and m.kind == "plain" else []) + ([gave_words(m.gave)] if m.gave else [])
+    return f"{text} ({'; '.join(said)})" if said else text
 
 
 # --- the key ------------------------------------------------------------------------------------------------------
@@ -899,7 +911,7 @@ def load(quest_root: Path | str, protocol: dict[str, Any] | None = None,
 def with_derived(cells: list[dict[str, Any]], quest_root: Path | str) -> list[dict[str, Any]]:
     """``cells`` with each quantity the analysis worked out for a setting (core/worked_out.py ``by_setting``) put in
     that setting's cell as a metric of one value: it has no interval (n is 1) and no key reads more of it than it is. A quantity
-    a trial returned keeps its own record, and a number that is not finite is not kept. Without a record, or for a quantity
+    a trial gave a number for keeps its own record, and a number that is not finite is not kept. Without a record, or for a quantity
     worked out once for the whole study, the cells are as they were."""
     from . import frame_table as _table, worked_out as _worked_out
 
@@ -913,7 +925,8 @@ def with_derived(cells: list[dict[str, Any]], quest_root: Path | str) -> list[di
     out = []
     for c in cells:
         key = str(c.get("key") or _table.cell_key(c.get("cell") or {}))
-        add = {} if c.get("level") else {i: m for i, m in extra.get(key, {}).items() if i not in (c.get("metrics") or {})}
+        own = c.get("metrics") or {}
+        add = {} if c.get("level") else {i: m for i, m in extra.get(key, {}).items() if not _worked_out.has_value(own.get(i))}
         out.append({**c, "metrics": {**(c.get("metrics") or {}), **add}} if add else c)
     return out
 
@@ -1104,6 +1117,35 @@ def _matching(rec: Records, where: dict[str, Pick], metric: str) -> list[dict[st
 
 def _trials(cells: list[dict[str, Any]], metric: str) -> list[float]:
     return [v for c in cells for v in _tt._values(c["metrics"][metric])]
+
+
+#: The reason a run gives (``why_missing``, core/in_run.py) for a result it was not to give (a sweep only the first runs of a
+#: setting do). Such a run is not one that failed to reach a value. Kept here and not in core/in_run.py: that file is part of
+#: what runs each trial, so a change of it makes a study's recorded runs be made again.
+NOT_MEASURED = "not measured"
+
+
+def not_asked(metric: Any) -> int:
+    """How many trials of one setting's record of a result (``{values, why_missing, ...}``) say they do not measure it
+    (:data:`NOT_MEASURED`)."""
+    why = metric.get("why_missing") if isinstance(metric, dict) else None
+    return sum(int(k) for reason, k in (why if isinstance(why, dict) else {}).items()
+               if str(reason).strip().rstrip(".").lower() == NOT_MEASURED)
+
+
+def _gave(cells: list[dict[str, Any]], metric: str) -> tuple[int, int] | None:
+    """``(trials that gave a number for ``metric``, trials that were to give one)`` over ``cells`` when some gave none, else
+    ``None``. A trial that says it does not measure it (:data:`NOT_MEASURED`) was not to give one, and a value
+    worked out from a setting's runs together is no trial's."""
+    got = none = 0
+    for c in cells:
+        m = c["metrics"].get(metric)
+        if not isinstance(m, dict) or m.get("derived") or not isinstance(m.get("values"), list):
+            continue
+        n = sum(_finite(v) for v in m["values"])
+        got += n
+        none += max(0, len(m["values"]) - n - not_asked(m))
+    return (got, got + none) if none else None
 
 
 def _draw_key(rec: Records, c: dict[str, Any], ids: Any, i: int) -> Any:
@@ -1411,6 +1453,10 @@ def _measure(rec: Records, metric: str, form: str, arg: str, where: dict[str, Pi
     got = _measure_cells(rec, metric, form, arg, cells)
     if form in ("mean", "mean_ci") and got.kind in ("plain", "interval"):
         got.settings = _pooled_settings(rec, cells, metric)
+    if form in ("mean", "mean_ci") and got.kind in ("plain", "interval", "exact", "whole"):
+        got.gave = _gave(cells, metric)
+        if got.gave and got.same:  # the same number in every trial that gave one
+            got.note = f" (the same in the {got.gave[0]} of {got.gave[1]} trials that gave a value)"
     return got
 
 
@@ -1692,7 +1738,12 @@ def _reduce(rec: Records, key: Key) -> tuple[Measured, str]:
     if not empty:
         note = ""
     elif key.word == RANGE_BRIEF:
-        note = f" ({len(kept)} of {len(combos_all)} settings)"
+        # counted in the study's settings, not in the values compared inside each run (124 settings, never "672 of 692"):
+        # one has a value when it has it at any of them
+        outer = [i for i, a in enumerate(each) if a not in rec.in_run_axes()]
+        held, ran = ({json.dumps([_as_one(c[i]) for i in outer], default=str, sort_keys=True) for c in some}
+                     for some in (kept, combos_all))
+        note = f" ({len(held)} of {len(ran)} settings)" if len(held) < len(ran) else ""
     else:
         note = f" (no number {'at' if len(empty) == 1 else 'where'} {_missing_words(empty, each, combos_all)})"
     xs = [m.value for m in results]
@@ -2172,10 +2223,12 @@ def calc(expression: str, protocol: dict[str, Any] | None, topic: str = "", rec:
         return Value(key, NOT_RECORDED, Hit(key, str(why)))
 
 
-def _series_value(shown: str, rec: Records | None, prose: bool = False, typed_stop: bool = False) -> Value:
+def _series_value(shown: str, rec: Records | None, prose: bool = False, typed_stop: bool = False, inside: bool = False) -> Value:
     """A ``trend:`` or ``comparison:`` key (:mod:`core.trend`), filled or ``not recorded`` with the reason. ``prose``: the key
     stands as a sentence of its own in the writer's running text, so it is filled as one sentence (the verb run on, a full stop;
-    none added when the writer typed ``typed_stop`` right after the mark). The label is never re-cased."""
+    none added when the writer typed ``typed_stop`` right after the mark). The label is never re-cased. ``inside``: it stands
+    within a sentence of the writer's, which a trend then goes on (``from ... to ... (score rises: change ...)``) and which a
+    full stop ends when the next sentence begins right after the mark."""
     from . import trend as _trend
 
     try:
@@ -2183,13 +2236,13 @@ def _series_value(shown: str, rec: Records | None, prose: bool = False, typed_st
             raise _Unfilled("this study has no per-setting trial record")
         body = shown.partition(":")[2]
         if shown.startswith(TREND):
-            text, numbers, inputs = _trend.trend_text(rec, body, True) if prose else _trend.trend_text(rec, body)
+            text, numbers, inputs = _trend.trend_text(rec, body, prose, inside)
         else:
             text, numbers, inputs = _trend.comparison_text(rec, body)
         tail = _series_design_tail(rec, shown, body)
         if tail:  # which design the rows ran at, before the sentence's own stop
             text = text[:-1] + tail + "." if text.endswith(".") else text + tail
-        if prose:
+        if prose or inside:
             if typed_stop:
                 text = text[:-1] if text.endswith(".") else text
             elif not text.endswith((".", "!", "?")):
@@ -2263,11 +2316,11 @@ def design_label(rec: Records | None, text: str) -> str:
     return _optimise_search.design_says(_design_entries(rec, key))
 
 
-def resolve(text: str, rec: Records | None, prose: bool = False, typed_stop: bool = False) -> Value:
+def resolve(text: str, rec: Records | None, prose: bool = False, typed_stop: bool = False, inside: bool = False) -> Value:
     """The key's value rendered, or ``not recorded`` with a :class:`Hit` saying why. Never a guess. The value is printed
     as it is: a quantity whose numbers break a bound the plan only expected (:attr:`Records.bound_breaks`) carries no mark
     in the paper, the quality report and the records say so."""
-    return _resolve(text, rec, prose, typed_stop)
+    return _resolve(text, rec, prose, typed_stop, inside)
 
 
 def metrics_read(shown: str) -> set[str]:
@@ -2292,7 +2345,7 @@ def metrics_read(shown: str) -> set[str]:
         return {head.group(1)} if head else set()
 
 
-def _resolve(text: str, rec: Records | None, prose: bool = False, typed_stop: bool = False) -> Value:
+def _resolve(text: str, rec: Records | None, prose: bool = False, typed_stop: bool = False, inside: bool = False) -> Value:
     shown = text.strip()
     if shown.startswith("{{"):
         shown = shown[2:-2] if shown.endswith("}}") else shown[2:]
@@ -2300,7 +2353,7 @@ def _resolve(text: str, rec: Records | None, prose: bool = False, typed_stop: bo
     if shown.startswith(CALC):
         return calc(shown[len(CALC):].strip(), rec.protocol if rec else None, rec.topic if rec else "", rec)
     if shown.startswith((TREND, COMPARISON)):
-        return _series_value(shown, rec, prose, typed_stop)
+        return _series_value(shown, rec, prose, typed_stop, inside)
     answer = _answer(shown, rec)
     if answer is not None:
         return answer
@@ -2405,6 +2458,24 @@ def own_sentence(text: str, start: int, end: int) -> tuple[bool, bool]:
     return (not rest or (after[:1] in " 	" and rest[0].isupper())), False
 
 
+def stands(text: str, start: int, end: int) -> tuple[bool, bool, bool]:
+    """How the mark at ``text[start:end]`` is written (:func:`resolve`): ``(a sentence of its own, the writer typed its full stop,
+    inside a sentence of the writer's)``; none of them in a list, a table or a heading. A mark that begins a sentence the
+    writer's words go on (``{{..}}, as stated``) is worded as a sentence of its own, never "from ... to ...". The second is also
+    true when the writer's words go on after the mark, so a stop is added only where the next sentence or line begins at once."""
+    if not in_prose(text, start):
+        return False, False, False
+    own, typed_stop = own_sentence(text, start, end)
+    if own:
+        return True, typed_stop, False
+    after = text[end:].partition(chr(10))[0]
+    rest = after.lstrip(" \t")
+    goes_on = not (not rest or (after[:1] in " \t" and rest[0].isupper()))
+    before = text[text.rfind(chr(10), 0, start) + 1:start].rstrip().rstrip("*").rstrip()
+    begins = not before or before[-1] in ".!?"
+    return begins, goes_on, not begins
+
+
 def span_text(math: str, values: list[Value]) -> str:
     """What FI writes for the math span ``math`` whose keys ``values`` fill, in order: the math with each value bare, then
     the words that qualify any of them (:attr:`Value.after`) after the math, never inside it. When the span holds more
@@ -2454,8 +2525,7 @@ def fill_values(markdown: str, rec: Records | None, plain: Any = None, span_of: 
                 out += [text[pos:m.start()], bare(m)]
                 pos = m.end()
             continue
-        own, typed_stop = own_sentence(text, m.start(), m.end()) if in_prose(text, m.start()) else (False, False)
-        value = resolve(m.group(1), rec, own, typed_stop)
+        value = resolve(m.group(1), rec, *stands(text, m.start(), m.end()))
         values.append(value)
         # A value put straight after a formula's closing "$" ("$x=${{v:...}}") is set off by a space: "$x=$0.96" is no
         # formula to pandoc, which reads a "$" before a digit as money, and the PDF then prints the dollar signs.
@@ -2501,10 +2571,22 @@ def keys_in(markdown: str) -> list[str]:
     return list(dict.fromkeys(found))
 
 
+def unfilled_in_span(original: str, shown: str) -> list[str]:
+    """The keys of an equation (``fi:v-span``: the math as typed, ``original``, and as printed, ``shown``) that read ``not
+    recorded``; the others of the same equation may be filled."""
+    keys = [k.strip() for k in _PLACEHOLDER.findall(original)]
+    if NOT_RECORDED not in shown or not keys:
+        return []
+    literal = [re.escape(part) for part in _PLACEHOLDER.split(original)[::2]]  # every second part is a key
+    read = re.match("(.+?)".join(literal), shown, re.S)
+    return [k for k, v in zip(keys, read.groups()) if v == NOT_RECORDED] if read else keys
+
+
 def unfilled_in(markdown: str) -> list[str]:
-    """The keys of a rendered paper that read ``not recorded``."""
-    return list(dict.fromkeys(m.group(1).strip() for m in _MARK.finditer(markdown or "")
-                              if m.group(2).strip() == NOT_RECORDED))
+    """The keys of a rendered paper that read ``not recorded``, the ones inside an equation (``fi:v-span``) too."""
+    found = [(m.start(), m.group(1).strip()) for m in _MARK.finditer(markdown or "") if m.group(2).strip() == NOT_RECORDED]
+    found += [(m.start(), k) for m in _SPAN.finditer(markdown or "") for k in unfilled_in_span(m.group(1), m.group(2))]
+    return list(dict.fromkeys(k for _at, k in sorted(found, key=lambda f: f[0])))
 
 
 def write_record(quest_root: Path | str, values: list[Value]) -> None:
@@ -2982,7 +3064,8 @@ values of sigma (0.914 to 0.927 times ...)", or "consistent with" where the valu
 Do not type above, below, larger, smaller, exceeds, within or equal for such a comparison; never set one pooled number beside
 another.
 To say how a quantity changes along a setting (it rises, falls, or does not change; which step of a convergence series is
-irregular), place {{trend:<value> over <setting> @ <every other setting>=each or =<value>}} as the statement itself; add
+irregular), place {{trend:<value> over <setting> @ <every other setting>=each or =<value>}} as a whole sentence by itself, with
+no words of yours in that sentence (FI writes "<value> rises from ... to ..., for ..."); add
 | order for the pairwise orders of an error series (| order_size when the setting is a step size). FI words the direction and
 size from the 95% interval of the change, or says it has none. To set one quantity against another inside each setting, place
 {{comparison:<value> <mean|sd|rms> vs <value> <mean|sd|rms> @ <every setting>=each}} (an SD against the root-mean-square of a
@@ -3092,7 +3175,7 @@ def verify_marks(markdown: str, rec: Records | None) -> MarkCheck:
     def fix(m: re.Match[str]) -> str:
         key, shown = m.group(1), m.group(2)
         out.checked += 1
-        value = resolve(placeholder(key), rec)
+        value = resolve(placeholder(key), rec, *stands(text, m.start(), m.end()))
         if value.hit is not None:
             if shown.strip() != NOT_RECORDED:
                 out.unverified.append({"key": key, "text": shown, "why": value.hit.reason})

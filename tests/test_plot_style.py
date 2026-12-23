@@ -952,6 +952,45 @@ def test_record_holds_no_errorbars_for_x_only_bars(tmp_path) -> None:
         assert panel["errorbars"] == []
 
 
+def test_a_labelled_curve_with_bars_across_x_is_one_curve_with_its_label(tmp_path) -> None:
+    """Before: its label was lost and its two caps were counted, so the caption said "3 curves with no legend label"."""
+    pytest.importorskip("matplotlib")
+    from core.engine import _figure_caption_text, _read_figure_records
+
+    boot_dir, records = write_boot(tmp_path, "latex"), tmp_path / "records"
+    env = {**os.environ, "FI_FIGURE_RECORDS": str(records),
+           "PYTHONPATH": os.pathsep.join(p for p in (str(boot_dir), os.environ.get("PYTHONPATH", "")) if p)}
+    probe = ("import matplotlib; matplotlib.use('Agg'); import matplotlib.pyplot as plt\n"
+             "fig, ax = plt.subplots()\n"
+             "ax.errorbar([1.0, 2.0, 4.0], [0, 1, 2], xerr=[[.1, .1, .1], [.2, .2, .2]], fmt='o-', capsize=3, label='edge')\n"
+             "ax.set(xlabel='load', ylabel='depth'); ax.legend(); fig.savefig('edge.png')\n")
+    out = subprocess.run([sys.executable, "-c", probe], env=env, cwd=tmp_path, capture_output=True, text=True, timeout=120)
+    assert out.returncode == 0, out.stderr
+    record = _read_figure_records(records, ["edge.png"])["edge.png"]
+    assert [s["label"] for s in record["axes"][0]["series"]] == ["edge"] and "unlabelled_curves" not in record["axes"][0]
+    assert _figure_caption_text("edge.png", record, n_seeds=None) == "Depth against load."
+
+
+def test_an_error_bar_that_is_zero_but_for_rounding_does_not_lose_the_figure(tmp_path) -> None:
+    """Before: a share of 0 with its interval gave a lower length of -3e-17 and matplotlib refused the whole figure."""
+    pytest.importorskip("matplotlib")
+    boot_dir, records = write_boot(tmp_path, "latex"), tmp_path / "records"
+    env = {**os.environ, "FI_FIGURE_RECORDS": str(records),
+           "PYTHONPATH": os.pathsep.join(p for p in (str(boot_dir), os.environ.get("PYTHONPATH", "")) if p)}
+    probe = ("import matplotlib; matplotlib.use('Agg'); import matplotlib.pyplot as plt\n"
+             "err = [[-3e-17, .1], [.2, .2]]\n"
+             "fig, (a, b) = plt.subplots(1, 2)\n"
+             "a.errorbar([1.0, 2.0], [0.0, .5], yerr=err, fmt='o-', label='share'); b.bar([1, 2], [0.0, .5], yerr=err)\n"
+             "a.errorbar('u', 'v', yerr='e', data={'u': [1, 2], 'v': [1., 2.], 'e': [.1, .1]})\n"
+             "fig.savefig('share.png')\n"
+             "for wrong in ([[-.01, .1], [.2, .2]], [-3., .1]):\n"
+             "    try: a.errorbar([1, 2], [0.0, .5], yerr=wrong); print('drawn')\n"
+             "    except ValueError: print('refused')\n")
+    out = subprocess.run([sys.executable, "-c", probe], env=env, cwd=tmp_path, capture_output=True, text=True, timeout=120)
+    assert out.returncode == 0 and (tmp_path / "share.png").is_file(), out.stderr
+    assert out.stdout.split() == ["refused", "refused"]  # a length that is really negative is still a fault
+
+
 def test_a_zero_xerr_is_not_recorded_as_a_zero_width_y_bar(tmp_path) -> None:
     for panel in _record_probe(tmp_path, "ax.errorbar([1, 2], [1.0, 2.0], xerr=0)\n"):
         assert panel["errorbars"] == []

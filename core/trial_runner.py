@@ -39,6 +39,7 @@ import itertools
 import json
 from collections import Counter
 from collections.abc import Collection
+from contextvars import ContextVar
 import math
 import os
 import re
@@ -3013,6 +3014,21 @@ def _put_harness(path: Path, source: str) -> None:
             raise
 
 
+#: While FI measures the known-answer checks it may keep: the files their runs opened to read (:func:`opened_by_the_checks`).
+_OPENED: ContextVar[set[str] | None] = ContextVar("fi_checks_opened", default=None)
+
+
+@contextlib.contextmanager
+def opened_by_the_checks() -> Any:
+    """Collect the files the check runs inside this block opened to read (what the reuse check has to compare)."""
+    seen: set[str] = set()
+    token = _OPENED.set(seen)
+    try:
+        yield seen
+    finally:
+        _OPENED.reset(token)
+
+
 async def _run_batch(executor: Any, python: Path | str, quest_root: Path, module: Path | str, *, entry: str,
                      cell: dict[str, Any], trials: list[dict[str, Any]], timeout_s: int, env: dict[str, str] | None,
                      thresholds: dict[str, Any] | None, spy_trial: bool = False,
@@ -3031,6 +3047,7 @@ async def _run_batch(executor: Any, python: Path | str, quest_root: Path, module
     nonce = hashlib.sha256(f"oracle|{time.time_ns()}|{id(trials)}".encode()).hexdigest()[:24]
     spec = work / f"oracle.{nonce}.json"
     out = work / f"oracle.{nonce}.out.jsonl"
+    opened, noted = _OPENED.get(), work / f"oracle.{nonce}.out.jsonl{OPENED_SUFFIX}"
     try:
         spec.write_text(json.dumps({"module": str(module).replace(chr(92), "/"), "entry": entry,
                                     "cell": cell, "kind": kind,
@@ -3040,16 +3057,20 @@ async def _run_batch(executor: Any, python: Path | str, quest_root: Path, module
                         encoding="utf-8")
         # From a copy of code/ outside the quest folder (core/outside_run.py), as every cell of the study runs.
         result = await _outside_executor(executor, quest_root, log).execute(
-            [str(python), HARNESS_PATH.as_posix(), spec.relative_to(quest_root).as_posix(), out.relative_to(quest_root).as_posix()],
+            [str(python), HARNESS_PATH.as_posix(), spec.relative_to(quest_root).as_posix(), out.relative_to(quest_root).as_posix(),
+             *([noted.relative_to(quest_root).as_posix()] if opened is not None else [])],
             cwd=quest_root, timeout_s=timeout_s, env=env,
         )
+        if opened is not None:
+            with contextlib.suppress(OSError, ValueError, KeyError, TypeError):  # (a stopped run wrote none, and is not kept)
+                opened.update(map(str, json.loads(noted.read_text(encoding="utf-8"))["opened"]))
         try:
             rows = [json.loads(line) for line in out.read_text(encoding="utf-8").splitlines() if line.strip()]
         except (OSError, ValueError):
             rows = []
     finally:
         # Gone once read (or the run stopped): no later code reads the case a check ran, and no batch's files pile up.
-        for done in (spec, out):
+        for done in (spec, out, noted):
             try:
                 done.unlink(missing_ok=True)
             except OSError:
@@ -3875,6 +3896,81 @@ def case_reads(oracles: list[dict[str, Any]]) -> dict[str, list[str]]:
     return out
 
 
+#: One measurement of the known-answer checks per version of the simulation, the latest last (:func:`keep_known_answers`).
+KNOWN_ANSWERS_RECORD = Path(".fi") / "known_answers_measured.json"
+#: How many versions are kept: a version of the code tried and given up leaves the one before it to go on with.
+_KNOWN_ANSWERS_KEPT = 4
+
+
+def _answers_that_stand(checks: list[dict[str, Any]], problems: list[str]) -> list[dict[str, Any]]:
+    """The checks that measuring again on the same code, in the same time (it is in the key), would tell nothing more about: each
+    has a number, and is not open, or failed, for lack of time or because a trial failed (which can be the machine's: no memory,
+    a full disk). None when something went wrong while they ran. The trials' seeds are fixed: a check that passed on the trials
+    there was time for (``partial``, said as such) stands."""
+    def may_change(check: dict[str, Any]) -> bool:
+        mc = check.get("mc") if isinstance(check.get("mc"), dict) else {}
+        confirm = mc.get("confirm") if isinstance(mc.get("confirm"), dict) else None
+        return ((mc.get("why") in ("time", "failed_trials") and mc.get("verdict") not in ("pass", "partial"))
+                or (confirm is not None and not confirm.get("trials")))
+
+    return [] if problems else [
+        c for c in checks if c.get("measured_by") == "engine" and c.get("value") is not None and not may_change(c)]
+
+
+def kept_known_answers(quest_root: Path, inputs: Any) -> list[dict[str, Any]] | None:
+    """The checks measured before from exactly ``inputs`` (:func:`core.reuse_key.computed`, ``known_answers``) that stand, else
+    ``None``. A check of the plan that is not among them is still to be measured (:func:`still_to_measure`)."""
+    from . import reuse_key as _reuse
+
+    try:
+        kept = json.loads((Path(quest_root) / KNOWN_ANSWERS_RECORD).read_text(encoding="utf-8"))["measured"]
+        for entry in reversed(kept):
+            if _reuse.matches(entry, inputs, "known_answers") and isinstance(entry.get("checks"), list):
+                return entry["checks"]
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    return None
+
+
+def keep_known_answers(quest_root: Path, inputs: Any, checks: list[dict[str, Any]], problems: list[str],
+                       opened: Collection[str] = ()) -> bool:
+    """Keep the known-answer checks just measured for the next pass over the same simulation: those that would come out the same
+    again (:func:`_answers_that_stand`), when the runs read no file the key does not compare (``opened``). Whether any was kept; a
+    record that cannot be written only means they are run again."""
+    from . import reuse_key as _reuse
+
+    stand = _answers_that_stand(checks, problems)
+    if not inputs.complete or not stand or _reuse.left_out(sorted(opened), inputs.files):
+        return False
+    path = Path(quest_root) / KNOWN_ANSWERS_RECORD
+    try:
+        kept = [e for e in json.loads(path.read_text(encoding="utf-8"))["measured"] if (e.get("reuse") or {}).get("key") != inputs.key]
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        kept = []
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        text = json.dumps({"measured": [*kept, {"reuse": _reuse.stamp(inputs), "checks": stand}][-_KNOWN_ANSWERS_KEPT:]}, allow_nan=True)
+        path.write_text(text, encoding="utf-8")
+    except (OSError, TypeError, ValueError):
+        return False
+    return True
+
+
+def still_to_measure(oracles: list[dict[str, Any]], kept: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
+    """The checks of the plan that ``kept`` does not answer (all of them when two have one name: a number could not be placed)."""
+    names = [str(o.get("name") or "").strip() for o in oracles]
+    known = {str(c.get("name") or "").strip() for c in kept or []}
+    return [o for o, name in zip(oracles, names) if name not in known] if len(set(names)) == len(names) else list(oracles)
+
+
+def in_plan_order(oracles: list[dict[str, Any]], kept: list[dict[str, Any]], measured: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The kept checks and the ones measured now, one of each name (the kept one), as one run of them all gives them."""
+    place = {str(o.get("name") or "").strip(): i for i, o in enumerate(oracles)}
+    known = {str(c.get("name") or "").strip() for c in kept}
+    both = [*kept, *(c for c in measured if str(c.get("name") or "").strip() not in known)]
+    return sorted(both, key=lambda c: place.get(str(c.get("name") or "").strip(), len(place)))
+
+
 async def measure_oracles(executor: Any, python: Path | str, quest_root: Path, module: Path | str,
                           oracles: list[dict[str, Any]], **kw: Any) -> tuple[list[dict[str, Any]], list[str], bool]:
     """:func:`_measure_oracles`, with a line in ``log`` every :data:`ORACLE_BEAT_S` seconds while it runs: a run of the
@@ -3916,6 +4012,7 @@ async def _measure_oracles(executor: Any, python: Path | str, quest_root: Path, 
                           paired: bool = False, proportion_names: Collection[str] | None = None,
                           repeated: bool | None = None, unrun: dict[str, str] | None = None,
                           protocol: dict[str, Any] | None = None, at_once: int = 1,
+                          among: list[dict[str, Any]] | None = None,
                           ) -> tuple[list[dict[str, Any]], list[str], bool]:
     """``(checks, problems, timed_out)`` for the declared oracles. An oracle with a case is measured by the ENGINE: it calls
     the simulation function on that case and reads the measure from what comes back (``measured_by: "engine"``). The rest
@@ -3938,7 +4035,10 @@ async def _measure_oracles(executor: Any, python: Path | str, quest_root: Path, 
     ``timeout_s`` over the number of such checks (never more than is left of it, at least 1 s), the same share at any
     ``at_once``. With 1 every check runs in turn, as before; the checks and problems are given in the oracles' order
     either way (a check decided within its share gives the same value, trials and verdict; one stopped by time may run
-    fewer extra trials side by side, as trials there are slower)."""
+    fewer extra trials side by side, as trials there are slower).
+    ``among``: all the plan's checks in its order, when ``oracles`` are only those of them still to be measured: each has the
+    share of the time, and a case's calls are told the names, they have when all the checks run (the processes the others
+    leave free may give an open check more trials in that time)."""
     checks: list[dict[str, Any]] = []
     problems: list[str] = []
     timed_out = False
@@ -3946,6 +4046,8 @@ async def _measure_oracles(executor: Any, python: Path | str, quest_root: Path, 
         from .optimise import complete_case  # a late import: core.optimise imports this module
         oracles = [{**o, "case": complete_case(protocol, o["case"])} if isinstance(o.get("case"), dict) else o
                    for o in oracles]
+        among = [{**o, "case": complete_case(protocol, o["case"])} if isinstance(o.get("case"), dict) else o
+                 for o in among or []]
     # Every case, every batch of trials and the script's oracle() run from a copy of code/ outside the quest folder
     # (core/outside_run.py), as the study's cells do.
     executor = _outside_executor(executor, quest_root, log)
@@ -3956,7 +4058,7 @@ async def _measure_oracles(executor: Any, python: Path | str, quest_root: Path, 
     # What the checks on each case read from its calls, told to every call of that case (:func:`case_reads`): a call of a
     # check computes what the check needs, not the whole study. One list per case, so the checks on one case still share
     # its trials (the environment is part of what names a stored trial).
-    reads = case_reads(oracles)
+    reads = case_reads(among or oracles)
     path = Path(module) if Path(module).is_absolute() else Path(quest_root) / module
     try:
         has_trial = "run_trial" in entries(path)
@@ -3977,7 +4079,7 @@ async def _measure_oracles(executor: Any, python: Path | str, quest_root: Path, 
         except (OSError, ValueError):
             return ""
 
-    total = sum(1 for o in oracles if on_trials(o))  # the checks on trials, which share the limit equally
+    total = sum(1 for o in among or oracles if on_trials(o))  # the checks on trials, which share the limit equally
     began = time.monotonic()
     store: dict[str, Any] = {}  # the trials run in this one run of the checks, shared by the checks on one case
     per_run = _in_run.per_run_names(protocol) if protocol is not None else set()

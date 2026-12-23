@@ -589,17 +589,20 @@ FI_CORE_FOLDER = "fi_core"
 
 
 #: FI's value of each result the plan declares largest or smallest (core/extremes.py, written beside the analysis): the
-#: analysis draws it, the trials never read it. FI's only when it holds FI's text.
+#: analysis draws it, the trials never read it. FI's only when it holds FI's text: today's, or the one an earlier version of
+#: FI wrote there and recorded (a study that goes on under a newer FI kept its runs' key only while the text was the same, and
+#: its whole main run was made again).
 _EXTREMES_HELPER = "fi_extremes.py"
 
 
-def _is_extremes_helper(path: Path) -> bool:
-    from . import extremes as _extremes
+def _is_extremes_helper(path: Path, quest_root: Path) -> bool:
+    from . import code_project as _project, extremes as _extremes
 
     try:
-        return _extremes.is_helper(path.read_text(encoding="utf-8"))
+        text = path.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError):
         return False
+    return _extremes.is_helper(text) or (path.parent == quest_root / "code" and _project.written_by_fi(quest_root, path.name))
 
 
 #: The names under ``code/`` the analysis FI writes may use (core/analysis_frame.py); only a file that holds FI's text is its.
@@ -644,7 +647,7 @@ def simulation_inputs(quest_root: Path | str, code: Path | None = None) -> list[
                 continue
             if parts in ((ANALYSIS_SCRIPT,), (TABLE_SCRIPT,)) or (len(parts) == 1 and parts[0] in FI_NOTES):
                 continue
-            if parts == (_EXTREMES_HELPER,) and _is_extremes_helper(path):
+            if parts == (_EXTREMES_HELPER,) and _is_extremes_helper(path, root):
                 continue  # FI's value of a declared largest or smallest, read by the analysis only (core/extremes.py)
             if path.suffix == ".py" and parts[0] in _ANALYSIS_PARTS and _analysis_part(code_dir, "/".join(parts)):
                 continue  # the analysis FI writes (derive.py, its figure step, its formula calculator): a repair of it runs no trial again

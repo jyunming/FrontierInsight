@@ -3,6 +3,7 @@ unfilled when no rewrite round is left is taken out of the paper, listed in QUAL
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 from core import paper_facts as pf
@@ -217,3 +218,48 @@ def test_a_key_FI_cannot_read_reads_not_recorded_is_sent_back_and_taken_out_neve
     # a key in code, which no reader sees as text, is left as written
     hidden = "Inline `{{v:decay_rate @ dose={2}}}` stays.\n"
     assert pf.render(hidden, tmp_path, records=rec).text == hidden
+
+
+def _in_math(original: str) -> str:
+    return "<!-- fi:v-span " + original + " -->" + re.sub(r"\{\{v:[^{}]+\}\}", "not recorded", original) + "<!-- /fi:v-span -->"
+
+
+def test_an_equation_that_only_ends_in_an_unfilled_number_stays_without_it() -> None:
+    """The failing input: "$K=3+2\\sqrt2=not recorded$" was printed in a delivered paper (the key sits inside the equation)."""
+    paper = "Text before.\n\n- The root is at " + _in_math(r"$c=3+2\sqrt2={{v:calc:3+2*sqrt(2)}}$") + ".\n- The next item.\n"
+    assert pf.unfilled_in(paper) == ["v:calc:3+2*sqrt(2)"]
+    text, taken = pf.take_out_unfilled(paper)
+    assert text == "Text before.\n\n- The root is at $c=3+2\\sqrt2$.\n- The next item.\n"
+    assert [(t["key"], t["how"]) for t in taken] == [("calc:3+2*sqrt(2)", "number left out of its equation")]
+
+
+def test_an_equation_whose_only_value_is_unfilled_goes_with_its_sentence() -> None:
+    paper = "First sentence. The gain is " + _in_math(r"$g={{v:g:mean @ m=20}}$") + " there. Last sentence.\n"
+    text, taken = pf.take_out_unfilled(paper)
+    assert text == "First sentence. Last sentence.\n"
+    assert [(t["key"], t["how"]) for t in taken] == [("g:mean @ m=20", "sentence removed")]
+
+
+def test_an_equation_fi_filled_is_not_touched() -> None:
+    paper = "The gain is <!-- fi:v-span $g=a={{v:g:mean @ m=20}}$ -->$g=a=0.4$<!-- /fi:v-span --> there.\n"
+    assert pf.unfilled_in(paper) == [] and pf.take_out_unfilled(paper) == (paper, [])
+
+
+def test_every_unfilled_key_of_an_equation_is_listed_and_none_prints_raw() -> None:
+    paper = "First sentence. The gain is " + _in_math(r"$x={{v:a:mean @ m=20}}={{v:b:mean @ m=20}}$") + " there. Last sentence.\n"
+    text, taken = pf.take_out_unfilled(paper)
+    assert text == "First sentence. Last sentence.\n"
+    assert [t["key"] for t in taken] == ["a:mean @ m=20", "b:mean @ m=20"]
+
+
+def test_an_equation_with_a_subscript_in_braces_keeps_all_but_its_last_step() -> None:
+    text, _taken = pf.take_out_unfilled("The root is " + _in_math(r"$c_{1}=3+2\sqrt{2}={{v:calc:3+2*sqrt(2)}}$") + ".\n")
+    assert text == "The root is $c_{1}=3+2\\sqrt{2}$.\n"
+
+
+def test_an_equation_with_one_value_filled_and_one_not_goes_with_its_sentence() -> None:
+    paper = ("First sentence. The gain is <!-- fi:v-span $g={{v:a:mean @ m=20}}+{{v:b:mean @ m=20}}$ -->$g=0.4+not recorded$"
+             "<!-- /fi:v-span --> there. Last sentence.\n")
+    assert pf.unfilled_in(paper) == ["v:b:mean @ m=20"]
+    text, taken = pf.take_out_unfilled(paper)
+    assert text == "First sentence. Last sentence.\n" and [t["key"] for t in taken] == ["b:mean @ m=20"]

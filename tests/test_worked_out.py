@@ -7,7 +7,7 @@ import json
 import logging
 from types import SimpleNamespace
 
-from core import asked_results, paper_values as pv, results_by_setting as rbs, worked_out
+from core import asked_results, paper_values as pv, quality_report, results_by_setting as rbs, worked_out
 
 PLAN = {"metrics": [{"id": i, "kind": "mean", "label": label, "estimand": label, "unit": "one run"} for i, label in (
             ("height", "Plant height"), ("n_shapes", "Number of shapes"), ("odd_share", "Share of odd runs"))],
@@ -46,6 +46,66 @@ def test_what_is_kept_is_a_declared_result_no_trial_returns_at_a_setting_that_ra
     assert set(kept["n_shapes"]) == {_key(w, s) for w in (1, 2, 3) for s in ("clay", "sand")} - {_key(3, "clay")}
     assert _key(2, "clay") not in kept["odd_share"]
     assert worked_out.by_setting(root)["n_shapes"]["by_setting"] == kept["n_shapes"]
+
+
+def test_a_count_every_trial_names_without_a_value_is_kept_and_reaches_the_paper(tmp_path):
+    """A trial that names a count of all the runs, and says it has none of its own, does not take the analysis's away."""
+    root = _quest(tmp_path)
+    path = root / "raw" / "trials.json"
+    record = json.loads(path.read_text(encoding="utf-8"))
+    for c in record["cells"]:
+        c["metrics"]["n_shapes"] = {"values": [float("nan")] * 3, "trials": [0, 1, 2]}
+    record["cells"][0]["metrics"]["odd_share"] = {"values": [None, 0.5, None], "trials": [0, 1, 2]}  # one trial did give it
+    path.write_text(json.dumps(record), encoding="utf-8")
+    kept = worked_out.keep(root, _result(), PLAN)
+    assert set(kept) == {"n_shapes"} and len(kept["n_shapes"]) == 6
+    rec = pv.load(root, PLAN)
+    assert rec.worked_out() == {"n_shapes"}
+    assert pv.resolve("n_shapes @ water=3, soil=sand", rec).text == "3"
+    assert "n_shapes" in {t.value for t in rbs.from_quest(root, PLAN)[1].tables}
+
+
+def test_a_key_that_leaves_settings_out_is_placed_only_where_one_setting_fits(tmp_path):
+    root = _quest(tmp_path)
+    path = root / "raw" / "trials.json"
+    record = json.loads(path.read_text(encoding="utf-8"))
+    record["cells"] = [c for c in record["cells"] if c["key"] != _key(3, "clay")]
+    path.write_text(json.dumps(record), encoding="utf-8")
+
+    def kept(result, **plan):
+        return worked_out.keep(root, result, {**PLAN, **plan}).get("n_shapes")
+
+    small = {"grid": {"water": [3], "soil": ["sand"]}}                                          # a plan of that one setting
+    assert kept({"r": {"water=3": {"n_shapes": 4}}}, **small) == {_key(3, "sand"): 4.0}
+    assert kept({"r": {"water=3": {"n_shapes": 4}}}) is None                                    # the plan's other one did not run
+    assert kept({"r": {"soil=sand, water=3.0": {"n_shapes": 4}}}) == {_key(3, "sand"): 4.0}
+    assert kept({"r": {"water=1": {"n_shapes": 4}}}) is None                                   # two settings have it
+    assert kept({"r": {"soil=sand": {"water=1": {"n_shapes": 4}}}}) == {_key(1, "sand"): 4.0}  # the key above says which
+    assert kept({"r": {"sand": {"water=1": {"n_shapes": 4}}}}) is None                         # a word alone selects nothing
+    assert kept({"r": {"clay": {"water=3": {"n_shapes": 4}}}}, **small) is None                # and contradicts another soil's
+    assert kept({"seed": {"0": {"water=3": {"n_shapes": 4}}}}, **small) == {_key(3, "sand"): 4.0}  # an index says nothing
+    assert kept({"r": {"soil=clay": {"soil=sand,water=1": {"n_shapes": 4}}}}) is None
+    assert kept({"r": {"a_vs_b,water=3": {"n_shapes": 4}, "water=3,light=2": {"n_shapes": 5}}}) is None
+    assert kept({"r": {"water=1_0": {"n_shapes": 4}}}) is None
+    # two settings have the values, and the plan says which part of the study varies just these
+    parts = [{"name": "one", "vary": ["water"], "hold": {"soil": "clay"}}]
+    assert kept({"r": {"water=1": {"n_shapes": 4}}}, sub_studies=parts) == {_key(1, "clay"): 4.0}
+    assert kept({"r": {"water=3": {"n_shapes": 4}}}, sub_studies=parts) is None                # that part's setting did not run
+    assert kept({"r": {"water=1": {"n_shapes": 4}}}, sub_studies=parts + [{"vary": ["water"], "hold": {"soil": "sand"}}]) is None
+
+
+def test_a_result_is_not_taken_where_the_plan_says_it_has_none_and_the_report_does_not_call_a_given_one_missing(tmp_path):
+    root = _quest(tmp_path)
+    path = root / "raw" / "trials.json"
+    record = json.loads(path.read_text(encoding="utf-8"))
+    for c in record["cells"]:
+        c["metrics"]["n_shapes"] = {"values": [None] * 3, "trials": [0, 1, 2]}
+    path.write_text(json.dumps(record), encoding="utf-8")
+    plan = {**PLAN, "metrics": [{**m, **({"undefined_when": {"soil": "clay"}} if m["id"] == "n_shapes" else {})} for m in PLAN["metrics"]]}
+    assert set(worked_out.keep(root, _result(), plan)["n_shapes"]) == {_key(w, "sand") for w in (1, 2, 3)}
+    checks = {"undefined": [{"key": _key(1, s), "metric": "n_shapes", "trials": 3, "ran": 3, "all": True} for s in ("clay", "sand")]}
+    said = [x for x in quality_report._trial_checks_summary(SimpleNamespace(root=root, trial_checks=checks))["lines"] if "n_shapes" in x]
+    assert len(said) == 1 and "soil=clay" in said[0]
 
 
 def test_a_later_result_without_any_takes_the_record_away_and_fis_own_record_comes_first(tmp_path):
