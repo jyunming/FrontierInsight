@@ -601,12 +601,14 @@ class IdeasStageMixin:
                 if not isinstance(mine, dict) or not isinstance(theirs, dict):
                     continue
                 kept_division, why_not, refused = _plan.audit_scan_division(mine, theirs, where)
-                if why_not is None:
-                    continue
                 if where == "protocol":
                     new_p = kept_division
                 else:
                     new_p["optimisation"] = kept_division
+                if why_not is None:
+                    for said in _plan.parts_at_the_value_they_had(mine, theirs)[1]:
+                        self._log.info("[design_self_critique] the audit changed `%s.grid`: %s", where, said)
+                    continue
                 not_applied.extend({"key": f"{where}.{part}", "reason": why_not, "part": "yes", "faults": [_fault_record(
                     _reading.Fault(f"{where}.{part}", "together", why_not, as_written=theirs.get(part), required=True))]}
                     for part in refused)
