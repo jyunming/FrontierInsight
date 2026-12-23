@@ -659,9 +659,30 @@ async def test_one_draw_per_call_is_not_named_and_costs_one_call(tmp_path: Path)
     record = json.loads((root / tr.ONE_TRIAL_RECORD).read_text(encoding="utf-8"))
     assert record["aggregates"] is False and record["run_cell_entered"] == [0]
     assert not tr.trial_needs_call_record(ONE_DRAW, root)
-    # a file with no run_trial has nothing to call; any run_trial is called, whatever the file names (the call sees run_cell)
+    # a file with no run_trial has nothing to call
     assert not tr.trial_needs_call_record("def run_cell(cell):\n    return {}\n", root)
-    lone = "def run_trial(cell, trial_id=0, seed=0):\n    return {'yield_rate': 1.0}\n"
+
+
+def test_a_simulation_whose_files_never_name_run_cell_is_not_called_to_look_for_it(tmp_path: Path) -> None:
+    lone = "import model\n\ndef run_trial(cell, trial_id=0, seed=0):\n    return model.one(cell)\n"
+    root = _quest(tmp_path, lone)
+    code = root / "code"
+    (code / "model.py").write_text("def one(cell):\n    return {'yield_rate': 1.0}\n", encoding="utf-8")
+    # FI's own program for running the study again names it in every study; the analysis is not the simulation
+    (code / "run.py").write_text("def run_cell_child():\n    pass\n", encoding="utf-8")
+    (code / "experiment.py").write_text("# run_cell\n", encoding="utf-8")
+    assert not tr.trial_needs_call_record(lone, root)
+    # a helper of the simulation, a package's own run.py, or a file it reads that names it: called
+    for rel in ("code/helper.py", "code/pack/run.py", "code/how.txt", "inputs/plugin.py"):
+        path = root / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("def run_cell(cell):\n    return {}\n", encoding="utf-8")
+        assert tr.trial_needs_call_record(lone, root), rel
+        path.unlink()
+        assert not tr.trial_needs_call_record(lone, root), rel
+    assert tr.trial_needs_call_record(lone + "\nfrom helper import run_cell as mean\n", root)
+    # a large file is read a piece at a time, and the name is found where two pieces meet
+    (code / "table.txt").write_bytes(b"x" * ((1 << 20) - 3) + b"run_cell" + b"x" * 50)
     assert tr.trial_needs_call_record(lone, root)
 
 
@@ -974,7 +995,8 @@ async def test_a_run_cell_outside_the_quests_code_is_not_counted(tmp_path: Path)
 
 @pytest.mark.asyncio
 async def test_a_call_that_fails_is_not_kept_as_a_final_answer(tmp_path: Path) -> None:
-    root = _quest(tmp_path, "def run_trial(cell, trial_id=0, seed=0):\n    raise RuntimeError('boom')\n")
+    root = _quest(tmp_path, "def run_cell(cell):\n    return {}\n\ndef run_trial(cell, trial_id=0, seed=0):\n"
+                            "    raise RuntimeError('boom')\n")
     source = (root / "code" / "simulate.py").read_text(encoding="utf-8")
     assert await _probe(root) is None
     assert _record(root)["status"] == "unfinished"
