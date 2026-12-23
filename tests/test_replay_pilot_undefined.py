@@ -237,6 +237,34 @@ async def test_a_subset_that_cannot_all_be_tried_is_never_a_stop(tmp_path: Path)
     assert result.problems == [] and set(result.unsure) == set(facts.broken)
 
 
+@pytest.mark.asyncio
+async def test_no_trial_is_run_when_the_combinations_tried_could_not_show_anything(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """More combinations than FI tries, or one that did not finish: nothing can be said of the metric, so no more trials."""
+    record = _record()
+    facts = _facts(record)
+    ex = Answers(record)
+    quest = tmp_path / "quest"
+    quest.mkdir()
+    probes, _why = await est.measure(ex, "python", quest, quest / "simulate.py", record["grid"], runs=1000,
+                                     deterministic=False, limit_s=8 * 3600, budget_s=600)
+
+    async def pilot() -> Any:
+        ex.calls = 0
+        return await est.pilot(ex, "python", quest, quest / "simulate.py", record["grid"], probes, _kinds(record),
+                               deterministic=False, budget_s=600, allowance_s=60)
+
+    async def not_finished(*_a: Any, **_k: Any) -> None:
+        ex.calls += 1
+
+    with monkeypatch.context() as m:
+        m.setattr(est, "CONFIRM_MAX", 11)  # one fewer than there are
+        result = await pilot()
+    assert ex.calls == 0 and result.problems == [] and set(result.unsure) == set(facts.broken)
+    monkeypatch.setattr(est, "run_values", not_finished)
+    result = await pilot()
+    assert ex.calls == 1 and result.problems == [] and set(result.unsure) == set(facts.broken)
+
+
 def _engine_and_runner(tmp_path: Path, record: dict[str, Any]) -> tuple[Any, Any, Answers]:
     eng = _engine(tmp_path, [])
     eng.config.execution.timeout_s = 8 * 3600  # the quest's own limit
