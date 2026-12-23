@@ -293,7 +293,7 @@ def test_sheet_cap_keeps_the_grammar_and_the_pooled_lines(s2):
 def test_a_fallback_too_long_to_read_lists_the_plan_s_quantities_first_and_stays_in_its_limit(s2):
     """A real study recorded 447 quantities over 455,292 records: its fallback list was 44,811 lines (16 MB)."""
     whole = pv.sheet(s2, max_lines=10)
-    rec = pv.from_cells(s2.cells, {"metrics": [{"id": "coverage_Ea"}]})
+    rec = pv.from_cells(s2.cells, {"metrics": [{"id": "coverage_Ea", "kind": "proportion", "estimand": "coverage", "unit": "trial"}]})
     short = pv.sheet(rec, max_lines=10, max_shown=12)
     lines = [line for line in short.splitlines() if line.startswith("- ")]
     assert len(lines) == 12 and len(set(lines)) == 12 and all(line in whole for line in lines)
@@ -1856,3 +1856,35 @@ def test_a_range_end_a_bound_and_a_point_tie_at_is_rounded_as_the_bound_in_any_o
 def test_a_range_tied_at_one_end_rounds_only_that_end_as_the_bound(order) -> None:
     got = pv.resolve("{{v:glaze_yield @ kiln=each | range}}", _tied_range(order, third=True))
     assert got.text.startswith("0.4500 to 0.9877 ("), got.text
+
+
+def _yes_no_record() -> pv.Records:
+    """Two settings of twenty runs: whether each run got there (no word of it in the plan), and the share of the runs in a
+    new state, which the analysis worked out from all runs of the setting."""
+    def cell(size: int, reached: list[int], share: float) -> dict:
+        return {"cell": {"size": size}, "key": f"size={size}", "metrics": {
+            "reached": {"values": reached, "trials": list(range(len(reached)))},
+            "new_share": {"values": [share], "trials": [0], "derived": True}}}
+    return pv.from_cells([cell(1, [1] * 3 + [0] * 17, 1.0), cell(2, [1] * 20, 0.0)], {"metrics": []})
+
+
+def test_a_yes_no_outcome_the_plan_does_not_name_has_a_shares_interval():
+    # the original failure: "0.15 (95% CI -0.02 to 0.32; 20 trials)", a share of runs said to reach below 0
+    rec = _yes_no_record()
+    assert pv.resolve("{{v:reached:mean_ci @ size=1}}", rec).text == "0.15 (95% Wilson CI 0.05 to 0.36; 20 trials)"
+
+
+def test_a_value_worked_out_from_all_runs_of_a_setting_has_no_interval_and_no_run_count():
+    # the original failure: "1.00 (95% Wilson CI 0.21 to 1.00; 1 trials)" for a share worked out from twenty runs
+    rec = _yes_no_record()
+    for form in ("", ":mean_ci"):
+        got = pv.resolve(f"{{{{v:new_share{form} @ size=1}}}}", rec)
+        assert got.filled and got.text == "1.000", got
+    for form in ("ci", "pm", "se", "sd"):
+        got = pv.resolve(f"{{{{v:new_share:{form} @ size=1}}}}", rec)
+        assert not got.filled and "worked out from the setting's runs together" in got.hit.reason, got
+
+
+def test_one_trial_is_said_in_the_singular():
+    m = pv.Measured(1.0, "interval", 0.21, 1.0, "95% Wilson interval", 1)
+    assert pv.fmt(m, "mean_ci").endswith("; 1 trial)")

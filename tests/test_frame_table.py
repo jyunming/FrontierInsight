@@ -86,12 +86,13 @@ def test_the_kind_of_interval_is_the_plans_not_read_from_the_values() -> None:
 
 def test_the_tables_interval_follows_the_kinds_the_plan_gives_it() -> None:
     key = "rate=0.2,dose=1"
-    undeclared = _table()  # no kinds: the plan does not say
-    lo, hi = undeclared.interval("alive", key)
-    half = stats._t95(4) * stats.mean_std(undeclared.values("alive", key))[1] / math.sqrt(5)
+    mean = _table(kinds={"alive": "mean"})  # the plan says mean: a t interval, whatever the trials gave
+    lo, hi = mean.interval("alive", key)
+    half = stats._t95(4) * stats.mean_std(mean.values("alive", key))[1] / math.sqrt(5)
     assert (lo, hi) == pytest.approx((0.6 - half, 0.6 + half), abs=0, rel=1e-12) and (lo, hi) != stats.wilson_interval(3, 5)
-    assert _table(kinds={"alive": "mean"}).interval("alive", key) == (lo, hi)
     assert _table(kinds={"alive": "proportion"}).interval("alive", key) == stats.wilson_interval(3, 5)
+    # no kinds: the plan does not say, and every trial of the study gave 0 or 1, so the mean is a share of the trials
+    assert _table().interval("alive", key) == stats.wilson_interval(3, 5)
     # in a setting where a declared mean gave only 0 and 1 (a clipped value), it stays a t interval
     assert _table(kinds={"growth": "mean"}).interval("growth", "rate=0.1,dose=1") == _table().interval("growth", "rate=0.1,dose=1")
 
