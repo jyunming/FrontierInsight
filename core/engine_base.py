@@ -939,6 +939,7 @@ def _load_prompts() -> dict[str, string.Template]:
         "figures_read",         # read those values off the images
         "write", "review",
         "write_patch",      # a revise for flagged passages: edits, not a new paper
+        "write_correct",    # the sentences the last claim check found contradicted by the results: corrected, once
         "write_trim",       # a draft a little over its page limit: sentences to take out
         "write_abstract",   # a scientific paper whose draft has no Abstract: the Abstract alone, from the draft
         "replot_layout",    # a refine that only asks for the figures arranged again: redraw from saved data

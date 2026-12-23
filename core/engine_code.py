@@ -2074,6 +2074,9 @@ class CodeStageMixin:
         tries it again; a second failure is recorded as a gap and the quest goes on (a person asked for one stop, never
         an endless one). Other profiles go on at once; the evidence level names the gap either way."""
         name = _receipts.REQUIRED.get(check, check)
+        if getattr(self, "_check_stop_off", False):  # a reading FI made for itself (a corrected sentence): its failure stops nothing
+            self._log.warning("[%s] %s could not judge (%s); FI's own second reading is dropped", check, name, failure)
+            return
         if self.config.rigor_profile != "research":
             self._log.warning("[%s] %s could not judge (%s); the evidence level records it as a gap", check, name, failure)
             return

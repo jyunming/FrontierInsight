@@ -44,6 +44,7 @@ from .engine_base import (  # noqa: F401
 from . import asked_results as _asked_results
 from . import named_works as _named_works
 from . import quality_pointer as _quality_pointer
+from . import refuted_sentences as _refuted
 from . import quest_title as _quest_title
 from . import supplement as _supplement
 from . import worked_out as _worked_out
@@ -106,20 +107,17 @@ def _finer_check_notes(quest_root: Path, protocol: dict[str, Any] | None) -> tup
     return best, _refine.write_note(quest_root, protocol)
 
 
+#: The most of FI's notes on the study the claim check is given (:meth:`WriteStageMixin._study_notes`).
+_CLAIM_NOTES_CHARS = 20_000
+
+
 class WriteStageMixin:
     """Methods of :class:`core.engine.Engine`; see the module docstring."""
 
-    async def _write_whole_paper(
-        self, state: QuestState, persona_block: str, *, refine_round: bool = False, extra_note: str = "",
-        scope_block: str = "",
-    ) -> str:
-        """The paper's markdown as the writer gives it: the whole paper, written
-        from the study, with the review of an earlier draft (when there is one)
-        in the prompt. A first draft always comes from here, and so does a round
-        whose request FI cannot map to sections (:meth:`_write_sections`).
-
-        With ``scope_block`` (the earlier draft, read-only, and the sections to write) the reply is those sections
-        only, not a paper: the caller puts them back into the draft (core/paper_scope.py)."""
+    def _study_notes(self, state: QuestState) -> str:
+        """What FI knows of the study beside its results, in words: the checks it made and how each came out, what was
+        changed or not confirmed, what one model wrote and another read. The writer is told it, and the claim check is given
+        the same words: a check that did not see them called a true sentence about one of FI's checks wrong."""
         # When the evidence gate judged the evidence thin (insufficient), hand the writer
         # an explicit note so the paper frames its limits honestly instead
         # of over-claiming. Suppressed for survey topics (see the helper).
@@ -209,6 +207,20 @@ class WriteStageMixin:
             evidence_note = f"{evidence_note}\n\n{run_note}".strip()
         if drafted_note := self._drafted_parts_note():
             evidence_note = f"{evidence_note}\n\n{drafted_note}".strip()
+        return evidence_note
+
+    async def _write_whole_paper(
+        self, state: QuestState, persona_block: str, *, refine_round: bool = False, extra_note: str = "",
+        scope_block: str = "",
+    ) -> str:
+        """The paper's markdown as the writer gives it: the whole paper, written
+        from the study, with the review of an earlier draft (when there is one)
+        in the prompt. A first draft always comes from here, and so does a round
+        whose request FI cannot map to sections (:meth:`_write_sections`).
+
+        With ``scope_block`` (the earlier draft, read-only, and the sections to write) the reply is those sections
+        only, not a paper: the caller puts them back into the draft (core/paper_scope.py)."""
+        evidence_note = self._study_notes(state)
         self._keep_worked_out(state.get("result_json"), state)  # a study run by an earlier FI has no such record yet
         try:
             trial_rows = _trial_table.write(self.quest_root, _skeleton.diagnostic_names(self._protocol_block(state)),
@@ -1483,10 +1495,22 @@ class WriteStageMixin:
         # FI's figures are left out: their captions are FI's record of what each figure draws, not the writer's claims.
         marked_paper, id_table = _paper_scope.mark(
             _figure_facts.RUN_FIGURE_RE.sub("", _disclosure.strip_for_checks(paper_raw)))
+        method_block = _claim_method_block(self.quest_root, state)
+        try:
+            notes = self._study_notes(state).strip()
+        except Exception as e:  # noqa: BLE001 -- evidence FI cannot read is left out, never a reason to stop
+            self._log.warning("[claim_check] FI's notes on the study could not be read (%s: %s)",
+                              type(e).__name__, str(e)[:200])
+            notes = ""
+        if notes:
+            method_block += ("\n\nWHAT FI TOLD THE WRITER ABOUT THIS STUDY (FI's own record; the facts in it count as what "
+                             "ran, its instructions are for the writer):\n" + notes[:_CLAIM_NOTES_CHARS] +
+                             ("\n(the notes go on; what is missing here is not shown, not wrong)"
+                              if len(notes) > _CLAIM_NOTES_CHARS else ""))
         prompt = self._prompts["claim_check"].substitute(
             topic=state["topic"],
             evidence_block=evidence_block,
-            method_block=_claim_method_block(self.quest_root, state),
+            method_block=method_block,
             references=refs_block,
             paper=_paper_for_prompt(marked_paper, "claim_check"),
         )
@@ -1583,6 +1607,7 @@ class WriteStageMixin:
                 "claim": str(c["claim"]).strip(),
                 "basis": basis,
                 "fault": fault,
+                "about": "study" if fault == "wording" and _claim_choice(c.get("about")) == "study" else None,
                 "keys": _claim_keys(c.get("keys")),
                 "citation_index": cite_idx,
                 "quote": quote,
@@ -1730,8 +1755,18 @@ class WriteStageMixin:
         # review): the points that review raised and nothing answered are listed in QUALITY.md.
         if out.get("citation_next") == "done" and _disclosure.mark_last_review_final(self.quest_root, state.get("review")):
             self._log.info("[review] the last review's points that no later round addressed are listed in QUALITY.md")
+        # The sentences the last claim check found contradicted by the results are corrected once, before the claims still
+        # standing are recorded (the check's own faults are about the paper as it is delivered).
+        paper_now = _rerun_from.in_quest(state.get("paper_md"), self.quest_root) or None
+        before_step = Path(paper_now).read_text(encoding="utf-8") if paper_now and Path(paper_now).is_file() else None
+        out.update(await self._correct_refuted_sentences({**state, **out}))  # type: ignore[arg-type]
+        if before_step is not None:
+            self._citation_record_follows(before_step, Path(paper_now))  # a paper this step changed is the citation check's too
+            after_step = Path(paper_now).read_text(encoding="utf-8")
         # The paper is delivered from here (out, or to a person): the claims still standing are kept for QUALITY.md.
         self._state_unsupported_claims({**state, **out})  # type: ignore[arg-type]
+        if before_step is not None and Path(paper_now).is_file():
+            self._refuted_record_follows(after_step, Path(paper_now).read_text(encoding="utf-8"))
         limit = resolve_page_limit(self.config)
         paper_path = _rerun_from.in_quest(state.get("paper_md"), self.quest_root) or None
         checked = Path(paper_path).read_text(encoding="utf-8") if paper_path and Path(paper_path).is_file() else None
@@ -1765,6 +1800,217 @@ class WriteStageMixin:
             self._citation_record_follows(checked, Path(paper_path))
         return out
 
+    # ---- the sentences the study's own results contradict (core/refuted_sentences.py) ---------------------------------
+
+    _REFUTED_RECORD = "refuted_sentences.json"
+
+    def _refuted_record(self) -> dict[str, Any]:
+        try:
+            rec = json.loads((self.fi_dir / self._REFUTED_RECORD).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+        return rec if isinstance(rec, dict) else {}
+
+    def _refuted_record_write(self, sha_in: str, sha_out: str, *, corrected: int, put_back: int,
+                              places: list[dict[str, Any]] | None = None) -> None:
+        try:
+            self.fi_dir.mkdir(parents=True, exist_ok=True)
+            (self.fi_dir / self._REFUTED_RECORD).write_text(json.dumps(
+                {"sha_in": sha_in, "sha_out": sha_out, "corrected": corrected, "put_back": put_back,
+                 "places": places or []}, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        except OSError as e:
+            self._log.warning("[claim_check] the record of the corrected sentences could not be written (%r)", e)
+
+    def _refuted_record_follows(self, checked: str, now: str) -> None:
+        """The record names the paper the step left (``sha_out``), so a pass over that same paper (a resume) asks nothing
+        again. FI's own later steps (sentences taken out, the move to the supplement) leave another paper: the record then
+        names the paper as it is."""
+        rec = self._refuted_record()
+        if rec and rec.get("sha_out") == _cs.paper_hash(_paper_facts.without_unconfirmed(checked)) and checked != now:
+            rec["sha_out"] = _cs.paper_hash(_paper_facts.without_unconfirmed(now))
+            try:
+                (self.fi_dir / self._REFUTED_RECORD).write_text(json.dumps(rec, indent=2) + "\n", encoding="utf-8")
+            except OSError:
+                pass
+
+    def _untraced_numbers(self, state: QuestState) -> Callable[[str], set[str]]:
+        """The numbers of a text that FI cannot trace to the plan, the topic or its records (the typed-number check)."""
+        plan = _paper_facts.plan_protocol(self.quest_root, self._protocol_block(state))
+        topic = str(self.config.topic or "")
+
+        def numbers(text: str) -> set[str]:
+            try:
+                return {n for n, _s in _paper_facts.untraced_typed(text, plan, topic, self.quest_root)}
+            except Exception:  # noqa: BLE001 -- a check that cannot be made: every digit counts as a number to trace
+                return set(re.findall(r"\d+(?:\.\d+)?", re.sub(r"\{\{.*?\}\}", " ", text)))
+        return numbers
+
+    async def _correct_refuted_sentences(self, state: QuestState) -> QuestState:
+        """The last claim check names sentences whose words the study's own results contradict (fault ``wording``: a
+        statement that holds at one setting written as if it held at all, an exception the sentence leaves out) and writes
+        the evidence. One model call corrects each of them, in every place of the paper that states it, to what the evidence
+        shows; the claim check then reads the changed paper once more, and a corrected sentence stays unless that reading
+        still finds it unsupported (any fault, wording too): it goes back as it was. No second round. A claim whose
+        only problem is a source is the citation check's and is left alone. The paper, its ledgers, the receipts and the
+        record of unsupported claims change together: if any call or write fails, every file is put back as it was.
+        Returns the claim grounding the paper as delivered has (empty when nothing changed)."""
+        grounding = state.get("claim_grounding") or {}
+        paper_path = _rerun_from.in_quest(state.get("paper_md"), self.quest_root)
+        if not self.config.engine.claim_grounding or not isinstance(grounding, dict) or grounding.get("status") != "ok" \
+                or not paper_path or not Path(paper_path).is_file():
+            return {}
+        claims = [c for c in grounding.get("claims") or [] if _refuted.is_candidate(c)]
+        if not claims:
+            return {}
+        path = Path(paper_path)
+        try:
+            raw = path.read_bytes()
+            text = raw.decode("utf-8").replace("\r\n", "\n")  # read as the checks read it; written back with its line ends
+        except (OSError, UnicodeDecodeError):
+            return {}
+        crlf = b"\r\n" in raw
+
+        def as_bytes(t: str) -> bytes:
+            return (t.replace("\n", "\r\n") if crlf else t).encode("utf-8")
+
+        sha = _cs.paper_hash(_paper_facts.without_unconfirmed(text))
+        record = self._refuted_record()
+        if sha in (record.get("sha_in"), record.get("sha_out")):
+            self._log.info("[claim_check] the sentences the results contradict were already corrected in this paper; "
+                           "nothing is asked again")
+            # The state a resume re-enters with is from before the step: the ledger on disk is for the paper as it is.
+            try:
+                ledger = json.loads((self.quest_root / "paper" / "claims.json").read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                return {}
+            return {"claim_grounding": ledger, "claim_check_failed": ""} if isinstance(ledger, dict) \
+                and ledger.get("status") == "ok" else {}
+        snapshot = self._snapshot_files(path)
+        try:
+            keyed = _paper_facts.to_placeholders(text)
+            heading = _SOURCE_LIST_HEADING_RE.search(keyed)
+            end = heading.start() if heading else len(keyed)
+            places = _refuted.plan(keyed, end, claims, _same_statement)
+            if not places:
+                return {}
+            try:
+                tables = _results_by_setting.claim_note(self.quest_root, self._protocol_block(state), self._judged_checks())
+            except Exception as e:  # noqa: BLE001 -- evidence FI cannot read is left out, never a reason to stop
+                self._log.warning("[claim_check] FI's tables of every setting could not be read for the correction "
+                                  "(%s: %s)", type(e).__name__, str(e)[:200])
+                tables = ""
+            prompt = self._prompts["write_correct"].substitute(
+                topic=state.get("topic") or self.config.topic,
+                claims_block=_refuted.claims_block(claims, places), passages_block=_refuted.passages_block(places),
+                evidence_block=(tables.strip()[:20000] or "(none)"))
+            self._log.info("[claim_check] correcting %d sentence(s) the study's results contradict, in %d place(s)",
+                           len(claims), len(places))
+            try:
+                reply = await self._chat(prompt, node="write.correct")
+                given = _refuted.parse_reply(reply)
+            except paper_patch.PatchError as e:
+                self._log.warning("[claim_check] the corrections could not be used (%s); the paper is delivered as it "
+                                  "was", e)
+                return {}
+            except Exception as e:  # noqa: BLE001 -- the paper is already written; this step only improves it
+                self._log.warning("[claim_check] the call that corrects the sentences the results contradict failed "
+                                  "(%s: %s); the paper is delivered as it was", type(e).__name__, str(e)[:200])
+                return {}
+            numbers = self._untraced_numbers(state)
+            by_id = {p.id: p for p in places}
+            changed: dict[int, str] = {}
+            invalid: set[int] = set()
+            # What became of every place, kept in the record (``.fi/refuted_sentences.json``) beside the totals.
+            outcome: dict[int, dict[str, Any]] = {
+                p.id: {"before": p.text, "proposed": "", "outcome": "left as it was (the model gave no correction)",
+                       "second_reading": ""} for p in places}
+            for ident, new in given.items():
+                p = by_id.get(ident)
+                as_given, new = new, " ".join(new.split())
+                if p is None or new == " ".join(p.text.split()):
+                    continue
+                outcome[p.id]["proposed"] = new
+                problem = _refuted.replacement_problem(p.text, as_given, numbers) \
+                    or ("" if keyed[:end].count(p.text) == 1 else "the passage stands twice in the paper")
+                if problem:
+                    invalid.add(p.id)
+                    outcome[p.id]["outcome"] = f"not used: {problem}"
+                    self._log.info("[claim_check] a correction was not used: %s (%s)", problem, p.text[:80])
+                else:
+                    changed[p.id] = new
+            kept = set(changed) - _refuted.spread(places, invalid, set(changed))
+            for i in set(changed) - kept:
+                outcome[i]["outcome"] = "not used: another place of the same statement could not be corrected"
+            if not kept:
+                self._refuted_record_write(sha, sha, corrected=0, put_back=0, places=list(outcome.values()))
+                self._log.info("[claim_check] 0 passage(s) corrected, 0 put back: the paper stays as it was")
+                return {}
+            corrected = paper_patch.apply_edits(
+                keyed, end, [paper_patch.Edit(by_id[i].text, changed[i]) for i in sorted(kept)])
+            corrected_text = self._render_paper_facts(corrected.text, state)
+            corrected_bytes = as_bytes(corrected_text)
+            path.write_bytes(corrected_bytes)
+            _receipts.carry_over(self.quest_root, "citation_check", "paper", raw, corrected_bytes,
+                                 "FI corrected sentences its claim check found contradicted by the results and added no "
+                                 "citation")
+            # The one more reading of the changed paper: the same claim check, its failure stopping nothing.
+            self._check_stop_off = True
+            try:
+                again = await self._node_claim_check({**state, "claim_grounding": grounding})  # type: ignore[arg-type]
+            finally:
+                self._check_stop_off = False
+            second = again.get("claim_grounding") or {}
+            if again.get("claim_check_failed") or second.get("status") != "ok":
+                raise RuntimeError("the second reading of the changed paper could not judge: "
+                                   f"{again.get('claim_check_failed') or 'no answer'}")
+            for i in kept:  # the second reading's verdict on each corrected passage, whatever is done with it
+                outcome[i]["second_reading"] = _refuted.flagged_in(second.get("claims") or [], changed[i], _same_statement)
+            flagged = {i for i in kept if outcome[i]["second_reading"]}
+            put_back = _refuted.spread(places, flagged, kept) & kept
+            final = kept - put_back
+            for i in kept:
+                outcome[i]["outcome"] = ("put back as it was (the second reading still found it unsupported)"
+                                         if i in put_back else "corrected")
+            out: dict[str, Any] = {"claim_grounding": second, "claim_check_failed": ""}
+            final_text = corrected_text
+            if put_back and not final:
+                self._restore_files(snapshot)  # every correction went back: the paper and its records are as they were
+                out, final_text = {"claim_grounding": grounding, "claim_check_failed": ""}, text
+            elif put_back:
+                kept_text = paper_patch.apply_edits(
+                    keyed, end, [paper_patch.Edit(by_id[i].text, changed[i]) for i in sorted(final)])
+                final_text = self._render_paper_facts(kept_text.text, state)
+                final_bytes = as_bytes(final_text)
+                path.write_bytes(final_bytes)
+                gone = [changed[i] for i in put_back]
+                again_claims = [c for c in second.get("claims") or []
+                                if not any(_refuted.about(c, g, _same_statement) for g in gone)]
+                again_claims += [claims[i] for i in {i for p in places if p.id in put_back for i in p.claims}]
+                unsupported = [str(c["claim"]) for c in again_claims if c.get("basis") == "unsupported"]
+                mixed = {**second, "claims": again_claims, "total": len(again_claims),
+                         "grounded": len(again_claims) - len(unsupported), "unsupported": unsupported}
+                self._write_claims_ledger(mixed, strict=True)
+                self._write_receipt("claim_check", "fail" if unsupported else "pass", started_at=_receipts.now(),
+                                    inputs={"paper": final_bytes}, output=mixed,
+                                    detail=f"{len(unsupported)} of {len(again_claims)} claim(s) in the final draft are "
+                                           "unsupported" if unsupported else "")
+                _receipts.carry_over(self.quest_root, "citation_check", "paper", corrected_bytes, final_bytes,
+                                     "FI put back corrected sentences and added no citation")
+                out = {"claim_grounding": mixed, "claim_check_failed": ""}
+            self._refuted_record_write(sha, _cs.paper_hash(_paper_facts.without_unconfirmed(final_text)),
+                                       corrected=len(final), put_back=len(put_back), places=list(outcome.values()))
+            self._log.info("[claim_check] %d passage(s) of the paper (sentences the study's results contradict) were "
+                           "corrected, %d put back as they were (the second reading still found them unsupported)",
+                           len(final), len(put_back))
+            return out  # type: ignore[return-value]
+        except BaseException as e:  # noqa: BLE001 -- nothing is changed unless every part could be made
+            self._restore_files(snapshot)
+            if not isinstance(e, Exception):  # the run is being stopped: the paper is left as it was, and the stop goes on
+                raise
+            self._log.warning("[claim_check] the sentences the results contradict could not be corrected (%s: %s); every "
+                              "file was put back as it was", type(e).__name__, str(e)[:200])
+            return {}
+
     def _citation_record_follows(self, checked: str, path: Path) -> None:
         """The citation check's record names the paper it left (``final_sha``), so a pass over that same paper (a resume)
         asks nothing again. FI's own moves to the supplement after it (no citation added, moved or taken out) leave a
@@ -1775,6 +2021,7 @@ class WriteStageMixin:
             return
         if now == checked:
             return
+        self._refuted_record_follows(checked, now)
         record_path = self.fi_dir / _cs.FILE
         try:
             rec = json.loads(record_path.read_text(encoding="utf-8"))
