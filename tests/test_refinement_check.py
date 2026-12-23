@@ -773,8 +773,9 @@ def test_the_write_step_gives_both_notes_from_the_plan_it_writes_for(tmp_path: P
     protocol, _why = plan.normalize_protocol(dict(PROTOCOL))
     best, study = engine_write._finer_check_notes(root, protocol)
     assert best == "" and "a different check" not in study
-    source = inspect.getsource(engine_write.WriteStageMixin._write_whole_paper)
+    source = inspect.getsource(engine_write.WriteStageMixin._study_notes)
     assert "_finer_check_notes(self.quest_root, self._protocol_block(state))" in source
+    assert "self._study_notes(state)" in inspect.getsource(engine_write.WriteStageMixin._write_whole_paper)
 
 
 # FI states the study's check itself, in its Run paragraph (core/refinement_check.py::run_sentence): the writer was asked

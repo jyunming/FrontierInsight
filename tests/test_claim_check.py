@@ -119,6 +119,25 @@ def test_claim_check_grounds_and_writes_ledger(tmp_path: Path) -> None:
     assert "cite [1]" in claims_md  # citation basis shows its index
 
 
+def test_the_claim_check_is_given_what_fi_told_the_writer(tmp_path: Path) -> None:
+    """A true sentence ("one check could not be judged, the plan fixes no number for it") was called wrong, and then
+    corrected, by a check that was never shown FI's record of it."""
+    eng = _engine(tmp_path)
+    (tmp_path / "needs").mkdir()
+    (tmp_path / "needs" / "ORACLE_CHECK.json").write_text(json.dumps({"status": "went_on_failing", "went_on": [
+        {"name": "flow at zero slope", "unmeasured": "the plan fixes no number for it", "by": "automatic"}]}), encoding="utf-8")
+    seen: list[str] = []
+
+    async def chat(prompt: str, *, node: str = "") -> str:  # noqa: ARG001
+        seen.append(prompt)
+        return json.dumps({"claims": [], "summary": ""})
+    eng._chat = chat  # type: ignore[assignment,method-assign]
+    state = {"topic": "t", "paper_md": _paper(tmp_path), "analysis": {}, "result_json": {"q": 2.1}, "literature": []}
+    asyncio.run(eng._node_claim_check(state))  # type: ignore[arg-type]
+    given = seen[0].split("WHAT FI TOLD THE WRITER ABOUT THIS STUDY (FI's own record", 1)[1]
+    assert "flow at zero slope" in given and "fixes no number for it" in given
+
+
 def test_claim_check_citation_without_valid_index_is_unsupported(tmp_path: Path) -> None:
     """A `citation` claim that points at no real reference (missing /
     non-numeric / out-of-range index) is downgraded to unsupported — a claim

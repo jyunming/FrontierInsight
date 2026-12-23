@@ -1,0 +1,370 @@
+"""A sentence the last claim check found contradicted by the study's results is corrected once, not delivered as written
+(``Engine._correct_refuted_sentences``, ``core/refuted_sentences.py``, ``agents/write_correct.md``).
+
+The claim check names such a sentence with the right evidence and gives it the fault ``wording``, and FI used to deliver it
+unchanged and only list it in QUALITY.md. Now one model call corrects it (in every place the paper states it), the claim check
+reads the changed paper once more, and a corrected sentence stays unless that reading finds a worse fault in it (it then goes
+back as it was). A claim whose only problem is a source is left alone. The model and the second reading are fakes here."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from core import receipts as _receipts
+from core import refuted_sentences as R
+from core.engine_base import _same_statement
+
+STRONG = "The two-material fin conducts better at settings where neither single-material fin does."
+FIXED = "The two-material fin conducts better at the settings tested where one single-material fin does not."
+STRONG2 = "The sink stays stable for every airflow value."
+FIXED2 = "The sink stays stable for the airflow values tested."
+OTHER = "The error fell as the mesh was refined."
+CONCL_FIXED = "We find that the two-material fin conducts better at the settings tested where one single-material fin does not, and little else."
+FILLER = ("The sink has one hundred fins and each fin is joined to its two neighbours by a clip that is set "
+          "for the whole run. Every setting was run twenty times from random starts, and each run was followed for a fixed "
+          "time after a settling period that is the same for all settings. ") * 4
+PAPER = (
+    "# Fin conduction\n\n## Methods\n" + FILLER + "\n\n## Abstract\nWe study a sink. " + STRONG + " Done.\n\n"
+    "## Results\nThe fraction of runs that converged was high. " + STRONG2 + " " + OTHER + "\n\n"
+    "## Conclusion\nWe find that the two-material fin conducts better at settings where neither single-material fin does, "
+    "and little else.\n\n## References\n1. A. Author. A paper. 2020.\n"
+)
+
+
+def _claim(text: str, passage: str | None, *, fault: str | None = "wording", evidence: str = "one single-material fin does at that setting",
+           cite: Any = None, about: str | None = "study") -> dict[str, Any]:
+    where = [{"id": "1.1", "section": "S", "passage": passage}] if passage else []
+    return {"claim": text, "basis": "unsupported", "fault": fault, "about": about, "citation_index": cite, "quote": "",
+            "evidence": evidence, "where": where}
+
+
+def _grounding(claims: list[dict[str, Any]]) -> dict[str, Any]:
+    unsupported = [c["claim"] for c in claims if c["basis"] == "unsupported"]
+    return {"claims": claims, "summary": "s", "total": len(claims), "grounded": len(claims) - len(unsupported),
+            "unsupported": unsupported, "status": "ok"}
+
+
+def _setup(tmp_path: Path, claims: list[dict[str, Any]], replies: list[Any], paper: str = PAPER, crlf: bool = False):
+    from tests.test_plan_optimisation import _engine
+
+    eng = _engine(tmp_path, [])
+    root = eng.quest_root
+    (root / ".fi").mkdir(parents=True, exist_ok=True)
+    (root / "paper").mkdir(parents=True, exist_ok=True)
+    path = root / "paper" / "paper.md"
+    path.write_bytes((paper.replace("\n", "\r\n") if crlf else paper).encode("utf-8"))
+    g1 = _grounding(claims)
+    eng._write_claims_ledger(g1)
+    for check in ("claim_check", "citation_check"):
+        eng._write_receipt(check, "pass", started_at=_receipts.now(), inputs={"paper": path.read_bytes()}, output={})
+    calls: list[str] = []
+    queue = list(replies)
+
+    async def chat(prompt: str, *, node: str | None = None, **_kw: Any) -> str:
+        calls.append(node or "")
+        reply = queue.pop(0)
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
+
+    eng._chat = chat  # type: ignore[method-assign]
+    return eng, path, g1, calls
+
+
+def _second_reading(eng, path: Path, claims: list[dict[str, Any]], seen: list[Any] | None = None, **extra: Any):
+    g2 = _grounding(claims)
+
+    async def check(state: dict[str, Any]) -> dict[str, Any]:
+        if seen is not None:
+            seen.append(path.read_bytes())
+        eng._write_claims_ledger(g2)
+        eng._write_receipt("claim_check", "fail" if g2["unsupported"] else "pass", started_at=_receipts.now(),
+                           inputs={"paper": path.read_bytes()}, output=g2)
+        return {"claim_grounding": g2, "claim_check_failed": "", **extra}
+
+    eng._node_claim_check = check  # type: ignore[method-assign]
+    return g2
+
+
+def _state(path: Path, grounding: dict[str, Any]) -> dict[str, Any]:
+    return {"paper_md": str(path), "claim_grounding": grounding, "topic": "fin conduction"}
+
+
+def _receipt_paper(eng, check: str) -> str:
+    return (_receipts.read(eng.quest_root, check)[1] or {}).get("input_hashes", {}).get("paper")
+
+
+def _reply(*pairs: tuple[int, str]) -> str:
+    return json.dumps([{"id": i, "replace": t} for i, t in pairs])
+
+
+STRONG_CLAIM = lambda: _claim("The two-material fin conducts better where neither single-material fin does", STRONG)  # noqa: E731
+
+
+def test_a_refuted_sentence_is_corrected_in_every_place_and_the_records_follow(tmp_path: Path) -> None:
+    """The check stored only the Abstract's passage; the Conclusion says the same thing and is found as the same statement."""
+    claims = [STRONG_CLAIM()]
+    eng, path, g1, calls = _setup(tmp_path, claims, [_reply((1, FIXED), (2, CONCL_FIXED))])
+    g2 = _second_reading(eng, path, [])
+    out = _run(eng, path, g1)
+    text = path.read_text(encoding="utf-8")
+    assert calls == ["write.correct"]
+    assert FIXED in text and "where neither single-material fin does" not in text
+    assert "conducts better at the settings tested where one single-material fin does not, and little else." in text
+    assert OTHER in text and "We study a sink." in text and "## References\n1. A. Author." in text  # the rest is as it was
+    assert out["claim_grounding"] is g2
+    assert _receipt_paper(eng, "claim_check") == _receipts.sha256(path.read_bytes())
+    assert _receipt_paper(eng, "citation_check") == _receipts.sha256(path.read_bytes())
+    ledger = json.loads((eng.quest_root / "paper" / "claims.json").read_text(encoding="utf-8"))
+    assert ledger["claims"] == []
+    assert json.loads((eng.fi_dir / "refuted_sentences.json").read_text(encoding="utf-8"))["corrected"] == 2
+
+
+def _run(eng, path: Path, grounding: dict[str, Any]) -> dict[str, Any]:
+    import asyncio
+
+    return asyncio.run(eng._correct_refuted_sentences(_state(path, grounding)))  # type: ignore[arg-type]
+
+
+def test_a_correction_the_second_reading_finds_worse_goes_back_as_it_was(tmp_path: Path) -> None:
+    """Known positive for the keep rule: the same call, but the second reading finds the corrected sentence unsupported again, with a scope fault."""
+    claims = [STRONG_CLAIM()]
+    eng, path, g1, calls = _setup(tmp_path, claims, [_reply((1, FIXED), (2, "We find a weaker thing, and little else."))])
+    before = path.read_bytes()
+    ledger_before = (eng.quest_root / "paper" / "claims.json").read_bytes()
+    receipt_before = _receipts.path(eng.quest_root, "claim_check").read_bytes()
+    _second_reading(eng, path, [_claim(FIXED, FIXED, fault="scope")])
+    out = _run(eng, path, g1)
+    assert path.read_bytes() == before
+    assert (eng.quest_root / "paper" / "claims.json").read_bytes() == ledger_before
+    assert _receipts.path(eng.quest_root, "claim_check").read_bytes() == receipt_before
+    assert _receipt_paper(eng, "claim_check") == _receipts.sha256(before)
+    assert out["claim_grounding"] is g1 and calls == ["write.correct"]  # no second round: one call, then done
+    assert json.loads((eng.fi_dir / "refuted_sentences.json").read_text(encoding="utf-8"))["put_back"] == 2
+
+
+def test_a_correction_the_second_reading_flags_as_wording_again_goes_back_too(tmp_path: Path) -> None:
+    """Measured on a stored paper: corrections written from evidence the check itself later doubts were flagged again as
+    ``wording``; a sentence the check still cannot accept is not delivered."""
+    eng, path, g1, _calls = _setup(tmp_path, [STRONG_CLAIM()], [_reply((1, FIXED), (2, CONCL_FIXED))])
+    before = path.read_bytes()
+    _second_reading(eng, path, [_claim(FIXED, FIXED, fault="wording")])
+    out = _run(eng, path, g1)
+    assert path.read_bytes() == before and out["claim_grounding"] is g1
+
+
+def test_one_correction_stays_and_another_goes_back(tmp_path: Path) -> None:
+    claims = [STRONG_CLAIM(), _claim("The sink stays stable for every airflow value", STRONG2)]
+    eng, path, g1, _calls = _setup(tmp_path, claims, [])
+    # the places in paper order: 1 the Abstract, 2 the Results sentence, 3 the Conclusion (the first claim's second place)
+    eng._chat = _fixed_chat([_reply((1, FIXED), (2, FIXED2), (3, CONCL_FIXED))])  # type: ignore[method-assign]
+    _second_reading(eng, path, [_claim(FIXED2, FIXED2, fault="number")])
+    out = _run(eng, path, g1)
+    text = path.read_text(encoding="utf-8")
+    assert STRONG2 in text and FIXED2 not in text  # went back
+    assert FIXED in text and "where neither single-material fin does" not in text      # stayed, in both places
+    g = out["claim_grounding"]
+    assert [c["claim"] for c in g["claims"]] == ["The sink stays stable for every airflow value"]  # still listed: it is as written
+    assert _receipt_paper(eng, "claim_check") == _receipts.sha256(path.read_bytes())
+    assert _receipt_paper(eng, "citation_check") == _receipts.sha256(path.read_bytes())
+    ledger = json.loads((eng.quest_root / "paper" / "claims.json").read_text(encoding="utf-8"))
+    assert ledger["unsupported"] == ["The sink stays stable for every airflow value"]
+
+
+def _fixed_chat(replies: list[str]):
+    queue = list(replies)
+
+    async def chat(prompt: str, *, node: str | None = None, **_kw: Any) -> str:
+        return queue.pop(0)
+
+    return chat
+
+
+def test_a_claim_whose_only_problem_is_a_source_is_left_alone_and_nothing_is_asked(tmp_path: Path) -> None:
+    claims = [
+        _claim("Smith et al. [3] studied fins", "Smith et al. [3] studied fins.", cite=3),
+        _claim("Jones studied fins", "Jones studied fins.", evidence="Sentence with citation marker [4]. (no quote from [4] given)", about=None),
+        _claim("Lee found it in [5]", "Lee found it in [5]."),
+        _claim("Quote problem", "Quote problem.", evidence="(the quote is not in the text of [2])", about=None),
+        _claim("Such fins matter most in winter", "Such fins matter most in winter.", evidence="Nothing here tests it.", about="other"),
+    ]
+    paper = PAPER.replace("We study a sink.", "We study a sink. Smith et al. [3] studied fins. Jones studied fins. "
+                                               "Lee found it in [5]. Quote problem. Such fins matter most in winter.")
+    eng, path, g1, calls = _setup(tmp_path, claims, [], paper=paper)
+    before = path.read_bytes()
+    assert not any(R.is_candidate(c) for c in claims)
+    assert _run(eng, path, g1) == {}
+    assert calls == [] and path.read_bytes() == before and not (eng.fi_dir / "refuted_sentences.json").exists()
+
+
+def test_other_faults_and_supported_claims_are_not_candidates() -> None:
+    assert R.is_candidate(_claim("a", "a."))
+    for fault in ("number", "scope", "no_source", "unread", None):
+        assert not R.is_candidate(_claim("a", "a.", fault=fault))
+    assert not R.is_candidate({**_claim("a", "a."), "basis": "experiment"})
+    assert not R.is_candidate({k: v for k, v in _claim("a", "a.").items() if k != "about"})  # a ledger of an older FI
+
+
+def test_a_failed_call_leaves_the_paper_and_its_records_as_they_were(tmp_path: Path) -> None:
+    eng, path, g1, calls = _setup(tmp_path, [STRONG_CLAIM()], [RuntimeError("provider down")])
+    before, ledger = path.read_bytes(), (eng.quest_root / "paper" / "claims.json").read_bytes()
+    assert _run(eng, path, g1) == {}
+    assert path.read_bytes() == before and (eng.quest_root / "paper" / "claims.json").read_bytes() == ledger
+    assert _receipt_paper(eng, "claim_check") == _receipts.sha256(before)
+    assert _receipt_paper(eng, "citation_check") == _receipts.sha256(before)
+    assert not (eng.fi_dir / "refuted_sentences.json").exists()  # nothing was done, so a resume may try again
+
+
+def test_a_second_reading_that_fails_puts_every_file_back(tmp_path: Path) -> None:
+    eng, path, g1, _calls = _setup(tmp_path, [STRONG_CLAIM()], [_reply((1, FIXED))])
+    before = path.read_bytes()
+    ledger = (eng.quest_root / "paper" / "claims.json").read_bytes()
+    receipt = _receipts.path(eng.quest_root, "claim_check").read_bytes()
+    cite = _receipts.path(eng.quest_root, "citation_check").read_bytes()
+
+    async def broken(state: dict[str, Any]) -> dict[str, Any]:
+        path.write_bytes(path.read_bytes() + b"")  # the node had already written its ledger when it failed
+        eng._write_claims_ledger(_grounding([]))
+        return {"claim_grounding": {}, "claim_check_failed": "provider down"}
+
+    eng._node_claim_check = broken  # type: ignore[method-assign]
+    assert _run(eng, path, g1) == {}
+    assert path.read_bytes() == before and (eng.quest_root / "paper" / "claims.json").read_bytes() == ledger
+    assert _receipts.path(eng.quest_root, "claim_check").read_bytes() == receipt
+    assert _receipts.path(eng.quest_root, "citation_check").read_bytes() == cite
+    assert eng._check_stop_off is False
+
+
+def test_a_run_stopped_during_the_second_reading_leaves_the_paper_as_it_was(tmp_path: Path) -> None:
+    import asyncio
+
+    eng, path, g1, _calls = _setup(tmp_path, [STRONG_CLAIM()], [_reply((1, FIXED))])
+    before = path.read_bytes()
+
+    async def stopped(state: dict[str, Any]) -> dict[str, Any]:
+        assert path.read_bytes() != before
+        raise asyncio.CancelledError
+
+    eng._node_claim_check = stopped  # type: ignore[method-assign]
+    with pytest.raises(asyncio.CancelledError):
+        _run(eng, path, g1)
+    assert path.read_bytes() == before and not (eng.fi_dir / "refuted_sentences.json").exists()
+
+
+def test_latex_written_with_one_backslash_is_put_back() -> None:
+    reply = '[{"id": 1, "replace": "It is $a \\times \\nu$ and $\\rho \\beta$\\nat most.\"}]'.replace("\\\\", "\\").replace('\\"', '"')
+    assert R.parse_reply(reply) == {1: "It is $a \\times \\nu$ and $\\rho \\beta$\nat most."}
+    assert R.parse_reply(json.dumps([{"id": 1, "replace": "It is $a \\times \\nu$."}])) == {1: "It is $a \\times \\nu$."}
+
+
+def test_a_list_or_two_paragraphs_do_not_stand_for_a_passage() -> None:
+    for new in ("One.\n\nTwo.", "These hold:\n- one\n- two", "These:\n1. one"):
+        assert R.replacement_problem("One sentence of the paper.", new, lambda _t: set()) == "it is more than a passage of text"
+    assert R.replacement_problem("One sentence of the paper.", "One sentence\nof it.", lambda _t: set()) == ""
+
+
+def test_an_unusable_reply_leaves_the_paper_as_it_was(tmp_path: Path) -> None:
+    eng, path, g1, _calls = _setup(tmp_path, [STRONG_CLAIM()], ["Sorry, I cannot do that."])
+    before = path.read_bytes()
+    assert _run(eng, path, g1) == {} and path.read_bytes() == before
+
+
+def test_a_resumed_quest_does_not_pay_for_the_step_twice(tmp_path: Path) -> None:
+    eng, path, g1, calls = _setup(tmp_path, [STRONG_CLAIM()], [_reply((1, FIXED), (2, CONCL_FIXED))])
+    _second_reading(eng, path, [])
+    _run(eng, path, g1)
+    assert calls == ["write.correct"]
+    # the same paper again (a resume re-enters the node with the state the quest had before it): nothing is asked, and the
+    # grounding handed on is the ledger of the paper as it is (the state held the one from before the step)
+    again = _run(eng, path, g1)
+    assert calls == ["write.correct"] and again["claim_grounding"]["claims"] == []
+    # FI's later moves (a sentence taken out) change the paper; the record follows it, so a resume still asks nothing
+    now = path.read_text(encoding="utf-8")
+    moved = now.replace(" Done.", "")
+    path.write_text(moved, encoding="utf-8")
+    eng._refuted_record_follows(now, moved)
+    _run(eng, path, g1)
+    assert calls == ["write.correct"]
+
+
+def test_a_correction_that_adds_a_number_a_citation_or_a_key_is_not_used(tmp_path: Path) -> None:
+    def untraced(text: str) -> set[str]:
+        import re
+        return set(re.findall(r"\d+(?:\.\d+)?", text))
+
+    old = "The rate was {{v:rate @ n=all}} at n = 3."
+    assert R.replacement_problem(old, "The rate was {{v:rate @ n=all}} at n = 3 only.", untraced) == ""
+    assert "number" in R.replacement_problem(old, "The rate was {{v:rate @ n=all}} at n = 7.", untraced)
+    assert "citation" in R.replacement_problem(old, "The rate was {{v:rate @ n=all}} [2].", untraced)
+    assert R.replacement_problem(old, "The rate was {{v:rate @ n=all}} for blocks of [3, 1, 1].", lambda text: set()) == ""
+    assert "key" in R.replacement_problem(old, "The rate was {{v:other @ n=all}} at n = 3.", untraced)
+    assert R.replacement_problem(old, "", untraced)
+    eng, path, g1, calls = _setup(tmp_path, [STRONG_CLAIM()], [_reply((1, STRONG.replace("neither single-material fin", "neither single-material fin (0.97)")))])
+    before = path.read_bytes()
+    assert _run(eng, path, g1) == {} and path.read_bytes() == before
+    assert json.loads((eng.fi_dir / "refuted_sentences.json").read_text(encoding="utf-8"))["corrected"] == 0
+
+
+def test_a_paper_with_windows_line_ends_keeps_them(tmp_path: Path) -> None:
+    eng, path, g1, _calls = _setup(tmp_path, [STRONG_CLAIM()], [_reply((1, FIXED))], crlf=True)
+    _second_reading(eng, path, [])
+    _run(eng, path, g1)
+    raw = path.read_bytes()
+    assert FIXED.encode() in raw and b"\r\n" in raw and b"\n" not in raw.replace(b"\r\n", b"")
+    assert _receipt_paper(eng, "claim_check") == _receipts.sha256(raw)
+
+
+def test_the_places_of_one_statement_are_found_once_each() -> None:
+    claims = [STRONG_CLAIM()]
+    keyed = PAPER
+    places = R.plan(keyed, keyed.index("## References"), claims, _same_statement)
+    assert [p.text for p in places][0] == STRONG and len(places) == 2 and "Conclusion" not in places[0].text
+    # a passage that stands twice is not guessed at; a heading or a cited sentence is not a place
+    twice = PAPER.replace(OTHER, STRONG)
+    assert [p.text for p in R.plan(twice, twice.index("## References"), [_claim("x y z w v", STRONG)], _same_statement)] == []
+    cited = PAPER.replace(STRONG, STRONG[:-1] + " [2].")
+    assert all("[2]" not in p.text for p in R.plan(cited, cited.index("## References"), claims, _same_statement))
+
+
+def test_the_citation_node_runs_the_step_before_the_claims_are_recorded(tmp_path: Path) -> None:
+    """The step runs in every configuration the last claim check does, review loop off included."""
+    import asyncio
+
+    eng, path, g1, calls = _setup(tmp_path, [STRONG_CLAIM()], [_reply((1, FIXED), (2, CONCL_FIXED))])
+    assert eng.config.engine.review_loop is False and eng.config.engine.max_iterations == 1
+    _second_reading(eng, path, [])
+
+    async def citations(state: dict[str, Any]) -> dict[str, Any]:
+        return {"citation_next": "done"}
+
+    eng._check_citations = citations  # type: ignore[method-assign]
+    asyncio.run(eng._node_citation_check(_state(path, g1)))  # type: ignore[arg-type]
+    assert calls == ["write.correct"] and FIXED in path.read_text(encoding="utf-8")
+    record = json.loads((eng.quest_root / ".fi" / "unsupported_claims.json").read_text(encoding="utf-8"))
+    assert record["claims"] == []  # QUALITY.md lists what the paper as delivered holds: the corrected sentence is not in it
+
+
+def test_a_claim_the_check_placed_elsewhere_does_not_put_a_correction_back() -> None:
+    """The second reading's claim about another passage shares words with the corrected one: it is not about it."""
+    corrected = "At the settings tested the fin conducts better where one single-material fin does not."
+    elsewhere = _claim("The fin conducts better where neither single-material fin does", "A different passage of the paper.",
+                       fault="scope")
+    assert R.flagged_in([elsewhere], corrected, _same_statement) == ""
+    here = _claim("anything", corrected, fault="wording")
+    assert R.flagged_in([here], corrected, _same_statement) == "wording"
+    unplaced = {**_claim("The fin conducts better where one single-material fin does not at the settings tested", None)}
+    assert R.flagged_in([unplaced], corrected, _same_statement) == "wording"  # a claim with no placement is matched by its words
+
+
+def test_the_record_names_what_became_of_every_place(tmp_path: Path) -> None:
+    eng, path, g1, _calls = _setup(tmp_path, [STRONG_CLAIM()], [_reply((1, FIXED), (2, CONCL_FIXED))])
+    _second_reading(eng, path, [_claim(CONCL_FIXED, CONCL_FIXED, fault="scope")])
+    _run(eng, path, g1)
+    record = json.loads((eng.fi_dir / "refuted_sentences.json").read_text(encoding="utf-8"))
+    assert [p["outcome"][:8] for p in record["places"]] == ["put back", "put back"]  # one statement: every place goes back
+    assert record["places"][0]["before"] == STRONG and record["places"][0]["proposed"] == FIXED
+    assert record["places"][1]["second_reading"] == "scope"
