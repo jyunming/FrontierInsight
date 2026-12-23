@@ -4216,8 +4216,9 @@ class RunChecksMixin:
         with the runs per setting it will have (at most 3), in the order the run would use and in the opposite order, and
         the numbers are compared on every setting (core/trial_runner.py ``measure_grouping``). The time is the measured
         time of the first run, scaled to the runs per setting and padded by the sizing's margin: no term of the estimate
-        decides it. That run stops, and the check with it, when it passes the limit less FI's margin (a longer
-        run could not pass the test below) or the study's own estimate without sharing (a grouped run that takes as long saves
+        decides it. That run stops, and the check with it, when it passes the limit less FI's margin, for the share of the
+        runs it makes (3 of 300 runs that take longer than a hundredth of it could not pass the test below; never under
+        5 seconds, which starting the processes can take) or the study's own estimate without sharing (a grouped run that takes as long saves
         nothing; the check's trials are not reused, so its time is extra). Sets
         ``runner.per_process`` and the groups, and returns ``(the console sentence, the expected seconds, the estimate for
         the run)`` when the study then fits the time allowed; else says why not in the log, leaves one process per setting,
@@ -4241,12 +4242,16 @@ class RunChecksMixin:
         except Exception:  # noqa: BLE001
             protocol = {}
         began = time.monotonic()
+        wanted = 1 if runner.deterministic else max(1, int(runs))
+        checked = min(3, wanted)  # the runs of each setting the check makes (``measure_grouping``)
         try:
             grouping = await _trial_runner.measure_grouping(
                 self.executor, python, self.quest_root, module, grid,  # type: ignore[attr-defined]
                 runs_per_setting=runs, base_seed=int((env or {}).get("FI_REPLICATE_SEED") or 0),
                 deterministic=runner.deterministic, timeout_s=timeout_s, per_process=n, cost=getattr(runner, "cost", None),
-                max_pass_s=min(limit_s / _estimate.SAFETY, float(est.seconds or limit_s)), env=env, thresholds=thresholds, paired=_mc_error.paired(protocol, self.quest_root),
+                max_pass_s=min(limit_s / _estimate.SAFETY, max(5.0, limit_s / _estimate.SAFETY * checked / wanted),
+                               float(est.seconds or limit_s)), env=env,
+                thresholds=thresholds, paired=_mc_error.paired(protocol, self.quest_root),
                 in_each_run=inside, log=log, at_once=at_once)
         except Exception as e:  # noqa: BLE001 -- a check that cannot run leaves the run as it is
             log.warning("[execute] Settings run one per process: the check of sharing processes could not be run (%r).", e)
@@ -4258,7 +4263,6 @@ class RunChecksMixin:
             if grouping.reuse is not None:
                 grouping.reuse.discard()
             return None
-        wanted = 1 if runner.deterministic else max(1, int(runs))
         seconds = grouping.forward_s * wanted / max(1, grouping.runs_checked)
         padded = seconds * _estimate.SAFETY
         if padded > limit_s:
@@ -4278,7 +4282,9 @@ class RunChecksMixin:
         log.info("[execute] %s Settings run %d to a process (%d processes); timed that way, FI expects about %s, within the "
                  "limit.", grouping.says, n, len(grouping.groups), _estimate.plain_duration(padded))
         said = ("FI runs several settings together to save start-up time; their numbers matched when they were run in either "
-                f"order. Timed that way, it expects about {_estimate.plain_duration(padded)}, within the limit.")
+                "order" + (f" (all but {', '.join(grouping.not_compared[:8])}, which changes every time a setting is run)"
+                           if grouping.not_compared else "") +
+                f". Timed that way, it expects about {_estimate.plain_duration(padded)}, within the limit.")
         return said, seconds, dataclasses.replace(est, seconds=seconds)
 
     async def _speed_up_if_long(self, state: Any, runner: Any, python: Any, env: Any, grid: dict[str, list[Any]], runs: int,

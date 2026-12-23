@@ -1334,6 +1334,8 @@ class Grouping:
     #: Seconds the longest shared run took, and the whole check.
     pass_s: float = 0.0
     elapsed_s: float = 0.0
+    #: The numbers not compared: they change each time a setting is run again on its own (a timing).
+    not_compared: list[str] = field(default_factory=list)
     #: Where the numbers differed, as ``(setting, trial, name)`` text.
     differences: list[str] = field(default_factory=list)
     #: One plain sentence for the run log.
@@ -1468,8 +1470,9 @@ def _rows_of_plan(quest_root: Path, plan: list[dict[str, Any]]) -> dict[str, dic
 
 
 def _row_differences(key: str, trial: Any, a: dict[str, Any] | None, b: dict[str, Any] | None) -> list[str]:
-    """Where two rows of the same trial differ (the numbers and what was read from the cell; timings and warnings aside)."""
-    if a is None or b is None or a.get("status") != "ok" or b.get("status") != "ok":
+    """Where two rows of the same trial differ (the numbers and what was read from the cell; timings and warnings aside). A
+    trial that failed for the same reason both times is the same."""
+    if a is None or b is None or a.get("status") != b.get("status"):
         return [f"{key} trial {trial}: no result in one of the two runs"]
     found: list[str] = []
     for name in sorted((a.keys() | b.keys()) - set(_ROW_TIMING)):
@@ -1481,6 +1484,15 @@ def _row_differences(key: str, trial: Any, a: dict[str, Any] | None, b: dict[str
             names = [name]
         found.extend(f"{key} trial {trial}: {k}" for k in names)
     return found
+
+
+def _ended_badly(results: list[Any]) -> str:
+    """The first process of the check that did not end normally, with the last line it wrote as its error."""
+    bad = next(r for r in results if getattr(r, "returncode", 1) != 0)
+    lines = [x.strip() for x in str(getattr(bad, "stderr", "") or "").splitlines() if x.strip()]
+    return (f"a process of the check did not end normally: exit code {getattr(bad, 'returncode', None)}"
+            + (" (the simulation could not be loaded)" if getattr(bad, "returncode", None) == 3 else "")
+            + (f", {lines[-1][:200]}" if lines else ""))
 
 
 async def measure_grouping(
@@ -1502,7 +1514,8 @@ async def measure_grouping(
 
     Settings may share a process only when every number of every setting is the same in 1 and 2 and the sample's numbers
     are the same as in its own processes (``==``, two NaNs the same). State kept between settings (a counter, a memo keyed on
-    part of a setting, a flag one branch sets) changes a number in one order or the other. Nothing the check writes stays
+    part of a setting, a flag one branch sets) changes a number in one order or the other. A number that also changes when the
+    sample is run alone a second time (a timing) says nothing of sharing and is not compared. Nothing the check writes stays
     in the quest."""
     began = time.monotonic()
     quest_root = Path(quest_root)
@@ -1514,7 +1527,7 @@ async def measure_grouping(
     trials_dir = quest_root / ".fi" / "trials"
     work = trials_dir / "group_check"
     shutil.rmtree(work, ignore_errors=True)
-    for name in ("alone", "reverse"):
+    for name in ("alone", "again", "reverse"):
         (work / name).mkdir(parents=True)
     trials_dir.mkdir(parents=True, exist_ok=True)
     for path, source in ((HARNESS_PATH, HARNESS_SOURCE), (GROUP_HARNESS_PATH, GROUP_HARNESS_SOURCE)):
@@ -1531,6 +1544,8 @@ async def measure_grouping(
                     cell_list=[every[i] for i in picks], **kw)
     # The forward pass is timed over what the run itself does: the plan and the groups it builds, the processes, and reading
     # the rows back (``setup_s`` here, ``collect_s`` below), so its price is the run's, not only the processes'.
+    singles_again = _plan(quest_root, module, grid, folder=work / "again", out_name="cell{index}.out.jsonl",
+                          cell_list=[every[i] for i in picks], **kw)
     began_forward = time.monotonic()
     # The first run is planned where the real run plans its own (``.fi/trials/``), so it can stand for it (:class:`GroupedRun`).
     from .attempt_records import script_hashes
@@ -1571,6 +1586,7 @@ async def measure_grouping(
         return time.monotonic() - t0
 
     differences: list[str] = []
+    own: set[str] = set()  # numbers that change when a setting is run again on its own: no grouping can keep them
     forward_s = 0.0
     too_long = False
     slow_rest = False
@@ -1584,7 +1600,7 @@ async def measure_grouping(
         if too_long or any(getattr(r, "timed_out", False) for r in ended["forward"]):
             too_long = True
         elif any(getattr(r, "returncode", 1) != 0 for r in ended["forward"]):
-            differences.append("a process of the check did not end normally")
+            differences.append(_ended_badly(ended["forward"]))
         else:
             began_collect = time.monotonic()
             rows_f = _rows_of_plan(quest_root, forward)
@@ -1594,7 +1610,7 @@ async def measure_grouping(
             if any(getattr(r, "timed_out", False) for r in ended["rest"]):
                 slow_rest = True
             elif any(getattr(r, "returncode", 1) != 0 for r in ended["rest"]):
-                differences.append("a process of the check did not end normally")
+                differences.append(_ended_badly(ended["rest"]))
             else:
                 rows_r = _rows_of_plan(quest_root, reverse)
                 rows_s = _rows_of_plan(quest_root, singles)
@@ -1606,6 +1622,20 @@ async def measure_grouping(
                     for t in task["trials"]:
                         differences += _row_differences(task["key"], t["trial"], rows_s[task["key"]].get(t["trial"]),
                                                         rows_f.get(task["key"], {}).get(t["trial"]))
+                if differences:
+                    # A timing, or a draw from an unseeded source, differs from any run to the next: told by the same
+                    # settings alone in a process of their own once more, never by its name.
+                    ended["again"] = []
+                    await run_all([(t, False) for t in singles_again], "again", min(limit, max(5.0, 2 * forward_s)))
+                    if all(getattr(r, "returncode", 1) == 0 and not getattr(r, "timed_out", False) for r in ended["again"]):
+                        rows_a = _rows_of_plan(quest_root, singles_again)
+                        for task in singles:
+                            for t in task["trials"]:
+                                x, y = (r[task["key"]].get(t["trial"]) or {} for r in (rows_s, rows_a))
+                                if x.get("status") == y.get("status") == "ok":
+                                    a, b = x.get("values") or {}, y.get("values") or {}
+                                    own |= {str(k) for k in a.keys() & b.keys() if not _exactly(a[k], b[k])}
+                        differences = [d for d in differences if d.rpartition(": ")[2] not in own]
     except BaseException:
         _discard_files(quest_root, forward, units_f)
         raise
@@ -1638,9 +1668,11 @@ async def measure_grouping(
         return Grouping(differences=differences[:20], says=(
             f"Settings run one per process: with the settings sharing processes the numbers differed "
             f"({differences[0]}), so the processes are not shared."), **common)
-    return Grouping(True, reuse=kept, differences=[], says=(
+    return Grouping(True, reuse=kept, differences=[], not_compared=sorted(own), says=(
         f"All {total} settings gave the same numbers in groups of {per_process} sharing a process, in the plan's order and in "
-        f"the reverse order, and {len(singles)} of them gave the same numbers in a process of their own."), **common)
+        f"the reverse order, and {len(singles)} of them gave the same numbers in a process of their own."
+        + (f" Not compared: {', '.join(sorted(own)[:8])}, which changes each time a setting is run again on its own."
+           if own else "")), **common)
 
 
 def settings_at_once(value: Any, *, cores: int | None = None, fleet: int = 1) -> int:
