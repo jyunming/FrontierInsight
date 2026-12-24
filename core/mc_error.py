@@ -15,7 +15,8 @@ judges with them. The first rule is that a check the trials cannot decide is nev
   published value, a convergence rate) is a number of the setting, which for a random study is its mean over trials;
   ``per_trial: true`` makes it a rule of every trial instead. A rule (an invariant, a symmetry, a second implementation:
   its violation, expecting 0) is read the same way: on the mean over trials unless the check says ``per_trial: true``,
-  and then it is judged on every trial FI runs, the worst one deciding (:func:`worst`). The protocol's metrics never decide this: a number the plan declares as a
+  and then it is judged on every trial FI runs, the worst one deciding (:func:`worst`). An observed order of accuracy is a mean whatever the
+  check says (:func:`per_trial_flag`). The protocol's metrics never decide this: a number the plan declares as a
   mean is still a number each trial has.
 * **The number** of a mean check is the check's formula applied to the means of the names over the trials
   (``max(0, mean(fdr) - 0.04)``) only when every name it uses is one the protocol declares among its ``metrics`` as a
@@ -181,7 +182,12 @@ def paired(protocol: dict[str, Any] | None, quest_root: Path | str | None = None
 
 def per_trial_flag(oracle: dict[str, Any]) -> bool | None:
     """What a check's ``per_trial`` says: ``True`` (a rule of every trial), ``False`` (a number on the average over
-    trials), or ``None`` when it says nothing. The whole numbers 1 and 0 mean the same as true and false."""
+    trials), or ``None`` when it says nothing. The whole numbers 1 and 0 mean the same as true and false. An observed order
+    of accuracy (kind ``convergence_rate``) is always a number on the average, whatever the plan says: it is a property of
+    the limit of a small step, and at the step it is measured with the leading error of one random case can almost cancel,
+    which gives that case any order (200 trials of a correct fourth-order scheme: mean 4.08, the worst 3.07)."""
+    if _oracle.kind_of(oracle) == "convergence_rate":
+        return False
     flag = oracle.get("per_trial")
     if isinstance(flag, bool):
         return flag
@@ -204,7 +210,7 @@ def unsaid_reading(protocol: dict[str, Any] | None, design: dict[str, Any] | Non
     """The checks whose reading the plan's model has not been asked: every check FI can run on a case of its own, when the
     study repeats its trials (or the plan does not say it does not), until the focused question (``PART_RULES["per_trial"]``
     in core/plan.py) has been answered for it (:data:`ASKED_KEY`); a check whose measure takes mean() or sd() over the trials is
-    about the trials together and is not asked. A ``per_trial`` the plan volunteered while writing the
+    about the trials together and is not asked, nor is an observed order of accuracy (:func:`per_trial_flag`). A ``per_trial`` the plan volunteered while writing the
     plan is not an answer: asked one check at a time, the model reads the check's own definition (6 plans, 53 checks: all
     answered right), while volunteered beside everything else it got 3 of 53 wrong. Whether a check holds in every single
     trial or only on average is a fact about the science, so FI asks once and never guesses it; a check still unsaid is
@@ -213,7 +219,7 @@ def unsaid_reading(protocol: dict[str, Any] | None, design: dict[str, Any] | Non
         return []
     return [str(o["name"]).strip() for o in protocol.get("oracles") or []
             if isinstance(o, dict) and str(o.get("name") or "").strip() and _oracle.case_of(o) is not None
-            and not o.get(ASKED_KEY) and not _forms.across_calls(_oracle.case_of(o)[1])]
+            and not o.get(ASKED_KEY) and _oracle.kind_of(o) != "convergence_rate" and not _forms.across_calls(_oracle.case_of(o)[1])]
 
 
 def reads_a_mean(oracle: dict[str, Any]) -> bool:
@@ -222,7 +228,7 @@ def reads_a_mean(oracle: dict[str, Any]) -> bool:
     mean: a rule such as a false discovery rate at most q is a mean over trials, and a single trial's proportion can be
     anything, so reading it per trial fails correct code (the graded s1 plan, measured on the offline bench: reading the
     unset case as the mean caught 4 of 4 planted faults with 0 of 2 false stops, the per-trial reading 4 of 4 with 1 of 2).
-    Nothing else decides it, not the check's kind."""
+    Nothing else decides it but an observed order of accuracy (:func:`per_trial_flag`)."""
     return per_trial_flag(oracle) is not True
 
 

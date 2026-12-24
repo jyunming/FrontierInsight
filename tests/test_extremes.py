@@ -330,7 +330,39 @@ def test_draw_where_keeps_only_the_series_of_the_named_values(tmp_path):
         assert len(lines) == 1 and [line.gid for line in lines] == ["fi_extreme:peak_yield"]
         kind, xs, ys, kw = ax.calls[0]
         assert xs == [300, 350] and ys[0] == pytest.approx(low - extremes.z_simultaneous(2) * 0.01)
-        assert kw["label"] == f"peak_yield (method = {method}) (at least)", "labelled as without where: FI reads it back"
+        assert kw["label"] == "peak_yield (at least)", "the panel says which method it is"
+
+
+def test_two_draws_on_one_axes_never_name_two_lines_alike(tmp_path):
+    """A script that draws each method by its own call on one panel: the setting the calls fixed tells the lines apart."""
+    plt = pytest.importorskip("matplotlib.pyplot")
+    path = _two_methods(tmp_path)
+    fig, ax = plt.subplots()
+    try:
+        for method in ("plain", "tuned"):
+            extremes.draw(ax, "peak_yield", x="temperature", path=str(path), where={"method": method})
+        assert ax.get_legend_handles_labels()[1] == ["peak_yield (method = plain) (at least)", "peak_yield (method = tuned) (at least)"]
+    finally:
+        plt.close(fig)
+    one = tmp_path / "one"
+    (one / "raw").mkdir(parents=True)
+    cells = [_cell({"temperature": t, "method": m}, {"peak_yield": _metric([2.0]), "peak_yield_error": _metric([0.1])})
+             for m in ("plain", "tuned") for t in (300, 350)]
+    (one / "raw" / "trials.json").write_text(json.dumps({"cells": cells}), encoding="utf-8")
+    path = extremes.write(one / "raw" / "trials.json", _protocol(grid={"temperature": [300, 350], "method": ["plain", "tuned"]}))
+    fig, ax = plt.subplots()
+    try:  # one candidate each: drawn with error bars, whose name is the container's
+        for method in ("plain", "tuned"):
+            (line,) = extremes.draw(ax, "peak_yield", x="temperature", path=str(path), where={"method": method})
+            assert list(line.get_ydata()) == [2.0, 2.0], "the value itself, not a bound below it"
+        assert ax.get_legend_handles_labels()[1] == ["peak_yield (method = plain)", "peak_yield (method = tuned)"]
+        ax.clear()
+        ax.__dict__.pop("_fi_extreme_names", None)
+        extremes.draw(ax, "peak_yield", x="temperature", path=str(path), where={"method": "plain"})
+        extremes.draw(ax, "peak_yield", x="temperature", path=str(path))  # every method: the first line says which it is
+        assert ax.get_legend_handles_labels()[1] == ["peak_yield (method = plain)"] * 2 + ["peak_yield (method = tuned)"]
+    finally:
+        plt.close(fig)
 
 
 def test_a_line_is_named_in_the_plans_words_and_by_what_tells_the_lines_apart(tmp_path):
@@ -350,7 +382,7 @@ def test_a_line_is_named_in_the_plans_words_and_by_what_tells_the_lines_apart(tm
     entry = extremes.read(path)["peak_yield"]
     ax = _Axes()
     extremes.draw(ax, "peak_yield", x="temperature", path=str(path), where={"method": "tuned"})
-    assert [c[3]["label"] for c in ax.calls] == ["Peak yield $Y_p$ (%) (Method = tuned) (at least)"]
+    assert [c[3]["label"] for c in ax.calls] == ["Peak yield $Y_p$ (%) (at least)"], "the panel says which method it is"
     for said in ("Peak yield $Y_p$ (%) (Method = tuned) (at least)", "Peak yield Y_p (%) (Method = tuned) (at least)",
                  "Method = tuned, Size = 38 (at least)", "peak_yield (method=tuned, size=38) (at least)"):
         assert [g["where"]["method"] for g in rbs._extreme_line_groups(entry, "peak_yield", said)] == ["tuned", "tuned"], said
@@ -581,7 +613,10 @@ def test_a_split_pick_one_candidate_and_no_value_have_no_point_words():
     single = _one_group(_protocol(), [_cell({"temperature": 300}, {"peak_yield": _metric([3.0]),
                                                                      "peak_yield_error": _metric([0.1])})])
     assert single["m"] == 1 and extremes.point_words(single) == ""
-    assert extremes.says(single) == "at least 2.835 (one candidate, no selection)"
+    assert extremes.says(single) == "3 (95% interval 2.804 to 3.196): one candidate, no selection, at temperature=300 (run 0)"
+    asked = _one_group(_protocol(select_by="pick_value"), [_cell({"temperature": 300}, {
+        "peak_yield": _metric([3.0]), "peak_yield_error": _metric([0.1])})])
+    assert asked["m"] == 1 and "selection value" not in extremes.says(asked), "one candidate needs none to be picked by"
     none = _one_group(_protocol(), [_cell({"temperature": 300}, {"peak_yield": _metric([7.5, 7.5])})])
     assert none["how"] is None and extremes.point_words(none) == ""
     # an entry over several candidates with no point recorded (written by hand, or read in part) says what it said before
@@ -960,10 +995,10 @@ def test_says_of_a_split_pick_counts_its_candidates_as_pick_words_does():
                            "one of 3 judged candidates, at "), said
     assert said.endswith("; 1 of the 3 judged candidates returned no selection value; 1 of 4 candidates had no recorded "
                          "error and were not judged"), said
-    # one candidate (its runs pooled): nothing was picked from several, so the words are as before
+    # one candidate (its runs pooled): nothing was picked, so no words say it was
     pooled = _picked([0.2, 0.4, 0.9, 0.3], designs=(3.0, 3.0, 3.0, 3.0))
     assert pooled["m"] == 1 and "one of" not in extremes.says(pooled)
-    assert ": the candidate picked on a separate sample, at " in extremes.says(pooled), extremes.says(pooled)
+    assert ": one candidate, no selection, at " in extremes.says(pooled) and "picked" not in extremes.says(pooled), extremes.says(pooled)
 
 
 # ---- a one-sided bound is printed on its own safe side (outward, bound_text) --------------------------------------------
@@ -1096,10 +1131,13 @@ def test_a_bound_never_lies_past_the_end_of_the_physical_range():
                                                    "reach_error": {"values": [1.4], "trials": [0]}}}
                  for k, v in enumerate(values)]
         got = extremes.compute({"cells": cells}, {"grid": {"size": list(range(len(values)))}, "metrics": [metric]})["reach"]
-        return [g["bound"] for g in got["groups"].values()], extremes.union(got)["bound"]
+        ends = [g["low" if kind == "largest" else "high"] for g in got["groups"].values()]
+        assert all(g["how"] == "split" and "bound" not in g and g["low"] <= g["value"] <= g["high"] for g in got["groups"].values()
+                   if g["value"] >= 0), "one candidate is its own value with its interval, not a bound"
+        return ends, extremes.union(got).get("bound", ends[0])
     physical = {"min": 0, "max": 90, "physical": True}
     low, over_all = run([0.0, 60.0], physical)
-    assert low[0] == 0.0 and low[1] == pytest.approx(60 - 1.645 * 1.4, abs=0.01) and over_all > 50
+    assert low[0] == 0.0 and low[1] == pytest.approx(60 - 1.96 * 1.4, abs=0.01) and over_all > 50
     assert run([0.0], physical)[1] == 0.0, "the value over all settings keeps the end too"
     assert run([90.0, 60.0], physical, "smallest")[0][0] == 90.0
     assert run([0.0], {"min": 0, "max": 90})[0][0] < 0, "a range the plan only expects is no end"

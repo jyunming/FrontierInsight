@@ -464,7 +464,7 @@ def test_the_values_the_topic_compares_stand_side_by_side(tmp_path):
     text = _compared(_coated())
     head, wax, resin = [ln for ln in text.splitlines() if ln.startswith("| ")]
     assert "Decay rate" in head and "Peak load (N)" in head
-    assert wax.startswith("| wax | 2.000 to 3.000 | 20.00 |") and resin.startswith("| resin | 5.000 to 6.000 | 35.00 |")
+    assert wax.startswith("| wax | 2 to 3 | 20.00 |") and resin.startswith("| resin | 5 to 6 | 35.00 |")
     assert "Colour number" not in text and "Drift" not in text  # the same at both, and a diagnostic
     assert text.startswith("**Table {n}.** The results for each coating. A range is the smallest to the largest value")
     assert "set out to determine" not in text  # the asked quantity is in the comparison, so it has no second row
@@ -598,10 +598,10 @@ def test_the_settings_are_counted_not_the_values_compared_inside_each_run(tmp_pa
                 one["metrics"]["decay_rate"].update(values=[], trials=[], count=0, total=0.0, non_finite=1)
             cells.append(one)
     protocol = {**COATED, "in_each_run": {"step": [0, 1, 2]}}
-    assert "| wax | 2.000 to 3.000 |" in _compared(cells, protocol)
+    assert "| wax | 2 to 3 |" in _compared(cells, protocol)
     for c in cells[:3]:
         c["metrics"]["decay_rate"].update(values=[], trials=[], count=0, total=0.0, non_finite=1)
-    assert "| wax | 3.000 (1 of 2 settings) |" in _compared(cells, protocol)
+    assert "| wax | 3 (1 of 2 settings) |" in _compared(cells, protocol)
 
 
 def test_the_one_setting_that_gave_a_number_says_so(tmp_path):

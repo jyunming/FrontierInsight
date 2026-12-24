@@ -568,6 +568,10 @@ def _plan_problems(q: _Quest) -> list[dict[str, str]]:
 
     out += [_problem("paper", f"a table the plan declares is not in the paper: {why}", "FI's check of the paper", "not fixed",
                      f".fi/{_asked_tables.RECORD.name}") for why in _asked_tables.not_made(q.root)]
+    from . import file_tables as _file_tables
+
+    out += [_problem("paper", f"a table the commission asks for is not in the paper: {why}", "FI's look at the study's files",
+                     "not fixed", f".fi/{_file_tables.RECORD.name}") for why in _file_tables.not_made(q.root)]
     for part, rec in _dict(q.contract_parts.get("parts")).items():
         rec = _dict(rec)
         for key, what in _dict(rec.get("left_out") if rec.get("valid") else None).items():

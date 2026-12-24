@@ -17,7 +17,7 @@ from .engine_base import (  # noqa: F401
     _manifest_repair_budget, _numeric, _one_line, _optim, _optimise, _optimise_search, _outside_run,
     _own_modules, _parse_implement_response, _phased, _put_back_paper_copies, _read_figure_records,
     _read_json_or_none_path, _read_primary_figures, _record_numbers, _rejudges_oracles_after, _rename_code_names,
-    _repair_reply_json, _replicate_assertions, _replicate_env, _replicate_line_figure, _replicate_seed_reaches_rng,
+    _REPAIR_REPLY_KEYS, _UNREAD_REPAIR_NOTE, _repair_reply_json, _replicate_assertions, _replicate_env, _replicate_line_figure, _replicate_seed_reaches_rng,
     _restore_primary_figures, _run_manifest, _same_record_numbers, _script_has_random_source,
     _script_reads_replicate_seed, _seeds_only_constants, _skeleton, _skill_mount_plan, _source_text, _split_run,
     _stamp_figure_credit, _strip_outer_fence, _trial_runner, _unread_results, _unseeded_rng_calls, _with_newline, ast,
@@ -2320,6 +2320,16 @@ class RunStageMixin:
             )
             return spent
         parsed = _repair_reply_json(text, node="execute_reflect")
+        read = [k for k in (*_REPAIR_REPLY_KEYS, "values_stand") if k != "patch_summary"]
+        if not any(parsed.get(k) for k in read) and not overlaps:
+            # One answer that cannot be read is no verdict on the script: it is kept, and the same repair is asked once more
+            # with what was wrong with it. A second one ends the repairs as before.
+            self._keep_repair_answer("execute", text)
+            self._log.warning("[execute_reflect] the answer holds no change to the code FI can read; asking once more")
+            text = await self._chat(prompt + _UNREAD_REPAIR_NOTE, node="execute_reflect")
+            parsed = _repair_reply_json(text, node="execute_reflect")
+            if not any(parsed.get(k) for k in read):
+                self._keep_repair_answer("execute", text)
         stand = self._values_that_stand(state, parsed, implausible) if rc == 0 and has_result_json else {}
         if stand and self._reply_changes_code(state, parsed, script_code):
             # A value is said to be right only of the code that gave it: a reply that also changes the code is taken

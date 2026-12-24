@@ -1,0 +1,437 @@
+"""The tables a study is asked for whose rows its own code found or worked out, printed by FI from the files the code wrote.
+
+A plan declares the tables whose cells are results at the study's settings (core/asked_tables.py) and FI builds them from its
+record. A table with one row for each thing the run found (the gaps of a curve, the best design at each of them), or a value
+worked out between settings (a shift, a ratio), is in no such record: the study's code writes it to ``data/results/``, and it
+never reached the paper. After the run, one model call is shown what the commission asks for, the tables FI already makes
+and a listing of those files, and answers with choices only: which file, which columns, which rows, and their names in words.
+FI checks every choice against the file and prints the cells itself; what is asked and found in no file is said in QUALITY.md.
+
+* A **sheet** is one table of one file: a CSV, or a dict of records or a list of records of a JSON (:func:`sheets`). Only files
+  the finished run wrote are read (:data:`WRITTEN`): never those of a trial run.
+* The rows of a printed table are told apart by the columns named ``row``: two rows with the same names mean that runs were
+  mixed (a check run beside the main one), and the table is refused. So is a setting of the plan that still takes several
+  values and is not printed.
+* A unit is printed when the plan gives it for that name, or when the code wrote it into the column's own name.
+* Where the file holds the same quantity from a second computation (a finer check), the caption counts the rows that differ.
+
+Pure: the call is made by ``Engine._ask_file_tables`` (core/engine_write.py), and its answer is kept in :data:`RECORD`.
+"""
+
+from __future__ import annotations
+
+import csv
+import hashlib
+import io
+import json
+import math
+import re
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from . import asked_results as _asked
+from . import asked_tables as _tables
+
+RECORD = Path(".fi") / "file_tables.json"
+#: What the finished run left, file by file (``{"data/results/x.csv": [size, time]}``).
+WRITTEN = Path(".fi") / "finished_files.json"
+FOLDER = "data/results/"
+MAX_TABLES, MAX_ROWS, MAX_COLUMNS = 6, _tables.MAX_ROWS, 9
+#: How much of the listing a request holds, and of one sheet: the first rows, and the values of a column that takes few.
+_LISTING, _FIRST, _FEW, _SHEET_COLUMNS = 60_000, 3, 12, 60
+KINDS = ("number", "label", "flag")
+_UNITS = {"pct": "%", "percent": "%", "deg": "°"}
+_DIGITS = re.compile(r"(?<![A-Za-z_\d.])\d+(?:\.\d+)?")
+_EMPTY = ("", "nan", "none", "null", "n/a", "na")
+
+
+@dataclass
+class Sheet:
+    name: str
+    columns: list[str]
+    rows: list[dict[str, Any]]
+
+
+def _scalar(value: Any) -> bool:
+    return value is None or isinstance(value, (str, int, float, bool))
+
+
+def _keyed(key: str) -> dict[str, Any]:
+    """The columns a record's key holds: ``source=S1,blur=0`` is two settings; any other key is one name."""
+    parts = [p.split("=", 1) for p in re.split(r"[,;|]\s*", key)]
+    return {k.strip(): v.strip() for k, v in parts} if all(len(p) == 2 and p[0].strip() for p in parts) else {"name": key}
+
+
+def _flat(record: dict[str, Any], before: str = "") -> dict[str, Any]:
+    """The scalars of a record, those of a record inside it by a dotted name; a short list of scalars is one text."""
+    out: dict[str, Any] = {}
+    for k, v in record.items():
+        if _scalar(v):
+            out[before + str(k)] = v
+        elif isinstance(v, dict) and before.count(".") < 2:
+            out.update(_flat(v, f"{before}{k}."))
+        elif isinstance(v, list) and len(v) <= 4 and all(_scalar(x) for x in v):
+            out[before + str(k)] = ", ".join("" if x is None else str(x) for x in v)
+    return out
+
+
+def _by_setting(record: dict[str, Any]) -> bool:
+    """Whether a dict holds one record for each setting (``{"speed=2": {...}, ...}``), so it is a sheet and no row."""
+    return bool(record) and all("=" in str(k) and isinstance(v, dict) for k, v in record.items())
+
+
+def _sheet(name: str, rows: list[dict[str, Any]]) -> Sheet:
+    return Sheet(name, list(dict.fromkeys(c for r in rows for c in r)), rows)
+
+
+def _of_json(name: str, data: Any) -> list[Sheet]:
+    """The sheets of a JSON: each dict of records and each list of records in it, three levels down."""
+    out: list[Sheet] = []
+
+    def inner(where: str, rows: list[tuple[dict[str, Any], dict[str, Any]]]) -> None:
+        """Lists of records inside records, each row with the names of the record it is in."""
+        found: dict[str, list[dict[str, Any]]] = {}
+
+        def look(of: dict[str, Any], record: dict[str, Any], path: str) -> None:
+            for k, v in record.items():
+                if isinstance(v, list) and v and all(isinstance(x, dict) for x in v):
+                    found.setdefault(path + str(k), []).extend({**of, **_flat(x)} for x in v)
+                elif isinstance(v, dict) and path.count(".") < 2:
+                    look(of, v, f"{path}{k}.")
+
+        for of, record in rows:
+            look(of, record, "")
+        out.extend(_sheet(f"{where} / {k}", v) for k, v in found.items())
+
+    def walk(where: str, value: Any, depth: int) -> None:
+        if isinstance(value, list) and value and all(isinstance(x, dict) for x in value):
+            out.append(_sheet(where, [_flat(x) for x in value]))
+            inner(where, [({}, x) for x in value])
+        elif isinstance(value, dict) and value:
+            records = [v for v in value.values() if isinstance(v, dict)]
+            if len(value) > 1 and len(records) == len(value) and not all(_by_setting(r) for r in records) and (
+                    all("=" in str(k) for k in value) or len({tuple(sorted(r)) for r in records}) == 1):
+                out.append(_sheet(where, [{**_keyed(str(k)), **_flat(v)} for k, v in value.items()]))
+                inner(where, [(_keyed(str(k)), v) for k, v in value.items()])
+            elif len(value) > 1 and all("=" in str(k) and _scalar(v) for k, v in value.items()):
+                out.append(_sheet(where, [{**_keyed(str(k)), "value": v} for k, v in value.items()]))
+            elif depth < 3:
+                for k, v in value.items():
+                    walk(f"{where}: {k}" if depth == 0 else f"{where}.{k}", v, depth + 1)
+
+    walk(name, data, 0)
+    return out
+
+
+def sheets(quest_root: Path | str) -> list[Sheet]:
+    """The tables in the result files the finished run wrote (:data:`WRITTEN`); none when FI has no list of them."""
+    root = Path(quest_root)
+    try:
+        written = json.loads((root / WRITTEN).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    out: list[Sheet] = []
+    for rel in sorted(written) if isinstance(written, dict) else []:
+        name = str(rel).replace("\\", "/")
+        path = root / name
+        if not name.startswith(FOLDER) or "/raw/" in name or not path.is_file() or path.stat().st_size > 5_000_000:
+            continue
+        try:
+            text = path.read_text(encoding="utf-8-sig")
+            if name.endswith(".csv"):
+                out.append(_sheet(name[len(FOLDER):], [{k: v for k, v in r.items() if k} for r in csv.DictReader(io.StringIO(text))]))
+            elif name.endswith(".json"):
+                out += _of_json(name[len(FOLDER):], json.loads(text))
+        except (OSError, ValueError, csv.Error, RecursionError):
+            continue
+    return [s for s in out if s.rows and len(s.columns) > 1]
+
+
+def _text(value: Any) -> str:
+    return "" if value is None else " ".join(str(value).split())
+
+
+def _number(value: Any) -> float | None:
+    try:
+        got = float(value) if not isinstance(value, bool) else math.nan
+    except (TypeError, ValueError):
+        return None
+    return got if math.isfinite(got) else None
+
+
+def _finer(texts: list[str], values: list[float | None], more: int) -> list[str]:
+    """The cells of a column with ``more`` figures than ``texts``: further decimals, or further significant figures where
+    a cell is written with a power of ten."""
+    from . import paper_values as _values
+
+    powers = any("e" in t for t in texts)
+    places = max((len(t.partition(".")[2]) for t in texts if "e" not in t), default=0) + more
+    return [_tables.NO_VALUE if v is None else (_values.sig(v, 3 + more) if powers else f"{v:.{places}f}").replace("-", "\u2212")
+            for v in values]
+
+
+def _told_apart(columns: list[tuple[str, list[float | None]]]) -> list[list[str]]:
+    """The cells of the number columns ``(unit, values)``: each as a result's table writes it, and with up to three decimals
+    more where two different values of one row, in one unit, would read the same (the two ends of a narrow interval)."""
+    written = []
+    for _unit_, values in columns:
+        write = _tables._written([v for v in values if v is not None])
+        written.append([_tables.NO_VALUE if v is None else write(v) for v in values])
+    for i, (unit, values) in enumerate(columns):
+        for j, (other, theirs) in enumerate(columns[:i]):
+            if not unit or unit != other:
+                continue
+            first = {k: written[k] for k in (i, j)}
+            for more in range(1, 4):
+                if not any(a is not None and b is not None and not math.isclose(a, b, rel_tol=1e-6) and written[i][n] == written[j][n]
+                           for n, (a, b) in enumerate(zip(values, theirs))):
+                    break
+                for k, own in ((i, values), (j, theirs)):
+                    written[k] = _finer(first[k], own, more)
+    return written
+
+
+def _values(sheet: Sheet, column: str) -> list[str]:
+    return list(dict.fromkeys(_text(r.get(column)) for r in sheet.rows))
+
+
+def listing(found: list[Sheet]) -> str:
+    """What the request shows of the files: each sheet's columns, the values of those that take few, its first rows."""
+    out: list[str] = []
+    for s in found:
+        columns = s.columns[:_SHEET_COLUMNS]
+        few = {c: v for c in columns if 1 < len(v := _values(s, c)) <= _FEW and all(len(x) <= 40 for x in v)}
+        more = f" (and {len(s.columns) - len(columns)} more)" if len(s.columns) > len(columns) else ""
+        out.append("\n".join([f'### "{s.name}" ({len(s.rows)} rows)', "columns: " + ", ".join(columns) + more,
+                              *(f"  {c} takes: {' | '.join(x or '(empty)' for x in v)}" for c, v in few.items()), "first rows:",
+                              *(json.dumps({c: r.get(c) for c in columns if _text(r.get(c))}, ensure_ascii=False)[:1500]
+                                for r in s.rows[:_FIRST])]))
+    text = "\n\n".join(out)
+    return text if len(text) <= _LISTING else text[:_LISTING].rsplit("\n\n### ", 1)[0]
+
+
+def asked(commission: Any) -> list[str]:
+    """Every success item of the commission with how it is checked: which of them ask for a table is the model's to say."""
+    items = commission.get("success") if isinstance(commission, dict) else None
+    out = []
+    for item in items if isinstance(items, list) else []:
+        said, how = (" ".join(str(item.get(k) or "").split()) for k in ("condition", "verify")) if isinstance(item, dict) else ("", "")
+        if said or how:
+            out.append(f"{said} (checked by: {how})" if how else said)
+    return out
+
+
+def parse_reply(data: Any) -> dict[str, Any]:
+    """The model's choices as a dict with ``tables`` and ``not_found``, whatever else it says; empty lists for no answer."""
+    data = data if isinstance(data, dict) else {}
+    return {k: [x for x in data.get(k) or [] if isinstance(x, dict)] if isinstance(data.get(k), list) else []
+            for k in ("tables", "not_found")}
+
+
+def _unit(column: str, said: str) -> str:
+    """``said`` when the code wrote that unit into the column's own name (``width_nm`` is in nm), else ``""``."""
+    said = said.strip().strip("()")
+    tokens = [t.lower() for t in re.split(r"[_.\s]+", column)[1:]]
+    return said if said and any(t == said.lower() or _UNITS.get(t) == said for t in tokens) else ""
+
+
+def _titles(protocol: dict[str, Any]) -> dict[str, tuple[str, str]]:
+    """``{a result's id: (its label, its unit)}`` as the plan gives them."""
+    out = {}
+    for m in protocol.get("metrics") or [] if isinstance(protocol, dict) else []:
+        if isinstance(m, dict) and m.get("id"):
+            out[str(m["id"])] = (" ".join(str(m.get("label") or "").split()), str(m.get("unit") or "").strip())
+    return out
+
+
+def _settings(protocol: dict[str, Any]) -> set[str]:
+    return set(_tables._settings(protocol)) | set((protocol or {}).get("numerical_settings") or {} if isinstance(
+        (protocol or {}).get("numerical_settings"), dict) else {})
+
+
+def build(choice: dict[str, Any], found: list[Sheet], protocol: dict[str, Any], words: str) -> tuple[str, str]:
+    """``(the table's markdown, "")``, or ``("", what is wrong with the choice)``. ``words``: the commission's text, whose
+    numbers a caption may repeat."""
+    sheet = next((s for s in found if s.name == choice.get("sheet")), None)
+    if sheet is None:
+        return "", f"there is no sheet {choice.get('sheet')!r}"
+    columns = [c for c in choice.get("columns") or [] if isinstance(c, dict)] if isinstance(choice.get("columns"), list) else []
+    ids = [str(c.get("column") or "") for c in columns]
+    if missing := [c for c in ids if c not in sheet.columns]:
+        return "", f"{sheet.name} has no column {', '.join(missing)}"
+    if len(ids) < 2 or len(set(ids)) != len(ids):
+        return "", "`columns` must name two or more columns, each once"
+    if len(ids) > MAX_COLUMNS:
+        return "", f"it has {len(ids)} columns, more than the {MAX_COLUMNS} a page takes"
+    where = choice.get("where") if isinstance(choice.get("where"), dict) else {}
+    rows = sheet.rows
+    held: list[str] = []
+    for column, want in where.items():
+        if column not in sheet.columns:
+            return "", f"`where` names {column}, which is no column of {sheet.name}"
+        wanted = {_text(v) for v in (want if isinstance(want, list) else [want])}
+        has = {v: next((w for w in wanted if v == w or (_number(v) is not None and _number(v) == _number(w))), None) for v in _values(sheet, column)}
+        if unknown := wanted - {w for w in has.values() if w is not None}:
+            return "", f"{column} of {sheet.name} never takes {', '.join(sorted(unknown))}"
+        rows = [r for r in rows if has[_text(r.get(column))] is not None]
+        if column not in ids:
+            held.append(column)
+    if not rows:
+        return "", "no row is left with `where`"
+    if len(rows) > MAX_ROWS:
+        return "", f"it has {len(rows)} rows, more than the {MAX_ROWS} a page takes: keep some of them with `where`"
+    key = [str(k) for k in choice.get("row") or []] if isinstance(choice.get("row"), list) else []
+    if not key or [k for k in key if k not in ids]:
+        return "", "`row` must name the printed columns that say which row it is"
+    names = [tuple(_text(r.get(k)) for k in key) for r in rows]
+    if len(set(names)) != len(names):
+        return "", (f"two rows have the same {', '.join(key)}: they come from different runs or settings. Name the column that "
+                    "tells them apart in `row`, or keep one kind with `where`")
+    loose = [c for c in sheet.columns if c in _settings(protocol) and c not in ids and len({_text(r.get(c)) for r in rows}) > 1]
+    if loose:
+        return "", f"the rows are at several values of {', '.join(loose)}, which the table does not show: print it or keep one with `where`"
+    caption = " ".join(str(choice.get("caption") or "").split()).rstrip(".")
+    if not caption or len(caption) > 300 or "|" in caption:
+        return "", "`caption` must say in one short sentence what the table holds"
+    known = set(re.findall(r"\d+(?:\.\d+)?", " ".join([words, *(str(v) for v in where.values()), *ids])))
+    if typed := [n for n in _DIGITS.findall(caption) if n not in known]:
+        return "", f"the caption types a number ({', '.join(typed)}): say it without one"
+    plan = _titles(protocol)
+    heads, cells, numbers = [], [], []
+    for c, column in zip(columns, ids):
+        kind = c.get("kind")
+        values = [_text(r.get(column)) for r in rows]
+        given = [v for v in values if v.lower() not in _EMPTY]
+        if kind not in KINDS:
+            return "", f"`kind` of {column} must be one of {', '.join(KINDS)}"
+        if kind == "number" and [v for v in given if _number(v) is None]:
+            return "", f"{column} is no column of numbers"
+        if kind == "flag" and [v for v in given if v.lower() not in ("true", "false", "0", "1", "0.0", "1.0", "yes", "no")]:
+            return "", f"{column} is no yes-or-no column"
+        label, unit = plan.get(column, ("", ""))
+        name = label or " ".join(str(c.get("name") or "").split())
+        if not name or len(name) > 90 or name in sheet.columns and "_" in name:
+            return "", f"the `name` of {column} must say in words what it holds"
+        if not label and (typed := [n for n in _DIGITS.findall(name) if n not in known]):
+            return "", f"the `name` of {column} types a number ({', '.join(typed)}): say it without one"
+        unit = unit if label else _unit(column, str(c.get("unit") or ""))
+        heads.append(_asked._cell(f"{name} ({unit})" if unit and f"({unit})" not in name else name))
+        if kind == "number":
+            numbers.append((len(cells), unit, [_number(v) for v in values]))
+            cells.append([])
+        elif kind == "flag":
+            cells.append([_tables.NO_VALUE if v.lower() in _EMPTY else "yes" if v.lower() in ("true", "1", "1.0", "yes") else "no" for v in values])
+        else:
+            said = c.get("words") if isinstance(c.get("words"), dict) else {}
+            said = {str(k): " ".join(str(v).split()) for k, v in said.items() if str(v).strip()}
+            if len(set(said.values())) != len(said) or set(said.values()) & (set(values) - set(said)):
+                return "", f"`words` of {column} gives two of its values the same name"
+            if typed := [n for v in said.values() for n in _DIGITS.findall(v) if n not in known]:
+                return "", f"`words` of {column} types a number ({', '.join(typed)}) the study does not name"
+            values = [said.get(v, v) for v in values]
+            cells.append([_asked._cell(v[:-2] if re.fullmatch(r"-?\d+\.0", v) else v) or _tables.NO_VALUE for v in values])
+    for (at, _unit_, _own), text in zip(numbers, _told_apart([(unit, own) for _at, unit, own in numbers])):
+        cells[at] = text
+    notes = []
+    for c, column, head in zip(columns, ids, heads):
+        for other in c.get("also_as") or [] if isinstance(c.get("also_as"), list) else []:
+            if other not in sheet.columns or other in ids:
+                continue
+            pairs = [(a, b) for r in rows if (a := _number(r.get(column))) is not None and (b := _number(r.get(other))) is not None]
+            if apart := [1 for a, b in pairs if not math.isclose(a, b, rel_tol=0.01, abs_tol=1e-9)]:
+                notes.append(f"A second computation of {head} differs by more than 1% in {len(apart)} of {len(pairs)} rows")
+    if held:
+        notes.append("Only the rows with " + "; ".join(f"{_asked._cell(h.replace('_', ' '))} = " + " or ".join(
+            dict.fromkeys(_asked._cell(_text(r.get(h))) for r in rows)) for h in held))
+    if any(_tables.NO_VALUE in column for column in cells):
+        notes.append(f"{_tables.NO_VALUE}: the study's files give no value")
+    head = f"**Table {_asked.NUMBER}.** {_asked._cell(caption)}, as the study's own analysis worked it out." + "".join(f" {n}." for n in notes)
+    aligned = "".join("---:|" if c.get("kind") == "number" else "---|" for c in columns)
+    return "\n".join([head, "", "| " + " | ".join(heads) + " |", "|" + aligned,
+                      *("| " + " | ".join(line) + " |" for line in zip(*cells))]), ""
+
+
+def made(answer: dict[str, Any], found: list[Sheet], protocol: dict[str, Any], words: str) -> tuple[list[str], list[str]]:
+    """``(each table's markdown, what is wrong with the others)`` of an answer (:func:`parse_reply`)."""
+    out: list[str] = []
+    wrong: list[str] = []
+    for n, choice in enumerate(answer.get("tables") or [], 1):
+        text, why = build(choice, found, protocol, words) if len(out) < MAX_TABLES else ("", f"more than {MAX_TABLES} tables")
+        if text:
+            out.append(text)
+        else:
+            what = " ".join(str(choice.get("answers") or choice.get("caption") or "").split())[:200]
+            wrong.append(f"table {n}{f' ({what})' if what else ''}: {why}")
+    return out, wrong
+
+
+def sha(found: list[Sheet]) -> str:
+    """The files' content as the choices were made on it."""
+    return hashlib.sha256(json.dumps([[s.name, s.rows] for s in found], sort_keys=True, default=str).encode("utf-8")).hexdigest()
+
+
+def missing(answer: dict[str, Any]) -> list[str]:
+    """What the answer says is asked for and in no file, one sentence each."""
+    said = [(" ".join(str(x.get(k) or "").split()) for k in ("asked", "why")) for x in answer.get("not_found") or []]
+    return list(dict.fromkeys(f"{what} ({why.rstrip('.')})" if why else what for what, why in said if what))
+
+
+def keep(quest_root: Path | str, of: str, texts: list[str], not_made_: list[str]) -> None:
+    """Record the tables made from the files ``of`` (:func:`sha`) and what is not made; no file when neither."""
+    path = Path(quest_root) / RECORD
+    if not (of or texts or not_made_):
+        path.unlink(missing_ok=True)
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"of": of, "tables": texts, "not_made": not_made_}, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
+
+
+def kept(quest_root: Path | str) -> dict[str, Any]:
+    """The record of the last answer: ``of`` (what it was made from), ``tables`` (markdown) and ``not_made`` (in words)."""
+    try:
+        got = json.loads((Path(quest_root) / RECORD).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return got if isinstance(got, dict) else {}
+
+
+def tables(quest_root: Path | str) -> list[str]:
+    return [str(t) for t in kept(quest_root).get("tables") or []]
+
+
+def not_made(quest_root: Path | str) -> list[str]:
+    """What the commission asks to be listed and the paper lacks, each with why."""
+    return [str(w) for w in kept(quest_root).get("not_made") or []]
+
+
+def evidence(quest_root: Path | str) -> str:
+    """The tables for the check of the paper's claims, each whole; ``""`` when there is none."""
+    said = "\n\n".join(t.replace(f"**Table {_asked.NUMBER}.** ", "") for t in tables(quest_root))
+    return f"The tables FI printed from the files the study's code wrote:\n\n{said}\n\n" if said else ""
+
+
+def writer_note(quest_root: Path | str) -> str:
+    """What the writer is told of these tables, each whole; ``""`` when there is none."""
+    said = [t.split("**", 2)[2].strip() for t in tables(quest_root) if t.count("**") >= 2]
+    if not said:
+        return ""
+    return ("\nFI also adds these tables from the files the study's code wrote. Refer to one by what it holds and never write it "
+            "yourself; say in words what it shows (which is largest, where a remedy helps and where it does not), and type none "
+            "of its numbers. What the text says agrees with every row:\n\n" + "\n\n".join(said) + "\n")
+
+
+def request(found: list[Sheet], commission: Any, protocol: dict[str, Any], made_: list[str], wrong: list[str] | None = None,
+            before: str = "") -> dict[str, str]:
+    """The blocks of the prompt (``agents/file_tables.md``). ``made_``: the tables FI already makes, as markdown; ``wrong`` and
+    ``before``: what FI could not use of the answer before, and that answer."""
+    plan = protocol if isinstance(protocol, dict) else {}
+    results = [f"- {i}: {label or i}{f' ({unit})' if unit else ''}" for i, (label, unit) in _titles(plan).items()]
+    again = ("\n## Your answer before, and what FI could not use of it\n" + before + "\n\n" + "\n".join(f"- {w}" for w in wrong)
+             + "\n\nGive the whole answer again with these put right; leave out a table that cannot be made.\n") if wrong else ""
+    have = [" / ".join(line for line in t.split("\n") if line.startswith(("**Table", "| ")))[:600] for t in made_]
+    return {"max_rows": str(MAX_ROWS), "max_columns": str(MAX_COLUMNS), "max_tables": str(MAX_TABLES), "again_block": again,
+            "asked_block": "\n".join(f"- {a}" for a in asked(commission)) or "(nothing)",
+            "made_block": "\n".join(f"- {h}" for h in have) or "(none)",
+            "plan_block": "Settings: " + (", ".join(sorted(_settings(plan))) or "(none)") + "\nResults:\n" + "\n".join(results),
+            "files_block": listing(found)}

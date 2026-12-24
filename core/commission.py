@@ -327,9 +327,41 @@ def words_of(data: dict[str, Any]) -> str:
     return "\n".join(_strings({**{k: v for k, v in data.items() if k != "sources"}, "known_values": known}))
 
 
+_ANY_NUMBER = re.compile(r"(?<![\w.])[-+]?(?:\d+(?:\.\d+)?|\.\d+)(?:e[-+]?\d+)?", re.I)  # also "3.1mm" and ".5"
+
+
+#: A success item that loses more numbers than this is a check against numbers, not a result to show.
+_LEFT_OUT, _LEFT_OUT_MOST = "(number left out)", 2
+
+
+def shown_at_the_end(data: dict[str, Any]) -> list[str]:
+    """What the commission's success items say the study must show, for a request that writes or reads its code. Such an item
+    also holds the values the results are checked against, and code is never written to those: every number that the question,
+    the scope and the known values' settings do not give is left out, and so is every known value; an item that is mostly
+    such numbers is not shown (the plan's checks tell the code what to measure for it)."""
+    cases = [kv for kv in data.get("known_values") or [] if isinstance(kv, dict)]
+    given = " ".join([str(data.get("question") or ""), str(data.get("scope") or ""), *(str(kv.get("case") or "") for kv in cases)])
+    answers = {round(abs(float(n)) * by, 12) for kv in cases for n in _ANY_NUMBER.findall(str(kv.get("value"))) for by in (1, 100)}
+    known = {abs(float(n)) for n in _ANY_NUMBER.findall(given)} | set(range(10))  # "part 2", "at most 6"
+
+    def stays(number: str) -> bool:
+        size = abs(float(number))
+        return size in known and round(size, 12) not in answers
+
+    def shown(text: Any) -> str:
+        """The text without the numbers left out; ``""`` when it is mostly those."""
+        out = _ANY_NUMBER.sub(lambda m: m.group(0) if stays(m.group(0)) else _LEFT_OUT, " ".join(str(text or "").split()))
+        return out if out.count(_LEFT_OUT) <= _LEFT_OUT_MOST else ""
+
+    items = [i for i in (data.get("success") if isinstance(data.get("success"), list) else []) if isinstance(i, dict)]
+    said = ("; shown as: ".join(t for t in (shown(i.get("condition")), shown(i.get("verify"))) if t) for i in items)
+    return [t for t in said if t]
+
+
 def study_text(data: dict[str, Any], scrub: Any = None) -> str:
-    """What the commission fixes about how the study is done, for a request that writes or reads its code: the scope, and
-    the setting each known value holds at, without the value. The question alone names the parts of a study and gives
+    """What the commission fixes about how the study is done, for a request that writes or reads its code: the scope, the
+    setting each known value holds at, without the value, and what the study must show in the end (a comparison over all
+    parts that only a success item asks for was computed by no code). The question alone names the parts of a study and gives
     none of their values: code written from it and a plan that left one out had to assume it. ``scrub(text)`` takes the
     answers of the plan's checks out of the scope; a setting a known value holds at is never one."""
     scope = str(data.get("scope") or "").strip()
@@ -339,6 +371,10 @@ def study_text(data: dict[str, Any], scrub: Any = None) -> str:
     if known:
         lines += ["", "The settings of the numbers FI checks the code against (FI keeps the numbers themselves):",
                   *(f"- {kv.get('name')}: {' '.join(str(kv['case']).split())}" for kv in known)]
+    if asked := shown_at_the_end(data):
+        lines += ["", "What the study must show in the end (the code works out and saves every result this needs; FI draws the "
+                  "plan's figures, prints the tables and writes the text):",
+                  *(f"- {scrub(a) if callable(scrub) else a}" for a in asked)]
     return "\n".join(lines)
 
 

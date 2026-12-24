@@ -577,8 +577,11 @@ def _argument_for(fn: ast.AST, call: ast.Call, tainted: set[str], *, skip_self: 
             if _reads(arg, tainted):
                 out.append("*")
             continue
-        if i < len(positional) and _reads(arg, tainted):
-            out.append(positional[i])
+        if _reads(arg, tainted):
+            if i < len(positional):
+                out.append(positional[i])
+            elif getattr(fn, "args", None) is not None and fn.args.vararg:
+                out.append(fn.args.vararg.arg)  # ``def rng_of(*key)``: the seed is one of ``key``
     for kw in call.keywords:
         if kw.arg is None:
             if isinstance(kw.value, ast.Dict):
@@ -631,7 +634,7 @@ class _Follower:
             if kind == 0:
                 assert isinstance(node, ast.Call)
                 if any(_reads(a, tainted) for a in [*node.args, *(k.value for k in node.keywords)]):
-                    self._call(mod, node, tainted, flow, depth)
+                    self._call(mod, node, tainted, flow, depth, fn)
             else:
                 self._assign(node, tainted, flow)
         if ever_read and not flow.reaches and not flow.unsure and param not in tainted:
@@ -665,7 +668,22 @@ class _Follower:
                     # Kept on an object (``self.seed = seed``): FI does not follow attributes.
                     flow.unsure.append(f"{ast.unparse(target)} (line {node.lineno})")
 
-    def _call(self, mod: _Module, call: ast.Call, tainted: set[str], flow: _Flow, depth: int) -> None:
+    def _picked_from(self, mod: _Module, fn: ast.AST, func: ast.AST) -> list[ast.AST]:
+        """The entries ``func`` picks one of: ``runs[kind]`` or ``runs.get(kind)`` where ``runs`` is a dict written out in
+        ``fn`` or in the module (or on the spot). Empty when it is no such pick, or the dict is not written out once."""
+        if isinstance(func, ast.Subscript):
+            table: ast.AST | None = func.value
+        elif isinstance(func, ast.Call) and isinstance(func.func, ast.Attribute) and func.func.attr == "get":
+            table = func.func.value
+        else:
+            return []
+        if isinstance(table, ast.Name):
+            written = [n.value for n in _own_nodes(fn) if isinstance(n, ast.Assign)
+                       and any(isinstance(t, ast.Name) and t.id == table.id for t in n.targets)]
+            table = written[0] if len(written) == 1 else None if written else mod.bound.get(table.id)
+        return [v for v in table.values] if isinstance(table, ast.Dict) and None not in table.keys else []
+
+    def _call(self, mod: _Module, call: ast.Call, tainted: set[str], flow: _Flow, depth: int, fn: ast.AST) -> None:
         name = _call_name(call)
         if _is_seeder(call):
             # The seed reaches the generator only through what is not multiplied away (``seed * 0 + 5`` seeds it with 5).
@@ -683,7 +701,14 @@ class _Follower:
         if kind == "def":
             self._into(target, call, tainted, flow, depth)
             return
-        if name in _NEUTRAL or (kind == "?" and name in ("", "format")):
+        picked = self._picked_from(mod, fn, call.func)
+        for entry in picked:  # the trial's function is picked by a setting: the seed is followed into each of them
+            kind, target = self.code.resolve(mod, entry)
+            if kind == "def":
+                self._into(target, call, tainted, flow, depth)
+            else:
+                flow.unsure.append(f"{ast.unparse(entry)} (line {call.lineno})")
+        if picked or name in _NEUTRAL or (kind == "?" and name == "format"):
             return
         flow.unsure.append(f"{ast.unparse(call.func)} (line {call.lineno})")
 

@@ -440,6 +440,8 @@ def how_words(entry: dict[str, Any]) -> str:
         # every candidate, judged (m) or left out for no recorded error: one total for one group, as the left-out words
         # count them; the judged ones are said "judged" where they are counted (unselected_words)
         total = int(entry.get("m") or 0) + len(entry.get("unrecorded") or [])
+        if total == 1:
+            return "one candidate, no selection; 95% interval of its own value"
         return (f"the candidate picked on a separate sample (`{entry.get('select_by')}`), 95% interval of its own value; "
                 f"{total} candidates" + (f"; {unselected}" if unselected else "")
                 + (f"; {higher}" if higher else "") + tail)

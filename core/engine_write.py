@@ -43,6 +43,7 @@ from .engine_base import (  # noqa: F401
 
 from . import asked_results as _asked_results
 from . import asked_tables as _asked_tables
+from . import file_tables as _file_tables
 from . import named_works as _named_works
 from . import quality_pointer as _quality_pointer
 from . import refuted_sentences as _refuted
@@ -399,7 +400,7 @@ class WriteStageMixin:
             asked = []
         sheet = _paper_values.writer_block(rec, asked)
         if sheet:
-            sheet = f"{sheet}{_asked_tables.writer_note(rec, self._protocol_block(state))}"
+            sheet = f"{sheet}{_asked_tables.writer_note(rec, self._protocol_block(state))}{_file_tables.writer_note(self.quest_root)}"
         self._sheet_given = bool(sheet)
         if not sheet:
             self._log.info("[write] this study has no per-setting trial record, so FI fills in no result number and the "
@@ -488,6 +489,57 @@ class WriteStageMixin:
             except OSError:
                 pass
 
+    async def _ask_file_tables(self, state: QuestState) -> None:
+        """The tables a commission asks for that the study's own code found and wrote to its files (core/file_tables.py): one
+        call says which rows and columns make them, a second puts right what FI could not use, and FI prints the cells. Kept
+        in the quest and asked again only when the files changed. Never raises: the paper then has no such table and the
+        quality report says so."""
+        try:
+            commission = self._commission_data() if self._commissioned() else {}
+            found = _file_tables.sheets(self.quest_root) if _file_tables.asked(commission) else []
+            if not found:
+                ran = bool(_file_tables.asked(commission)) and (self.quest_root / _file_tables.WRITTEN).is_file()
+                _file_tables.keep(self.quest_root, "", [], ["any list it asks for that FI does not make from its own record: the "
+                                                            "study's code left no result table FI can read"] if ran else [])
+                return
+            protocol = self._protocol_block(state)
+            of = _file_tables.sha(found)
+            if _file_tables.kept(self.quest_root).get("of") == of:
+                return
+            _file_tables.keep(self.quest_root, "", [], [])  # an answer about other files is never printed
+            rec = self._paper_records(state)
+            made = _asked_tables.tables(rec, protocol)[0] if rec is not None else []
+            words = json.dumps(commission, ensure_ascii=False, default=str)
+            self._log.info("[write] looking in the study's %d result table(s) for what the commission asks to be listed", len(found))
+            best: tuple[list[str], list[str]] | None = None
+            wrong: list[str] = []
+            before = ""
+            for _turn in range(2):
+                r = _file_tables.request(found, commission, protocol, made, wrong, before)
+                reply = await self._chat(self._prompts["file_tables"].substitute(
+                    max_rows=r["max_rows"], max_columns=r["max_columns"], max_tables=r["max_tables"], asked_block=r["asked_block"],
+                    made_block=r["made_block"], plan_block=r["plan_block"], files_block=r["files_block"],
+                    again_block=r["again_block"]), node="write.tables")
+                before = reply.strip()
+                data = _parse_json_lenient(reply)
+                answer = _file_tables.parse_reply(data)
+                texts, wrong = _file_tables.made(answer, found, protocol, words)
+                if not (isinstance(data, dict) and {"tables", "not_found"} & set(data)):
+                    wrong = ["the answer could not be read as one JSON object with `tables` and `not_found`"]
+                if best is None or len(texts) >= len(best[0]):
+                    best = texts, [*_file_tables.missing(answer), *wrong]
+                if not wrong:
+                    break
+            _file_tables.keep(self.quest_root, of, *best)
+            self._log.info("[write] %d table(s) made from the study's files; %d asked for and not made", len(best[0]), len(best[1]))
+        except Exception as e:  # noqa: BLE001 -- the paper is written without them
+            self._log.warning("[write] the tables the commission asks for could not be looked for in the study's files (%s: %s)",
+                              type(e).__name__, str(e)[:200])
+            try:
+                _file_tables.keep(self.quest_root, "", [], ["FI could not look for them in the study's files"])
+            except OSError:
+                pass
+
     def _write_asked_results(self, state: QuestState) -> None:
         """Save (or take away, when FI holds a value for none of them) the text of the table of the results the topic asks
         for, from the same list and keys the writer is given (:meth:`_values_sheet`). Never raises: the paper then has no
@@ -504,6 +556,7 @@ class WriteStageMixin:
                 text = _asked_results.joined([*made, rest])
             else:
                 text = _asked_results.table(rec, asked, protocol, list(_topic_req.compared_axes(req, {}, protocol)))
+            text = _asked_results.joined([text, *_file_tables.tables(self.quest_root)])
             _asked_tables.keep(self.quest_root, sorted(shown), not_made)
             for why in not_made:
                 self._log.warning("[write] a table the plan declares is not made: %s", why)
@@ -778,6 +831,7 @@ class WriteStageMixin:
         # row ran at now, from FI's record of the pass at the best design, before the tables, values and captions read it.
         _optimise.stamp_stored(self.quest_root, self._protocol_block(state), state.get("design"), self._log)
         await self._check_code_project()
+        await self._ask_file_tables(state)
         # A rewrite reads the paper on disk: what the page check moved to the supplement comes back first, so the writer
         # is given its own Limitations paragraphs and FI's parts as they were, and the next review decides again.
         earlier = _rerun_from.in_quest(state.get("paper_md"), self.quest_root)
@@ -1907,6 +1961,7 @@ class WriteStageMixin:
             places = _refuted.plan(keyed, end, claims, _same_statement)
             if not places:
                 return {}
+            heads = _refuted.headings(keyed, end, len(places))
             try:
                 tables = _results_by_setting.claim_note(self.quest_root, self._protocol_block(state), self._judged_checks())
             except Exception as e:  # noqa: BLE001 -- evidence FI cannot read is left out, never a reason to stop
@@ -1915,7 +1970,7 @@ class WriteStageMixin:
                 tables = ""
             prompt = self._prompts["write_correct"].substitute(
                 topic=state.get("topic") or self.config.topic,
-                claims_block=_refuted.claims_block(claims, places), passages_block=_refuted.passages_block(places),
+                claims_block=_refuted.claims_block(claims, places), passages_block=_refuted.passages_block([*places, *heads]),
                 evidence_block=(tables.strip()[:20000] or "(none)"))
             self._log.info("[claim_check] correcting %d sentence(s) the study's results contradict, in %d place(s)",
                            len(claims), len(places))
@@ -1938,6 +1993,17 @@ class WriteStageMixin:
             outcome: dict[int, dict[str, Any]] = {
                 p.id: {"before": p.text, "proposed": "", "outcome": "left as it was (the model gave no correction)",
                        "second_reading": ""} for p in places}
+            new_heads: dict[str, str] = {}  # a heading's line -> its corrected words
+            for p in heads:
+                new = given.pop(p.id, "").strip().lstrip("# ")
+                if not new or " ".join(new.split()) == p.text:
+                    continue
+                problem = _refuted.heading_problem(p.text, new, numbers)
+                new = " ".join(new.split())
+                outcome[p.id] = {"before": p.text, "proposed": new, "second_reading": "",
+                                 "outcome": f"not used: {problem}" if problem else "corrected (a heading)"}
+                if not problem:
+                    new_heads[_refuted.heading_line(keyed, p)] = new
             for ident, new in given.items():
                 p = by_id.get(ident)
                 as_given, new = new, " ".join(new.split())
@@ -1961,7 +2027,7 @@ class WriteStageMixin:
                 return {}
             corrected = paper_patch.apply_edits(
                 keyed, end, [paper_patch.Edit(by_id[i].text, changed[i]) for i in sorted(kept)])
-            corrected_text = self._render_paper_facts(corrected.text, state)
+            corrected_text = self._render_paper_facts(_refuted.with_headings(corrected.text, new_heads), state)
             corrected_bytes = as_bytes(corrected_text)
             path.write_bytes(corrected_bytes)
             _receipts.carry_over(self.quest_root, "citation_check", "paper", raw, corrected_bytes,
@@ -1991,9 +2057,13 @@ class WriteStageMixin:
                 self._restore_files(snapshot)  # every correction went back: the paper and its records are as they were
                 out, final_text = {"claim_grounding": grounding, "claim_check_failed": ""}, text
             elif put_back:
+                for h in heads:  # a heading over a sentence that went back goes back with it
+                    if any(_refuted.stands_over(keyed, h, by_id[i]) for i in put_back) \
+                            and new_heads.pop(_refuted.heading_line(keyed, h), None) is not None:
+                        outcome[h.id]["outcome"] = "put back as it was (a sentence under it was put back)"
                 kept_text = paper_patch.apply_edits(
                     keyed, end, [paper_patch.Edit(by_id[i].text, changed[i]) for i in sorted(final)])
-                final_text = self._render_paper_facts(kept_text.text, state)
+                final_text = self._render_paper_facts(_refuted.with_headings(kept_text.text, new_heads), state)
                 final_bytes = as_bytes(final_text)
                 path.write_bytes(final_bytes)
                 gone = [changed[i] for i in put_back]

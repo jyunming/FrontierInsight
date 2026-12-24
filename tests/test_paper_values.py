@@ -1131,7 +1131,7 @@ def test_where_a_largest_is_and_a_single_candidate_read_as_before() -> None:
     where = pv.resolve("{{v:peak_yield @ temperature=each, material=all | argmax}}", rec)
     assert where.text == ("at temperature = 300, material = B (the largest of 4 candidates judged together over the settings; "
                           "picked on the same data)"), where.text
-    assert pv.resolve("{{v:peak_yield @ temperature=300, material=A}}", rec).text == "at least 0.4934 (one candidate; measured 0.5000)"
+    assert pv.resolve("{{v:peak_yield @ temperature=300, material=A}}", rec).text == "0.5000 (95% CI 0.4922 to 0.5078)"
     assert pv.resolve("{{v:peak_yield @ temperature=each, material=all | range}}", rec).text == (
         "0.5771 to 0.5921 (at least, in each setting)")
 
@@ -1188,7 +1188,7 @@ def test_the_point_says_its_own_design_and_the_words_after_it_speak_of_the_other
     assert plain.text == pv.resolve(key, _materials_records()).text, plain.text
     # a printed tie names no candidate, so the words after the value stay as they were
     assert pv.resolve("{{v:peak_yield @ temperature=300, material=A}}", _materials_records(design=design)).text == (
-        "at least 0.4934 (one candidate; measured 0.5000), at the starting design")
+        "0.5000 (95% CI 0.4922 to 0.5078), at the starting design")
 
 
 def test_the_point_is_printed_alike_by_every_reader() -> None:
@@ -1952,6 +1952,29 @@ def test_a_trial_that_does_not_measure_a_result_is_not_one_that_gave_none():
     some = _reaching(values, {"Not measured.": 4, "no crossing up to 5": 2})
     assert pv.resolve("limit:mean_ci @ dose=1", some).text.endswith("; 4 of 6 trials gave a value)")
     assert f'`"{pv.NOT_MEASURED}"`' in eb._SPLIT_PROTOCOL  # the reason FI reads is the one the code writer is told
+
+
+def test_a_value_of_the_one_setting_where_it_is_defined_counts_no_others():
+    """An abstract read "at 104 (2 of 226 settings gave a value)" for an edge that only one place in a scan can have."""
+    nan = float("nan")
+
+    def scan(why):
+        cells = [_own_settings({"edge": [104.5 if d in (3, 4) else nan]}, dose=d) for d in range(1, 7)]
+        for c in cells:
+            if c["cell"]["dose"] not in (3, 4) and why:
+                c["metrics"]["edge"]["why_missing"] = {why: 1}
+        return pv.resolve("edge @ dose=all", pv.from_cells(cells, None)).text
+    assert scan("no edge between this dose and the next") == "104.5"
+    assert "2 of 6 settings" in scan(""), "a missing value nobody explains is still counted"
+
+
+def test_a_result_that_is_whole_at_every_setting_is_printed_as_the_tables_print_it():
+    """A paper said "5.000 placements were tested" and "10.00 of 145.0" beside a table that says 5, 10 and 145."""
+    def text(values, key="tried @ dose=1"):
+        return pv.resolve(key, pv.from_cells([_own_settings({"tried": v}, dose=d) for d, v in enumerate(values, 1)], None)).text
+    assert text([[5.0], [10.0], [145.0]]) == "5" and text([[5.0], [10.0], [145.0]], "tried @ dose=3") == "145"
+    assert text([[5.0], [10.0], [145.5]]) == "5.000", "one value between whole numbers: a measurement"
+    assert text([[5.0, 6.0], [10.0, 10.0], [145.0, 145.0]], "tried @ dose=2") == "10.00", "its runs differ: a mean may not be whole"
 
 
 def test_a_bound_the_writer_already_words_is_not_worded_twice():

@@ -452,6 +452,23 @@ def test_bootstrap_records_a_legend_drawn_over_scatter_points(tmp_path) -> None:
     assert layout("clean") == []
 
 
+def test_bootstrap_records_a_legend_drawn_over_shapes_and_not_over_a_band(tmp_path) -> None:
+    """A figure drawn with shapes only (rings, wedges) had its legend across them, and nothing was recorded."""
+    layout = _layout_records(tmp_path, (
+        "import matplotlib.pyplot as plt\n"
+        "from matplotlib.patches import Circle\n"
+        "fig, ax = plt.subplots()\n"
+        "ax.add_patch(Circle((0.5, 0.5), 0.05, fill=False, label='ring')); ax.set_xlim(0, 1); ax.set_ylim(0, 1)\n"
+        "ax.legend(loc='center'); fig.savefig('covered.png')\n"
+        "fig2, ax2 = plt.subplots()\n"
+        "ax2.axvspan(0.0, 0.2, alpha=0.3, label='band'); ax2.plot([0.3, 0.9], [0.1, 0.2]); ax2.set_xlim(0, 1); ax2.set_ylim(0, 1)\n"
+        "ax2.legend(loc='upper left'); fig2.savefig('clean.png')\n"
+    ))
+    (found,) = layout("covered")
+    assert found["check"] == "legend_over_data" and found["line_px"] > 0
+    assert layout("clean") == []
+
+
 def test_bootstrap_records_tick_labels_that_run_into_each_other(tmp_path) -> None:
     """Long x tick labels on a small figure, each wider than its tick spacing:
     neighbours are drawn over each other. The old code measured only titles and

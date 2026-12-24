@@ -674,7 +674,32 @@ def test_a_mid_sentence_object_citation_in_a_sentence_with_a_result_stays_and_sa
     out = _drop_citation_run(paper, "drop_citation", own=cs.OwnNumbers(["22"]))
     assert "22 grams" in out.paper and "[3]" not in out.paper
     row = next(r for r in out.rows if r.label == "3")
-    assert "nothing after it" in row.note
+    assert "earlier work" in row.note
+    assert "above the value of earlier work, so it is larger" in out.paper
+
+
+def test_a_sentence_that_names_its_own_two_does_not_point_back_at_the_one_before() -> None:
+    """A delivered paper read "Neither [10] nor varies the form": its sentence was about a source that does not show it and
+    was to go, but the next one, "Neither [9] nor [11] mixes forms", was taken to refer back to it."""
+    paper = _PROOF + "Neither [2] nor [3] varies the form. Neither [2] nor a later proof mixes forms. Next point.\n"
+    out = _drop_citation_run(paper, "drop_citation")
+    assert "nor varies" not in out.paper and "varies the form" not in out.paper
+    assert "Neither [2] nor a later proof mixes forms. Next point." in out.paper
+
+
+def test_a_sentence_that_only_joins_two_things_said_of_the_one_before_still_points_back() -> None:
+    paper = "The rule is in [3]. Both were run and gave the same. Next.\n"
+    site = cs.find_sites(paper)[0]
+    assert cs.referrer_end(paper, site)[0] > site.end
+    own = paper.replace("Both were run and gave the same", "None of [2] or [3] mixes forms")
+    assert cs.referrer_end(own, cs.find_sites(own)[0]) == (site.end, "")
+
+
+def test_a_hanging_word_is_given_something_to_stand_on() -> None:
+    assert cs.standing_in("A rounding of the model of [3], with load 0.3.", {"3"}) == "A rounding of the model of earlier work, with load 0.3."
+    assert cs.standing_in("[2] and [3] show it.", {"3"}) == "[2] show it."
+    assert cs.standing_in("None of [3], [2] or [5] shows it.", {"3"}) == "None of [2] or [5] shows it."
+    assert cs.standing_in("The relations of [2, 3] hold [3].", {"3"}) == "The relations of [2] hold."
 
 
 def test_a_citation_after_a_complete_clause_keeps_its_sentence() -> None:

@@ -1910,6 +1910,8 @@ class RunChecksMixin:
         def keep_timed(*probes: _estimate.Probe) -> None:
             for p in probes:
                 cached[_estimate.probe_key(p.cell, runs)] = p
+            if len(probes) == 1 and (line := _estimate.timed_line(probes[0], len(cached))):
+                self._progress(f"[execute] {line}")  # type: ignore[attr-defined]
             _estimate.keep_timed(self.quest_root, cached, **timed_on)  # type: ignore[attr-defined]
 
         prior = _estimate.read_record(self.quest_root)  # type: ignore[attr-defined]
@@ -1990,10 +1992,13 @@ class RunChecksMixin:
             if not _round and (before := _estimate.timed_before(self.quest_root, limit_s, **timed_on)):  # type: ignore[attr-defined]
                 cached.update(before)
                 self._log.info("[execute] %d setting(s) timed before are used again %s", len(before), _compared)  # type: ignore[attr-defined]
+            left_s = max(0.0, budget_s - self._pilot_spent)
+            self._progress("[execute] Trying a few settings first, to see how long the study will take "  # type: ignore[attr-defined]
+                           f"(at most {_estimate.plain_duration(left_s)})")
             probes, why = await _estimate.measure(
                 self.executor, python, self.quest_root, runner.simulate.relative_to(self.quest_root).as_posix(), grid,  # type: ignore[attr-defined]
                 runs=runs, deterministic=runner.deterministic, limit_s=limit_s,
-                budget_s=max(0.0, budget_s - self._pilot_spent), env=env,
+                budget_s=left_s, env=env,
                 thresholds=thresholds, cached=cached, in_each_run=inside, keep=keep_timed)
             if probes is None:
                 # A setting that fails when timed is a setting the simulation fails at: the same repair as a failed run, naming

@@ -103,6 +103,21 @@ async def test_outputs_come_back_by_fis_list_and_a_traceback_names_the_quests_fi
     assert all(f"needs/forged{i}.json" in said for i in range(8)) and "code/stray.py" in said and "paper/paper.md" in said, said
 
 
+async def test_a_file_a_finished_run_wrote_again_as_it_was_is_one_it_wrote(tmp_path: Path) -> None:
+    """An analysis crashed after its result files; the repaired one wrote the same files whole, and FI's list of what the
+    finished run left held only the ones whose content had changed: the tables read from that list were never found."""
+    from core import outside_run
+
+    root = _quest(tmp_path)
+    script = ("import pathlib, sys; p = pathlib.Path('data/results'); p.mkdir(parents=True, exist_ok=True)\n"
+              "(p / 'found.csv').write_text('a,b\\n1,2\\n')\nif len(sys.argv) > 1: sys.exit(1)\n(p / 'last.csv').write_text('c\\n3\\n')\n")
+    box = OutsideExecutor(_Real(), root, base=tmp_path / "s", log=logging.getLogger("t-outside"))
+    assert (await box.execute([sys.executable, "-c", script, "crash"], cwd=root, timeout_s=60)).returncode == 1
+    assert (root / "data/results/found.csv").exists() and not outside_run.finished_files(root)
+    assert (await box.execute([sys.executable, "-c", script], cwd=root, timeout_s=60)).returncode == 0
+    assert {"data/results/found.csv", "data/results/last.csv"} <= set(outside_run.finished_files(root))
+
+
 def test_a_path_named_on_the_command_line_or_in_the_environment_is_found(tmp_path: Path) -> None:
     root = _quest(tmp_path)
     (root / ".fi" / "trials").mkdir()

@@ -111,3 +111,30 @@ def test_partial_is_a_pass_for_stop_and_repair_and_a_gap_for_the_record() -> Non
     full = {**reported, "checks": [{**reported["checks"][0], "mc": {**record, "verdict": "pass"}}]}
     (k,) = oracle_check.judged([oracle], full)
     assert oracle_check.partial_checks([k]) == []
+
+
+ORDER_SIM = '''
+def run_trial(cell, trial_id, seed):
+    # a fourth-order scheme on random cases: in one of them the leading error almost cancels
+    return {{"order": {order} + (-0.9 if trial_id == 7 else 0.1 * (trial_id % 3 - 1))}}
+'''
+
+
+def _order(tmp_path: Path, order: float) -> dict[str, Any]:
+    (tmp_path / "code").mkdir(parents=True)
+    (tmp_path / "code" / "simulate.py").write_text(ORDER_SIM.format(order=order), encoding="utf-8")
+    rule = {"name": "order", "kind": "convergence_rate", "per_trial": True, "expected": 4.0, "tolerance": 0.6,
+            "case": {"n": 1}, "measure": "order", "check": "the observed order of the scheme"}
+    (check,), _problems, _ = asyncio.run(trial_runner.measure_oracles(
+        SharedInterpreterExecutor(python_version="3.11"), sys.executable, tmp_path, "code/simulate.py", [rule],
+        timeout_s=60, mean_names=frozenset(), most_trials=100))
+    return check
+
+
+def test_an_observed_order_is_read_on_the_average_whatever_the_plan_says(tmp_path: Path) -> None:
+    """Fails on the old code: the one case whose leading error cancels decided, and a correct scheme was called wrong."""
+    good, bad = _order(tmp_path / "good", 4.0), _order(tmp_path / "bad", 1.0)
+    assert good["mc"]["read_as"] == "mean" and good["mc"]["verdict"] == "pass", good["mc"]
+    assert bad["mc"]["verdict"] == "fail", "a scheme of a lower order still fails"
+    protocol = {"oracles": [{"name": "order", "kind": "convergence_rate", "case": {"n": 1}, "measure": "order", "expected": 4.0}]}
+    assert mc.unsaid_reading(protocol) == [], "the plan is not asked what the kind already says"

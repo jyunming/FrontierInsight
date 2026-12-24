@@ -143,6 +143,35 @@ def test_marks_set_on_some_points_of_a_curve_are_not_counted_as_curves(tmp_path:
     assert both["axes"][0]["unlabelled_curves"] == {"count": 2, "drawn": 4}
 
 
+def test_a_stroke_that_ties_two_named_marks_is_no_curve(tmp_path: Path) -> None:
+    """Rows of "before" and "after" marks, each pair tied by a grey stroke: the caption said the legend names no curve."""
+    from core.engine import _figure_caption_text
+    before, after = _line("before", "None", "o", [1.0, 2.0, 3.0]), _line("after", "None", "D", [1.0, 2.0, 3.0])
+    before["x"], after["x"] = [10.0, 20.0, 30.0], [15.0, 25.0, 35.0]
+    ties = [{**_line(f"_child{i}", "-", "None", [y, y]), "x": [x, x + 5.0]} for i, (y, x) in enumerate(zip([1.0, 2.0, 3.0], [10.0, 20.0, 30.0]))]
+    stray = {**_line("_child9", "-", "None", [1.0, 3.0]), "x": [10.0, 99.0]}
+    series = [{"label": n, "min": 1, "max": 3, "shows": "yes"} for n in ("before", "after")]
+    for more, count in ((ties, None), ([*ties, stray], {"count": 1, "drawn": 1})):
+        (tmp_path / "pairs.json").write_text(json.dumps({"file": "pairs.png", "axes": [
+            {"title": "", "xlabel": "x", "ylabel": "y", "place": [0.1, 0.1, 0.8, 0.8], "series": series}]}), encoding="utf-8")
+        (tmp_path / "pairs.seed0.json").write_text(json.dumps({"file": "pairs.png", "axes": [
+            {"title": "", "legend": True, "lines": [before, after, *more]}]}), encoding="utf-8")
+        record = _read_figure_records(tmp_path, ["pairs.png"])["pairs.png"]
+        assert record["axes"][0].get("unlabelled_curves") == count
+    assert "legend" not in _figure_caption_text("pairs.png", record, n_seeds=None)
+
+
+def test_points_that_are_bounds_are_said_when_no_legend_says_it(tmp_path: Path) -> None:
+    """A table gave the largest value found and the figure beside it its lower bound; nothing told the two apart."""
+    from core.engine import _figure_caption_text
+    panel = {"title": "", "xlabel": "mixer", "ylabel": "yield", "place": [0.1, 0.1, 0.8, 0.8], "legend_box": None,
+             "series": [{"label": "yield (at least)", "min": 1, "max": 3, "shows": "yes"}]}
+    said = _figure_caption_text("best.png", {"axes": [panel]}, n_seeds=None)
+    assert 'Each point drawn is a bound ("at least"): the largest value found, less its margin of error.' in said
+    named = {**panel, "legend_box": {"x0": 0.1, "y0": 0.1, "x1": 0.3, "y1": 0.2}}
+    assert "bound" not in _figure_caption_text("best.png", {"axes": [named]}, n_seeds=None)
+
+
 def test_curves_the_legend_does_not_name_are_counted_and_the_caption_says_so(tmp_path: Path) -> None:
     from core.engine import _figure_caption_text
     record = _curve_records(tmp_path, 5)["sweep.png"]

@@ -368,3 +368,78 @@ def test_the_record_names_what_became_of_every_place(tmp_path: Path) -> None:
     assert [p["outcome"][:8] for p in record["places"]] == ["put back", "put back"]  # one statement: every place goes back
     assert record["places"][0]["before"] == STRONG and record["places"][0]["proposed"] == FIXED
     assert record["places"][1]["second_reading"] == "scope"
+
+
+HEADED = PAPER.replace("## Results\n", "## Results\n### The two-material fin is always the better one\n").replace(
+    "## Conclusion\n", "### Mesh and error\nThe mesh was fine.\n\n## Conclusion\n")
+
+
+def test_a_heading_that_says_what_the_claim_says_is_corrected_with_the_sentences(tmp_path: Path) -> None:
+    """The sentences were corrected ("not established") and the heading over them still stated the finding."""
+    better = "The two-material fin is better at some settings"
+    prompts: list[str] = []
+    eng, path, g1, _calls = _setup(tmp_path, [STRONG_CLAIM()], [], paper=HEADED)
+
+    async def chat(prompt: str, *, node: str | None = None, **_kw: Any) -> str:
+        prompts.append(prompt)
+        return _reply((1, FIXED), (2, CONCL_FIXED), (3, "### " + better), (4, "Mesh and error"))
+
+    eng._chat = chat  # type: ignore[method-assign]
+    _second_reading(eng, path, [])
+    _run(eng, path, g1)
+    text = path.read_text(encoding="utf-8")
+    assert '3. (a heading) "The two-material fin is always the better one"' in prompts[0] and '4. (a heading) "Mesh and error"' in prompts[0]
+    assert f"\n### {better}\n" in text and "always the better" not in text and "\n### Mesh and error\n" in text and FIXED in text
+    places = json.loads((eng.fi_dir / "refuted_sentences.json").read_text(encoding="utf-8"))["places"]
+    assert any(p["proposed"] == better and p["outcome"] == "corrected (a heading)" for p in places)
+
+
+@pytest.mark.parametrize("new", ["The fin is better by 37.5 percent", "Two lines\n\nof text", "It is so [3]", "word " * 60])
+def test_a_heading_that_is_not_one_plain_line_is_not_used(tmp_path: Path, new: str) -> None:
+    eng, path, g1, _calls = _setup(tmp_path, [STRONG_CLAIM()], [_reply((1, FIXED), (2, CONCL_FIXED), (3, new))], paper=HEADED)
+    _second_reading(eng, path, [])
+    _run(eng, path, g1)
+    text = path.read_text(encoding="utf-8")
+    assert FIXED in text and "### The two-material fin is always the better one\n" in text
+
+
+def test_headings_go_back_when_every_sentence_does(tmp_path: Path) -> None:
+    eng, path, g1, _calls = _setup(tmp_path, [STRONG_CLAIM()], [_reply((1, FIXED), (2, CONCL_FIXED), (3, "Better at some settings"))],
+                                   paper=HEADED)
+    _second_reading(eng, path, [_claim(FIXED, FIXED)])
+    _run(eng, path, g1)
+    assert path.read_text(encoding="utf-8") == HEADED
+
+
+def test_a_line_of_code_is_no_heading() -> None:
+    text = "## A\n### One\n```\n### not one\n```\n### Two [4]\n### Twice\n### Twice\n"
+    assert [p.text for p in R.headings(text, len(text), 5)] == ["One"] and R.headings(text, len(text), 5)[0].id == 6
+
+
+def test_only_the_heading_it_was_asked_about_is_changed() -> None:
+    """Another heading with the same words, and the same line in a code block, stay."""
+    text = "## A\n### Summary\nOne.\n#### Summary\n```\n### Summary\n```\n"
+    first = R.headings(text, len(text), 0)[0]
+    assert R.with_headings(text, {R.heading_line(text, first): "Some"}) == text.replace("### Summary\nOne", "### Some\nOne")
+
+
+def test_a_heading_over_a_sentence_that_goes_back_goes_back_with_it(tmp_path: Path) -> None:
+    """Two statements are corrected, each under a heading; the second reading puts one back: only the other heading changes."""
+    paper = PAPER.replace("## Abstract\n", "### Which fin is always better\n").replace("## Results\n", "## Results\n### Stable for every airflow\n")
+    two = _claim("The sink stays stable for every airflow", STRONG2)
+    eng, path, g1, _calls = _setup(tmp_path, [STRONG_CLAIM(), two], [
+        _reply((1, FIXED), (2, FIXED2), (3, CONCL_FIXED), (4, "Which fin is better"), (5, "Stable for the airflows tested"))], paper=paper)
+    _second_reading(eng, path, [_claim(FIXED2, FIXED2)])
+    _run(eng, path, g1)
+    text = path.read_text(encoding="utf-8")
+    assert FIXED in text and "### Which fin is better\n" in text
+    assert STRONG2 in text and "### Stable for every airflow\n" in text
+    places = json.loads((eng.fi_dir / "refuted_sentences.json").read_text(encoding="utf-8"))["places"]
+    assert any("a sentence under it" in p["outcome"] for p in places)
+
+
+def test_a_heading_stands_over_its_part_past_a_line_of_code() -> None:
+    text = "### One\n```\n### plot\n```\nA.\n### Two\nB.\n### Twice\nC.\n### Twice \nD.\n"
+    one, two = R.headings(text, len(text), 0)  # the two that differ by a space at the end stand twice
+    at = lambda words: R.Place(9, text.index(words), text.index(words) + 2, words, [])  # noqa: E731
+    assert R.stands_over(text, one, at("A.")) and not R.stands_over(text, one, at("B.")) and R.stands_over(text, two, at("B."))

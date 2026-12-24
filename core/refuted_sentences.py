@@ -25,6 +25,8 @@ from . import paper_patch
 
 #: The most places one correction call is given.
 MAX_PLACES = 24
+#: The most headings it is shown beside them.
+MAX_HEADINGS = 24
 _PLACEHOLDER_RE = re.compile(r"\{\{.*?\}\}")
 _NOT_PROSE = ("|", "#", "![", "```", "~~~", "<!--")
 _BLOCK_ONLY_RE = re.compile(r"\{\{[^{}\s]+\}\}")
@@ -102,6 +104,54 @@ def plan(keyed: str, end: int, claims: list[dict[str, Any]], same_statement: Cal
     return places
 
 
+_CODE_BLOCK_RE = re.compile(r"^(```|~~~).*?^\1", re.M | re.S)
+
+
+def _heading_lines(text: str) -> list[re.Match[str]]:
+    """The heading lines (level 3 and below) of ``text`` outside its code blocks; group 1 is the words."""
+    fenced = [m.span() for m in _CODE_BLOCK_RE.finditer(text)]
+    return [m for m in re.finditer(r"^#{3,6}[ \t]+(\S.*?)[ \t]*$", text, re.M)
+            if not any(a <= m.start() < b for a, b in fenced)]
+
+
+def headings(keyed: str, end: int, after: int) -> list[Place]:
+    """The headings inside the paper's sections (level 3 and below) as places with no claim of their own, numbered on from
+    ``after``: a heading often says the finding ("X carries a continuum of states"), and the claim check, which reads
+    sentences, never names it. One that stands twice, or cites a source, is left out."""
+    found = _heading_lines(keyed[:end])
+    lines = [m.group(0).rstrip() for m in found]
+    kept = [m for m in found if lines.count(m.group(0).rstrip()) == 1 and not paper_patch._CITE_RE.search(m.group(1))][:MAX_HEADINGS]
+    return [Place(after + n, m.start(1), m.end(1), m.group(1)) for n, m in enumerate(kept, 1)]
+
+
+def heading_problem(original: str, new: str, untraced: Callable[[str], set[str]]) -> str:
+    """``""`` when ``new`` may stand for the heading ``original``, else why not: a heading is one short line."""
+    if "\n" in new or len(new) > len(original) + 80:
+        return "it is not one short line"
+    return replacement_problem(original, new, untraced)
+
+
+def heading_line(keyed: str, head: Place) -> str:
+    """The whole line of a heading of :func:`headings`: its marks and its words (it stands once in the paper)."""
+    return keyed[keyed.rfind("\n", 0, head.start) + 1:head.end].rstrip()
+
+
+def with_headings(text: str, changed: dict[str, str]) -> str:
+    """``text`` with the words of each heading of ``changed`` (``{its line, :func:`heading_line`: the new words}``) replaced."""
+    for m in reversed(_heading_lines(text)):
+        if (new := changed.get(m.group(0).rstrip())) is not None:
+            text = text[:m.start(1)] + new + text[m.end(1):]
+    return text
+
+
+def stands_over(keyed: str, head: Place, place: Place) -> bool:
+    """Whether ``place`` is in the part of the paper the heading ``head`` opens: no heading of its level or a higher one
+    stands between them."""
+    level = len(re.match(r"#*", heading_line(keyed, head)).group(0))  # type: ignore[union-attr]
+    between = _CODE_BLOCK_RE.sub("", keyed[head.end:place.start])
+    return head.end <= place.start and not re.search(rf"^#{{1,{level}}}[ \t]", between, re.M)
+
+
 def claims_block(claims: list[dict[str, Any]], places: list[Place]) -> str:
     """What the check said about each claim that has a place, for the prompt."""
     lines: list[str] = []
@@ -118,9 +168,10 @@ def claims_block(claims: list[dict[str, Any]], places: list[Place]) -> str:
 
 def passages_block(places: list[Place]) -> str:
     """The passages with their ids, each as a JSON string (its quotes and backslashes already as the reply needs them)."""
-    return "\n".join(f"{p.id}. (claim{'s' if len(p.claims) > 1 else ''} "
-                     f"{', '.join(str(i + 1) for i in p.claims)}) {json.dumps(p.text, ensure_ascii=False)}"
-                     for p in places)
+    def whose(p: Place) -> str:
+        return f"claim{'s' if len(p.claims) > 1 else ''} {', '.join(str(i + 1) for i in p.claims)}" if p.claims else "a heading"
+
+    return "\n".join(f"{p.id}. ({whose(p)}) {json.dumps(p.text, ensure_ascii=False)}" for p in places)
 
 
 def parse_reply(reply: str) -> dict[int, str]:

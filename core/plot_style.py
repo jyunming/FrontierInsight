@@ -358,6 +358,7 @@ try:
         import numpy as _fi_np
         from matplotlib.collections import LineCollection as _FiLineCollection
         from matplotlib.collections import PathCollection as _FiPathCollection
+        from matplotlib.patches import Patch as _FiPatch
         from matplotlib.text import Text as _FiText
         from matplotlib.collections import PolyCollection as _FiPolyCollection
         from matplotlib.figure import Figure as _FiFigure
@@ -443,10 +444,10 @@ try:
             if legend is None:
                 return {}
             handles = getattr(legend, "legend_handles", None) or getattr(legend, "legendHandles", None) or []
-            labelled = {str(a.get_label() or "") for a in artists}
+            labelled = {" ".join(str(a.get_label() or "").split()) for a in artists}
             names = {}
             for handle, text in zip(handles, legend.get_texts()):
-                style, name = _fi_style(handle), text.get_text()
+                style, name = _fi_style(handle), " ".join(text.get_text().split())  # an entry FI set on two lines is one name
                 if style is None or not name or name in labelled:
                     continue
                 for artist in artists:
@@ -953,6 +954,17 @@ try:
                 length = _fi_length_inside(pts[:-1], pts[1:], box) if joined and len(pts) > 1 else 0.0
                 hit = (pts[:, 0] >= box[0]) & (pts[:, 0] <= box[2]) & (pts[:, 1] >= box[1]) & (pts[:, 1] <= box[3])
                 return length, int(hit.sum()) if (marked or len(pts) == 1) else 0
+            if isinstance(artist, _FiPatch):
+                # A shape drawn at places of the data (a circle, a wedge, a bar): its outline. A band or a panel's
+                # background is placed on the axes in one direction at least, and is no data.
+                place = artist.get_transform()
+                if not all(place.contains_branch_seperately(ax.transData)):
+                    return 0.0, 0
+                length = 0.0
+                for ring in artist.get_path().to_polygons(place, closed_only=False):
+                    if len(ring) > 1:
+                        length += _fi_length_inside(ring[:-1], ring[1:], box)
+                return length, 0
             if isinstance(artist, _FiPathCollection):
                 offsets = np.ma.filled(np.ma.asarray(artist.get_offsets(), dtype=float), np.nan)
                 if len(offsets) == 0:
@@ -972,7 +984,7 @@ try:
             inner = (lb.x0 + inset, lb.y0 + inset, lb.x1 - inset, lb.y1 - inset)
             axes_box = ax.get_window_extent(renderer)
             line_px, points = 0.0, 0
-            for artist in list(ax.get_lines()) + list(ax.collections):
+            for artist in list(ax.get_lines()) + list(ax.collections) + list(ax.patches):
                 try:
                     length, count = _fi_under(ax, artist, inner, axes_box)
                 except Exception:
@@ -1203,6 +1215,10 @@ try:
 
         def _fi_recording_savefig(self, fname, *args, **kwargs):
             started = _fi_time.perf_counter()
+            try:
+                _fi_wrap_legends(self)
+            except Exception:
+                pass
             # Read before the crop below rewrites bbox_inches: a tight crop keeps every label.
             cropped = kwargs.get("bbox_inches", _fi_mpl.rcParams["savefig.bbox"]) == "tight"
             # A tight crop keeps an axis label that runs past the canvas edge: the crop is the widened box
@@ -1894,9 +1910,8 @@ _PAPER_SOURCE = '''\
                 made.append(new)
             return [{"panel": index, "to": "below the axes"} for index, _, _ in under], made
 
-        def _fi_wrap(text, lines):
-            # The label on `lines` lines of about equal length, broken at spaces outside
-            # $...$ math; unchanged when it is one word.
+        def _fi_words(text):
+            # The words of a label: broken at spaces outside $...$ math.
             words, word, math = [], "", False
             for ch in text:
                 if ch == "$":
@@ -1909,6 +1924,11 @@ _PAPER_SOURCE = '''\
                     word += ch
             if word:
                 words.append(word)
+            return words
+
+        def _fi_wrap(text, lines):
+            # The label on `lines` lines of about equal length; unchanged when it is one word.
+            words = _fi_words(text)
             if len(words) < 2:
                 return text
             target = len(text) / lines
@@ -1921,6 +1941,35 @@ _PAPER_SOURCE = '''\
                     line = line + " " + word if line else word
             out.append(line)
             return "\\n".join(out)
+
+        def _fi_wrap_legends(fig):
+            # A legend set inside its panel and wider than the panel's share of the figure takes that width from every panel:
+            # the layout makes room for it until the panels are strips. Its entries are set on as many lines as fit. A
+            # legend the script placed beside or under the panel itself is left as it is.
+            for ax in _fi_panels(fig):
+                leg, spec = ax.get_legend(), ax.get_subplotspec()
+                if leg is None or spec is None or not leg.get_visible() or getattr(leg, "_bbox_to_anchor", None) is not None:
+                    continue
+                renderer = fig.canvas.get_renderer()
+                grid = spec.get_gridspec()
+                shares = grid.get_width_ratios() or [1] * grid.ncols
+                room = 0.8 * fig.bbox.width * sum(shares[c] for c in spec.colspan) / (sum(shares) or 1)
+                texts = leg.get_texts()
+                wide = max((t.get_window_extent(renderer).width for t in texts), default=0.0)
+                over = leg.get_window_extent(renderer).width - wide  # the keys and the padding
+                if not wide or wide + over <= room or room - over <= 0.2 * room:
+                    continue
+                for t in texts:
+                    # Filled line by line as wide as measured, on eight lines at most. An entry of the figure already on several
+                    # is set again from its words for the narrower paper copy.
+                    out = []
+                    for word in _fi_words(" ".join(t.get_text().split())):
+                        t.set_text(out[-1] + " " + word if out else word)
+                        if out and (len(out) == 8 or t.get_window_extent(renderer).width <= 0.9 * (room - over)):
+                            out[-1] = t.get_text()
+                        else:
+                            out.append(word)
+                    t.set_text(chr(10).join(out))
 
         def _fi_wrap_labels(fig, panels, renderer):
             # An axis label longer than its axis, or cut by the canvas edge, is set on two
@@ -1974,7 +2023,7 @@ _PAPER_SOURCE = '''\
                     touched = True
             return changed, touched
 
-        def _fi_paper_attempt(fig, mode, stem, outputs):
+        def _fi_paper_attempt(fig, mode, stem, outputs, warned):
             # Draws `fig` (a copy) as the paper copy under one layout, "constrained", or "tight" or "none" when that
             # fails, and saves it to `outputs`. Raises when it cannot.
             p = _FI_PAPER
@@ -2024,6 +2073,10 @@ _PAPER_SOURCE = '''\
             else:
                 drop(titles)
             _fi_paper_text(fig)
+            try:
+                _fi_wrap_legends(fig)  # at the paper's width, before the layout makes room for them
+            except Exception:
+                pass
             joined, own_under = _fi_join_legends_under(fig, panels, under_panels, width, constrained)
             rasterized = _fi_rasterize_big(fig)
             pre_wrapped = []
@@ -2141,6 +2194,9 @@ _PAPER_SOURCE = '''\
             # The crop is passed as the box itself: savefig's own "tight" would leave out the same label.
             crop = _fi_mpl.transforms.Bbox.from_extents(box.x0 - pad, box.y0 - pad, box.x1 + pad, box.y1 + pad)
             kw = {"bbox_inches": crop if tight else None, "pad_inches": 0 if tight else pad, "dpi": p["dpi"]}
+            # Only the layout the copy is saved with counts: a long legend just set under its panel leaves the panels no height
+            # until the canvas has grown by it.
+            del warned[:]
             with _fi_mpl.rc_context({"pdf.fonttype": 42, "savefig.bbox": "standard"}):
                 _fi_savefig(fig, outputs[0], format="pdf", **kw)
                 _fi_savefig(fig, outputs[1], format="png", **kw)
@@ -2183,7 +2239,7 @@ _PAPER_SOURCE = '''\
                     # with none left the figure is placed from its PNG.
                     with _fi_warnings.catch_warnings(record=True) as caught:
                         _fi_warnings.simplefilter("always")
-                        info = _fi_paper_attempt(make(), mode, stem, outputs)
+                        info = _fi_paper_attempt(make(), mode, stem, outputs, caught)
                     if any("collapsed" in str(w.message) for w in caught):
                         raise ValueError("the layout collapsed the panels")
                 except Exception as exc:

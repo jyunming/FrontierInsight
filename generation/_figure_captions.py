@@ -42,11 +42,19 @@ def without_number(caption: str) -> str:
 
 
 _CAPTION_NUMBER_RE = re.compile(r"^\s*(?:\*\*|\*|__|_)?\s*(?:figure|fig\.?)\s*(\d+)", re.IGNORECASE)
-# "Figure 3", "Fig. 3", "Figures 2 and 3", "Figs. 2-4": a reference in the text, with every number it names.
+# "Figure 3", "Fig. 3", "Figures 2 and 3", "Figs. 2-4", "Figures 2, 3, and 5": a reference in the text, with every number
+# it names. Of several figures ("Figures", "Figs.") each may have an aside after it: "Figures 2 (left) and 3 (right)".
+_ASIDE = r"(?:\s*\([^()\n]{1,120}\))?"
+_JOINED = r"\s*(?:,\s*(?:and|&|or)|,|and|&|or|–|—|-|to)\s*\d+[a-z]?"
+# After a single "Figure" a comma joins figures only in a list that ends on "and N" ("Figure 2, 3, and 5"): "In Figure 2, 3 of
+# the runs ..." names one figure.
+_JOINED_TO_ONE = r"(?:(?:\s*,\s*\d+[a-z]?)+\s*,?\s*(?:and|&|or)|\s*(?:and|&|or|–|—|-|to))\s*\d+[a-z]?"
 _REFERENCE_RE = re.compile(
     # Not a path or a file name: "figures/figure3.png" is a link, and renumbering it broke the image.
-    r"(?<![/\\\w.-])(?P<word>Figures?|Figs?\.?)(?P<gap>\s*)"
-    r"(?P<nums>\d+[a-z]?(?:\s*(?:,|and|&|–|—|-|to)\s*\d+[a-z]?)*)(?![\w.]*\.[A-Za-z])",
+    r"(?<![/\\\w.-])(?:(?P<words>Figures|Figs\.?)(?P<space>\s*)"
+    rf"(?P<several>\d+[a-z]?(?:{_ASIDE}{_JOINED})*)"
+    r"|(?P<word>Figure|Fig\.?)(?P<gap>\s*)"
+    rf"(?P<nums>\d+[a-z]?(?:{_JOINED_TO_ONE})*))(?![\w.]*\.[A-Za-z])",
     re.IGNORECASE,
 )
 # A figure of a cited work, in the paper's own citation form (a numbered source "[4]" or a web page "[W2]"), is not one of
@@ -97,8 +105,9 @@ def _figure_order(lines: list[str]) -> dict[int, int] | None:
     return {n: i + 1 for i, n in enumerate(numbers)}
 
 
-# A reference's numbers that are a range ("2-4", "8 to 11"): it names every figure from the first to the last.
-_SPAN_RE = re.compile(r"(\d+)(\s*[–—-]\s*|\s+to\s+)(\d+)")
+# The parts of a reference's numbers: an aside ("(left)"), a range ("2-4", "8 to 11": it names every figure from the first
+# to the last), a number.
+_PART_RE = re.compile(r"(?P<aside>\([^()]*\))|(?P<first>\d+)(?P<to>\s*[–—-]\s*|\s+to\s+)(?P<last>\d+)|(?P<one>\d+)")
 
 
 # Text no figure reference is read in: FI's marks (``{{...}}``) and HTML comments, whose keys name a figure by its file
@@ -116,30 +125,38 @@ def numbers_named(text: str) -> set[int]:
     for m in _REFERENCE_RE.finditer(_NOT_REFERENCE_RE.sub(" ", text)):
         if _of_a_cited_work(m):
             continue
-        span = _SPAN_RE.fullmatch(m.group("nums"))
-        if span and int(span.group(1)) < int(span.group(3)):
-            out.update(range(int(span.group(1)), int(span.group(3)) + 1))
-        else:
-            out.update(int(d) for d in re.findall(r"\d+", m.group("nums")))
+        for part in _PART_RE.finditer(m.group("several") or m.group("nums")):
+            if part.group("aside"):
+                out |= numbers_named(part.group("aside"))
+            elif part.group("one"):
+                out.add(int(part.group("one")))
+            else:
+                first, last = int(part.group("first")), int(part.group("last"))
+                out.update(range(first, last + 1) if first < last else (first, last))
     return out
 
 
 def _renumbered(text: str, order: dict[int, int]) -> str:
+    def part(m: re.Match[str]) -> str:
+        if m.group("aside"):
+            return _renumbered(m.group("aside"), order)  # its numbers are no figures', unless it names one itself
+        if m.group("one"):
+            return str(order.get(int(m.group("one")), int(m.group("one"))))
+        first, last = int(m.group("first")), int(m.group("last"))
+        if first >= last:
+            return f"{order.get(first, first)}{m.group('to')}{order.get(last, last)}"
+        # A range names every figure in it: renumbered, those figures are a range again only when their new
+        # numbers are consecutive ("Figs. 2-3" with the two swapped is still "2-3"); otherwise they are listed.
+        new = sorted(order.get(k, k) for k in range(first, last + 1))
+        if new == list(range(new[0], new[-1] + 1)):
+            return f"{new[0]}{m.group('to')}{new[-1]}"
+        return ", ".join(map(str, new[:-1])) + f" and {new[-1]}"
+
     def one(m: re.Match[str]) -> str:
         if _of_a_cited_work(m):
             return m.group(0)  # a figure of a cited work keeps its number
-        span = _SPAN_RE.fullmatch(m.group("nums"))
-        if span and int(span.group(1)) < int(span.group(3)):
-            # A range names every figure in it: renumbered, those figures are a range again only when their new
-            # numbers are consecutive ("Figs. 2-3" with the two swapped is still "2-3"); otherwise they are listed.
-            new = sorted(order.get(k, k) for k in range(int(span.group(1)), int(span.group(3)) + 1))
-            if new == list(range(new[0], new[-1] + 1)):
-                nums = f"{new[0]}{span.group(2)}{new[-1]}"
-            else:
-                nums = ", ".join(map(str, new[:-1])) + f" and {new[-1]}"
-        else:
-            nums = re.sub(r"\d+", lambda d: str(order.get(int(d.group(0)), int(d.group(0)))), m.group("nums"))
-        return m.group("word") + m.group("gap") + nums
+        return ((m.group("words") or m.group("word")) + (m.group("space") or m.group("gap") or "")
+                + _PART_RE.sub(part, m.group("several") or m.group("nums")))
 
     return _REFERENCE_RE.sub(one, text)
 

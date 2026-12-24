@@ -26,9 +26,13 @@ candidates at once lies past the winner's interval ("higher, among the designs f
 candidates says, wherever the paper's values, the results table and :func:`says` show it, that it is one candidate picked
 on a separate sample and of how many (:func:`pick_words`), so it never reads as a mean over them.
 
-**Without it.** The value is "at least L" (``how: at_least``; ``at_most`` for a smallest): L is the largest of the
+**One candidate.** A group whose one candidate has a recorded error (none left out) picked nothing: its value is that
+candidate's own, with its 95% interval (``how: split``, ``m`` 1), like any measured value. A bound in its place read as a
+lower value than the run gave: beside a plain result measured the same way, bars that changed nothing looked like a loss.
+
+**Without it.** The value of two or more candidates is "at least L" (``how: at_least``; ``at_most`` for a smallest): L is the largest of the
 candidates' one-sided lower bounds v - z_m x error that hold over all of them at once, z_m the normal quantile at
-1 - 0.05/m. The candidate it comes from is the point, picked on the same data ("one candidate, no selection" when m = 1); the candidates whose upper
+1 - 0.05/m. The candidate it comes from is the point, picked on the same data; the candidates whose upper
 bound reaches L are "not separated" from it. Over candidates at two or more settings the value says which candidate it
 comes from (:func:`point_words`): that candidate's value and its settings along every setting whose values differ among the
 candidates (runs are never listed), and how many candidates are not shown to fall below L. When a candidate at another
@@ -386,6 +390,18 @@ def judge(candidates, kind="largest", select_by=None, exact=False, counted=False
                 "beyond": [], "not_separated": []}
     z = z_simultaneous(m)
     selectable = [c for c in judged if c["select"] is not None] if select_by else []
+    if m == 1 and not unrecorded:  # nothing was picked: the candidate's own value and interval, inside the physical range
+        w, (low, high) = judged[0], limits or (None, None)
+        half = _z_two() * w["se"]
+        ends = [w["value"] - half, w["value"] + half]
+        if low is not None and ends[0] < low <= w["value"]:
+            ends[0] = low
+        if high is not None and ends[1] > high >= w["value"]:
+            ends[1] = high
+        return {**entry, "value": w["value"], "low": ends[0], "high": ends[1], "how": "split",
+                "winner": {k: w[k] for k in ("at", "setting", "runs", "value", "se", "select", "design") if k in w}
+                | ({"design_from": w["design_from"]} if "design_from" in w else {}),
+                "beyond": [], "not_separated": [], "same_data": False, **({"select_by": select_by} if selectable else {})}
     if selectable:
         w = max(selectable, key=lambda c: sign * c["select"])
         half = _z_two() * w["se"]
@@ -619,7 +635,7 @@ def unselected_words(entry):
     if entry.get("how") == "count" and isinstance(entry.get("picked"), dict):
         n = sum(1 for c in entry.get("candidates") or [] if c.get("select") is None)
         return f"{n} of the {m} candidates returned no selection value" if n else ""
-    if entry.get("how") != "split":
+    if entry.get("how") != "split" or m < 2:  # one candidate is not picked, so it needs no selection value
         return ""
     n = sum(1 for c in entry.get("candidates") or [] if c.get("se") is not None and c.get("select") is None)
     return f"{n} of the {m} judged candidates returned no selection value" if n else ""
@@ -662,7 +678,8 @@ def says(entry, ident="", digits=4):
     if entry["how"] == "count":
         return f"{name}{zero_one_text(entry['value'])} ({count_words(entry)})"
     if entry["how"] == "split":
-        head = _picked_from(entry) or "the candidate picked on a separate sample"
+        head = _picked_from(entry) or ("one candidate, no selection" if int(entry.get("m") or 0) == 1
+                                       else "the candidate picked on a separate sample")
         text = (f"{name}{f(entry['value'])} (95% interval {f(entry['low'])} to {f(entry['high'])}): {head}, at "
                 f"{place(entry['winner'])}")
         if unselected_words(entry):
@@ -972,14 +989,26 @@ def _holds_a_map(ax):
         and getattr(c, "get_array", lambda: None)() is not None for c in getattr(ax, "collections", None) or [])
 
 
+def _told_apart(ax, metric, name, full, call):
+    """The name to draw a line of ``metric`` under on ``ax``, and what to call with the drawn artist: ``name``, or
+    ``full`` (with the settings the call fixed) when an earlier ``call`` drew another line of ``metric`` there; the
+    earlier lines then take their full names too, so each line of one panel says what tells it from the others."""
+    before = ax.__dict__.setdefault("_fi_extreme_names", {}).setdefault(metric, [])
+    alike = [b for b in before if b[3] is not call and b[0] != full]
+    for whole, artist, end, _call in alike:
+        if hasattr(artist, "set_label"):
+            artist.set_label(whole + end)
+    return (full if alike else name), lambda artist, end="": before.append((full, artist, end, call))
+
+
 def draw(ax, metric, x, path=None, where=None, value_on=None, **style):
     """Draw FI's value of the declared extreme ``metric`` along the setting ``x`` on the matplotlib axes ``ax``, from
     FI's file (``path``, else ``FI_EXTREMES``): a value picked on a separate sample with its 95% interval; an "at least"
     as its bound, drawn as an upward triangle (a downward one for "at most"); a counted result (0 or 1 in every run) as
     plain points. One line for each value of the other settings; ``where`` (``{setting: value}``) keeps only the lines
     at those values (a panel for one value of another setting), and a setting, value or combination of values the
-    file does not hold raises KeyError naming what it holds. Each line is named by :func:`line_name`, which
-    core/results_by_setting.py reads back; a ``label`` given is used in place of the result's own words. The value goes on the vertical axis and the setting on the
+    file does not hold raises KeyError naming what it holds. Each line is named by :func:`line_name`
+    without the settings ``where`` fixes (they are the panel's), unless two calls draw on one axes; a ``label`` given is used in place of the result's own words. The value goes on the vertical axis and the setting on the
     horizontal one; ``value_on="x"`` turns them round (a threshold over a map whose horizontal axis is what it is measured in).
     On an axes that holds a map both are settings, so ``value_on`` (``"x"`` or ``"y"``) must be given there. Each line is tagged ``fi_extreme:<metric>``. Returns the
     lines drawn."""
@@ -1000,22 +1029,30 @@ def draw(ax, metric, x, path=None, where=None, value_on=None, **style):
     for label, points in lines.items():
         xs = [p[0] for p in points]
         split = [p[1] for p in points if p[1]["how"] == "split"]
+        # a setting the call fixed is the panel's, not a line's: it is no part of a line's name, unless a second call sets
+        # another line of the result on these axes (see _told_apart)
         rest = {a: v for a, v in (points[0][1].get("where") or {}).items() if a != x}
         words = {**(entry.get("labels") or {}), **({metric: str(given)} if given else {})}
-        name = given if given and len(lines) == 1 else _drawable(line_name({**entry, "labels": words}, metric, rest))
+        full = given if given and len(lines) == 1 else _drawable(line_name({**entry, "labels": words}, metric, rest))
+        name = full if full == given else _drawable(line_name(
+            {**entry, "labels": words}, metric, {a: v for a, v in rest.items() if a not in (where or {})}))
+        name, named = _told_apart(ax, metric, name, full, lines)
         if all(p[1]["how"] == "count" for p in points):  # a counted result: its values, no bound and no interval
             line = ax.plot(*_axes(xs, [g["value"] for _x, g in points], flat), marker="o", label=name, **style)[0]
+            named(line)
         elif split and len(split) == len(points):
             ys = [g["value"] for _x, g in points]
             err = [[g["value"] - g["low"] for _x, g in points], [g["high"] - g["value"] for _x, g in points]]
             made = ax.errorbar(*_axes(xs, ys, flat), **{"xerr" if flat else "yerr": err}, marker="o", capsize=3, label=name, **style)
             line = made.lines[0]
+            named(made)
         else:
             ys = [g.get("bound", g["value"]) if g["how"] != "split" else g["value"] for _x, g in points]
             largest = entry.get("kind") == "largest"
             mark = (">" if flat else "^") if largest else ("<" if flat else "v")  # it points where the value may still go
-            line = ax.plot(*_axes(xs, ys, flat), marker=mark, label=name + (" (at least)" if largest else " (at most)"),
-                           **style)[0]
+            side = " (at least)" if largest else " (at most)"
+            line = ax.plot(*_axes(xs, ys, flat), marker=mark, label=name + side, **style)[0]
+            named(line, side)
         line.set_gid(GID_PREFIX + metric)
         drawn.append(line)
         marks = higher_points(points)

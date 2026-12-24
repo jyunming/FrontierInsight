@@ -293,6 +293,7 @@ _DETERMINISTIC_GATE_NODES = frozenset({
     "cross_check",
     "figures",
     "write.trim",
+    "write.tables",  # which rows and columns of the run's files make a table the commission asks for (core/file_tables.py)
     "oracle_review",  # a referee's verdict on the plan's checks
     "design_review",  # the design audit, when another step reads the design than the one that wrote it
     "code_review",  # the code read against the plan, when it has a step of its own
@@ -940,6 +941,7 @@ def _load_prompts() -> dict[str, string.Template]:
         "write", "review",
         "write_patch",      # a revise for flagged passages: edits, not a new paper
         "write_correct",    # the sentences the last claim check found contradicted by the results: corrected, once
+        "file_tables",      # the tables the commission asks for whose rows the study's own code wrote to its files
         "write_trim",       # a draft a little over its page limit: sentences to take out
         "write_abstract",   # a scientific paper whose draft has no Abstract: the Abstract alone, from the draft
         "replot_layout",    # a refine that only asks for the figures arranged again: redraw from saved data
@@ -6425,6 +6427,18 @@ def _repair_template_values() -> set[str]:
     return {m.group(1).strip() for m in re.finditer(r'^\s*"(?:functions|code)":\s*"(<.*>)",?\s*$', text, re.MULTILINE)}
 
 
+def _source_given(value: Any) -> Any:
+    """``functions`` or ``code`` of a repair reply as the one text it stands for: an empty list or object is a field left
+    out, and a list of functions (or an object of them by name), each its own source, is those sources one after another.
+    Anything else is returned as it is."""
+    if not isinstance(value, (list, dict)):
+        return value
+    parts = list(value.values()) if isinstance(value, dict) else value
+    if all(isinstance(p, str) and re.search(r"^\s*(?:async\s+)?(?:def|class)\s", p, re.M) for p in parts):
+        return "\n\n\n".join(p.strip("\n") for p in parts)
+    return value
+
+
 def _repair_reply_json(text: str, *, node: str) -> dict[str, Any]:
     """The JSON object of a repair's reply, or ``{}`` when the reply holds none. A reply that is the object (bare or in one
     fence) is read as it is. A reply that opens with a sentence of the model's own ("I have not run this ...") is read from
@@ -6445,11 +6459,14 @@ def _repair_reply_json(text: str, *, node: str) -> dict[str, Any]:
             out["give_up_reason"] = "; ".join(x.strip() for x in listed if x.strip())
         return out
 
+    def one_text(o: dict[str, Any]) -> dict[str, Any]:
+        return {k: _source_given(v) if k in ("functions", "code") else v for k, v in o.items()}
+
     if _strip_outer_fence(text).lstrip().startswith("{"):
-        parsed = _parse_json_lenient(text, node=node) or {}
+        parsed = one_text(_parse_json_lenient(text, node=node) or {})
         return blanked(parsed) if all(isinstance(parsed.get(k), str) or parsed.get(k) is None for k in ("functions", "code")) else {}
     prose = _CODE_FENCE_RE.sub(lambda m: m.group(0) if m.group(1).lower() in ("", "json") else "\n", text or "")
-    found = [o for o in _top_level_json_objects(prose) if any(k in o for k in _REPAIR_REPLY_KEYS)]
+    found = [one_text(o) for o in _top_level_json_objects(prose) if any(k in o for k in _REPAIR_REPLY_KEYS)]
 
     def carries_fix(o: dict[str, Any]) -> bool:
         return any(isinstance(o.get(k), str) and o[k].strip() for k in ("functions", "code")) or any(
@@ -6464,6 +6481,11 @@ def _repair_reply_json(text: str, *, node: str) -> dict[str, Any]:
 
 
 _REPAIR_TEXT_KEYS = ("give_up_reason", "patch_summary")
+#: Added to a repair's request when its first answer gave no change FI can read.
+_UNREAD_REPAIR_NOTE = (
+    "\n\nYOUR LAST ANSWER TO THIS REQUEST COULD NOT BE USED: FI found no JSON object in it with the code of the change. Answer "
+    "with the one JSON object described above and nothing else. `functions` is one JSON string (never a list or an object) "
+    "holding the Python source of each function you change, with every line break written as \\n and every double quote as \\\".")
 
 
 def _strip_outer_fence(text: str) -> str:
@@ -6832,6 +6854,17 @@ def _named_by_its_look(line: dict[str, Any], labelled: list[dict[str, Any]], *, 
     return (colour, style) in keys or (any(s == style for _c, s in keys) and any(look(e)[0] == colour for e in labelled))
 
 
+def _joins_marks(line: dict[str, Any], lines: list[Any]) -> bool:
+    """Whether ``line`` only ties two marks of its panel (the stroke between "before" and "after" of one row): two points,
+    no marker, and each end at a point of one of the panel's ``lines`` drawn as marks with no line."""
+    ends = list(zip(line.get("x") or [], line.get("y") or []))
+    if len(ends) != 2 or str(line.get("marker") or "None").strip().lower() not in ("none", ""):
+        return False
+    marks = {at for e in lines if isinstance(e, dict) and str(e.get("linestyle", "-")).strip().lower() in ("none", "")
+             for at in zip(e.get("x") or [], e.get("y") or [])}
+    return all(end in marks for end in ends)
+
+
 def _attach_unlabelled_lines(record: dict[str, Any], lines_path: Path) -> None:
     """Add to each panel of ``record`` the dashed, dotted or dash-dotted lines the figure draws that its legend does not
     name, as ``unlabelled_lines`` (``style``, ``count``, ``min``, ``max`` of their y values), from the full line list the
@@ -6867,6 +6900,7 @@ def _attach_unlabelled_lines(record: dict[str, Any], lines_path: Path) -> None:
         if (not got.get("lines") and not got.get("draws_other") and not got.get("legend") and not got.get("has_text")
                 and not panel.get("series")):
             panel["blank"] = True
+        data = [ln for ln in data if not (str(ln.get("label") or "").startswith("_") and _joins_marks(ln, got["lines"]))]
         loose = [ln for ln in data if str(ln.get("label") or "").startswith("_")
                  and not (_NOT_SOLID.get(str(ln.get("linestyle"))) is not None
                           and str(ln.get("marker") or "None").lower() in ("none", "", " "))]
@@ -8015,6 +8049,18 @@ def _figure_caption_text(
             if drawn > 1:  # one curve alone needs no legend to be told apart
                 parts.append(f"The legend names none of the {drawn} curves{where}." if n >= drawn else
                              f"The legend does not name {n} of the {drawn} curves{where}.")
+    # Points FI drew from the bounds of a declared largest or smallest say so in their legend entry only; in a panel no
+    # legend names, the reader sees points that differ from the values the tables give.
+    bounds: dict[str, list[str]] = {}
+    for k, ax in numbered:
+        ends = {next((w for w in ("at least", "at most") if str(s.get("label") or "").endswith(f"({w})")), "")
+                for s in ax.get("series") or [] if isinstance(s, dict)}
+        if len(ends) == 1 and "" not in ends and not ax.get("legend_box") and not (record or {}).get("legend_box"):
+            bounds.setdefault(ends.pop(), []).append(places.get(k - 1) or ("an inset" if places else f"panel {k}"))
+    for word, where in bounds.items():
+        parts.append(f"Each point drawn{'' if len(axes) == 1 else ' in ' + _and_list(where)} is a bound "
+                     f"(\"{word}\"): the {'largest' if word == 'at least' else 'smallest'} value found, "
+                     f"{'less' if word == 'at least' else 'plus'} its margin of error.")
     if marks:
         def stands(at: dict[str, list[str]]) -> str:
             """The place of one line; the panels too when it stands at another place in another panel, or in one or two only."""
