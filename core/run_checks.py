@@ -2037,7 +2037,7 @@ class RunChecksMixin:
             if at_once > 1 and _estimate.known_too_long(est, limit_s):
                 if slowdown is None:
                     slowdown = await self._slowdown_at_once(runner, python, env, probes, runs, thresholds, inside,
-                                                            at_once, budget_s)
+                                                            at_once, budget_s, at_least=est.at_least)
                 if slowdown is not None or est.at_least:
                     # Not measured, and only a lower bound: the least the run can take is with no setting slowing another.
                     est = _estimate.with_once(_estimate.estimate(grid, runs, runner.deterministic, probes, at_once=at_once,
@@ -2266,13 +2266,13 @@ class RunChecksMixin:
 
     async def _slowdown_at_once(self, runner: Any, python: Any, env: Any, probes: list[Any], runs: int,
                                 thresholds: dict[str, Any], inside: Any, at_once: int, budget_s: float,
-                                deterministic: bool | None = None) -> float | None:
+                                deterministic: bool | None = None, at_least: bool = False) -> float | None:
         """How many times slower a setting runs when ``at_once`` run at the same time on this machine
         (:func:`core.run_estimate.slowdown_at_once`), or ``None`` when it could not be measured in the time left for timing;
-        then the estimate counts the settings one after another, or, when a timed setting did not finish (the estimate is
-        only a lower bound), as if they did not slow each other: a lower bound may say a study is too long only when the
-        least the run can take is over the limit. It is measured on the costliest timed setting
-        that finished and can be timed again in the time left: the costly settings are most of the run, and running beside
+        then the estimate counts the settings one after another, or, when the estimate is only a lower bound (``at_least``: a
+        timed setting did not finish, or a part was not timed), as if they did not slow each other: a lower bound may say a
+        study is too long only when the least the run can take is over the limit. It is measured on the costliest timed
+        setting that finished and can be timed again in the time left: the costly settings are most of the run, and running beside
         others slows them the most (a short setting is mostly its process start, which hardly slows)."""
         left = budget_s - self._pilot_spent
 
@@ -2282,7 +2282,7 @@ class RunChecksMixin:
                 return min(p.seconds, (p.fixed_s or 0.0) + p.timed_trials * p.per_trial_s)
             return p.seconds
 
-        counted = ("as if they did not slow each other, the least the run can take" if any(p.at_least for p in probes)
+        counted = ("as if they did not slow each other, the least the run can take" if at_least
                    else "one after another")
         finished = [p for p in probes if not p.at_least and p.seconds > 0]
         # Alone once, then beside the others: at worst as slow as all of them one after another.
@@ -2556,7 +2556,7 @@ class RunChecksMixin:
                     spent = time.monotonic() - timing_started
                     slowdown = await self._slowdown_at_once(runner, python, env, probes, runs, thresholds or {},
                                                             inside or None, at_once, max(0.0, budget_s - spent),
-                                                            deterministic=deterministic)
+                                                            deterministic=deterministic, at_least=est.at_least)
                     if slowdown is not None or est.at_least:  # not measured: the least the scan can take
                         est = _estimate.estimate(grid, runs, deterministic, probes, at_once=at_once,
                                                  slowdown=slowdown or 1.0)
@@ -2565,8 +2565,13 @@ class RunChecksMixin:
                                       limit_s=limit_s, plan={"scan": scan}, scan_s=est.seconds if est is not None else None,
                                       design=_cost_model.design_key(block, runner.simulate))
         limit_s = min(limit_s, self._time_left_s())  # the timing spent the step's time too
-        if per_setting is not None and (est is None or per_setting * scan > est.seconds):
-            est = _estimate.Estimate(seconds=per_setting * scan, at_least=False, complete=True, cells=scan, trials=scan * runs)
+        if per_setting is not None and (est is None or per_setting * scan > (est.work_seconds or est.seconds)):
+            # The plan claims more than FI timed: its claim counts, with as many settings at once as the timing was counted at.
+            n, slower = (est.at_once, est.slowdown) if est is not None else (1, 1.0)
+            claim_s = per_setting * scan
+            est = _estimate.Estimate(seconds=max(claim_s * slower / n, per_setting * slower) if n > 1 else claim_s,
+                                     at_least=est is not None and est.at_least and n > 1, complete=True, cells=scan,
+                                     trials=scan * runs, at_once=n, slowdown=slower, work_seconds=claim_s)
         if est is None:
             return None
         scan_alone = est.seconds  # the coarse scan's own seconds, before the search and the check are added to it

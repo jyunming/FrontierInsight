@@ -946,10 +946,16 @@ async def test_a_scan_evaluation_cut_at_its_allowance_is_timed_again_before_the_
 
 
 @pytest.mark.asyncio
-async def test_a_scan_run_several_settings_at_once_is_counted_at_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("claimed", [None, 3.1])
+async def test_a_scan_run_several_settings_at_once_is_counted_at_once(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, claimed: float | None) -> None:
     """A scan whose settings one after another would take far longer than allowed, run 8 at a time (each 1.2 times slower
-    beside the others), fits: a real scan was stopped as too long when it was counted one after another."""
+    beside the others), fits: a real scan was stopped as too long when it was counted one after another. The same when the
+    plan claims a little more time per setting than FI timed: its claim was counted one setting after another."""
     block = copy.deepcopy(_SCAN_BLOCK)
+    block["evaluation_budget"].pop("seconds_per_evaluation", None)
+    if claimed:
+        block["evaluation_budget"]["seconds_per_evaluation"] = claimed / int(block.get("runs_per_evaluation") or 1)
     block["grid"] = dict(_MID_GRID)
     eng, runner = await _search_engine(tmp_path, block)
     # 4 h: the scan, then (after the search) every scan setting run again at the best design, each about 1.5 h at once
