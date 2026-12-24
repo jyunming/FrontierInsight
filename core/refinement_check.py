@@ -29,6 +29,10 @@ noise (a gap too). The record
 (``needs/REFINEMENT_CHECK.json``) keeps the hash of the code it ran and a key of the settings it judged (:func:`key`); a
 setting not converged, a refinement that changed nothing, a setting run again only in part or not at all are gaps in the
 evidence (:func:`evidence_gaps`). It never stops the quest.
+
+The same runs, made on the settings FI timed before the study, choose the value the study runs at
+(core/run_checks.py ``_finer_first``): a numerical setting whose results still move is set to its next finer value while
+the study fits its time (:func:`with_values`), kept in :data:`FIRST_RECORD` and said in the paper (:func:`first_sentence`).
 """
 
 from __future__ import annotations
@@ -37,6 +41,7 @@ import asyncio
 import hashlib
 import json
 import math
+import re
 import statistics
 import time
 from pathlib import Path
@@ -56,6 +61,8 @@ from . import stats as _stats
 from . import trial_runner as _trial_runner
 
 RECORD = "needs/REFINEMENT_CHECK.json"
+#: The numerical settings FI made finer before the study ran, and why.
+FIRST_RECORD = ".fi/finer_before_the_run.json"
 #: The most settings run again (each is one run per level of each numerical setting).
 MAX_CELLS = 8
 #: A result is converged when its numerical error is at most this share of its spread over the study, unless the plan
@@ -117,6 +124,72 @@ def key(protocol: dict[str, Any] | None) -> str:
                                                "baseline")}
     return hashlib.sha256(json.dumps([settings(protocol), study, scan], sort_keys=True, default=str).encode(
         "utf-8")).hexdigest()
+
+
+def next_finer(item: dict[str, Any], value: float) -> float | int | None:
+    """The next value finer than ``value`` for one numerical setting: the plan's own nearest ``check`` value, else FI's
+    rule (half; twice where larger is finer). ``None`` when there is none."""
+    larger = str(item.get("finer") or "smaller") == "larger"
+    named = [v for v in item.get("check") or [] if isinstance(v, (int, float)) and not isinstance(v, bool)
+             and (v > value if larger else 0 < v < value)]
+    if named:
+        return min(named) if larger else max(named)
+    finer, _where = _optim.check_levels({"search": value, "finer": item.get("finer")})
+    return finer[0] if finer and finer[0] and finer[0] != value else None
+
+
+def one_value(protocol: dict[str, Any] | None) -> dict[str, dict[str, Any]]:
+    """The numerical settings of a measurement the study runs at ONE value of its grid, each as the plan has it: the ones
+    whose value reaches the simulation with every setting, so FI can set another."""
+    if not isinstance(protocol, dict) or isinstance(protocol.get("optimisation"), dict):
+        return {}
+    grid = protocol.get("grid") if isinstance(protocol.get("grid"), dict) else {}
+    raw = protocol.get("numerical_settings") if isinstance(protocol.get("numerical_settings"), dict) else {}
+    return {name: raw[name] for name in settings(protocol) if grid.get(name) == [raw[name]["search"]]}
+
+
+def with_values(protocol: dict[str, Any], values: dict[str, float]) -> dict[str, Any]:
+    """The protocol with the study's value of each numerical setting in ``values`` changed wherever the protocol holds it
+    under the setting's name (its grid, a part's held value, a check's condition). A known answer's own case is left as it
+    is: it is a check of the code, not a setting of the study."""
+    raw = protocol["numerical_settings"]
+    old = {name: raw[name]["search"] for name in values}
+
+    def moved(o: Any) -> Any:
+        if isinstance(o, dict):
+            return {k: ([values[k]] if v == [old[k]] else values[k]) if k in values and not isinstance(v, (dict, bool))
+                    and v in (old[k], [old[k]]) else moved(v) for k, v in o.items()}
+        if isinstance(o, list):
+            return [moved(v) for v in o]
+        if isinstance(o, str):
+            for name, v in values.items():
+                o = re.sub(rf"(?<![\w.]){re.escape(name)}\s*=\s*{re.escape(str(old[name]))}(?![\w.]*\d)",
+                           lambda m, n=name, x=v: f"{n}={x}", o)
+        return o
+
+    out = {k: v if k in ("oracles", "numerical_settings") else moved(v) for k, v in protocol.items()}
+    out["numerical_settings"] = {
+        name: item if name not in values else {
+            **item, "search": values[name],
+            **({"check": [finer]} if (finer := next_finer(item, values[name])) is not None else {})}
+        for name, item in raw.items()}
+    return out
+
+
+def first_sentence(quest_root: Path) -> str:
+    """What FI changed before the run, for its Run paragraph: each numerical setting the study ran finer than planned, and
+    why. ``""`` when none was."""
+    try:
+        record = json.loads((Path(quest_root) / FIRST_RECORD).read_text(encoding="utf-8"))
+        moved = record.get("moved") or {}
+        said = [f"{_code(name)} from {m['from']:g} to {m['to']:g}" for name, m in moved.items()]
+    except (OSError, ValueError, AttributeError, KeyError, TypeError):
+        return ""
+    if not said:
+        return ""
+    return (f"Before the run, FI tried {_count(record.get('settings_run')) or 'a few'} of the study's settings at finer "
+            f"numerical settings. Results still moved by more than the tolerance, so the study ran finer than planned: "
+            f"{', '.join(said)}.")
 
 
 def _judged(name: str, names: set[str]) -> bool:
@@ -377,9 +450,11 @@ def judge_trials(setting: dict[str, Any], runs: dict[str, list[list[dict[str, fl
 async def run(executor: Any, python: Path | str, quest_root: Path, protocol: dict[str, Any], *, deterministic: bool,
               timeout_s: int, env: dict[str, str] | None, thresholds: dict[str, Any] | None,
               in_each_run: dict[str, list[Any]] | None, names: set[str], at_once: int = 1,
-              progress: Callable[[str], None] | None = None) -> dict[str, Any]:
+              progress: Callable[[str], None] | None = None,
+              measured: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     """Run the settings :func:`pick_cells` chooses again at every level of each numerical setting and judge them:
-    ``at_once`` settings beside each other, ``progress`` told one plain line as each setting is done."""
+    ``at_once`` settings beside each other, ``progress`` told one plain line as each setting is done. ``measured``: the
+    settings to choose from, in the form of ``raw/trials.json``'s ``cells`` (default: the study's own)."""
     from . import run_estimate as _estimate  # one setting through the harness, outside FI's record (as when timed)
 
     quest_root = Path(quest_root)
@@ -388,7 +463,8 @@ async def run(executor: Any, python: Path | str, quest_root: Path, protocol: dic
     if not wanted:
         return {**record, "status": "none"}
     try:
-        cells = json.loads((quest_root / "raw" / "trials.json").read_text(encoding="utf-8")).get("cells") or []
+        cells = measured if measured is not None else json.loads(
+            (quest_root / "raw" / "trials.json").read_text(encoding="utf-8")).get("cells") or []
     except (OSError, ValueError, AttributeError):
         cells = []
     chosen = pick_cells(cells, names)
@@ -410,6 +486,7 @@ async def run(executor: Any, python: Path | str, quest_root: Path, protocol: dic
     deadline = time.monotonic() + timeout_s
     jobs = [(name, k, cell) for name in wanted for k, cell in enumerate(chosen)]
     got_by: dict[tuple[str, int], list[Any]] = {}
+    took: dict[tuple[str, int], list[float]] = {}
     failed_by: dict[tuple[str, int], str] = {}
     finished = 0
     started = time.monotonic()
@@ -418,6 +495,7 @@ async def run(executor: Any, python: Path | str, quest_root: Path, protocol: dic
         nonlocal left, finished
         setting = wanted[name]
         got: list[Any] = []
+        cost: list[float] = []
         for i, level in enumerate(setting["levels"]):
             probe, why = None, ""
             async with gate.slot():
@@ -452,8 +530,10 @@ async def run(executor: Any, python: Path | str, quest_root: Path, protocol: dic
                 left -= len(setting["levels"]) - i - 1
                 break
             got.append([_flat(t) for t in probe.trials] if not deterministic else _flat(probe.trials[0]))
+            cost.append(float(probe.seconds))
         if len(got) == len(setting["levels"]):
             got_by[(name, k)] = got
+            took[(name, k)] = cost
         finished += 1
         if progress is not None:
             try:
@@ -477,6 +557,8 @@ async def run(executor: Any, python: Path | str, quest_root: Path, protocol: dic
         record["settings"][name] = {"levels": setting["levels"], "from": setting["from"],
                                     "tolerance": setting["tolerance"], "settings_run": len(runs),
                                     "settings_chosen": len(chosen), "not_run": len(failed),
+                                    "seconds": [round(sum(x), 3) for x in zip(*(
+                                        took[(name, k)] for k in range(len(chosen)) if (name, k) in took))],
                                     **({} if deterministic else {"trials": STOCHASTIC_TRIALS}),
                                     **({"could_not_run": failed[:5]} if failed else {}), **verdict}
     verdicts = {s["verdict"] for s in record["settings"].values()}

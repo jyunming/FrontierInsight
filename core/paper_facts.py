@@ -2037,7 +2037,7 @@ def run_facts_text(quest_root: Path | str, *, fallback_s: Any = None) -> str:
     root = Path(quest_root)
     parts = _counts_sentences(root) + checks_sentences(root)
     try:
-        finer = _refine.run_sentence(root, _frozen.protocol_of(root))
+        finer = " ".join(s for s in (_refine.first_sentence(root), _refine.run_sentence(root, _frozen.protocol_of(root))) if s)
     except Exception as e:  # noqa: BLE001 -- a record FI cannot read never stops the paper; its gap stays in QUALITY.md
         _LOG.warning("[paper] FI's check at finer numerical settings left out of the Run paragraph: %r", e)
         finer = ""

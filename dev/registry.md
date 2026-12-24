@@ -202,7 +202,7 @@ same PR that adds, splits or renames one.
   `write` / `load` / `record_sha` (`needs/HIDDEN_CHECK.json`), `evidence_gaps` (reads the trace's `hidden_check`
   events, `Engine._hidden_check_written`). Called by `Engine._hidden_check` in `_node_execute` after a successful
   two-script run; never stops a quest.
-- `core/refinement_check.py` — a measurement's numerical settings (`protocol.numerical_settings`, read by
+- `core/refinement_check.py` — a measurement's numerical settings (`protocol.numerical_settings`, read by Before the run, `RunChecksMixin._finer_first` (`core/run_checks.py`, called by `_size_the_run` once a study fits) uses `run(measured=…)`, `one_value`, `next_finer` and `with_values` on the timed settings to set the study's value finer; `first_sentence` says it in the paper.
   `plan._numerical_settings`; each is a one-value setting of the grid): `settings` (levels and ratios, FI's rule from
   `optimisation_plan.check_levels`), `pick_cells` (where each headline result is lowest and highest, then spread),
   `judge` (headline results only, names compared by `criteria._key`; lost value, no effect, the study's value's distance to the finest level plus
