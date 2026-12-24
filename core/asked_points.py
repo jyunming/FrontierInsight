@@ -43,9 +43,9 @@ def as_read(markdown: str) -> str:
     return _COMMENT.sub("", markdown)
 
 
-def parse_missing(reply: str, n_points: int) -> list[tuple[int, str]] | None:
-    """``(point, part)`` of everything the reader did not find; ``None`` when the reply is not the list that was asked for, or
-    says nothing of a point (which is not the same as "nothing is missing")."""
+def parse_missing(reply: str, n_points: int) -> tuple[list[tuple[int, str]], bool] | None:
+    """``(point, part)`` of everything the reader did not find, and whether the reply spoke of every point (saying nothing of
+    one is not the same as "nothing is missing"); ``None`` when it is not the list that was asked for."""
     data = _load_json(str(reply or "").strip())
     if isinstance(data, dict):
         data = next((v for v in data.values() if isinstance(v, list)), [data])
@@ -61,7 +61,7 @@ def parse_missing(reply: str, n_points: int) -> list[tuple[int, str]] | None:
         if 1 <= point <= n_points:
             said.add(point)
             out += [(point, " ".join(str(p).split())) for p in parts if str(p or "").strip()]
-    return out if len(said) == n_points else None
+    return (out, len(said) == n_points) if said else None
 
 
 def parse_additions(reply: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]]] | None:

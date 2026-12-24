@@ -54,10 +54,10 @@ def test_a_sentence_copied_without_its_stop_is_found_and_keys_are_allowed():
 
 def test_the_readers_reply_is_read_or_refused():
     assert A.parse_missing('```json\n[{"point": 1, "missing": []}, {"point": "2", "missing": ["new or not"]}, '
-                           '{"point": 9, "missing": ["x"]}]\n```', 2) == [(2, "new or not")]
+                           '{"point": 9, "missing": ["x"]}]\n```', 2) == ([(2, "new or not")], True)
     assert A.parse_missing("I could not find anything missing.", 2) is None
     assert A.parse_missing("[1, 2]", 2) is None
-    assert A.parse_missing('[{"point": 1, "missing": []}]', 2) is None  # nothing said of point 2
+    assert A.parse_missing('[{"point": 1, "missing": []}]', 2) == ([], False)  # nothing said of point 2
     assert A.parse_additions("no") is None
     assert A.parse_additions('[{"after": "a", "add": "b"}]') == ([{"after": "a", "add": "b"}], [])
 
@@ -107,10 +107,12 @@ async def test_what_the_draft_leaves_out_is_added_and_the_rest_is_listed(tmp_pat
 @pytest.mark.parametrize("replies,calls,said", [
     ([NONE, NONE], 2, ""),
     (["what?", "what?"], 2, ""),
+    (['[{"point": 1, "missing": []}]', "what?"], 2, ""),
+    (['[{"point": 1, "missing": ["a unit"]}]', NONE, "what?"], 3, "a unit"),
     ([MISSING, MISSING, "what?"], 3, "could not be read"),
     ([RuntimeError("down"), RuntimeError("down")], 2, ""),
     ([MISSING, RuntimeError("down"), RuntimeError("down")], 3, "failed"),
-    ([MISSING, NONE, ADDED.replace("The flat fin is warmer.", "Nowhere in the draft.")], 3, "not put in"),
+    ([MISSING, NONE, ADDED.replace("The flat fin is warmer.", "Nowhere in the draft.")], 3, "which result is new"),
 ])
 async def test_the_draft_stays_when_nothing_is_missing_or_a_call_fails(tmp_path, replies, calls, said):
     eng, asked = _engine(tmp_path, replies)

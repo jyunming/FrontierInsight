@@ -1414,8 +1414,8 @@ class WriteStageMixin:
                 if isinstance(r, _ModelAnswerProblem):
                     raise r
             lists = [m for m in (_asked_points.parse_missing(r, len(asked)) for r in replies if isinstance(r, str)) if m is not None]
-            missing = sorted(dict.fromkeys(m for one in lists for m in one), key=lambda m: m[0])
-            if not lists:
+            missing = sorted(dict.fromkeys(m for parts, _whole in lists for m in parts), key=lambda m: m[0])
+            if not missing and not any(whole for _parts, whole in lists):
                 self._log.warning("[write] what the draft leaves out of the points asked for could not be read; the draft stays")
                 return markdown
             if not missing:
@@ -1440,8 +1440,9 @@ class WriteStageMixin:
                 return markdown
             start = _SOURCE_LIST_HEADING_RE.search(markdown)
             text, used, refused = _asked_points.put_in(markdown, start.start() if start else len(markdown), answer[0])
-            keep(used, answer[1] + [{"point": e.get("point"), "part": e["add"], "why": f"the text was not put in: {e['why']}"}
-                                    for e in refused])
+            keep(used, answer[1] + [
+                {"point": e.get("point"), "part": "; ".join(p for n, p in missing if str(n) == str(e.get("point"))) or e["add"],
+                 "why": f"an addition for it was not put in: {e['why']}"} for e in refused])
             self._log.info("[write] of the points the commission asks for, the draft left out %d part(s): %d addition(s) "
                            "put in, %d part(s) the record does not hold or the text already says%s", len(missing), len(used),
                            len(answer[1]), f"; {len(refused)} addition(s) not used: " + "; ".join(e["why"] for e in refused) if refused else "")
