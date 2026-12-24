@@ -1046,3 +1046,34 @@ def test_record_holds_the_new_keys_for_each_panel_of_a_two_panel_figure(tmp_path
         assert right["data_limits"]["x"] == [0.0, 9.0]
     seed = json.loads((records / "two.seed0.json").read_text(encoding="utf-8"))["axes"]
     assert seed[0]["texts"] == ["left note"] and seed[1]["texts"] == []
+
+
+def test_a_log_axis_with_hardly_a_label_gets_readable_ticks(tmp_path) -> None:
+    """A symlog or log axis inside one decade labels one tick or none, so no value could be read off the figure. It gets
+    plain numbers; an axis with labels enough, or with ticks the script set, is left as it is."""
+    pytest.importorskip("matplotlib")
+    boot_dir = write_boot(tmp_path, "latex")
+    probe = (
+        "import json, matplotlib; matplotlib.use('Agg'); import matplotlib.pyplot as plt\n"
+        "fig, axs = plt.subplots(1, 5, figsize=(16, 3))\n"
+        "axs[0].plot([1, 2, 3], [800, 60, 20]); axs[0].set_yscale('symlog', linthresh=100)\n"
+        "axs[1].plot([1, 2, 3], [21, 34, 780]); axs[1].set_yscale('log')\n"
+        "axs[2].plot([1, 2, 3], [1, 1e3, 1e5]); axs[2].set_yscale('log')\n"
+        "axs[3].plot([1, 2, 3], [20, 30, 70]); axs[3].set_yscale('log'); axs[3].set_yticks([20, 70], labels=['low', 'high'])\n"
+        "axs[4].plot([1, 2, 3], [20, 30, 70])\n"
+        "before = [list(ax.get_ylim()) for ax in axs]; old = [t.get_text() for t in axs[2].get_yticklabels()]\n"
+        "fig.savefig('f.png')\n"
+        "print(json.dumps({'ticks': [[t.get_text() for t in ax.get_yticklabels()] for ax in axs],\n"
+        "                  'limits': before == [list(ax.get_ylim()) for ax in axs], 'old': old}))"
+    )
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join(p for p in (str(boot_dir), os.environ.get("PYTHONPATH", "")) if p)}
+    out = subprocess.run([sys.executable, "-c", probe], env=env, cwd=tmp_path, capture_output=True, text=True, timeout=180)
+    assert out.returncode == 0, out.stderr
+    data = json.loads(out.stdout.strip().splitlines()[-1])
+    symlog, log, decades, own, linear = data["ticks"]
+    assert len(symlog) >= 3 and {"100", "500"} <= set(symlog)
+    assert len(log) >= 3 and "50" in log
+    assert decades == data["old"]
+    assert own == ["low", "high"]
+    assert len(linear) >= 3
+    assert data["limits"]

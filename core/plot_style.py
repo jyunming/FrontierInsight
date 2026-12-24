@@ -838,7 +838,8 @@ try:
             names.update(bar_names)
             bars, bar_sets = _fi_bar_extents(ax)
             lines = [_fi_line(ax, line, names, bars) for line in ax.get_lines() if id(line) not in bar_pieces]
-            formatters = {type(axis.get_major_formatter()).__name__ for axis in (ax.xaxis, ax.yaxis)}
+            formatters = {type(axis.get_major_formatter()).__name__ for axis in (ax.xaxis, ax.yaxis)
+                          if not getattr(axis, "_fi_ticked", False)}
             others = (ax.patches, ax.collections, ax.images, ax.texts, ax.tables, ax.artists, ax.child_axes)
             return {
                 **_fi_where(ax),
@@ -1213,10 +1214,52 @@ try:
 
 @@PAPER_SOURCE@@
 
+        def _fi_label_log_axes(fig):
+            # A log or symlog axis inside one decade labels one tick or none: a reader cannot take a value off it.
+            # Such an axis (fewer than three labels, none set by the script) gets ticks at 1, 2 and 5 times the powers of
+            # ten it covers, in plain numbers, as many as stay apart.
+            for ax in fig.get_axes():
+                for axis, limits in ((ax.xaxis, ax.get_xlim()), (ax.yaxis, ax.get_ylim())):
+                    if axis.get_scale() not in ("log", "symlog") or not axis.get_visible():
+                        continue
+                    if type(axis.get_major_formatter()).__name__ not in _FI_DEFAULT_FORMATTERS:
+                        continue
+                    lo, hi = sorted(float(v) for v in limits)
+                    ticks = list(axis.get_major_ticks()) + list(axis.get_minor_ticks())
+                    axis.get_ticklabels(which="both")
+                    if sum(lo <= tick.get_loc() <= hi and bool(tick.label1.get_text()) for tick in ticks) >= 3:
+                        continue
+                    if not any(tick.label1.get_visible() for tick in ticks):
+                        continue
+                    top = max(abs(lo), abs(hi))
+                    powers = range(int(_fi_math.floor(_fi_math.log10(top))) - 6, int(_fi_math.ceil(_fi_math.log10(top))) + 1)
+                    places = [0.0] + [sign * step * 10.0 ** k for k in reversed(powers) for step in (1, 5, 2)
+                                      for sign in (1, -1)]
+                    scale = axis.get_transform().transform
+                    ends = [float(v) for v in scale([lo, hi])]
+                    kept = []
+                    for value in places:
+                        if not lo <= value <= hi or (value <= 0 and axis.get_scale() == "log"):
+                            continue
+                        at = (float(scale([value])[0]) - ends[0]) / ((ends[1] - ends[0]) or 1.0)
+                        if all(abs(at - other) >= 0.12 for _v, other in kept):
+                            kept.append((value, at))
+                    if len(kept) < 2:
+                        continue
+                    values = sorted(v for v, _at in kept)
+                    axis.set_ticks(values, labels=[f"{v:g}" for v in values])
+                    axis.set_minor_formatter(_fi_mpl.ticker.NullFormatter())
+                    axis._fi_ticked = True  # FI's own ticks: a redraw gets them back the same way
+                    (ax.set_xlim if axis is ax.xaxis else ax.set_ylim)(limits)
+
         def _fi_recording_savefig(self, fname, *args, **kwargs):
             started = _fi_time.perf_counter()
             try:
                 _fi_wrap_legends(self)
+            except Exception:
+                pass
+            try:
+                _fi_label_log_axes(self)
             except Exception:
                 pass
             # Read before the crop below rewrites bbox_inches: a tight crop keeps every label.
