@@ -681,13 +681,21 @@ class Records:
         return self._once("worked_out", lambda: frozenset(
             str(n) for c in self.cells for n, m in c["metrics"].items() if isinstance(m, dict) and m.get("derived")))
 
-    def worked_out_counts(self) -> frozenset[str]:
-        """The worked-out quantities that are a whole number at every setting: a count, printed as one (3, not 3.000). One
-        that is only ever 0 or 1 may be a share, and is printed as any other value."""
+    def whole_numbers(self) -> frozenset[str]:
+        """The quantities that are a whole number at every setting (a count, or a value read on a grid of whole steps),
+        printed as one: 3, not 3.000, as the tables print them. One that is only ever 0 or 1 may be a share, and is printed
+        as any other value; one the trials returned counts only when no two runs of a setting differ and it takes three or
+        more values, so a few round values by chance are not read as a rule."""
         def make() -> frozenset[str]:
-            seen = {m: [v for c in self.carrying(m) for v in _tt._values(c["metrics"][m])] for m in self.worked_out()}
-            return frozenset(m for m, vs in seen.items() if all(v.is_integer() for v in vs) and not set(vs) <= {0.0, 1.0})
-        return self._once("worked_out_counts", make)
+            worked, out = self.worked_out(), set()
+            for m in self.metrics():
+                each = [set(map(float, _tt._values(c["metrics"][m]))) for c in self.carrying(m)]
+                seen = set().union(*each)
+                if seen and all(v.is_integer() for v in seen) and not seen <= {0.0, 1.0} and (
+                        m in worked or len(seen) >= 3 and all(len(e) <= 1 for e in each)):
+                    out.add(m)
+            return frozenset(out)
+        return self._once("whole_numbers", make)
 
     def mean_sources(self) -> dict[str, set[str]]:
         """``{quantity: {per-trial quantity}}`` for each quantity the analysis worked out per setting from one quantity the
@@ -1515,7 +1523,7 @@ def _measure_cells(rec: Records, metric: str, form: str, arg: str, cells: list[d
         if not all(isinstance(k, int) and not isinstance(k, bool) for k in counts):
             raise _Unfilled("the record does not say how many trials failed there")
         return Measured(sum(counts), "int")
-    if form == "mean" and metric in rec.worked_out_counts() and len({v for v in values}) == 1:
+    if form in ("mean", "mean_ci") and metric in rec.whole_numbers() and len({v for v in values}) == 1:
         return Measured(values[0], "exact")
     summary = _tt.summary(values)
     # No spread: every trial (one or more) gave the same value, so it is that value; it is printed as the record holds it

@@ -1968,6 +1968,15 @@ def test_a_value_of_the_one_setting_where_it_is_defined_counts_no_others():
     assert "2 of 6 settings" in scan(""), "a missing value nobody explains is still counted"
 
 
+def test_a_result_that_is_whole_at_every_setting_is_printed_as_the_tables_print_it():
+    """A paper said "5.000 placements were tested" and "10.00 of 145.0" beside a table that says 5, 10 and 145."""
+    def text(values, key="tried @ dose=1"):
+        return pv.resolve(key, pv.from_cells([_own_settings({"tried": v}, dose=d) for d, v in enumerate(values, 1)], None)).text
+    assert text([[5.0], [10.0], [145.0]]) == "5" and text([[5.0], [10.0], [145.0]], "tried @ dose=3") == "145"
+    assert text([[5.0], [10.0], [145.5]]) == "5.000", "one value between whole numbers: a measurement"
+    assert text([[5.0, 6.0], [10.0, 10.0], [145.0, 145.0]], "tried @ dose=2") == "10.00", "its runs differ: a mean may not be whole"
+
+
 def test_a_bound_the_writer_already_words_is_not_worded_twice():
     """A real paper read "reaches at least at least 67.62": the writer's words and FI's own."""
     rec = _materials_records("smallest")
