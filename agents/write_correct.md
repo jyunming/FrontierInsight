@@ -11,6 +11,7 @@ The engine puts your corrected passage in the place of the passage it was given.
 - **The sentence is too strong for the evidence** (always, never, every, none, any, wider than, requires, caused by, explains, proves). Use the weaker word the evidence supports ("at the settings tested", "in some", "can", "is consistent with"), or say what was and was not compared.
 - **The evidence shows the sentence is right, or only says that nothing shows it** (it does not contradict the sentence). Leave it: give no entry for it.
 - **The same statement stands in several passages** (the passages list the claims they state). Correct every one of them so that they agree with each other and with the evidence.
+- **A passage marked "(a heading)"** is a heading of the paper, shown because it may say what one of the claims says. When the evidence of a claim contradicts the heading, or finds it stronger than the results, correct it like the sentences, so that it agrees with them: one short line, with no `#` and no full stop. Give no entry for a heading the claims do not touch.
 - The headline of the study is never made stronger, wider or more favourable than the passage already says. A corrected sentence claims less than the sentence it replaces, or the same.
 
 # Rules for what you write
@@ -20,7 +21,7 @@ The engine puts your corrected passage in the place of the passage it was given.
 - Keep every `{{...}}` key or placeholder the passage holds exactly as it is written, in a sentence of its own meaning; add none.
 - Add no citation and no new source. Keep the voice of the paper; never mention the checks, the pipeline or the run.
 - Write each formula and symbol in LaTeX math between dollar signs, e.g. `$$\sigma = 0.6$$`; do not use Unicode math symbols. Keep the passage's own LaTeX as it is.
-- A corrected passage is the whole passage again, as text of one paragraph with no heading, list or table; the sentences before and after it are not yours.
+- A corrected passage is the whole passage again, as text of one paragraph with no heading, list or table (a heading is its one line again); the sentences before and after it are not yours.
 
 # Output format
 

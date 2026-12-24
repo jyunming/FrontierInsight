@@ -1907,6 +1907,7 @@ class WriteStageMixin:
             places = _refuted.plan(keyed, end, claims, _same_statement)
             if not places:
                 return {}
+            heads = _refuted.headings(keyed, end, len(places))
             try:
                 tables = _results_by_setting.claim_note(self.quest_root, self._protocol_block(state), self._judged_checks())
             except Exception as e:  # noqa: BLE001 -- evidence FI cannot read is left out, never a reason to stop
@@ -1915,7 +1916,7 @@ class WriteStageMixin:
                 tables = ""
             prompt = self._prompts["write_correct"].substitute(
                 topic=state.get("topic") or self.config.topic,
-                claims_block=_refuted.claims_block(claims, places), passages_block=_refuted.passages_block(places),
+                claims_block=_refuted.claims_block(claims, places), passages_block=_refuted.passages_block([*places, *heads]),
                 evidence_block=(tables.strip()[:20000] or "(none)"))
             self._log.info("[claim_check] correcting %d sentence(s) the study's results contradict, in %d place(s)",
                            len(claims), len(places))
@@ -1938,6 +1939,16 @@ class WriteStageMixin:
             outcome: dict[int, dict[str, Any]] = {
                 p.id: {"before": p.text, "proposed": "", "outcome": "left as it was (the model gave no correction)",
                        "second_reading": ""} for p in places}
+            new_heads: dict[str, str] = {}  # a heading's words -> the corrected ones
+            for p in heads:
+                new = " ".join(given.pop(p.id, "").lstrip("# ").split())
+                if not new or new == p.text:
+                    continue
+                problem = _refuted.heading_problem(p.text, new, numbers)
+                outcome[p.id] = {"before": p.text, "proposed": new, "second_reading": "",
+                                 "outcome": f"not used: {problem}" if problem else "corrected (a heading)"}
+                if not problem:
+                    new_heads[p.text] = new
             for ident, new in given.items():
                 p = by_id.get(ident)
                 as_given, new = new, " ".join(new.split())
@@ -1961,7 +1972,7 @@ class WriteStageMixin:
                 return {}
             corrected = paper_patch.apply_edits(
                 keyed, end, [paper_patch.Edit(by_id[i].text, changed[i]) for i in sorted(kept)])
-            corrected_text = self._render_paper_facts(corrected.text, state)
+            corrected_text = self._render_paper_facts(_refuted.with_headings(corrected.text, new_heads), state)
             corrected_bytes = as_bytes(corrected_text)
             path.write_bytes(corrected_bytes)
             _receipts.carry_over(self.quest_root, "citation_check", "paper", raw, corrected_bytes,
@@ -1993,7 +2004,7 @@ class WriteStageMixin:
             elif put_back:
                 kept_text = paper_patch.apply_edits(
                     keyed, end, [paper_patch.Edit(by_id[i].text, changed[i]) for i in sorted(final)])
-                final_text = self._render_paper_facts(kept_text.text, state)
+                final_text = self._render_paper_facts(_refuted.with_headings(kept_text.text, new_heads), state)
                 final_bytes = as_bytes(final_text)
                 path.write_bytes(final_bytes)
                 gone = [changed[i] for i in put_back]
