@@ -151,6 +151,15 @@ def plain_duration(seconds: float) -> str:
     return f"{days} days" + (f" {round(hours - 24 * days)} h" if round(hours - 24 * days) else "")
 
 
+def timed_line(probe: "Probe", count: int) -> str:
+    """What the log says when a setting tried before the study took a minute or longer (``count``: settings tried so far),
+    so a slow simulation is seen while FI still times it, not only when the timing ends; ``""`` for a quick one."""
+    if probe.seconds < 60:
+        return ""
+    end = " and had not finished" if probe.at_least else ""
+    return f"Setting {count} tried before the study: {plain_duration(probe.seconds)}{end}"
+
+
 def axes_of(grid: dict[str, list[Any]]) -> list[tuple[str, list[Any]]]:
     """The settings of ``grid`` as ``(name, values)``, in the grid's order."""
     return [(str(k), list(v)) for k, v in grid.items() if isinstance(v, list) and v]

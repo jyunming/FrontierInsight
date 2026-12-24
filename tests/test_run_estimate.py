@@ -1163,3 +1163,11 @@ def test_a_results_file_that_could_not_be_opened_is_asked_for_again_by_the_next_
     assert rows.trials(a) == 0
     (tmp_path / "g.jsonl").write_text(_row("a", 0) + _row("b", 0), encoding="utf-8")
     assert rows.trials(b) == 1 and rows.trials(a) == 1
+
+
+def test_a_slow_setting_is_said_while_the_others_are_still_timed() -> None:
+    """A real study's log stood still for over an hour while FI timed settings that each ran past 11 minutes."""
+    slow = est.Probe(None, 0, {"size": 3}, 1678.0, True)
+    assert est.timed_line(slow, 1) == f"Setting 1 tried before the study: {est.plain_duration(1678.0)} and had not finished"
+    assert "not finished" not in est.timed_line(est.Probe(None, 0, {"size": 3}, 90.0, False), 2)
+    assert est.timed_line(est.Probe(None, 0, {"size": 3}, 4.0, False), 1) == ""
