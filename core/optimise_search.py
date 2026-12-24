@@ -3475,6 +3475,24 @@ def study_grid(protocol):
     return StudyGrid(grid, found)
 
 
+def not_set_words(protocol, vary, at):
+    """``{setting: words}`` of the settings the plan says have no value of their own (``not_set`` of a part of the study) in
+    the part that varies every setting of ``vary`` and holds the others as ``at`` does: what each is there, in the plan's
+    words. ``{}`` when no part does, or when a part that gives the setting a value fits as well."""
+    grid = protocol.get("grid") if isinstance(protocol, dict) and isinstance(protocol.get("grid"), dict) else {}
+    subs = protocol.get("sub_studies") if grid else None
+    fits = []
+    for sub in subs if isinstance(subs, list) else []:
+        if not isinstance(sub, dict) or not isinstance(sub.get("vary"), list):
+            continue
+        loose = sub["not_set"] if isinstance(sub.get("not_set"), dict) else {}
+        hold = sub["hold"] if isinstance(sub.get("hold"), dict) else {}
+        if all(a in sub["vary"] for a in vary) and all(a in loose or a in sub["vary"] or a not in hold or hold[a] == v
+                                                       for a, v in at.items()):
+            fits.append(loose)
+    return {a: w for a, w in fits[0].items() if all(a in other for other in fits)} if fits else {}
+
+
 def with_everywhere(grid, inside):
     """``grid`` with the settings ``inside`` (a dict) added, each crossed with every setting of the study; a grid with
     sub-studies stays one."""

@@ -431,8 +431,9 @@ def _is_off(value: Any) -> bool:
 def _runs_on_fixed_inputs(oracle: dict[str, Any], protocol: dict[str, Any] | None) -> bool:
     """Whether a check's ``case`` names a value of a study axis (``grid`` or ``in_each_run``) that the axis does not run: the
     check then runs on its own fixed inputs, not on a setting of the study, and what it measures is the same whatever the
-    setting. A case that is one of the study's settings (each axis it names at a value the axis runs), one with no case, and
-    one that names no axis are not. One exception, an added rule and not a derived fact: a 0 on an axis whose values are all
+    setting. So does a case that gives one of the plan's ``constants`` another value: the study runs at the plan's value only
+    (a printed value checked at the wavelength of its source, in a study at one wavelength). A case that is one of the study's
+    settings (each axis it names at a value the axis runs), one with no case, and one that names neither are not. One exception, an added rule and not a derived fact: a 0 on an axis whose values are all
     above 0 (``nsr = 0`` beside 0.01 to 0.2) is that axis switched off, the noise-free end of the study itself, and the
     estimate it measures there is still computed by the study's own pipeline (``ea_est``); it is not told apart from a
     setting."""
@@ -440,6 +441,10 @@ def _runs_on_fixed_inputs(oracle: dict[str, Any], protocol: dict[str, Any] | Non
     p = protocol if isinstance(protocol, dict) else {}
     if not isinstance(case, dict):
         return False
+    constants = p.get("constants")
+    if any(k in case and not isinstance(v, (dict, list, tuple)) and not _same_value(case[k], v) and not _is_off(case[k])
+           for k, v in (constants.items() if isinstance(constants, dict) else ())):
+        return True
     for block in ("grid", "in_each_run"):
         axes = p.get(block)
         for axis, values in (axes.items() if isinstance(axes, dict) else ()):

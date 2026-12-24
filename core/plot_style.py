@@ -841,7 +841,7 @@ try:
             others = (ax.patches, ax.collections, ax.images, ax.texts, ax.tables, ax.artists, ax.child_axes)
             return {
                 **_fi_where(ax),
-                "title": " ".join(t for t in (ax.get_title("left"), ax.get_title(), ax.get_title("right")) if t),
+                "title": " ".join(" ".join(t for t in (ax.get_title("left"), ax.get_title(), ax.get_title("right")) if t).split()),
                 "xlabel": ax.get_xlabel(), "ylabel": " ".join(ax.get_ylabel().split()),  # a wrapped label is one line of words
                 "xscale": ax.get_xscale(), "yscale": ax.get_yscale(),
                 # Set only when the error-bar lengths above are kept: an older record has no key, and says "not recorded".

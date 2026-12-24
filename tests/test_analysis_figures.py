@@ -2114,9 +2114,9 @@ def test_fis_figure_of_a_declared_largest_places_every_series_on_one_set_of_cate
     assert sorted(labels) == ["early", "late"] or sorted(labels) == ["plain", "tuned"], labels
     x_is_stage = sorted(labels) == ["early", "late"]
     if x_is_stage:  # the series method=plain has no value at stage=early
-        assert placed["method=plain (at least)"] == ["late"] and placed["method=tuned (at least)"] == ["early", "late"]
+        assert placed["method = plain (at least)"] == ["late"] and placed["method = tuned (at least)"] == ["early", "late"]
     else:  # the series stage=early has no value at method=plain
-        assert placed["stage=early (at least)"] == ["tuned"] and placed["stage=late (at least)"] == ["plain", "tuned"]
+        assert placed["stage = early (at least)"] == ["tuned"] and placed["stage = late (at least)"] == ["plain", "tuned"]
 
 
 def _fi_extreme_axes(tmp_path, monkeypatch, cells, protocol):

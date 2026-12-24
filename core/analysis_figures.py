@@ -628,7 +628,7 @@ def _set_panel_titles(handle: Any, axes: list[Any], labels: dict[str, Any]) -> l
             continue
         rec = handle._panel(index)[1] if _has_calls(handle) else None
         if rec is not None and not rec["raw"]:
-            record.append({"panel": index + 1, "settings": settings, "title": axes[index].get_title()})  # `finish` wrote it
+            record.append({"panel": index + 1, "settings": settings, "title": " ".join(axes[index].get_title().split())})  # `finish` wrote it
             continue
         title = handle._hold_title(rec) if rec is not None and rec.get("hold") else _panel_title(settings, labels)
         for loc in ("left", "center", "right"):
@@ -1446,6 +1446,17 @@ def _tagged(records_dir: str) -> set[str]:
     return found
 
 
+def _drawable(text: Any) -> str:
+    """``text`` as matplotlib can set it: a plan's label with a formula it cannot set loses its marks (as core/extremes.py)."""
+    try:
+        from matplotlib import mathtext
+
+        mathtext.MathTextParser("path").parse(str(text))
+    except Exception:  # noqa: BLE001 -- not matplotlib's TeX
+        return str(text).replace("$", "").replace("\\", "")
+    return str(text)
+
+
 def _extreme_figure(ident: str, entry: dict[str, Any], out_dir: str) -> dict[str, Any]:
     fid, file = EXTREME_PREFIX + ident, EXTREME_PREFIX + re.sub(r"[^A-Za-z0-9_.-]+", "_", ident) + ".png"
     _remove(out_dir, file)
@@ -1455,9 +1466,10 @@ def _extreme_figure(ident: str, entry: dict[str, Any], out_dir: str) -> dict[str
     by = [a for a in entry.get("by") or [] if isinstance(a, str)]
     x = next((a for a in by if all(_plain_number((g.get("where") or {}).get(a)) for g in groups)), by[0] if by else None)
     series: dict[str, list[tuple[Any, dict[str, Any]]]] = {}
+    words = {k: _drawable(v) for k, v in (entry.get("labels") if isinstance(entry.get("labels"), dict) else {}).items()}
     for g in groups:
         where = g.get("where") or {}
-        rest = ", ".join("%s=%s" % (a, where[a]) for a in by if a != x and a in where)
+        rest = ", ".join("%s = %s" % (words.get(a, a), where[a]) for a in by if a != x and a in where)
         series.setdefault(rest, []).append((where.get(x, "") if x else "", g))
     kind = entry.get("kind") or "largest"
     numeric = bool(x) and all(_plain_number(p[0]) for points in series.values() for p in points)
@@ -1474,7 +1486,7 @@ def _extreme_figure(ident: str, entry: dict[str, Any], out_dir: str) -> dict[str
             xs = [p[0] if numeric else cats.index(p[0]) for p in points]
             marks += [(at, c["value"]) for at, (_x, g) in zip(xs, points) for c in g.get("beyond") or []
                       if isinstance(c, dict) and _plain_number(c.get("value"))]
-            name = label or ident
+            name = label or words.get(ident, ident)
             if all(g["how"] == "count" for _x, g in points):  # 0 or 1 in every run: its values, no bound
                 line, = ax.plot(xs, [g["value"] for _x, g in points], marker="o", label=name)
                 line.set_gid(EXTREME_GID + ident)
@@ -1496,8 +1508,8 @@ def _extreme_figure(ident: str, entry: dict[str, Any], out_dir: str) -> dict[str
         if not numeric:
             ax.set_xticks(range(len(cats)))
             ax.set_xticklabels([str(c) for c in cats])
-        ax.set_xlabel(x or "setting")
-        ax.set_ylabel("%s (%s found)" % (ident, kind))
+        ax.set_xlabel(words.get(x, x) if x else "setting")
+        ax.set_ylabel("%s (%s found)" % (words.get(ident, ident), kind))
         if 1 < len(series) <= 6 or (marks and len(series) <= 6):
             ax.legend()
         os.makedirs(out_dir, exist_ok=True)

@@ -10,6 +10,12 @@ $topic
 
 $model
 
+# The values the study fixes
+
+$fixed
+
+Use these for every quantity the check and its case give no value of. Never take a value from memory in their place.
+
 # The check
 
 - Name: `$name`

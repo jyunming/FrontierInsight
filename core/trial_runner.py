@@ -847,7 +847,13 @@ def _summary(runs: list[CellRun], thresholds: dict[str, Any] | None = None) -> d
     is followed by a record per value (:func:`core.in_run.summary_cells`)."""
     out: list[dict[str, Any]] = []
     for run in runs:
-        out.extend(_in_run.summary_cells(run.cell, run.key, run.planned, run.rows, run.levels))
+        records = _in_run.summary_cells(run.cell, run.key, run.planned, run.rows, run.levels)
+        # The settings the code never took the value of in this setting's own trials (a part of the study with no use for
+        # one still holds it at some value): no table says its results are "at" it (core/asked_tables.py). An empty list says
+        # every setting was read; without the field the record cannot tell (a failed trial, the cell taken as a whole).
+        if (reads := design_read_facts(cell_rows([run]), run.cell))["measurable"]:
+            records = [{**r, "never_read": reads["never"]} for r in records]
+        out.extend(records)
     summary: dict[str, Any] = {"schema": "fi.trials/v1", "thresholds": dict(thresholds or {}), "cells": out}
     # The settings of the study no trial of the run read (FI's own record of what the code asked for): the analysis does not
     # keep a result it worked out along one (core/analysis_frame.py ``_could_not_move``). Left out when there is none.

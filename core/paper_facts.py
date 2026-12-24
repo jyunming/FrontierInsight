@@ -66,6 +66,8 @@ from . import figure_claims as _claims
 from . import figure_facts as _figures
 from . import frozen_protocol as _frozen
 from . import math_safe_cut as _math_safe
+from . import plan as _plan
+from . import plan_ledger as _ledger
 from . import supplement as _supplement
 from . import asked_results as _asked
 from . import quality_pointer as _pointer
@@ -86,7 +88,7 @@ FACT_NAMES = ("run_time", "time_limit", "time_limit_met", "trials_per_setting", 
 #: FI's blocks a placeholder can name: a whole block of the paper FI writes from its records, on a line of its own.
 #: Not a fact: its numbers are accounted for setting by setting (core/results_by_setting.py), never as FI's record.
 #: ``run_facts`` has no file: its paragraph is composed from :func:`facts` (:func:`run_facts_text`).
-BLOCK_NAMES = ("results_table", "run_facts", "asked_results", "quality_pointer")
+BLOCK_NAMES = ("results_table", "run_facts", "value_names", "asked_results", "quality_pointer")
 #: Blocks an older FI wrote into the paper: a draft that still holds one loses it, with nothing in its place
 #: (:func:`render`, :func:`place_blocks`).
 _RETIRED_BLOCKS = ("answers", "limitations")
@@ -2154,7 +2156,8 @@ def without_marks(markdown: str) -> str:
     return _TAG.sub("", _values.without_marks(markdown or ""))
 
 
-def block_text(quest_root: Path | str, name: str, *, fallback_s: Any = None, full: bool = False) -> str:
+def block_text(quest_root: Path | str, name: str, *, fallback_s: Any = None, full: bool = False,
+               markdown: str | None = None) -> str:
     """FI's block ``name`` (:data:`BLOCK_NAMES`) as it goes into the paper, from its file (``run_facts``: composed from
     FI's records, :func:`run_facts_text`); ``""`` when there is none. The tables, which FI sends to the supplement
     (core/supplement.py), are their pointer there, unless ``full`` (what the supplement holds)."""
@@ -2162,6 +2165,11 @@ def block_text(quest_root: Path | str, name: str, *, fallback_s: Any = None, ful
         return _supplement.table_pointer() if block_text(quest_root, name, full=True) else ""
     if name == "run_facts":
         return run_facts_text(quest_root, fallback_s=fallback_s)
+    if name == "value_names":  # what the settings' names stand for (core/plan_ledger.py), for those the paper uses
+        protocol = plan_protocol(quest_root)
+        # in its own text or in the tables FI puts in it, which name the settings' values too
+        used = None if markdown is None else f"{without_blocks(markdown)}\n\n{block_text(quest_root, 'asked_results', full=True)}"
+        return _ledger.meanings_text(protocol, _plan.plan_labels(protocol), used)
     rel = _BLOCK_FILES.get(name)
     if rel is None:
         return ""
@@ -2271,7 +2279,7 @@ def _tidy_cuts(lines: list[str]) -> str:
 
 #: The blocks only FI places: a draft's placeholder or filled block of one of these is taken out wherever it stands (a table
 #: cell, the reference list, a second copy) and FI puts exactly one in its own place (:func:`place_blocks`).
-FI_PLACED = ("asked_results", "quality_pointer")
+FI_PLACED = ("value_names", "asked_results", "quality_pointer")
 
 
 def strip_block(markdown: str, name: str) -> str:
@@ -2303,7 +2311,7 @@ def place_blocks(markdown: str, quest_root: Path | str, *, fallback_s: Any = Non
     for name in BLOCK_NAMES:
         if name in FI_PLACED:  # FI's own place only: every earlier one, wherever it stands, goes first
             text = strip_block(text, name)
-        if not block_text(quest_root, name, fallback_s=fallback_s):
+        if not block_text(quest_root, name, fallback_s=fallback_s, markdown=text):
             continue
         if any(_norm_name(m.group(1)) == name for m in _PLACEHOLDER.finditer(text)) or any(
                 m.group(1) == name for m in _MARK.finditer(text)):
@@ -2323,6 +2331,12 @@ def place_blocks(markdown: str, quest_root: Path | str, *, fallback_s: Any = Non
                 tail.pop(0)
             text = "\n".join([*head, *([""] if head else []), "{{run_facts}}", *([""] if tail else []), *tail]) + (
                 "" if tail else "\n")
+            continue
+        if name == "value_names":  # above the run's facts, at the end of the Methods
+            at = re.search(r"(?m)^[ \t]*(?:\{\{\s*run_facts\s*\}\}|<!-- fi:fact-run_facts -->)", text)
+            lines = text[:at.start()].split("\n")[:-1] if at else text.split("\n")[:_disclosure._insert_at(text.split("\n"))]
+            rest = text.split("\n")[len(lines):]
+            text = "\n".join([*lines, *([""] if lines and lines[-1].strip() else []), "{{value_names}}", "", *rest])
             continue
         if name == "asked_results":  # at the end of the section that reports the results
             text = _asked.with_block(text)
@@ -2461,12 +2475,12 @@ def render(markdown: str, quest_root: Path | str, *, topic: str = "", fallback_s
         if name in BLOCK_NAMES:
             if plain:
                 return m.group(0)
-            block = block_text(root, name, fallback_s=fallback_s)
+            block = block_text(root, name, fallback_s=fallback_s, markdown=text)
             if name == "asked_results":  # a table of FI's with no row left leaves no trace; its number fits the paper's
                 if not block:
                     return ""
                 block = _asked.numbered(block, text, m.start())
-            if not block and name == "quality_pointer":  # no case, no sentence, and no trace of one a round put in before
+            if not block and name in ("quality_pointer", "value_names"):  # nothing to say, and no trace of one put in before
                 return ""
             if not block:
                 unfilled.append(name)

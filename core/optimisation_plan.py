@@ -1079,9 +1079,8 @@ def _without_axes(subs: list[Any], axes: set[str]) -> list[Any]:
         vary = [a for a in sub["vary"] if not (isinstance(a, str) and a.strip() in axes)]
         if not vary:
             continue
-        hold = sub.get("hold")
-        out.append({**sub, "vary": vary, **({"hold": {k: v for k, v in hold.items() if str(k) not in axes}}
-                                           if isinstance(hold, dict) else {})})
+        out.append({**sub, "vary": vary, **{key: {k: v for k, v in sub[key].items() if str(k) not in axes}
+                                            for key in ("hold", "not_set") if isinstance(sub.get(key), dict)}})
     return out
 
 
@@ -1322,8 +1321,9 @@ def _repair_block(block: Any) -> tuple[_reading.Reading, list[str], bool]:
                             part["vary"] = [v for v in sub["vary"] if str(v) != name]
                             if sub["vary"] and not part["vary"]:
                                 continue  # a part that varied only that setting goes with it
-                        if isinstance(sub.get("hold"), dict):
-                            part["hold"] = {k: v for k, v in sub["hold"].items() if str(k) != name}
+                        for key in ("hold", "not_set"):
+                            if isinstance(sub.get(key), dict):
+                                part[key] = {k: v for k, v in sub[key].items() if str(k) != name}
                         kept_parts.append(part)
                         kept_order.append(place)
                     out["sub_studies"] = kept_parts

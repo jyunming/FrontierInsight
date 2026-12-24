@@ -1271,7 +1271,11 @@ class FigureCalls:
             return list(ax.bar(xs, _gaps(ys), label=legend).patches)
         if kind == "points":
             return ax.plot(xs, _gaps(ys), linestyle="none", marker="o", label=legend)
-        return ax.plot(xs, _gaps(ys), label=legend, **({"drawstyle": "steps-post"} if step else {}))
+        drawn = [_finite(x) and _finite(y) for x, y in zip(xs, _gaps(ys))]
+        # a point with a gap (or nothing) on both sides ends no piece of the line: without a marker it would not be seen
+        alone = [i for i, on in enumerate(drawn) if on and not any(drawn[max(0, i - 1):i] + drawn[i + 1:i + 2])]
+        return ax.plot(xs, _gaps(ys), label=legend, **({"drawstyle": "steps-post"} if step else {}),
+                       **({"marker": "o", "markevery": alone} if alone else {}))
 
     def line(self, panel, series, x, y, what, yerr=None, step=False, yerr_meaning="other", form="mean"):
         """A line (a step curve with ``step=True``) of the plan's ``series``, ``y`` being the result ``what``. ``yerr`` are the
@@ -2490,7 +2494,7 @@ class FigureCalls:
         return chr(10).join(out)
 
     def _wrap_to_panels(self, panels):
-        """A y label longer than its panel's height and an x label or a note wider than its panel's width are broken between words onto as many
+        """A y label longer than its panel's height and an x label, a title or a note wider than its panel's width are broken between words onto as many
         lines as they need (the text is never cut): first to the size a panel is expected to get, then, after the layout has
         drawn the figure, to the size each panel got (unless the layout left it next to nothing), until nothing changes. A text
         that was already wrapped is wrapped again from its words."""
@@ -2501,15 +2505,18 @@ class FigureCalls:
         try:
             from matplotlib.text import Text
             renderer = fig.canvas.get_renderer()
-            guess = {}
+            guess, row_of = {}, {}
             for ax in axes:  # before any layout: about 60% of the height and 80% of the width of the panel's cell in the grid
                 try:
                     grid = ax.get_subplotspec().get_gridspec()
                     rows, cols = grid.nrows, grid.ncols
+                    row_of[ax] = ax.get_subplotspec().rowspan.start
                 except Exception:  # noqa: BLE001
                     rows = cols = 1
                 guess[ax] = (0.8 * fig.bbox.width / max(1, cols), 0.6 * fig.bbox.height / max(1, rows))
             room = dict(guess)
+            wide, tall = fig.get_size_inches()
+            grown = 0.0
             for turn in range(3):
                 if turn:  # the size the layout gave each panel, unless it gave one next to nothing
                     fig.canvas.draw()
@@ -2520,9 +2527,11 @@ class FigureCalls:
                                     box.height if box.height >= 0.4 * guess[ax][1] else guess[ax][1])
                 changed = False
                 for k, ax in enumerate(axes):
-                    texts = [(ax.yaxis.label, 90, 1), (ax.xaxis.label, 0, 0)] + [(art, 0, 0) for art in self._fc_extra.get(panels[k], {}).get("notes", [])]
+                    # a title wider than the figure would take the whole width from the panels in a constrained layout
+                    titles = [(art, 0, 0) for art in (ax.title, ax._left_title, ax._right_title)]
+                    texts = [(ax.yaxis.label, 90, 1), (ax.xaxis.label, 0, 0)] + titles + [(art, 0, 0) for art in self._fc_extra.get(panels[k], {}).get("notes", [])]
                     for art, rotation, along in texts:
-                        words = " ".join(art.get_text().split()) if rotation else art.get_text()
+                        words = " ".join(art.get_text().split()) if rotation or (art, 0, 0) in titles else art.get_text()
                         if not words.strip():
                             continue
                         probe = Text(0, 0, "", fontproperties=art.get_fontproperties(), rotation=rotation)
@@ -2534,11 +2543,20 @@ class FigureCalls:
                             return box.height if along else box.width
 
                         # the width a note may take: its panel's, less a margin; the label's: the panel's height
-                        limit = room[ax][1] if along else 0.9 * room[ax][0]
+                        limit = room[ax][1] if along else (1.0 if (art, 0, 0) in titles else 0.9) * room[ax][0]
                         new = self._wrapped(words, limit, length)
                         if new != art.get_text():
                             art.set_text(new)
                             changed = True
+                # the lines a title takes beyond its first are added to the figure, not taken from the plot
+                over = {}
+                for ax in axes:
+                    for art in (ax.title, ax._left_title, ax._right_title):
+                        more = art.get_text().count(chr(10)) * art.get_fontsize() * 1.3 / 72
+                        over[row_of.get(ax, 0)] = max(more, over.get(row_of.get(ax, 0), 0.0))
+                if sum(over.values()) != grown:
+                    grown = sum(over.values())
+                    fig.set_size_inches(wide, tall + grown)
                 if turn and not changed:
                     break
         except Exception:  # noqa: BLE001 -- a text that cannot be measured stays as it is

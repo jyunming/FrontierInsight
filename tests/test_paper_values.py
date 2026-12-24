@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 import shutil
 from pathlib import Path
 
@@ -1130,7 +1131,7 @@ def test_where_a_largest_is_and_a_single_candidate_read_as_before() -> None:
     where = pv.resolve("{{v:peak_yield @ temperature=each, material=all | argmax}}", rec)
     assert where.text == ("at temperature = 300, material = B (the largest of 4 candidates judged together over the settings; "
                           "picked on the same data)"), where.text
-    assert pv.resolve("{{v:peak_yield @ temperature=300, material=A}}", rec).text == "at least 0.4934 (one candidate)"
+    assert pv.resolve("{{v:peak_yield @ temperature=300, material=A}}", rec).text == "at least 0.4934 (one candidate; measured 0.5000)"
     assert pv.resolve("{{v:peak_yield @ temperature=each, material=all | range}}", rec).text == (
         "0.5771 to 0.5921 (at least, in each setting)")
 
@@ -1187,7 +1188,7 @@ def test_the_point_says_its_own_design_and_the_words_after_it_speak_of_the_other
     assert plain.text == pv.resolve(key, _materials_records()).text, plain.text
     # a printed tie names no candidate, so the words after the value stay as they were
     assert pv.resolve("{{v:peak_yield @ temperature=300, material=A}}", _materials_records(design=design)).text == (
-        "at least 0.4934 (one candidate), at the starting design")
+        "at least 0.4934 (one candidate; measured 0.5000), at the starting design")
 
 
 def test_the_point_is_printed_alike_by_every_reader() -> None:
@@ -1951,3 +1952,71 @@ def test_a_trial_that_does_not_measure_a_result_is_not_one_that_gave_none():
     some = _reaching(values, {"Not measured.": 4, "no crossing up to 5": 2})
     assert pv.resolve("limit:mean_ci @ dose=1", some).text.endswith("; 4 of 6 trials gave a value)")
     assert f'`"{pv.NOT_MEASURED}"`' in eb._SPLIT_PROTOCOL  # the reason FI reads is the one the code writer is told
+
+
+def test_a_bound_the_writer_already_words_is_not_worded_twice():
+    """A real paper read "reaches at least at least 67.62": the writer's words and FI's own."""
+    rec = _materials_records("smallest")
+    key = "{{v:peak_yield @ temperature=all, material=all}}"
+    assert pv.resolve(key, rec).text.startswith("at most 0.4090")
+    filled, _values = pv.fill_values(f"The yield is at most {key} here, and {key} there; it is at least {key}.", rec)
+    shown = re.sub(r"<!--.*?-->", "", filled)
+    assert shown.startswith("The yield is at most 0.4090 (") and "and at most 0.4090 (" in shown
+    assert "at least at most 0.4090" in shown, "words that say another thing are left for the review to see"
+    check = pv.verify_marks(filled, rec)
+    assert check.checked == 3 and not check.repaired, "a later check reads the same text"
+
+
+# --- a key that leaves out the settings a quantity has one number over ---------------------------------------------------
+
+
+def _onset(at: dict[int, float]) -> Any:
+    """A study over two mixers and three sizes at two cut-offs compared inside each run; ``onset`` is one number for a mixer,
+    kept at the size it was found at and once for each run, ``grade`` is kept for each cut-off."""
+    nan, cells = float("nan"), []
+    for mixer in ("M1", "M2"):
+        for size in (1, 2, 3):
+            cell = _own_settings({"onset": [at.get(size, nan)]}, mixer=mixer, size=size)
+            cells += [cell] + [_own_settings({"grade": [float(size)]}, mixer=mixer, size=size, cutoff=c) for c in (5, 6)]
+    return pv.from_cells(cells, {"grid": {"mixer": ["M1", "M2"], "size": [1, 2, 3]}, "in_each_run": {"cutoff": [5, 6]}})
+
+
+def test_a_key_that_leaves_out_a_setting_is_filled_when_only_one_number_could_be_meant() -> None:
+    rec = _onset({2: 1.7})
+    assert pv.resolve("onset @ mixer=M1", rec).text == "1.700 (1 of 3 settings gave a value)"
+    # the same key written in full reads the same, and says settings, not trials: each ran once
+    assert pv.resolve("onset @ mixer=M1, size=all, cutoff=all", rec).text == "1.700 (1 of 3 settings gave a value)"
+    two = pv.resolve("onset @ mixer=M1", _onset({2: 1.7, 3: 2.4}))
+    assert not two.filled and "does not name every axis the study varies; missing: size" in two.hit.reason
+    assert not pv.resolve("grade @ mixer=M1, size=2", rec).filled  # one number for each cut-off: which one is not said
+
+
+def test_a_key_with_two_faults_is_refused_with_the_whole_key_that_works() -> None:
+    rec = _onset({2: 1.7})
+    got = pv.resolve("onset @ mixer=M2, cutoff=5", rec)
+    assert not got.filled and "one number for each run, not kept for each value of cutoff" in got.hit.reason
+    named = got.hit.reason.partition("{{")[2].partition("}}")[0]
+    assert pv.resolve(named, rec).text == "1.700 (1 of 3 settings gave a value)"
+
+
+# --- a study without randomness: its settings' values are never averaged together -------------------------------------------
+
+
+def test_a_study_without_randomness_is_known_from_how_fi_ran_it(tmp_path: Path, monkeypatch) -> None:
+    """Its rows carry no word on random draws (FI gives a setting and no seed), so a mean over unlike settings was filled as
+    'mean over 243 settings, one run each', and half of the writer's list was such means."""
+    monkeypatch.setattr(pv, "load", lambda *_a, **_k: pv.from_cells(_two_step_cells([2.0], [3.0])))
+    (tmp_path / "code").mkdir()
+    for entry, drew in (("run_cell", False), ("run_trial", None)):
+        (tmp_path / "code" / "study.json").write_text(json.dumps({"entry": entry}), encoding="utf-8")
+        rec = pv.records_of(tmp_path, None)
+        assert rec.drew is drew and pv.resolve("err @ h=all", rec).filled is (drew is None)
+
+
+def test_a_setting_with_no_number_is_not_read_as_zero_when_a_mean_is_judged() -> None:
+    rec = _onset({2: 1.7})
+    rec.drew = False
+    assert pv.resolve("onset @ mixer=M1, size=all, cutoff=all", rec).filled, "one size gave 1.7, the others nothing"
+    two = _onset({2: 1.7, 3: 2.4})
+    two.drew = False
+    assert "onset changes with size (from 1.700 to 2.400" in pv.resolve("onset @ mixer=M1, size=all, cutoff=all", two).hit.reason

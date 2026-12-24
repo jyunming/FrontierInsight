@@ -26,6 +26,7 @@ FILE = Path(".fi") / "asked_results.md"
 CAPTION = "**Table {n}.** The quantities the study set out to determine."
 NUMBER = "{n}"
 NEXT = "{n+1}"  # the number of a second table of the block
+_NUMBERS = re.compile(r"\{n(?:\+(\d+))?\}")
 #: The table of what the topic compares (:func:`comparison`): one row per value of the setting, one column per result.
 COMPARED = "**Table {n}.** The results for each %s.%s"
 RANGES = " A range is the smallest to the largest value over the other settings it was run at."
@@ -231,8 +232,18 @@ def table(rec: Any, asked: list[dict[str, Any]], protocol: dict[str, Any] | None
 
 def numbered(block: str, markdown: str, at: int) -> str:
     """``block`` (this module's text) with the numbers of its tables, placed at offset ``at`` of ``markdown``."""
-    n = number_at(markdown, at, 2 if NEXT in block else 1)
-    return block.replace(NUMBER, str(n)).replace(NEXT, str(n + 1))
+    n = number_at(markdown, at, 1 + max((int(m.group(1) or 0) for m in _NUMBERS.finditer(block)), default=0))
+    return _NUMBERS.sub(lambda m: str(n + int(m.group(1) or 0)), block)
+
+
+def joined(blocks: list[str]) -> str:
+    """Several texts of this block, one after another, their tables numbered on (``{n}``, ``{n+1}``, ...)."""
+    out, first = [], 0
+    for block in (b for b in blocks if b):
+        steps = [int(m.group(1) or 0) for m in _NUMBERS.finditer(block)]
+        out.append(_NUMBERS.sub(lambda m, k=first: "{n%s}" % (f"+{k + int(m.group(1) or 0)}" if k + int(m.group(1) or 0) else ""), block))
+        first += max(steps, default=-1) + 1
+    return "\n\n".join(out)
 
 
 def number_at(markdown: str, at: int, tables: int = 1) -> int:

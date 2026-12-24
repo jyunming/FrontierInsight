@@ -33,7 +33,7 @@ SIZING_PARTS = ("protocol.runs_per_setting", "protocol.min_runs_per_setting", "p
 
 #: Protocol parts a design may gain that the draft does not have yet (the audit adds an entry for check 16, for example).
 #: Any other sub-key of `protocol` must already be in the draft: an unknown one (a misspelt part) is refused.
-_NEW_PROTOCOL_PARTS = ("definitions", "labels", "simplifications", "numerical_settings", "result_assertions")
+_NEW_PROTOCOL_PARTS = ("definitions", "value_meanings", "tables", "labels", "simplifications", "numerical_settings", "result_assertions")
 
 
 def _resolve(segs: list[str], design: Any) -> list[str]:

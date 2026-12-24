@@ -58,6 +58,7 @@ from typing import Any
 from . import code_reach as _code_reach
 from .contract import figure_file
 from . import oracle_check as _oracle
+from . import plan_ledger as _ledger
 from . import review_pairs as _pairs
 
 _LOG = logging.getLogger(__name__)
@@ -518,7 +519,7 @@ _MAX_PLAN_CHARS = 40000
 #: The section of the audit's open items (core/audit_open_items.py): first.
 _AUDIT_SECTION = "proposed_by_the_methodology_audit_not_applied"
 #: The sections that hold the plan's settings: numbers in them are shown as they are, whatever a check's expected value is.
-_SETTING_SECTIONS = ("settings_varied", "grid", "in_each_run", "held_fixed", "sub_studies")
+_SETTING_SECTIONS = ("settings_varied", "grid", "in_each_run", "value_meanings", "held_fixed", "sub_studies")
 _WHERE_RE = re.compile(r"([\w./\-]+\.py)(?:\s*[:,]?\s*(?:lines?\s*)?(\d+))?", re.I)
 _NUMBER_RE = re.compile(r"(?<![A-Za-z_\d.])[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?")
 
@@ -567,6 +568,7 @@ def _raw_sections(design: dict[str, Any], protocol: dict[str, Any]) -> dict[str,
         "settings_varied": variables.get("independent") if isinstance(variables.get("independent"), list) else [],
         "grid": grid,
         "in_each_run": inside,
+        "value_meanings": _ledger.parse_value_meanings(protocol)[0],
         "held_fixed": held,
         "sub_studies": sub if isinstance(sub, list) else [],
         "method": _text(design.get("method"), 6000),

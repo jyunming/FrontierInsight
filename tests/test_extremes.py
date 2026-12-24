@@ -289,7 +289,7 @@ def test_draw_without_where_draws_one_series_for_each_value_of_the_other_setting
     ax = _Axes()
     lines = extremes.draw(ax, "peak_yield", x="temperature", path=str(path))
     assert len(lines) == 2
-    assert [c[3]["label"] for c in ax.calls] == ["peak_yield (method=plain) (at least)", "peak_yield (method=tuned) (at least)"]
+    assert [c[3]["label"] for c in ax.calls] == ["peak_yield (method = plain) (at least)", "peak_yield (method = tuned) (at least)"]
 
 
 def test_over_a_map_the_call_says_which_axis_the_value_is_measured_along(tmp_path):
@@ -330,7 +330,43 @@ def test_draw_where_keeps_only_the_series_of_the_named_values(tmp_path):
         assert len(lines) == 1 and [line.gid for line in lines] == ["fi_extreme:peak_yield"]
         kind, xs, ys, kw = ax.calls[0]
         assert xs == [300, 350] and ys[0] == pytest.approx(low - extremes.z_simultaneous(2) * 0.01)
-        assert kw["label"] == f"peak_yield (method={method}) (at least)", "labelled as without where: FI reads it back"
+        assert kw["label"] == f"peak_yield (method = {method}) (at least)", "labelled as without where: FI reads it back"
+
+
+def test_a_line_is_named_in_the_plans_words_and_by_what_tells_the_lines_apart(tmp_path):
+    """A legend that gives the code's names and every setting the study held at one value ("peak_yield (method=plain, size=38,
+    pressure=1)") says nothing to a reader, and FI reads the name back to say which design a line is at."""
+    from core import results_by_setting as rbs
+
+    raw = tmp_path / "raw"
+    raw.mkdir()
+    cells = [_cell({"temperature": t, "method": m, "size": 38}, {"peak_yield": _metric([1.0, 1.5]), "peak_yield_error": _metric([0.01, 0.01])})
+             for m in ("plain", "tuned") for t in (300, 350)]
+    cells.append(_cell({"temperature": 300, "method": "plain", "size": 40}, {"peak_yield": _metric([math.nan])}))  # no value there
+    (raw / "trials.json").write_text(json.dumps({"cells": cells}), encoding="utf-8")
+    protocol = {**_protocol(grid={"temperature": [300, 350], "method": ["plain", "tuned"], "size": [38, 40]}),
+                "labels": {"peak_yield": "Peak yield $Y_p$ (%)", "method": "Method", "size": "Size"}}
+    path = extremes.write(raw / "trials.json", protocol)
+    entry = extremes.read(path)["peak_yield"]
+    ax = _Axes()
+    extremes.draw(ax, "peak_yield", x="temperature", path=str(path), where={"method": "tuned"})
+    assert [c[3]["label"] for c in ax.calls] == ["Peak yield $Y_p$ (%) (Method = tuned) (at least)"]
+    for said in ("Peak yield $Y_p$ (%) (Method = tuned) (at least)", "Peak yield Y_p (%) (Method = tuned) (at least)",
+                 "Method = tuned, Size = 38 (at least)", "peak_yield (method=tuned, size=38) (at least)"):
+        assert [g["where"]["method"] for g in rbs._extreme_line_groups(entry, "peak_yield", said)] == ["tuned", "tuned"], said
+    ax = _Axes()  # a label of the study's own names the result; every line keeps what tells it apart
+    extremes.draw(ax, "peak_yield", x="temperature", path=str(path), label="Best")
+    assert [c[3]["label"] for c in ax.calls] == ["Best (Method = plain) (at least)", "Best (Method = tuned) (at least)"]
+    ax = _Axes()
+    extremes.draw(ax, "peak_yield", x="temperature", path=str(path), where={"method": "plain"}, label="Plain")
+    assert [c[3]["label"] for c in ax.calls] == ["Plain (at least)"], "one line: the study's own words for it"
+
+
+def test_a_plans_label_never_stops_a_figure():
+    assert extremes._drawable("Yield $Y_p$ (%)") == "Yield $Y_p$ (%)" and extremes._drawable("Yield") == "Yield"
+    assert extremes._drawable("Yield $\\nosuchmacro{Y}$") == "Yield nosuchmacro{Y}"
+    protocol = {"labels": {"a": "Speed", "b": "Speed", "c": " "}, "metrics": [{"id": "y", "label": "Yield"}]}
+    assert extremes._reader_names(protocol, ["y", "a", "b", "c"]) == {"y": "Yield"}, "two settings of one name keep their own"
 
 
 def test_draw_where_names_a_setting_or_value_the_file_does_not_split_by(tmp_path):
@@ -739,7 +775,13 @@ def _same_as_without_range(cells, proto, ident="over_limit"):
     bare = json.loads(json.dumps(proto))
     bare["metrics"][0].pop("range", None)
     got = extremes.compute({"cells": cells}, proto)
-    assert got == extremes.compute({"cells": cells}, bare), "a result that is not counted keeps main's rule"
+    want = extremes.compute({"cells": cells}, bare)
+    limits = got[ident].pop("limits", None)
+    for g in want[ident]["groups"].values():  # the one thing a physical range changes: a bound never lies past its end
+        if limits and limits[0] is not None and g["bound"] < limits[0]:
+            assert not g["not_separated"] or g["bound"] < 0
+            g["bound"] = g["low"] = limits[0]
+    assert got == want, "a result that is not counted keeps main's rule"
     assert "counted" not in got[ident]
     assert all(g["how"] != "count" for g in got[ident]["groups"].values())
     return got[ident]
@@ -1044,3 +1086,21 @@ def test_the_file_of_a_record_kept_outside_the_quest_is_named_by_its_full_path(t
     env = extremes.provide({}, tmp_path / "quest", record, _protocol())
     assert Path(env[extremes.ENV]).is_absolute() and Path(env[extremes.ENV]).samefile(record.with_name("extremes.json"))
     assert (tmp_path / "quest" / "code" / extremes.HELPER_FILE).is_file()
+
+
+def test_a_bound_never_lies_past_the_end_of_the_physical_range():
+    """A length searched for its largest came out 0 with an error of 1.4: "at least -2.4" was printed and drawn below zero."""
+    def run(values, rng, kind="largest"):
+        metric = {"id": "reach", "kind": kind, "over": ["design"], "range": rng}
+        cells = [{"cell": {"size": k}, "metrics": {"reach": {"values": [v], "trials": [0]},
+                                                   "reach_error": {"values": [1.4], "trials": [0]}}}
+                 for k, v in enumerate(values)]
+        got = extremes.compute({"cells": cells}, {"grid": {"size": list(range(len(values)))}, "metrics": [metric]})["reach"]
+        return [g["bound"] for g in got["groups"].values()], extremes.union(got)["bound"]
+    physical = {"min": 0, "max": 90, "physical": True}
+    low, over_all = run([0.0, 60.0], physical)
+    assert low[0] == 0.0 and low[1] == pytest.approx(60 - 1.645 * 1.4, abs=0.01) and over_all > 50
+    assert run([0.0], physical)[1] == 0.0, "the value over all settings keeps the end too"
+    assert run([90.0, 60.0], physical, "smallest")[0][0] == 90.0
+    assert run([0.0], {"min": 0, "max": 90})[0][0] < 0, "a range the plan only expects is no end"
+    assert run([-5.0], physical)[0][0] < -5.0, "a value past the end keeps its own bound: the range check says it"

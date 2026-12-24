@@ -21,6 +21,7 @@ panel"). The fix is that the writer need not type these facts at all.
 from __future__ import annotations
 
 import json
+import math
 import re
 from pathlib import Path
 from typing import Any
@@ -471,6 +472,79 @@ def attach_series_drawn(record: Any, lines_path: Path) -> None:
                 panel["series_drawn_tail"] = tail
         if more:
             panel["series_drawn_more"] = more
+
+
+#: The most curves of a panel whose lowest and highest places are told, and the most places of one before they are counted.
+_MAX_CURVES = 12
+_MAX_PLACES = 4
+
+
+def _places(xs: list[float], order: dict[float, int]) -> str:
+    """``xs`` as ranges of neighbouring drawn points (``order``: each x and its place along the axis)."""
+    groups: list[list[float]] = []
+    for x in xs:
+        if groups and order[x] == order[groups[-1][-1]] + 1:
+            groups[-1].append(x)
+        else:
+            groups.append([x])
+    if len(groups) > _MAX_PLACES:
+        return f"{len(xs)} of the {order[xs[-1]] - order[xs[0]] + 1} points between {xs[0]:.10g} and {xs[-1]:.10g}"
+    return ", ".join(f"{g[0]:.10g}" if len(g) == 1 else f"{g[0]:.10g} to {g[-1]:.10g}" for g in groups)
+
+
+def _curves(panel: Any) -> dict[str, dict[float, float]]:
+    """The labelled data curves of a panel, ``{label: {x: y}}``: three points or more, each x once."""
+    out: dict[str, dict[float, float]] = {}
+    twice: set[str] = set()
+    for line in panel.get("lines") or [] if isinstance(panel, dict) else []:
+        label = _one(line.get("label")) if isinstance(line, dict) and line.get("kind") == "data" else ""
+        if not label or label.startswith("_"):
+            continue
+        xs, ys = line.get("x") or [], line.get("y") or []
+        drawn_at = [(float(x), float(y)) for x, y in zip(xs, ys) if _num(x) and _num(y) and math.isfinite(x) and math.isfinite(y)]
+        points = dict(drawn_at)
+        if len(points) < 3 or len(points) != len(drawn_at):
+            continue
+        if label in out:
+            twice.add(label)
+        out[label] = points
+    return {k: v for k, v in out.items() if k not in twice}
+
+
+def curve_facts(lines_data: Any) -> list[str]:
+    """What the curves of a saved figure (``<stem>.seed0.json``) show, one text per panel, worked out from every drawn point:
+    where each curve is lowest and highest (a flat minimum is a range, not one point), and at how many of the points the curves
+    share each is the lowest and the highest one. A sentence about a whole sweep written from the ends or the largest value of a
+    curve is wrong as soon as two curves cross; the drawn points say which it is."""
+    out = []
+    for k, panel in enumerate((lines_data or {}).get("axes") or [] if isinstance(lines_data, dict) else []):
+        curves = _curves(panel)
+        if not curves or len(curves) > _MAX_CURVES:
+            continue
+        every = sorted(set().union(*curves.values()))
+        if every == list(range(len(every))):
+            continue  # 0, 1, 2, ...: the places of named values on the axis, whose names the lines do not hold
+        said = []
+        for label, points in curves.items():
+            xs = sorted(points)
+            order = {x: i for i, x in enumerate(xs)}
+            ends = []
+            for word, pick in (("lowest", min), ("highest", max)):
+                best = pick(points.values())
+                at = [x for x in xs if f"{points[x]:.6g}" == f"{best:.6g}"]
+                ends.append(f"{word} {best:.3g} at {_places(at, order)}")
+            said.append(f"{label}: " + ("flat" if ends and min(points.values()) == max(points.values()) else ", ".join(ends)))
+        shared = sorted(set.intersection(*(set(p) for p in curves.values())))
+        if len(curves) > 1 and len(shared) >= 3:
+            for word, pick in (("lowest", min), ("highest", max)):
+                count = {label: sum(f"{p[x]:.6g}" == f"{pick(q[x] for q in curves.values()):.6g}" for x in shared)
+                         for label, p in curves.items()}
+                said.append(f"the {word} curve (ties counted for each) is " + ", ".join(
+                    f"{label} at {n}" for label, n in sorted(count.items(), key=lambda c: -c[1]) if n)
+                    + f" of the {len(shared)} points they share")
+        named = _panel_words(panel) or _panel_label(panel, k)
+        out.append(f"{named}: " + "; ".join(said))
+    return out
 
 
 def _stem(name: str) -> str:

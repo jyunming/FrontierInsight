@@ -695,6 +695,25 @@ def test_an_edit_may_not_touch_the_figures_or_the_headings() -> None:
     assert "![**Figure 1.** The curve rises.](figures/curve.png)" in done.text
 
 
+def test_one_edit_that_cannot_be_applied_does_not_lose_the_others() -> None:
+    """Fourteen corrections of a wrong sentence were lost because a fifteenth touched a figure link."""
+    good = [paper_patch.Edit("A curve.", "The curve rises."), paper_patch.Edit("We run", "We run")]
+    bad = paper_patch.Edit("figures/curve.png", "figures/other.png")
+    with pytest.raises(paper_patch.PatchError, match="figure link"):
+        paper_patch.apply_edits(PAPER, END, [good[0], bad])  # FI's own edits are still all or none
+    done = paper_patch.apply_edits(PAPER, END, [bad, *good], one_by_one=True)
+    assert "The curve rises." in done.text and "figures/curve.png" in done.text and done.applied == 1
+    assert len(done.left_out) == 1 and done.left_out[0].startswith("edit 1: ") and "figure link" in done.left_out[0]
+    twice = paper_patch.apply_edits(PAPER, END, [*good, paper_patch.Edit("curve.", "line.")], one_by_one=True)
+    assert "The curve rises." in twice.text and "edit 3" in twice.left_out[0]
+    # JSON read "\\beta" as a backspace and "eta": the edit covers the text as it stands, and the one that overlaps it is left out
+    overlap = [paper_patch.Edit("\x08eta", "x"), paper_patch.Edit("a\\) and a", "y"), good[0]]
+    third = paper_patch.apply_edits(PAPER, END, overlap, one_by_one=True)
+    assert third.applied == 2 and "overlap" in third.left_out[0] and "The curve rises." in third.text
+    with pytest.raises(paper_patch.PatchError, match="figure link"):
+        paper_patch.apply_edits(PAPER, END, [bad, good[0]], one_by_one=True)
+
+
 def test_a_typed_number_is_located_through_the_sentence_the_check_quotes() -> None:
     hit = ("paper_record_mismatch: you typed 0.34, which is not a number of the plan or the topic. If it is a result, place "
            "its key from the \"Results you can place\" list (FI fills it in). — “The rate was 0.34 at R0 = 1.5”")

@@ -792,16 +792,16 @@ def _prepare_unicode(
 # the dollars as literal text (escaping them to ``\$``), and ``\beta``
 # then runs OUTSIDE math mode, producing "Undefined control sequence".
 #
-# The regex REQUIRES the content to start with a LaTeX backslash
-# command (``\beta``, ``\dfrac``). This anchor:
-#   1. Excludes currency prose like ``$ 100 to $ 200`` — no backslash.
-#   2. Prevents cross-matching across two separate math spans like
-#      ``$\alpha$ and $\beta$`` — the prose between the two pairs
-#      doesn't start with ``\``, so the regex can't bridge them.
+# The regex REQUIRES the content to start as a formula does: a LaTeX command
+# (``\beta``, ``\dfrac``), a letter with a sub- or superscript (``a_1``), or a
+# symbol and a relation (``$a_1 = $ length``, ``$N = $``). This anchor
+# excludes currency prose like ``$ 100 to $ 200``. Prose between two spans
+# (``$\alpha$ and $\beta$``) is never read as one: the spans pandoc reads are
+# taken first (:func:`_tighten_inline_math`).
 # Spaces / tabs (not newlines) are allowed on either side; one of the
 # two must be non-empty for the rewrite to be observable.
 _INLINE_MATH_TIGHTEN_RE = re.compile(
-    r"\$([ \t]*\\[a-zA-Z][^$\n]*?[ \t]*)\$",
+    r"\$([ \t]*(?:\\[a-zA-Z]|[A-Za-z][_^]|[A-Za-z]\w*[ \t]*[=<>])[^$\n]*?[ \t]*)\$",
 )
 
 # The math spans of the paper's markdown as the PDF will have them: pandoc's own
@@ -818,24 +818,20 @@ _MATH_OR_TIGHTENED_RE = re.compile(
 
 def _tighten_inline_math(markdown: str) -> str:
     """Normalize ``$  \\command...  $`` to ``$\\command...$`` so pandoc
-    parses it as inline math. Only rewrites when the content starts
-    with a LaTeX command — currency-like ``$ 100`` and prose-bracketed
-    dollars are left untouched.
+    parses it as inline math, and so ``$a_1 = $``. Only rewrites when the
+    content starts as a formula does — currency-like ``$ 100`` and
+    prose-bracketed dollars are left untouched, and so is every span pandoc
+    already reads as math (its closing dollar never opens the next one).
 
     Skips fenced code blocks (``` ... ```) and inline code spans
     (`` ` ... ` ``) so a paper that documents LaTeX-via-markdown can
     show a literal ``$ \\beta $`` example without it being silently
     rewritten in the rendered PDF.
     """
-    def _strip(m: "re.Match[str]") -> str:
-        return "$" + m.group(1).strip() + "$"
-
     out: list[str] = []
-    for segment, is_code in _split_code_segments(markdown):
-        if is_code:
-            out.append(segment)
-        else:
-            out.append(_INLINE_MATH_TIGHTEN_RE.sub(_strip, segment))
+    for segment, is_math in _split_math_segments(markdown):
+        loose = _INLINE_MATH_TIGHTEN_RE.fullmatch(segment) if is_math else None
+        out.append("$" + loose.group(1).strip() + "$" if loose else segment)
     return "".join(out)
 
 
@@ -1746,10 +1742,11 @@ class PaperGenerator:
             from generation._tables import (
                 TWO_COLUMN_FORMATS,
                 blank_line_before_tables,
+                caption_with_its_table,
                 fit_tables_to_column,
             )
 
-            sanitized_md = blank_line_before_tables(sanitized_md)
+            sanitized_md = caption_with_its_table(blank_line_before_tables(sanitized_md))
             # A table wider than its column wraps its cells inside it (widths
             # from its text) instead of running over the next column.
             sanitized_md = fit_tables_to_column(

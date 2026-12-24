@@ -1017,10 +1017,14 @@ def joined_sub_studies(old_protocol: dict[str, Any], grid: dict[str, Any], said:
                 if axis in added and axis not in home["vary"]:
                     home["vary"].append(axis)
                     home["hold"].pop(axis, None)
+                    if isinstance(home.get("not_set"), dict):
+                        home["not_set"] = {a: w for a, w in home["not_set"].items() if a != axis}
             continue
         hold = entry.get("hold") if isinstance(entry.get("hold"), dict) else {}
         fresh = {"name": name, "vary": vary,
-                 "hold": {a: v for a, v in hold.items() if a in grid and a not in vary and v in grid[a]}}
+                 "hold": {a: v for a, v in hold.items() if a in grid and a not in vary and v in grid[a]},
+                 **({"not_set": loose} if (loose := {a: w for a, w in (entry["not_set"].items() if isinstance(entry.get("not_set"), dict)
+                                                                          else ()) if a in grid and a not in vary}) else {})}
         subs.append(fresh)
         if name:
             by_name[name.lower()] = fresh

@@ -29,6 +29,12 @@ $endif$
 \usepackage{fi_paper}
 % pandoc writes a pipe table as a longtable with booktabs rules.
 \usepackage{longtable}
+% longtable sets the room left on the page back to a whole page, so after a table below a figure at
+% the top of a page the text ran on over the page number; the room the page has is put back.
+\makeatletter
+\let\FI@endlongtable\endlongtable
+\def\endlongtable{\FI@endlongtable\ifdim\vsize<\@colroom\global\@colroom=\vsize\fi}
+\makeatother
 \usepackage{calc}
 \usepackage{array}
 \usepackage{booktabs}

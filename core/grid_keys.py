@@ -79,7 +79,7 @@ SETTING_NAMES = frozenset({"cell", "setting", "settings"})
 #: The trial contract's entry points: their first parameter is the setting.
 ENTRIES = ("run_cell", "run_trial")
 #: The fields of the per-cell record FI writes for the analysis (``raw/trials.json``): not settings.
-RECORD_FIELDS = frozenset({"cell", "key", "planned", "ok", "failed", "metrics", "trials", "rows", "values"})
+RECORD_FIELDS = frozenset({"cell", "key", "planned", "ok", "failed", "metrics", "trials", "rows", "values", "never_read"})
 #: The fields FI adds to the record of a study that compares values inside each run (core/in_run.py): names only such a
 #: study has.
 IN_RUN_RECORD_FIELDS = frozenset({"level", "compared_in_each_run"})

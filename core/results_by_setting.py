@@ -1263,9 +1263,9 @@ def list_pointer(quest_root: Path) -> str:
 
 def _extreme_line_groups(entry: dict[str, Any], ident: str, label: str) -> list[dict[str, Any]] | None:
     """The groups of FI's file of the extremes (``entry``, one declared extreme) that the line labelled ``label`` drew, as
-    FI's own two drawers label a line: ``fi_extremes.draw`` (``<id> (<the other settings>)``) and FI's figure of the
-    extreme (core/analysis_figures.py ``_extreme_figure``: ``<the other settings>``, or ``<id>`` alone), each with " (at
-    least)" or " (at most)" after it when the value is a bound. The setting along x is not in the record, so each setting
+    FI's own two drawers label a line: ``fi_extremes.draw`` (core/extremes.py ``line_name``; ``<id> (<the other settings>)``
+    in a study drawn before it) and FI's figure of the extreme (core/analysis_figures.py ``_extreme_figure``: ``<the other
+    settings>``, or ``<id>`` alone), each with " (at least)" or " (at most)" after it when the value is a bound. The setting along x is not in the record, so each setting
     of the groups is tried as x, as both drawers group them (core/extremes.py ``series``). FI's own label compared with
     FI's own labels; ``None`` when none matches (a label the study's script gave the helper itself)."""
     from . import extremes as _extremes
@@ -1277,6 +1277,7 @@ def _extreme_line_groups(entry: dict[str, Any], ident: str, label: str) -> list[
             break
     groups = [g for g in (entry.get("groups") or {}).values() if isinstance(g, dict) and g.get("how") is not None]
     axes = list(dict.fromkeys(a for g in groups for a in (g.get("where") or {})))
+    words = entry.get("labels") if isinstance(entry.get("labels"), dict) else {}
     for x in axes or [None]:
         drawn: dict[str, list[dict[str, Any]]] = {}
         for g in groups:
@@ -1284,9 +1285,10 @@ def _extreme_line_groups(entry: dict[str, Any], ident: str, label: str) -> list[
             if x is not None and x not in where:
                 continue  # not drawn along x by either drawer
             rest = {a: v for a, v in where.items() if a != x}
-            names = {ident + (f" ({_extremes._label(rest)})" if rest else ""),
-                     ", ".join(f"{a}={v}" for a, v in rest.items()) or ident}
-            for name in names:
+            names = {" ".join(_extremes.line_name(entry, ident, rest).split()), ident + (f" ({_extremes._label(rest)})" if rest else ""),
+                     ", ".join(f"{a}={v}" for a, v in rest.items()) or ident,
+                     ", ".join(f"{words.get(a, a)} = {v}" for a, v in rest.items()) or words.get(ident, ident)}
+            for name in names | {_extremes.plain_text(n) for n in names}:  # a formula matplotlib cannot set is drawn in plain words
                 drawn.setdefault(name, []).append(g)
         if own in drawn:
             return drawn[own]

@@ -245,3 +245,21 @@ def test_read_is_the_same_union_for_every_way_of_asking() -> None:
     _ = cell["dose"]
     got = in_run.cell_reads(cell)
     assert got["read"] == ["dose", "rate"] and got["unknown_reads"] == ["missing"] and got["tested"] == ["rate"]
+
+
+def test_the_record_says_for_each_setting_what_its_own_trials_never_read() -> None:
+    """A part of the study with no use for a setting holds it at a placeholder: the other parts read it, so only a record for
+    each setting says that its results are not at that value."""
+    def run(rate: float, rows: list[dict[str, Any]], planned: int = 1) -> T.CellRun:
+        cell = {"rate": rate, "dose": 1}
+        return T.CellRun(key=T.cell_key(cell), cell=cell, planned=planned,
+                         rows=[{"trial": n, "values": {"growth": 1.0}, **r} for n, r in enumerate(rows)])
+
+    runs = [run(0.1, [_row(["dose"])]), run(0.2, [_row(["dose", "rate"])]), run(0.3, [_row(["dose"], whole=True)]),
+            run(0.4, [_row(["dose"])], planned=2), run(0.5, [_row(["dose"]), _row(["dose", "rate"])], planned=2)]
+    record = T.summary_of(runs)
+    assert [c.get("never_read") for c in record["cells"]] == [["rate"], [], None, None, []], "a claim only on evidence"
+    assert "never_read" not in record
+    runs[0].levels = [{"colour": "red"}, {"colour": "blue"}]
+    runs[0].rows[0]["values"] = {"growth": {"colour=red": 1.0, "colour=blue": 2.0}}
+    assert all(c["never_read"] == ["rate"] for c in T.summary_of(runs[:1])["cells"])

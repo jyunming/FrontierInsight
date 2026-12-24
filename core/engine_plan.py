@@ -27,6 +27,7 @@ from .engine_base import (  # noqa: F401
     claude_cli_account_line, copy, hashlib, inspect, interrupt, json, missing_step_api_keys, model_for_node,
     node_provider_for, os, re, resolve_endpoint_async, step_provider_config, step_provider_lines,
 )
+from . import asked_tables as _asked_tables
 from . import breakdown as _breakdown
 from . import code_review as _code_review
 from . import commission as _commission
@@ -2511,13 +2512,16 @@ class PlanStageMixin:
                 p_defs += [f"the quote for {m} is not in the sources FI found; quote the source word for word, or leave "
                            "`quote` empty and mark the definition as your own in `simplifications` (put that entry's id in "
                            "`differs`)" for m in _ledger.unfound_quotes(defs, passages)]
+            _meanings, p_names = _ledger.parse_value_meanings(protocol)
+            p_tables = _asked_tables.problems(protocol, self._commission_data() if self._commissioned() else None)
             _cards, p_steps = _plan_steps.parse(protocol)
         except Exception as e:  # noqa: BLE001 -- a reader that fails leaves the plan as it was
             self._log.warning("[plan] the plan's list of simplifications and definitions could not be read: %r", e)
             return {}
-        for part, problems in (("simplifications", p_sims), ("definitions", p_defs), ("steps", p_steps)):
+        for part, problems in (("simplifications", p_sims), ("definitions", p_defs), ("value_meanings", p_names),
+                               ("tables", p_tables), ("steps", p_steps)):
             if problems:
-                found[part] = "; ".join(problems)[:1200].rstrip()
+                found[part] = "; ".join(problems)[:6000 if part == "tables" else 1200].rstrip()
         return found
 
     def _ledger_uncovered(self, design: Any, *, said: bool = False) -> list[str]:
@@ -2702,8 +2706,8 @@ class PlanStageMixin:
                     updated = _plan.add_to_section(updated, _PART_HEADING, ["", *[f"- {line}" for line in new_lines]])
                 if new_gaps:
                     updated = _plan.add_to_section(updated, _topic_req.HEADING, [
-                        "", "- The plan did not give all of what it was asked for about its simplifications, definitions and "
-                        "steps (the paper will say so):", *[f"  - {g}" for g in new_gaps]])
+                        "", "- The plan did not give all of what it was asked for about its simplifications, definitions, "
+                        "settings' names and steps (the paper will say so):", *[f"  - {g}" for g in new_gaps]])
                 path.write_text(updated, encoding="utf-8")
                 if count:  # the record names the plan it was made on: the plan as FI wrote its note on it
                     self._record_search_asked(count, calls, _plan.sha256(updated), "told in the plan", _PART_ASKED,

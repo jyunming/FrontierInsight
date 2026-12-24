@@ -2460,8 +2460,9 @@ def _resize_problems(before: Any, after: Any) -> list[str]:
                 continue
             vary = sub.get("vary") if isinstance(sub.get("vary"), list) else []
             hold = sub.get("hold") if isinstance(sub.get("hold"), dict) else {}
+            loose = sub.get("not_set") if isinstance(sub.get("not_set"), dict) else {}  # held at no value that means anything
             for k in was:  # a value a sub-study holds a setting at (said, or the first value when it says none) stays in the grid
-                if k in vary or k not in now or k in flagged or not isinstance(was[k], list) or not isinstance(now[k], list) or not was[k]:
+                if k in vary or k in loose or k not in now or k in flagged or not isinstance(was[k], list) or not isinstance(now[k], list) or not was[k]:
                     continue
                 if (hold[k] not in now[k]) if k in hold else (now[k][:1] != was[k][:1]):
                     value = hold[k] if k in hold else was[k][0]
@@ -2478,7 +2479,8 @@ def _resize_problems(before: Any, after: Any) -> list[str]:
         def held(sub: dict[str, Any]) -> dict[str, str]:
             hold = sub.get("hold")
             hold = hold if isinstance(hold, dict) else {}
-            return {str(k): json.dumps(v, sort_keys=True, default=str) for k, v in hold.items()}
+            loose = sub.get("not_set") if isinstance(sub.get("not_set"), dict) else {}
+            return {**{str(k): json.dumps(v, sort_keys=True, default=str) for k, v in hold.items()}, **{str(k): "no value" for k in loose}}
 
         # A sub-study keeps the values it holds the other settings at, no more and no fewer: a known value or a
         # comparison the study makes may be stated at that value, so moving it changes what the sub-study answers.
@@ -2736,7 +2738,7 @@ _REDESIGN_OWNED_PARTS = frozenset({"grid", "sub_studies", "in_each_run", "metric
                                    "form", "parts_left_out", "names_not_asked"})
 _DRAFTED_PARTS_ASKED = "drafted_parts_asked.json"  # the same bound, for protocol parts a redesign drafted that could not be read
 _LEDGER_ASKED = "ledger_asked.json"  # which ledger parts were asked about, in which design round
-_LEDGER_PARTS = ("simplifications", "definitions", "steps")  # the plan's ledger parts: each asked once per quest
+_LEDGER_PARTS = ("simplifications", "definitions", "value_meanings", "tables", "steps")  # the plan's ledger parts: each asked once per quest
 # Asked once per design round, never a stop: the ledger parts, and whether a check on an average holds in every trial.
 _ONCE_PARTS = (*_LEDGER_PARTS, "per_trial")
 _DRAFTED_GRID_ASKED = "drafted_grid_asked.json"  # one request per redesign round, for a drafted grid of more settings than FI lists
@@ -2945,7 +2947,7 @@ Also add a design key `protocol` (a sibling of `hypothesis`, NOT inside `plan`).
 
 "protocol": {
   "grid": {"<parameter, named as the code will name it>": [<every value it takes>]},
-  "sub_studies": [{"name": "<a separate part of the study, in a few words>", "vary": ["<the settings of `grid` this part crosses with one another>"], "hold": {"<each other setting of `grid` with several values>": <the value this part keeps it at>}}],
+  "sub_studies": [{"name": "<a separate part of the study, in a few words>", "vary": ["<the settings of `grid` this part crosses with one another>"], "hold": {"<each other setting of `grid` with several values>": <the value this part keeps it at>}, "not_set": {"<a setting with no value of its own in this part; leave out when there is none>": "<what it is there, e.g. twice the width>"}}],
   "in_each_run": {"<a short name, as the code will spell it and with no remark in it, for what ONE run goes through all of together: the conditions one fit spans (every dose of one dose-response fit, say), or alternative methods applied to the same simulated data (two estimators of one quantity)>": [<all its values; a quantity the run returns is a `metrics` entry, never a value here>]},
   "numerical_settings": {"<each numerical resolution of the simulation, named as the code names it: a sampling density, a step, a mesh size, a number of points>": {"search": <the one value the study runs at>, "check": [<finer values FI runs the headline results again at>], "finer": "<smaller | larger>", "unit": "<its unit, e.g. nm or s; leave out for a count>"}},
   "runs_per_setting": <a whole number: stochastic runs or samples per setting; leave out for a deterministic study>,
@@ -2971,13 +2973,13 @@ Also add a design key `protocol` (a sibling of `hypothesis`, NOT inside `plan`).
   @@CONTROLS_FIELD@@
 }
 
-`grid` is crossed: the study runs every combination of the values of ALL its settings, so each setting multiplies every other. When the topic is several separate studies (for example one comparison of methods, and a different sweep of a condition that only matters for one method), do not put all their settings into one `grid`: list every setting with its values in `grid`, and divide them in `sub_studies`, one entry for each part, naming in `vary` the settings that part crosses (a setting can be in several parts). The study then runs the settings of each part in turn, so its size is the sum of the parts, not the product of every setting; a setting a part does not vary stays at the one value you give it in `hold` (write one for every other setting of `grid` that has several values). Every setting of `grid` that takes more than one value must be varied by some part, or held at each of its values by the parts between them, or its values would never be run. Leave `sub_studies` out when every setting is meant to be crossed with every other. What a run searches is not a setting: when the study wants the best of many candidates at a setting (the best place for an added part, the dose that hits a target), one run at that setting goes through the candidates itself and returns the best value, the candidate that gave it and any margin the topic asks for, as `metrics`; the method says which candidates it goes through, and they are never listed in `grid`, where each would be a run of its own. A part that is only wanted where another part finds something (at the setting with the lowest value, at the edges of a band) cannot name those settings in advance: let every run of that other part return it as well, or, when that is too costly, say in the method the rule by which a run decides from its own result whether it is needed. FI runs the settings of `grid` (and of `sub_studies`) and nothing else: when the method says a setting is also run (a second step size at two ratios, an extra condition), that run must be a value of a `grid` setting or a part of `sub_studies`, never only a sentence in the method; a run the method describes and the grid does not hold is not run. (In a search for the best design the `grid` and `sub_studies` are those of its `optimisation` block, described below.)
+`grid` is crossed: the study runs every combination of the values of ALL its settings, so each setting multiplies every other. When the topic is several separate studies (for example one comparison of methods, and a different sweep of a condition that only matters for one method), do not put all their settings into one `grid`: list every setting with its values in `grid`, and divide them in `sub_studies`, one entry for each part, naming in `vary` the settings that part crosses (a setting can be in several parts). The study then runs the settings of each part in turn, so its size is the sum of the parts, not the product of every setting; a setting a part does not vary stays at the one value you give it in `hold` (write one for every other setting of `grid` that has several values). A setting that has no value of its own in a part, because it follows from what that part varies or plays no role there, is never held at a value that is not true: name it in that part's `not_set`, with a few words on what it is there. When other parts do set it, the code must be able to tell a run of this part from a run of those: give `grid` a setting with two words as its values, held at one word in this part and at the other word in all of those parts alike. Every setting of `grid` that takes more than one value must be varied by some part, or held at each of its values by the parts between them, or its values would never be run. Leave `sub_studies` out when every setting is meant to be crossed with every other. What a run searches is not a setting: when the study wants the best of many candidates at a setting (the best place for an added part, the dose that hits a target), one run at that setting goes through the candidates itself and returns the best value, the candidate that gave it and any margin the topic asks for, as `metrics`; the method says which candidates it goes through, and they are never listed in `grid`, where each would be a run of its own. A part that is only wanted where another part finds something (at the setting with the lowest value, at the edges of a band) cannot name those settings in advance: let every run of that other part return it as well, or, when that is too costly, say in the method the rule by which a run decides from its own result whether it is needed. FI runs the settings of `grid` (and of `sub_studies`) and nothing else: when the method says a setting is also run (a second step size at two ratios, an extra condition), that run must be a value of a `grid` setting or a part of `sub_studies`, never only a sentence in the method; a run the method describes and the grid does not hold is not run. (In a search for the best design the `grid` and `sub_studies` are those of its `optimisation` block, described below.)
 
 `constants` lists every other number the method uses that is neither a grid value nor a threshold nor a setting of the model: a quantile of a distribution (1.96 for a 95% interval), a physical constant (the gas constant R), a conversion factor. Give each a name and its value, or the list of its values when a run goes through several (the candidates it searches): all of them, never the first alone. The paper may state these numbers and only these (and the plan's own settings and thresholds): any other number in the paper's text must come from FI's records, and FI refuses a number the plan does not state. Leave `constants` out when the method uses none.
 
 `model` says what produces the numbers, so that a wrong number can be traced to the model or to the code. List its core equations, E1, E2, and so on: `generates` for an equation the simulation computes the data with, `analyses` for one used on the results (a fitted rate, an estimator). Each equation's `source` is a source listed above, by its [n], or `derivation` with the steps written out in `derivation`. A source you remember but that is not listed above does not count: derive the equation instead. @@EXAMPLE@@
 
-Each oracle's `kind` is one of five: `special_case` (a special or limiting case with a known answer, such as an exact solution), `invariant` (a conserved quantity or other invariant), `symmetry` (a symmetry or scaling law), `second_implementation` (an independent second implementation) or `convergence_rate` (a convergence rate). Each kind has ONE numeric form, and FI holds the plan to it: for `invariant`, `symmetry` and `second_implementation` the number is the worst violation (absolute, or relative when you divide by the reference in the formula) and `expected` is 0 (a conservation check measures `abs(P_out - P_in) / P_in` expecting 0, never the ratio expecting 1); for `special_case` and `convergence_rate` the number is the quantity itself (the solution at that step, the observed order) with its known value as `expected`. On a random simulation FI runs each check's case many times; do not write how a check is read over those runs (FI asks you that afterwards, check by check). `measure` says how the number is computed from what the simulation function returns on the `case`: one returned name, or a formula of them written with numbers, + - * / ** %, parentheses and the functions abs, sqrt, exp, log, log10, log2, sin, cos, tan, asin, acos, atan, atan2, sinh, cosh, tanh, hypot, floor, ceil, min, max, sum (and pi), and on numbers alone (never on a name the simulation returns) also ndtr, ndtri, erf, erfc, erfinv, gamma, lgamma, j0, j1 (also J0, J1) and ellipk, as in `ndtri(0.975)`; nothing else, and never a formula that takes nothing the simulation returns. A check on a quantity across trials (a coverage fraction, a spread) writes it with `mean(x)` or `sd(x)` of the per-trial result `x` the simulation returns, for example `abs(mean(covered) - 0.95)` or `abs(sd(estimate) / reference_sd - 1)`; FI works these out over the trials together, and such a check is not `per_trial`. FI computes it itself from what the simulation returns, so the simulation must return every name the formula uses. An `expected` compared at a finite step is the value AT that step (worked out, or the limit plus the method's known error there), never the limit as the step goes to 0; and it is written to full precision (0.36787944117144233, not 0.367879) when the tolerance is tight. Its `reference` says where `expected` comes from, in one of four forms: `derivation: <the steps that give the number, written as relations, e.g. r = sqrt(2) = 1.4142>`; a source listed above, by its [n] (and where in it); an equation of `model`, by its id (E1), whose own source counts; or, for a second implementation, what it is and that it shares no code with the simulation. FI checks this: a reference that is empty, or names a source that is not listed above, is reported, and a strict quest stops at the plan until it is fixed.
+Each oracle's `kind` is one of five: `special_case` (a special or limiting case with a known answer, such as an exact solution), `invariant` (a conserved quantity or other invariant), `symmetry` (a symmetry or scaling law), `second_implementation` (an independent second implementation) or `convergence_rate` (a convergence rate). Each kind has ONE numeric form, and FI holds the plan to it: for `invariant`, `symmetry` and `second_implementation` the number is the worst violation (absolute, or relative when you divide by the reference in the formula) and `expected` is 0 (a conservation check measures `abs(P_out - P_in) / P_in` expecting 0, never the ratio expecting 1); for `special_case` and `convergence_rate` the number is the quantity itself (the solution at that step, the observed order) with its known value as `expected`. On a random simulation FI runs each check's case many times; do not write how a check is read over those runs (FI asks you that afterwards, check by check). `measure` says how the number is computed from what the simulation function returns on the `case`: one returned name, or a formula of them written with numbers, + - * / ** %, parentheses and the functions abs, sqrt, exp, log, log10, log2, sin, cos, tan, asin, acos, atan, atan2, sinh, cosh, tanh, hypot, floor, ceil, round, min, max, sum (and pi), and on numbers alone (never on a name the simulation returns) also ndtr, ndtri, erf, erfc, erfinv, gamma, lgamma, j0, j1 (also J0, J1) and ellipk, as in `ndtri(0.975)`; nothing else, and never a formula that takes nothing the simulation returns. A check on a quantity across trials (a coverage fraction, a spread) writes it with `mean(x)` or `sd(x)` of the per-trial result `x` the simulation returns, for example `abs(mean(covered) - 0.95)` or `abs(sd(estimate) / reference_sd - 1)`; FI works these out over the trials together, and such a check is not `per_trial`. FI computes it itself from what the simulation returns, so the simulation must return every name the formula uses. An `expected` compared at a finite step is the value AT that step (worked out, or the limit plus the method's known error there), never the limit as the step goes to 0; and it is written to full precision (0.36787944117144233, not 0.367879) when the tolerance is tight. Its `reference` says where `expected` comes from, in one of four forms: `derivation: <the steps that give the number, written as relations, e.g. r = sqrt(2) = 1.4142>`; a source listed above, by its [n] (and where in it); an equation of `model`, by its id (E1), whose own source counts; or, for a second implementation, what it is and that it shares no code with the simulation. FI checks this: a reference that is empty, or names a source that is not listed above, is reported, and a strict quest stops at the plan until it is fixed.
 
 `criteria` are how a later version of the code will be judged better or worse: two to five checks of correctness that FI computes itself after every run, never the study's own finding. A criterion on a number in `metrics` or `precision` is refused, because judging the code by its result would reward bending the code towards the result. Each takes its number from exactly one of: an oracle above, by its name (`"use": "error"` for how far it lands from its expected value, such as the gap between an observed and a claimed convergence order; `"use": "value"` for the measured value, such as the worst drift of a conserved quantity), best one with a `case` so that FI runs it itself (a number the script's own `oracle()` reports is shown but never counts); or `"trials": "<a number every trial returns>"` in place of `oracle`, whose value is how fast the standard error of its mean shrinks as trials are added (use `"direction": "target", "target": 0.5`; it needs 256 trials or more, in settings of 32 trials or more). Give each its own `tolerance`, from the method's known error or the noise of the measurement. Leave `criteria` out only when nothing FI can compute says whether the code is right.
 
@@ -6639,7 +6641,16 @@ def _figure_list_for_prompt(state: QuestState, *, root: Any = None) -> str:
             calls = _figure_claims.load_calls(state["quest_root"], Path(str(f)).stem) if state.get("quest_root") else None
             lines.append(f"- Figure {number}: figures/{f}" + _figure_record_note(
                 records.get(f), n_seeds=n_seeds, results=state.get("result_json"), settings=settings, calls=calls)
-                + _figure_draws_note(calls) + _figure_menu_note(state, Path(str(f)).stem, calls))
+                + _figure_draws_note(calls) + _figure_menu_note(state, Path(str(f)).stem, calls)
+                + _figure_curves_note(state, str(f), records.get(f)))
+    if any(_CURVES_NOTE in line for line in lines):
+        lines.append(
+            "Where a curve is lowest or highest, and which curve is the lowest or the highest one, is counted by FI from "
+            "every point of the saved figure: a sentence on either agrees with those counts (a curve that is the lowest at "
+            "some or most points and not at every one is not \"the lowest\", and a minimum reached over a range is not at one point). A "
+            "result's number still comes from its own key, and a gap between two curves smaller than their error bars is no "
+            "order."
+        )
     if any(len(set(_figure_facts.panel_places(records.get(f)).values())) > 1 for f in figs):
         lines.append(
             "Where a panel sits (left, right, top, bottom, or its number) is FI's record of the saved figure: a sentence "
@@ -6806,6 +6817,21 @@ _NOT_SOLID = {"--": "dashed", "dashed": "dashed", ":": "dotted", "dotted": "dott
               "dashdot": "dash-dotted"}
 
 
+def _named_by_its_look(line: dict[str, Any], labelled: list[dict[str, Any]], *, own_legend: bool = True) -> bool:
+    """Whether a legend that names looks and not curves names ``line``: an entry with no points of its own (a key) stands
+    for a line style, and the curve's colour is that of another entry ("A" in blue and "with noise" dashed name the blue
+    dashed curve), or the key has the curve's own colour and style. In a panel with no legend (``own_legend`` False) every
+    entry of the figure's legend is such a key: the curve there drawn as "A" is "A". Beside its own legend a second curve
+    with the look of a named one is not named (a family of runs)."""
+    def look(entry: dict[str, Any]) -> tuple[str, str]:
+        style = str(entry.get("linestyle")).strip().lower()
+        return str(entry.get("color")), _NOT_SOLID.get(style, style)
+
+    colour, style = look(line)
+    keys = [look(entry) for entry in labelled if not (own_legend and entry.get("x"))]
+    return (colour, style) in keys or (any(s == style for _c, s in keys) and any(look(e)[0] == colour for e in labelled))
+
+
 def _attach_unlabelled_lines(record: dict[str, Any], lines_path: Path) -> None:
     """Add to each panel of ``record`` the dashed, dotted or dash-dotted lines the figure draws that its legend does not
     name, as ``unlabelled_lines`` (``style``, ``count``, ``min``, ``max`` of their y values), from the full line list the
@@ -6820,9 +6846,16 @@ def _attach_unlabelled_lines(record: dict[str, Any], lines_path: Path) -> None:
     panels, drawn = record.get("axes"), full.get("axes") if isinstance(full, dict) else None
     if not isinstance(panels, list) or not isinstance(drawn, list) or len(panels) != len(drawn):
         return
-    for panel, got in zip(panels, drawn):
+    # A panel is read by its own legend. One without (its box says so; the legend of the whole figure is no panel's own) is
+    # read by every legend the figure holds: one drawn in the first panel only stands for all of them.
+    entries = [[ln for ln in got.get("lines") or [] if isinstance(ln, dict) and ln.get("kind") == "data" and ln.get("label")
+                and not str(ln["label"]).startswith("_")] if isinstance(got, dict) and got.get("legend") else []
+               for got in drawn]
+    for panel, got, own in zip(panels, drawn, entries):
         if not isinstance(panel, dict) or not isinstance(got, dict):
             continue
+        own_legend = bool(got.get("legend")) and got.get("legend_box", True) is not None
+        labelled = own if own_legend else [ln for named in entries for ln in named]
         groups: dict[str, dict[str, Any]] = {}
         # What the panel draws, counted from the full line list (not from the legend): a panel with no line, no shape,
         # no legend and no text is blank, and the curves drawn without a legend label are counted, so a caption states
@@ -6837,6 +6870,7 @@ def _attach_unlabelled_lines(record: dict[str, Any], lines_path: Path) -> None:
         loose = [ln for ln in data if str(ln.get("label") or "").startswith("_")
                  and not (_NOT_SOLID.get(str(ln.get("linestyle"))) is not None
                           and str(ln.get("marker") or "None").lower() in ("none", "", " "))]
+        loose = [ln for ln in loose if not _named_by_its_look(ln, labelled, own_legend=own_legend)]
         if loose:
             panel["unlabelled_curves"] = {"count": len(loose), "drawn": len(data)}
         for line in got.get("lines") or []:
@@ -6844,7 +6878,7 @@ def _attach_unlabelled_lines(record: dict[str, Any], lines_path: Path) -> None:
                 continue
             style = _NOT_SOLID.get(str(line.get("linestyle")))
             if style is None or str(line.get("marker") or "None").lower() not in ("none", "", " ") \
-                    or len(line.get("x") or []) < 2:
+                    or len(line.get("x") or []) < 2 or _named_by_its_look(line, labelled, own_legend=own_legend):
                 continue
             ys = [float(v) for v in line.get("y") or []
                   if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)]
@@ -7149,6 +7183,20 @@ def _printed_in_figure(strings: Any, results: Any, settings: Any = None) -> str:
         loose = _number_provenance.unrecorded_numbers(text, results, settings)
         out.append(f'"{text}"' + (f" [printed in the figure, not a recorded result: {', '.join(loose)}]" if loose else ""))
     return "; ".join(out)
+
+
+_CURVES_NOTE = "What its curves show (counted by FI from every drawn point; "
+
+
+def _figure_curves_note(state: QuestState, name: str, record: Any) -> str:
+    """The writer's line on where the curves of a figure are lowest and highest and which of them is lowest at how many points
+    (:func:`core.figure_facts.curve_facts`); ``""`` for a figure with no such curve, and for one of several seeds, whose
+    recorded lines are one seed's and not the study's."""
+    if not state.get("quest_root") or any((record or {}).get(k) is not None for k in ("replicate_mean", "single_seed")):
+        return ""
+    folder = Path(state["quest_root"]) / _figure_facts.RECORDS_DIR
+    said = _figure_facts.curve_facts(_figure_facts._read(folder / f"{Path(name).stem}.seed0.json"))
+    return f"\n    {_CURVES_NOTE}\"at\" gives places on the x axis): " + " | ".join(said) if said else ""
 
 
 def _figure_record_note(record: dict[str, Any] | None, *, n_seeds: int | None = None, results: Any = None,
@@ -7962,10 +8010,11 @@ def _figure_caption_text(
         loose = ax.get("unlabelled_curves")
         if isinstance(loose, dict) and loose.get("count"):
             place = places.get(k - 1) or ("an inset" if places else f"panel {k}")
-            who = "It" if len(axes) == 1 else f"{place[0].upper()}{place[1:]}"
-            n = int(loose["count"])
-            parts.append(f"{who} draws {n} curve{'s' if n > 1 else ''} with no legend label "
-                         f"({loose['drawn']} curves in all).")
+            where = "" if len(axes) == 1 else f" in {place}"
+            n, drawn = int(loose["count"]), int(loose["drawn"])
+            if drawn > 1:  # one curve alone needs no legend to be told apart
+                parts.append(f"The legend names none of the {drawn} curves{where}." if n >= drawn else
+                             f"The legend does not name {n} of the {drawn} curves{where}.")
     if marks:
         def stands(at: dict[str, list[str]]) -> str:
             """The place of one line; the panels too when it stands at another place in another panel, or in one or two only."""

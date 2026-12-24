@@ -107,5 +107,25 @@ def test_a_lookup_finds_every_record_the_comparison_calls_the_same():
     rec = pv.from_cells(cells, {})
     for q in values + [0.12345678950, "2.0", "true"]:
         scan = [c for c in rec.carrying("k") if pv._key_names(c["cell"]["size"], q)]
-        assert rec.at_value("k", "size", q) == scan, q
-        assert rec.at_setting("k", {"size": q, "route": "a"}) == scan, q
+        assert rec.at_all([("size", q)], "k") == scan, q
+        assert rec.at_all([("size", q), ("route", "a")], "k") == scan, q
+
+
+def test_a_key_that_names_a_value_the_quantity_is_not_kept_for_is_told_the_key_that_works():
+    """A run that compares three limits gives one onset, not one per limit. A real paper's key named the limit, was told
+    only "no trials at that setting", and its main table was then written in words with no number in it."""
+    cells = []
+    for soil in ("sand", "clay"):
+        cells.append({"cell": {"soil": soil}, "metrics": {"onset": {"values": [2.5]}}})
+        cells += [{"cell": {"soil": soil, "limit": k}, "level": {"limit": k}, "metrics": {"passes": {"values": [float(k > 1)]}}}
+                  for k in (1, 2, 3)]
+    rec = pv.from_cells(cells, {"in_each_run": {"limit": [1, 2, 3]}})
+    refused = pv.resolve("{{v:onset @ soil=sand, limit=2}}", rec)
+    assert refused.hit and "onset is one number for each run, not kept for each value of limit" in refused.hit.reason
+    assert "limit=all" in refused.hit.reason
+    assert pv.resolve("{{v:onset @ soil=sand, limit=all}}", rec).text == "2.500"
+    assert "no trials" in pv.resolve("{{v:onset @ soil=loam, limit=2}}", rec).hit.reason or "not a setting" in pv.resolve(
+        "{{v:onset @ soil=loam, limit=2}}", rec).hit.reason
+    said = pv.writer_block(rec)
+    assert "One number for each run, not kept for each value of limit (in a key of one of these write limit=all): onset." in said
+    assert "not kept for each value" not in pv.writer_block(pv.from_cells(cells[1:4], {"in_each_run": {"limit": [1, 2, 3]}}))
