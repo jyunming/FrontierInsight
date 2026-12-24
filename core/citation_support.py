@@ -643,6 +643,10 @@ def settle(site: Site, labels: set[str], own_numbers: Any, claim_unsupported: bo
 _POINTS_BACK = frozenset({"neither", "either", "both", "none", "this", "that", "these", "those", "such", "it", "they"})
 
 
+#: ... but not when the sentence names its own two: the word that joins them.
+_OWN_PAIR = {"neither": "nor", "either": "or", "both": "and"}
+
+
 #: Words a sentence cannot end on (articles, prepositions, conjunctions, auxiliaries; not "a", which ends sentences as a
 #: symbol: "at per-test level a."): a sentence ending on one has lost the
 #: noun it was about. The class is closed (it does not grow with the wording of a paper); it is used for the one question
@@ -693,6 +697,31 @@ def object_dropped(sentence: str, remove: set[str]) -> bool:
     return False
 
 
+#: What a sentence that must stay says where a citation was the object of one of its words ("the model of [3], with ...").
+_STAND_IN = "earlier work"
+
+
+def standing_in(sentence: str, remove: set[str]) -> str:
+    """``sentence`` with the ``remove`` labels taken out, and :data:`_STAND_IN` in the place of a list of brackets that goes whole and
+    was the object of the word before it (:func:`object_dropped`): "a rounding of the model of earlier work, with ...",
+    where the bracket alone taken out left "of the model of, with ...". Of a list that keeps one ("[2] and [3]") the others just go."""
+    spans = [(m.start(), m.end()) for m in _NOT_PROSE_RE.finditer(sentence)]
+    lists: list[list[re.Match[str]]] = []  # brackets with nothing but "," ";" "and" "or" between them
+    for m in CITE_RE.finditer(sentence):
+        if sentence[m.end():m.end() + 1] == "(" or any(a <= m.start() < b for a, b in spans) or not labels_in(m.group(1)):
+            continue
+        if lists and _BETWEEN_BRACKETS_RE.fullmatch(sentence[lists[-1][-1].end():m.start()]):
+            lists[-1].append(m)
+        else:
+            lists.append([m])
+    out, last = "", 0
+    for one in lists:
+        before = re.search(r"([A-Za-z]+)\s+$", sentence[:one[0].start()])
+        if before and before.group(1).lower() in _CANNOT_END and all(x in remove for m in one for x in labels_in(m.group(1))):
+            out, last = out + sentence[last:one[0].start()] + _STAND_IN, one[-1].end()
+    return rewrite_brackets(out + sentence[last:], remove=remove)
+
+
 def uncut(sentence: str) -> str:
     """``sentence`` without the words it ends on that no sentence ends on (the ones that led to the citation: "above the
     rounded 22 degrees of."), with its end mark; ``""`` when fewer than three words would be left or it still ends on such a
@@ -722,6 +751,9 @@ def referrer_end(paper: str, site: Site) -> tuple[int, str]:
     text = paper[nxt[0]:nxt[1]]
     first = re.match(r"[\s*_(\"']*([A-Za-z]+)", text)
     if not first or first.group(1).lower() not in _POINTS_BACK:
+        return site.end, ""
+    joint = _OWN_PAIR.get(first.group(1).lower())
+    if joint and re.search(rf"\b{joint}\b", text):  # "Neither [2] nor [3] mixes ...": it names what it is about itself
         return site.end, ""
     if re.search(r"\d", text) or CITE_RE.search(text):
         return -1, "left in the paper with its citation taken out: the next sentence refers back to it"
@@ -970,6 +1002,9 @@ async def check_paper(
                     and keeps_shape(site, "")):
                 plan, new_text = {"action": "drop_sentence", "text": ""}, ""
                 note = note or "the sentence was about the source itself and could not stand without it"
+            elif keeps_shape(site, standing := standing_in(site.text, set(labels))):
+                new_text = standing
+                note = note or f"left in the paper with \"{_STAND_IN}\" in the place of its citation: it states a result of the study"
             else:
                 note = note or "left in the paper with its citation taken out: a word in the sentence now has nothing after it"
         elif (new_text and plan.get("action") in ("drop_citation", "drop_clause") and cut_off(new_text)
@@ -989,7 +1024,7 @@ async def check_paper(
         if not new_text:
             cut_end, why = referrer_end(paper, site)
             if cut_end < 0:  # something refers back to the sentence and cannot go with it: only its citation goes
-                cut_end, new_text = site.end, rewrite_brackets(site.text, remove=set(labels))
+                cut_end, new_text = site.end, standing_in(site.text, set(labels))
                 plan, note = {"action": "drop_citation", "text": ""}, note or why
             elif cut_end > site.end:
                 note = note or "the next sentence, which referred back to it, was taken out with it"
