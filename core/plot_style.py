@@ -2023,7 +2023,7 @@ _PAPER_SOURCE = '''\
                     touched = True
             return changed, touched
 
-        def _fi_paper_attempt(fig, mode, stem, outputs):
+        def _fi_paper_attempt(fig, mode, stem, outputs, warned):
             # Draws `fig` (a copy) as the paper copy under one layout, "constrained", or "tight" or "none" when that
             # fails, and saves it to `outputs`. Raises when it cannot.
             p = _FI_PAPER
@@ -2194,6 +2194,9 @@ _PAPER_SOURCE = '''\
             # The crop is passed as the box itself: savefig's own "tight" would leave out the same label.
             crop = _fi_mpl.transforms.Bbox.from_extents(box.x0 - pad, box.y0 - pad, box.x1 + pad, box.y1 + pad)
             kw = {"bbox_inches": crop if tight else None, "pad_inches": 0 if tight else pad, "dpi": p["dpi"]}
+            # Only the layout the copy is saved with counts: a long legend just set under its panel leaves the panels no height
+            # until the canvas has grown by it.
+            del warned[:]
             with _fi_mpl.rc_context({"pdf.fonttype": 42, "savefig.bbox": "standard"}):
                 _fi_savefig(fig, outputs[0], format="pdf", **kw)
                 _fi_savefig(fig, outputs[1], format="png", **kw)
@@ -2236,7 +2239,7 @@ _PAPER_SOURCE = '''\
                     # with none left the figure is placed from its PNG.
                     with _fi_warnings.catch_warnings(record=True) as caught:
                         _fi_warnings.simplefilter("always")
-                        info = _fi_paper_attempt(make(), mode, stem, outputs)
+                        info = _fi_paper_attempt(make(), mode, stem, outputs, caught)
                     if any("collapsed" in str(w.message) for w in caught):
                         raise ValueError("the layout collapsed the panels")
                 except Exception as exc:

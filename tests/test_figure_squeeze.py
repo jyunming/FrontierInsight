@@ -31,6 +31,8 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 variant = os.environ.get("VARIANT", "")
+if os.environ.get("FONT"):
+    plt.rcParams["font.sans-serif"] = [os.environ["FONT"]]
 xs = [20, 200, 2000]
 fig, axes = plt.subplots(1, 3, figsize=(12, 3.8), sharex=True)
 for i, ax in enumerate(axes):
@@ -64,13 +66,14 @@ fig.savefig("figures/fig1_x.png", dpi=150, bbox_inches="tight")
 '''
 
 
-def _run(tmp_path: Path, variant: str) -> dict:
+def _run(tmp_path: Path, variant: str, font: str = "") -> dict:
     boot = write_boot(tmp_path / "fi")
     (tmp_path / "figures").mkdir()
     (tmp_path / "rec").mkdir()
     script = tmp_path / "make.py"
     script.write_text(SCRIPT, encoding="utf-8")
-    env = {**os.environ, "PYTHONPATH": str(boot), "FI_FIGURE_RECORDS": str(tmp_path / "rec"), "VARIANT": variant}
+    env = {**os.environ, "PYTHONPATH": str(boot), "FI_FIGURE_RECORDS": str(tmp_path / "rec"), "VARIANT": variant,
+           "FONT": font}
     done = subprocess.run([sys.executable, str(script)], cwd=tmp_path, env=env, capture_output=True, text=True,
                           timeout=300)
     assert done.returncode == 0, done.stderr[-800:]
@@ -119,10 +122,11 @@ def _paper_with(root: Path, records: dict[str, dict | None], source: str | None 
 OK = {"panel_measure": "ok"}
 
 
-def test_a_long_legend_inside_its_panel_does_not_squeeze_the_panels(tmp_path: Path) -> None:
+@pytest.mark.parametrize("font", ["", "DejaVu Sans"])  # the house font of the computer, and the wide one matplotlib brings
+def test_a_long_legend_inside_its_panel_does_not_squeeze_the_panels(tmp_path: Path, font: str) -> None:
     """Three panels, each with a legend entry longer than the panel: the layout made room for the entries until the
     panels were strips, in the figure and in its paper copy."""
-    record = _run(tmp_path, "legends")
+    record = _run(tmp_path, "legends", font)
     assert all(ax["place"][2] > 0.15 for ax in record["axes"]), [ax["place"] for ax in record["axes"]]  # of the figure's width
     copy = record["paper"]
     assert copy["fit"].startswith("constrained") and "layouts_failed" not in copy, copy
