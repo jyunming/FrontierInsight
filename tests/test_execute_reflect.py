@@ -212,6 +212,24 @@ async def test_reflect_handles_unparseable_llm_output(tmp_path: Path) -> None:
 
     assert "no patched code" in patch["exec_give_up_reason"]
     assert patch["exec_reflect_iter"] == 1
+    assert chat_mock.await_count == 2  # asked once more, and no further
+    assert len(list((eng.fi_dir / "repair_answers").glob("execute_*.txt"))) == 2  # what the model wrote is kept
+
+
+@pytest.mark.asyncio
+async def test_one_answer_that_cannot_be_read_does_not_end_the_repairs(tmp_path: Path) -> None:
+    """A model gave its fix as an object of functions; the study was stopped with two repairs left."""
+    eng = Engine(_mk_cfg(tmp_path))
+    eng.quest_root.mkdir(parents=True, exist_ok=True)
+    fix = "def f():\n    return 2\n"
+    chat_mock = AsyncMock(side_effect=[json.dumps({"functions": {"f": fix}, "patch_summary": "f gives 2"}),
+                                       json.dumps({"functions": fix, "patch_summary": "f gives 2"})])
+    eng._client = type("Stub", (), {"chat": chat_mock})()
+    state = {"exec_result": {"returncode": 1, "stdout_tail": "", "stderr_tail": "boom"}, "result_json": None,
+             "code": "def f():\n    return 1\n\n\nprint(f())\n", "design": {}}
+    patch = await eng._node_execute_reflect(state)
+    assert "exec_give_up_reason" not in patch and "return 2" in patch["code"]
+    assert "COULD NOT BE USED" in chat_mock.await_args_list[1].args[0] or "COULD NOT BE USED" in str(chat_mock.await_args_list[1])
 
 
 # --- routing function -------------------------------------------------------

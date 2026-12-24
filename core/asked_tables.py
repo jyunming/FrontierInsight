@@ -13,7 +13,7 @@ study was asked for were missing from its paper although every number in them wa
 * ``at``: the value every other setting of the study is held at (one value), or the values of a row or column setting the table
   is limited to (a list). A setting with several values that is neither is refused: the cell would have no single value.
 * ``from``: the smallest (``"smallest"``) or largest value of ``columns`` from which a condition holds, there and at every value
-  sampled beyond it. ``conditions`` lists the conditions, each a list of ``{"metric", "at_least" | "at_most"}`` that must hold
+  sampled beyond it. ``conditions`` lists the conditions, each a list of ``{"metric", "at_least" | "at_most" | "above" | "below"}`` that must hold
   together; ``shows`` is left out. FI finds the two sampled values the change lies between from its own record. ``"ranges"``
   gives instead every range of the sampled values at which a condition holds (a band that opens and closes again). ``"lowest"``
   or ``"highest"`` gives the lowest or highest value each result of ``shows`` takes along ``columns``, and every sampled value
@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import json
 import math
+import operator
 import re
 from pathlib import Path
 from typing import Any
@@ -39,6 +40,8 @@ RECORD = Path(".fi") / "asked_tables.json"
 #: The most tables a paper takes, and the most numbers in one: more is a data file.
 MAX_TABLES, MAX_ROWS, MAX_COLUMNS = 12, 20, 16
 RESULTS = "results"  # the columns are the results
+#: How a condition compares a result with its limit: the sign a table prints, and the comparison itself.
+SIDES = {"at_least": ("≥", operator.ge), "at_most": ("≤", operator.le), "above": (">", operator.gt), "below": ("<", operator.lt)}
 NO_VALUE, NOT_RUN, EMPTY = "n/a", "n/r", "–"
 _NOTES = {NO_VALUE: "the run gave no number", NOT_RUN: "not run"}
 #: How many characters a line of a table holds in the paper's smallest table size, and what each column adds to its text.
@@ -57,7 +60,9 @@ DIRECTIVE_TEXT = (
     '`{"from": "smallest", "columns": "<that setting>", "rows": [...], "at": {...}, "conditions": [[{"metric": "<metric id>", '
     '"at_least": <number>}, {"metric": "<metric id>", "at_most": <number>}]]}`: `smallest` when the limits must hold at the '
     "value and at every larger one sampled, `largest` for every smaller one; the entries of one inner list hold together, and "
-    "each inner list is one column. FI finds the two sampled values the change lies between. When it is asked where along a "
+    "each inner list is one column. Each limit is written as the study words it, for whether a result equal to it counts: "
+    "`at_least` (≥) or `at_most` (≤) when it does, `above` (>) or `below` (<) when it does not (\"below 5\", \"< 5\" and "
+    "\"fails at least 5\" are all `below`). FI finds the two sampled values the change lies between. When it is asked where along a "
     'setting a result meets a limit or misses it (bands, windows, gaps), write `"from": "ranges"` with the same `conditions`: FI '
     "gives every range of values at which they hold. When it is asked for the lowest or highest value along a setting and where "
     'it falls, write `"from": "lowest"` or `"highest"` with the results in `shows` and no `conditions`. When the study asks what a '
@@ -95,11 +100,12 @@ def _conditions(entry: dict[str, Any], metrics: set[str]) -> tuple[list[list[tup
     for group in raw if isinstance(raw, list) else []:
         rules = []
         for rule in group if isinstance(group, list) else [group]:
-            side = next((s for s in ("at_least", "at_most") if isinstance(rule, dict) and isinstance(rule.get(s), (int, float))
+            side = next((s for s in SIDES if isinstance(rule, dict) and isinstance(rule.get(s), (int, float))
                          and not isinstance(rule.get(s), bool)), None)
             name = str(rule.get("metric") or "").strip() if isinstance(rule, dict) else ""
             if side is None or name not in metrics:
-                return [], ["each entry of `conditions` needs a `metric` of the plan and a number as `at_least` or `at_most`"]
+                return [], ["each entry of `conditions` needs a `metric` of the plan and a number as `at_least`, `at_most`, "
+                            "`above` or `below`"]
             rules.append((name, side, rule[side]))
         if rules:
             out.append(rules)
@@ -499,7 +505,7 @@ def _from_which(rec: Any, table: dict[str, Any], protocol: dict[str, Any]) -> st
     combos = _rows_of(table)
 
     def said(rule: tuple[str, str, float]) -> str:
-        return f"{_title(protocol, rec, rule[0])} {'≥' if rule[1] == 'at_least' else '≤'} {rule[2]}"
+        return f"{_title(protocol, rec, rule[0])} {SIDES[rule[1]][0]} {rule[2]}"
 
     def fails(rules: list[tuple[str, str, float]], where: dict[str, Any]) -> list[str] | None:
         """The results that miss their limit at one setting (one with no number misses it); ``None`` when it was not run."""
@@ -507,7 +513,7 @@ def _from_which(rec: Any, table: dict[str, Any], protocol: dict[str, Any]) -> st
         for metric, side, limit in rules:
             value, _half, why = _number(rec, metric, where)
             ran = ran or why != NOT_RUN
-            if value is None or not (value >= limit if side == "at_least" else value <= limit):
+            if value is None or not SIDES[side][1](value, limit):
                 out.append(metric)
         return out if ran else None
 

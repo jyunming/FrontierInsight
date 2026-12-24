@@ -201,7 +201,7 @@ def test_limits_that_hold_everywhere_nowhere_and_from_the_other_side() -> None:
 @pytest.mark.parametrize("change, said", [
     ({"from": "middle"}, "`from` must be"),
     ({"conditions": []}, "names no condition"),
-    ({"conditions": [[{"metric": "yield"}]]}, "`at_least` or `at_most`"),
+    ({"conditions": [[{"metric": "yield"}]]}, "`at_least`, `at_most`, `above` or `below`"),
     ({"conditions": [[{"metric": "colour", "at_least": 1}]]}, "a `metric` of the plan"),
     ({"columns": None}, "must name the setting"),
     ({"columns": "mixer", "rows": ["speed"]}, "two or more numbers"),
@@ -234,6 +234,16 @@ def test_every_range_at_which_a_limit_holds_is_given() -> None:
     assert "at every value sampled from p to q" in lines[0] and "Sampled at 5 values from 1 to 5." in lines[0]
     assert lines[2] == "| Mixer | Yield (%) ≥ 60 | Yield (%) ≥ 10 |"
     assert lines[4:] == ["| M1 | 1, 3 to 4 | all |", "| M2 | 5 | 5 |"]
+
+
+def test_a_limit_the_study_gives_as_below_leaves_out_a_result_equal_to_it() -> None:
+    """A study asked where a result falls below a limit; its table could only say "at most", and gave wider ranges."""
+    rec, protocol = _band({"M1": [70, 60, 40, 60, 70], "M2": [60, 61, 60, 60, 60]})
+    entry = {**RANGES, "conditions": [[{"metric": "yield", side: 60}] for side in ("at_most", "below", "above")]}
+    made, wrong, _seen = at.tables(rec, {**protocol, "tables": [entry]})
+    lines = made[0].split("\n")
+    assert not wrong and lines[2] == "| Mixer | Yield (%) ≤ 60 | Yield (%) < 60 | Yield (%) > 60 |"
+    assert lines[4:] == ["| M1 | 2 to 4 | 3 | 1, 5 |", "| M2 | 1, 3 to 5 | none | 2 |"]
 
 
 def test_a_range_is_one_of_the_values_the_row_was_run_at() -> None:
