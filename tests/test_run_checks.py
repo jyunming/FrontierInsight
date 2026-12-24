@@ -1120,6 +1120,39 @@ async def test_the_slowdown_is_measured_on_the_costliest_setting_that_finished_a
     assert timed == [] and "no timed setting finished" in _log(eng)
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("limit_s, too_long", [(60, False), (20, True)])
+async def test_a_lower_bound_is_too_long_only_when_the_run_side_by_side_is(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, limit_s: int, too_long: bool) -> None:
+    """No timed setting finished, so how much settings slow each other could not be measured. The study was then counted one
+    setting after another (12 settings of at least 10 s, with the margin 180 s) and called too long for 60 s, though six run at
+    the same time and the least it can take is 30 s. Over 20 s it is too long whatever they do to each other."""
+    eng, model, runner, ex = await _sizing(tmp_path, timeout_s=limit_s, grid={"n": [1, 2, 4], "m": [1, 2, 3, 4]})
+    runner.at_once = 6
+
+    async def unfinished(*a: Any, **k: Any) -> Any:
+        return [run_estimate.Probe(None, None, {"n": 2, "m": 2}, 10.0, at_least=True)], ""
+
+    async def no_gate(*a: Any, **k: Any) -> None:
+        return None
+
+    judged: list[Any] = []
+
+    async def speed(state: Any, runner: Any, python: Any, env: Any, grid: Any, runs: Any, thresholds: Any, inside: Any,
+                    est: Any, limit: float, **k: Any) -> None:
+        judged.append(run_estimate.known_too_long(est, limit))
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(run_estimate, "measure", unfinished)
+    monkeypatch.setattr(eng, "_pilot_gate", no_gate)
+    monkeypatch.setattr(eng, "_speed_up_if_long", speed)
+    runner.deterministic = True
+    with pytest.raises(asyncio.CancelledError):
+        await eng._size_the_run({"iteration": 0}, runner, sys.executable, None)
+    assert judged == [too_long]
+    assert "counts them as if they did not slow each other, the least the run can take" in _log(eng)
+
+
 def test_a_study_too_long_names_what_a_new_value_pays_once_apart_from_each_setting() -> None:
     """A study whose settings share a cache: 7 new materials at 300 s once and 240 settings at 12 s. The settings that fit are
     counted from the time left after what is paid once, and the plan is told which values cost the most."""
