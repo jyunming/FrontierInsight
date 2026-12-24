@@ -687,6 +687,14 @@ def test_a_sentence_that_names_its_own_two_does_not_point_back_at_the_one_before
     assert "Neither [2] nor a later proof mixes forms. Next point." in out.paper
 
 
+def test_a_sentence_that_only_joins_two_things_said_of_the_one_before_still_points_back() -> None:
+    paper = "The rule is in [3]. Both were run and gave the same. Next.\n"
+    site = cs.find_sites(paper)[0]
+    assert cs.referrer_end(paper, site)[0] > site.end
+    own = paper.replace("Both were run and gave the same", "None of [2] or [3] mixes forms")
+    assert cs.referrer_end(own, cs.find_sites(own)[0]) == (site.end, "")
+
+
 def test_a_hanging_word_is_given_something_to_stand_on() -> None:
     assert cs.standing_in("A rounding of the model of [3], with load 0.3.", {"3"}) == "A rounding of the model of earlier work, with load 0.3."
     assert cs.standing_in("[2] and [3] show it.", {"3"}) == "[2] show it."

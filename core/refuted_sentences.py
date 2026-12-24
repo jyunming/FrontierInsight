@@ -104,13 +104,18 @@ def plan(keyed: str, end: int, claims: list[dict[str, Any]], same_statement: Cal
     return places
 
 
+def _heading_lines(text: str) -> list[re.Match[str]]:
+    """The heading lines (level 3 and below) of ``text`` outside its code blocks; group 1 is the words."""
+    fenced = [m.span() for m in re.finditer(r"^(```|~~~).*?^\1", text, re.M | re.S)]
+    return [m for m in re.finditer(r"^#{3,6}[ \t]+(\S.*?)[ \t]*$", text, re.M)
+            if not any(a <= m.start() < b for a, b in fenced)]
+
+
 def headings(keyed: str, end: int, after: int) -> list[Place]:
     """The headings inside the paper's sections (level 3 and below) as places with no claim of their own, numbered on from
     ``after``: a heading often says the finding ("X carries a continuum of states"), and the claim check, which reads
     sentences, never names it. One that stands twice, or cites a source, is left out."""
-    fenced = [m.span() for m in re.finditer(r"^(```|~~~).*?^\1", keyed[:end], re.M | re.S)]
-    found = [m for m in re.finditer(r"^#{3,6}[ \t]+(\S.*?)[ \t]*$", keyed[:end], re.M)
-             if not any(a <= m.start() < b for a, b in fenced)]
+    found = _heading_lines(keyed[:end])
     lines = [m.group(0) for m in found]
     kept = [m for m in found if lines.count(m.group(0)) == 1 and not paper_patch._CITE_RE.search(m.group(1))][:MAX_HEADINGS]
     return [Place(after + n, m.start(1), m.end(1), m.group(1)) for n, m in enumerate(kept, 1)]
@@ -123,10 +128,24 @@ def heading_problem(original: str, new: str, untraced: Callable[[str], set[str]]
     return replacement_problem(original, new, untraced)
 
 
+def heading_line(keyed: str, head: Place) -> str:
+    """The whole line of a heading of :func:`headings`: its marks and its words (it stands once in the paper)."""
+    return keyed[keyed.rfind("\n", 0, head.start) + 1:head.end].rstrip()
+
+
 def with_headings(text: str, changed: dict[str, str]) -> str:
-    """``text`` with each heading of ``changed`` (its words, without the ``#`` marks) replaced by the new words."""
-    return re.sub(r"^(#{3,6}[ \t]+)(\S.*?)([ \t]*)$",
-                  lambda m: m.group(1) + changed.get(m.group(2), m.group(2)) + m.group(3), text, flags=re.M)
+    """``text`` with the words of each heading of ``changed`` (``{its line, :func:`heading_line`: the new words}``) replaced."""
+    for m in reversed(_heading_lines(text)):
+        if (new := changed.get(m.group(0).rstrip())) is not None:
+            text = text[:m.start(1)] + new + text[m.end(1):]
+    return text
+
+
+def stands_over(keyed: str, head: Place, place: Place) -> bool:
+    """Whether ``place`` is in the part of the paper the heading ``head`` opens: no heading of its level or a higher one
+    stands between them."""
+    level = len(re.match(r"#*", heading_line(keyed, head)).group(0))  # type: ignore[union-attr]
+    return head.end <= place.start and not re.search(rf"^#{{1,{level}}}[ \t]", keyed[head.end:place.start], re.M)
 
 
 def claims_block(claims: list[dict[str, Any]], places: list[Place]) -> str:

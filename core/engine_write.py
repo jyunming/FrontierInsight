@@ -1993,16 +1993,17 @@ class WriteStageMixin:
             outcome: dict[int, dict[str, Any]] = {
                 p.id: {"before": p.text, "proposed": "", "outcome": "left as it was (the model gave no correction)",
                        "second_reading": ""} for p in places}
-            new_heads: dict[str, str] = {}  # a heading's words -> the corrected ones
+            new_heads: dict[str, str] = {}  # a heading's line -> its corrected words
             for p in heads:
-                new = " ".join(given.pop(p.id, "").lstrip("# ").split())
-                if not new or new == p.text:
+                new = given.pop(p.id, "").strip().lstrip("# ")
+                if not new or " ".join(new.split()) == p.text:
                     continue
                 problem = _refuted.heading_problem(p.text, new, numbers)
+                new = " ".join(new.split())
                 outcome[p.id] = {"before": p.text, "proposed": new, "second_reading": "",
                                  "outcome": f"not used: {problem}" if problem else "corrected (a heading)"}
                 if not problem:
-                    new_heads[p.text] = new
+                    new_heads[_refuted.heading_line(keyed, p)] = new
             for ident, new in given.items():
                 p = by_id.get(ident)
                 as_given, new = new, " ".join(new.split())
@@ -2056,6 +2057,10 @@ class WriteStageMixin:
                 self._restore_files(snapshot)  # every correction went back: the paper and its records are as they were
                 out, final_text = {"claim_grounding": grounding, "claim_check_failed": ""}, text
             elif put_back:
+                for h in heads:  # a heading over a sentence that went back goes back with it
+                    if any(_refuted.stands_over(keyed, h, by_id[i]) for i in put_back) \
+                            and new_heads.pop(_refuted.heading_line(keyed, h), None) is not None:
+                        outcome[h.id]["outcome"] = "put back as it was (a sentence under it was put back)"
                 kept_text = paper_patch.apply_edits(
                     keyed, end, [paper_patch.Edit(by_id[i].text, changed[i]) for i in sorted(final)])
                 final_text = self._render_paper_facts(_refuted.with_headings(kept_text.text, new_heads), state)

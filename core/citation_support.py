@@ -643,8 +643,8 @@ def settle(site: Site, labels: set[str], own_numbers: Any, claim_unsupported: bo
 _POINTS_BACK = frozenset({"neither", "either", "both", "none", "this", "that", "these", "those", "such", "it", "they"})
 
 
-#: ... but not when the sentence names its own two: the word that joins them.
-_OWN_PAIR = {"neither": "nor", "either": "or", "both": "and"}
+#: ... but not when what it speaks of follows at once ("Neither [2] nor [3] mixes ...", "None of [2] or [3] shows ...").
+_NAMES_ITS_OWN_RE = re.compile(r"[\s*_(\"']*[A-Za-z]+\s+(?:of\s+)?(?=\[)")
 
 
 #: Words a sentence cannot end on (articles, prepositions, conjunctions, auxiliaries; not "a", which ends sentences as a
@@ -752,8 +752,7 @@ def referrer_end(paper: str, site: Site) -> tuple[int, str]:
     first = re.match(r"[\s*_(\"']*([A-Za-z]+)", text)
     if not first or first.group(1).lower() not in _POINTS_BACK:
         return site.end, ""
-    joint = _OWN_PAIR.get(first.group(1).lower())
-    if joint and re.search(rf"\b{joint}\b", text):  # "Neither [2] nor [3] mixes ...": it names what it is about itself
+    if (own := _NAMES_ITS_OWN_RE.match(text)) and CITE_RE.match(text, own.end()):
         return site.end, ""
     if re.search(r"\d", text) or CITE_RE.search(text):
         return -1, "left in the paper with its citation taken out: the next sentence refers back to it"
@@ -1002,7 +1001,7 @@ async def check_paper(
                     and keeps_shape(site, "")):
                 plan, new_text = {"action": "drop_sentence", "text": ""}, ""
                 note = note or "the sentence was about the source itself and could not stand without it"
-            elif keeps_shape(site, standing := standing_in(site.text, set(labels))):
+            elif (standing := standing_in(site.text, set(labels))) != new_text and keeps_shape(site, standing):
                 new_text = standing
                 note = note or f"left in the paper with \"{_STAND_IN}\" in the place of its citation: it states a result of the study"
             else:

@@ -400,7 +400,7 @@ def test_a_heading_that_is_not_one_plain_line_is_not_used(tmp_path: Path, new: s
     _second_reading(eng, path, [])
     _run(eng, path, g1)
     text = path.read_text(encoding="utf-8")
-    assert FIXED in text and ("### The two-material fin is always the better one\n" in text) is (new[:3] != "Two")
+    assert FIXED in text and "### The two-material fin is always the better one\n" in text
 
 
 def test_headings_go_back_when_every_sentence_does(tmp_path: Path) -> None:
@@ -414,3 +414,25 @@ def test_headings_go_back_when_every_sentence_does(tmp_path: Path) -> None:
 def test_a_line_of_code_is_no_heading() -> None:
     text = "## A\n### One\n```\n### not one\n```\n### Two [4]\n### Twice\n### Twice\n"
     assert [p.text for p in R.headings(text, len(text), 5)] == ["One"] and R.headings(text, len(text), 5)[0].id == 6
+
+
+def test_only_the_heading_it_was_asked_about_is_changed() -> None:
+    """Another heading with the same words, and the same line in a code block, stay."""
+    text = "## A\n### Summary\nOne.\n#### Summary\n```\n### Summary\n```\n"
+    first = R.headings(text, len(text), 0)[0]
+    assert R.with_headings(text, {R.heading_line(text, first): "Some"}) == text.replace("### Summary\nOne", "### Some\nOne")
+
+
+def test_a_heading_over_a_sentence_that_goes_back_goes_back_with_it(tmp_path: Path) -> None:
+    """Two statements are corrected, each under a heading; the second reading puts one back: only the other heading changes."""
+    paper = PAPER.replace("## Abstract\n", "### Which fin is always better\n").replace("## Results\n", "## Results\n### Stable for every airflow\n")
+    two = _claim("The sink stays stable for every airflow", STRONG2)
+    eng, path, g1, _calls = _setup(tmp_path, [STRONG_CLAIM(), two], [
+        _reply((1, FIXED), (2, FIXED2), (3, CONCL_FIXED), (4, "Which fin is better"), (5, "Stable for the airflows tested"))], paper=paper)
+    _second_reading(eng, path, [_claim(FIXED2, FIXED2)])
+    _run(eng, path, g1)
+    text = path.read_text(encoding="utf-8")
+    assert FIXED in text and "### Which fin is better\n" in text
+    assert STRONG2 in text and "### Stable for every airflow\n" in text
+    places = json.loads((eng.fi_dir / "refuted_sentences.json").read_text(encoding="utf-8"))["places"]
+    assert any("a sentence under it" in p["outcome"] for p in places)
