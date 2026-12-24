@@ -31,6 +31,19 @@ CASES = {
     "through_model": ("from model import simulate\ndef run_trial(cell, trial_id, seed):\n    return simulate(cell, seed)\n",
                       {"model.py": "import numpy as np\ndef simulate(cell, s):\n    return np.random.default_rng(s).normal()\n"},
                       "reaches", None),
+    "picked_from_a_dict": ("import numpy as np\ndef _a(cell, seed):\n    return np.random.default_rng(seed).normal()\n"
+                           "def _b(cell, seed):\n    return 1\ndef run_trial(cell, trial_id, seed):\n    runs = {'a': _a, 'b': _b}\n"
+                           "    return {'x': runs[cell['kind']](cell, seed)}\n", {}, "reaches", None),
+    "one_of_any_number": ("import numpy as np\ndef rng_of(*key):\n    return np.random.default_rng(key[0] if len(key) == 1 else list(key))\n"
+                          "def run_trial(cell, trial_id, seed):\n    return rng_of(seed).normal()\n", {}, "reaches", None),
+    "any_number_ignored": ("import numpy as np\ndef rng_of(*key):\n    return np.random.default_rng(8)\n"
+                           "def run_trial(cell, trial_id, seed):\n    return rng_of(seed).normal()\n", {}, "does_not_reach", 8),
+    "picked_from_a_module_dict": ("import numpy as np\ndef _a(cell, s):\n    return np.random.default_rng(s).normal()\nRUNS = {'a': _a}\n"
+                                  "def run_trial(cell, trial_id, seed):\n    return RUNS.get(cell['kind'])(cell, seed)\n", {}, "reaches", None),
+    "picked_and_ignored": ("import numpy as np\ndef _a(cell, seed):\n    return np.random.default_rng(3).normal()\n"
+                           "def run_trial(cell, trial_id, seed):\n    return {'a': _a}[cell['kind']](cell, seed)\n", {}, "does_not_reach", 3),
+    "called_from_a_call": ("import numpy as np\ndef run_trial(cell, trial_id, seed):\n    return cell['make'](1)(seed)\n", {},
+                           "unknown", None),
     "logged_only": ("import numpy as np\ndef run_trial(cell, trial_id, seed):\n    rng = np.random.default_rng(20261015)\n"
                     "    return {'seed': seed, 'x': rng.normal()}\n", {}, "does_not_reach", 20261015),
     "del_seed": ("import numpy as np\ndef run_trial(cell, trial_id, seed):\n    del seed\n    rng = np.random.default_rng(7)\n"
