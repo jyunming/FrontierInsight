@@ -46,7 +46,9 @@ _CAPTION_NUMBER_RE = re.compile(r"^\s*(?:\*\*|\*|__|_)?\s*(?:figure|fig\.?)\s*(\
 # it names. Of several figures ("Figures", "Figs.") each may have an aside after it: "Figures 2 (left) and 3 (right)".
 _ASIDE = r"(?:\s*\([^()\n]{1,120}\))?"
 _JOINED = r"\s*(?:,\s*(?:and|&|or)|,|and|&|or|–|—|-|to)\s*\d+[a-z]?"
-_JOINED_TO_ONE = r"\s*(?:and|&|or|–|—|-|to)\s*\d+[a-z]?"  # no comma: "In Figure 2, 3 of the runs ..." names one figure
+# After a single "Figure" a comma joins figures only in a list that ends on "and N" ("Figure 2, 3, and 5"): "In Figure 2, 3 of
+# the runs ..." names one figure.
+_JOINED_TO_ONE = r"(?:(?:\s*,\s*\d+[a-z]?)+\s*,?\s*(?:and|&|or)|\s*(?:and|&|or|–|—|-|to))\s*\d+[a-z]?"
 _REFERENCE_RE = re.compile(
     # Not a path or a file name: "figures/figure3.png" is a link, and renumbering it broke the image.
     r"(?<![/\\\w.-])(?:(?P<words>Figures|Figs\.?)(?P<space>\s*)"

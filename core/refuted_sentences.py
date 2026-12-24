@@ -104,9 +104,12 @@ def plan(keyed: str, end: int, claims: list[dict[str, Any]], same_statement: Cal
     return places
 
 
+_CODE_BLOCK_RE = re.compile(r"^(```|~~~).*?^\1", re.M | re.S)
+
+
 def _heading_lines(text: str) -> list[re.Match[str]]:
     """The heading lines (level 3 and below) of ``text`` outside its code blocks; group 1 is the words."""
-    fenced = [m.span() for m in re.finditer(r"^(```|~~~).*?^\1", text, re.M | re.S)]
+    fenced = [m.span() for m in _CODE_BLOCK_RE.finditer(text)]
     return [m for m in re.finditer(r"^#{3,6}[ \t]+(\S.*?)[ \t]*$", text, re.M)
             if not any(a <= m.start() < b for a, b in fenced)]
 
@@ -116,8 +119,8 @@ def headings(keyed: str, end: int, after: int) -> list[Place]:
     ``after``: a heading often says the finding ("X carries a continuum of states"), and the claim check, which reads
     sentences, never names it. One that stands twice, or cites a source, is left out."""
     found = _heading_lines(keyed[:end])
-    lines = [m.group(0) for m in found]
-    kept = [m for m in found if lines.count(m.group(0)) == 1 and not paper_patch._CITE_RE.search(m.group(1))][:MAX_HEADINGS]
+    lines = [m.group(0).rstrip() for m in found]
+    kept = [m for m in found if lines.count(m.group(0).rstrip()) == 1 and not paper_patch._CITE_RE.search(m.group(1))][:MAX_HEADINGS]
     return [Place(after + n, m.start(1), m.end(1), m.group(1)) for n, m in enumerate(kept, 1)]
 
 
@@ -145,7 +148,8 @@ def stands_over(keyed: str, head: Place, place: Place) -> bool:
     """Whether ``place`` is in the part of the paper the heading ``head`` opens: no heading of its level or a higher one
     stands between them."""
     level = len(re.match(r"#*", heading_line(keyed, head)).group(0))  # type: ignore[union-attr]
-    return head.end <= place.start and not re.search(rf"^#{{1,{level}}}[ \t]", keyed[head.end:place.start], re.M)
+    between = _CODE_BLOCK_RE.sub("", keyed[head.end:place.start])
+    return head.end <= place.start and not re.search(rf"^#{{1,{level}}}[ \t]", between, re.M)
 
 
 def claims_block(claims: list[dict[str, Any]], places: list[Place]) -> str:

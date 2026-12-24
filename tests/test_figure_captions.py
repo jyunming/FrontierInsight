@@ -377,6 +377,7 @@ def test_panels_with_axis_labels_keep_their_first_sentence() -> None:
     ("Figures 3 (as in Figure 4) and 5 agree.", "Figures 7 (as in Figure 3) and 4 agree.", {3, 4, 5}),
     ("Figure 3 (with 5 runs) and 4 more agree.", "Figure 7 (with 5 runs) and 4 more agree.", {3}),
     ("In Figure 2, 3 of the runs stop.", "In Figure 2, 3 of the runs stop.", {2}),
+    ("Figure 2, 3, and 5 agree.", "Figure 2, 7, and 4 agree.", {2, 3, 5}),
     ("See Figs. 2-4 and 5.", "See Figs. 2, 3 and 7 and 4.", {2, 3, 4, 5}),
 ])
 def test_every_figure_of_a_list_is_read_and_a_count_beside_one_figure_is_not(sentence: str, renumbered: str, named: set[int]) -> None:

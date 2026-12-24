@@ -436,3 +436,10 @@ def test_a_heading_over_a_sentence_that_goes_back_goes_back_with_it(tmp_path: Pa
     assert STRONG2 in text and "### Stable for every airflow\n" in text
     places = json.loads((eng.fi_dir / "refuted_sentences.json").read_text(encoding="utf-8"))["places"]
     assert any("a sentence under it" in p["outcome"] for p in places)
+
+
+def test_a_heading_stands_over_its_part_past_a_line_of_code() -> None:
+    text = "### One\n```\n### plot\n```\nA.\n### Two\nB.\n### Twice\nC.\n### Twice \nD.\n"
+    one, two = R.headings(text, len(text), 0)  # the two that differ by a space at the end stand twice
+    at = lambda words: R.Place(9, text.index(words), text.index(words) + 2, words, [])  # noqa: E731
+    assert R.stands_over(text, one, at("A.")) and not R.stands_over(text, one, at("B.")) and R.stands_over(text, two, at("B."))
