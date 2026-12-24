@@ -18,9 +18,18 @@ def _data(*lines, title="Yield"):
 
 def test_a_flat_minimum_is_a_range_and_crossing_curves_are_counted() -> None:
     said = figure_facts.curve_facts(_data(_line("M1", [9, 2, 2, 2, 8]), _line("M2", [1, 5, 5, 5, 5])))
-    assert said == ['"Yield": M1: lowest 2 at 2 to 4, highest 9 at 1; M2: lowest 1 at 1, highest 5 at 2 to 5; '
-                    "the lowest curve (ties counted for each) is M1 at 3, M2 at 2 of the 5 points they share; "
-                    "the highest curve (ties counted for each) is M2 at 3, M1 at 2 of the 5 points they share"]
+    # The order comes first: read after each curve's own ends, M2 with the deepest dip was taken for the lowest curve.
+    assert said == ['"Yield": no curve alone is the lowest one throughout: M1 at 3, M2 at 2 of the 5 points they share (ties '
+                    "counted for each); no curve alone is the highest one throughout: M2 at 3, M1 at 2 of the 5 points they share "
+                    "(ties counted for each); M1: lowest 2 at 2 to 4, highest 9 at 1; M2: lowest 1 at 1, highest 5 at 2 to 5"]
+
+
+def test_a_curve_below_every_other_is_said_to_be_the_lowest_throughout() -> None:
+    said = figure_facts.curve_facts(_data(_line("M1", [1, 2, 3, 4, 5]), _line("M2", [1, 3, 4, 5, 6]), _line("M3", [7, 7, 7, 7, 7])))[0]
+    assert "M1 is the lowest curve at every one of the 5 points they share" in said
+    assert "M3 is the highest curve at every one of the 5 points they share" in said
+    same = figure_facts.curve_facts(_data(_line("M1", [1, 2, 3], x=(1, 2, 3)), _line("M2", [1, 2, 3], x=(1, 2, 3))))[0]
+    assert "no curve alone is the lowest one throughout: M1 at 3, M2 at 3 of the 3" in same
 
 
 def test_only_labelled_data_curves_of_three_points_or_more_are_read() -> None:
