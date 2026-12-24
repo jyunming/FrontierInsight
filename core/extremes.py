@@ -989,16 +989,16 @@ def _holds_a_map(ax):
         and getattr(c, "get_array", lambda: None)() is not None for c in getattr(ax, "collections", None) or [])
 
 
-def _told_apart(ax, name, full):
-    """The name to draw a line under on ``ax``, and what to call with the drawn artist: ``name``, or ``full`` (with the
-    settings the call fixed) when an earlier call set a line of the same ``name`` and another ``full`` there; the earlier
-    line then takes its full name too, so no two lines of one panel are named alike."""
-    before = ax.__dict__.setdefault("_fi_extreme_names", [])
-    alike = [b for b in before if b[0] == name and b[1] != full]
-    for _short, whole, artist, end in alike:
+def _told_apart(ax, metric, name, full, call):
+    """The name to draw a line of ``metric`` under on ``ax``, and what to call with the drawn artist: ``name``, or
+    ``full`` (with the settings the call fixed) when an earlier ``call`` drew another line of ``metric`` there; the
+    earlier lines then take their full names too, so each line of one panel says what tells it from the others."""
+    before = ax.__dict__.setdefault("_fi_extreme_names", {}).setdefault(metric, [])
+    alike = [b for b in before if b[3] is not call and b[0] != full]
+    for whole, artist, end, _call in alike:
         if hasattr(artist, "set_label"):
             artist.set_label(whole + end)
-    return (full if alike else name), lambda artist, end="": before.append((name, full, artist, end))
+    return (full if alike else name), lambda artist, end="": before.append((full, artist, end, call))
 
 
 def draw(ax, metric, x, path=None, where=None, value_on=None, **style):
@@ -1030,13 +1030,13 @@ def draw(ax, metric, x, path=None, where=None, value_on=None, **style):
         xs = [p[0] for p in points]
         split = [p[1] for p in points if p[1]["how"] == "split"]
         # a setting the call fixed is the panel's, not a line's: it is no part of a line's name, unless a second call sets
-        # a line of the same name on these axes (see _told_apart)
+        # another line of the result on these axes (see _told_apart)
         rest = {a: v for a, v in (points[0][1].get("where") or {}).items() if a != x}
         words = {**(entry.get("labels") or {}), **({metric: str(given)} if given else {})}
         full = given if given and len(lines) == 1 else _drawable(line_name({**entry, "labels": words}, metric, rest))
         name = full if full == given else _drawable(line_name(
             {**entry, "labels": words}, metric, {a: v for a, v in rest.items() if a not in (where or {})}))
-        name, named = _told_apart(ax, name, full)
+        name, named = _told_apart(ax, metric, name, full, lines)
         if all(p[1]["how"] == "count" for p in points):  # a counted result: its values, no bound and no interval
             line = ax.plot(*_axes(xs, [g["value"] for _x, g in points], flat), marker="o", label=name, **style)[0]
             named(line)

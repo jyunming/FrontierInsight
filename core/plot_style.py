@@ -1935,7 +1935,9 @@ _PAPER_SOURCE = '''\
                 if leg is None or spec is None or not leg.get_visible() or getattr(leg, "_bbox_to_anchor", None) is not None:
                     continue
                 renderer = fig.canvas.get_renderer()
-                room = 0.8 * fig.bbox.width * len(spec.colspan) / max(1, spec.get_gridspec().ncols)
+                grid = spec.get_gridspec()
+                shares = grid.get_width_ratios() or [1] * grid.ncols
+                room = 0.8 * fig.bbox.width * sum(shares[c] for c in spec.colspan) / (sum(shares) or 1)
                 texts = leg.get_texts()
                 wide = max((t.get_window_extent(renderer).width for t in texts), default=0.0)
                 over = leg.get_window_extent(renderer).width - wide  # the keys and the padding

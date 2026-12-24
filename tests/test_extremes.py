@@ -356,6 +356,11 @@ def test_two_draws_on_one_axes_never_name_two_lines_alike(tmp_path):
             (line,) = extremes.draw(ax, "peak_yield", x="temperature", path=str(path), where={"method": method})
             assert list(line.get_ydata()) == [2.0, 2.0], "the value itself, not a bound below it"
         assert ax.get_legend_handles_labels()[1] == ["peak_yield (method = plain)", "peak_yield (method = tuned)"]
+        ax.clear()
+        ax.__dict__.pop("_fi_extreme_names", None)
+        extremes.draw(ax, "peak_yield", x="temperature", path=str(path), where={"method": "plain"})
+        extremes.draw(ax, "peak_yield", x="temperature", path=str(path))  # every method: the first line says which it is
+        assert ax.get_legend_handles_labels()[1] == ["peak_yield (method = plain)"] * 2 + ["peak_yield (method = tuned)"]
     finally:
         plt.close(fig)
 

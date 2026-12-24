@@ -123,6 +123,7 @@ def test_a_long_legend_inside_its_panel_does_not_squeeze_the_panels(tmp_path: Pa
     """Three panels, each with a legend entry longer than the panel: the layout made room for the entries until the
     panels were strips, in the figure and in its paper copy."""
     record = _run(tmp_path, "legends")
+    assert all(ax["place"][2] > 0.15 for ax in record["axes"]), [ax["place"] for ax in record["axes"]]  # of the figure's width
     copy = record["paper"]
     assert copy["fit"].startswith("constrained") and "layouts_failed" not in copy, copy
     assert len(copy["panels_in"]) == 3 and all(w > 1.2 and h > 0.8 for w, h in copy["panels_in"]), copy
