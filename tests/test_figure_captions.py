@@ -369,3 +369,20 @@ def test_untitled_unlabelled_panels_keep_the_file_name() -> None:
 def test_panels_with_axis_labels_keep_their_first_sentence() -> None:
     caption = _cap("fig9_widget_bars", _titled("best found", "starting", labels=True))
     assert caption.startswith("Yield against Batch ("), caption
+
+
+@pytest.mark.parametrize("sentence, renumbered, named", [
+    ("Rates are in Figures 2 (no load) and 3 (5 kg load).", "Rates are in Figures 2 (no load) and 7 (5 kg load).", {2, 3}),
+    ("Figures 2, 3, and 5 agree.", "Figures 2, 7, and 4 agree.", {2, 3, 5}),
+    ("Figures 3 (as in Figure 4) and 5 agree.", "Figures 7 (as in Figure 3) and 4 agree.", {3, 4, 5}),
+    ("Figure 3 (with 5 runs) and 4 more agree.", "Figure 7 (with 5 runs) and 4 more agree.", {3}),
+    ("In Figure 2, 3 of the runs stop.", "In Figure 2, 3 of the runs stop.", {2}),
+    ("See Figs. 2-4 and 5.", "See Figs. 2, 3 and 7 and 4.", {2, 3, 4, 5}),
+])
+def test_every_figure_of_a_list_is_read_and_a_count_beside_one_figure_is_not(sentence: str, renumbered: str, named: set[int]) -> None:
+    """A delivered paper sent its reader to Figure 3 for curves that stood in Figure 10: "Figures 2 (no load) and 3 (5 kg
+    load)" was read as naming Figure 2 alone, so the 3 kept the number it had before the figures were numbered by place."""
+    from generation._figure_captions import numbers_named, renumber_references
+
+    assert renumber_references(sentence, {2: 2, 3: 7, 4: 3, 5: 4}) == renumbered
+    assert numbers_named(sentence) == named
