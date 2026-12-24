@@ -160,6 +160,8 @@ def test_values_the_audit_adds_are_not_lost_with_parts_that_cannot_be_read() -> 
     kept, why, refused = plan.audit_scan_division(old, {"grid": {**OLD["grid"], "alpha": [1, 1.5, 2, 3]}, "sub_studies": unread})
     assert kept["grid"]["alpha"] == [1, 1.5, 2, 3] and kept["sub_studies"] == PARTS and refused == ["sub_studies"]
     assert why is not None and "with the settings the audit wrote" in why
+    alone = {"grid": OLD["grid"]}  # a plan without parts has none to keep
+    assert plan.audit_scan_division(alone, {"grid": {**OLD["grid"], "alpha": [1, 1.5, 2, 3]}, "sub_studies": unread})[0] == alone
     # known positive: a setting with fewer values may have lost what the unread part ran: neither is taken
     kept, _why, refused = plan.audit_scan_division(old, {"grid": {**OLD["grid"], "alpha": [1, 2]}, "sub_studies": unread})
     assert kept == old and refused == ["grid", "sub_studies"]

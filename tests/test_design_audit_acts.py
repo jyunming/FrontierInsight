@@ -215,7 +215,8 @@ async def test_the_log_names_an_objection_whose_change_was_made(tmp_path: Path) 
     lost = {"check": "other", "objection": "the scan skips a value", "fix": "f",
             "changes": [{"path": "protocol.no_such_part", "value": 1}]}
     done = {"check": "other", "objection": "the method is vague", "fix": "f", "changes": [{"path": "method", "value": METHOD}]}
-    eng._client.chat.side_effect = [json.dumps({"objections_addressed": [lost, done]}), json.dumps({"objections_addressed": []})]
+    eng._client.chat.side_effect = [json.dumps({"objections_addressed": [
+        {"check": "other", "objection": "no control is named", "fix": "f"}, lost, done]}), json.dumps({"objections_addressed": []})]
     runs = await eng._audit_the_design_that_runs({"topic": "t", "iteration": 0}, design)
     assert "interpolated" in runs["method"]
     log = (eng.fi_dir / "run.log").read_text(encoding="utf-8")

@@ -705,7 +705,7 @@ def audit_scan_division(old: Any, new: Any, where: str = "protocol") -> tuple[di
                    .replace("`protocol.in_each_run`", f"`{where}.in_each_run`").split())
     out = dict(new)
     if grid_changed and subs_changed and not moved and _sampled_as_finely(old.get("grid"), grid) \
-            and _sub_studies(old.get("sub_studies"), grid, inside)[1] is None:
+            and isinstance(old.get("sub_studies"), list) and _sub_studies(old["sub_studies"], grid, inside)[1] is None:
         out["sub_studies"] = old["sub_studies"]
         return out, (f"the parts of the study the audit wrote (`{where}.sub_studies`) cannot be read: {why}; the plan keeps "
                      f"its own parts, with the settings the audit wrote (`{where}.grid`)"), ["sub_studies"]
@@ -753,7 +753,8 @@ def declared_outputs(protocol: Any) -> dict[str, str]:
             if isinstance(entry, dict):
                 add(entry.get(field), where)
     labels = protocol.get("labels")
-    settings = {_setting_text(a) for part in ("grid", "in_each_run") if isinstance(protocol.get(part), dict)
+    settings = {_setting_text(a) for part in ("grid", "in_each_run", "constants", "numerical_settings")
+                if isinstance(protocol.get(part), dict)
                 for a in protocol[part]}
     for name in labels if isinstance(labels, dict) else []:
         if _setting_text(name) not in settings:
