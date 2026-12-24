@@ -1910,9 +1910,8 @@ _PAPER_SOURCE = '''\
                 made.append(new)
             return [{"panel": index, "to": "below the axes"} for index, _, _ in under], made
 
-        def _fi_wrap(text, lines):
-            # The label on `lines` lines of about equal length, broken at spaces outside
-            # $...$ math; unchanged when it is one word.
+        def _fi_words(text):
+            # The words of a label: broken at spaces outside $...$ math.
             words, word, math = [], "", False
             for ch in text:
                 if ch == "$":
@@ -1925,6 +1924,11 @@ _PAPER_SOURCE = '''\
                     word += ch
             if word:
                 words.append(word)
+            return words
+
+        def _fi_wrap(text, lines):
+            # The label on `lines` lines of about equal length; unchanged when it is one word.
+            words = _fi_words(text)
             if len(words) < 2:
                 return text
             target = len(text) / lines
@@ -1956,11 +1960,16 @@ _PAPER_SOURCE = '''\
                 if not wide or wide + over <= room or room - over <= 0.2 * room:
                     continue
                 for t in texts:
-                    # measured on one line: an entry of the figure already on several is set again for the narrower paper copy
-                    t.set_text(" ".join(t.get_text().split()))
-                    lines = int(_fi_np.ceil(t.get_window_extent(renderer).width / (0.9 * (room - over))))
-                    if lines > 1:
-                        t.set_text(_fi_wrap(t.get_text(), min(lines, 6)))
+                    # Filled line by line as wide as measured, on eight lines at most. An entry of the figure already on several
+                    # is set again from its words for the narrower paper copy.
+                    out = []
+                    for word in _fi_words(" ".join(t.get_text().split())):
+                        t.set_text(out[-1] + " " + word if out else word)
+                        if out and (len(out) == 8 or t.get_window_extent(renderer).width <= 0.9 * (room - over)):
+                            out[-1] = t.get_text()
+                        else:
+                            out.append(word)
+                    t.set_text(chr(10).join(out))
 
         def _fi_wrap_labels(fig, panels, renderer):
             # An axis label longer than its axis, or cut by the canvas edge, is set on two
