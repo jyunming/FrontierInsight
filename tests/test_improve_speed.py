@@ -1209,6 +1209,6 @@ def test_a_checks_case_is_sampled_whole_with_what_the_grid_does_not_vary():
     from core import improve_speed
 
     oracles = [{"name": "one point", "expected": 0, "case": {"kind": "point", "where": 0.99}, "measure": "contrast"}]
-    cells = improve_speed.sample_cells({"kind": ["ring", "point"], "pitch": [70, 80]}, oracles)
-    assert {"kind": "point", "pitch": cells[0]["pitch"], "where": 0.99} in cells
+    cells = improve_speed.sample_cells({"kind": ["ring", "point"], "pitch": [70, 80]}, oracles, {})
+    assert {"kind": "point", "where": 0.99} in cells
     assert all("where" not in c for c in cells[:-1])

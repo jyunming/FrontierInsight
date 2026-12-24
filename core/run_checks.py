@@ -4535,7 +4535,7 @@ class RunChecksMixin:
         trial_names = {c["trials"] for c in countable if c.get("trials")}
         expected, measures, settings = _improve.guards(protocol, oracles, countable, trial_names)
         det = bool(runner.deterministic if deterministic is None else deterministic)
-        cells = _speed.sample_cells(grid, oracles)
+        cells = _speed.sample_cells(grid, oracles, protocol)
         # A search's designs are run and timed as the search calls them; every other setting of the sample as a row. A
         # design that is also a row of the sample stays a row: the row's numbers are the ones the change is held to.
         added = [dict(c) for c in extra_cells or [] if c not in cells]
