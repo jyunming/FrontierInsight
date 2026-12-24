@@ -882,8 +882,12 @@ class WriteStageMixin:
             self._sheet_given = False
             markdown = await self._write_whole_paper(state, persona_block, refine_round=refine_round)
             keyed = bool(getattr(self, "_sheet_given", False))
-            if not refine_round:
-                markdown = await self._add_what_was_asked(state, markdown)
+            if refine_round:
+                (self.quest_root / _asked_points.FILE).unlink(missing_ok=True)  # it was about the paper before the notes
+            else:
+                # FI's own paragraphs are taken out below: an addition must not stand in one.
+                markdown = await self._add_what_was_asked(
+                    state, _best_report.without_block(_disclosure.without_block(markdown)))
         # Whatever the writer put where the engine's paragraph goes is not the paper's text: out before any step reads
         # the draft (its citations, figures and numbers), and the engine's own goes in at the end (core/disclosure.py).
         markdown = _best_report.without_block(_disclosure.without_block(markdown))
@@ -1386,8 +1390,20 @@ class WriteStageMixin:
         (self.quest_root / _asked_points.FILE).unlink(missing_ok=True)  # an earlier draft's
         if not asked or not markdown.strip():
             return markdown
+        missing: list[tuple[int, str]] = []
+
+        def keep(used: list[dict[str, Any]], not_added: list[dict[str, Any]]) -> None:
+            _asked_points.write(self.quest_root, {
+                "missing": [{"point": n, "part": part} for n, part in missing],
+                "added": [{"point": e.get("point"), "after": e["after"], "add": e["add"]} for e in used], "not_added": not_added})
+
+        def none_added(why: str) -> None:
+            keep([], [{"point": n, "part": part, "why": why} for n, part in missing])
+
         try:
-            seen, _placed, _written = _place_figures(markdown, state, facts=_figure_facts.facts(self.quest_root), root=self.quest_root)
+            # A citation is still the writer's placeholder here; the reader has its label.
+            cited = _cite_labels.CITE.sub(lambda m: f"[{m.group(1).strip()}]", markdown)
+            seen, _placed, _written = _place_figures(cited, state, facts=_figure_facts.facts(self.quest_root), root=self.quest_root)
             seen = self._render_paper_facts(self._place_blocks(self._mark_best_design(state, seen), state), state)
             listed = _asked_points.numbered(asked)
             reading = self._prompts["write_asked"].substitute(
@@ -1420,22 +1436,23 @@ class WriteStageMixin:
             answer = _asked_points.parse_additions(reply)
             if answer is None:
                 self._log.warning("[write] the additions for the points asked for could not be read; the draft stays")
+                none_added("the writer's answer could not be read")
                 return markdown
             start = _SOURCE_LIST_HEADING_RE.search(markdown)
             text, used, refused = _asked_points.put_in(markdown, start.start() if start else len(markdown), answer[0])
-            _asked_points.write(self.quest_root, {
-                "missing": [{"point": n, "part": part} for n, part in missing],
-                "added": [{"point": e.get("point"), "after": e["after"], "add": e["add"]} for e in used],
-                "refused": refused, "not_added": answer[1]})
+            keep(used, answer[1] + [{"point": e.get("point"), "part": e["add"], "why": f"the text was not put in: {e['why']}"}
+                                    for e in refused])
             self._log.info("[write] of the points the commission asks for, the draft left out %d part(s): %d addition(s) "
                            "put in, %d part(s) the record does not hold or the text already says%s", len(missing), len(used),
-                           len(answer[1]), f"; {len(refused)} addition(s) not used: " + "; ".join(refused) if refused else "")
+                           len(answer[1]), f"; {len(refused)} addition(s) not used: " + "; ".join(e["why"] for e in refused) if refused else "")
             return text
         except _ModelAnswerProblem:
             raise
         except Exception as e:  # noqa: BLE001 -- the draft exists; a later call says so when the provider is down
             self._log.warning("[write] the points the commission asks for could not be read against the draft (%s: %s); the "
                               "draft stays as it was", type(e).__name__, str(e)[:200])
+            if missing:
+                none_added("the step that adds it failed")
             return markdown
 
     async def _patch_flagged_passages(self, state: QuestState, persona_block: str, *,

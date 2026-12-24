@@ -20,8 +20,8 @@ FILE = Path(".fi") / "asked_points.json"
 
 _HEADING = re.compile(r"^\s{0,3}#{1,6}\s", re.M)
 _COMMENT = re.compile(r"<!--.*?-->", re.S)
-#: A block of FI's own ({{results_table}}): FI places those. A result key ({{v:...}}, {{calc:...}}) is no block.
-_BLOCK = re.compile(r"\{\{\s*(?!v:|calc:|interval_level\b)[^{}]*\}\}")
+#: A block of FI's own ({{results_table}}): FI places those. A result key ({{v:...}}, {{calc:...}}) or a citation is no block.
+_BLOCK = re.compile(r"\{\{\s*(?!v:|calc:|cite\b|interval_level\b)[^{}]*\}\}")
 
 
 def points(data: dict[str, Any]) -> list[str]:
@@ -44,14 +44,14 @@ def as_read(markdown: str) -> str:
 
 
 def parse_missing(reply: str, n_points: int) -> list[tuple[int, str]] | None:
-    """``(point, part)`` of everything the reader did not find; ``None`` when the reply is not the list that was asked for."""
+    """``(point, part)`` of everything the reader did not find; ``None`` when the reply is not the list that was asked for, or
+    says nothing of a point (which is not the same as "nothing is missing")."""
     data = _load_json(str(reply or "").strip())
     if isinstance(data, dict):
         data = next((v for v in data.values() if isinstance(v, list)), [data])
     rows = [r for r in data if isinstance(r, dict) and "missing" in r] if isinstance(data, list) else []
-    if not rows:
-        return None
     out: list[tuple[int, str]] = []
+    said: set[int] = set()
     for row in rows:
         try:
             point = int(row.get("point"))  # type: ignore[arg-type]
@@ -59,8 +59,9 @@ def parse_missing(reply: str, n_points: int) -> list[tuple[int, str]] | None:
             continue
         parts = row["missing"] if isinstance(row["missing"], list) else [row["missing"]]
         if 1 <= point <= n_points:
+            said.add(point)
             out += [(point, " ".join(str(p).split())) for p in parts if str(p or "").strip()]
-    return out
+    return out if len(said) == n_points else None
 
 
 def parse_additions(reply: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]]] | None:
@@ -85,12 +86,12 @@ def problem_of(add: str) -> str:
     return "it holds a block FI places itself" if _BLOCK.search(add) else ""
 
 
-def put_in(draft: str, end: int, edits: list[dict[str, Any]]) -> tuple[str, list[dict[str, Any]], list[str]]:
-    """``draft`` with each addition right after its sentence: ``(text, the edits used, why each other was not)``. ``end`` is
+def put_in(draft: str, end: int, edits: list[dict[str, Any]]) -> tuple[str, list[dict[str, Any]], list[dict[str, Any]]]:
+    """``draft`` with each addition right after its sentence: ``(text, the edits used, the others with "why")``. ``end`` is
     where the source lists start. The places are found in the draft as it was given, so one addition never moves another."""
     body = draft[:end]
     places: list[tuple[int, int, str, dict[str, Any]]] = []
-    refused: list[str] = []
+    refused: list[dict[str, Any]] = []
     for n, e in enumerate(edits):
         after, add = e["after"].strip(), e["add"].strip()
         if after not in body:
@@ -111,7 +112,7 @@ def put_in(draft: str, end: int, edits: list[dict[str, Any]]) -> tuple[str, list
                 else:
                     why = "its place is inside a sentence"
         if why:
-            refused.append(f"{why}: {add[:80]}")
+            refused.append({**e, "why": why})
             continue
         places.append((at, n, ("\n\n" if table else " ") + add, e))
     text = draft

@@ -13,7 +13,7 @@ import pytest
 
 from core import asked_points as A
 
-DRAFT = ("# Fins\n\n## Introduction\nFins cool a sink [1]. We test two shapes.\n\n## Results\n"
+DRAFT = ("# Fins\n\n## Introduction\nFins cool a sink {{cite:1}}. We test two shapes.\n\n## Results\n"
          "The round fin keeps the sink at {{v:temp @ shape=round}} degrees. The flat fin is warmer.\n\n"
          "| shape | temp |\n|---|---|\n| round | 41 |\n\n## References\n1. A. Author. Fins. 2020. The flat fin is warmer.\n")
 DATA = {"scope": "Two shapes.", "success": [{"condition": "The temperature of each shape", "verify": "a table"},
@@ -44,12 +44,12 @@ def test_an_addition_goes_right_after_its_sentence_and_changes_nothing_else():
 ])
 def test_an_addition_that_does_not_fit_is_left_out_and_said(after, add, why):
     text, used, refused = A.put_in(DRAFT, _end(), [{"point": 1, "after": after, "add": add}])
-    assert text == DRAFT and not used and why in refused[0]
+    assert text == DRAFT and not used and why in refused[0]["why"]
 
 
 def test_a_sentence_copied_without_its_stop_is_found_and_keys_are_allowed():
-    text, used, _ = A.put_in(DRAFT, _end(), [{"after": "The flat fin is warmer", "add": "It reads {{v:temp @ shape=flat}}."}])
-    assert used and "The flat fin is warmer. It reads {{v:temp @ shape=flat}}.\n" in text
+    text, used, _ = A.put_in(DRAFT, _end(), [{"after": "The flat fin is warmer", "add": "It reads {{v:temp @ shape=flat}} {{cite:1}}."}])
+    assert used and "The flat fin is warmer. It reads {{v:temp @ shape=flat}} {{cite:1}}.\n" in text
 
 
 def test_the_readers_reply_is_read_or_refused():
@@ -57,6 +57,7 @@ def test_the_readers_reply_is_read_or_refused():
                            '{"point": 9, "missing": ["x"]}]\n```', 2) == [(2, "new or not")]
     assert A.parse_missing("I could not find anything missing.", 2) is None
     assert A.parse_missing("[1, 2]", 2) is None
+    assert A.parse_missing('[{"point": 1, "missing": []}]', 2) is None  # nothing said of point 2
     assert A.parse_additions("no") is None
     assert A.parse_additions('[{"after": "a", "add": "b"}]') == ([{"after": "a", "add": "b"}], [])
 
@@ -96,24 +97,28 @@ async def test_what_the_draft_leaves_out_is_added_and_the_rest_is_listed(tmp_pat
     assert text == DRAFT.replace("The flat fin is warmer.\n\n|", "The flat fin is warmer. This result is new.\n\n|")
     assert [n for n, _ in asked] == ["write.asked", "write.asked", "write.add"]
     assert "2. Say which result is new (checked by: one sentence)" in asked[0][1]
+    assert "Fins cool a sink [1]." in asked[0][1] and "Fins cool a sink {{cite:1}}." in asked[2][1]
     assert asked[2][1].count("- point 2: which result is new") == 1
     assert A.left_out(eng.quest_root)[0]["why"] == "The record has no such value."
     rows = Q._asked_point_problems(SimpleNamespace(root=eng.quest_root))
     assert rows[0]["stage"] in Q.STAGES and "the flat fin's temperature" in str(rows[0])
 
 
-@pytest.mark.parametrize("replies,calls", [
-    ([NONE, NONE], 2),
-    (["what?", "what?"], 2),
-    ([MISSING, MISSING, "what?"], 3),
-    ([RuntimeError("down"), RuntimeError("down")], 2),
-    ([MISSING, RuntimeError("down"), RuntimeError("down")], 3),
+@pytest.mark.parametrize("replies,calls,said", [
+    ([NONE, NONE], 2, ""),
+    (["what?", "what?"], 2, ""),
+    ([MISSING, MISSING, "what?"], 3, "could not be read"),
+    ([RuntimeError("down"), RuntimeError("down")], 2, ""),
+    ([MISSING, RuntimeError("down"), RuntimeError("down")], 3, "failed"),
+    ([MISSING, NONE, ADDED.replace("The flat fin is warmer.", "Nowhere in the draft.")], 3, "not put in"),
 ])
-async def test_the_draft_stays_when_nothing_is_missing_or_a_call_fails(tmp_path, replies, calls):
+async def test_the_draft_stays_when_nothing_is_missing_or_a_call_fails(tmp_path, replies, calls, said):
     eng, asked = _engine(tmp_path, replies)
     A.write(eng.quest_root, {"not_added": [{"part": "of an earlier draft"}]})
     assert await eng._add_what_was_asked(dict(STATE), DRAFT) == DRAFT
-    assert len(asked) == calls and A.left_out(eng.quest_root) == []
+    left = A.left_out(eng.quest_root)
+    assert len(asked) == calls and "of an earlier draft" not in str(left)
+    assert (said in str(left) and left) if said else left == []
 
 
 async def test_a_study_without_a_commission_is_not_asked(tmp_path):
