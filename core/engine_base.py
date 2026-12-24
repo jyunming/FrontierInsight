@@ -293,6 +293,7 @@ _DETERMINISTIC_GATE_NODES = frozenset({
     "cross_check",
     "figures",
     "write.trim",
+    "write.tables",  # which rows and columns of the run's files make a table the commission asks for (core/file_tables.py)
     "oracle_review",  # a referee's verdict on the plan's checks
     "design_review",  # the design audit, when another step reads the design than the one that wrote it
     "code_review",  # the code read against the plan, when it has a step of its own
@@ -940,6 +941,7 @@ def _load_prompts() -> dict[str, string.Template]:
         "write", "review",
         "write_patch",      # a revise for flagged passages: edits, not a new paper
         "write_correct",    # the sentences the last claim check found contradicted by the results: corrected, once
+        "file_tables",      # the tables the commission asks for whose rows the study's own code wrote to its files
         "write_trim",       # a draft a little over its page limit: sentences to take out
         "write_abstract",   # a scientific paper whose draft has no Abstract: the Abstract alone, from the draft
         "replot_layout",    # a refine that only asks for the figures arranged again: redraw from saved data

@@ -189,6 +189,34 @@ def test_the_reader_of_a_commissioned_study_s_code_is_given_the_scope(tmp_path: 
     assert "also where the plan leaves it out" in text and "context only" not in text
 
 
+def test_the_code_is_told_what_the_study_must_show_without_the_values_it_is_checked_against(tmp_path: Path) -> None:
+    from tests.test_commission import _commission, _engine
+
+    eng = _engine(tmp_path, _commission(tmp_path / "in", scope="outlets of 12, 18 and 25 mm; the lid costs 0.25 of the head", success=[
+        {"condition": "each outlet's drain time beside its cost in every part", "verify": "one trade-off table over the 3 outlets"},
+        {"condition": "the drain constant is 0.25", "verify": "0.25 at 12 mm, 71.8 s at 18 mm, 40.1 s and 33.2 s at 25 mm"},
+        {"condition": "the drain time falls from 71.8 s", "verify": "at 12 mm"}]))
+    shown = eng._study_text()
+    assert "one trade-off table over the 3 outlets" in shown, "a table only a success item asks for reaches the code"
+    asked = shown.split("What the study must show in the end")[1]
+    assert "the drain constant is (number left out)" in asked, "a known value is left out also where the scope has that number"
+    assert "falls from (number left out) s; shown as: at 12 mm" in asked, "a setting of the scope stays"
+    assert "0.25" not in asked and "71.8" not in asked and "33.2" not in asked
+
+
+def test_a_known_value_is_left_out_however_a_success_item_writes_it() -> None:
+    from core import commission
+
+    def shown(value, said):
+        return commission.shown_at_the_end({"question": "q", "scope": "one vessel, 5 runs", "success": [{"condition": said}],
+                                            "known_values": [{"name": "k", "case": "c", "value": value}]})[0]
+
+    assert "5" not in shown(5, "the steady count is 5")
+    assert "3.14" not in shown(3.14, "the gap is 3.14mm")
+    assert ".5" not in shown(0.5, "the fraction is .5") and "50" not in shown(0.5, "the fraction is 50%")
+    assert shown(3.14, "the 5 runs agree") == "the 5 runs agree"
+
+
 def test_a_commission_s_scope_is_shown_when_nothing_of_the_question_may_be() -> None:
     shown = tr.code_block("The expected value is 0.3.", None, given="a grid of 64 cells")
     assert shown == "a grid of 64 cells"

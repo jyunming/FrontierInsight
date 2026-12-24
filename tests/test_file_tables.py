@@ -1,0 +1,182 @@
+"""The tables a study is asked for whose rows its own code wrote to its files (core/file_tables.py): the model picks the file,
+the rows and the columns; FI checks the choice against the file and prints the cells."""
+import asyncio
+import json
+import logging
+from types import SimpleNamespace
+
+import pytest
+
+from core import file_tables as F
+from core.engine import Engine
+
+PROTOCOL = {"grid": {"speed": [1, 2, 4], "mixer": ["paddle", "anchor"]},
+            "metrics": [{"id": "yield_pct", "label": "Yield", "unit": "%"}]}
+COMMISSION = {"question": "Which mixer?", "success": [
+    {"condition": "every gap of the yield curve is listed with its best remedy", "verify": "one row for each gap"}]}
+CSV = ("mixer,speed,kind,yield_pct,remedy_width_mm,remedy_fine_mm,works,mesh\n"
+       "paddle,1,gap,40.25,2.5,2.5,True,1.0\npaddle,2,edge,55.5,3.0,4.0,False,1.0\nanchor,1,gap,38.0,,,,1.0\n"
+       "paddle,1,gap,40.75,2.5,2.5,True,0.5\n")
+
+
+def _quest(tmp_path, files=None, listed=None):
+    files = {"gaps.csv": CSV} if files is None else files
+    (tmp_path / "data/results").mkdir(parents=True)
+    (tmp_path / ".fi").mkdir()
+    for name, text in files.items():
+        (tmp_path / "data/results" / name).write_text(text if isinstance(text, str) else json.dumps(text), encoding="utf-8")
+    (tmp_path / F.WRITTEN).write_text(json.dumps({f"data/results/{n}": [1, 1] for n in (files if listed is None else listed)}))
+    return tmp_path
+
+
+def _choice(**over):
+    return {"sheet": "gaps.csv", "where": {"mesh": ["1.0"]}, "row": ["mixer", "speed"], "caption": "The gaps of the yield curve",
+            "columns": [{"column": "mixer", "name": "Mixer", "kind": "label"}, {"column": "speed", "name": "Speed", "kind": "number"},
+                        {"column": "yield_pct", "name": "anything", "kind": "number"},
+                        {"column": "remedy_width_mm", "name": "Width of the remedy", "unit": "mm", "kind": "number"}], **over}
+
+
+def _build(tmp_path, choice, **files):
+    return F.build(choice, F.sheets(_quest(tmp_path, **files)), PROTOCOL, "at speed 4 and mesh 1.0")
+
+
+def test_the_cells_are_the_file_s_and_the_plan_s_own_names_are_used(tmp_path):
+    text, why = _build(tmp_path, _choice())
+    assert why == ""
+    lines = text.split("\n")
+    assert lines[0].startswith("**Table {n}.** The gaps of the yield curve, as the study's own analysis worked it out.")
+    assert "Only the rows with mesh = 1.0." in lines[0] and "n/a: the study's files give no value." in lines[0]
+    assert lines[2] == "| Mixer | Speed | Yield (%) | Width of the remedy (mm) |"
+    assert lines[4:] == ["| paddle | 1 | 40.2 | 2.50 |", "| paddle | 2 | 55.5 | 3.00 |", "| anchor | 1 | 38.0 | n/a |"]
+
+
+@pytest.mark.parametrize("over, said", [
+    ({"where": {}}, "two rows have the same mixer, speed"),
+    ({"where": {"mesh": ["0.7"]}}, "never takes 0.7"),
+    ({"sheet": "other.csv"}, "there is no sheet"),
+    ({"row": ["kind"]}, "`row` must name the printed columns"),
+    ({"caption": "The 17 gaps"}, "types a number (17)"),
+    ({"columns": [{"column": "mixer", "name": "Mixer", "kind": "label"}, {"column": "yeild", "name": "Yield", "kind": "number"}]}, "no column yeild"),
+    ({"columns": [{"column": "mixer", "name": "Mixer", "kind": "number"}, {"column": "speed", "name": "Speed", "kind": "number"}]},
+     "mixer is no column of numbers"),
+    ({"columns": [{"column": "mixer", "name": "Mixer", "kind": "label"}, {"column": "speed", "name": "Speed", "kind": "flag"}]},
+     "speed is no yes-or-no column"),
+    ({"row": ["kind", "mixer"], "columns": [{"column": "mixer", "name": "Mixer", "kind": "label"}, {"column": "kind", "name": "Where", "kind": "label"}]},
+     "the rows are at several values of speed"),
+    ({"columns": [{"column": "mixer", "name": "Mixer", "kind": "label", "words": {"paddle": "paddle of 9 cm"}},
+                  {"column": "speed", "name": "Speed", "kind": "number"}]}, "types a number (9)"),
+    ({"columns": [{"column": "mixer", "name": "Mixer", "kind": "label", "words": {"paddle": "anchor"}},
+                  {"column": "speed", "name": "Speed", "kind": "number"}]}, "the same name"),
+])
+def test_a_choice_that_does_not_fit_the_file_is_refused_with_what_is_wrong(tmp_path, over, said):
+    text, why = _build(tmp_path, _choice(**over))
+    assert text == "" and said in why
+
+
+def test_a_unit_stands_only_where_the_code_wrote_it_and_flags_and_names_read_as_words(tmp_path):
+    text, why = _build(tmp_path, _choice(columns=[
+        {"column": "mixer", "name": "Mixer", "kind": "label", "words": {"paddle": "Paddle mixer"}},
+        {"column": "speed", "name": "Speed", "unit": "rpm", "kind": "number"},
+        {"column": "works", "name": "The remedy works", "kind": "flag"}]))
+    assert why == "" and "| Mixer | Speed | The remedy works |" in text  # "rpm" is in no name of the file
+    assert "| Paddle mixer | 1 | yes |" in text and "| Paddle mixer | 2 | no |" in text and "| anchor | 1 | n/a |" in text
+
+
+def test_a_second_computation_of_the_same_result_is_counted_in_the_caption(tmp_path):
+    choice = _choice()
+    choice["columns"][3]["also_as"] = ["remedy_fine_mm"]
+    text, _why = _build(tmp_path, choice)
+    assert "A second computation of Width of the remedy (mm) differs by more than 1% in 1 of 2 rows." in text
+
+
+def test_the_two_ends_of_a_narrow_interval_do_not_read_the_same(tmp_path):
+    text, why = _build(tmp_path, {
+        "sheet": "e.csv", "row": ["mixer"], "caption": "The edges", "columns": [
+            {"column": "mixer", "name": "Mixer", "kind": "label"}, {"column": "low_mm", "name": "From", "unit": "mm", "kind": "number"},
+            {"column": "high_mm", "name": "To", "unit": "mm", "kind": "number"}]},
+        files={"e.csv": "mixer,low_mm,high_mm\npaddle,102.832,102.844\nanchor,110.5,112.0\n"})
+    assert why == "" and "| paddle | 102.83 | 102.84 |" in text and "| anchor | 110.50 | 112.00 |" in text
+
+
+def test_the_ends_of_a_very_small_interval_are_never_written_as_zero(tmp_path):
+    text, _why = _build(tmp_path, {
+        "sheet": "e.csv", "row": ["mixer"], "caption": "The edges", "columns": [
+            {"column": "mixer", "name": "Mixer", "kind": "label"}, {"column": "low_mm", "name": "From", "unit": "mm", "kind": "number"},
+            {"column": "high_mm", "name": "To", "unit": "mm", "kind": "number"}]},
+        files={"e.csv": "mixer,low_mm,high_mm\npaddle,1.2311e-10,1.2342e-10\n"})
+    assert "| 1.231e\u221210 | 1.234e\u221210 |" in text
+
+
+def test_a_quoted_line_break_in_a_file_does_not_shift_its_rows(tmp_path):
+    q = _quest(tmp_path, {"g.csv": 'gap,note,width\n1,"closes\nby cooling",0.4\n2,open,1.1\n'})
+    assert [r["width"] for r in F.sheets(q)[0].rows] == ["0.4", "1.1"]
+
+
+def test_only_files_the_finished_run_wrote_are_read(tmp_path):
+    q = _quest(tmp_path, {"gaps.csv": CSV, "trial_run.csv": CSV}, listed=["gaps.csv"])
+    assert [s.name for s in F.sheets(q)] == ["gaps.csv"]
+    (q / F.WRITTEN).unlink()
+    assert F.sheets(q) == []
+
+
+def test_records_in_a_json_are_sheets_with_their_settings_as_columns(tmp_path):
+    q = _quest(tmp_path, {"s.json": {
+        "by_mixer": {"mixer=paddle,speed=1": {"gaps": [{"at": 3, "width": 1}, {"at": 5, "width": 2}], "lowest": 4},
+                     "mixer=anchor,speed=1": {"gaps": [], "lowest": 6}},
+        "limits": {"strict": {"mixer=paddle": {"low": 1, "high": 2}, "mixer=anchor": {"low": 3, "high": 4}},
+                   "loose": {"mixer=paddle": {"low": 1, "high": 2}, "mixer=anchor": {"low": 3, "high": 4}}}}})
+    got = {s.name: s.rows for s in F.sheets(q)}
+    assert got["s.json: by_mixer"][0] == {"mixer": "paddle", "speed": "1", "lowest": 4}
+    assert got["s.json: by_mixer / gaps"] == [{"mixer": "paddle", "speed": "1", "at": 3, "width": 1}, {"mixer": "paddle", "speed": "1", "at": 5, "width": 2}]
+    assert got["s.json: limits.strict"] == [{"mixer": "paddle", "low": 1, "high": 2}, {"mixer": "anchor", "low": 3, "high": 4}]
+
+
+def _engine(q, replies):
+    calls = []
+
+    async def chat(prompt, node, **_kw):
+        calls.append((node, prompt))
+        return replies[len(calls) - 1]
+
+    from core.engine_base import _load_prompts
+
+    me = SimpleNamespace(quest_root=q, fi_dir=q / ".fi", _log=logging.getLogger("t"), _chat=chat, _prompts=_load_prompts(),
+                         _commissioned=lambda: True, _commission_data=lambda: COMMISSION, _protocol_block=lambda st: PROTOCOL,
+                         _paper_records=lambda st: None)
+    return me, calls
+
+
+def test_a_choice_that_fails_is_put_right_once_and_the_answer_is_kept(tmp_path):
+    q = _quest(tmp_path)
+    lacking = {"asked": "the cost of each remedy", "why": "no file holds a cost."}
+    me, calls = _engine(q, [json.dumps({"tables": [_choice(where={})], "not_found": [lacking]}),
+                            json.dumps({"tables": [_choice()], "not_found": [lacking]})])
+    asyncio.run(Engine._ask_file_tables(me, {}))
+    assert [n for n, _p in calls] == ["write.tables"] * 2
+    assert "every gap of the yield curve is listed" in calls[0][1] and '### "gaps.csv" (4 rows)' in calls[0][1]
+    assert "two rows have the same mixer, speed" in calls[1][1]
+    assert len(F.tables(q)) == 1 and F.not_made(q) == ["the cost of each remedy (no file holds a cost)"]
+    assert "| paddle | 1 | 40.2 | 2.50 |" in F.writer_note(q) and "| paddle | 1 |" in F.evidence(q)
+    asyncio.run(Engine._ask_file_tables(me, {}))
+    assert len(calls) == 2  # the files are the same: nothing is asked again
+    (q / "data/results/gaps.csv").write_text(CSV.replace("40.25", "41.25"), encoding="utf-8")
+    calls.clear()
+    asyncio.run(Engine._ask_file_tables(me, {}))
+    assert len(calls) == 2 and "| paddle | 1 | 41.2 |" in F.tables(q)[0]
+
+
+def test_an_answer_that_cannot_be_read_leaves_no_table_and_says_so(tmp_path):
+    q = _quest(tmp_path)
+    me, calls = _engine(q, ["no json here", "nor here"])
+    asyncio.run(Engine._ask_file_tables(me, {}))
+    assert len(calls) == 2 and F.tables(q) == [] and F.not_made(q)
+
+
+def test_a_study_with_no_result_table_asks_nothing_and_says_so(tmp_path):
+    q = _quest(tmp_path, {"one_column.csv": "a\n1\n"})
+    me, calls = _engine(q, [])
+    asyncio.run(Engine._ask_file_tables(me, {}))
+    assert calls == [] and "left no result table" in F.not_made(q)[0]
+    me._commissioned = lambda: False
+    asyncio.run(Engine._ask_file_tables(me, {}))
+    assert calls == [] and not (q / F.RECORD).exists()

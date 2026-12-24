@@ -1124,6 +1124,9 @@ def claim_note(quest_root: Path, protocol: dict[str, Any] | None, judged: list[d
     except (OSError, ValueError):  # not kept, or not readable as text: built again
         rows, built = from_quest(Path(quest_root), protocol, judged)
         note = writer_note(rows, built)
+    from . import file_tables as _file_tables
+
+    note = f"{_file_tables.evidence(quest_root)}{note}"
     if len(note) <= CLAIM_NOTE_MAX_CHARS:
         return note
     cut = note[:CLAIM_NOTE_MAX_CHARS].rsplit("\n", 1)[0]
