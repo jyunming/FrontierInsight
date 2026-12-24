@@ -1114,7 +1114,7 @@ same PR that adds, splits or renames one.
   settings share it; `prepare_shared_cache` moves aside what another version of the simulation's code kept there (`code_version`:
   `simulate.py` and its model package, not the analysis script; record `.fi/shared_cache.json`);
   `OutsideExecutor._clean_shared` and `remove_created_since` remove what a stopped setting created there that no
-  finished setting recorded (`.fi/finished_files.json`, by state, not by name) when no other ran beside it; `OutsideExecutor.settle` (after
+  finished setting recorded (`.fi/finished_files.json`, by state, not by name; a file written again with the content it had is recorded too, `record_finished` `also`) when no other ran beside it; `OutsideExecutor.settle` (after
   `run_trials`' batch) removes the locks and temporary files (`unfinished_shared`, by name) of settings stopped side by side. `prepare_shared_cache` runs one at a time per
   quest (a lock file in `.fi/`) and returns None when the old folder cannot be moved aside; no link under docker. Tests: `tests/test_outside_run.py`, `tests/test_trial_runner.py`, `tests/test_killed_trial_leftovers.py`,
   `tests/test_shared_cache.py`.
