@@ -1280,7 +1280,7 @@ same PR that adds, splits or renames one.
 ## Outputs
 
 - `generation/paper.py`, `poster.py`, `slides.py`, `speech.py` — the four output generators.
-- `generation/_paper_figures.py` — `prefer_paper_figures`: the LaTeX source of `paper.pdf` points each figure at its paper copy (`figures/paper/<stem>.pdf`, at its share of the line width and at most `PAPER_HEIGHT_SHARE` (33%) of the text height); one-column papers only.
+- `generation/_paper_figures.py` — `prefer_paper_figures`: the LaTeX source of `paper.pdf` points each figure at its paper copy (`figures/paper/<stem>.pdf`, at its share of the line width and at most `PAPER_HEIGHT_SHARE` (33%) of the text height, more for a figure of three rows or more, `_height_share`); one-column papers only.
 - `generation/_visual_check.py` — screenshot + measurement (+ optional AI check) of every rendered output.
 - `generation/_pdf_measure.py`, `_pdf_engine.py`, `_pandoc.py`, `_html_pdf.py`, `_office_pdf.py` — PDF rendering and
   measurement plumbing shared across generators.

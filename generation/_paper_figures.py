@@ -11,6 +11,7 @@ and the slides keep the PNGs. A two-column paper keeps the PNGs too: the paper c
 from __future__ import annotations
 
 import json
+import math
 import re
 from pathlib import Path
 
@@ -21,8 +22,8 @@ _FIGURE_TARGET = re.compile(r"\]\(figures/([^)\s/]+)\.(png|jpe?g|svg)\)(\{[^}]*\
 _MEDIABOX = re.compile(rb"/MediaBox\s*\[\s*([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)\s*\]")
 
 
-def _width_in(pdf: Path) -> float | None:
-    """The page width of a one-page PDF matplotlib wrote, in inches; ``None`` when it cannot be read."""
+def _size_in(pdf: Path) -> tuple[float, float] | None:
+    """The page width and height of a one-page PDF matplotlib wrote, in inches; ``None`` when they cannot be read."""
     try:
         match = _MEDIABOX.search(pdf.read_bytes())
     except OSError:
@@ -30,10 +31,10 @@ def _width_in(pdf: Path) -> float | None:
     if not match:
         return None
     try:
-        x0, _y0, x1, _y1 = (float(v) for v in match.groups())
+        x0, y0, x1, y1 = (float(v) for v in match.groups())
     except ValueError:
         return None
-    return (x1 - x0) / 72 if x1 > x0 else None
+    return ((x1 - x0) / 72, (y1 - y0) / 72) if x1 > x0 and y1 > y0 else None
 
 
 def recorded_panel_state(root: Path, stem: str) -> tuple[str, float | None]:
@@ -83,16 +84,28 @@ def placed_copies(root: Path) -> list[tuple[int, str, str, float | None]]:
 
 
 #: The most of the page's text height a paper copy is set at: a third, so a tall figure leaves room for its caption
-#: and the text around it.
+#: and the text around it; more for a figure of three rows of panels or more, which at a third would print its text
+#: under ``PAPER_LEAST_SCALE`` of the size it was drawn at (five rows printed their tick labels at 2.4 pt), and never
+#: more than ``PAPER_HEIGHT_MOST``.
 PAPER_HEIGHT_SHARE = 33
+PAPER_HEIGHT_MOST = 80
+PAPER_LEAST_SCALE = 0.75
+#: The height of the text on a page of the paper, in inches (A4 with 1 in margins).
+_TEXT_HEIGHT_IN = 9.7
+
+
+def _height_share(height_in: float) -> int:
+    """The share of the text height, in percent, a copy ``height_in`` inches tall is set at at most."""
+    needed = math.ceil(100 * PAPER_LEAST_SCALE * height_in / _TEXT_HEIGHT_IN)
+    return min(PAPER_HEIGHT_MOST, max(PAPER_HEIGHT_SHARE, needed))
 
 
 def prefer_paper_figures(markdown: str, root: Path, *, two_column: bool = False) -> tuple[str, int]:
     """``(markdown, n)``: each image of ``figures/<stem>.png`` (or .jpg, .svg) whose paper copy
     ``figures/paper/<stem>.pdf`` exists under ``root``, beside the figure itself, points at that copy instead, with
     ``{width=NN% height=33%}``: its share of the line width that the copy was drawn at, and at most a third of the
-    page's text height (the templates keep a figure's aspect ratio, so a tall figure is scaled down to that height and
-    a wide one is set at its width). An attribute block the writer gave is kept as it is. ``n`` is how many were
+    page's text height, or what a figure of many rows needs to be read (:func:`_height_share`; the templates keep a
+    figure's aspect ratio, so a tall figure is scaled down to that height and a wide one is set at its width). An attribute block the writer gave is kept as it is. ``n`` is how many were
     swapped. A two-column paper is returned unchanged."""
     if two_column:
         return markdown, 0
@@ -111,9 +124,9 @@ def prefer_paper_figures(markdown: str, root: Path, *, two_column: bool = False)
         if copy_is_unusable(root, stem):
             return match.group(0)
         if not attributes:
-            width = _width_in(pdf)
-            share = min(100, max(10, round(100 * width / PAPER_FULL_WIDTH_IN))) if width else 100
-            attributes = f"{{width={share}% height={PAPER_HEIGHT_SHARE}%}}"
+            size = _size_in(pdf)
+            share = min(100, max(10, round(100 * size[0] / PAPER_FULL_WIDTH_IN))) if size else 100
+            attributes = f"{{width={share}% height={_height_share(size[1]) if size else PAPER_HEIGHT_SHARE}%}}"
         swapped += 1
         return f"](figures/{PAPER_DIRNAME}/{stem}.pdf){attributes}"
 

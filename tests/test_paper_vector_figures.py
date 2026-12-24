@@ -55,6 +55,18 @@ def test_a_figure_with_a_paper_copy_points_at_it_at_its_share_of_the_line(tmp_pa
     assert prefer_paper_figures(md, tmp_path / "nowhere") == (md, 0)
 
 
+def test_a_figure_of_many_rows_is_set_tall_enough_to_be_read(tmp_path: Path) -> None:
+    """Fifteen panels in five rows, 10 in tall as drawn, were set a third of the page high: tick labels of 2.4 pt."""
+    _copies(tmp_path)
+    for rows, height, share in ((2, 4.0, 33), (3, 6.0, 47), (5, 10.0, 78), (9, 18.0, 80)):
+        name = f"rows{rows}"
+        (tmp_path / "figures" / f"{name}.png").write_bytes(b"png")
+        (tmp_path / "figures" / "paper" / f"{name}.pdf").write_bytes(
+            b"%%PDF-1.4\n1 0 obj << /Type /Page /MediaBox [ 0 0 453.6 %g ] >> endobj\n" % (72 * height))
+        out, n = prefer_paper_figures(f"![Panels.](figures/{name}.png)\n", tmp_path)
+        assert (out, n) == (f"![Panels.](figures/paper/{name}.pdf){{width=100% height={share}%}}\n", 1)
+
+
 def _config(tmp_path: Path, **output) -> Config:
     return Config.model_validate({"topic": "t", "title": "t", "output": {
         "kinds": ["paper_md", "paper_pdf"], "output_dir": str(tmp_path / "outputs"), **output}})
