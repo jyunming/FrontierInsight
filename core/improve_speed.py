@@ -106,7 +106,9 @@ def sample_cells(grid: dict[str, list[Any]], oracles: list[dict[str, Any]] | Non
     for o in oracles or []:
         case = _oracle.case_of(o)
         if case and isinstance(case[0], dict):
-            cell = {**base, **{k: v for k, v in case[0].items() if k in base}}
+            # Whole, as the check itself runs it: a case may set what the grid does not (one source point), and without that
+            # the simulation fails and the sample loses the case.
+            cell = {**base, **case[0]}
             if cell not in cells:
                 cells.append(cell)
     return cells

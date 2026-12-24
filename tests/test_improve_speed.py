@@ -1201,3 +1201,14 @@ def test_the_no_rounds_line_says_how_many_times_the_time_left_the_study_needs() 
     least = sp.no_rounds_line(84_000.0, 4_000.0, at_least=True)
     assert "needs at least 21 times the 1 h 7 min left" in least and "about" not in least
     assert "needs at least 4 h 10 min and no time is left" in sp.no_rounds_line(15_000.0, 0.0, at_least=True)
+
+
+def test_a_checks_case_is_sampled_whole_with_what_the_grid_does_not_vary():
+    """A real study's checks ran one source point (`sigma_point`, no setting of the grid); the sample dropped that name, the
+    simulation failed on the case and the speed-up was held to three checks fewer."""
+    from core import improve_speed
+
+    oracles = [{"name": "one point", "expected": 0, "case": {"kind": "point", "where": 0.99}, "measure": "contrast"}]
+    cells = improve_speed.sample_cells({"kind": ["ring", "point"], "pitch": [70, 80]}, oracles)
+    assert {"kind": "point", "pitch": cells[0]["pitch"], "where": 0.99} in cells
+    assert all("where" not in c for c in cells[:-1])

@@ -1,0 +1,136 @@
+"""The points a commission asks a study to show, read against the first draft of its paper (``Engine._add_what_was_asked``).
+
+The writer is given the question and the study's results, and leaves out points the record answers: which results are new and
+which reproduce a source, a limit's second unit, a theme of the introduction. Giving the writer the list of points up front
+changed nothing; a reader who compares the finished draft with the list names what is missing, and one more call adds it from
+the record. This module holds the parts that need no model: the list, reading the two replies, and putting the additions in.
+An addition never changes a character of the draft: it goes right after a sentence that occurs exactly once."""
+
+from __future__ import annotations
+
+import json
+import re
+from pathlib import Path
+from typing import Any
+
+from .paper_patch import _latex_from_json_escapes, _load_json
+
+#: What the reader missed, what was added and what was not, with the reason (``.fi/asked_points.json``).
+FILE = Path(".fi") / "asked_points.json"
+
+_HEADING = re.compile(r"^\s{0,3}#{1,6}\s", re.M)
+_COMMENT = re.compile(r"<!--.*?-->", re.S)
+#: A block of FI's own ({{results_table}}): FI places those. A result key ({{v:...}}, {{calc:...}}) is no block.
+_BLOCK = re.compile(r"\{\{\s*(?!v:|calc:|interval_level\b)[^{}]*\}\}")
+
+
+def points(data: dict[str, Any]) -> list[str]:
+    """The commission's points, one text each, in its order."""
+    out = []
+    for item in data.get("success") or []:
+        if isinstance(item, dict) and str(item.get("condition") or "").strip():
+            verify = " ".join(str(item.get("verify") or "").split())
+            out.append(" ".join(str(item["condition"]).split()) + (f" (checked by: {verify})" if verify else ""))
+    return out
+
+
+def numbered(items: list[str]) -> str:
+    return "\n".join(f"{n}. {t}" for n, t in enumerate(items, 1))
+
+
+def as_read(markdown: str) -> str:
+    """The paper as a reader has it: without FI's comments around its own values and blocks."""
+    return _COMMENT.sub("", markdown)
+
+
+def parse_missing(reply: str, n_points: int) -> list[tuple[int, str]] | None:
+    """``(point, part)`` of everything the reader did not find; ``None`` when the reply is not the list that was asked for."""
+    data = _load_json(str(reply or "").strip())
+    if isinstance(data, dict):
+        data = next((v for v in data.values() if isinstance(v, list)), [data])
+    rows = [r for r in data if isinstance(r, dict) and "missing" in r] if isinstance(data, list) else []
+    if not rows:
+        return None
+    out: list[tuple[int, str]] = []
+    for row in rows:
+        try:
+            point = int(row.get("point"))  # type: ignore[arg-type]
+        except (TypeError, ValueError):
+            continue
+        parts = row["missing"] if isinstance(row["missing"], list) else [row["missing"]]
+        if 1 <= point <= n_points:
+            out += [(point, " ".join(str(p).split())) for p in parts if str(p or "").strip()]
+    return out
+
+
+def parse_additions(reply: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]]] | None:
+    """``(additions, parts not added)`` of the second reply; ``None`` when it is not the object that was asked for."""
+    data = _load_json(str(reply or "").strip())
+    if isinstance(data, list):  # the additions alone
+        data = {"edits": data}
+    if not isinstance(data, dict) or not isinstance(data.get("edits"), list):
+        return None
+    edits = [e for e in data["edits"] if isinstance(e, dict) and isinstance(e.get("after"), str) and isinstance(e.get("add"), str)]
+    left = [{"point": e.get("point"), "part": " ".join(str(e.get("part") or "").split()), "why": " ".join(str(e.get("why") or "").split())}
+            for e in data.get("not_added") or [] if isinstance(e, dict)]
+    return edits, left
+
+
+def problem_of(add: str) -> str:
+    """Why an addition is not text that may be put into the paper; ``""`` when it may."""
+    if not add.strip():
+        return "it is empty"
+    if _HEADING.search(add) or "![" in add or "<!--" in add:
+        return "it holds a heading, a figure or a comment"
+    return "it holds a block FI places itself" if _BLOCK.search(add) else ""
+
+
+def put_in(draft: str, end: int, edits: list[dict[str, Any]]) -> tuple[str, list[dict[str, Any]], list[str]]:
+    """``draft`` with each addition right after its sentence: ``(text, the edits used, why each other was not)``. ``end`` is
+    where the source lists start. The places are found in the draft as it was given, so one addition never moves another."""
+    body = draft[:end]
+    places: list[tuple[int, int, str, dict[str, Any]]] = []
+    refused: list[str] = []
+    for n, e in enumerate(edits):
+        after, add = e["after"].strip(), e["add"].strip()
+        if after not in body:
+            after, add = _latex_from_json_escapes(after), _latex_from_json_escapes(add)
+        why = problem_of(add) or ("" if after and body.count(after) == 1 else "its sentence is not in the draft exactly once")
+        if not why:
+            at = body.index(after) + len(after)
+            rest = body[at:].split("\n", 1)[0]
+            if rest[:1] == "." and not rest[1:2].strip():  # the sentence was copied without its stop
+                at, rest, after = at + 1, rest[1:], after + "."
+            table = add.startswith("|") or "\n|" in add
+            if body[:at].rsplit("\n", 1)[-1].lstrip().startswith(("#", "|")):
+                why = "its place is a heading or a table"
+            elif rest.strip() and (table or not rest[0].isspace() or after[-1] not in ".!?:)]\u201d\""):
+                # A table inside a paragraph goes after the whole paragraph; text never goes into the middle of a sentence.
+                if table:
+                    at += len(rest)
+                else:
+                    why = "its place is inside a sentence"
+        if why:
+            refused.append(f"{why}: {add[:80]}")
+            continue
+        places.append((at, n, ("\n\n" if table else " ") + add, e))
+    text = draft
+    for at, _n, add, _e in sorted(places, key=lambda p: (p[0], p[1]), reverse=True):
+        text = text[:at] + add + text[at:]
+    return text, [p[3] for p in sorted(places, key=lambda p: p[1])], refused
+
+
+def write(quest_root: Path | str, record: dict[str, Any]) -> None:
+    path = Path(quest_root) / FILE
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(record, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def left_out(quest_root: Path | str) -> list[dict[str, Any]]:
+    """The parts the paper was asked for and does not show, with the reason given (for QUALITY.md)."""
+    try:
+        record = json.loads((Path(quest_root) / FILE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    rows = record.get("not_added") if isinstance(record, dict) else None
+    return [r for r in rows or [] if isinstance(r, dict) and r.get("part")]
