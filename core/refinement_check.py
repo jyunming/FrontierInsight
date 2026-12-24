@@ -163,17 +163,42 @@ def with_values(protocol: dict[str, Any], values: dict[str, float]) -> dict[str,
             return [moved(v) for v in o]
         if isinstance(o, str):
             for name, v in values.items():
-                o = re.sub(rf"(?<![\w.]){re.escape(name)}\s*=\s*{re.escape(str(old[name]))}(?![\w.]*\d)",
+                o = re.sub(rf"(?<![\w.]){re.escape(name)}\s*=\s*{re.escape(str(old[name]))}(?!\w|\.\d)",
                            lambda m, n=name, x=v: f"{n}={x}", o)
         return o
 
     out = {k: v if k in ("oracles", "numerical_settings") else moved(v) for k, v in protocol.items()}
-    out["numerical_settings"] = {
-        name: item if name not in values else {
-            **item, "search": values[name],
-            **({"check": [finer]} if (finer := next_finer(item, values[name])) is not None else {})}
-        for name, item in raw.items()}
+    out["numerical_settings"] = {name: _set_finer(item, values[name]) if name in values else item for name, item in raw.items()}
     return out
+
+
+def _set_finer(item: dict[str, Any], value: float) -> dict[str, Any]:
+    """One numerical setting at its new value, with as many finer values to check at as the plan gave (none given: FI's
+    rule goes on from the new value)."""
+    given = len(item.get("check") or []) if isinstance(item.get("check"), list) else 0
+    levels: list[Any] = []
+    while len(levels) < given and (finer := next_finer(item, levels[-1] if levels else value)) is not None:
+        levels.append(finer)
+    return {**{k: v for k, v in item.items() if k != "check"}, "search": value, **({"check": levels} if levels else {})}
+
+
+def before_the_change(quest_root: Path) -> dict[str, Any] | None:
+    """The plan's parts as they were before FI made a numerical setting finer, from its record; ``None`` when none was, or
+    when they are back in the plan."""
+    try:
+        record = json.loads((Path(quest_root) / FIRST_RECORD).read_text(encoding="utf-8"))
+        return record.get("before") or None
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
+def being_put_back(quest_root: Path) -> bool:
+    """Whether a run stopped between taking the change back in the record and in the plan."""
+    try:
+        record = json.loads((Path(quest_root) / FIRST_RECORD).read_text(encoding="utf-8"))
+        return bool(record.get("before")) and not record.get("moved")
+    except (OSError, ValueError, AttributeError):
+        return False
 
 
 def first_sentence(quest_root: Path) -> str:

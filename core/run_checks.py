@@ -1959,7 +1959,9 @@ class RunChecksMixin:
 
         # A study without a commission keeps its three rounds; each re-size of a commissioned one adds the round that times it.
         # A study made finer is timed again, and once more when it is put back.
-        finer_before: dict[str, Any] | None = None
+        finer_before: dict[str, Any] | None = _refine.before_the_change(self.quest_root)  # type: ignore[attr-defined]
+        if finer_before and _refine.being_put_back(self.quest_root) and self._put_back(finer_before):  # type: ignore[attr-defined]
+            finer_before = None
         for _round in range(5 + (MAX_RESIZES if commissioned else 0)):
             if _round:
                 hard_s = self._time_left_s()
@@ -2096,10 +2098,10 @@ class RunChecksMixin:
             if finer_before and _estimate.known_too_long(est, limit_s, timed_again=True):
                 # Timed at the finer values it does not fit after all: the plan's own values stand, nothing else is cut for it.
                 self._log.warning("[execute] at the finer numerical settings the study would not fit its time; the plan's own values stay")  # type: ignore[attr-defined]
-                self._set_protocol(finer_before, "the plan's numerical settings put back: the finer ones did not fit the time")
-                (self.quest_root / _refine.FIRST_RECORD).write_text(json.dumps({"moved": {}}), encoding="utf-8")  # type: ignore[attr-defined]
+                back = self._put_back(finer_before)
                 finer_before = None
-                continue
+                if back:
+                    continue
             if not oversized and not _estimate.known_too_long(est, limit_s, timed_again=cut_done):
                 if (before := await self._finer_first(state, runner, python, env, probes, est, limit_s, budget_s, inside, thresholds)):
                     finer_before = before
@@ -3214,17 +3216,31 @@ class RunChecksMixin:
         self._sized_protocol = {**(getattr(self, "_sized_protocol", None) or {}), **protocol}
         return True
 
+    def _put_back(self, before: dict[str, Any]) -> bool:
+        """The plan's own numerical settings back in the plan. The record first, so a stop in between never leaves the paper
+        saying a change the plan no longer has; it keeps ``before`` until the plan is written, so a resume finishes this."""
+        record_path = self.quest_root / _refine.FIRST_RECORD  # type: ignore[attr-defined]
+        was = record_path.read_text(encoding="utf-8")
+        record_path.write_text(json.dumps({"moved": {}, "before": before}, default=str), encoding="utf-8")
+        if not self._set_protocol(before, "the plan's numerical settings put back: the finer ones did not fit the time"):
+            record_path.write_text(was, encoding="utf-8")  # the plan could not be put back: the study is still the finer one
+            return False
+        record_path.write_text(json.dumps({"moved": {}}), encoding="utf-8")
+        return True
+
     async def _finer_first(self, state: Any, runner: Any, python: Any, env: Any, probes: list[_estimate.Probe],
                            est: _estimate.Estimate, limit_s: float, budget_s: float, inside: Any,
                            thresholds: Any) -> dict[str, Any] | None:
         """Before a study that fits its time runs: the settings FI just timed are run again at the next finer value of each
         numerical setting (core/refinement_check.py). One whose results still move is set to that value, and looked at again
         from there, while the study at the finer value fits the time by the cost measured on those settings. The plan's
-        parts as they were before the change, or ``None`` when nothing was changed. Looked at once for a study."""
+        parts as they were before the change, or ``None`` when nothing was changed. Looked at once for a study. A simulation
+        with random numbers is left to the check after the run: from a few trials, noise reads as a result that moves (on a
+        stored study it made one setting four times as long, which the check after the run did not bear out)."""
         record_path = self.quest_root / _refine.FIRST_RECORD  # type: ignore[attr-defined]
         plan = self._protocol_block(state) or {}  # type: ignore[attr-defined]
         items = _refine.one_value(plan)
-        if record_path.is_file() or not items:
+        if record_path.is_file() or not items or not runner.deterministic:
             return None
         measured = [{"cell": p.cell, "metrics": {n: {"values": [t.get(n) for t in p.trials]} for t0 in p.trials[:1] for n in t0}}
                     for p in probes if p.trials and not p.at_least]
@@ -3269,15 +3285,17 @@ class RunChecksMixin:
         changed = {k: v for k, v in finer.items() if v != plan.get(k)}
         if changed and not self._set_protocol(changed, "finer numerical settings, set by FI: results still moved at the plan's"):
             return None
+        before = {k: plan[k] for k in changed}
         record_path.parent.mkdir(parents=True, exist_ok=True)
-        record_path.write_text(json.dumps({"moved": moved, "settings_run": ran}, default=str), encoding="utf-8")
+        record_path.write_text(json.dumps({"moved": moved, "settings_run": ran, "before": before}, default=str), encoding="utf-8")
         if not changed:
             self._log.info("[execute] the study's numerical settings are fine enough on the settings tried, or no finer one fits")  # type: ignore[attr-defined]
             return None
         said = ", ".join(f"{n} {m['from']:g} -> {m['to']:g}" for n, m in moved.items())
         self._log.warning("[execute] results still moved at the plan's numerical settings, so the study runs finer: %s", said)  # type: ignore[attr-defined]
         print(f"[FI] Results still moved at the plan's numerical settings, so the study runs finer: {said}")
-        return {k: plan[k] for k in changed}
+        self._pilot_spent = 0.0  # the finer study is timed as a new one, with the timing's own allowance
+        return before
 
     def _lower_the_runs(self, state: Any, runs: int, fit: _estimate.Fit, est: _estimate.Estimate, limit_s: float,
                         grid: dict[str, list[Any]], protocol: dict[str, Any], *, topic: bool = False,

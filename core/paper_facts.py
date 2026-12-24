@@ -1784,8 +1784,8 @@ def checks_sentences(quest_root: Path | str) -> list[str]:
            f"{'published value' if len(rows) == 1 else f'{len(rows)} published values'}: " + "; ".join(rows) + "."]
     if rest and all(item.endswith(", met") for item in rest):
         out.append("The other check of the code was met as well." if len(rest) == 1
-                   else f"The other {len(rest)} checks of the code were met as well; the table of the checks gives the "
-                        "number of each.")
+                   else f"The other {len(rest)} checks of the code were met as well"
+                        + ("; the table of the checks gives the number of each." if checks_table(root) else "."))
     elif rest:
         out.append(f"The other {_plural(str(len(rest)), 'check')}: " + "; ".join(rest) + ".")
     return out + _set_aside_sentence(root, grouped) + [

@@ -1055,12 +1055,13 @@ def test_a_log_axis_with_hardly_a_label_gets_readable_ticks(tmp_path) -> None:
     boot_dir = write_boot(tmp_path, "latex")
     probe = (
         "import json, matplotlib; matplotlib.use('Agg'); import matplotlib.pyplot as plt\n"
-        "fig, axs = plt.subplots(1, 5, figsize=(16, 3))\n"
+        "fig, axs = plt.subplots(1, 6, figsize=(16, 3))\n"
         "axs[0].plot([1, 2, 3], [800, 60, 20]); axs[0].set_yscale('symlog', linthresh=100)\n"
         "axs[1].plot([1, 2, 3], [21, 34, 780]); axs[1].set_yscale('log')\n"
         "axs[2].plot([1, 2, 3], [1, 1e3, 1e5]); axs[2].set_yscale('log')\n"
         "axs[3].plot([1, 2, 3], [20, 30, 70]); axs[3].set_yscale('log'); axs[3].set_yticks([20, 70], labels=['low', 'high'])\n"
         "axs[4].plot([1, 2, 3], [20, 30, 70])\n"
+        "axs[5].plot([1, 2, 3], [20, 30, 700]); axs[5].set_yscale('log'); axs[5].set_yticks([100])\n"
         "before = [list(ax.get_ylim()) for ax in axs]; old = [t.get_text() for t in axs[2].get_yticklabels()]\n"
         "fig.savefig('f.png')\n"
         "print(json.dumps({'ticks': [[t.get_text() for t in ax.get_yticklabels()] for ax in axs],\n"
@@ -1070,7 +1071,8 @@ def test_a_log_axis_with_hardly_a_label_gets_readable_ticks(tmp_path) -> None:
     out = subprocess.run([sys.executable, "-c", probe], env=env, cwd=tmp_path, capture_output=True, text=True, timeout=180)
     assert out.returncode == 0, out.stderr
     data = json.loads(out.stdout.strip().splitlines()[-1])
-    symlog, log, decades, own, linear = data["ticks"]
+    symlog, log, decades, own, linear, placed = data["ticks"]
+    assert len(placed) == 1, "ticks the script placed stay"
     assert len(symlog) >= 3 and {"100", "500"} <= set(symlog)
     assert len(log) >= 3 and "50" in log
     assert decades == data["old"]

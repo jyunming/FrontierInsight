@@ -1222,7 +1222,8 @@ try:
                 for axis, limits in ((ax.xaxis, ax.get_xlim()), (ax.yaxis, ax.get_ylim())):
                     if axis.get_scale() not in ("log", "symlog") or not axis.get_visible():
                         continue
-                    if type(axis.get_major_formatter()).__name__ not in _FI_DEFAULT_FORMATTERS:
+                    if (type(axis.get_major_formatter()).__name__ not in _FI_DEFAULT_FORMATTERS
+                            or type(axis.get_major_locator()).__name__ == "FixedLocator"):
                         continue
                     lo, hi = sorted(float(v) for v in limits)
                     ticks = list(axis.get_major_ticks()) + list(axis.get_minor_ticks())
