@@ -374,7 +374,7 @@ def sha(found: list[Sheet]) -> str:
 def missing(answer: dict[str, Any]) -> list[str]:
     """What the answer says is asked for and in no file, one sentence each."""
     said = [(" ".join(str(x.get(k) or "").split()) for k in ("asked", "why")) for x in answer.get("not_found") or []]
-    return [f"{what} ({why.rstrip('.')})" if why else what for what, why in said if what]
+    return list(dict.fromkeys(f"{what} ({why.rstrip('.')})" if why else what for what, why in said if what))
 
 
 def keep(quest_root: Path | str, of: str, texts: list[str], not_made_: list[str]) -> None:

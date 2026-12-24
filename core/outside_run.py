@@ -246,9 +246,11 @@ def end_run(quest_root: Path | str, token: int) -> bool:
         return overlapped
 
 
-def record_finished(quest_root: Path | str, start_states: dict[str, list[int]], overlapped: bool = False) -> list[str]:
+def record_finished(quest_root: Path | str, start_states: dict[str, list[int]], overlapped: bool = False,
+                    also: list[str] | set[str] = ()) -> list[str]:
     """After a setting FINISHED: record the state of every working file that is new or changed since ``start_states``
-    (the snapshot at its start). A later setting that is stopped for its time can then tell a file it left half-written
+    (the snapshot at its start), and of ``also``: the files a run from a copy wrote again with the content they had, which
+    look untouched (a first run that crashed near its end left them; the run that finished wrote them whole). A later setting that is stopped for its time can then tell a file it left half-written
     (its state is not one a finished setting recorded) from one a finished setting wrote whole, even when both are under
     the file's final name. When another setting ran at the same time (``overlapped``) nothing is recorded: FI cannot tell
     which of them wrote a changed file, and a file the other left half-written must not be taken for a finished one. Not
@@ -259,7 +261,7 @@ def record_finished(quest_root: Path | str, start_states: dict[str, list[int]], 
     if overlapped:
         return []
     now = working_states(root)
-    wrote = {r: st for r, st in now.items() if start_states.get(r) != st}
+    wrote = {r: st for r, st in now.items() if start_states.get(r) != st or r in also}
     if not wrote:
         return []
     with _record_lock:
@@ -907,7 +909,8 @@ class OutsideExecutor:
             if stopped and box.linked:
                 await self._clean_shared(shared_before, beside=self._running.get(token, False), states=shared_states)
             elif not stopped and getattr(result, "returncode", 0) in (0, None):
-                await asyncio.to_thread(lambda: record_finished(self.quest_root, start_states, run_overlapped(self.quest_root, run_token)))
+                await asyncio.to_thread(lambda: record_finished(
+                    self.quest_root, start_states, run_overlapped(self.quest_root, run_token), also=box.wrote))
             dropped = [r for r in box.left_out if not r.endswith(".pyc") and "/__pycache__/" not in f"/{r}"]
             if dropped and not self._only_named:  # a check's run keeps only what FI named, by design
                 self._log.warning("[run] the code ran from a copy outside the quest folder and wrote into FI's own "

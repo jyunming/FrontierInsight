@@ -358,6 +358,7 @@ try:
         import numpy as _fi_np
         from matplotlib.collections import LineCollection as _FiLineCollection
         from matplotlib.collections import PathCollection as _FiPathCollection
+        from matplotlib.patches import Patch as _FiPatch
         from matplotlib.text import Text as _FiText
         from matplotlib.collections import PolyCollection as _FiPolyCollection
         from matplotlib.figure import Figure as _FiFigure
@@ -953,6 +954,17 @@ try:
                 length = _fi_length_inside(pts[:-1], pts[1:], box) if joined and len(pts) > 1 else 0.0
                 hit = (pts[:, 0] >= box[0]) & (pts[:, 0] <= box[2]) & (pts[:, 1] >= box[1]) & (pts[:, 1] <= box[3])
                 return length, int(hit.sum()) if (marked or len(pts) == 1) else 0
+            if isinstance(artist, _FiPatch):
+                # A shape drawn at places of the data (a circle, a wedge, a bar): its outline. A band or a panel's
+                # background is placed on the axes in one direction at least, and is no data.
+                place = artist.get_transform()
+                if not all(place.contains_branch_seperately(ax.transData)):
+                    return 0.0, 0
+                length = 0.0
+                for ring in artist.get_path().to_polygons(place, closed_only=False):
+                    if len(ring) > 1:
+                        length += _fi_length_inside(ring[:-1], ring[1:], box)
+                return length, 0
             if isinstance(artist, _FiPathCollection):
                 offsets = np.ma.filled(np.ma.asarray(artist.get_offsets(), dtype=float), np.nan)
                 if len(offsets) == 0:
@@ -972,7 +984,7 @@ try:
             inner = (lb.x0 + inset, lb.y0 + inset, lb.x1 - inset, lb.y1 - inset)
             axes_box = ax.get_window_extent(renderer)
             line_px, points = 0.0, 0
-            for artist in list(ax.get_lines()) + list(ax.collections):
+            for artist in list(ax.get_lines()) + list(ax.collections) + list(ax.patches):
                 try:
                     length, count = _fi_under(ax, artist, inner, axes_box)
                 except Exception:
