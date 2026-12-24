@@ -124,9 +124,20 @@ def _zero_one_range(metric):
     return _finite(rng.get("min")) and _finite(rng.get("max")) and float(rng["min"]) == 0.0 and float(rng["max"]) == 1.0
 
 
+def _limits(metric):
+    """The ends of the metric's physical ``range`` (``physical: true``) as ``[min, max]``, ``None`` for an end it does not
+    give; ``None`` when it has no such range."""
+    rng = metric.get("range") if isinstance(metric, dict) else None
+    if not isinstance(rng, dict) or rng.get("physical") is not True:
+        return None
+    ends = [float(rng[k]) if _finite(rng.get(k)) else None for k in ("min", "max")]
+    return ends if ends != [None, None] else None
+
+
 def declared(protocol):
     """The plan's metrics of kind largest or smallest, each ``{"id", "kind", "over", "select_by", "exact"}``, and
-    ``"zero_one": True`` when its range is the physical range 0..1 (:func:`_zero_one_range`)."""
+    ``"zero_one": True`` when its range is the physical range 0..1 (:func:`_zero_one_range`), and ``limits``, the ends of
+    its physical range (:func:`_limits`)."""
     out = []
     metrics = (protocol or {}).get("metrics") if isinstance(protocol, dict) else None
     for m in metrics if isinstance(metrics, list) else []:
@@ -142,7 +153,8 @@ def declared(protocol):
         out.append({"id": str(m["id"]).strip(), "kind": kind,
                     "over": [str(o).strip() for o in over if isinstance(o, str) and o.strip()],
                     "select_by": select_by.strip() if isinstance(select_by, str) and select_by.strip() else None,
-                    "exact": m.get("exact") is True, **({"zero_one": True} if _zero_one_range(m) else {})})
+                    "exact": m.get("exact") is True, **({"zero_one": True} if _zero_one_range(m) else {}),
+                    **({"limits": _limits(m)} if _limits(m) else {})})
     return out
 
 
@@ -224,6 +236,44 @@ def _cells(summary):
 
 def _label(where):
     return ", ".join(f"{a}={v}" for a, v in where.items()) if where else "the one setting"
+
+
+def _reader_names(protocol, names):
+    """The plan's own words for ``names`` (``labels``, else the metric's ``label``), only those that tell them apart."""
+    protocol = protocol if isinstance(protocol, dict) else {}
+    given = protocol.get("labels") if isinstance(protocol.get("labels"), dict) else {}
+    metrics = {str(m.get("id")): m.get("label") for m in protocol.get("metrics") or [] if isinstance(m, dict)}
+    said = {n: " ".join(t.split()) for n in names for t in [given.get(n) or metrics.get(n)] if isinstance(t, str) and t.strip()}
+    words = [said.get(n, n).casefold() for n in names]
+    return {n: t for n, t in said.items() if words.count(t.casefold()) == 1}
+
+
+def line_name(entry, ident, rest):
+    """What a reader is shown for the line of the extreme ``ident`` at the settings ``rest``: the plan's words for it (``labels``
+    of its entry in FI's file), then the settings that tell its lines apart: one with the same value wherever the result has
+    a value does not."""
+    words = entry.get("labels") if isinstance(entry.get("labels"), dict) else {}
+    taken = [g.get("where") or {} for g in (entry.get("groups") or {}).values() if g.get("how") is not None]
+    told = [a for a, v in rest.items() if any(a not in w or f"{w[a]}" != f"{v}" for w in taken)]
+    return words.get(ident, ident) + (f" ({', '.join(f'{words.get(a, a)} = {rest[a]}' for a in told)})" if told else "")
+
+
+def plain_text(text):
+    """``text`` without its formula marks."""
+    return str(text).replace("$", "").replace("\\", "")
+
+
+def _drawable(text):
+    """``text``, or its plain words when matplotlib cannot set the formula in it: a plan's label never stops a figure."""
+    if "$" not in text:
+        return text
+    try:
+        from matplotlib import mathtext
+
+        mathtext.MathTextParser("path").parse(text)
+    except Exception:  # noqa: BLE001 -- not matplotlib's TeX, or no matplotlib
+        return plain_text(text)
+    return text
 
 
 def _candidates(cells, spec, axes, never):
@@ -316,11 +366,12 @@ def _count(candidates, kind, select_by, missing=None):
     return out
 
 
-def judge(candidates, kind="largest", select_by=None, exact=False, counted=False, missing=None):
+def judge(candidates, kind="largest", select_by=None, exact=False, counted=False, missing=None, limits=None):
     """The rule of the module docstring on one list of candidates: the entry FI reports. ``select_by`` None (or no
     candidate with a selection value) gives the at-least (at-most) rule; ``counted`` (a result 0 or 1 in every run and
     every candidate, :func:`compute`) gives the count, which reads no error and says the runs ``missing`` that gave no
-    value."""
+    value. A bound never lies past ``limits``, the ends of the result's physical range: "at least -2.4" of a length says
+    less than what is known of it."""
     if counted:
         return _count(candidates, kind, select_by, missing)
     sign = 1.0 if kind == "largest" else -1.0
@@ -349,6 +400,9 @@ def judge(candidates, kind="largest", select_by=None, exact=False, counted=False
     p = max(judged, key=lambda c: sign * c["value"] - z * c["se"])
     bound = p["value"] - sign * z * p["se"]
     near = [c for c in judged if c is not p and sign * c["value"] + z * c["se"] >= sign * bound]
+    end = (limits or [None, None])[0 if sign > 0 else 1]
+    if end is not None and sign * bound < sign * end <= sign * p["value"]:
+        bound = end
     out = {**entry, "value": p["value"], "how": "at_least" if sign > 0 else "at_most",
            "low": bound if sign > 0 else None, "high": bound if sign < 0 else None, "bound": bound,
            "winner": {k: p[k] for k in ("at", "setting", "runs", "value", "se", "design") if k in p}
@@ -672,11 +726,13 @@ def compute(summary, protocol):
         counted = bool(spec.get("zero_one")) and _all_zero_one(records, ident, [c for _w, cs in found.values() for c in cs])
         for key, (where, candidates) in found.items():
             entry = judge(candidates, spec["kind"], spec["select_by"], spec["exact"], counted,
-                          _missing(members[key][1], ident, axes) if counted else None)
+                          _missing(members[key][1], ident, axes) if counted else None, spec.get("limits"))
             groups[key] = {"where": where, **entry}
         out[ident] = {"kind": spec["kind"], "over": spec["over"], "select_by": spec["select_by"],
-                      "exact": spec["exact"], **({"counted": True} if counted else {}), "by": by, "axes": axes,
-                      "notes": notes, "groups": groups}
+                      "exact": spec["exact"], **({"counted": True} if counted else {}),
+                      **({"limits": spec["limits"]} if spec.get("limits") else {}), "by": by, "axes": axes,
+                      "notes": notes, "groups": groups,
+                      **({"labels": names} if (names := _reader_names(protocol, [ident, *by])) else {})}
     return out
 
 
@@ -709,7 +765,8 @@ def union(metric_entry, keys=None):
     chosen = [groups[k] for k in (groups if keys is None else keys) if k in groups]
     pooled = [c for g in chosen for c in g.get("candidates") or []]
     entry = judge(pooled, metric_entry.get("kind") or "largest", None, metric_entry.get("exact", False),
-                  metric_entry.get("counted") is True, [x for g in chosen for x in g.get("missing") or []])
+                  metric_entry.get("counted") is True, [x for g in chosen for x in g.get("missing") or []],
+                  metric_entry.get("limits"))
     return {"where": {}, "groups": len(chosen), **entry}
 
 
@@ -726,7 +783,7 @@ def within(metric_entry, keys, fixed, select=True):
             if all(a in (x.get("at") or {}) and _same(x["at"][a], v) for a, v in fixed.items())]
     select_by = metric_entry.get("select_by") if select and len(chosen) == 1 else None
     entry = judge(pooled, metric_entry.get("kind") or "largest", select_by, metric_entry.get("exact", False),
-                  metric_entry.get("counted") is True, gone)
+                  metric_entry.get("counted") is True, gone, metric_entry.get("limits"))
     return {"where": dict(chosen[0].get("where") or {}) if len(chosen) == 1 else {}, "groups": len(chosen), **entry}
 
 
@@ -885,8 +942,7 @@ def series(metric_entry, x, where=None):
     """The points of FI's value of one metric along the setting ``x``: ``{label of the other settings: [(x, entry)]}``,
     each list in the order of ``x``. Groups without a value are left out. With ``where`` (``{setting: value}``), only the
     groups that hold each named setting at that value (a group without the setting is not at the value), labelled as
-    without it, so a line's label still names every group it drew
-    (core/results_by_setting.py reads FI's words of a drawn line by its label)."""
+    without it."""
     out = {}
     for g in (metric_entry.get("groups") or {}).values():
         at = g.get("where") or {}
@@ -922,7 +978,8 @@ def draw(ax, metric, x, path=None, where=None, value_on=None, **style):
     as its bound, drawn as an upward triangle (a downward one for "at most"); a counted result (0 or 1 in every run) as
     plain points. One line for each value of the other settings; ``where`` (``{setting: value}``) keeps only the lines
     at those values (a panel for one value of another setting), and a setting, value or combination of values the
-    file does not hold raises KeyError naming what it holds. The value goes on the vertical axis and the setting on the
+    file does not hold raises KeyError naming what it holds. Each line is named by :func:`line_name`, which
+    core/results_by_setting.py reads back; a ``label`` given is used in place of the result's own words. The value goes on the vertical axis and the setting on the
     horizontal one; ``value_on="x"`` turns them round (a threshold over a map whose horizontal axis is what it is measured in).
     On an axes that holds a map both are settings, so ``value_on`` (``"x"`` or ``"y"``) must be given there. Each line is tagged ``fi_extreme:<metric>``. Returns the
     lines drawn."""
@@ -938,10 +995,14 @@ def draw(ax, metric, x, path=None, where=None, value_on=None, **style):
                          f"draw(ax, {metric!r}, x={x!r}, value_on='x') when it is the horizontal one, value_on='y' when it is the vertical one")
     flat = value_on == "x"
     drawn = []
-    for label, points in series(entry, x, where).items():
+    given = style.pop("label", None)
+    lines = series(entry, x, where)
+    for label, points in lines.items():
         xs = [p[0] for p in points]
         split = [p[1] for p in points if p[1]["how"] == "split"]
-        name = style.pop("label", None) or f"{metric}" + (f" ({label})" if label else "")
+        rest = {a: v for a, v in (points[0][1].get("where") or {}).items() if a != x}
+        words = {**(entry.get("labels") or {}), **({metric: str(given)} if given else {})}
+        name = given if given and len(lines) == 1 else _drawable(line_name({**entry, "labels": words}, metric, rest))
         if all(p[1]["how"] == "count" for p in points):  # a counted result: its values, no bound and no interval
             line = ax.plot(*_axes(xs, [g["value"] for _x, g in points], flat), marker="o", label=name, **style)[0]
         elif split and len(split) == len(points):

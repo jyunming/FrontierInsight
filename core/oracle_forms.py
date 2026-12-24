@@ -61,13 +61,17 @@ def _variadic(fn: Callable[..., float]) -> Callable[..., float]:
     return call
 
 
+def _round(x: float, digits: float = 0) -> float:
+    return float(round(x, int(digits)))
+
+
 #: The functions a formula may call, and nothing else.
 FUNCTIONS: dict[str, Callable[..., float]] = {
     "abs": abs, "min": _variadic(min), "max": _variadic(max), "sum": _variadic(math.fsum),
     "sqrt": math.sqrt, "exp": math.exp, "log": math.log, "ln": math.log, "log10": math.log10, "log2": math.log2,
     "sin": math.sin, "cos": math.cos, "tan": math.tan, "asin": math.asin, "acos": math.acos, "atan": math.atan,
     "atan2": math.atan2, "sinh": math.sinh, "cosh": math.cosh, "tanh": math.tanh, "hypot": math.hypot,
-    "floor": math.floor, "ceil": math.ceil,
+    "floor": math.floor, "ceil": math.ceil, "round": _round,
 }
 #: The names a formula may use that are not returned by the simulation.
 CONSTANTS: dict[str, float] = {"pi": math.pi}
@@ -643,7 +647,9 @@ def enforce(protocol: dict[str, Any] | None, *, fi_runs: bool = True,
         if (unreadable := unreadable_measure(oracle)) is not None:
             out.requests.append(
                 f"The check {name!r} computes its number as `{measure}`, which cannot be read ({unreadable}): write "
-                f"`measure` with {LANGUAGE}."
+                f"`measure` with {LANGUAGE}. A number taken over many points of one run (the largest over a range of "
+                "positions or times) is worked out by the simulation, which returns it under a name of its own: "
+                "`measure` is that name."
             )
             continue
         if measure and has_case and across_calls(measure):

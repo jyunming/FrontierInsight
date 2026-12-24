@@ -33,6 +33,12 @@ $endif$
 \setkeys{Gin}{keepaspectratio}
 % Required for pandoc-rendered markdown tables (pandoc emits \begin{longtable}).
 \usepackage{longtable}
+% longtable sets the room left on the page back to a whole page, so after a table below a figure at
+% the top of a page the text ran on over the page number; the room the page has is put back.
+\makeatletter
+\let\FI@endlongtable\endlongtable
+\def\endlongtable{\FI@endlongtable\ifdim\vsize<\@colroom\global\@colroom=\vsize\fi}
+\makeatother
 % Required for pandoc-rendered table column widths. Pandoc emits column
 % specs like ``p{(\linewidth - 6\tabcolsep) * \real{0.2667}}`` whose
 % arithmetic only parses with calc loaded. Without this, any markdown

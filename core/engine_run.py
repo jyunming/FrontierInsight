@@ -1236,6 +1236,9 @@ class RunStageMixin:
 
         records_dir = self.fi_dir / RECORDS_DIRNAME
         old_records = {str(k): v for k, v in (state.get("figure_records") or {}).items() if isinstance(v, dict)}
+        # What the files say now, by this FI's reading: a figure whose file the redraw leaves as it is keeps the record the
+        # study holds. A later FI may count something in the same file another way, and that is no change of the figure.
+        before = _read_figure_records(records_dir, list(state.get("figures") or []))
         means = {f for f, r in old_records.items() if r.get("replicate_mean")}
 
         def about(note: str) -> str | None:
@@ -1269,7 +1272,8 @@ class RunStageMixin:
         fresh = _read_figure_records(records_dir, list(state.get("figures") or []))
         records: dict[str, Any] = {}
         for name in [str(f) for f in state.get("figures") or []]:
-            record = fresh.get(name) or old_records.get(name)
+            kept = old_records.get(name)
+            record = kept if kept and fresh.get(name) == before.get(name) else fresh.get(name) or kept
             if not isinstance(record, dict):
                 continue
             # Which seeds a figure shows is the engine's to say, not the record's: a redraw changes its text, not that.

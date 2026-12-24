@@ -381,3 +381,22 @@ def test_a_record_not_in_fis_shape_leaves_the_paragraph_as_without_one(tmp_path:
     for i, shape in enumerate(([1, 2], {"dt_s": "not a record"})):
         q = _checked(_quest(tmp_path / str(i), AT_ONCE), record={"status": "gaps", "settings": shape})
         assert pf.run_facts_text(q) == before, shape
+
+
+def test_what_the_settings_names_stand_for_goes_above_the_run_paragraph(tmp_path: Path, monkeypatch) -> None:
+    root = _quest(tmp_path, AT_ONCE)
+    plan = {"grid": {"filter": ["F1", "F2"]}, "value_meanings": {"filter": {"F1": "a mean of 5 readings", "F2": "a median of 5 readings"}}}
+    monkeypatch.setattr(pf, "plan_protocol", lambda *_a, **_k: plan)
+    assert "value_names" not in pf.place_blocks(PAPER, root), "the paper uses none of the names"
+    paper = PAPER.replace("It agrees.", "F1 agrees.")
+    placed = pf.place_blocks(paper, root)
+    out = pf.render(placed, root).text
+    said = "**Names of the settings.** filter: F1 = a mean of 5 readings; F2 = a median of 5 readings."
+    assert out.count(said) == 1
+    assert out.index("We ran it.") < out.index(said) < out.index("**Run.**") < out.index("## Results")
+    again = pf.render(pf.place_blocks(out, root), root).text
+    assert again == out, "put in again, nothing moves and nothing doubles"
+    gone = pf.render(pf.place_blocks(out.replace("F1 agrees.", "It agrees."), root), root).text
+    assert "Names of the settings" not in gone, "FI's own paragraph is not a use of the names"
+    (root / ".fi" / "asked_results.md").write_text("**Table {n}.** Yield.\n\n| filter | yield |\n|---|---:|\n| F2 | 3 |\n", encoding="utf-8")
+    assert pf.render(pf.place_blocks(PAPER, root), root).text.count(said) == 1, "a table FI puts in the paper uses them"

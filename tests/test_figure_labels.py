@@ -328,6 +328,22 @@ def test_a_redraw_that_types_in_its_numbers_is_put_back_and_its_records_kept(tmp
     assert eng._figure_scripts_with_typed_numbers() == {}
 
 
+def test_a_figure_no_redraw_changed_keeps_the_record_the_study_holds(tmp_path: Path) -> None:
+    """A later FI reads something in the same file another way (it counts the curves without a label by a new rule): the
+    figure did not change, so the draft written from the study's record can still be edited."""
+    from core.engine_base import _paper_basis
+
+    eng, state, _records = _recorded(tmp_path)
+    (name, saved), = state["figure_records"].items()
+    older = json.loads(json.dumps(saved))
+    older["axes"][0]["unlabelled_curves"] = {"count": 1, "drawn": 6}
+    state = {**state, "figure_records": {name: older}}
+    notes = _figure_label_findings(state)  # type: ignore[arg-type]
+    out, _ran = _replot(eng, "raise SystemExit('nothing drawn')", notes, state)
+    assert out["figure_records"] == {name: older}
+    assert _paper_basis({**state, **out}) == _paper_basis(state)  # type: ignore[arg-type,typeddict-item]
+
+
 def test_a_redraw_from_the_saved_numbers_returns_the_figures_new_records(tmp_path: Path) -> None:
     eng, state, records = _recorded(tmp_path)
     notes = _figure_label_findings(state)  # type: ignore[arg-type]

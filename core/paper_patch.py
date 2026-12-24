@@ -17,7 +17,8 @@ those passages and returns edits, ``[{"find": ..., "replace": ...}]``. This
 module holds the parts that need no model and no engine state: finding the
 passage a check means, reading the reply, and applying the edits. An edit is
 applied only when its ``find`` occurs exactly once in the draft's text, and
-every character outside the edits stays as it was. Anything else raises
+every character outside the edits stays as it was. An edit that cannot be applied
+is left out alone and said; a reply of which half or more cannot be raises
 :class:`PatchError`, and the caller writes the whole paper again for that round.
 """
 
@@ -103,6 +104,7 @@ class Patched:
     ignored: int  # edits whose replacement equals what they found
     removed_chars: int
     added_chars: int
+    left_out: tuple[str, ...] = ()  # why each edit that could not be applied was not (``one_by_one``)
 
 
 # --- finding a flagged passage in the draft -----------------------------------------
@@ -360,7 +362,7 @@ def _shape(text: str) -> tuple[list[str], list[str]]:
     return [m.group("src") for m in _IMAGE_RE.finditer(text)], _HEADING_RE.findall(text)
 
 
-def apply_edits(paper: str, end: int, edits: list[Edit]) -> Patched:
+def apply_edits(paper: str, end: int, edits: list[Edit], *, one_by_one: bool = False) -> Patched:
     """``paper`` with ``edits`` applied to the text before ``end``, and every
     other character as it was.
 
@@ -369,8 +371,31 @@ def apply_edits(paper: str, end: int, edits: list[Edit]) -> Patched:
     the order they are given in does not matter. Raises :class:`PatchError` when
     one cannot be applied, when none changes anything, when they replace most of
     the paper, or when the result has a different set of figure links or
-    headings."""
+    headings. ``one_by_one``: an edit that cannot be applied is left out and the
+    others are applied, unless half of them or more cannot (one edit of fifteen
+    that touched a figure link lost the fourteen corrections beside it)."""
     region = paper[:end]
+    left_out: list[str] = []
+    if one_by_one and len(edits) > 1:
+        usable, spans = [], []
+        for n, edit in enumerate(edits, 1):
+            if edit.replace == edit.find and region.count(edit.find) != 1:
+                continue  # changes nothing, wherever it is
+            try:
+                alone = apply_edits(paper, end, [edit]) if edit.replace != edit.find else None
+                found = next((f for f in (edit.find, _latex_from_json_escapes(edit.find)) if f in region), "")
+                at, stop = region.index(found), region.index(found) + len(found)
+                if alone is not None and any(at < e and s < stop for s, e in spans):
+                    raise PatchError(f"edit {n}: two edits overlap at: {edit.find[:70]!r}")
+            except PatchError as e:
+                left_out.append(str(e) if str(e).startswith(f"edit {n}") else f"edit {n}: {str(e).removeprefix('edit 1: ')}")
+                continue
+            usable.append(edit)
+            if alone is not None:
+                spans.append((at, stop))
+        if 2 * len(left_out) >= len(edits):
+            raise PatchError("; ".join(left_out[:3]))
+        edits = usable
     located: list[tuple[int, int, str, str]] = []  # start, end, find, replace
     ignored = 0
     for n, edit in enumerate(edits, 1):
@@ -406,4 +431,5 @@ def apply_edits(paper: str, end: int, edits: list[Edit]) -> Patched:
     edited = "".join(pieces)
     if _shape(edited) != _shape(region):
         raise PatchError("an edit changed a figure link or a heading")
-    return Patched(edited + paper[end:], len(located), ignored, removed, sum(len(r) for _s, _e, _f, r in located))
+    return Patched(edited + paper[end:], len(located), ignored, removed, sum(len(r) for _s, _e, _f, r in located),
+                   tuple(left_out))

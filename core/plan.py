@@ -43,6 +43,7 @@ from typing import Any
 import yaml
 
 from . import answer_reading as _reading
+from . import asked_tables as _asked_tables
 from .latex_text import escape_latex_backslashes
 
 PLAN_FILE = "plan.md"
@@ -347,8 +348,19 @@ def _read_sub_study(number: int, sub: dict[str, Any], grid: dict[str, Any], insi
     hold = sub.get("hold")
     if hold is not None and not isinstance(hold, dict):
         return None, f"{here}: `hold` must map a setting of `protocol.grid` to the value it is held at"
+    loose = sub.get("not_set")
+    if loose not in (None, {}, []) and (not isinstance(loose, dict) or not all(isinstance(w, str) and w.strip() for w in loose.values())):
+        return None, f"{here}: `not_set` must map a setting of `protocol.grid` to a few words on what it is in this part"
+    not_set = {str(a).strip(): " ".join(w.split())[:120] for a, w in (loose or {}).items()}
+    for axis in not_set:
+        if axis not in grid:
+            return None, f"{here} names `{axis}` in `not_set`, which is not a setting of `protocol.grid`"
+        if axis in vary:
+            return None, f"{here} both varies `{axis}` and names it in `not_set`: it is one or the other"
     held: dict[str, Any] = {}
     for axis, value in (hold or {}).items():
+        if str(axis) in not_set:
+            continue
         if axis not in grid:
             return None, f"{here} holds `{axis}`, which is not a setting of `protocol.grid`"
         if axis in vary:
@@ -357,11 +369,13 @@ def _read_sub_study(number: int, sub: dict[str, Any], grid: dict[str, Any], insi
         if not match:
             return None, f"{here} holds `{axis}` at {value!r}, which is not one of its values in `protocol.grid`: {grid[axis]}"
         held[str(axis)] = match[0]
+    held.update({axis: grid[axis][0] for axis in not_set})  # a cell holds a value of every setting; here it means nothing
     unheld = [a for a, v in grid.items() if a not in vary and a not in held and len(v) > 1]
     if unheld:
         return None, (f"{here} does not say the value it holds {', '.join(f'`{a}`' for a in unheld)} at: add each to "
-                      "`hold` (a value it has in `protocol.grid`), or to `vary` if this part crosses it")
-    return {"name": name, "vary": vary, "hold": held}, None
+                      "`hold` (a value it has in `protocol.grid`), to `vary` if this part crosses it, or to `not_set` "
+                      "with what it is there when this part gives it no value of its own")
+    return {"name": name, "vary": vary, "hold": held, **({"not_set": not_set} if not_set else {})}, None
 
 
 def readable_sub_studies(subs: Any, grid: Any, inside: Any) -> tuple[list[dict[str, Any]], list[str]]:
@@ -404,6 +418,24 @@ def _sub_studies(subs: Any, grid: Any, inside: Any) -> tuple[list[dict[str, Any]
     return (fixed, None) if not faults else (None, ALSO.join(f.reason for f in faults))
 
 
+def _told_apart(subs: list[dict[str, Any]], grid: dict[str, Any]) -> str:
+    """Why two parts of the study cannot be told apart, else ``""``: one gives a setting no value of its own (``not_set``), the
+    other a real one, and some setting of the study would be a run of both, so one result would stand for two things."""
+    def at(sub: dict[str, Any], axis: str) -> list[Any]:
+        return grid[axis] if axis in sub["vary"] else [sub["hold"].get(axis, grid[axis][0])]
+
+    for one in subs:
+        for other in subs:
+            loose = [a for a in one.get("not_set") or {} if a not in (other.get("not_set") or {})]
+            if loose and all(any(v in at(other, axis) for v in at(one, axis)) for axis in grid):
+                return (f"`{one['name'] or 'a part'}` gives `{loose[0]}` no value of its own (`not_set`) and `{other['name'] or 'another part'}` "
+                        "does, but nothing in their settings tells a run of the one from a run of the other: add a setting to "
+                        f"`protocol.grid` with two words as its values, and `hold` it at the one where `{loose[0]}` has no value "
+                        f"of its own and at the other in every part that sets `{loose[0]}` (one and the same word for all of those, "
+                        "so that a setting they share is still run once)")
+    return ""
+
+
 def sub_study_faults(subs: Any, grid: Any, inside: Any, where: str = "protocol") -> tuple[list[dict[str, Any]] | None, list[_reading.Fault]]:
     """:func:`_sub_studies` with each fault where it is: one per entry that cannot be read on its own
     (``<where>.sub_studies[n]``), then, when every entry reads, the check of the entries together
@@ -430,7 +462,7 @@ def sub_study_faults(subs: Any, grid: Any, inside: Any, where: str = "protocol")
         return None, faults
     for axis, values in grid.items():
         if len(values) > 1 and not any(axis in sub["vary"] for sub in fixed):
-            held_at = [sub["hold"][axis] for sub in fixed if axis in sub["hold"]]
+            held_at = [sub["hold"][axis] for sub in fixed if axis in sub["hold"] and axis not in (sub.get("not_set") or {})]
             missing = [v for v in values if not any(v == h for h in held_at)]
             if missing:
                 return None, [_fault(path, (
@@ -438,6 +470,8 @@ def sub_study_faults(subs: Any, grid: Any, inside: Any, where: str = "protocol")
                     f"not hold it at {', '.join(repr(v) for v in missing)}, so those values would never be run: add "
                     "it to the `vary` of the sub-study it belongs to, or give a sub-study that value in its `hold`"),
                     "together")]
+    if why := _told_apart(fixed, grid):
+        return None, [_fault(path, f"{part}: {why}", "together")]
     return fixed, []
 
 
@@ -523,7 +557,9 @@ def sub_studies_without(subs: Any, names: Any) -> list[dict[str, Any]]:
         vary = [a for a in entry["vary"] if a not in gone]
         if vary:
             hold = entry.get("hold") if isinstance(entry.get("hold"), dict) else {}
-            out.append({**entry, "vary": vary, "hold": {a: v for a, v in hold.items() if a not in gone}})
+            out.append({**entry, "vary": vary, "hold": {a: v for a, v in hold.items() if a not in gone},
+                        **({"not_set": {a: w for a, w in entry["not_set"].items() if a not in gone}}
+                           if isinstance(entry.get("not_set"), dict) else {})})
     return out
 
 
@@ -545,7 +581,8 @@ def parts_at_the_value_they_had(old: dict[str, Any], new: dict[str, Any]) -> tup
     for number, sub in enumerate(subs, start=1):
         vary, hold = (sub.get("vary"), sub.get("hold")) if isinstance(sub, dict) else (None, None)
         if isinstance(vary, list) and (hold is None or isinstance(hold, dict)):
-            says = {str(a).strip() for a in [*vary, *(hold or {})]}
+            loose = sub.get("not_set") if isinstance(sub.get("not_set"), dict) else {}
+            says = {str(a).strip() for a in [*vary, *(hold or {}), *loose]}
             add = {axis: value for axis, value in had.items() if axis.strip() not in says}
             if add:
                 sub = {**sub, "hold": {**(hold or {}), **add}}
@@ -1144,7 +1181,12 @@ PART_RULES = {
                    "list of settings of `protocol.grid` that part crosses with one another (all their values), and "
                    "`hold`, a mapping from EVERY other setting of the grid that has more than one value to the value the part "
                    "keeps it at (one of that setting's values in `protocol.grid`); a setting a part neither varies nor "
-                   "holds is refused, it does not stay at its first value. Every value of every setting of the grid is run "
+                   "holds is refused, it does not stay at its first value. A setting that has no value of its own in a part "
+                   "(it follows from the settings that part varies, or it plays no role there) goes in `not_set` instead, a "
+                   "mapping from its name to a few words on what it is there (\"twice the width\", \"no noise in this part\"): "
+                   "never `hold` it at a value the part does not really run at (when other parts do set it, a setting of the "
+                   "grid with two words as its values must tell them from this one: held at one word here, and at the other word in "
+                   "all of those parts alike). Every value of every setting of the grid is run "
                    "by some part: the setting is in the `vary` of at least one part, or the parts' `hold` values between "
                    "them cover all of its values (a value that no part varies or holds is never run, and the answer is "
                    "refused).",
@@ -1174,6 +1216,10 @@ PART_RULES = {
                    "line), `source` (the [n] of a source listed in the plan), `quote` (the passage of that source that states "
                    "the definition, word for word) and `differs` (empty, or the id of a `simplifications` entry when you "
                    "define it differently; then leave `quote` empty if you have no source for your own definition).",
+    "value_meanings": "`protocol.value_meanings`: a mapping of each setting named below to a mapping of each of its values to "
+                      "what that value is, in at most 15 words with the numbers that set it apart from the others, for a reader "
+                      "who has only the paper (never the name again).",
+    "tables": "`protocol.tables`. " + _asked_tables.DIRECTIVE_TEXT,
     # A known-answer check on a number the plan declares as an average over trials (core/mc_error.py): asked once.
     "per_trial": "`protocol.oracles`, for each check named below and nothing else about it: does it hold in every "
                  "single trial, or only on average over trials? Write each as `{\"name\": \"<the check's name>\", "
@@ -1241,8 +1287,8 @@ def part_request(topic: str, unread: dict[str, str]) -> str:
             if any(part in ASKED_PARTS for part in unread) else
             "The plan has not yet said, for its known-answer checks, whether each holds in every single trial or only on "
             "average over trials." if set(unread) == {"per_trial"} else
-            "Parts of this plan's protocol are missing or incomplete, so the plan does not say what it leaves out or how its "
-            "metrics are defined.")
+            "Parts of this plan's protocol are missing or incomplete, so the plan does not say what it leaves out, how its "
+            "metrics are defined, what its settings' names stand for or which tables it gives.")
     if "per_trial" in unread and set(unread) != {"per_trial"}:
         lead += (" The plan has also not yet said, for its known-answer checks, whether each holds in every single trial or "
                  "only on average over trials.")

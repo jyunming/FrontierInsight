@@ -637,6 +637,25 @@ def test_a_check_s_measure_is_a_data_estimate_when_its_case_is_one_of_the_study_
         assert dr.plan_estimates(none) == {"x"} and dr.expected_constants(none) == set(), case
 
 
+def test_a_check_at_another_value_of_a_constant_of_the_plan_runs_on_its_own_inputs() -> None:
+    """A printed value is checked at its source's temperature, in a study at one other temperature: the simulation returned the
+    check's numbers (one per variant) at every setting, all the same, and the finished run was sent back for them."""
+    plan = {"grid": {"rate": [1, 2, 3], "kind": ["wet", "dry"]}, "constants": {"temp": 300, "size": 4}, "metrics": [{"id": "gain"}],
+            "oracles": [{"name": "p", "kind": "published_value", "measure": "printed_gain", "expected": 0.3,
+                         "case": {"kind": "wet", "temp": 350, "steps": 200}}]}
+    assert dr.expected_constants(plan) == {"printed_gain"} and dr.plan_estimates(plan) == {"gain"}
+    cells = _cells(gain=lambda r: r, printed_gain=0.3, printed_gain_dry=0.4)
+    names = {"gain", "printed_gain", "printed_gain_dry"}
+    assert dr.split_flat(dr.quantity_problems(cells, names, dr.expected_constants(plan), plan), plan)[0] == []
+    # planted: the study's own result stuck at one value is still sent back
+    stuck = _cells(gain=0.3, printed_gain=0.3, other=lambda r: r)
+    judged = dr.split_flat(dr.quantity_problems(stuck, names | {"other"}, dr.expected_constants(plan), plan), plan)[0]
+    assert [q.name for q in judged] == ["gain"]
+    for case in ({"temp": 300.0}, {"temp": 0}, {"kind": "wet", "steps": 200}):
+        same = {**plan, "oracles": [{**plan["oracles"][0], "case": case}]}
+        assert "printed_gain" in dr.plan_estimates(same), case
+
+
 def test_a_planted_constant_on_a_noise_free_check_s_estimate_is_still_sent_back() -> None:
     """The r5k plan: ``ea_est`` is checked at ``nsr = 0`` (the study's noise-free end, beside 0.01 to 0.2): a data estimate."""
     plan = {"grid": {"nsr": [0.01, 0.05, 0.2], "n_pts": [5, 10]}, "metrics": [{"id": "ea_cov"}],

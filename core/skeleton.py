@@ -1142,6 +1142,17 @@ def case_less_checks(protocol: dict[str, Any] | None) -> list[str]:
             if isinstance(o, dict) and _oracle.case_of(o) is None]
 
 
+def _not_set_lines(protocol: dict[str, Any]) -> str:
+    """The comment lines that name each setting a part of the study gives no value of its own (``not_set``), ``""`` without one."""
+    out = []
+    for sub in protocol.get("sub_studies") or [] if isinstance(protocol.get("sub_studies"), list) else []:
+        for name, words in (sub["not_set"].items() if isinstance(sub, dict) and isinstance(sub.get("not_set"), dict) else ()):
+            text = " ".join(f"{sub.get('name') or ''}: `{name}` is not set in this part of the study ({words}); "
+                            f"the value cell[{name!r}] has there means nothing, never compute with it".split())
+            out.append(f"# {text}\n")
+    return "".join(out)
+
+
 def frame_source(design: dict[str, Any], *, stochastic: bool, strict: bool = False) -> str:
     """The text of ``simulate.py`` with the frame and an empty ``trial``. ``stochastic``: ``run_trial`` (one call per seed), else
     ``run_cell``. ``strict``: a name outside the plan's list is refused (a plan in the contract form), else recorded."""
@@ -1161,6 +1172,7 @@ def frame_source(design: dict[str, Any], *, stochastic: bool, strict: bool = Fal
         "_sys.path.insert(0, _os.path.dirname(_os.path.abspath(__file__)))\n"
         "from fi_frame import Ctx, TrialResult  # noqa: E402\n\n"
         f"SETTINGS = {tuple(settings)!r}  # the settings a cell holds\n"
+        f"{_not_set_lines(protocol)}"
         f"RESULTS = {tuple(names)!r}  # the names a trial may return: the plan's results and the names FI reads from a trial\n"
         f"TrialResult.declare(RESULTS, strict={bool(strict)!r})\n"
         f"{TOP_END}\n")

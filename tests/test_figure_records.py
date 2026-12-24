@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Any
 
 from core.engine import _figure_list_for_prompt, _read_figure_records
 
@@ -147,10 +148,51 @@ def test_curves_the_legend_does_not_name_are_counted_and_the_caption_says_so(tmp
     record = _curve_records(tmp_path, 5)["sweep.png"]
     assert record["axes"][0]["unlabelled_curves"] == {"count": 5, "drawn": 7}
     caption = _figure_caption_text("sweep.png", record, n_seeds=None)
-    assert "It draws 5 curves with no legend label (7 curves in all)." in caption
+    assert "The legend does not name 5 of the 7 curves." in caption
     note = _figure_list_for_prompt({"figures": ["sweep.png"], "figure_records": {"sweep.png": record}})
     assert "draws 7 curves in all, of which 5 carry no legend label" in note
     assert "never the number of names in the legend" in note
+
+
+def _looks(tmp_path: Path, keys: list[dict[str, Any]], *, second_legend: bool = False, marker: str = "o",
+           what: str = "unlabelled_curves") -> list[Any]:
+    """Two sources, each solid under its name and dashed without one, and the legend's further ``keys``; the second panel
+    draws the same without names and holds no legend of its own, unless ``second_legend``."""
+    def line(label: str, colour: str, style: str, x: Any = (1, 2, 3)) -> dict[str, Any]:
+        return {"label": label, "kind": "data", "x": list(x), "y": list(x), "color": colour, "linestyle": style, "marker": marker}
+
+    curves = [line("a", "#0072b2", "-"), line("b", "#d55e00", "-"), line("_child2", "#0072b2", "--"), line("_child3", "#d55e00", "--")]
+    bare = [{**c, "label": f"_child{n}"} for n, c in enumerate(curves)]
+    keyed = [line(k["label"], "#666666", k["style"], ()) for k in keys]
+    main = {"file": "two.png", "axes": [{"title": t, "xlabel": "x", "ylabel": "y", "series": []} for t in ("p", "q")]}
+    full = {"file": "two.png", "axes": [{"title": "p", "lines": curves + keyed, "legend": True, "legend_box": {"x0": 0}},
+                                        {"title": "q", "lines": bare, "legend": second_legend,
+                                         "legend_box": {"x0": 0} if second_legend else None}]}
+    (tmp_path / "two.json").write_text(json.dumps(main), encoding="utf-8")
+    (tmp_path / "two.seed0.json").write_text(json.dumps(full), encoding="utf-8")
+    return [ax.get(what) for ax in _read_figure_records(tmp_path, ["two.png"])["two.png"]["axes"]]
+
+
+def test_a_legend_that_names_colours_and_line_styles_names_every_curve(tmp_path: Path) -> None:
+    """A legend of two colours and "no noise" / "with noise" as line styles was said not to name half of the curves."""
+    assert _looks(tmp_path, [{"label": "no noise", "style": "-"}, {"label": "with noise", "style": "--"}]) == [None, None]
+
+
+def test_a_line_style_no_legend_entry_stands_for_is_still_unnamed(tmp_path: Path) -> None:
+    # The second panel holds no legend: its solid curves have the look of the two the first panel's legend names.
+    assert _looks(tmp_path, []) == [{"count": 2, "drawn": 4}, {"count": 2, "drawn": 4}]
+    assert _looks(tmp_path, [{"label": "with noise", "style": ":"}])[0] == {"count": 2, "drawn": 4}
+
+
+def test_a_panel_with_its_own_legend_is_not_read_by_the_one_beside_it(tmp_path: Path) -> None:
+    keys = [{"label": "no noise", "style": "-"}, {"label": "with noise", "style": "--"}]
+    assert _looks(tmp_path, keys, second_legend=True) == [None, {"count": 4, "drawn": 4}]
+
+
+def test_a_dashed_line_the_legend_names_by_its_look_is_no_line_without_a_label(tmp_path: Path) -> None:
+    keys = [{"label": "no noise", "style": "-"}, {"label": "with noise", "style": "--"}]
+    assert _looks(tmp_path, keys, marker="None", what="unlabelled_lines") == [None, None]
+    assert _looks(tmp_path, [], marker="None", what="unlabelled_lines")[0][0]["count"] == 2
 
 
 def test_a_figure_whose_curves_are_all_labelled_is_unchanged(tmp_path: Path) -> None:

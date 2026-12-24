@@ -389,13 +389,32 @@ def _model_lines(protocol: dict[str, Any] | None) -> str:
     return "\n".join(rows)[:5000] or "(the plan gives no model)"
 
 
+def _fixed_values(oracle: dict[str, Any], protocol: dict[str, Any] | None) -> str:
+    """The plan's own fixed values (``constants``), one a line: a number, a word, yes or no, or a list of them. One that equals the
+    check's expected value is named without its value, so a script that needs it says so instead of taking it from memory. A
+    script that was not told them took a value from memory, slightly another one, and its number then agreed with neither side."""
+    constants = (protocol or {}).get("constants") if isinstance(protocol, dict) else None
+    answers = [a for a in (_triage_num(oracle.get("expected")), _triage_num(_plan_formula_value(oracle, protocol))) if a is not None]
+    rows = []
+    for name, value in (constants.items() if isinstance(constants, dict) else ()):
+        each = list(value) if isinstance(value, (list, tuple)) else [value]
+        if not each or not all(isinstance(v, (int, float, str)) for v in each):
+            continue
+        numbers = [_triage_num(v) for v in each if not isinstance(v, bool)]
+        if any(n is not None and math.isclose(n, a, rel_tol=1e-6) for n in numbers for a in answers):
+            rows.append(f"- {name}: fixed by the study, its value not shown here; a script that needs it raises an error that names it")
+        else:
+            rows.append(f"- {name} = {value}"[:200])
+    return "\n".join(rows)[:3000] or "(the plan states none)"
+
+
 def numeric_prompt(template: Any, *, topic: str, oracle: dict[str, Any], protocol: dict[str, Any] | None) -> str:
     """The request for a small script that computes the check's number on its case numerically from the definitions
-    (prompt ``oracle_numeric_reference``). Shown: the topic, the model's equations, the check's statement, case and
-    measure. Never shown: the check's reference or working, its expected value, either side's value, the measurement."""
+    (prompt ``oracle_numeric_reference``). Shown: the topic, the model's equations, the plan's fixed values, the check's
+    statement, case and measure. Never shown: the check's reference or working, its expected value, either side's value, the measurement."""
     case = oracle.get("case")
     return template.substitute(
-        topic=" ".join(str(topic or "").split())[:1500], model=_model_lines(protocol),
+        topic=" ".join(str(topic or "").split())[:1500], model=_model_lines(protocol), fixed=_fixed_values(oracle, protocol),
         name=str(oracle.get("name") or "").strip(),
         check=without_measured(without_measured(oracle.get("check"), _triage_num(oracle.get("expected"))),
                                _triage_num(_plan_formula_value(oracle, protocol)))[:1200] or "(not given)",

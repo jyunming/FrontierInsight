@@ -43,6 +43,36 @@ def blank_line_before_tables(markdown: str) -> str:
     return "\n".join(out)
 
 
+# A table's caption as the writer and FI write it: a paragraph of its own above the table.
+_BOLD_CAPTION_RE = re.compile(r"^\s*\*\*Table\s+\d+\.?\*\*")
+# The lines a caption, a table's header and its first rows take: with less room left, the page ends above the caption.
+_ROOM_LINES = 9
+_ROOM = ("```{=latex}\n\\par\\begingroup\\dimen0=\\pagegoal\\advance\\dimen0 by-\\pagetotal"
+         f"\\ifdim\\dimen0<{_ROOM_LINES}\\baselineskip\\vfil\\break\\fi\\endgroup\n```\n")
+
+
+def caption_with_its_table(markdown: str) -> str:
+    """``markdown`` with room asked for above each table caption that stands over its table, so that a page never ends
+    between the two. Code blocks are left alone."""
+    lines = markdown.split("\n")
+    out: list[str] = []
+    fence = None
+    for i, line in enumerate(lines):
+        m = _FENCE_RE.match(line)
+        if m:
+            fence = None if fence == m.group(1) else (fence or m.group(1))
+        elif fence is None and _BOLD_CAPTION_RE.match(line) and (i == 0 or not lines[i - 1].strip()):
+            j = i
+            while j < len(lines) and lines[j].strip() and not _ROW_RE.match(lines[j]):
+                j += 1
+            while j < len(lines) and not lines[j].strip():
+                j += 1
+            if j + 1 < len(lines) and _ROW_RE.match(lines[j]) and _RULE_RE.match(lines[j + 1]):
+                out.append(_ROOM)
+        out.append(line)
+    return "\n".join(out)
+
+
 # ---------------------------------------------------------------------------
 # A table that fits its column
 
@@ -53,6 +83,9 @@ TWO_COLUMN_FORMATS = frozenset({"ieee_access"})
 # the space either side of its cell.
 _COLUMN_CHARS = {True: 46.0, False: 92.0}
 _CELL_PAD_CHARS = 2.4
+# Capitals, digits and underscores are wider than the average letter the counts above are in: words that fill a line
+# exactly ran into the next cell.
+_WORD_ROOM = 1.1
 # Pandoc wraps a pipe table's cells, with the columns' relative widths taken
 # from the dashes under the header, only when some line of the table is longer
 # than this (its ``--columns``); otherwise the table keeps the natural width of
@@ -148,7 +181,7 @@ def fit_tables_to_column(markdown: str, *, two_column: bool, smaller: bool = Fal
         scale = 1.0
         for name, factor in _SMALLER[1 if smaller else 0:]:
             size, scale = name, factor
-            if sum(words) <= (chars - _CELL_PAD_CHARS * count) * factor:
+            if sum(words) * _WORD_ROOM <= (chars - _CELL_PAD_CHARS * count) * factor:
                 break
         usable = (chars - _CELL_PAD_CHARS * count) * scale
         dashes = _plan_widths(rows, usable)

@@ -855,3 +855,54 @@ def test_a_value_outside_a_closed_list_raises_the_typed_bad_argument():
         with pytest.raises(ValueError) as e:
             read()
         assert type(e.value).__name__ == "BadArgument"
+
+
+def _long_held_host():
+    from core.analysis_figures import _new_figure
+
+    h = _Host(identity=True)
+    _plt, h.fig, axes = _new_figure(1)
+    h.axes = list(axes)
+    h.settings = ["size", "food", "light"]
+    h.labels = {**h.labels, "food": {"label": "Food offered to the colony as a share of the usual amount"},
+                "light": {"label": "Hours of light the colony gets on each day of the season"}}
+    return h
+
+
+def test_a_title_wider_than_its_panel_is_broken_onto_lines_and_leaves_the_plot_its_width_and_height():
+    h = _long_held_host()
+    h.line(0, "fast", [1, 2, 3], [1.0, 2.0, 3.0], "growth")
+    h._panel(0)[1]["hold"] = {"food": 0.5, "light": 12}
+    before = h.fig.get_size_inches()[1]
+    h.finish({}, {})
+    h.fig.canvas.draw()
+    title, box = h.axes[0].title, h.axes[0].get_position()
+    lines = [t for t in (h.axes[0].get_title(loc) for loc in ("left", "center", "right")) if t][0]
+    assert "\n" in lines and " ".join(lines.split()).endswith("on each day of the season = 12"), title
+    assert box.width > 0.7
+    assert h.fig.get_size_inches()[1] > before and box.height * h.fig.get_size_inches()[1] > 0.6 * before
+
+
+def test_a_point_of_a_line_with_nothing_on_either_side_is_drawn_as_a_marker():
+    h = _Host(identity=True)
+    h.line(0, "fast", [2], [2.0], "growth")
+    h.line(1, "fast", [1, 2, 3], [1.0, 2.0, 3.0], "growth")
+    alone, whole = h.axes[0].lines[0], h.axes[1].lines[0]
+    assert alone.get_marker() == "o" and alone.get_markevery() == [0]
+    assert whole.get_marker() in ("None", None, "")
+
+
+def test_only_the_rows_whose_titles_take_more_lines_make_the_figure_taller():
+    def height(long_rows):
+        h = _long_held_host()
+        h.fig, axes = plt.subplots(2, 1, layout="constrained")
+        h.axes = list(axes)
+        for i in (0, 1):
+            h.line(i, "fast", [1, 2, 3], [1.0, 2.0, 3.0], "growth")
+            h._panel(i)[1]["hold"] = {"food": 0.5, "light": 12} if i in long_rows else {"step": 1}
+        start = h.fig.get_size_inches()[1]
+        h.finish({}, {})
+        return h.fig.get_size_inches()[1] - start
+
+    assert height(()) == 0 and height((0,)) > 0
+    assert abs(height((0, 1)) - 2 * height((0,))) < 1e-6

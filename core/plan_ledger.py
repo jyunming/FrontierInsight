@@ -7,6 +7,8 @@ carry that:
   out (``replaces``), why (``because``), what that could change in the result (``effect``) and one plain sentence of how a
   run could show whether it matters (``probe``).
 * ``protocol.definitions``: ``[{metric, defined_as}]``: what each metric is, in one line.
+* ``protocol.value_meanings``: ``{setting: {value: words}}``: what each value of a setting that is a name, not a number,
+  stands for (``{"mixer": {"M1": "a paddle turning at 2 rev/s"}}``). The paper says it once (:func:`meanings_text`).
 
 This module is pure (no model calls, no engine state): it reads those keys, lists the plain problems, finds the topic items
 that are neither covered nor named, and reads and writes the record ``.fi/ledger.json``
@@ -21,6 +23,7 @@ import re
 from pathlib import Path
 from typing import Any
 
+from . import asked_tables as _tables
 from . import topic_requirements as _topic
 
 #: The file in ``.fi/`` that holds the ledger.
@@ -42,7 +45,10 @@ DIRECTIVE_TEXT = (
     "literature you found, quote it, and cite it: "
     '`{"metric": "<metric id>", "defined_as": "<one line>", "source": "[n]", "quote": "<the passage from that source that '
     'states the definition, word for word>", "differs": ""}`. If you define it differently from the quote, say so in '
-    "simplifications and put that entry's id in `differs`. Do not leave out or approximate silently.")
+    "simplifications and put that entry's id in `differs`. Do not leave out or approximate silently. Also write "
+    '`protocol.value_meanings`: `{"<setting>": {"<value>": "<what this value is>"}}` for every setting of `grid` and '
+    "`in_each_run` whose values are names, not numbers: each value, in at most 15 words with the numbers that set it apart "
+    "from the others, for a reader who has only the paper. " + _tables.DIRECTIVE_TEXT)
 
 
 def _text(value: Any, limit: int = 400) -> str:
@@ -116,6 +122,69 @@ def parse_definitions(protocol: Any) -> tuple[list[dict[str, str]], list[str]]:
         if mid and _topic._name_key(mid) not in defined:
             problems.append(f"the metric {mid} has no definition")
     return items, problems
+
+
+def named_values(protocol: Any) -> dict[str, list[str]]:
+    """``{setting: [value, ...]}`` for each setting of ``grid`` and ``in_each_run`` with two or more values that are names:
+    text that is no number. A value like that says nothing to a reader who has only the paper."""
+    protocol = protocol if isinstance(protocol, dict) else {}
+    out: dict[str, list[str]] = {}
+    for part in ("grid", "in_each_run"):
+        settings = protocol.get(part)
+        for name, values in settings.items() if isinstance(settings, dict) else ():
+            names = list(dict.fromkeys(v.strip() for v in values if isinstance(v, str) and v.strip() and not _is_number(v))
+                         ) if isinstance(values, list) else []
+            if len(names) > 1:
+                out.setdefault(str(name), names)
+    return out
+
+
+def _is_number(text: str) -> bool:
+    try:
+        float(text)
+    except ValueError:
+        return False
+    return True
+
+
+def parse_value_meanings(protocol: Any) -> tuple[dict[str, dict[str, str]], list[str]]:
+    """``({setting: {value: words}}, problems)`` for ``protocol.value_meanings``: only the values the study has
+    (:func:`named_values`), each problem naming the values of one setting that have no meaning. Words that only repeat the
+    value's name are no meaning."""
+    protocol = protocol if isinstance(protocol, dict) else {}
+    raw = protocol.get("value_meanings")
+    if raw not in (None, "") and not isinstance(raw, dict):
+        return {}, ["`value_meanings` must be a mapping of each setting to what each of its values stands for"]
+    out: dict[str, dict[str, str]] = {}
+    problems: list[str] = []
+    for name, values in named_values(protocol).items():
+        said = (raw or {}).get(name)
+        said = {str(k).strip(): _text(v, 240) for k, v in said.items() if isinstance(v, str)} if isinstance(said, dict) else {}
+        out[name] = {v: said[v].rstrip(".;, ") for v in values if said.get(v) and _squash(said[v]) != _squash(v)}
+        missing = [v for v in values if v not in out[name]]
+        if missing:
+            problems.append(f"the setting {name} does not say what its values stand for: {', '.join(missing)}")
+    return {k: v for k, v in out.items() if v}, problems
+
+
+#: What FI's own tables write in a cell for "at every value" and "at none" (core/asked_tables.py): no use of a value so named.
+_TABLE_MARKS = ("all", "none")
+
+
+def meanings_text(protocol: Any, labels: dict[str, str] | None = None, markdown: str | None = None) -> str:
+    """The paper's paragraph on what the named values of the settings stand for, from the plan; ``""`` with none. With
+    ``markdown`` (the paper), only the settings one of whose names it uses; a plain word ("none", "fitted") is no use of a
+    name, since a sentence may hold it for its own sake, but one that fills a table's cell is."""
+    rows = []
+    text = (markdown or "").replace("\\_", "_")
+    for name, values in parse_value_meanings(protocol)[0].items():
+        if markdown is not None and not any(
+                re.search(rf"\|\s*{re.escape(v)}\s*\|" if re.fullmatch(r"[a-z]+", v) else rf"(?<![\w-]){re.escape(v)}(?![\w-])", text)
+                for v in values if v not in _TABLE_MARKS):
+            continue
+        rows.append(f"{(labels or {}).get(name) or name.replace('_', ' ')}: "
+                    + "; ".join(f"{v} = {words}" for v, words in values.items()) + ".")
+    return "**Names of the settings.** " + " ".join(rows) if rows else ""
 
 
 def _squash(text: Any) -> str:

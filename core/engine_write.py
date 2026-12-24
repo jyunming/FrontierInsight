@@ -42,6 +42,7 @@ from .engine_base import (  # noqa: F401
 
 
 from . import asked_results as _asked_results
+from . import asked_tables as _asked_tables
 from . import named_works as _named_works
 from . import quality_pointer as _quality_pointer
 from . import refuted_sentences as _refuted
@@ -397,6 +398,8 @@ class WriteStageMixin:
             self._log.warning("[write] the results the topic asks for could not be listed for the writer (%s)", e)
             asked = []
         sheet = _paper_values.writer_block(rec, asked)
+        if sheet:
+            sheet = f"{sheet}{_asked_tables.writer_note(rec, self._protocol_block(state))}"
         self._sheet_given = bool(sheet)
         if not sheet:
             self._log.info("[write] this study has no per-setting trial record, so FI fills in no result number and the "
@@ -495,7 +498,15 @@ class WriteStageMixin:
             protocol = self._protocol_block(state)
             req = _disclosure._read_json(self.fi_dir / _topic_req.FILE)
             asked = goal_coverage.asked_answers(req, protocol, rec.fillable()) if rec is not None else []
-            text = _asked_results.table(rec, asked, protocol, list(_topic_req.compared_axes(req, {}, protocol)))
+            made, not_made, shown = _asked_tables.tables(rec, protocol)
+            if made:  # the plan's own tables: the pooled comparison, and a row for a result one of them shows, add nothing
+                rest = _asked_results.table(rec, [a for a in asked if a["metric"] not in shown], protocol, [])
+                text = _asked_results.joined([*made, rest])
+            else:
+                text = _asked_results.table(rec, asked, protocol, list(_topic_req.compared_axes(req, {}, protocol)))
+            _asked_tables.keep(self.quest_root, sorted(shown), not_made)
+            for why in not_made:
+                self._log.warning("[write] a table the plan declares is not made: %s", why)
             if text:
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text(text + "\n", encoding="utf-8")
@@ -1387,7 +1398,7 @@ class WriteStageMixin:
             )
             return None
         try:
-            patched = paper_patch.apply_edits(previous, end, paper_patch.parse_edits(reply))
+            patched = paper_patch.apply_edits(previous, end, paper_patch.parse_edits(reply), one_by_one=True)
         except paper_patch.PatchError as e:
             self._log.warning(
                 "[write] the edits could not be used (%s); %s. "
@@ -1399,6 +1410,9 @@ class WriteStageMixin:
             "as given); every other character of the paper is as it was",
             patched.applied, patched.removed_chars, patched.added_chars, patched.ignored,
         )
+        if patched.left_out:
+            self._log.warning("[write] %d edit(s) could not be applied and were left out: %s", len(patched.left_out),
+                              "; ".join(patched.left_out))
         return patched.text
 
     async def _node_claim_check(self, state: QuestState) -> QuestState:
@@ -3100,7 +3114,7 @@ class WriteStageMixin:
                 return []
             req = _disclosure._read_json(self.fi_dir / _topic_req.FILE)
             found = goal_coverage.unplaced_answers(
-                req, self._protocol_block(state), rec.fillable(), _paper_values.placed_metrics(paper_md),
+                req, self._protocol_block(state), rec.fillable(), _paper_values.placed_metrics(paper_md) | _asked_tables.shown(self.quest_root),
                 sources=rec.mean_sources())
             path = self.quest_root / "paper" / "goal_coverage.json"
             record = _disclosure._read_json(path) if path.is_file() else {}

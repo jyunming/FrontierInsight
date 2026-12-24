@@ -1,0 +1,695 @@
+"""The tables a study has to give, declared by its plan and built by FI from its own record.
+
+A commission says how each result is checked, often as a table ("rows the four mixers, columns the eight speeds"). The plan
+had no place to say so, the writer never saw it, and FI's own table pools the other settings into a range, so the tables a
+study was asked for were missing from its paper although every number in them was in the record.
+
+``protocol.tables`` names each one by settings and results only, never by a number::
+
+    {"shows": ["yield"], "rows": ["mixer", "guard"], "columns": "speed", "at": {"load": 2, "mixer": ["M1", "M2"]},
+     "empty": {"says": "not settled", "metric": "contrast", "below": 0.05}}
+
+* ``shows``: the results, one table for each. ``columns`` null: the results themselves are the columns of one table.
+* ``at``: the value every other setting of the study is held at (one value), or the values of a row or column setting the table
+  is limited to (a list). A setting with several values that is neither is refused: the cell would have no single value.
+* ``from``: the smallest (``"smallest"``) or largest value of ``columns`` from which a condition holds, there and at every value
+  sampled beyond it. ``conditions`` lists the conditions, each a list of ``{"metric", "at_least" | "at_most"}`` that must hold
+  together; ``shows`` is left out. FI finds the two sampled values the change lies between from its own record. ``"ranges"``
+  gives instead every range of the sampled values at which a condition holds (a band that opens and closes again). ``"lowest"``
+  or ``"highest"`` gives the lowest or highest value each result of ``shows`` takes along ``columns``, and every sampled value
+  it is taken at: a flat minimum is a range, not the one point a script happened to pick.
+* ``empty``: what a cell with no number means, as a rule FI checks in the record. A cell with no number the rule does not
+  explain says "n/a", one the study did not run "n/r"; the caption says what each mark in the table means.
+
+This module is pure: :func:`parse` reads and checks the declarations, :func:`tables` builds the markdown. The engine puts it in
+the paper with the table of the results the topic asks for (core/asked_results.py).
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import re
+from pathlib import Path
+from typing import Any
+
+#: What the tables show and which one is not made, as the last write left it.
+RECORD = Path(".fi") / "asked_tables.json"
+
+#: The most tables a paper takes, and the most numbers in one: more is a data file.
+MAX_TABLES, MAX_ROWS, MAX_COLUMNS = 12, 20, 16
+RESULTS = "results"  # the columns are the results
+NO_VALUE, NOT_RUN, EMPTY = "n/a", "n/r", "–"
+_NOTES = {NO_VALUE: "the run gave no number", NOT_RUN: "not run"}
+#: How many characters a line of a table holds in the paper's smallest table size, and what each column adds to its text.
+_LINE, _GAP = 130.0, 2.4
+
+DIRECTIVE_TEXT = (
+    "When the study is asked for a table of its results over its settings, declare it in `protocol.tables`, a list, and none "
+    "nobody asked for (a result along many values of a setting is a figure); FI builds each one from its record, so write no "
+    "number of a result: "
+    '`{"shows": ["<metric id>", ...], "rows": ["<setting>", ...], "columns": "<setting, or null when the results are the columns>", '
+    '"at": {"<every other setting of grid with several values, and of in_each_run when the result is kept for each>": <the one value the table is at>, "<a row or column setting>": '
+    '[<only these of its values>]}, "empty": {"says": "<what a cell with no number means, in two or three words>", "metric": '
+    '"<the metric that decides it>", "below": <number>}}` (`above` for the other side; leave `empty` out when no rule explains '
+    "a missing number). Each result in `shows` gets its own table unless `columns` is null. When the study is asked from which "
+    "value of a setting on a result meets a limit (a smallest size, a threshold crossed), declare the table as "
+    '`{"from": "smallest", "columns": "<that setting>", "rows": [...], "at": {...}, "conditions": [[{"metric": "<metric id>", '
+    '"at_least": <number>}, {"metric": "<metric id>", "at_most": <number>}]]}`: `smallest` when the limits must hold at the '
+    "value and at every larger one sampled, `largest` for every smaller one; the entries of one inner list hold together, and "
+    "each inner list is one column. FI finds the two sampled values the change lies between. When it is asked where along a "
+    'setting a result meets a limit or misses it (bands, windows, gaps), write `"from": "ranges"` with the same `conditions`: FI '
+    "gives every range of values at which they hold. When it is asked for the lowest or highest value along a setting and where "
+    'it falls, write `"from": "lowest"` or `"highest"` with the results in `shows` and no `conditions`. When the study asks what a '
+    "remedy or an alternative changes, these tables are given for the study with it and without it: make its setting a row, or, "
+    "when it has its own result, declare a second table.")
+
+
+def _settings(protocol: dict[str, Any]) -> dict[str, list[Any]]:
+    out: dict[str, list[Any]] = {}
+    for part in ("grid", "in_each_run"):
+        for name, values in (protocol.get(part) or {}).items() if isinstance(protocol.get(part), dict) else ():
+            out[str(name)] = list(values) if isinstance(values, (list, tuple)) else [values]
+    return out
+
+
+def _has(values: list[Any], value: Any) -> bool:
+    from . import paper_values as _values
+
+    return any(_values._key_names(v, value) for v in values)
+
+
+#: The kinds of table that look along ``columns``: from which value limits hold, where they hold, where a result is extreme.
+FROM_WHICH, EXTREMES = ("smallest", "largest", "ranges"), ("lowest", "highest")
+
+
+def _names(value: Any) -> list[str]:
+    value = [value] if isinstance(value, str) else value
+    return [str(v).strip() for v in value if str(v).strip()] if isinstance(value, (list, tuple)) else []
+
+
+def _conditions(entry: dict[str, Any], metrics: set[str]) -> tuple[list[list[tuple[str, str, float]]], list[str]]:
+    """``(the conditions of a "from which value" table, what is wrong with them)``: each a list of ``(metric, side, limit)``."""
+    out: list[list[tuple[str, str, float]]] = []
+    raw = entry.get("conditions")
+    for group in raw if isinstance(raw, list) else []:
+        rules = []
+        for rule in group if isinstance(group, list) else [group]:
+            side = next((s for s in ("at_least", "at_most") if isinstance(rule, dict) and isinstance(rule.get(s), (int, float))
+                         and not isinstance(rule.get(s), bool)), None)
+            name = str(rule.get("metric") or "").strip() if isinstance(rule, dict) else ""
+            if side is None or name not in metrics:
+                return [], ["each entry of `conditions` needs a `metric` of the plan and a number as `at_least` or `at_most`"]
+            rules.append((name, side, rule[side]))
+        if rules:
+            out.append(rules)
+    if entry.get("from") not in FROM_WHICH:
+        return [], ['`from` must be "smallest", "largest" or "ranges" with `conditions`, or "lowest" or "highest" with `shows`']
+    return out, [] if out else ["`conditions` names no condition"]
+
+
+def _one(entry: dict[str, Any], settings: dict[str, list[Any]], grid: set[str], metrics: set[str],
+         protocol: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
+    """``(the declaration as FI reads it, what is wrong with it)``."""
+    from . import optimise_search as _search
+
+    why: list[str] = []
+    shows, rows = _names(entry.get("shows")), _names(entry.get("rows"))
+    columns = entry.get("columns")
+    columns = str(columns).strip() if columns not in (None, "", RESULTS) else RESULTS
+    held = {str(k).strip(): v for k, v in entry["at"].items()} if isinstance(entry.get("at"), dict) else {}
+    conditions: list[list[tuple[str, str, float]]] = []
+    along = bool(entry.get("from") or entry.get("conditions"))
+    if entry.get("from") in EXTREMES and not entry.get("conditions"):
+        why = ([] if shows else ["`shows` names no result"]) + (
+            [] if columns != RESULTS else ["`columns` must name the setting along which the result is looked at"])
+    elif along:
+        shows = []
+        conditions, why = _conditions(entry, metrics)
+        if columns == RESULTS:
+            why.append("`columns` must name the setting whose value is looked for")
+    elif not shows:
+        why.append("`shows` names no result")
+    why += [f"{m} is not a result of `metrics`" for m in shows if m not in metrics]
+    axes = rows + ([columns] if columns != RESULTS else [])
+    if not rows:
+        why.append("`rows` names no setting")
+    why += [f"{a} is not a setting of `grid` or `in_each_run`" for a in [*axes, *held] if a not in settings]
+    if len(set(axes)) != len(axes):
+        why.append("a setting is named twice in `rows` and `columns`")
+    not_set: dict[str, str] = {}
+    if not why:
+        # A setting with no value of its own in the part the table shows is at the value FI's record holds for it there.
+        not_set = _search.not_set_words(protocol, [a for a in axes if a in grid and len(settings[a]) > 1],
+                                        {a: v for a, v in held.items() if a in grid and not isinstance(v, (list, tuple))})
+        held.update({a: settings[a][0] for a in not_set if a not in axes and a in settings})
+        for name, value in held.items():
+            many = isinstance(value, (list, tuple))
+            if many and name not in axes:
+                why.append(f"`at` gives {name} several values, and it is neither a row nor a column")
+            why += [f"{name} does not take the value {v}" for v in (value if many else [value]) if not _has(settings[name], v)]
+        why += [f"{a} takes several values and is neither a row, a column nor held in `at`"
+                for a in settings if a in grid and len(settings[a]) > 1 and a not in axes and a not in held]
+    empty = entry.get("empty")
+    if empty not in (None, {}, ""):
+        side = next((s for s in ("below", "above") if isinstance(empty, dict) and isinstance(empty.get(s), (int, float))
+                     and not isinstance(empty.get(s), bool)), None)
+        says = " ".join(str(empty.get("says") or "").split())[:60] if isinstance(empty, dict) else ""
+        if side is None or not says or str(empty.get("metric") or "").strip() not in metrics:
+            why.append("`empty` needs `says`, a `metric` of the plan and a number as `below` or `above`")
+            empty = None
+        else:
+            empty = {"says": says, "metric": str(empty["metric"]).strip(), "side": side, "limit": empty[side]}
+    else:
+        empty = None
+
+    def values_of(axis: str) -> list[Any]:
+        want = held.get(axis)
+        if want is None:
+            return settings[axis]
+        return [v for v in settings[axis] if _has(list(want) if isinstance(want, (list, tuple)) else [want], v)]
+
+    if not why:
+        n_rows = 1
+        for a in rows:
+            n_rows *= len(values_of(a))
+        n_columns = len(conditions) or (len(shows) if along or columns == RESULTS else len(values_of(columns)))
+        if n_rows > MAX_ROWS or n_columns > MAX_COLUMNS:
+            why.append(f"it has {n_rows} rows and {n_columns} columns, more than the {MAX_ROWS} and {MAX_COLUMNS} a page takes: "
+                       "limit a setting to some of its values in `at`, or leave the table out when a figure shows it")
+        numbers = [v for v in values_of(columns) if isinstance(v, (int, float)) and not isinstance(v, bool)] if along else []
+        if along and (len(numbers) < 2 or len(numbers) != len(values_of(columns))):
+            why.append(f"{columns} does not take two or more numbers to look among")
+    if why:
+        return {}, why
+    return {"from": entry["from"] if along else None, "conditions": conditions, "shows": shows, "columns": columns, "axes": {a: values_of(a) for a in axes}, "rows": rows,
+            "at": {k: v for k, v in held.items() if k not in axes}, "not_set": not_set, "empty": empty}, []
+
+
+def parse(protocol: Any) -> tuple[list[dict[str, Any]], list[str]]:
+    """``(the tables FI can build, the problems)`` of ``protocol.tables``: a declaration with a problem is no table."""
+    protocol = protocol if isinstance(protocol, dict) else {}
+    raw = protocol.get("tables")
+    if raw in (None, "", []):
+        return [], []
+    if not isinstance(raw, list):
+        return [], ["`tables` must be a list with one entry for each table"]
+    settings = _settings(protocol)
+    grid = set(protocol["grid"]) if isinstance(protocol.get("grid"), dict) else set()
+    metrics = {str(m["id"]).strip() for m in protocol.get("metrics") or [] if isinstance(m, dict) and m.get("id")}
+    out: list[dict[str, Any]] = []
+    problems: list[str] = []
+    for n, entry in enumerate(raw, 1):
+        got, why = _one(entry, settings, grid, metrics, protocol) if isinstance(entry, dict) else ({}, ["it must be a mapping"])
+        problems += [f"table {n}: {w}" for w in why]
+        if got:
+            out.append(got)
+    count = sum(1 if t["columns"] == RESULTS or t["from"] else len(t["shows"]) for t in out)
+    if count > MAX_TABLES:
+        problems.append(f"{count} tables are declared, more than the {MAX_TABLES} a paper takes: put results side by side "
+                        "(`columns` null) or leave out those nobody asked for")
+    return out, problems
+
+
+def asked_lines(commission: Any) -> list[str]:
+    """What the commission asks for as a table: each success item whose check names one, in its words."""
+    items = commission.get("success") if isinstance(commission, dict) else None
+    out = []
+    for item in items if isinstance(items, list) else []:
+        said = " ".join(str(item.get("verify") or "").split()) if isinstance(item, dict) else ""
+        if re.search(r"\btables?\b", said, re.I):
+            out.append(f"{' '.join(str(item.get('condition') or '').split())[:400]} (checked by: {said[:400]})")
+    return out
+
+
+def problems(protocol: Any, commission: Any = None) -> list[str]:
+    """What the plan is asked about its tables: the problems of those it declares, or, when it declares none and the
+    commission asks for some, the commission's own words. An empty list is the plan's answer that none is of this kind."""
+    declared, wrong = parse(protocol)
+    if declared or wrong or (isinstance(protocol, dict) and protocol.get("tables") == []):
+        return wrong
+    asked = asked_lines(commission)
+    return ["the study is asked for tables and the plan declares none. Declare each whose cells are results of the study at its "
+            "settings, or where along a setting a limit is met or a result is lowest or highest (one that needs another value "
+            "worked out over several settings is not one of these; write [] when none is). Asked: " + " | ".join(asked)
+            ] if asked else []
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# the tables, from the record
+# ---------------------------------------------------------------------------------------------------------------------
+
+def _written(values: list[float], halves: list[float] | tuple[()] = ()) -> Any:
+    """How the numbers of one result are written in its table: all with the same decimals, so that the largest has three
+    figures; with three figures each when that would show many of them as zero (values over several powers of ten).
+    ``halves`` are the half-widths written beside them: with one, whole numbers keep their decimals."""
+    from . import paper_values as _values
+
+    sizes = [abs(v) for v in values if v]
+    top = max(sizes, default=1.0)
+    places = min(max(0, 2 - math.floor(math.log10(top))), 6)
+    if top >= 1e6 or sum(1 for v in sizes if v < 0.5 * 10 ** -places) > len(sizes) / 4:
+        return lambda x: _values.sig(x, 3).replace("-", "−")
+    whole = not halves and all(math.isclose(v, round(v), abs_tol=1e-9) for v in values)
+    return lambda x: f"{0.0 if abs(x) < 0.5 * 10 ** -places else x:.{0 if whole else places}f}".replace("-", "−")
+
+
+def _half(write: Any, half: float) -> str:
+    """The half-width of an interval as the table writes it: never as zero when it is not."""
+    from . import paper_values as _values
+
+    text = write(half)
+    return _values.sig(half, 1) if half > 0 and not float(text.replace("−", "-")) else text
+
+
+class _Several(Exception):
+    """A cell with more than one value: the table is not one of the study's settings."""
+
+
+def _cells_at(rec: Any, metric: str, where: dict[str, Any]) -> list[dict[str, Any]]:
+    """The record's cells of ``metric`` at the setting, a value compared inside each run dropped where the result is one
+    number for each run. :class:`_Several` when they are more than one setting."""
+    once = set(rec.once_per_run(metric)) if metric in rec.metrics() else set()
+    found = rec.at_all([(a, v) for a, v in where.items() if a not in once], metric)
+    keys = {json.dumps({k: v for k, v in c["cell"].items() if k not in rec.unread}, sort_keys=True, default=str) for c in found}
+    if len(keys) > 1:
+        cells = [c["cell"] for c in found]
+        differ = [a for a in cells[0] if len({json.dumps(c.get(a), default=str) for c in cells}) > 1]
+        raise _Several(f"{metric} has several values there, one for each {', '.join(differ)}")
+    return found[:1]
+
+
+def _number(rec: Any, metric: str, where: dict[str, Any]) -> tuple[float | None, float | None, str]:
+    """``(the value, the half-width of its interval when it varies between trials, why there is none)`` of a result at one
+    setting."""
+    from . import paper_values as _values
+
+    cells = _cells_at(rec, metric, where)
+    if not cells:
+        ran = rec.at_all([(a, v) for a, v in where.items() if a in rec.axes() and a not in rec.in_run_axes()])
+        return None, None, NO_VALUE if ran else NOT_RUN
+    values = _values._trials(cells, metric)
+    if not values:
+        return None, None, NO_VALUE
+    if len({_values.sig(v, 6) for v in values}) == 1:
+        return values[0], None, ""
+    try:
+        mean, low, high = _values._interval(rec, cells, metric)[:3]
+    except _values._Unfilled:  # one draw: a mean and no interval
+        return sum(values) / len(values), None, ""
+    return mean, (high - low) / 2 if low is not None and high is not None else None, ""
+
+
+def _explained(rec: Any, empty: dict[str, Any] | None, where: dict[str, Any]) -> bool:
+    if empty is None:
+        return False
+    value = _number(rec, empty["metric"], where)[0]
+    return value is not None and (value < empty["limit"] if empty["side"] == "below" else value > empty["limit"])
+
+
+def _held(rec: Any, table: dict[str, Any], protocol: dict[str, Any], shown: list[str]) -> tuple[str, list[str]]:
+    """What the caption says of the settings the table is held at: ``("name = value, ...", notes)``, the settings ``shown``.
+
+    A part of a study with no use for a setting still holds it at some value. Where the plan says so (``not_set`` of the
+    part) the caption gives the plan's words for it. Where the code never took the value of it in a
+    trial behind the table (``never_read`` of each record, FI's own record of what the code asked for) the results are not
+    "at" it: it is left out when that is so for the whole table, and a note says where it applies when it is so for a part.
+    Where the record cannot tell (no ``never_read``, or a result the analysis worked out, whose script may have used the
+    setting) nothing is said of which results use it, only that some do not."""
+    axes = table["axes"]
+    metrics = [m for m in table["shows"] or [rule[0] for rules in table["conditions"] for rule in rules] if m in rec.metrics()]
+    behind = [(c["cell"], None if c["metrics"][m].get("derived") else c.get("never_read")) for m in metrics
+              for c in rec.at_all([(a, v) for a, v in table["at"].items() if a not in rec.once_per_run(m)], m)
+              if all(c["cell"].get(a, values[0]) in values for a, values in axes.items() if values)]
+    said, notes = [], []
+    for name in shown:
+        if name in table["not_set"]:  # the plan's own words for what the setting is in this part
+            notes.append(f"{_title(protocol, rec, name)} is not set here: {table['not_set'][name]}")
+            continue
+        text = f"{_title(protocol, rec, name)} = {table['at'][name]}"
+        idle = [cell for cell, never in behind if name in (never or ())]
+        used = [cell for cell, never in behind if name not in (never or ())]
+        if not idle:
+            said.append(text)
+        elif any(never is None for _cell, never in behind):
+            notes.append(f"the study was run at {text}, a setting some of these results do not use")
+        elif used:
+            # the values of one row or column setting at which it applies, when they alone tell the two apart
+            apart = [(a, at) for a, values in axes.items() if (at := [v for v in values if any(c.get(a) == v for c in used)])
+                     and not any(c.get(a) in at for c in idle)]
+            notes.append(f"{text} applies only at {_title(protocol, rec, apart[0][0])} {', '.join(map(str, apart[0][1]))}; "
+                         "the other results do not use this setting" if apart else
+                         f"{text} applies to a part of the results only; the others do not use this setting")
+    return ", ".join(said), notes
+
+
+def _title(protocol: dict[str, Any], rec: Any, name: str) -> str:
+    from . import asked_results as _asked
+
+    return _asked._title(protocol, name) if name in rec.metrics() else _asked._plain(rec.label(name))
+
+
+def _built(rec: Any, table: dict[str, Any], shows: list[str], protocol: dict[str, Any]) -> str:
+    """One table's markdown, its number ``{n}``; ``""`` when the record holds no number for it."""
+    from . import asked_results as _asked
+    from . import paper_facts as _facts
+
+    axes, rows, columns = table["axes"], table["rows"], table["columns"]
+    combos: list[dict[str, Any]] = [{}]
+    for a in rows:
+        combos = [{**c, a: v} for c in combos for v in axes[a]]
+    across = shows if columns == RESULTS else axes[columns]
+    got: list[tuple[dict[str, Any], list[tuple[float | None, float | None, str]]]] = []
+    for combo in combos:
+        cells = []
+        for column in across:
+            where = {**table["at"], **combo, **({} if columns == RESULTS else {columns: column})}
+            value, half, why = _number(rec, column if columns == RESULTS else shows[0], where)
+            cells.append((value, half, EMPTY if why == NO_VALUE and _explained(rec, table["empty"], where) else why))
+        if any(why != NOT_RUN for _v, _h, why in cells):  # a row the plan's settings cross and the study never ran is none
+            got.append((combo, cells))
+    if not any(value is not None for _c, cells in got for value, _h, _w in cells):
+        return ""
+    groups = [[k] for k in range(len(across))] if columns == RESULTS else [list(range(len(across)))]
+    write = {k: w for g in groups for w in [_written([c[k][0] for _r, c in got for k in g if c[k][0] is not None],
+                                                   [c[k][1] for _r, c in got for k in g if c[k][1]])] for k in g}
+    lines = [[*(_asked._cell(str(combo[a])) for a in rows),
+              *(why if value is None else write[k](value) + (f" ± {_half(write[k], half)}" if half is not None else "")
+                for k, (value, half, why) in enumerate(cells))] for combo, cells in got]
+    used = {why for _r, cells in got for _v, _h, why in cells if why}
+    varied = set(rec.varied())
+    held, where_used = _held(rec, table, protocol, [a for a in table["at"] if a in varied
+                                                    and any(a not in rec.once_per_run(m) for m in shows)])
+    if columns == RESULTS:
+        said = "Results for each " + " and ".join(_title(protocol, rec, a) for a in rows)
+        head = [_title(protocol, rec, m) for m in shows]
+    else:
+        said = f"{_title(protocol, rec, shows[0])}; the columns are {_title(protocol, rec, columns)}"
+        head = [str(v) for v in axes[columns]]
+    rule = table["empty"]
+    notes = where_used + ([f"{EMPTY} is {rule['says']}: {_title(protocol, rec, rule['metric'])} {rule['side']} {rule['limit']}"]
+                          if EMPTY in used else [])
+    notes += [f"{mark}: {words}" for mark, words in _NOTES.items() if mark in used]
+    if any(half is not None for _r, cells in got for _v, half, _w in cells):
+        notes.append(f"after ± is the half-width of the {_facts.interval_level_percent()}% confidence interval")
+    caption = (f"**Table {_asked.NUMBER}.** {_asked._cell(said)}{f', at {_asked._cell(held)}' if held else ''}."
+               + "".join(f" {n[:1].upper()}{n[1:]}." for n in notes))
+    left = [_asked._cell(_title(protocol, rec, a)) for a in rows]
+    return "\n\n".join([caption, *("\n".join(["| " + " | ".join([*left, *(head[k] for k in part)]) + " |",
+                                              "|" + "|".join([*["---"] * len(rows), *["---:"] * len(part)]) + "|",
+                                              *("| " + " | ".join([*line[:len(rows)], *(line[len(rows) + k] for k in part)]) + " |"
+                                                for line in lines)])
+                                   for part in _parts([_asked._cell(h) for h in head], left, lines))])
+
+
+def _rows_of(table: dict[str, Any]) -> list[dict[str, Any]]:
+    """Each row of a table: the value of every row setting."""
+    combos: list[dict[str, Any]] = [{}]
+    for a in table["rows"]:
+        combos = [{**c, a: v} for c in combos for v in table["axes"][a]]
+    return combos
+
+
+#: The most ranges a cell lists; more is said as their number.
+_MAX_RANGES = 8
+
+
+def _ranges(values: list[Any], sampled: list[Any]) -> str:
+    """``values`` as ranges of the values ``sampled`` (both in order): neighbours of the sample are one range."""
+    place = {v: k for k, v in enumerate(sampled)}
+    groups: list[list[Any]] = []
+    for v in values:
+        if groups and place[v] == place[groups[-1][-1]] + 1:
+            groups[-1].append(v)
+        else:
+            groups.append([v])
+    if len(groups) > _MAX_RANGES:
+        return f"{len(values)} of the {place[values[-1]] - place[values[0]] + 1} values sampled between {values[0]} and {values[-1]}"
+    return ", ".join(str(g[0]) if len(g) == 1 else f"{g[0]} to {g[-1]}" for g in groups)
+
+
+def _sampled(per_row: list[list[Any]], planned: int) -> list[str]:
+    """The note on the values a table's rows were sampled at, of the ``planned`` ones the setting has in the study."""
+    ran = [v for v in per_row if v]
+    if not ran:
+        return []
+    if any(v != ran[0] for v in ran):
+        return ["the rows were not all sampled at the same values, and a row speaks only of the values it was sampled at"]
+    return [f"sampled at {len(ran[0])} {f'of the {planned} ' if len(ran[0]) < planned else ''}values from {ran[0][0]} to {ran[0][-1]}"]
+
+
+def _extremes(rec: Any, table: dict[str, Any], protocol: dict[str, Any]) -> str:
+    """The markdown of a table of the lowest or highest value of each result along a setting and every sampled value it is
+    taken at, its number ``{n}``; ``""`` when the record holds no number for it."""
+    from . import asked_results as _asked
+    from . import paper_values as _values
+
+    axis, rows, shows = table["columns"], table["rows"], table["shows"]
+    pick = min if table["from"] == "lowest" else max
+    got = []  # (the row, per result: (value, half-width, where) or None)
+    ran_at: list[list[Any]] = []
+    gaps = False
+    for combo in _rows_of(table):
+        cells = []
+        for metric in shows:
+            found = [(v, *_number(rec, metric, {**table["at"], **combo, axis: v})) for v in sorted(table["axes"][axis])]
+            ran = [f for f in found if f[3] != NOT_RUN]
+            ran_at.append([f[0] for f in ran])
+            held = [f for f in ran if f[1] is not None]
+            gaps = gaps or len(held) < len(ran)
+            if not held:
+                cells.append(NO_VALUE if ran else NOT_RUN)
+                continue
+            best = pick(f[1] for f in held)
+            ties = [f for f in held if _values.sig(f[1], 6) == _values.sig(best, 6)]
+            cells.append((best, max((f[2] for f in ties if f[2]), default=None), _ranges([f[0] for f in ties], ran_at[-1])))
+        if any(c != NOT_RUN for c in cells):
+            got.append((combo, cells))
+    if not any(isinstance(c, tuple) for _r, cells in got for c in cells):
+        return ""
+    write = [_written([c[k][0] for _r, c in got if isinstance(c[k], tuple)], [c[k][1] for _r, c in got if isinstance(c[k], tuple) and c[k][1]])
+             for k in range(len(shows))]
+    lines = [[*(_asked._cell(str(combo[a])) for a in rows),
+              *(c if isinstance(c, str) else write[k](c[0]) + (f" ± {_half(write[k], c[1])}" if c[1] else "") + f" at {c[2]}"
+                for k, c in enumerate(cells))] for combo, cells in got]
+    varied = set(rec.varied())
+    held_at, notes = _held(rec, table, protocol, [a for a in table["at"] if a in varied])
+    notes += (['"p to q": every value sampled from p to q'] if any(isinstance(c, tuple) and " to " in c[2] for _r, cells in got for c in cells) else [])
+    notes += _sampled(ran_at, len(table["axes"][axis])) + (["values with no number are left out"] if gaps else [])
+    if any(isinstance(c, tuple) and c[1] for _r, cells in got for c in cells):
+        from . import paper_facts as _facts
+
+        notes.append(f"after ± is the half-width of the {_facts.interval_level_percent()}% confidence interval")
+    notes += [f"{mark}: {words}" for mark, words in _NOTES.items() if any(mark == c for _r, cells in got for c in cells)]
+    name = _asked._cell(_title(protocol, rec, axis))
+    caption = (f"**Table {_asked.NUMBER}.** The {table['from']} value along {name}, and every sampled value it is taken at"
+               f"{f', at {_asked._cell(held_at)}' if held_at else ''}." + "".join(f" {n[:1].upper()}{n[1:]}." for n in map(_asked._cell, notes)))
+    left = [_asked._cell(_title(protocol, rec, a)) for a in rows]
+    return "\n".join([caption, "", "| " + " | ".join([*left, *(_asked._cell(_title(protocol, rec, m)) for m in shows)]) + " |",
+                      "|" + "---|" * (len(left) + len(shows)), *("| " + " | ".join(line) + " |" for line in lines)])
+
+
+def _from_which(rec: Any, table: dict[str, Any], protocol: dict[str, Any]) -> str:
+    """The markdown of a table of the values from which conditions hold (``ranges``: of every range at which they hold), its
+    number ``{n}``; ``""`` when nothing was run."""
+    from . import asked_results as _asked
+
+    axis, rows, axes = table["columns"], table["rows"], table["axes"]
+    values = sorted(axes[axis], reverse=table["from"] == "smallest")  # from the end where the condition has to hold
+    combos = _rows_of(table)
+
+    def said(rule: tuple[str, str, float]) -> str:
+        return f"{_title(protocol, rec, rule[0])} {'≥' if rule[1] == 'at_least' else '≤'} {rule[2]}"
+
+    def fails(rules: list[tuple[str, str, float]], where: dict[str, Any]) -> list[str] | None:
+        """The results that miss their limit at one setting (one with no number misses it); ``None`` when it was not run."""
+        out, ran = [], False
+        for metric, side, limit in rules:
+            value, _half, why = _number(rec, metric, where)
+            ran = ran or why != NOT_RUN
+            if value is None or not (value >= limit if side == "at_least" else value <= limit):
+                out.append(metric)
+        return out if ran else None
+
+    blank: list[str] = []  # the results with no number at a value a cell names as failing
+    names: dict[str, str] = {}  # the results a cell names, by the letter the caption explains
+
+    ran_at: list[list[Any]] = []  # the values each row was sampled at, for a table of ranges
+
+    def spans(rules: list[tuple[str, str, float]], combo: dict[str, Any]) -> str:
+        missed = {v: fails(rules, {**table["at"], **combo, axis: v}) for v in values}
+        ran = [v for v in values if missed[v] is not None]
+        ran_at.append(ran)
+        blank.extend(m for v in ran for m in missed[v] if _number(rec, m, {**table["at"], **combo, axis: v})[0] is None)
+        holds = [v for v in ran if not missed[v]]
+        return NOT_RUN if not ran else "none" if not holds else "all" if len(holds) == len(ran) else _ranges(holds, ran)
+
+    def cell(rules: list[tuple[str, str, float]], combo: dict[str, Any]) -> str:
+        if table["from"] == "ranges":
+            return spans(rules, combo)
+        last = None
+        for v in values:
+            missed = fails(rules, {**table["at"], **combo, axis: v})
+            if missed is None:
+                continue  # not a value sampled here
+            if missed:
+                blank.extend(m for m in missed if _number(rec, m, {**table["at"], **combo, axis: v})[0] is None)
+                if last is None:
+                    return "none"
+                why = "".join(names.setdefault(m, chr(ord("a") + len(names))) for m in missed) if len(rules) > 1 else ""
+                low, high = sorted((v, last))
+                return f"{low} to {high}" + (f" ({', '.join(why)})" if why else "")
+            last = v
+        return NOT_RUN if last is None else "all"
+
+    lines = [[_asked._cell(str(c[a])) for a in rows] + [cell(rules, c) for rules in table["conditions"]] for c in combos]
+    lines = [line for line in lines if any(t != NOT_RUN for t in line[len(rows):])]
+    if not lines:
+        return ""
+    several = [k for k, rules in enumerate(table["conditions"]) if len(rules) > 1]
+    head = [said(rules[0]) if len(rules) == 1 else "All limits" if len(several) == 1 else f"Limits {several.index(k) + 1}"
+            for k, rules in enumerate(table["conditions"])]
+    notes = [f"{head[k]}: {', '.join(said(r) for r in table['conditions'][k])}" for k in several]
+    used = {t.split(" (")[0] for line in lines for t in line[len(rows):]}
+    other = "larger" if table["from"] == "smallest" else "smaller"
+    if table["from"] == "ranges":
+        notes += (["\"p to q\": they hold at every value sampled from p to q"] if any(" to " in t for t in used) else []) + _sampled(ran_at, len(values))
+    elif any(" to " in t for t in used):
+        notes.append("\"p to q\": " + ("they fail at p, and hold at q and at every larger value sampled" if other == "larger" else
+                                       "they hold at p and at every smaller value sampled, and fail at q"))
+    if blank:
+        notes.append("where a result has no number its limit counts as not met")
+    if names:
+        notes.append("in brackets, what fails there: " + ", ".join(f"{k} {_title(protocol, rec, m)}" for m, k in names.items()))
+    notes += [f"\"{w}\": {t}" for w, t in (("all", "they hold at every value sampled"),
+                                          ("none", "they hold at no value sampled" if table["from"] == "ranges" else
+                                           f"they fail at the {'largest' if other == 'larger' else 'smallest'} value sampled")) if w in used]
+    notes += [f"{NOT_RUN}: {_NOTES[NOT_RUN]}"] if NOT_RUN in used else []
+    varied = set(rec.varied())
+    held, where_used = _held(rec, table, protocol, [a for a in table["at"] if a in varied])
+    notes = where_used + notes
+    of = _asked._cell(_title(protocol, rec, axis))
+    said_of = f"Where along {of} the limits hold" if table["from"] == "ranges" else f"The {table['from']} {of} from which the limits hold"
+    caption = (f"**Table {_asked.NUMBER}.** {said_of}"
+               f"{f', at {_asked._cell(held)}' if held else ''}." + "".join(f" {n[:1].upper()}{n[1:]}." for n in map(_asked._cell, notes)))
+    left = [_asked._cell(_title(protocol, rec, a)) for a in rows]
+    return "\n".join([caption, "", "| " + " | ".join([*left, *map(_asked._cell, head)]) + " |",
+                      "|" + "---|" * (len(left) + len(head)), *("| " + " | ".join(line) + " |" for line in lines)])
+
+
+def _parts(head: list[str], left: list[str], lines: list[list[str]]) -> list[list[int]]:
+    """The columns of a table in groups that each fit a line of the page beside the row's own names (:data:`_LINE`): one
+    group when all fit, else as few as do, of even size."""
+    def width(column: list[str]) -> float:
+        words = [len(re.sub(r"\\[A-Za-z]+|[${}\\]", "", w)) for text in column for w in text.split(" ")]
+        return max(words, default=1) + _GAP
+
+    n = len(left)
+    names = sum(width([left[k], *(line[k] for line in lines)]) for k in range(n))
+    each = [width([head[k], *(line[n + k].replace(" ± ", "±") for line in lines)]) for k in range(len(head))]
+    for count in range(1, len(head) + 1):
+        size = math.ceil(len(head) / count)
+        groups = [list(range(k, min(k + size, len(head)))) for k in range(0, len(head), size)]
+        if all(names + sum(each[k] for k in g) <= _LINE for g in groups):
+            return groups
+    return [[k] for k in range(len(head))]
+
+
+def tables(rec: Any, protocol: Any) -> tuple[list[str], list[str], set[str]]:
+    """``(each table's markdown, why a declared one is not made, the results the tables show)``."""
+    made, wrong, seen = _made(rec, protocol)
+    return [text for _table, text in made], wrong, seen
+
+
+def _made(rec: Any, protocol: Any) -> tuple[list[tuple[dict[str, Any], str]], list[str], set[str]]:
+    """:func:`tables` with the declaration beside each table's markdown."""
+    declared, wrong = parse(protocol)
+    if rec is None:
+        return [], wrong, set()
+    out: list[tuple[dict[str, Any], str]] = []
+    seen: set[str] = set()
+    for table in declared:
+        if table["from"]:
+            of = (f"the table of the {table['from']} {', '.join(table['shows'])} along {table['columns']}" if table["shows"] else
+                  f"the table of where along {table['columns']} limits hold" if table["from"] == "ranges" else
+                  f"the table of the {table['from']} {table['columns']} from which limits hold")
+            if len(out) == MAX_TABLES:
+                wrong.append(f"{of}: the paper has its {MAX_TABLES} tables already")
+                continue
+            try:
+                text = (_extremes if table["shows"] else _from_which)(rec, table, protocol)
+            except _Several as e:
+                wrong.append(f"{of}: {e}")
+                continue
+            if text:
+                out.append((table, text))
+            else:
+                wrong.append(f"{of}: the study's record holds no number for it")
+            continue
+        groups = [table["shows"]] if table["columns"] == RESULTS else [[m] for m in table["shows"]]
+        for shows in groups:
+            if len(out) == MAX_TABLES:
+                wrong.append(f"the table of {', '.join(shows)}: the paper has its {MAX_TABLES} tables already")
+                continue
+            held = [m for m in shows if m in rec.metrics() and m not in rec.left_out]
+            if held and held != shows:
+                wrong.append(f"the table of {', '.join(shows)}: the study's record holds no number for "
+                             f"{', '.join(m for m in shows if m not in held)}, left out of it")
+            try:
+                text = _built(rec, table, held, protocol) if held else ""
+            except _Several as e:
+                wrong.append(f"the table of {', '.join(shows)}: {e}")
+                continue
+            if text:
+                out.append((table, text))
+                seen.update(held)
+            else:
+                wrong.append(f"the table of {', '.join(shows)}: the study's record holds no number for it")
+    return out, wrong, seen
+
+
+def writer_note(rec: Any, protocol: Any) -> str:
+    """What the writer is told about these tables: that FI places them, and the title of each; ``""`` when there are none."""
+    try:
+        made = _made(rec, protocol)[0]
+    except Exception:  # noqa: BLE001 -- the tables are said again when they are made; the writer goes on without the note
+        return ""
+    if not made:
+        return ""
+    said = [text.split("**", 2)[2].strip() for _table, text in made]  # without "Table {n}."
+    titles = [t.split("\n", 1)[0] for t in said]
+    # A table that says where limits hold is the answer itself: the writer reads it whole, and tells no other story.
+    whole = [t for (table, _text), t in zip(made, said) if table["from"]]
+    return ("\nFI adds these tables, with every value, at the end of the results section. Do not write such a table yourself; "
+            "refer to one by what it holds (\"the table of the yield at each speed\"), never by a number, and discuss the "
+            "values that matter:\n" + "\n".join(f"- {t}" for t in titles) + "\n"
+            + ("\nWhat the text says of where a result meets a limit, or is lowest or highest, is what these of them say, over all "
+               "the values sampled and not only those looked at more closely:\n\n" + "\n\n".join(whole) + "\n" if whole else ""))
+
+
+def keep(quest_root: Path | str, shown_: list[str], not_made: list[str]) -> None:
+    """Record what the tables show and which declared one is not made (:data:`RECORD`); no file when neither."""
+    path = Path(quest_root) / RECORD
+    if shown_ or not_made:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"shows": shown_, "not_made": not_made}, indent=1) + "\n", encoding="utf-8")
+    else:
+        path.unlink(missing_ok=True)
+
+
+def _record(quest_root: Path | str) -> dict[str, Any]:
+    try:
+        got = json.loads((Path(quest_root) / RECORD).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return got if isinstance(got, dict) else {}
+
+
+def shown(quest_root: Path | str) -> set[str]:
+    """The results the paper's tables give at each setting."""
+    return {str(m) for m in _record(quest_root).get("shows") or []}
+
+
+def not_made(quest_root: Path | str) -> list[str]:
+    """Why each table the plan declares and the paper lacks is not made."""
+    return [str(w) for w in _record(quest_root).get("not_made") or []]

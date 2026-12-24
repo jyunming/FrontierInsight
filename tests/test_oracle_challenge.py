@@ -673,6 +673,22 @@ def test_the_referee_is_not_shown_the_check_s_expected_value_in_its_words() -> N
     assert "1.0" not in shown and "n = 4" in shown
 
 
+def test_the_numerical_script_is_told_the_study_s_fixed_values_and_never_the_answer() -> None:
+    """A script that was not told the value the plan fixes took one from memory, slightly another, and its number then
+    agreed with neither the simulation nor the plan."""
+    import string
+
+    protocol = {"constants": {"density": 1.44, "speed": 193, "medium": "still air", "size": 1.0, "levels": [32, 64], "frozen": True}}
+    shown = ch.numeric_prompt(string.Template("$fixed"), topic="", oracle={**_WORKED, "check": "the size"}, protocol=protocol)
+    lines = shown.splitlines()
+    assert lines[:3] == ["- density = 1.44", "- speed = 193", "- medium = still air"]
+    assert lines[4:] == ["- levels = [32, 64]", "- frozen = True"]
+    assert lines[3].startswith("- size: fixed by the study, its value not shown") and "1.0" not in shown, "the check's answer"
+    assert "states none" in ch.numeric_prompt(string.Template("$fixed"), topic="", oracle=_WORKED, protocol={})
+    prompt = (Path(__file__).parent.parent / "agents" / "oracle_numeric_reference.md").read_text(encoding="utf-8")
+    assert "$fixed" in prompt
+
+
 def test_a_ratio_of_the_case_s_settings_is_a_working_and_not_a_number_restated() -> None:
     ratio = {**ORACLE, "expected": 0.5, "tolerance": 0.01, "case": {"a": 2, "b": 4}}
     assert ch.computes(ratio, "a / b", measured=0.5) == pytest.approx(0.5), "moved alike, a ratio would not move"

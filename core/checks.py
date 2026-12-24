@@ -1466,8 +1466,8 @@ CHECKS: tuple[Check, ...] = (
           'never calls a model'),
     Check('paper_patch_edits_accepted', 'core.paper_patch', 'apply_edits',
           'write', 'model_text', 'repair',
-          'passage edits refused (PatchError) when a find is not unique, overlaps, replaces most of the paper, '
-          'or changes figure links/headings; falls back to a whole-paper write'),
+          'a passage edit is left out when its find is not unique, overlaps another or changes figure links/headings; '
+          'half or more left out, or most of the paper replaced: refused (PatchError), a whole-paper write instead'),
     Check('paper_scope_splice_accepted', 'core.paper_scope', 'splice',
           'write', 'model_text', 'repair',
           'a section rewrite lacking an asked section or giving it empty is refused (ScopeError); unasked '

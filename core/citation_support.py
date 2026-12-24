@@ -72,9 +72,9 @@ _PROSE_WORDS = 8
 _PART = r"(?:W\d+|\d+(?:\s*[–-]\s*\d+)?)"
 CITE_RE = re.compile(rf"\[({_PART}(?:\s*[,;]\s*{_PART})*)\]")
 _NOT_PROSE_RE = re.compile(r"`[^`\n]*`|\$\$.*?\$\$|\$[^$\n]+\$", re.DOTALL)
-#: FI's Run paragraph (core/paper_facts.py ``run_facts_text``): FI's own words from its records, filled again on every
+#: FI's Run paragraph and its names of the settings (core/paper_facts.py ``run_facts_text``, ``value_names``): FI's own words from its records, filled again on every
 #: render, labels included (a published value's source, as the References number it). Not the writer's citation.
-_FI_RUN_RE = re.compile(r"<!-- fi:fact-run_facts -->.*?<!-- /fi:fact-run_facts -->", re.DOTALL)
+_FI_RUN_RE = re.compile(r"<!-- fi:fact-(run_facts|value_names) -->.*?<!-- /fi:fact-\1 -->", re.DOTALL)
 #: A value FI wrote from its own records, with the key that names it (core/paper_values.py): every number of it, the count of
 #: trials and the ends of its interval too, is the study's own and never a source's.
 _FI_VALUE_RE = re.compile(r"<!-- fi:v (?:(?!-->).)*-->(.*?)<!-- /fi:v -->", re.DOTALL)

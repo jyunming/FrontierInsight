@@ -50,6 +50,25 @@ def test_tighten_inline_math_strips_inner_whitespace(raw: str, expected: str) ->
     assert _tighten_inline_math(raw) == expected
 
 
+@pytest.mark.parametrize("raw, expected", [
+    # The space stands only before the closing dollar: pandoc printed the dollars and the underscore.
+    ("with $a_1 = $ length $\\times\\,a/b$.", "with $a_1 = $ length $\\times\\,a/b$.".replace("= $", "=$")),
+    ("for $N = $ all sizes", "for $N =$ all sizes"),
+    ("so $ x_0 $ holds", "so $x_0$ holds"),
+])
+def test_a_formula_with_a_space_before_its_closing_dollar_is_math(raw: str, expected: str) -> None:
+    assert _tighten_inline_math(raw) == expected
+
+
+@pytest.mark.parametrize("raw", [
+    "between $a$ \\quad $b$ here",  # the closing dollar of one span does not open the next
+    "costs < $ 50 and > $ 10 now",
+    "from $5 and up to $x_1$ more",
+])
+def test_tighten_keeps_what_is_no_spaced_formula(raw: str) -> None:
+    assert _tighten_inline_math(raw) == raw
+
+
 def test_tighten_leaves_already_tight_math_unchanged() -> None:
     """``$\\beta$`` (no spaces) — already correct, must not be mangled.
     Including the cross-span case where two tight math expressions

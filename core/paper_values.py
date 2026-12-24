@@ -45,14 +45,13 @@ from __future__ import annotations
 
 import ast
 import bisect
-import itertools
 import json
 import logging
 import math
 import re
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable, NamedTuple
 
 from . import extremes as _extremes
 from . import frame_table as _frame_table
@@ -242,6 +241,8 @@ class Measured:
     #: ``(trials that gave a value, trials that were to give one)`` when some gave none (:func:`_gave`), else ``None``: a mean
     #: over the runs that reached a threshold is not the mean of all of them, and the words after the value say so.
     gave: tuple[int, int] | None = None
+    #: What ``gave`` counts: ``settings`` when several settings are pooled and each ran once (:func:`_gave_by`).
+    gave_by: str = "trials"
     #: An at-least value whose words say the design the candidate it comes from ran at (:func:`_point_words`): the words
     #: after the value then speak of the other candidates (:func:`_design_tail`), never of that one.
     own_design: bool = False
@@ -253,8 +254,8 @@ class Measured:
     same: str = ""
 
 
-def gave_words(gave: tuple[int, int]) -> str:
-    return f"{gave[0]} of {gave[1]} trials gave a value"
+def gave_words(gave: tuple[int, int], by: str = "trials") -> str:
+    return f"{gave[0]} of {gave[1]} {by} gave a value"
 
 
 def ci_name(method: str) -> str:
@@ -304,7 +305,7 @@ def fmt(m: Measured, form: str = "mean", percent: bool = False, bare: bool = Fal
         trials = (f"; {m.n} trial{'' if m.n == 1 else 's'}" if m.n else
                   f"; {m.draws} random draws shared by the settings" if m.draws else "")
         if m.gave:
-            trials = f"; {gave_words(m.gave)}" if m.n in (None, 0, m.gave[0]) else f"{trials}; {gave_words(m.gave)}"
+            trials = f"; {gave_words(m.gave, m.gave_by)}" if m.n in (None, 0, m.gave[0]) else f"{trials}; {gave_words(m.gave, m.gave_by)}"
         over = f"mean over {m.settings} settings; " if m.settings > 1 and not bare else ""
         step = ", including the gap it lies in" if _tt.TO_SIDES in m.method else ""  # the gap each trial found the value in
         return f"{v}{tail} ({over}{ci_name(m.method)} {lo}{tail} to {hi}{tail}{step}{trials})"
@@ -312,7 +313,7 @@ def fmt(m: Measured, form: str = "mean", percent: bool = False, bare: bool = Fal
     text = sig(m.value * scale, digits) + tail
     if bare or m.kind not in ("plain", "exact", "whole"):
         return text
-    said = ([f"mean over {m.settings} settings"] if m.settings > 1 and m.kind == "plain" else []) + ([gave_words(m.gave)] if m.gave else [])
+    said = ([f"mean over {m.settings} settings"] if m.settings > 1 and m.kind == "plain" else []) + ([gave_words(m.gave, m.gave_by)] if m.gave else [])
     return f"{text} ({'; '.join(said)})" if said else text
 
 
@@ -732,48 +733,6 @@ class Records:
                 found.append(c["cell"][axis])
         return found
 
-    def at_setting(self, metric: str, values: dict[str, Any]) -> list[dict[str, Any]] | None:
-        """The cells carrying ``metric`` whose setting may be the one ``values`` names (an axis -> value for every axis
-        those cells carry), found by lookup; ``None`` when ``values`` does not name exactly those axes. The cells are
-        kept by each value exactly as recorded, and a value named is matched to the recorded values as :func:`_same`
-        compares them, so no cell the comparison would find is missed; the caller still compares each one."""
-        def make() -> dict[str, Any]:
-            return {}
-        index = self._once("at_setting", make)
-        if metric not in index:
-            cells = self.carrying(metric)
-            names = tuple(sorted({a for c in cells for a in c["cell"]}))
-            table: dict[tuple, list[tuple[int, dict[str, Any]]]] = {}
-            recorded = {a: _Recorded() for a in names}
-            for i, c in enumerate(cells):
-                if len(c["cell"]) == len(names):
-                    key = tuple(_exact(c["cell"][a]) for a in names)
-                    table.setdefault(key, []).append((i, c))
-                    for a, k in zip(names, key):
-                        recorded[a].add(k, c["cell"][a])
-            index[metric] = (names, table, recorded, sum(len(v) for v in table.values()) == len(cells))
-        names, table, recorded, whole = index[metric]
-        if not whole or set(values) != set(names):
-            return None
-        options = [recorded[a].find(values[a]) for a in names]
-        return _in_order([table.get(key, []) for key in itertools.product(*options)])
-
-    def at_value(self, metric: str | None, axis: str, value: Any) -> list[dict[str, Any]]:
-        """The cells carrying ``metric`` (any cell for ``None``) whose ``axis`` may hold ``value``, found by lookup (no
-        cell missed, as :meth:`at_setting`'s)."""
-        index = self._once("at_value", dict)
-        if (metric, axis) not in index:
-            table: dict[Any, list[tuple[int, dict[str, Any]]]] = {}
-            recorded = _Recorded()
-            for i, c in enumerate(self.carrying(metric)):
-                if axis in c["cell"]:
-                    key = _exact(c["cell"][axis])
-                    table.setdefault(key, []).append((i, c))
-                    recorded.add(key, c["cell"][axis])
-            index[(metric, axis)] = (table, recorded)
-        table, recorded = index[(metric, axis)]
-        return _in_order([table[k] for k in recorded.find(value)])
-
     def levels(self, metric: str, axis: str) -> list[list[dict[str, Any]]]:
         """The cells carrying ``metric`` grouped by their value of ``axis`` (as its JSON text), in the record's order."""
         index = self._once("levels", dict)
@@ -784,6 +743,55 @@ class Records:
                     groups.setdefault(json.dumps(c["cell"][axis], default=str), []).append(c)
             index[(metric, axis)] = list(groups.values())
         return index[(metric, axis)]
+
+    def named(self, axis: str, value: Any) -> frozenset[int]:
+        """The positions (:meth:`position`) of the cells at the setting a key names by ``axis=value``, compared as
+        :func:`_key_names` compares them; for ``None``, of the cells without this axis. Kept for each value asked: a sheet
+        of a study with many settings asks each value of an axis thousands of times."""
+        index = self._once("named", dict)
+        if axis not in index:
+            table: dict[Any, list[int]] = {}
+            recorded = _Recorded()
+            none: list[int] = []
+            for i, c in enumerate(self.cells):
+                if c["cell"].get(axis) is None:
+                    none.append(i)
+                if axis in c["cell"]:
+                    key = _exact(c["cell"][axis])
+                    table.setdefault(key, []).append(i)
+                    recorded.add(key, c["cell"][axis])
+            index[axis] = (table, recorded, frozenset(none), {})
+        table, recorded, without, asked = index[axis]
+        if value is None:
+            return without
+        key = _exact(value)
+        if key not in asked:
+            asked[key] = frozenset(i for k in recorded.find(value) for i in table[k])
+        return asked[key]
+
+    def at_all(self, picks: list[tuple[str, Any]], metric: str | None = None) -> list[dict[str, Any]]:
+        """The cells, in the record's order, at every ``(axis, value)`` of ``picks`` (:meth:`named`) that carry ``metric``
+        (any cell for ``None``)."""
+        sets = [self.named(a, v) for a, v in picks]
+        if metric is not None or not sets:
+            index = self._once("carried", dict)
+            if metric not in index:
+                index[metric] = frozenset(self.position(c) for c in self.carrying(metric))
+            sets.append(index[metric])
+        first, *rest = sorted(sets, key=len)
+        return [self.cells[i] for i in sorted(first.intersection(*rest))]
+
+    def once_per_run(self, metric: str) -> list[str]:
+        """The axes compared inside each run whose values ``metric`` is not kept for: it is one number for each run, so a
+        key that names a value of such an axis finds nothing."""
+        kept = self._once("kept_for", dict)
+        if metric not in kept:
+            kept[metric] = {a for c in self.carrying(metric) for a in c["cell"]}
+        return [a for a in self.in_run_axes() if a not in kept[metric]]
+
+    def from_a_search(self) -> bool:
+        """Whether any cell of the record says which design it ran at (:func:`core.optimise_search.design_from`)."""
+        return self._once("from_a_search", lambda: any(c.get(_optimise_search.DESIGN_FROM) for c in self.cells))
 
     def position(self, cell: dict[str, Any]) -> int:
         return self._once("position", lambda: {id(c): i for i, c in enumerate(self.cells)})[id(cell)]
@@ -1007,13 +1015,6 @@ class _Recorded:
         return [k for k in dict.fromkeys(keys) if _key_names(self.values[k], asked)]
 
 
-def _in_order(buckets: list[list[tuple[int, dict[str, Any]]]]) -> list[dict[str, Any]]:
-    """The cells of these buckets in the record's order (as a scan of every cell finds them)."""
-    if len(buckets) == 1:
-        return [c for _i, c in buckets[0]]
-    return [c for _i, c in sorted((x for b in buckets for x in b), key=lambda x: x[0])]
-
-
 def _same(a: Any, b: Any) -> bool:
     if isinstance(a, (int, float)) and not isinstance(a, bool) and isinstance(b, (int, float)) and not isinstance(b, bool):
         return math.isclose(a, b, rel_tol=1e-9, abs_tol=1e-12)
@@ -1054,7 +1055,8 @@ def _check_where(rec: Records, where: dict[str, Pick], *, allow_each: bool = Tru
             raise _Unfilled(f"{rec.short(name)} is an axis nothing reads; FI pools it, do not name it")
         if name not in axes:
             raise _Unfilled(f"{name} is not an axis of the record (its axes: {', '.join(rec.short(a) for a in axes) or 'none'})")
-        if pick.kind == "value" and not any(_key_names(v, pick.value) for v in axes[name]):
+        if pick.kind == "value" and not (any(_key_names(v, None) for v in axes[name]) if pick.value is None
+                                         else rec.named(name, pick.value)):
             raise _Unfilled(f"{rec.short(name)}={pick.value} is not a setting of the record (it has "
                             f"{_values_said(axes[name])})")
         if pick.kind == "each" and not allow_each:
@@ -1074,35 +1076,32 @@ def _pooled_inside(rec: Records, axis: str, values: list[Any]) -> _Unfilled:
 def _matching(rec: Records, where: dict[str, Pick], metric: str) -> list[dict[str, Any]]:
     """The cells that carry ``metric`` at the setting ``where`` names; each setting's copies (the same trials under an
     axis nothing reads) once."""
-    def at(c: dict[str, Any]) -> bool:
-        return all(p.kind != "value" or (c["cell"].get(a) is None if p.value is None else  # a setting without this axis
-                                         a in c["cell"] and _key_names(c["cell"][a], p.value)) for a, p in where.items())
-
-    for axis in rec.in_run_axes():
-        # A key that pools an axis compared inside each run is refused below; told here from the first matching cell of
-        # each of its values, before the whole record is read for it (a real record had 450,840 cells of one quantity).
-        if where.get(axis, Pick("value")).kind == "all":
-            firsts = [c for c in (next((c for c in group if at(c)), None) for group in rec.levels(metric, axis)) if c]
+    pooled = [a for a in rec.in_run_axes() if where.get(a, Pick("value")).kind == "all"]
+    picks = [(a, p.value) for a, p in where.items() if p.kind == "value"]
+    if not picks:
+        # A key that names no value and pools an axis compared inside each run is refused from the first cell of each of
+        # the axis's values, before the whole record is read for it (a real record had 450,840 cells of one quantity).
+        for axis in pooled:
+            firsts = [group[0] for group in rec.levels(metric, axis)]
             if len(firsts) > 1:
                 raise _pooled_inside(rec, axis, [c["cell"][axis] for c in sorted(firsts, key=rec.position)])
-    named = {a: p.value for a, p in where.items() if p.kind == "value" and p.value is not None}
-    # A key that names every axis by its value is one setting: found by lookup, since a study with values compared
-    # inside each run has a record per value (a real one had 455,292) and each key scanned them all.
-    found = rec.at_setting(metric, named) if len(named) == len(where) else None
-    if found is None and named:  # one setting of some axes: the fewest cells any of them names
-        found = min((rec.at_value(metric, a, v) for a, v in named.items()), key=len)
-    carrying = [c for c in (found or rec.carrying(metric)) if at(c)]
+    carrying = rec.at_all(picks, metric) if picks else list(rec.carrying(metric))
     if not carrying:
-        some = min((rec.at_value(None, a, v) for a, v in named.items()), key=len) if named else rec.cells
-        raise _Unfilled(f"no trials of {metric} at that setting" if any(at(c) for c in (some or rec.cells))
+        once = [a for a, v in picks if v is not None and a in rec.once_per_run(metric)]
+        if once and rec.at_all([p for p in picks if p[0] not in once], metric):
+            fact = (f"{metric} is one number for each run, not kept for each value of "
+                    f"{', '.join(rec.short(a) for a in once)}")
+            raise _Unfilled(f"{fact}: in its key write {', '.join(f'{rec.short(a)}=all' for a in once)}, and do not say it "
+                            "was found at one of those values", fact)
+        raise _Unfilled(f"no trials of {metric} at that setting" if (rec.at_all(picks) if picks else rec.cells)
                         else "no trials at that combination of settings")
-    for axis in rec.in_run_axes():
-        if where.get(axis, Pick("value")).kind != "all":
-            continue
-        levels = list(dict.fromkeys(json.dumps(c["cell"][axis], default=str) for c in carrying if axis in c["cell"]))
+    for axis in pooled:
+        levels: dict[str, Any] = {}
+        for c in carrying:
+            if axis in c["cell"]:
+                levels.setdefault(json.dumps(c["cell"][axis], default=str), c["cell"][axis])
         if len(levels) > 1:
-            raise _pooled_inside(rec, axis, [next(c["cell"][axis] for c in carrying if axis in c["cell"]
-                                                  and json.dumps(c["cell"][axis], default=str) == lv) for lv in levels])
+            raise _pooled_inside(rec, axis, list(levels.values()))
     if rec.unread:
         seen: set[tuple[str, str]] = set()
         out = []
@@ -1147,6 +1146,13 @@ def _gave(cells: list[dict[str, Any]], metric: str) -> tuple[int, int] | None:
         got += n
         none += max(0, len(m["values"]) - n - not_asked(m))
     return (got, got + none) if none else None
+
+
+def _gave_by(cells: list[dict[str, Any]], metric: str) -> str:
+    """What :func:`_gave` counts, in the reader's words: ``settings`` when several settings are pooled and each ran the
+    quantity once ("1 of 9 trials gave a value" reads as eight runs that failed at one setting), else ``trials``."""
+    ran = [len(m["values"]) for c in cells if isinstance(m := c["metrics"].get(metric), dict) and isinstance(m.get("values"), list)]
+    return "settings" if len(ran) > 1 and max(ran) == 1 else "trials"
 
 
 def _draw_key(rec: Records, c: dict[str, Any], ids: Any, i: int) -> Any:
@@ -1467,9 +1473,9 @@ def _measure(rec: Records, metric: str, form: str, arg: str, where: dict[str, Pi
     if form in ("mean", "mean_ci") and got.kind in ("plain", "interval"):
         got.settings = _pooled_settings(rec, cells, metric)
     if form in ("mean", "mean_ci") and got.kind in ("plain", "interval", "exact", "whole"):
-        got.gave = _gave(cells, metric)
+        got.gave, got.gave_by = _gave(cells, metric), _gave_by(cells, metric)
         if got.gave and got.same:  # the same number in every trial that gave one
-            got.note = f" (the same in the {got.gave[0]} of {got.gave[1]} trials that gave a value)"
+            got.note = f" (the same in the {got.gave[0]} of {got.gave[1]} {got.gave_by} that gave a value)"
     return got
 
 
@@ -1613,16 +1619,13 @@ def _refuse_mean_over_changing_axis(rec: Records, key: Key) -> None:
             continue
         found: list[tuple[float, float | None, float | None]] = []
         for group in groups.values():
-            try:
-                try:
-                    mean, lo, hi = _interval(rec, group, key.metric)[:3]
-                except _Unfilled:
-                    values = _trials(group, key.metric)
-                    if not values:
-                        continue
-                    mean, lo, hi = _tt.summary(values)["mean"], None, None
-            except _Unfilled:
+            values = _trials(group, key.metric)
+            if not values:
                 continue  # a setting that gave no number says nothing about a change
+            try:
+                mean, lo, hi = _interval(rec, group, key.metric)[:3]
+            except _Unfilled:
+                mean, lo, hi = _tt.summary(values)["mean"], None, None
             found.append((mean, lo, hi))
         for i, (x, xl, xu) in enumerate(found):
             for y, yl, yu in found[i + 1:]:
@@ -1874,6 +1877,8 @@ def _extreme_measured(entry: dict[str, Any], kind: str, many: bool, percent: boo
     # the candidate it comes from and where, so a value over several settings can be matched with that candidate's own
     # value elsewhere (not in _extreme_how: | argmax reads that and already says where)
     point, own = _point_words(entry, percent, rec, metric)
+    if not point and entry.get("m") == 1:  # the bound alone hides what was measured: a measured 5.0 met a limit of 5, its bound 4.8 does not
+        point = f"measured {sig(entry['value'] * (100.0 if percent else 1.0), 4)}" + ("%" if percent else "")
     return Measured(entry["bound"], "words", words=shown,
                     note=f" ({_extreme_how(entry, kind, many)}" + (f"; {point}" if point else "") + ")", own_design=own)
 
@@ -2090,6 +2095,34 @@ def _in_axis_names(rec: Records, key: Key) -> Key:
     return replace(key, where=back(key.where) or {}, operand_where=back(key.operand_where))
 
 
+def _with_every_axis(rec: Records, key: Key) -> Key:
+    """``key`` with each axis it leaves out read as ``all`` when the quantity has one number only over them, at what the key
+    does name: then nothing is pooled and no other value could be meant (a summary the study keeps at one of the settings it
+    is about). With more than one number, or a reducer or a comparison, the key stays as it is and :func:`_check_where`
+    refuses it. A key that also names a value of an axis the quantity is not kept for is refused with the whole key that
+    works, so one correction is enough."""
+    missing = [a for a in rec.varied() if a not in key.where]
+    if not missing or key.reducer or key.op or key.metric not in rec.metrics() or \
+            any(a not in rec.axes() or a in rec.unread for a in key.where):
+        return key
+    once = [a for a in rec.once_per_run(key.metric) if key.where.get(a, Pick("all")).kind == "value"]
+    picks = [(a, p.value) for a, p in key.where.items() if p.kind == "value" and a not in once]
+    # a setting's copies under an axis nothing reads are one setting (as in _matching)
+    cells = {json.dumps({a: v for a, v in c["cell"].items() if a not in rec.unread}, default=str, sort_keys=True): c
+             for c in rec.at_all(picks, key.metric)}
+    numbers = [v for c in cells.values() for v in _tt._values(c["metrics"][key.metric])]
+    if len(numbers) != 1:
+        return key
+    whole = replace(key, where={**key.where, **{a: Pick("all") for a in (*once, *missing)}})
+    if once:
+        fact = f"{key.metric} is one number for each run, not kept for each value of {', '.join(rec.short(a) for a in once)}"
+        said = ", ".join(f"{rec.short(a)}={p.kind if p.kind != 'value' else p.value}" for a, p in whole.where.items())
+        name = key.metric if key.form == "mean" else ":".join(x for x in (key.metric, key.form, key.form_arg) if x)
+        raise _Unfilled(f"{fact}: write it as {placeholder(f'{name} @ {said}')}, and do not say it was found at one of those "
+                        "values", fact)
+    return whole
+
+
 def _check_left_out(rec: Records, key: Key) -> None:
     """A key that names a quantity FI left out of the results is not recorded, and says why."""
     named = [key.metric, key.operand_metric] + ([key.form_arg] if key.form in ("corr", "corr_ci") else [])
@@ -2273,6 +2306,8 @@ def _design_entries(rec: Records, key: Key) -> list[dict[str, Any]]:
     reference, a setting picked by a reducer) or a record without it."""
     if FORM_STATISTIC.get(key.form) in ("count", "reference") or key.reducer in ("argmin", "argmax", "count_where"):
         return []
+    if not rec.from_a_search():
+        return []
     try:
         cells = _matching(rec, key.where, key.metric)
     except Exception:  # noqa: BLE001 -- a key whose rows cannot be listed says nothing of their design
@@ -2378,6 +2413,7 @@ def _resolve(text: str, rec: Records | None, prose: bool = False, typed_stop: bo
         _check_left_out(rec, key)
         if key.metric not in rec.metrics():
             raise _Unfilled(f"{key.metric} is not a value the trials recorded (they recorded: {', '.join(rec.metrics())})")
+        key = _with_every_axis(rec, key)
         _check_where(rec, key.where)
         if key.percent and key.form in ("n", "count", "failed"):
             raise _Unfilled("% does not apply to a count")
@@ -2489,6 +2525,15 @@ def stands(text: str, start: int, end: int) -> tuple[bool, bool, bool]:
     return begins, goes_on, not begins
 
 
+def _said_once(text: str, start: int, value: Value) -> Value:
+    """``value`` as it stands after the writer's words at ``text[:start]``: when they end with the very "at least" or "at
+    most" FI's own text begins with, FI's is left out, so the paper does not say it twice ("at least at least 67.62")."""
+    word = re.match(r"at (?:least|most) ", value.text)
+    if word and re.search(r"\b" + word.group(0).strip() + r"\s+$", text[:start], re.IGNORECASE):
+        return replace(value, text=value.text[word.end():])
+    return value
+
+
 def span_text(math: str, values: list[Value]) -> str:
     """What FI writes for the math span ``math`` whose keys ``values`` fill, in order: the math with each value bare, then
     the words that qualify any of them (:attr:`Value.after`) after the math, never inside it. When the span holds more
@@ -2538,7 +2583,7 @@ def fill_values(markdown: str, rec: Records | None, plain: Any = None, span_of: 
                 out += [text[pos:m.start()], bare(m)]
                 pos = m.end()
             continue
-        value = resolve(m.group(1), rec, *stands(text, m.start(), m.end()))
+        value = _said_once(text, m.start(), resolve(m.group(1), rec, *stands(text, m.start(), m.end())))
         values.append(value)
         # A value put straight after a formula's closing "$" ("$x=${{v:...}}") is set off by a space: "$x=$0.96" is no
         # formula to pandoc, which reads a "$" before a digit as money, and the PDF then prints the dollar signs.
@@ -2651,6 +2696,8 @@ def records_of(quest_root: Path | str, protocol: dict[str, Any] | None) -> Recor
     from . import paper_facts as _facts
 
     rec.drew = _facts._drew_record(root)
+    if rec.drew is None and (_facts._read(root, "code/study.json") or {}).get("entry") == "run_cell":
+        rec.drew = False  # FI gave the simulation a setting and no seed (the plan's study without randomness)
     # The plan's quantities no trial returned, which the analysis recorded one value for (never one FI left out); a plan in
     # the contract form names the quantities worked out from the results under ``derived``.
     planned = {str(m["id"]) for key in ("metrics", "derived")
@@ -2840,13 +2887,14 @@ def _line_key(metric: str, form: str, where: dict[str, Any], short: dict[str, st
         f"{short.get(a, a)}={_text_of(v) if not isinstance(v, Pick) else v.kind}" for a, v in where.items()) + "}}"
 
 
-def _sheet_line(rec: Records, metric: str, where: dict[str, Any], sets: frozenset[str] = frozenset(),
-                no_interval: bool = False) -> tuple[str, float | None] | None:
-    """One line of the sheet and the number it prints first (``None`` when it prints none), by which a quantity's lowest and
-    highest lines are ranked. ``no_interval``: the study holds no interval anywhere (one trial in every setting), so the mean
-    is the key offered; the key fills with the note that a pooled mean is over different settings, one run each. A mixed
-    study keeps ``:mean_ci``. A result the plan declares largest or smallest is offered with no form: FI's value of it is
-    no mean, and its key prints the same text as the ``:mean_ci`` one."""
+def _sheet_value(rec: Records, metric: str, where: dict[str, Any], sets: frozenset[str] = frozenset(),
+                 no_interval: bool = False) -> tuple[str, float | None] | None:
+    """The first part of a line of the sheet, the key and its value, and the number it prints first (``None`` when it prints
+    none), by which a quantity's lowest and highest lines are ranked (:func:`_sheet_line` gives the whole line).
+    ``no_interval``: the study holds no interval anywhere (one trial in every setting), so the mean is the key offered; the
+    key fills with the note that a pooled mean is over different settings, one run each. A mixed study keeps ``:mean_ci``.
+    A result the plan declares largest or smallest is offered with no form: FI's value of it is no mean, and its key prints
+    the same text as the ``:mean_ci`` one."""
     short = rec.aliases()
     # a value a setting sets, or one worked out from a setting's runs together, has no interval
     bare = metric in sets or no_interval or metric in rec.extremes() or metric in rec.worked_out()
@@ -2855,17 +2903,22 @@ def _sheet_line(rec: Records, metric: str, where: dict[str, Any], sets: frozense
     if shown.hit:
         return None
     first = shown.numbers[0] if shown.numbers and math.isfinite(shown.numbers[0]) else None
-    text = shown.text
-    parts = [f"{key} -> {text}"]
+    return f"- {key} -> {shown.text}", first
+
+
+def _sheet_line(rec: Records, metric: str, where: dict[str, Any], first: str, sets: frozenset[str] = frozenset()) -> str:
+    """The whole line of the sheet that begins with ``first`` (:func:`_sheet_value`): with the SD and the plan's reference
+    at that setting, where there are any. Asked only for a line the sheet shows."""
     if metric in sets:
-        return "- " + parts[0], first
+        return first
+    short, parts = rec.aliases(), [first]
     sd = resolve(_line_key(metric, "sd", where, short), rec)
     if sd.filled:
         parts.append(f"sd {_line_key(metric, 'sd', where, short)} -> {sd.text}")
     ref = resolve(_line_key(metric, "ref", where, short), rec)
     if ref.filled:
         parts.append(f"reference {_line_key(metric, 'ref', where, short)} -> {ref.text}")
-    return "- " + "; ".join(parts), first
+    return "; ".join(parts)
 
 
 def _set_by_setting_line(rec: Records, varied: list[str]) -> str:
@@ -2883,40 +2936,51 @@ def _set_by_setting_line(rec: Records, varied: list[str]) -> str:
             "{{... | ratio " + names[0] + " | range}} gives only the range.\n")
 
 
+class _Part(NamedTuple):
+    """One quantity's part of the sheet."""
+    settings: int  #: how many lines, one per setting, it has
+    full: Callable[[], list[str]]  #: those lines, headed by its name; written out only when the sheet has room for them all
+    extremes: list[str]  #: its lowest and highest line, headed
+    pooled: list[tuple[str, str]]  #: each pooled line with the axis it is a line of (``""``: pinned to the values compared in a run)
+
+
 def _metric_lines(rec: Records, metric: str, axes: dict[str, list[Any]], varied: list[str],
-                  usable: dict[str, list[Any]], sets: frozenset[str], no_interval: bool = False) -> tuple[list[str], list[str], list[tuple[str, str]]]:
-    """One quantity's part of the sheet: its line per setting (headed by its name), its lowest and highest line (headed),
-    and its pooled lines, each with the axis it is a line of (``""`` for one pinned to the values compared in a run).
+                  usable: dict[str, list[Any]], sets: frozenset[str], no_interval: bool = False) -> _Part:
+    """One quantity's part of the sheet (:class:`_Part`).
     The lowest and highest lines are those whose printed value is lowest and highest (a tie: the first in record order; a
     line that prints no number never ranks). For a result the plan declares largest or smallest, the heading says the lines
     are FI's value of it, each one candidate's own value or a bound over several, never a mean: ranked by the trials' mean,
     a setting whose picked candidate sits under its other runs would be shown as the highest."""
-    lines: list[tuple[float | None, str]] = []
+    lines: list[tuple[float | None, str, dict[str, Any]]] = []
     seen: set[str] = set()
+
+    def whole(line: tuple[float | None, str, dict[str, Any]]) -> str:
+        return _sheet_line(rec, metric, line[2], line[1], sets)
+
     for c in rec.carrying(metric):
         where = {a: v for a, v in c["cell"].items() if a in axes and a not in rec.unread}
         if not all(_addressable(v) for v in where.values()) or json.dumps(where, default=str) in seen:
             continue
         seen.add(json.dumps(where, default=str))
-        got = _sheet_line(rec, metric, where, sets, no_interval)
+        got = _sheet_value(rec, metric, where, sets, no_interval)
         if got:
-            lines.append((got[1], got[0]))
-    full = [f"{metric}:"] + [line for _, line in lines]
+            lines.append((got[1], got[0], where))
     extremes: list[str] = []
     if lines:
-        ranked = [(x, line) for x, line in lines if x is not None] or [(0.0, lines[0][1])]
+        ranked = [line for line in lines if line[0] is not None] or lines[:1]
         entry = rec.extremes().get(metric)
         heading = (f"{metric}: lowest and highest of FI's value of this declared {entry.get('kind') or 'largest'} (each line "
                    "is one candidate's own value or a bound over several candidates, not an average of them)"
                    if entry is not None else f"{metric}: lowest and highest mean")
-        extremes = [heading, min(ranked, key=lambda x: x[0])[1], max(ranked, key=lambda x: x[0])[1]]
+        ends = (ranked[0],) * 2 if len(ranked) == 1 else (min(ranked, key=lambda x: x[0]), max(ranked, key=lambda x: x[0]))
+        extremes = [heading, *(whole(line) for line in ends)]
     pooled: list[tuple[str, str]] = []
     for axis in varied:
         for value in usable[axis]:
             where = {a: (value if a == axis else Pick("all")) for a in varied}
-            got = _sheet_line(rec, metric, where, sets, no_interval)
+            got = _sheet_value(rec, metric, where, sets, no_interval)
             if got:
-                pooled.append((axis, got[0]))
+                pooled.append((axis, _sheet_line(rec, metric, where, got[0], sets)))
     if varied:
         # A pooled line over the grid's axes: an axis compared inside each run is never pooled, so where this metric's
         # cells hold more than one of its values it is pinned to each in turn (the refusal in _matching); a metric that
@@ -2928,10 +2992,11 @@ def _metric_lines(rec: Records, metric: str, axes: dict[str, list[Any]], varied:
         for a in inside:
             combos = [dict(base, **{a: v}) for base in combos for v in usable[a]]
         for pin in combos:
-            got = _sheet_line(rec, metric, {a: (pin[a] if a in pin else Pick("all")) for a in varied}, sets, no_interval)
+            where = {a: (pin[a] if a in pin else Pick("all")) for a in varied}
+            got = _sheet_value(rec, metric, where, sets, no_interval)
             if got:
-                pooled.append(("", got[0]))
-    return full, extremes, pooled
+                pooled.append(("", _sheet_line(rec, metric, where, got[0], sets)))
+    return _Part(len(lines), lambda: [f"{metric}:"] + [whole(line) for line in lines], extremes, pooled)
 
 
 def _planned(rec: Records, names: list[str]) -> list[str]:
@@ -2988,9 +3053,9 @@ def sheet(rec: Records | None, max_lines: int = SHEET_MAX_LINES, max_shown: int 
         no_interval = not _any_interval(rec)  # once per record, not per line
     planned = _planned(rec, names)
     order = planned + [m for m in names if m not in planned]
-    parts: dict[str, tuple[list[str], list[str], list[tuple[str, str]]]] = {}
+    parts: dict[str, _Part] = {}
 
-    def part(metric: str) -> tuple[list[str], list[str], list[tuple[str, str]]]:
+    def part(metric: str) -> _Part:
         if metric not in parts:
             parts[metric] = _metric_lines(rec, metric, axes, varied, usable, sets, no_interval)
         return parts[metric]
@@ -2998,8 +3063,8 @@ def sheet(rec: Records | None, max_lines: int = SHEET_MAX_LINES, max_shown: int 
     full_n = pooled_n = extremes_n = 0
     capped = False
     for i, metric in enumerate(order):
-        full, ext, pool = part(metric)
-        full_n, extremes_n = full_n + _keys(full), extremes_n + _keys(ext)
+        settings, _full, ext, pool = part(metric)
+        full_n, extremes_n = full_n + settings, extremes_n + _keys(ext)
         pooled_n += _keys(list(dict.fromkeys(line for _, line in pool)))
         # Over both limits, with every planned quantity worked out: the lines of the rest are worked out only
         # while there is room left to show them.
@@ -3015,7 +3080,7 @@ def sheet(rec: Records | None, max_lines: int = SHEET_MAX_LINES, max_shown: int 
         for metric in order:
             if min(room, ext_room) < 2:
                 break
-            ext = part(metric)[1]
+            ext = part(metric).extremes
             if ext and min(room, ext_room) >= _keys(ext):
                 body.extend(ext)
                 room, ext_room = room - _keys(ext), ext_room - _keys(ext)
@@ -3025,8 +3090,8 @@ def sheet(rec: Records | None, max_lines: int = SHEET_MAX_LINES, max_shown: int 
             for metric in group:
                 if room <= 0:
                     break
-                for axis in dict.fromkeys(a for a, _ in part(metric)[2]):
-                    queues.append([ln for a, ln in part(metric)[2] if a == axis])
+                for axis in dict.fromkeys(a for a, _ in part(metric).pooled):
+                    queues.append([ln for a, ln in part(metric).pooled if a == axis])
             while room > 0 and any(queues):
                 for q in queues:
                     if q and room > 0:
@@ -3036,12 +3101,14 @@ def sheet(rec: Records | None, max_lines: int = SHEET_MAX_LINES, max_shown: int 
                             body.append(line)
                             room -= 1
         return head + "\n" + "\n".join(body) + "\n" + _answers_block(rec) + _set_by_setting_line(rec, varied) + SHEET_GRAMMAR
-    full = [line for m in names for line in parts[m][0]]
-    pooled = list(dict.fromkeys(line for m in names for _, line in parts[m][2]))  # a line pinned to one value can also be the line of that value's own axis
-    extremes = [line for m in names for line in parts[m][1]]
-    body = full + ["Pooled (the trials of the other axes together; an sd is not pooled over settings, so a pooled line shows no SD):"] + pooled
-    if sum(1 for line in body if line.startswith("- ")) > max_lines:
-        body = ["Too many settings to list; the pooled lines and each value's extremes:"] + pooled + extremes
+    pooled = list(dict.fromkeys(line for m in names for _, line in parts[m].pooled))  # a line pinned to one value can also be the line of that value's own axis
+    if full_n + _keys(pooled) > max_lines:
+        body = (["Too many settings to list; the pooled lines and each value's extremes:"] + pooled
+                + [line for m in names for line in parts[m].extremes])
+    else:
+        body = ([line for m in names for line in parts[m].full()]
+                + ["Pooled (the trials of the other axes together; an sd is not pooled over settings, so a pooled line shows no SD):"]
+                + pooled)
     return head + "\n" + "\n".join(body) + "\n" + _answers_block(rec) + _set_by_setting_line(rec, varied) + SHEET_GRAMMAR
 
 
@@ -3128,6 +3195,18 @@ def asked_lines(rec: Records | None, asked: list[dict[str, Any]]) -> str:
             "the values, and need not repeat each number:\n" + "\n".join(lines) + "\n")
 
 
+def _once_per_run_lines(rec: Records) -> str:
+    """Which quantities are one number for each run although the run compares the values of a setting: a line for each group
+    of such settings, with how their key is written. ``""`` when there is none. Said before the sheet, which lists only some
+    keys of a study with many settings."""
+    groups: dict[tuple[str, ...], list[str]] = {}
+    for metric in rec.metrics():
+        if rec.carrying(metric):
+            groups.setdefault(tuple(rec.short(a) for a in rec.once_per_run(metric)), []).append(metric)
+    return "".join(f"One number for each run, not kept for each value of {', '.join(axes)} (in a key of one of these write "
+                   f"{', '.join(f'{a}=all' for a in axes)}): {', '.join(names)}.\n" for axes, names in groups.items() if axes)
+
+
 def writer_block(rec: Records | None, asked: list[dict[str, str]] | None = None) -> str:
     """The write prompt's "Results you can place" part: the rule in plain words, the quantities the trials recorded and the
     settings they vary, the results the topic asks for with a key for each (:func:`asked_lines`), the sheet of keys with
@@ -3147,7 +3226,7 @@ def writer_block(rec: Records | None, asked: list[dict[str, str]] | None = None)
         rules += ("\nThis study has one trial in each setting, so no interval exists: place a mean as {{v:<value> @ <where>}}, "
                   "never with :mean_ci, :ci, :pm, :sd, :sd_ci or :se.\n")
     wanted = asked_lines(rec, asked or [])
-    return rules + "\n" + head + "\n\n" + (wanted + "\n" if wanted else "") + sheet(rec, no_interval=no_interval)
+    return rules + "\n" + head + "\n" + _once_per_run_lines(rec) + "\n" + (wanted + "\n" if wanted else "") + sheet(rec, no_interval=no_interval)
 
 
 def _any_interval(rec: Records) -> bool:
@@ -3188,7 +3267,7 @@ def verify_marks(markdown: str, rec: Records | None) -> MarkCheck:
     def fix(m: re.Match[str]) -> str:
         key, shown = m.group(1), m.group(2)
         out.checked += 1
-        value = resolve(placeholder(key), rec, *stands(text, m.start(), m.end()))
+        value = _said_once(text, m.start(), resolve(placeholder(key), rec, *stands(text, m.start(), m.end())))
         if value.hit is not None:
             if shown.strip() != NOT_RECORDED:
                 out.unverified.append({"key": key, "text": shown, "why": value.hit.reason})

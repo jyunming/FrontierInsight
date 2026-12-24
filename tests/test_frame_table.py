@@ -177,7 +177,7 @@ def test_the_table_equals_trial_table_and_paper_values_on_a_recorded_raw(quest: 
     compared = 0
     for c in plain[:6]:
         for name in list(c["metrics"])[:4]:
-            found = rec.at_setting(name, c["cell"])
+            found = rec.at_all(list(c["cell"].items()), name)
             if not found or len(found) != 1:
                 continue
             try:

@@ -1972,6 +1972,14 @@ class ImproveStageMixin:
             text, again, left = _forms.apply_to_plan(path.read_text(encoding="utf-8"), fi_runs=fi_runs, precision_asks=False)
             if again:
                 path.write_text(text, encoding="utf-8")
+            brought = [r for r in left if r not in requests]
+            if brought and await self._ask_the_forms_of_added_checks(brought):
+                text, more, left = _forms.apply_to_plan(path.read_text(encoding="utf-8"), fi_runs=fi_runs,
+                                                        precision_asks=False)
+                if more:
+                    path.write_text(text, encoding="utf-8")
+                again = [*again, *more]
+                changes = _forms.describe_changes(before, self._planned_oracles())
             # A tolerance the plan, asked once, left tighter than its expected value's own digits stays as written and
             # is said so (never widened). A check the reply ADDED that is too tight was not asked about: it is asked
             # about once, then said so the same way.
@@ -1983,7 +1991,7 @@ class ImproveStageMixin:
                 self._log.warning("[oracle] still not in its kind's form after the plan was asked once: %s", r)
             self._write_plan_section(path, [
                 "",
-                *[f"- FI asked the plan to change a check: {r}" for r in requests],
+                *[f"- FI asked the plan to change a check: {r}" for r in [*requests, *brought]],
                 *(["- FI asked the plan, once, to look at what the second reader found."] if findings else []),
                 *([f"- {failed[0].upper()}{failed[1:]}; nothing was changed for it."] if failed else
                   [f"- What changed: {c}." for c in changes] or ["- The plan did not change the checks."]),
@@ -2005,6 +2013,22 @@ class ImproveStageMixin:
                 **({"expected_formula": {"asked": [f["name"] for f in formula_asks], "corrected": formulas}}
                    if formula_asks or formulas else {}),
                 **({"review": {k: v for k, v in review.items() if k != "lines"}} if review else {})}
+
+    async def _ask_the_forms_of_added_checks(self, requests: list[str]) -> bool:
+        """The reply to the ask can bring a check whose number FI cannot read or that is not in its kind's form (a check the
+        second reader proposed in words, copied into the plan), or leave one with another problem than the one it was asked
+        about. FI never asked about that problem, and a check nobody can read is never run: it is asked about once. ``requests``: what :func:`core.oracle_forms.apply_to_plan` asks of those checks.
+        Whether the plan changed."""
+        record = self._oracle_review_read()
+        if record.get("forms_added_asked"):
+            return False
+        self._oracle_review_write({**record, "forms_added_asked": requests})
+        for r in requests:
+            self._log.warning("[oracle] after the plan's answer a check is not in its kind's form, which it was not asked about; asking once: %s", r)
+        failed = await self._revise_checks_only(_forms.request(requests))
+        if failed:
+            self._log.warning("[oracle] %s", failed)
+        return not failed
 
     async def _precision_of_added_checks(self, path: Path, asked: list[str]) -> list[str]:
         """A check the reply to the ask added that is tighter than its expected value's digits was never asked about: it is

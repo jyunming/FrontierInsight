@@ -666,6 +666,37 @@ async def test_a_check_the_reply_added_is_not_told_of_when_the_second_ask_fixes_
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("fixed", [True, False])
+async def test_a_check_the_reply_added_in_words_is_asked_about_once(tmp_path: Path, fixed: bool) -> None:
+    """The second reader proposed a check, the plan copied it with its number in words, and nobody could read it: it was
+    never asked about, and never run."""
+    words = "max over t in [0, 9] of |level(t) - level(0)| / peak"
+    calls: list[int] = []
+
+    def revise(block: dict[str, Any]) -> dict[str, Any]:
+        calls.append(1)
+        oracles = list(block["protocol"]["oracles"])
+        if len(calls) == 1:
+            oracles.append({**DIGITS_CHECK, "name": "still level", "kind": "invariant", "expected": 0, "tolerance": 1e-3,
+                            "measure": words})
+        elif fixed:
+            oracles = [{**o, "measure": "largest_change"} if o["name"] == "still level" else o for o in oracles]
+        return {**block, "protocol": {**block["protocol"], "oracles": oracles}}
+
+    engine = Engine(_config(tmp_path))
+    model = _Model(DIGITS_PROTOCOL, DIGITS_REVIEW, revise=revise)
+    engine._client = model
+    await engine._node_plan({"topic": engine.config.topic, "literature": []})
+    assert len(model.revisions) == 2 and words in model.revisions[1]
+    assert "returns it under a name of its own" in model.revisions[1]
+    got = {o["name"]: o.get("measure") for o in plan.load_design(engine.quest_root)[0]["protocol"]["oracles"]}
+    assert got["still level"] == ("largest_change" if fixed else words)
+    assert ("Still not in its kind's form" in _section(engine)) is not fixed
+    await engine._node_plan({"topic": engine.config.topic, "literature": []})
+    assert len(model.revisions) == 2, "never asked again"
+
+
+@pytest.mark.asyncio
 async def test_a_resume_after_an_unanswered_ask_tells_only_of_the_checks_it_asked_about(tmp_path: Path) -> None:
     engine = Engine(_config(tmp_path))
     model = _Model(DIGITS_PROTOCOL, DIGITS_REVIEW)

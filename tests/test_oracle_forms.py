@@ -520,6 +520,14 @@ async def test_a_plan_read_at_the_old_plan_stop_shows_what_the_look_changed_befo
     assert added["oracles"] == ["power_conservation"] and added["shown"] is False and "after you read" in added["reason"].lower()
 
 
+def test_a_measure_may_round_a_number() -> None:
+    """A result that comes in steps is checked to be a whole number of them."""
+    steps = "abs(depth - 5 * round(depth / 5))"
+    assert of.problem(steps) is None
+    assert of.evaluate(steps, {"depth": 45.0}).value == 0 and of.evaluate(steps, {"depth": 47.0}).value == 2
+    assert of.evaluate("round(x, 1)", {"x": 1.26}).value == 1.3
+
+
 def test_a_formula_that_takes_nothing_from_the_simulation_is_not_a_measurement(tmp_path: Path) -> None:
     for constant in ("0", "abs(pi - pi)"):
         got = of.enforce({"oracles": [{**CONSERVATION, "expected": 0.0, "measure": constant}]})

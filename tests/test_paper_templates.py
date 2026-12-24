@@ -205,6 +205,46 @@ def test_template_can_make_its_text_area_taller(fmt: str) -> None:
     assert r"\addtolength{\footskip}{-$fi-extra-lines$\baselineskip}" in txt
 
 
+def _room_put_back(txt: str) -> str:
+    """The lines of a template that put the room of the page back after a table."""
+    start = txt.index(r"\let\FI@endlongtable")
+    return txt[start:txt.index(r"\makeatother", start)]
+
+
+@pytest.mark.parametrize("fmt", [f for f in EXPECTED_FORMATS if f != "ieee_access"])
+def test_a_table_leaves_the_page_the_room_it_has(fmt: str) -> None:
+    r"""longtable starts with ``\global\@colroom\@colht``: below a figure at the top of a page the text after the table
+    then had a whole page to fill and ran over the page number."""
+    txt = (TEMPLATE_DIR / fmt / "template.tex").read_text(encoding="utf-8")
+    assert r"\global\@colroom=\vsize" in _room_put_back(txt)
+    assert txt.index(r"\usepackage{longtable}") < txt.index(r"\let\FI@endlongtable")
+
+
+@pytest.mark.slow
+def test_the_room_of_a_page_below_a_figure_survives_a_table(tmp_path: Path) -> None:
+    import shutil
+    import subprocess
+
+    from generation._pdf_engine import find_pdf_engine
+
+    engine = find_pdf_engine(REPO_ROOT)
+    if engine is None or shutil.which("pdflatex") is None:
+        pytest.skip("needs a LaTeX engine")
+    put_back = _room_put_back((TEMPLATE_DIR / "article" / "template.tex").read_text(encoding="utf-8"))
+    said = {}
+    for name, snippet in (("plain", ""), ("ours", put_back)):
+        (tmp_path / f"{name}.tex").write_text("\n".join([
+            r"\documentclass{article}\usepackage{longtable}\makeatletter", snippet,
+            r"\newcommand{\say}{\typeout{ROOM \ifdim\@colroom=\vsize same\else other\fi}}\makeatother",
+            r"\begin{document}", r"\begin{figure}[t]\rule{1cm}{8cm}\caption{A figure.}\end{figure}", "Text.",
+            r"\begin{longtable}{ll}a & b\\ c & d\\\end{longtable}", r"\say", r"\end{document}"]), encoding="utf-8")
+        subprocess.run(["pdflatex", "-interaction=batchmode", f"{name}.tex"], cwd=tmp_path, capture_output=True, timeout=300)
+        log = (tmp_path / f"{name}.log").read_text(encoding="utf-8", errors="replace")
+        said[name] = re.findall(r"^ROOM (\w+)", log, re.M)
+    assert said["ours"] == ["same"], said
+    assert said["plain"] in (["other"], ["same"]), said  # a later longtable may mend it itself
+
+
 @pytest.mark.slow
 def test_a_two_column_paper_with_a_short_and_a_tall_table_compiles_whole(tmp_path: Path) -> None:
     """A short table becomes a column float; one taller than a column gets
