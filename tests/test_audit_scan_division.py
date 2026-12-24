@@ -150,7 +150,19 @@ def test_known_positive_nothing_is_filled_that_the_plan_did_not_say() -> None:
     assert plan.parts_at_the_value_they_had(old, added) == (PARTS, [])
     silent = [PARTS[0], {"name": "p2", "vary": ["gamma"], "hold": {"beta": 1}}]  # alpha had three values in the plan
     kept, why, refused = plan.audit_scan_division(old, {"grid": {**ONE, "alpha": [1, 2, 3, 4]}, "sub_studies": silent})
-    assert why is not None and "`alpha`" in why and refused == ["grid", "sub_studies"] and kept == old
+    assert why is not None and "`alpha`" in why and refused == ["sub_studies"], "the added value stands with the plan's parts"
+    assert kept == {"grid": {**ONE, "alpha": [1, 2, 3, 4]}, "sub_studies": PARTS}
+
+
+def test_values_the_audit_adds_are_not_lost_with_parts_that_cannot_be_read() -> None:
+    old = {"grid": OLD["grid"], "sub_studies": PARTS}
+    unread = [PARTS[0], {"name": "p2", "vary": ["gamma"]}]  # its other settings are not said
+    kept, why, refused = plan.audit_scan_division(old, {"grid": {**OLD["grid"], "alpha": [1, 1.5, 2, 3]}, "sub_studies": unread})
+    assert kept["grid"]["alpha"] == [1, 1.5, 2, 3] and kept["sub_studies"] == PARTS and refused == ["sub_studies"]
+    assert why is not None and "with the settings the audit wrote" in why
+    # known positive: a setting with fewer values may have lost what the unread part ran: neither is taken
+    kept, _why, refused = plan.audit_scan_division(old, {"grid": {**OLD["grid"], "alpha": [1, 2]}, "sub_studies": unread})
+    assert kept == old and refused == ["grid", "sub_studies"]
 
 
 # -- the same for a search's scan (the block's own grid and sub_studies) ------------------------------------------------

@@ -1894,7 +1894,13 @@ class CodeStageMixin:
         if isinstance(amended, dict):
             amended, kept_checks = self._keep_what_the_results_are_judged_by(design, amended)
         if isinstance(amended, dict) and _receipts.design_core(amended) != _receipts.design_core(design):
-            first = next((o.get("objection") if isinstance(o, dict) else o for o in objections or [] if o), "")
+            # The objection named is one whose change is in the design: the first of the list may be one FI could not apply.
+            def met(o: Any) -> bool:
+                asked = _audit_open.proposals([o])
+                return not asked or any(_audit_open.holds(amended, p["path"], p["value"])
+                                        and not _audit_open.holds(design, p["path"], p["value"]) for p in asked)
+
+            first = next((o.get("objection") if isinstance(o, dict) else o for o in objections or [] if o and met(o)), "")
             written = self._write_audited_design_to_plan(
                 amended, "the methodology audit objected to the design before anything ran; FI changed the design: "
                          + str(first)[:200])

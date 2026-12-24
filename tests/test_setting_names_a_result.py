@@ -35,6 +35,17 @@ def test_real_levels_and_method_names_are_not_refused() -> None:
     assert fixed["in_each_run"] == {"solver": ["direct", "iterative"], "load": [1, 2, 3]}
 
 
+def test_the_label_of_a_setting_is_not_a_result() -> None:
+    """The plan labels its settings beside its results. A part of the study called like a labelled setting (``fan`` here) made
+    FI refuse the whole list of settings, and the short answer that replaced it had lost values the study was asked to run."""
+    grid = {"part": ["plain", "fan"], "fan": ["off", "on"], "gap": [1, 1.5, 2]}
+    fixed, why = plan.normalize_protocol({**OUTPUTS, "grid": grid, "labels": {"fan": "Fan", "gap": "Gap (mm)"}})
+    assert why is None and fixed is not None and fixed["grid"] == grid
+    # known positive: a labelled name that is no setting is still the plan's own result
+    fixed, why = plan.normalize_protocol({**OUTPUTS, "grid": grid, "labels": {"plain": "Plain reading"}})
+    assert fixed is None and "a labelled quantity" in (why or "")
+
+
 def test_a_repaired_plan_names_the_refusal_and_asks_for_the_part() -> None:
     fixed, notes = plan.repair_protocol({**OUTPUTS, "in_each_run": {"readings": ["base_temperature", "other"]}})
     assert fixed is not None and "in_each_run" not in fixed
