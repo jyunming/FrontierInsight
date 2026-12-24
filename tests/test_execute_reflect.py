@@ -218,11 +218,11 @@ async def test_reflect_handles_unparseable_llm_output(tmp_path: Path) -> None:
 
 @pytest.mark.asyncio
 async def test_one_answer_that_cannot_be_read_does_not_end_the_repairs(tmp_path: Path) -> None:
-    """A model gave its fix as an object of functions; the study was stopped with two repairs left."""
+    """A model gave its fix in a form FI cannot read; the study was stopped with two repairs left."""
     eng = Engine(_mk_cfg(tmp_path))
     eng.quest_root.mkdir(parents=True, exist_ok=True)
     fix = "def f():\n    return 2\n"
-    chat_mock = AsyncMock(side_effect=[json.dumps({"functions": {"f": fix}, "patch_summary": "f gives 2"}),
+    chat_mock = AsyncMock(side_effect=[json.dumps({"functions": {"f": 2}, "patch_summary": "f gives 2"}),
                                        json.dumps({"functions": fix, "patch_summary": "f gives 2"})])
     eng._client = type("Stub", (), {"chat": chat_mock})()
     state = {"exec_result": {"returncode": 1, "stdout_tail": "", "stderr_tail": "boom"}, "result_json": None,

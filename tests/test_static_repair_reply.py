@@ -223,3 +223,22 @@ def test_the_format_object_itself_is_blanked_too() -> None:
                  fence + "json\n" + json.dumps({"functions": fn, "code": code}) + "\n" + fence):
         got = _repair_reply_json(echo, node="t")
         assert got.get("functions") == "" and got.get("code") == ""
+
+
+def test_an_empty_list_where_a_text_belongs_leaves_the_rest_of_the_fix_standing() -> None:
+    """A model put its fix in a file of the package and wrote `functions` as an empty list: the whole fix was thrown away."""
+    from core.engine import _repair_reply_json
+    fix = {"package_files": {"mill/model.py": "def f():\n    return 2\n"}, "patch_summary": "f"}
+    for empty in ([], {}):
+        got = _repair_reply_json("```json\n" + json.dumps({"functions": empty, "code": "", **fix}) + "\n```", node="t")
+        assert got["package_files"] == fix["package_files"] and got["functions"] == ""
+        assert _repair_reply_json(PROSE + json.dumps({"functions": empty, **fix}), node="t")["package_files"] == fix["package_files"]
+
+
+def test_functions_given_one_by_one_are_read_as_one_text() -> None:
+    from core.engine import _repair_reply_json
+    f, g = "def f():\n    return 2\n", "def g():\n    return 3\n"
+    for given in ([f, g], {"f": f, "g": g}):
+        assert _repair_reply_json(json.dumps({"functions": given}), node="t")["functions"] == f.strip() + "\n\n\n" + g.strip()
+    assert _repair_reply_json(json.dumps({"functions": [f, 3]}), node="t") == {}
+    assert _repair_reply_json(json.dumps({"functions": {"f": "gives 2"}}), node="t") == {}

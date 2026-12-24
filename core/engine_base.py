@@ -6425,6 +6425,18 @@ def _repair_template_values() -> set[str]:
     return {m.group(1).strip() for m in re.finditer(r'^\s*"(?:functions|code)":\s*"(<.*>)",?\s*$', text, re.MULTILINE)}
 
 
+def _source_given(value: Any) -> Any:
+    """``functions`` or ``code`` of a repair reply as the one text it stands for: an empty list or object is a field left
+    out, and a list of functions (or an object of them by name), each its own source, is those sources one after another.
+    Anything else is returned as it is."""
+    if not isinstance(value, (list, dict)):
+        return value
+    parts = list(value.values()) if isinstance(value, dict) else value
+    if all(isinstance(p, str) and re.search(r"^\s*(?:async\s+)?(?:def|class)\s", p, re.M) for p in parts):
+        return "\n\n\n".join(p.strip("\n") for p in parts)
+    return value
+
+
 def _repair_reply_json(text: str, *, node: str) -> dict[str, Any]:
     """The JSON object of a repair's reply, or ``{}`` when the reply holds none. A reply that is the object (bare or in one
     fence) is read as it is. A reply that opens with a sentence of the model's own ("I have not run this ...") is read from
@@ -6445,11 +6457,14 @@ def _repair_reply_json(text: str, *, node: str) -> dict[str, Any]:
             out["give_up_reason"] = "; ".join(x.strip() for x in listed if x.strip())
         return out
 
+    def one_text(o: dict[str, Any]) -> dict[str, Any]:
+        return {k: _source_given(v) if k in ("functions", "code") else v for k, v in o.items()}
+
     if _strip_outer_fence(text).lstrip().startswith("{"):
-        parsed = _parse_json_lenient(text, node=node) or {}
+        parsed = one_text(_parse_json_lenient(text, node=node) or {})
         return blanked(parsed) if all(isinstance(parsed.get(k), str) or parsed.get(k) is None for k in ("functions", "code")) else {}
     prose = _CODE_FENCE_RE.sub(lambda m: m.group(0) if m.group(1).lower() in ("", "json") else "\n", text or "")
-    found = [o for o in _top_level_json_objects(prose) if any(k in o for k in _REPAIR_REPLY_KEYS)]
+    found = [one_text(o) for o in _top_level_json_objects(prose) if any(k in o for k in _REPAIR_REPLY_KEYS)]
 
     def carries_fix(o: dict[str, Any]) -> bool:
         return any(isinstance(o.get(k), str) and o[k].strip() for k in ("functions", "code")) or any(
