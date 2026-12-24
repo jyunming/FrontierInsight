@@ -60,8 +60,8 @@ def _replace(judged: list[dict[str, Any]], name: str, **changes: Any) -> list[di
 
 
 LEAD = "Before the main run, FI checked the code against 4 known answers the plan gives: 4 met."
-OTHERS = "The other 2 checks of the code were met as well."
-CLOSING = "The study was given no published value for its other results."
+OTHERS = "The other 2 checks of the code were met as well; the table of the checks gives the number of each."
+CLOSING = "The study was given no published value for its other results: they are its own, not reproductions of a source."
 
 
 # ---- 1, 2: a met value and a met limit, the lead unchanged, the rest listed as today ---------------------------------
@@ -78,6 +78,19 @@ def test_a_met_value_reads_reproduced_and_a_met_limit_reads_at_or_above_it(tmp_p
         OTHERS,
         CLOSING]
     assert "reproduced" not in out[1].split("; ")[1], "a limit is never 'reproduced'"
+
+
+def test_the_checks_a_sentence_only_counts_are_listed_in_a_table_with_their_numbers(tmp_path: Path) -> None:
+    """A paper said "the other 13 checks of the code were met as well": which properties, and how closely, was nowhere."""
+    judged = _replace(_judged(), "mesh symmetry", value=4.743240441381678e-16)
+    table = pf.checks_table(_quest(tmp_path / "a", judged)).splitlines()
+    assert table[0].startswith("**Table {n}.** Checks of the code") and len(table) == 4 + 4
+    assert f"| {DEFLECTION} | 3.62 | 3.6 | 0.1 | met |" in table
+    assert r"| mesh symmetry | $4.7\times 10^{-16}$ | 0 | $1\times 10^{-9}$ | met |" in table
+    # every number is in the sentences already: no table
+    assert pf.checks_table(_quest(tmp_path / "b", _replace(_judged(), "mesh symmetry", value=0.4, passed_by_engine=False))) == ""
+    assert pf.checks_table(_quest(tmp_path / "c", commissioned=False)) == ""
+    assert pf.checks_table(tmp_path / "nothing") == ""
 
 
 # ---- 3: the judged number decides, never the plan's words -------------------------------------------------------------

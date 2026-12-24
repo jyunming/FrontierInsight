@@ -44,6 +44,7 @@ from . import in_run as _in_run
 from . import optimise_search as _optimise_search
 from . import oracle_forms as _forms
 from . import plan as _plan
+from . import refinement_check as _refine
 from . import run_estimate as _estimate
 from . import same_option as _same_option
 from .result_checks import TYPED_RECORD
@@ -217,6 +218,8 @@ WRITING_RESERVE_S = 600.0
 #: How many times a commissioned study that does not fit is given back to the plan to be made smaller
 #: (:meth:`RunChecksMixin._resize_commissioned`): once, and once more with FI's timing of the first answer (each may be asked again when its answer is refused).
 MAX_RESIZES = 2
+#: How many times a numerical setting is made finer before the run (:meth:`RunChecksMixin._finer_first`).
+MAX_FINER_STEPS = 3
 #: The most model calls all the re-sizes of one commissioned study make (each ask may be asked once more with FI's
 #: reason while calls are left), counted in :data:`RESIZE_CALLS_FILE` so that a resume does not ask again.
 MAX_RESIZE_CALLS = 3
@@ -459,7 +462,8 @@ _ANALYSIS_DROP_BULLETS = ("- Save figures to", "- Save the tables and arrays", "
 _ANALYSIS_SWAPS = (
     ("- **Figure styling is automatic",
      "- **Figure styling is automatic - don't fight it.** FI applies a house style to every figure. Do NOT call "
-     "`plt.style.use(...)`, touch `rcParams`/`rcdefaults()`, call `seaborn.set_*`, or hard-code colors/colormaps. Make a figure "
+     "`plt.style.use(...)`, touch `rcParams`/`rcdefaults()`, call `seaborn.set_*`, or hard-code colors/colormaps, and never name a "
+     "color in a label, title or note (the color you asked for is not the one drawn). Make a figure "
      "read well instead: label every axis in words with its unit (the plan's `label` for the quantity when `protocol.labels` or "
      "the metric gives one), never with a variable name from the code, give it a short descriptive title, prefer direct series "
      "labels over a boxed legend, and annotate the single number that matters. A figure with several panels draws one on each "
@@ -1954,7 +1958,11 @@ class RunChecksMixin:
             return True
 
         # A study without a commission keeps its three rounds; each re-size of a commissioned one adds the round that times it.
-        for _round in range(3 + (MAX_RESIZES if commissioned else 0)):
+        # A study made finer is timed again, and once more when it is put back.
+        finer_before: dict[str, Any] | None = _refine.before_the_change(self.quest_root)  # type: ignore[attr-defined]
+        if finer_before and _refine.being_put_back(self.quest_root) and self._put_back(finer_before):  # type: ignore[attr-defined]
+            finer_before = None
+        for _round in range(5 + (MAX_RESIZES if commissioned else 0)):
             if _round:
                 hard_s = self._time_left_s()
                 by_topic = topic_s is not None and topic_s < hard_s
@@ -2037,10 +2045,11 @@ class RunChecksMixin:
             if at_once > 1 and _estimate.known_too_long(est, limit_s):
                 if slowdown is None:
                     slowdown = await self._slowdown_at_once(runner, python, env, probes, runs, thresholds, inside,
-                                                            at_once, budget_s)
-                if slowdown is not None:
+                                                            at_once, budget_s, at_least=est.at_least)
+                if slowdown is not None or est.at_least:
+                    # Not measured, and only a lower bound: the least the run can take is with no setting slowing another.
                     est = _estimate.with_once(_estimate.estimate(grid, runs, runner.deterministic, probes, at_once=at_once,
-                                                                 slowdown=slowdown), once_seen)
+                                                                 slowdown=slowdown or 1.0), once_seen)
             # The timings are kept term by term (core/cost_model.py), not only their total; nothing reads them back yet.
             _cost_model.keep_measured(self.quest_root, probes=probes, est=est, slowdown=slowdown, limit_s=limit_s, key=key)  # type: ignore[attr-defined]
             if commissioned and _estimate.known_too_long(est, limit_s):
@@ -2086,7 +2095,17 @@ class RunChecksMixin:
             # More settings than FI lists: the whole grid is never built. The settings the time allowed can reach are planned,
             # spread over the plan's values, and run up to the limit (a study that fits would still be cut at what FI lists).
             oversized = _optimise_search.grid_size(grid) > _optimise_search.MAX_LISTED_SETTINGS
+            if finer_before and _estimate.known_too_long(est, limit_s, timed_again=True):
+                # Timed at the finer values it does not fit after all: the plan's own values stand, nothing else is cut for it.
+                self._log.warning("[execute] at the finer numerical settings the study would not fit its time; the plan's own values stay")  # type: ignore[attr-defined]
+                back = self._put_back(finer_before)
+                finer_before = None
+                if back:
+                    continue
             if not oversized and not _estimate.known_too_long(est, limit_s, timed_again=cut_done):
+                if (before := await self._finer_first(state, runner, python, env, probes, est, limit_s, budget_s, inside, thresholds)):
+                    finer_before = before
+                    continue
                 if _estimate.known_too_long(est, limit_s):
                     line += (" (timed again with the fewer runs; without FI's margin of one half it is "
                              f"{_estimate.plain_duration(est.seconds)}, within the limit)")
@@ -2265,11 +2284,13 @@ class RunChecksMixin:
 
     async def _slowdown_at_once(self, runner: Any, python: Any, env: Any, probes: list[Any], runs: int,
                                 thresholds: dict[str, Any], inside: Any, at_once: int, budget_s: float,
-                                deterministic: bool | None = None) -> float | None:
+                                deterministic: bool | None = None, at_least: bool = False) -> float | None:
         """How many times slower a setting runs when ``at_once`` run at the same time on this machine
         (:func:`core.run_estimate.slowdown_at_once`), or ``None`` when it could not be measured in the time left for timing;
-        then the estimate counts the settings one after another, as before. It is measured on the costliest timed setting
-        that finished and can be timed again in the time left: the costly settings are most of the run, and running beside
+        then the estimate counts the settings one after another, or, when the estimate is only a lower bound (``at_least``: a
+        timed setting did not finish, or a part was not timed), as if they did not slow each other: a lower bound may say a
+        study is too long only when the least the run can take is over the limit. It is measured on the costliest timed
+        setting that finished and can be timed again in the time left: the costly settings are most of the run, and running beside
         others slows them the most (a short setting is mostly its process start, which hardly slows)."""
         left = budget_s - self._pilot_spent
 
@@ -2279,6 +2300,8 @@ class RunChecksMixin:
                 return min(p.seconds, (p.fixed_s or 0.0) + p.timed_trials * p.per_trial_s)
             return p.seconds
 
+        counted = ("as if they did not slow each other, the least the run can take" if at_least
+                   else "one after another")
         finished = [p for p in probes if not p.at_least and p.seconds > 0]
         # Alone once, then beside the others: at worst as slow as all of them one after another.
         fits = [p for p in finished if left >= timing_of(p) * (1 + at_once) + 10]
@@ -2286,7 +2309,7 @@ class RunChecksMixin:
         if base is None:
             why = "no timed setting finished" if not finished else "no time was left for it"
             self._log.info("[execute] FI did not measure how much slower settings run at the same time (%s); the "  # type: ignore[attr-defined]
-                           "estimate counts them one after another", why)
+                           "estimate counts them %s", why, counted)
             return None
         timing = timing_of(base)
         started = time.monotonic()
@@ -2298,7 +2321,7 @@ class RunChecksMixin:
         self._pilot_spent += time.monotonic() - started
         if factor is None:
             self._log.info("[execute] FI could not measure how much slower settings run at the same time (%s); the "  # type: ignore[attr-defined]
-                           "estimate counts them one after another", why or "no reason given")
+                           "estimate counts them %s", why or "no reason given", counted)
             return None
         self._log.info("[execute] with %d settings running at the same time, each took %.1f times as long as alone (timed "  # type: ignore[attr-defined]
                        "on a setting that took %s alone)", at_once, factor, _estimate.plain_duration(timing))
@@ -2551,16 +2574,22 @@ class RunChecksMixin:
                     spent = time.monotonic() - timing_started
                     slowdown = await self._slowdown_at_once(runner, python, env, probes, runs, thresholds or {},
                                                             inside or None, at_once, max(0.0, budget_s - spent),
-                                                            deterministic=deterministic)
-                    if slowdown is not None:
-                        est = _estimate.estimate(grid, runs, deterministic, probes, at_once=at_once, slowdown=slowdown)
+                                                            deterministic=deterministic, at_least=est.at_least)
+                    if slowdown is not None or est.at_least:  # not measured: the least the scan can take
+                        est = _estimate.estimate(grid, runs, deterministic, probes, at_once=at_once,
+                                                 slowdown=slowdown or 1.0)
         if probes:
             _cost_model.keep_measured(self.quest_root, probes=probes, est=est, slowdown=slowdown, at_once=at_once,  # type: ignore[attr-defined]
                                       limit_s=limit_s, plan={"scan": scan}, scan_s=est.seconds if est is not None else None,
                                       design=_cost_model.design_key(block, runner.simulate))
         limit_s = min(limit_s, self._time_left_s())  # the timing spent the step's time too
-        if per_setting is not None and (est is None or per_setting * scan > est.seconds):
-            est = _estimate.Estimate(seconds=per_setting * scan, at_least=False, complete=True, cells=scan, trials=scan * runs)
+        if per_setting is not None and (est is None or per_setting * scan > (est.work_seconds or est.seconds)):
+            # The plan claims more than FI timed: its claim counts, with as many settings at once as the timing was counted at.
+            n, slower = (est.at_once, est.slowdown) if est is not None else (1, 1.0)
+            claim_s = per_setting * scan
+            est = _estimate.Estimate(seconds=max(claim_s * slower / n, per_setting * slower) if n > 1 else claim_s,
+                                     at_least=est is not None and est.at_least and n > 1, complete=True, cells=scan,
+                                     trials=scan * runs, at_once=n, slowdown=slower, work_seconds=claim_s)
         if est is None:
             return None
         scan_alone = est.seconds  # the coarse scan's own seconds, before the search and the check are added to it
@@ -3168,6 +3197,105 @@ class RunChecksMixin:
             "[execute] the plan runs %s per setting and also says it needs at least %s; FI runs %s per setting (the plan's own "
             "minimum) and times that", int(runs or 1), raised, raised)
         return raised
+
+    def _set_protocol(self, protocol: dict[str, Any], note: str) -> bool:
+        """``protocol``'s parts written into plan.md as a version of the engine, for the run, its freeze and its record."""
+        path = _plan.plan_path(self.quest_root)  # type: ignore[attr-defined]
+        try:
+            text = path.read_text(encoding="utf-8")
+            edited = _plan.edit_design_block(text, lambda d: {**d, "protocol": {**(d.get("protocol") or {}), **protocol}})
+            if edited is None or _plan.parse(edited).design is None:
+                return False
+            edited = _plan.refresh_model_section(edited)
+            _plan.note_edit(self.quest_root, text)  # type: ignore[attr-defined]
+            path.write_text(edited, encoding="utf-8")
+            _plan.record_version(self.quest_root, edited, by="engine", note=note)  # type: ignore[attr-defined]
+        except OSError as e:
+            self._log.warning("[execute] FI could not change plan.md: %r", e)  # type: ignore[attr-defined]
+            return False
+        self._sized_protocol = {**(getattr(self, "_sized_protocol", None) or {}), **protocol}
+        return True
+
+    def _put_back(self, before: dict[str, Any]) -> bool:
+        """The plan's own numerical settings back in the plan. The record first, so a stop in between never leaves the paper
+        saying a change the plan no longer has; it keeps ``before`` until the plan is written, so a resume finishes this."""
+        record_path = self.quest_root / _refine.FIRST_RECORD  # type: ignore[attr-defined]
+        was = record_path.read_text(encoding="utf-8")
+        record_path.write_text(json.dumps({"moved": {}, "before": before}, default=str), encoding="utf-8")
+        if not self._set_protocol(before, "the plan's numerical settings put back: the finer ones did not fit the time"):
+            record_path.write_text(was, encoding="utf-8")  # the plan could not be put back: the study is still the finer one
+            return False
+        record_path.write_text(json.dumps({"moved": {}}), encoding="utf-8")
+        return True
+
+    async def _finer_first(self, state: Any, runner: Any, python: Any, env: Any, probes: list[_estimate.Probe],
+                           est: _estimate.Estimate, limit_s: float, budget_s: float, inside: Any,
+                           thresholds: Any) -> dict[str, Any] | None:
+        """Before a study that fits its time runs: the settings FI just timed are run again at the next finer value of each
+        numerical setting (core/refinement_check.py). One whose results still move is set to that value, and looked at again
+        from there, while the study at the finer value fits the time by the cost measured on those settings. The plan's
+        parts as they were before the change, or ``None`` when nothing was changed. Looked at once for a study. A simulation
+        with random numbers is left to the check after the run: from a few trials, noise reads as a result that moves (on a
+        stored study it made one setting four times as long, which the check after the run did not bear out)."""
+        record_path = self.quest_root / _refine.FIRST_RECORD  # type: ignore[attr-defined]
+        plan = self._protocol_block(state) or {}  # type: ignore[attr-defined]
+        items = _refine.one_value(plan)
+        if record_path.is_file() or not items or not runner.deterministic:
+            return None
+        measured = [{"cell": p.cell, "metrics": {n: {"values": [t.get(n) for t in p.trials]} for t0 in p.trials[:1] for n in t0}}
+                    for p in probes if p.trials and not p.at_least]
+        names = self._headline_result_names(state, plan)  # type: ignore[attr-defined]
+        now, pending, cost, ran = {n: items[n]["search"] for n in items}, dict(items), 1.0, 0
+        moved: dict[str, Any] = {}
+        started = time.monotonic()
+        spare_s = min(max(60.0, budget_s), max(0.0, limit_s - est.seconds * _estimate.SAFETY) / 2)
+        try:
+            for _step in range(MAX_FINER_STEPS):
+                left_s = spare_s - (time.monotonic() - started)
+                levels = {n: {**item, "search": now[n], "check": [finer]} for n, item in pending.items()
+                          if (finer := _refine.next_finer(item, now[n])) is not None}
+                if not levels or left_s < 30:
+                    break
+                found = await self._await_with_heartbeat(_refine.run(  # type: ignore[attr-defined]
+                    self.executor, python, self.quest_root, {**plan, "numerical_settings": levels},  # type: ignore[attr-defined]
+                    deterministic=runner.deterministic, timeout_s=int(left_s), env=env, thresholds=thresholds or {},
+                    in_each_run=inside, names=names, at_once=self._settings_at_once(),  # type: ignore[attr-defined]
+                    measured=[{**m, "cell": {**m["cell"], **now}} for m in measured]),
+                    label="trying the study's numerical settings at finer values")
+                pending = {}
+                for n, got in found["settings"].items():
+                    ran = max(ran, int(got.get("settings_run") or 0))
+                    seconds = got.get("seconds") or []
+                    if got.get("verdict") != "not_converged" or len(seconds) != 2 or got.get("not_run"):
+                        continue
+                    more = max(1.0, seconds[1] / seconds[0]) if seconds[0] > 0 else 1.0
+                    if est.seconds * cost * more * _estimate.SAFETY > limit_s - (time.monotonic() - started):
+                        self._log.info("[execute] results still move at a finer %s, but the study would not fit its time there", n)  # type: ignore[attr-defined]
+                        continue
+                    cost *= more
+                    now[n] = levels[n]["check"][0]
+                    moved[n] = {"from": items[n]["search"], "to": now[n], "worst": got.get("worst")}
+                    pending[n] = items[n]
+        except Exception as e:  # noqa: BLE001 -- the plan's own values stand; the check after the run still judges them
+            self._log.warning("[execute] the study's numerical settings could not be tried at finer values: %r", e)  # type: ignore[attr-defined]
+            return None
+        finally:
+            self._pilot_spent += time.monotonic() - started
+        finer = _refine.with_values(plan, {n: m["to"] for n, m in moved.items()}) if moved else plan
+        changed = {k: v for k, v in finer.items() if v != plan.get(k)}
+        if changed and not self._set_protocol(changed, "finer numerical settings, set by FI: results still moved at the plan's"):
+            return None
+        before = {k: plan[k] for k in changed}
+        record_path.parent.mkdir(parents=True, exist_ok=True)
+        record_path.write_text(json.dumps({"moved": moved, "settings_run": ran, "before": before}, default=str), encoding="utf-8")
+        if not changed:
+            self._log.info("[execute] the study's numerical settings are fine enough on the settings tried, or no finer one fits")  # type: ignore[attr-defined]
+            return None
+        said = ", ".join(f"{n} {m['from']:g} -> {m['to']:g}" for n, m in moved.items())
+        self._log.warning("[execute] results still moved at the plan's numerical settings, so the study runs finer: %s", said)  # type: ignore[attr-defined]
+        print(f"[FI] Results still moved at the plan's numerical settings, so the study runs finer: {said}")
+        self._pilot_spent = 0.0  # the finer study is timed as a new one, with the timing's own allowance
+        return before
 
     def _lower_the_runs(self, state: Any, runs: int, fit: _estimate.Fit, est: _estimate.Estimate, limit_s: float,
                         grid: dict[str, list[Any]], protocol: dict[str, Any], *, topic: bool = False,

@@ -1136,6 +1136,16 @@ def test_where_a_largest_is_and_a_single_candidate_read_as_before() -> None:
         "0.5771 to 0.5921 (at least, in each setting)")
 
 
+def test_a_value_of_a_study_without_randomness_has_a_numerical_error_not_a_confidence_interval() -> None:
+    rec = _materials_records()
+    key = "{{v:peak_yield @ temperature=300, material=A}}"
+    assert "95% CI" in pv.resolve(key, rec).text  # not known, or drawn: as before
+    rec.drew = True
+    assert "95% CI" in pv.resolve(key, rec).text
+    rec.drew = False
+    assert pv.resolve(key, rec).text == "0.5000 (0.4922 to 0.5078 with its numerical error)"
+
+
 def test_a_point_given_by_a_candidate_elsewhere_too_names_no_place() -> None:
     # equal at the four significant figures printed: no place is named
     cells = [{"cell": {"temperature": t}, "key": f"temperature={t}",

@@ -946,10 +946,16 @@ async def test_a_scan_evaluation_cut_at_its_allowance_is_timed_again_before_the_
 
 
 @pytest.mark.asyncio
-async def test_a_scan_run_several_settings_at_once_is_counted_at_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("claimed", [None, 3.1])
+async def test_a_scan_run_several_settings_at_once_is_counted_at_once(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, claimed: float | None) -> None:
     """A scan whose settings one after another would take far longer than allowed, run 8 at a time (each 1.2 times slower
-    beside the others), fits: a real scan was stopped as too long when it was counted one after another."""
+    beside the others), fits: a real scan was stopped as too long when it was counted one after another. The same when the
+    plan claims a little more time per setting than FI timed: its claim was counted one setting after another."""
     block = copy.deepcopy(_SCAN_BLOCK)
+    block["evaluation_budget"].pop("seconds_per_evaluation", None)
+    if claimed:
+        block["evaluation_budget"]["seconds_per_evaluation"] = claimed / int(block.get("runs_per_evaluation") or 1)
     block["grid"] = dict(_MID_GRID)
     eng, runner = await _search_engine(tmp_path, block)
     # 4 h: the scan, then (after the search) every scan setting run again at the best design, each about 1.5 h at once
@@ -1118,6 +1124,39 @@ async def test_the_slowdown_is_measured_on_the_costliest_setting_that_finished_a
     timed.clear()
     assert await eng._slowdown_at_once(runner, sys.executable, None, probes[2:3], 40, {}, None, 4, 300.0) is None
     assert timed == [] and "no timed setting finished" in _log(eng)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("limit_s, too_long", [(60, False), (20, True)])
+async def test_a_lower_bound_is_too_long_only_when_the_run_side_by_side_is(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, limit_s: int, too_long: bool) -> None:
+    """No timed setting finished, so how much settings slow each other could not be measured. The study was then counted one
+    setting after another (12 settings of at least 10 s, with the margin 180 s) and called too long for 60 s, though six run at
+    the same time and the least it can take is 30 s. Over 20 s it is too long whatever they do to each other."""
+    eng, model, runner, ex = await _sizing(tmp_path, timeout_s=limit_s, grid={"n": [1, 2, 4], "m": [1, 2, 3, 4]})
+    runner.at_once = 6
+
+    async def unfinished(*a: Any, **k: Any) -> Any:
+        return [run_estimate.Probe(None, None, {"n": 2, "m": 2}, 10.0, at_least=True)], ""
+
+    async def no_gate(*a: Any, **k: Any) -> None:
+        return None
+
+    judged: list[Any] = []
+
+    async def speed(state: Any, runner: Any, python: Any, env: Any, grid: Any, runs: Any, thresholds: Any, inside: Any,
+                    est: Any, limit: float, **k: Any) -> None:
+        judged.append(run_estimate.known_too_long(est, limit))
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(run_estimate, "measure", unfinished)
+    monkeypatch.setattr(eng, "_pilot_gate", no_gate)
+    monkeypatch.setattr(eng, "_speed_up_if_long", speed)
+    runner.deterministic = True
+    with pytest.raises(asyncio.CancelledError):
+        await eng._size_the_run({"iteration": 0}, runner, sys.executable, None)
+    assert judged == [too_long]
+    assert "counts them as if they did not slow each other, the least the run can take" in _log(eng)
 
 
 def test_a_study_too_long_names_what_a_new_value_pays_once_apart_from_each_setting() -> None:

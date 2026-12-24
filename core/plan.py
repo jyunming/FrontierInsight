@@ -325,6 +325,18 @@ def _grid_values(axis: Any, values: Any, part: str = "grid") -> tuple[list[Any] 
     return None, f"{where} must be a non-empty list of numbers, of names (text), or of tuples (lists of numbers)"
 
 
+def _few_words(text: str, limit: int = 240) -> str:
+    """The plan's words on one line, at most ``limit`` characters, ended where a clause ends: they are printed under a table of
+    the paper, where words cut in the middle ("runs inside a r") read as broken. No clause that ends in the first third, nor at a
+    colon, is taken for the whole: what comes after it may say the opposite."""
+    said = " ".join(text.split())
+    if len(said) <= limit:
+        return said
+    head = said[:limit]
+    ends = [m.start() for m in re.finditer(r"[.;,](?= )| \(", head)]
+    return (head[:ends[-1]] if ends and ends[-1] >= limit // 3 else head.rsplit(" ", 1)[0]).rstrip(" ,;:.")
+
+
 def _read_sub_study(number: int, sub: dict[str, Any], grid: dict[str, Any], inside: dict[str, Any]) -> tuple[dict[str, Any] | None, str | None]:
     """``(the entry, None)`` or ``(None, why)`` for ONE entry of ``protocol.sub_studies`` read on its own: its ``vary`` and
     ``hold`` against the grid. Whether the entries together run every value of every setting is not asked here
@@ -351,7 +363,7 @@ def _read_sub_study(number: int, sub: dict[str, Any], grid: dict[str, Any], insi
     loose = sub.get("not_set")
     if loose not in (None, {}, []) and (not isinstance(loose, dict) or not all(isinstance(w, str) and w.strip() for w in loose.values())):
         return None, f"{here}: `not_set` must map a setting of `protocol.grid` to a few words on what it is in this part"
-    not_set = {str(a).strip(): " ".join(w.split())[:120] for a, w in (loose or {}).items()}
+    not_set = {str(a).strip(): _few_words(w) for a, w in (loose or {}).items()}
     for axis in not_set:
         if axis not in grid:
             return None, f"{here} names `{axis}` in `not_set`, which is not a setting of `protocol.grid`"

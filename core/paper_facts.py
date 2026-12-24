@@ -1784,10 +1784,54 @@ def checks_sentences(quest_root: Path | str) -> list[str]:
            f"{'published value' if len(rows) == 1 else f'{len(rows)} published values'}: " + "; ".join(rows) + "."]
     if rest and all(item.endswith(", met") for item in rest):
         out.append("The other check of the code was met as well." if len(rest) == 1
-                   else f"The other {len(rest)} checks of the code were met as well.")
+                   else f"The other {len(rest)} checks of the code were met as well"
+                        + ("; the table of the checks gives the number of each." if checks_table(root) else "."))
     elif rest:
         out.append(f"The other {_plural(str(len(rest)), 'check')}: " + "; ".join(rest) + ".")
-    return out + _set_aside_sentence(root, grouped) + ["The study was given no published value for its other results."]
+    return out + _set_aside_sentence(root, grouped) + [
+        "The study was given no published value for its other results: they are its own, not reproductions of a source."]
+
+
+def _table_number(value: Any) -> str:
+    """A check's number as the table of the checks prints it: five figures, a very small or large one as a power of ten."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return str(value)
+    text = f"{value:.5g}"
+    if "e" not in text:
+        return text
+    digits, power = f"{value:.2g}".split("e")
+    return rf"${digits}\times 10^{{{int(power)}}}$"
+
+
+def checks_table(quest_root: Path | str) -> str:
+    """The table of the known-answer checks FI judged before the main run, for a commissioned study: each check with the number
+    FI measured, the one expected, the tolerance and the outcome; ``""`` when :func:`checks_sentences` names every number
+    already (no commission known value, one other check, or one not met). The sentence said only how many were met, and a
+    reader who asked which properties of the code were checked, and how closely, found no answer in the paper."""
+    from . import code_review as _code_review
+    from . import oracle_check as _oracle
+
+    root = Path(quest_root)
+    judged = [j for j in _oracle.last_judged(_read(root, "needs/ORACLE_CHECK.json")) or [] if str(j.get("name") or "").strip()]
+    published = _published_rows(root, judged) if judged else None
+    if published is None:
+        return ""
+    try:
+        flagged = _code_review.flagged_checks(root, root / "code", [str(j.get("name")) for j in judged])
+    except Exception:  # noqa: BLE001 - a record that cannot be read marks nothing; it never loosens a check
+        flagged = {}
+    judged = _oracle.with_reader_flags(judged, flagged)
+    rest = [j for j in judged if str(j.get("name")) not in published[1]]
+    if len(rest) < 2 or any(_check_verdict(j) != "met" for j in rest):
+        return ""
+
+    def cell(text: str) -> str:
+        return " ".join(text.split()).replace("|", r"\|")
+
+    lines = [f"| {cell(str(j['name']))} | {_table_number(j.get('value'))} | {_table_number(j.get('expected'))} | "
+             f"{_table_number(j['limit']) if j.get('limit') is not None else 'exact'} | {_check_verdict(j)} |" for j in judged]
+    return ("**Table {n}.** Checks of the code before the study ran, against known answers: the number FI measured beside the "
+            "one expected.\n\n| Check | Measured | Expected | Tolerance | Outcome |\n|---|---:|---:|---:|---|\n" + "\n".join(lines))
 
 
 def _set_aside_sentence(root: Path, said: set[str], *, other: bool = True) -> list[str]:
@@ -1993,7 +2037,7 @@ def run_facts_text(quest_root: Path | str, *, fallback_s: Any = None) -> str:
     root = Path(quest_root)
     parts = _counts_sentences(root) + checks_sentences(root)
     try:
-        finer = _refine.run_sentence(root, _frozen.protocol_of(root))
+        finer = " ".join(s for s in (_refine.first_sentence(root), _refine.run_sentence(root, _frozen.protocol_of(root))) if s)
     except Exception as e:  # noqa: BLE001 -- a record FI cannot read never stops the paper; its gap stays in QUALITY.md
         _LOG.warning("[paper] FI's check at finer numerical settings left out of the Run paragraph: %r", e)
         finer = ""

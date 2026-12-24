@@ -68,6 +68,23 @@ def test_a_table_of_the_part_needs_no_value_and_its_caption_says_what_the_settin
     assert "= 20" not in said + " ".join(notes) and any("is not set here: twice the width" in n for n in notes)
 
 
+def test_the_words_of_a_setting_are_never_cut_inside_a_word():
+    """A table's note ended "the finer search runs inside a r": the words were cut at a count of characters."""
+    said = ("not a setting here: the width is held at 12 (constants.width_of_the_strip) and the finer search for the edge of the "
+            "covered range runs inside a run")
+    def words(text):
+        subs, why = _read({**WIDTHS, "not_set": {"period": text}}, PERIODS)
+        assert why is None
+        return subs[0]["not_set"]["period"]
+    assert words(said) == said
+    long = said + ", which " + "goes over every period of the plan " * 6
+    assert words(long) == said
+    assert words(words(long)) == said
+    early = "this part keeps the width: it is not held here" + " and it follows the period of the outer part" * 8
+    assert words(early).startswith("this part keeps the width: it is not held here and it follows") and len(words(early)) > 200
+    assert words("period " * 60) == ("period " * 34).strip()
+
+
 def test_a_part_that_gives_the_setting_a_value_and_fits_the_table_leaves_no_words():
     p = {"grid": GRID, "sub_studies": [WIDTHS, {**WIDTHS, "not_set": {}, "hold": {**WIDTHS["hold"], "period": 30}}]}
     assert optimise_search.not_set_words(p, ["width"], {"layout": "even"}) == {}
