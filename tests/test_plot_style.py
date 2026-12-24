@@ -1058,6 +1058,8 @@ def test_a_log_axis_with_hardly_a_label_gets_readable_ticks(tmp_path) -> None:
         "fig, axs = plt.subplots(1, 6, figsize=(16, 3))\n"
         "axs[0].plot([1, 2, 3], [800, 60, 20]); axs[0].set_yscale('symlog', linthresh=100)\n"
         "axs[1].plot([1, 2, 3], [21, 34, 780]); axs[1].set_yscale('log')\n"
+        # matplotlib 3.11 labels some minor ticks of this range itself (then there is nothing to do); 3.10 labels none
+        "axs[1].yaxis.set_minor_formatter(matplotlib.ticker.NullFormatter())\n"
         "axs[2].plot([1, 2, 3], [1, 1e3, 1e5]); axs[2].set_yscale('log')\n"
         "axs[3].plot([1, 2, 3], [20, 30, 70]); axs[3].set_yscale('log'); axs[3].set_yticks([20, 70], labels=['low', 'high'])\n"
         "axs[4].plot([1, 2, 3], [20, 30, 70])\n"
