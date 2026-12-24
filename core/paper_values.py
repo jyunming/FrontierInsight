@@ -258,6 +258,11 @@ def gave_words(gave: tuple[int, int], by: str = "trials") -> str:
     return f"{gave[0]} of {gave[1]} {by} gave a value"
 
 
+#: The ``method`` of an interval that no random draw stands behind: a value of a study without randomness, with the error
+#: the code gave for it (a grid step, a refinement). It is never called a confidence interval.
+NUMERICAL_ERROR = "numerical error"
+
+
 def ci_name(method: str) -> str:
     """How an interval is named for a reader: its level and "CI", with the kind only where a reader needs it ("Wilson" for a
     proportion, "chi-square" for a spread, "Fisher" for a correlation). What FI did to get it (the plan declared or did not
@@ -307,6 +312,8 @@ def fmt(m: Measured, form: str = "mean", percent: bool = False, bare: bool = Fal
         if m.gave:
             trials = f"; {gave_words(m.gave, m.gave_by)}" if m.n in (None, 0, m.gave[0]) else f"{trials}; {gave_words(m.gave, m.gave_by)}"
         over = f"mean over {m.settings} settings; " if m.settings > 1 and not bare else ""
+        if m.method == NUMERICAL_ERROR:
+            return f"{v}{tail} ({over}{lo}{tail} to {hi}{tail} with its {NUMERICAL_ERROR}{trials})"
         step = ", including the gap it lies in" if _tt.TO_SIDES in m.method else ""  # the gap each trial found the value in
         return f"{v}{tail} ({over}{ci_name(m.method)} {lo}{tail} to {hi}{tail}{step}{trials})"
     digits = 3 if m.kind == "ratio" else 4
@@ -1880,7 +1887,9 @@ def _extreme_measured(entry: dict[str, Any], kind: str, many: bool, percent: boo
     (with :func:`core.extremes.pick_words` when it was picked from two or more candidates, and the designs found with a
     confirmed value past it, when there are any), or "at least" / "at most" its bound (with the candidate it comes from
     and where it is, over two or more candidates); a result 0 or 1 in every run as its value and how many runs gave it
-    (:func:`core.extremes.count_words`, which says a pick on ``select_by`` itself), never a bound."""
+    (:func:`core.extremes.count_words`, which says a pick on ``select_by`` itself), never a bound. When no trial drew random
+    numbers (``rec.drew`` is ``False``) the interval is the value's numerical error and is called that: "95% CI" beside one
+    computed value read as a sampling interval the study cannot have."""
     if entry.get("how") is None:
         raise _Unfilled(f"FI has no value of it there: {entry.get('why') or 'no candidate'}")
     if entry["how"] == "count":
@@ -1893,6 +1902,7 @@ def _extreme_measured(entry: dict[str, Any], kind: str, many: bool, percent: boo
         said = [w for w in (_extremes.pick_words(entry), _higher_words(entry, percent), left) if w]
         note = " (" + "; ".join(said) + ")" if said else ""
         return Measured(entry["value"], "interval", entry["low"], entry["high"],
+                        NUMERICAL_ERROR if rec is not None and rec.drew is False else
                         "95% interval of the candidate picked on a separate sample", note=note)
     shown = _extremes.bound_text(entry["how"], entry["bound"], lambda x, d: sig(x, d) + ("%" if percent else ""),
                                  4, 100.0 if percent else 1.0)
