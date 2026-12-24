@@ -459,7 +459,8 @@ _ANALYSIS_DROP_BULLETS = ("- Save figures to", "- Save the tables and arrays", "
 _ANALYSIS_SWAPS = (
     ("- **Figure styling is automatic",
      "- **Figure styling is automatic - don't fight it.** FI applies a house style to every figure. Do NOT call "
-     "`plt.style.use(...)`, touch `rcParams`/`rcdefaults()`, call `seaborn.set_*`, or hard-code colors/colormaps. Make a figure "
+     "`plt.style.use(...)`, touch `rcParams`/`rcdefaults()`, call `seaborn.set_*`, or hard-code colors/colormaps, and never name a "
+     "color in a label, title or note (the color you asked for is not the one drawn). Make a figure "
      "read well instead: label every axis in words with its unit (the plan's `label` for the quantity when `protocol.labels` or "
      "the metric gives one), never with a variable name from the code, give it a short descriptive title, prefer direct series "
      "labels over a boxed legend, and annotate the single number that matters. A figure with several panels draws one on each "

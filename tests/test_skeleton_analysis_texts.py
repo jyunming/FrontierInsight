@@ -393,8 +393,8 @@ def test_the_code_request_carries_the_rule_of_a_declared_largest_only_when_the_p
 #: the old ones: a70893e8a2235784, 49b3f279b0a52b4b on a cluster; d02bdddb32e99d50, 251751d486f7962c), and the rule that a table the question asks for is a file of its own (without that line
 #: they are dcb660a7b200a3ee, e8875236f078c7d0; 037f63e3b96ad6f3, b400e623305feb14 on a cluster).
 PINS_AT_DF4FF1AD = {
-    "implement": "d9860d4ddc25206c", "implement_cluster": "7f40197338ad5476", "implement_body": "0e391323d813d4e4",
-    "implement_body_cluster": "6849ca1d1cc4189c", "outline": "fa01183231dce8c8", "reply": "71cdb845e7baa014",
+    "implement": "721025f0d522311a", "implement_cluster": "de9bbd245ec655e9", "implement_body": "37dc6b66db8cc5f7",
+    "implement_body_cluster": "c0cd7589f495994c", "outline": "fa01183231dce8c8", "reply": "71cdb845e7baa014",
     "reply_cluster": "f1e703776014745e", "protocols_plain": "dad3557413701e1d", "protocols_search": "e455c7f5f63fd9af",
     "protocols_inside": "2659fc6972c46c6c", "note": "34770fda2298471a", "protocols_cluster": "4a61049737d99ef8",
     "layout_prompt": "a8e42eea942bd234", "layout_prefilled": "3222bc6d76f04d56", "repair_problem": "75789d950a008886"}
@@ -427,8 +427,8 @@ def test_with_no_analysis_by_fi_the_methods_and_the_unpinned_texts_are_what_they
 #: says which design the baseline-against-best table shows when FI's check reported another design (it was
 #: ad67bf2b87522776).
 MORE_PINS_AT_DF4FF1AD = {
-    "protocols_search_inside": "f2b727edce829b59", "template_implement": "d9860d4ddc25206c",
-    "template_implement_body": "0e391323d813d4e4", "outline_template": "fa01183231dce8c8",
+    "protocols_search_inside": "f2b727edce829b59", "template_implement": "721025f0d522311a",
+    "template_implement_body": "37dc6b66db8cc5f7", "outline_template": "fa01183231dce8c8",
     "repair_fi_frame": "2aca732a1c3b9c74", "reflect_prompt": "3bfc57c57de31df5"}
 
 

@@ -556,7 +556,7 @@ class WriteStageMixin:
                 text = _asked_results.joined([*made, rest])
             else:
                 text = _asked_results.table(rec, asked, protocol, list(_topic_req.compared_axes(req, {}, protocol)))
-            text = _asked_results.joined([text, *_file_tables.tables(self.quest_root)])
+            text = _asked_results.joined([text, *_file_tables.tables(self.quest_root), _paper_facts.checks_table(self.quest_root)])
             _asked_tables.keep(self.quest_root, sorted(shown), not_made)
             for why in not_made:
                 self._log.warning("[write] a table the plan declares is not made: %s", why)
