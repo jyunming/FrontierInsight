@@ -327,13 +327,14 @@ def _grid_values(axis: Any, values: Any, part: str = "grid") -> tuple[list[Any] 
 
 def _few_words(text: str, limit: int = 240) -> str:
     """The plan's words on one line, at most ``limit`` characters, ended where a clause ends: they are printed under a table of
-    the paper, where words cut in the middle ("runs inside a r") read as broken."""
+    the paper, where words cut in the middle ("runs inside a r") read as broken. No clause that ends in the first third, nor at a
+    colon, is taken for the whole: what comes after it may say the opposite."""
     said = " ".join(text.split())
     if len(said) <= limit:
         return said
     head = said[:limit]
-    ends = [m.start() for m in re.finditer(r"[.;:,](?= )| \(", head)]
-    return (head[:ends[-1]] if ends and ends[-1] >= 20 else head.rsplit(" ", 1)[0]).rstrip(" ,;:.")
+    ends = [m.start() for m in re.finditer(r"[.;,](?= )| \(", head)]
+    return (head[:ends[-1]] if ends and ends[-1] >= limit // 3 else head.rsplit(" ", 1)[0]).rstrip(" ,;:.")
 
 
 def _read_sub_study(number: int, sub: dict[str, Any], grid: dict[str, Any], inside: dict[str, Any]) -> tuple[dict[str, Any] | None, str | None]:

@@ -80,6 +80,8 @@ def test_the_words_of_a_setting_are_never_cut_inside_a_word():
     long = said + ", which " + "goes over every period of the plan " * 6
     assert words(long) == said
     assert words(words(long)) == said
+    early = "this part keeps the width: it is not held here" + " and it follows the period of the outer part" * 8
+    assert words(early).startswith("this part keeps the width: it is not held here and it follows") and len(words(early)) > 200
     assert words("period " * 60) == ("period " * 34).strip()
 
 
