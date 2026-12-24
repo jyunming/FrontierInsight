@@ -2108,15 +2108,16 @@ def test_fis_figure_of_a_declared_largest_places_every_series_on_one_set_of_cate
     labels = [t.get_text() for t in ax.get_xticklabels()]
     positions = {round(float(x)): label for x, label in zip(ax.get_xticks(), labels)}
     placed = {}
+    names = {id(c.lines[0]): c.get_label() for c in ax.containers}  # a line with error bars is named on its container
     for line in ax.get_lines():
         if str(line.get_gid() or "").startswith("fi_extreme:"):
-            placed[line.get_label()] = [positions[round(float(x))] for x in line.get_xdata()]
+            placed[names.get(id(line), line.get_label())] = [positions[round(float(x))] for x in line.get_xdata()]
     assert sorted(labels) == ["early", "late"] or sorted(labels) == ["plain", "tuned"], labels
     x_is_stage = sorted(labels) == ["early", "late"]
     if x_is_stage:  # the series method=plain has no value at stage=early
-        assert placed["method = plain (at least)"] == ["late"] and placed["method = tuned (at least)"] == ["early", "late"]
+        assert placed["method = plain"] == ["late"] and placed["method = tuned"] == ["early", "late"]
     else:  # the series stage=early has no value at method=plain
-        assert placed["stage = early (at least)"] == ["tuned"] and placed["stage = late (at least)"] == ["plain", "tuned"]
+        assert placed["stage = early"] == ["tuned"] and placed["stage = late"] == ["plain", "tuned"]
 
 
 def _fi_extreme_axes(tmp_path, monkeypatch, cells, protocol):
@@ -2181,7 +2182,7 @@ def test_fis_figure_keeps_a_line_of_words_in_the_order_of_its_categories(tmp_pat
     assert [t.get_text() for t in ax.get_xticklabels()] == ["none", "low", "mid", "high"]
     (line,) = [line for line in ax.get_lines() if str(line.get_gid() or "").startswith("fi_extreme:")]
     assert [int(x) for x in line.get_xdata()] == [0, 1, 2, 3]
-    assert [round(float(y), 3) for y in line.get_ydata()] == [0.984, 1.984, 2.984, 3.984]
+    assert [round(float(y), 3) for y in line.get_ydata()] == [1.0, 2.0, 3.0, 4.0]
 
 
 def test_the_best_vs_baseline_cells_are_at_the_design_reported(tmp_path):

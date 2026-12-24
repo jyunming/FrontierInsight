@@ -1148,6 +1148,18 @@ def _gave(cells: list[dict[str, Any]], metric: str) -> tuple[int, int] | None:
     return (got, got + none) if none else None
 
 
+def _said_why(cells: list[dict[str, Any]], metric: str) -> bool:
+    """Whether every setting without a number for ``metric`` says why in its record (``why_missing``): the result is not
+    defined there ("no band edge between this pitch and the next"), which is no failure to give one."""
+    for c in cells:
+        m = c["metrics"].get(metric)
+        if isinstance(m, dict) and isinstance(m.get("values"), list) and (gone := sum(not _finite(v) for v in m["values"])):
+            why = m.get("why_missing")
+            if not isinstance(why, dict) or sum(int(k) for r, k in why.items() if str(r).strip()) < gone:
+                return False
+    return True
+
+
 def _gave_by(cells: list[dict[str, Any]], metric: str) -> str:
     """What :func:`_gave` counts, in the reader's words: ``settings`` when several settings are pooled and each ran the
     quantity once ("1 of 9 trials gave a value" reads as eight runs that failed at one setting), else ``trials``."""
@@ -1474,6 +1486,8 @@ def _measure(rec: Records, metric: str, form: str, arg: str, where: dict[str, Pi
         got.settings = _pooled_settings(rec, cells, metric)
     if form in ("mean", "mean_ci") and got.kind in ("plain", "interval", "exact", "whole"):
         got.gave, got.gave_by = _gave(cells, metric), _gave_by(cells, metric)
+        if got.gave and got.gave_by == "settings" and not got.settings and _said_why(cells, metric):
+            got.gave = None  # one value at every setting that has one, and the run says why the others have none: no mean
         if got.gave and got.same:  # the same number in every trial that gave one
             got.note = f" (the same in the {got.gave[0]} of {got.gave[1]} {got.gave_by} that gave a value)"
     return got

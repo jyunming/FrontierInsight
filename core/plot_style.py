@@ -443,10 +443,10 @@ try:
             if legend is None:
                 return {}
             handles = getattr(legend, "legend_handles", None) or getattr(legend, "legendHandles", None) or []
-            labelled = {str(a.get_label() or "") for a in artists}
+            labelled = {" ".join(str(a.get_label() or "").split()) for a in artists}
             names = {}
             for handle, text in zip(handles, legend.get_texts()):
-                style, name = _fi_style(handle), text.get_text()
+                style, name = _fi_style(handle), " ".join(text.get_text().split())  # an entry FI set on two lines is one name
                 if style is None or not name or name in labelled:
                     continue
                 for artist in artists:
@@ -1203,6 +1203,10 @@ try:
 
         def _fi_recording_savefig(self, fname, *args, **kwargs):
             started = _fi_time.perf_counter()
+            try:
+                _fi_wrap_legends(self)
+            except Exception:
+                pass
             # Read before the crop below rewrites bbox_inches: a tight crop keeps every label.
             cropped = kwargs.get("bbox_inches", _fi_mpl.rcParams["savefig.bbox"]) == "tight"
             # A tight crop keeps an axis label that runs past the canvas edge: the crop is the widened box
@@ -1922,6 +1926,28 @@ _PAPER_SOURCE = '''\
             out.append(line)
             return "\\n".join(out)
 
+        def _fi_wrap_legends(fig):
+            # A legend set inside its panel and wider than the panel's share of the figure takes that width from every panel:
+            # the layout makes room for it until the panels are strips. Its entries are set on as many lines as fit. A
+            # legend the script placed beside or under the panel itself is left as it is.
+            for ax in _fi_panels(fig):
+                leg, spec = ax.get_legend(), ax.get_subplotspec()
+                if leg is None or spec is None or not leg.get_visible() or getattr(leg, "_bbox_to_anchor", None) is not None:
+                    continue
+                renderer = fig.canvas.get_renderer()
+                room = 0.8 * fig.bbox.width * len(spec.colspan) / max(1, spec.get_gridspec().ncols)
+                texts = leg.get_texts()
+                wide = max((t.get_window_extent(renderer).width for t in texts), default=0.0)
+                over = leg.get_window_extent(renderer).width - wide  # the keys and the padding
+                if not wide or wide + over <= room or room - over <= 0.2 * room:
+                    continue
+                for t in texts:
+                    # measured on one line: an entry of the figure already on several is set again for the narrower paper copy
+                    t.set_text(" ".join(t.get_text().split()))
+                    lines = int(_fi_np.ceil(t.get_window_extent(renderer).width / (0.9 * (room - over))))
+                    if lines > 1:
+                        t.set_text(_fi_wrap(t.get_text(), min(lines, 6)))
+
         def _fi_wrap_labels(fig, panels, renderer):
             # An axis label longer than its axis, or cut by the canvas edge, is set on two
             # (or three) lines.
@@ -2024,6 +2050,10 @@ _PAPER_SOURCE = '''\
             else:
                 drop(titles)
             _fi_paper_text(fig)
+            try:
+                _fi_wrap_legends(fig)  # at the paper's width, before the layout makes room for them
+            except Exception:
+                pass
             joined, own_under = _fi_join_legends_under(fig, panels, under_panels, width, constrained)
             rasterized = _fi_rasterize_big(fig)
             pre_wrapped = []

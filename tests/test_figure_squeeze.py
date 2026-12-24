@@ -37,7 +37,8 @@ for i, ax in enumerate(axes):
     for k, name in enumerate(["Alpha", "Beta", "Gamma"]):
         ax.errorbar(xs, [0.1 * (k + 1) * (i + 1) + 0.01 * j for j in range(3)], yerr=0.01, marker="o", label=name)
     ax.axhline(0.05, ls="--")
-    ax.text(0.03, 0.05, "reference level for the dashed line = %d" % i, transform=ax.get_yaxis_transform(), fontsize=7)
+    if variant != "legends":
+        ax.text(0.03, 0.05, "reference level for the dashed line = %d" % i, transform=ax.get_yaxis_transform(), fontsize=7)
     ax.set_xscale("log")
     ax.set_xlabel("Number of tests $m$")
     ax.set_ylabel("Measured response of the system")
@@ -52,8 +53,13 @@ if variant == "colorbar":
     im = axes[0].imshow(np.arange(12.0).reshape(3, 4), aspect="auto")
     fig.colorbar(im, ax=axes[0])
 axes[-1].legend(frameon=False, fontsize=8, loc="upper left", bbox_to_anchor=(1.02, 1.0))
+if variant == "legends":
+    for ax in axes:
+        ax.legend([ax.get_lines()[0]], ["Largest measured response of the system with the best of the candidates tried (method = plain, size = 38)"])
+    fig.set_layout_engine("constrained")
 fig.suptitle("Title")
-fig.tight_layout()
+if variant != "legends":
+    fig.tight_layout()
 fig.savefig("figures/fig1_x.png", dpi=150, bbox_inches="tight")
 '''
 
@@ -111,6 +117,16 @@ def _paper_with(root: Path, records: dict[str, dict | None], source: str | None 
 
 
 OK = {"panel_measure": "ok"}
+
+
+def test_a_long_legend_inside_its_panel_does_not_squeeze_the_panels(tmp_path: Path) -> None:
+    """Three panels, each with a legend entry longer than the panel: the layout made room for the entries until the
+    panels were strips, in the figure and in its paper copy."""
+    record = _run(tmp_path, "legends")
+    copy = record["paper"]
+    assert copy["fit"].startswith("constrained") and "layouts_failed" not in copy, copy
+    assert len(copy["panels_in"]) == 3 and all(w > 1.2 and h > 0.8 for w, h in copy["panels_in"]), copy
+    assert copy["panel_share"] >= PAPER_PANEL_MIN_SHARE
 
 
 def test_of_two_figures_of_the_same_shape_the_one_squeezed_is_the_one_flagged(tmp_path: Path) -> None:
