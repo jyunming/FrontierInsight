@@ -162,3 +162,30 @@ async def test_a_part_asked_about_at_the_plan_step_is_not_asked_again_at_the_des
         await eng._node_design({"topic": TOPIC, "iteration": 0})
     assert len(model.asked) == after_plan, "one normal run asks at most once per part"
     assert "asked the plan's model" in " ".join(seen[0]["steps"])
+
+
+@pytest.mark.asyncio
+async def test_the_question_for_a_part_shows_what_the_commission_fixes(tmp_path: Path) -> None:
+    """The commission fixes the values of a setting (2, 2.5, 3 and 4 mm). Asked with the topic's sentence alone, the plan's
+    model wrote a round list in their place."""
+    eng = _engine(tmp_path, [])
+    model = Model(eng, [], _draft(grid={"fin_spacing": [2.0, [1, 2]]}))
+    real = eng._ask_plan_for_the_parts
+
+    async def commissioned(state: Any, design: Any, sha: str) -> Any:
+        eng.config.__dict__["commission"] = tmp_path / "commission.yaml"
+        eng.__dict__["_commission_read"] = {"scope": "fin spacing 2, 2.5, 3 and 4 mm", "success": [
+            {"condition": "the temperature at each of the four spacings", "verify": "results"}]}
+        model.answers = [_set(grid=GOOD_GRID)]
+        try:
+            return await real(state, design, sha)
+        finally:
+            eng.config.__dict__["commission"] = None
+
+    eng._ask_plan_for_the_parts = commissioned  # type: ignore[method-assign]
+    await eng._node_plan({"topic": TOPIC, "iteration": 0})
+    _stop(eng)
+    await eng._node_design({"topic": TOPIC, "iteration": 0})
+    assert len(model.asked) == 1
+    assert "Scope: fin spacing 2, 2.5, 3 and 4 mm" in model.asked[0] and "- the temperature at each of the four spacings" in model.asked[0]
+    assert "list exactly those" in model.asked[0]

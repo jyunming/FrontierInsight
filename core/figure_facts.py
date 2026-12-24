@@ -535,15 +535,22 @@ def curve_facts(lines_data: Any) -> list[str]:
                 ends.append(f"{word} {best:.3g} at {_places(at, order)}")
             said.append(f"{label}: " + ("flat" if ends and min(points.values()) == max(points.values()) else ", ".join(ends)))
         shared = sorted(set.intersection(*(set(p) for p in curves.values())))
+        order_said: list[str] = []
         if len(curves) > 1 and len(shared) >= 3:
             for word, pick in (("lowest", min), ("highest", max)):
                 count = {label: sum(f"{p[x]:.6g}" == f"{pick(q[x] for q in curves.values()):.6g}" for x in shared)
                          for label, p in curves.items()}
-                said.append(f"the {word} curve (ties counted for each) is " + ", ".join(
-                    f"{label} at {n}" for label, n in sorted(count.items(), key=lambda c: -c[1]) if n)
-                    + f" of the {len(shared)} points they share")
+                ranked = sorted(count.items(), key=lambda c: -c[1])
+                if ranked[0][1] == len(shared) and ranked[1][1] < len(shared):
+                    order_said.append(f"{ranked[0][0]} is the {word} curve at every one of the {len(shared)} points they share")
+                else:
+                    order_said.append(f"no curve alone is the {word} one throughout: "
+                                      + ", ".join(f"{label} at {n}" for label, n in ranked if n)
+                                      + f" of the {len(shared)} points they share (ties counted for each)")
         named = _panel_words(panel) or _panel_label(panel, k)
-        out.append(f"{named}: " + "; ".join(said))
+        # The order of the curves first: a check that read only each curve's own ends took the curve with the deepest dip for
+        # the lowest one, though another lay below it at most points.
+        out.append(f"{named}: " + "; ".join(order_said + said))
     return out
 
 

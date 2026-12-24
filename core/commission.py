@@ -613,6 +613,14 @@ def prompt_block(data: dict[str, Any], labels: dict[str, str]) -> str:
     return "\n".join(lines)
 
 
+def values_note(data: dict[str, Any]) -> str:
+    """The commission's scope and conditions, after a short question that asks for a part of the plan: the values it fixes for a
+    setting are to be listed as they are. Asked with the question alone, the plan's model made up a round list."""
+    lines = [f"- {i['condition']}" for i in data.get("success") or []]
+    return ("\n\nWhat the study's commission fixes. Where it gives the values of a setting, list exactly those, each one, "
+            f"and no others:\nScope: {data.get('scope')}" + ("\nThe study must show:\n" + "\n".join(lines) if lines else ""))
+
+
 def oracle_gaps(data: dict[str, Any], protocol: Any) -> list[str]:
     """plan.md audit notes: each known value no entry of ``protocol.oracles`` is named for (case and spaces aside), for
     which FI adds a check (``known_values.fill_checks``) when the plan has a protocol."""

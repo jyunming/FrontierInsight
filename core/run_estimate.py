@@ -1397,7 +1397,7 @@ async def pilot(
 ) -> Pilot:
     """Read what the timed trials returned (:func:`pilot_problems`). When a metric looks undefined everywhere, the settings with
     few values are first tried in every combination, one trial each, within ``budget_s``: a metric that applies to only some
-    of the settings has a value there. If they cannot all be tried, the metric is left alone (nothing is claimed)."""
+    of the settings has a value there. If they cannot all be tried, none is, and the metric is left alone (nothing is claimed)."""
     obs = observations(probes, in_each_run)
     axes = {name for name, _v in axes_of(grid)}
     try:
@@ -1411,7 +1411,9 @@ async def pilot(
         todo, whole = confirm_cells(grid, [{k: v for k, v in c.items() if k not in inside} for c, _v in obs])
         started = time.monotonic()
         reached = True
-        for cell in todo:
+        # Only every combination tried can show that a metric has no value anywhere: with more of them than FI tries, or once one
+        # did not finish, the other trials would show nothing, so they are not run.
+        for cell in todo if whole else ():
             left = budget_s - (time.monotonic() - started)
             if left < 5:
                 reached = False
@@ -1421,7 +1423,7 @@ async def pilot(
                                       in_each_run=in_each_run)
             if values is None:
                 reached = False
-                continue
+                break
             obs.extend(observations([Probe(None, None, dict(cell), 0.0, trials=[values])], in_each_run))
         if whole and reached:
             tried_all = (f"; FI also tried every value of every setting and every combination of the settings that take few "

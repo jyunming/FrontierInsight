@@ -1147,6 +1147,8 @@ class PlanStageMixin:
             self._progress(f"Asking the model to complete {what} in the plan" if what.startswith("what ")
                            else f"Asking the model to complete the {what} in the plan")
             ask = request(design, text)
+            if file in (_PART_ASKED, _TOPIC_ASKED) and getattr(self.config, "commission", None) is not None:
+                ask += _commission.values_note(self._commission_data())
             refused = self._search_refused(text) if file == _SEARCH_ASKED else None
             if refused and refused.get("faults") and isinstance(refused.get("block"), dict):
                 # Only the faulted paths are asked about: the block the model wrote is kept as it wrote it, whole, beside

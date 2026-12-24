@@ -205,3 +205,19 @@ async def test_the_audit_may_change_the_method_but_never_the_checks_the_results_
     log = (eng.fi_dir / "run.log").read_text(encoding="utf-8")
     assert "the audit also suggested changing the checks the results are judged by; FI kept them as they were" in log
     assert "FI kept them as they were" in _receipt(eng)["detail"]
+
+
+@pytest.mark.asyncio
+async def test_the_log_names_an_objection_whose_change_was_made(tmp_path: Path) -> None:
+    """Of two objections FI could apply only the second: the log said the first one was fixed."""
+    eng = _engine(tmp_path, [])
+    design = _write_plan(eng, "engine")
+    lost = {"check": "other", "objection": "the scan skips a value", "fix": "f",
+            "changes": [{"path": "protocol.no_such_part", "value": 1}]}
+    done = {"check": "other", "objection": "the method is vague", "fix": "f", "changes": [{"path": "method", "value": METHOD}]}
+    eng._client.chat.side_effect = [json.dumps({"objections_addressed": [
+        {"check": "other", "objection": "no control is named", "fix": "f"}, lost, done]}), json.dumps({"objections_addressed": []})]
+    runs = await eng._audit_the_design_that_runs({"topic": "t", "iteration": 0}, design)
+    assert "interpolated" in runs["method"]
+    log = (eng.fi_dir / "run.log").read_text(encoding="utf-8")
+    assert "FI changed the design to fix it: the method is vague" in log and "fix it: the scan skips" not in log

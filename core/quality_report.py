@@ -633,6 +633,16 @@ def _unplaced_problems(q: _Quest) -> list[dict[str, str]]:
     return out
 
 
+def _asked_point_problems(q: _Quest) -> list[dict[str, str]]:
+    """The parts the commission asks for that a reader of the first draft did not find and that were not added to it, each with
+    the writer's reason (core/asked_points.py)."""
+    from . import asked_points as _asked
+
+    return [_problem("paper", f"asked for and not added to the paper: {_one(r['part'], 140)}"
+                     + (f" ({_one(r.get('why'), 200)})" if r.get("why") else ""), "the paper's writer", "disclosed",
+                     _asked.FILE.as_posix()) for r in _asked.left_out(q.root)]
+
+
 def _candidate_problems(q: _Quest) -> list[dict[str, str]]:
     """A question for which the answers part named a result worked out from the plan's own result for it (``other_candidate``
     on the plan's ``topic_map`` entry), listed once. The paper answers by the plan's result; the other may be the number the
@@ -1056,6 +1066,7 @@ def _paper_problems(q: _Quest) -> list[dict[str, str]]:
     from . import setup_flow as _setup_flow
 
     out.extend(_scale_problems(q.root))
+    out.extend(_asked_point_problems(q))
     # FI's set-up figure was not drawn (records too thin, or a fault): the paper goes without it, said once.
     no_setup = _setup_flow.quality_line(q.root)
     if no_setup:

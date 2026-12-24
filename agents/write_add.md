@@ -1,0 +1,32 @@
+A study was commissioned with the points below. A reader of its paper did not find the parts listed under WHAT IS MISSING. Add each of them to the paper where it belongs, from the study's record only.
+
+- Each addition is one to three sentences (or a small table) placed right after a sentence of the draft that is about the same thing. It is never a heading, a figure or a placeholder that stands for a whole block.
+- A result is never typed: write its key from RESULTS YOU CAN PLACE and FI fills it in. A key must be one of that list, with settings the list gives.
+- A statement of a source is written only from the PRIOR WORK text, with a placeholder that holds its label there: `{{cite:3}}`, or `{{cite:W2}}` for a web page (never a bare `[3]`).
+- The points say what was asked for, never what was done or found: never restate a requirement of a point (what a test must give, what must equal what) as if it were part of the study. Write that something was tested, run or found only when RESULTS YOU CAN PLACE, THE STUDY'S TABLES or the draft shows it was.
+- When the record does not hold a part, or the part is there already in other words, add nothing for it: give it under "not_added" with the reason in one short sentence.
+- Never state a pattern (always, every, the lowest, whenever one then the other) unless the tables show it at every setting it covers; read each of those rows first, and name the exception when there is one.
+- Keep the voice of the paper; never mention these points, FI, the pipeline or a check. Write every formula and symbol in LaTeX math between dollar signs, as the draft does.
+
+THE POINTS
+$points
+
+WHAT IS MISSING
+$missing
+
+PRIOR WORK
+$literature_block
+
+RESULTS YOU CAN PLACE
+$values_sheet
+
+THE STUDY'S TABLES
+$tables
+
+THE DRAFT
+<draft>
+$paper_block
+</draft>
+
+Answer with one JSON object only (in JSON a backslash is written `\\`):
+{"edits": [{"point": 1, "after": "<one whole sentence of the draft, copied character for character, that occurs once>", "add": "<the text to put after it>"}], "not_added": [{"point": 1, "part": "<the part>", "why": "<the reason>"}]}

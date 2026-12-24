@@ -41,6 +41,7 @@ from .engine_base import (  # noqa: F401
 )
 
 
+from . import asked_points as _asked_points
 from . import asked_results as _asked_results
 from . import asked_tables as _asked_tables
 from . import file_tables as _file_tables
@@ -881,6 +882,12 @@ class WriteStageMixin:
             self._sheet_given = False
             markdown = await self._write_whole_paper(state, persona_block, refine_round=refine_round)
             keyed = bool(getattr(self, "_sheet_given", False))
+            if refine_round:
+                (self.quest_root / _asked_points.FILE).unlink(missing_ok=True)  # it was about the paper before the notes
+            else:
+                # FI's own paragraphs are taken out below: an addition must not stand in one.
+                markdown = await self._add_what_was_asked(
+                    state, _best_report.without_block(_disclosure.without_block(markdown)))
         # Whatever the writer put where the engine's paragraph goes is not the paper's text: out before any step reads
         # the draft (its citations, figures and numbers), and the engine's own goes in at the end (core/disclosure.py).
         markdown = _best_report.without_block(_disclosure.without_block(markdown))
@@ -1368,6 +1375,86 @@ class WriteStageMixin:
         asked = {i: ["it reports results, and the results the reader asked for are not in the paper"] for i in holders}
         again = await self._write_scoped(state, persona_block, draft, sections, end, asked, {}, extra_note=note)
         return None if again is None else _disclosure.without_block(again)
+
+    async def _add_what_was_asked(self, state: QuestState, markdown: str) -> str:
+        """The new draft with the points its commission asks for and it leaves out added from the study's record
+        (core/asked_points.py): one call reads the draft as a reader has it (values, tables and captions in) against the
+        list of points, one writes what is missing as additions after sentences of the draft, by FI's result keys. What the
+        record does not hold is kept, with the reason, for QUALITY.md. The draft as it was when there is no list, nothing is
+        missing, or a call or its reply fails: this step only improves a paper that exists."""
+        try:
+            data = self._commission_data() if self._commissioned() else {}  # type: ignore[attr-defined]
+        except (OSError, ValueError):
+            data = {}
+        asked = _asked_points.points(data)
+        (self.quest_root / _asked_points.FILE).unlink(missing_ok=True)  # an earlier draft's
+        if not asked or not markdown.strip():
+            return markdown
+        missing: list[tuple[int, str]] = []
+
+        def keep(used: list[dict[str, Any]], not_added: list[dict[str, Any]]) -> None:
+            _asked_points.write(self.quest_root, {
+                "missing": [{"point": n, "part": part} for n, part in missing],
+                "added": [{"point": e.get("point"), "after": e["after"], "add": e["add"]} for e in used], "not_added": not_added})
+
+        def none_added(why: str) -> None:
+            keep([], [{"point": n, "part": part, "why": why} for n, part in missing])
+
+        try:
+            # A citation is still the writer's placeholder here; the reader has its label.
+            cited = _cite_labels.CITE.sub(lambda m: f"[{m.group(1).strip()}]", markdown)
+            seen, _placed, _written = _place_figures(cited, state, facts=_figure_facts.facts(self.quest_root), root=self.quest_root)
+            seen = self._render_paper_facts(self._place_blocks(self._mark_best_design(state, seen), state), state)
+            listed = _asked_points.numbered(asked)
+            reading = self._prompts["write_asked"].substitute(
+                points=listed, paper_block=_paper_for_prompt(_asked_points.as_read(seen), "write", self._log))
+            # Two readers: one alone passes over a part the other names (each found about three of four on real papers).
+            replies = await asyncio.gather(*(self._chat(reading, node="write.asked") for _ in range(2)), return_exceptions=True)
+            for r in replies:
+                if isinstance(r, _ModelAnswerProblem):
+                    raise r
+            lists = [m for m in (_asked_points.parse_missing(r, len(asked)) for r in replies if isinstance(r, str)) if m is not None]
+            missing = sorted(dict.fromkeys(m for parts, _whole in lists for m in parts), key=lambda m: m[0])
+            if not missing and not any(whole for _parts, whole in lists):
+                self._log.warning("[write] what the draft leaves out of the points asked for could not be read; the draft stays")
+                return markdown
+            if not missing:
+                self._log.info("[write] the draft shows every point the commission asks for")
+                return markdown
+            try:
+                tables = _results_by_setting.claim_note(self.quest_root, self._protocol_block(state), self._judged_checks())
+            except Exception as e:  # noqa: BLE001 -- the result keys are still given
+                self._log.warning("[write] FI's tables of every setting could not be read for the additions (%s: %s)",
+                                  type(e).__name__, str(e)[:200])
+                tables = ""
+            reply = await self._chat(self._prompts["write_add"].substitute(
+                points=listed, missing="\n".join(f"- point {n}: {part}" for n, part in missing),
+                literature_block=_format_lit_from_state(
+                    state, audience=self.config.output.audience, mark_thin=True, **self._lit_kwargs(state)),
+                values_sheet=self._patch_record_block(state), tables=tables.strip()[:60000] or "(none)",
+                paper_block=markdown), node="write.add")
+            answer = _asked_points.parse_additions(reply)
+            if answer is None:
+                self._log.warning("[write] the additions for the points asked for could not be read; the draft stays")
+                none_added("the writer's answer could not be read")
+                return markdown
+            start = _SOURCE_LIST_HEADING_RE.search(markdown)
+            text, used, refused = _asked_points.put_in(markdown, start.start() if start else len(markdown), answer[0])
+            keep(used, answer[1] + [
+                {"point": e.get("point"), "part": "; ".join(p for n, p in missing if str(n) == str(e.get("point"))) or e["add"],
+                 "why": f"an addition for it was not put in: {e['why']}"} for e in refused])
+            self._log.info("[write] of the points the commission asks for, the draft left out %d part(s): %d addition(s) "
+                           "put in, %d part(s) the record does not hold or the text already says%s", len(missing), len(used),
+                           len(answer[1]), f"; {len(refused)} addition(s) not used: " + "; ".join(e["why"] for e in refused) if refused else "")
+            return text
+        except _ModelAnswerProblem:
+            raise
+        except Exception as e:  # noqa: BLE001 -- the draft exists; a later call says so when the provider is down
+            self._log.warning("[write] the points the commission asks for could not be read against the draft (%s: %s); the "
+                              "draft stays as it was", type(e).__name__, str(e)[:200])
+            if missing:
+                none_added("the step that adds it failed")
+            return markdown
 
     async def _patch_flagged_passages(self, state: QuestState, persona_block: str, *,
                                       otherwise: str = "writing the whole paper again") -> str | None:

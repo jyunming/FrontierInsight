@@ -940,6 +940,8 @@ def _load_prompts() -> dict[str, string.Template]:
         "figures_read",         # read those values off the images
         "write", "review",
         "write_patch",      # a revise for flagged passages: edits, not a new paper
+        "write_asked",      # which of the points the commission asks for the first draft leaves out
+        "write_add",        # ... and those added to it from the study's record
         "write_correct",    # the sentences the last claim check found contradicted by the results: corrected, once
         "file_tables",      # the tables the commission asks for whose rows the study's own code wrote to its files
         "write_trim",       # a draft a little over its page limit: sentences to take out

@@ -95,18 +95,20 @@ class Sample:
     later: list[dict[str, list[dict[str, Any]]]] = field(default_factory=list)
 
 
-def sample_cells(grid: dict[str, list[Any]], oracles: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
-    """The settings of the sample: the ones FI times anyway (the base and each setting's two ends), and the setting of
-    each known-answer case of the plan (the other settings taken from the base), so a speed-up is held to the cases the
-    plan's checks run, too."""
+def sample_cells(grid: dict[str, list[Any]], oracles: list[dict[str, Any]] | None = None,
+                 protocol: Any = None) -> list[dict[str, Any]]:
+    """The settings of the sample: the ones FI times anyway (the base and each setting's two ends), and each known-answer
+    case of the plan as the check itself runs it (:func:`core.optimise.complete_case`), so a speed-up is held to the numbers
+    the plan's checks read, too. Filled up from the base instead, a case that names a setting the grid does not have (one
+    source point) failed or was another setting, and the number its check reads was not in the sample."""
+    from . import optimise as _optimise
     from . import oracle_check as _oracle
 
     cells = [dict(cell) for _axis, _index, cell in _estimate.probe_cells(grid)]
-    base = dict(cells[0]) if cells else {}
     for o in oracles or []:
         case = _oracle.case_of(o)
         if case and isinstance(case[0], dict):
-            cell = {**base, **{k: v for k, v in case[0].items() if k in base}}
+            cell = _optimise.complete_case(protocol, case[0])
             if cell not in cells:
                 cells.append(cell)
     return cells

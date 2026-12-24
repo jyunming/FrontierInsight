@@ -615,6 +615,15 @@ def _values_gone(old_grid: Any, new_grid: Any) -> list[str]:
     return [f"`{a}={v}`" for a, values in lists[0].items() for v in values if v not in lists[1].get(a, [])]
 
 
+def _sampled_as_finely(old_grid: Any, new_grid: Any) -> bool:
+    """Whether every setting of ``old_grid`` is in ``new_grid`` with at least as many values, and no setting is new: values
+    were added or a scan was sampled anew, and no part of the study can have lost what it runs."""
+    if not isinstance(old_grid, dict) or not isinstance(new_grid, dict) or {*map(str, old_grid)} != {*map(str, new_grid)}:
+        return False
+    counts = [{str(a): len(v) if isinstance(v, list) else 1 for a, v in g.items()} for g in (old_grid, new_grid)]
+    return all(counts[1][a] >= n for a, n in counts[0].items())
+
+
 def _fixed_elsewhere(container: dict[str, Any], grid: Any) -> dict[str, tuple[Any, list[Any]]]:
     """``{setting: (its number in ``constants``, its values in the grid)}`` for each setting the plan states as a fixed
     number and compares at other values only: no part of the study would run at the number the plan states."""
@@ -643,6 +652,9 @@ def audit_scan_division(old: Any, new: Any, where: str = "protocol") -> tuple[di
       the plan's settings out: a value taken out for a part that cannot be read would leave the study without what that
       part ran. Then, when none reads, or when the rest cannot stand, the change to the parts and to the settings is
       refused.
+    * The audit changed both and its parts do not read, but the plan's own parts read against its settings, and every
+      setting has at least as many values as before (:func:`_sampled_as_finely`): the settings are taken and only the
+      parts refused. A needed value was once lost because the parts sent with it could not be read.
     * The audit gave a setting that had one value more of them: a part that does not say its value stays at the one it had
       (:func:`parts_at_the_value_they_had`).
     * The audit made a fixed number of the plan a setting at another value only (:func:`_fixed_elsewhere`: the value one part
@@ -692,6 +704,11 @@ def audit_scan_division(old: Any, new: Any, where: str = "protocol") -> tuple[di
                    .replace("`protocol.grid`", f"`{where}.grid`")
                    .replace("`protocol.in_each_run`", f"`{where}.in_each_run`").split())
     out = dict(new)
+    if grid_changed and subs_changed and not moved and _sampled_as_finely(old.get("grid"), grid) \
+            and isinstance(old.get("sub_studies"), list) and _sub_studies(old["sub_studies"], grid, inside)[1] is None:
+        out["sub_studies"] = old["sub_studies"]
+        return out, (f"the parts of the study the audit wrote (`{where}.sub_studies`) cannot be read: {why}; the plan keeps "
+                     f"its own parts, with the settings the audit wrote (`{where}.grid`)"), ["sub_studies"]
     refused = [k for k, changed in (("grid", grid_changed), ("sub_studies", subs_changed)) if changed]
     for key in ("grid", "sub_studies"):
         if key in old:
@@ -718,7 +735,8 @@ def _setting_text(value: Any) -> str:
 def declared_outputs(protocol: Any) -> dict[str, str]:
     """``{normalised text: the name as the plan wrote it}`` for every result the plan itself declares: the ``id`` of each
     ``metrics``, ``derived`` and ``named_results`` entry, the ``name`` of each ``oracles`` and ``criteria`` entry, and the
-    keys of ``labels``. Only what the plan says; nothing is guessed from the wording of a value."""
+    keys of ``labels`` that are not settings (the plan labels its settings there too). Only what the plan says; nothing is
+    guessed from the wording of a value."""
     out: dict[str, str] = {}
     if not isinstance(protocol, dict):
         return out
@@ -735,8 +753,12 @@ def declared_outputs(protocol: Any) -> dict[str, str]:
             if isinstance(entry, dict):
                 add(entry.get(field), where)
     labels = protocol.get("labels")
+    settings = {_setting_text(a) for part in ("grid", "in_each_run", "constants", "numerical_settings")
+                if isinstance(protocol.get(part), dict)
+                for a in protocol[part]}
     for name in labels if isinstance(labels, dict) else []:
-        add(name, "a labelled quantity")
+        if _setting_text(name) not in settings:
+            add(name, "a labelled quantity")
     return out
 
 
