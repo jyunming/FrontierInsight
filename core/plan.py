@@ -1361,6 +1361,33 @@ def grid_request(topic: str, problem: str) -> str:
         "Change nothing else in the plan.")
 
 
+def exact_fraction(value: Any) -> float | None:
+    """The fraction ``value`` is the rounding of (0.6667 is two thirds, 0.1429 a seventh), written to four decimals or more;
+    ``None`` for any other number and for a fraction already exact."""
+    if not isinstance(value, float):
+        return None
+    digits = len(repr(value).partition(".")[2]) if "e" not in repr(value) else 0
+    for q in (3, 6, 7, 9) if 4 <= digits < 15 else ():
+        n = round(value * q)
+        if n % q and round(n / q, digits) == value:
+            return n / q
+    return None
+
+
+def with_exact_fractions(protocol: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
+    """``(protocol, notes)`` with each threshold and constant that is a rounded fraction made exact, one sentence each. A
+    limit of two thirds kept as 0.6667 calls 20 of 30 below it: four of thirteen cases in one paper were not cases."""
+    out, notes = dict(protocol), []
+    for part in ("thresholds", "constants"):
+        for name, value in (out.get(part) or {}).items() if isinstance(out.get(part), dict) else ():
+            exact = exact_fraction(value)
+            if exact is not None:
+                out[part] = {**out[part], name: exact}
+                notes.append(f"`{name}` was written {value!r}, a rounded fraction; FI keeps the fraction itself, so a value exactly "
+                             "at it is judged right")
+    return out, notes
+
+
 def repair_protocol(protocol: Any) -> tuple[dict[str, Any] | None, list[str]]:
     """``(protocol, notes)``: ``protocol`` with each part or entry that cannot be checked left out, and a sentence per one
     saying so.

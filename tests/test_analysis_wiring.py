@@ -494,8 +494,12 @@ PINS_AT_811719AF = {
     # its record, an intended text change); it was "c571e6328ef62867"
     # and again when a returned key is taken apart at the names of the run's settings, not at every comma (core/in_run.py
     # `_pairs`, an intended text change); it was "c1879500cbc64955"
-    "run_none": "6bcf51aec5f26c46",
-    "run_plain": "6bcf51aec5f26c46",
+    # and again when run.py's record says that a study's trials were given no seed (core/extremes.py ``NO_RANDOM``); it was
+    # "6bcf51aec5f26c46"
+    "run_none": "12b5772028f80fab",
+    # and again when run.py's record says that a study's trials were given no seed (core/extremes.py ``NO_RANDOM``); it was
+    # "6bcf51aec5f26c46"
+    "run_plain": "12b5772028f80fab",
     # the frame's own text (written only with the frame on): its RESULTS comment, its trial docstring and the refusal message
     # changed with the one list of names a trial may return (core/skeleton.py returnable_names); it was "ad084c60d61b9dde"
     # and again when the seeds of a setting moved from an environment variable to a file (FI_TRIAL_SEEDS_FILE); it was "5b45d638db4dcd2c"
@@ -547,7 +551,9 @@ PINS_AT_811719AF = {
     # and again when run.py reads the objective's error only under its study `keep` (as above); it was "ede5a77d0122d886"
     # and again when the results table reads a result that is 0 or 1 in every trial as a share of the trials; it was
     # "c1cd0c325a4ef672"
-    "run_framed": "982938bba37205a8",
+    # and again when run.py's record says that a study's trials were given no seed (core/extremes.py ``NO_RANDOM``); it was
+    # "982938bba37205a8"
+    "run_framed": "c052dda90734c55e",
 }
 
 

@@ -22,6 +22,7 @@ from .engine_base import (  # noqa: F401
 from . import commission as _commission
 from . import same_option as _same_option
 from . import cut_off as _cut_off
+from . import value_steps as _value_steps
 
 
 
@@ -224,6 +225,8 @@ class AnalyzeStageMixin:
         if at_cut_off := _cut_off.note(self.quest_root):
             self._log.info("[analyze] at some settings a yes/no result turns on the cut-off the plan chose; the analysis and the paper are told which")
             fi_notes.append(f"[FI NOTE] {at_cut_off}")
+        if in_steps := _value_steps.note(self.quest_root):
+            fi_notes.append(f"[FI NOTE] {in_steps}")
         # A search for the best design: FI's own account of it (core/best_design_report.py), the same the paper's
         # section carries; ``""`` for any other study.
         if search_note := _best_report.account_note(self.quest_root):

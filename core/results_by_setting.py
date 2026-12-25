@@ -1126,7 +1126,11 @@ def claim_note(quest_root: Path, protocol: dict[str, Any] | None, judged: list[d
         note = writer_note(rows, built)
     from . import file_tables as _file_tables
 
-    note = f"{_file_tables.evidence(quest_root)}{note}"
+    from . import supplement as _supplement
+
+    more = _supplement.more_tables(quest_root)  # the paper's text points to them: a sentence about one is read against it
+    more = f"The tables of the paper's supplement:\n\n{more}\n\n" if more else ""
+    note = f"{more}{_file_tables.evidence(quest_root)}{note}"
     if len(note) <= CLAIM_NOTE_MAX_CHARS:
         return note
     cut = note[:CLAIM_NOTE_MAX_CHARS].rsplit("\n", 1)[0]

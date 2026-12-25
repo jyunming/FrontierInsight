@@ -58,6 +58,17 @@ def _protocol(**more):
     return {"grid": copy.deepcopy(GRID), "sub_studies": subs, "metrics": [{"id": "gain"}], **more}
 
 
+@pytest.mark.parametrize("words,said", [
+    ("twice half_width_mm (1:1)", "twice half-width $w$ (1:1)"),
+    ("not a setting here: the width is fixed at 38 mm (constants.width_part2) and set", "the width is fixed at 38 mm and set"),
+    ("the width is fixed (width_part2)", "the width is fixed"),
+    ("the other_name of it, twice (at 5 mm)", "the other_name of it, twice (at 5 mm)"),
+])
+def test_the_plans_words_on_a_setting_hold_no_name_of_the_code(words, said):
+    rec = type("R", (), {"label": lambda self, name: {"half_width_mm": "Half-width $w$ (mm)"}.get(name, name)})()
+    assert asked_tables._reader_words(rec, words) == said
+
+
 def test_a_table_of_the_part_needs_no_value_and_its_caption_says_what_the_setting_is():
     tables, problems = asked_tables.parse(_protocol(tables=[
         {"shows": ["gain"], "rows": ["width"], "at": {"layout": "even", "cover": "none"}},

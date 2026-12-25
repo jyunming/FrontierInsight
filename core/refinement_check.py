@@ -712,7 +712,8 @@ def _facts(quest_root: Path, protocol: dict[str, Any] | None) -> tuple[str, str,
     if record.get("status") == "not_judged":
         return "not_run", f"{STUDY_CHECK} did not run ({RECORD}).", record
     if any(s.get("verdict") != "not_run" for s in (record.get("settings") or {}).values()):
-        outcome = ("Every headline result was shown converged at the finer settings." if record.get("status") == "converged"
+        outcome = ("The numerical error of every headline result was within this check's own tolerance; whether a limit the "
+                   "topic sets is met is read from the study's results." if record.get("status") == "converged"
                    else "Not every headline result was shown converged at the finer settings.")
         return ("ran", f"FI ran the headline results again at finer numerical settings ({RECORD}). This is "
                 f"{STUDY_CHECK}. {outcome}", record)
@@ -931,6 +932,22 @@ def _not_run(found: dict[str, dict[str, Any]], chosen: int) -> list[str]:
 
 
 def run_sentence(quest_root: Path, protocol: dict[str, Any] | None) -> str:
+    """:func:`_run_sentence` in a reader's words: a name of the code by its label in the plan (its unit in brackets left
+    out), one with no label with spaces in it."""
+    labels = (protocol or {}).get("labels")
+    labels = labels if isinstance(labels, dict) else {}
+
+    def words(m: re.Match[str]) -> str:
+        label = labels.get(m[1])
+        if not (isinstance(label, str) and label.strip()):
+            return m[1].replace("_", " ")
+        label = re.sub(r"\s*\([^()]*\)$", "", label.strip()) or label.strip()
+        return label[0].lower() + label[1:] if label[1:2].islower() else label
+
+    return re.sub(r"`([^`]+)`", words, _run_sentence(quest_root, protocol))
+
+
+def _run_sentence(quest_root: Path, protocol: dict[str, Any] | None) -> str:
     """FI's own sentences on this check for its Run paragraph (core/paper_facts.py ``run_facts_text``), on one line,
     from the same facts as the writer's note (:func:`_facts`): that it did not run (with FI's reason when the record's
     is FI's own), what it found when it ran (how many settings ran with finer values of which numerical setting, the
@@ -964,11 +981,11 @@ def run_sentence(quest_root: Path, protocol: dict[str, Any] | None) -> str:
         name = max(ran, key=lambda n: ratio(ran[n])[0])
         worst = ratio(ran[name])[1]
         if (share := _share(worst)) is None:  # no share FI holds: none is said
-            return f"{opening} Every headline result was converged."
+            return f"{opening} At the settings run again, the numerical error of every headline result was within the tolerance."
         scale = ("that result's own value (the study did not change it)" if worst.get("against") == "value"
                  else "that result's range over the study")
-        return (f"{opening} Every headline result was converged, and the largest numerical error was "
-                f"{_percent(share * 100)}% of {scale} (tolerance "
+        return (f"{opening} At the settings run again, the numerical error of every headline result was within the tolerance; "
+                f"the largest was {_percent(share * 100)}% of {scale} (tolerance "
                 f"{_percent((ran[name].get('tolerance') or DEFAULT_TOLERANCE) * 100)}%).")
     said = [opening, "Not every headline result was shown converged."] + _not_converged(ran) + _undecided(ran)
     if idle := [n for n, s in ran.items() if s.get("verdict") == "no_effect"]:

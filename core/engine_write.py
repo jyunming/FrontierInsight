@@ -18,7 +18,7 @@ from .engine_base import (  # noqa: F401
     _audit_open, _best_report, _cite_labels, _citing_sentences, _claim_choice, _claim_choice_problem,
     _claim_faults_from_sources, _claim_keys, _claim_method_block, _claim_results_block, _claim_source_block,
     _code_project, _code_review, _cs, _disclosure, _discover_skill_names, _equation_tests, _experiment_deps,
-    _extension_values, _figure_facts, _figure_label_findings, _figure_list_for_prompt, _figure_plan, _figures_drawn,
+    _extension_values, _figure_caption_text, _figure_claims, _figure_facts, _figure_label_findings, _figure_list_for_prompt, _figure_plan, _figures_drawn,
     _finalize_paper_sources_numbered, _finalize_with_numbering, _oracle, _oracle_with_reader_flags, _format_clarify, _format_cross_check, _format_evidence_note,
     _format_lit_excerpt, _format_lit_from_state, cited_numbers, _format_review_for_writer,
     _frozen, _further_reading_block, _grounding_after_trim, _has_full_text, _hit_name,
@@ -30,7 +30,7 @@ from .engine_base import (  # noqa: F401
     _number_figures_by_place,
     _plan_settings,
     _QUOTE_MIN_CHARS, _quote_in_source, _quote_lookup, _quote_parts,
-    _raise_if_required_skills_unusable, _read_json_or_none_path, _receipts, _record_claims, _refine,
+    _raise_if_required_skills_unusable, _read_figure_records, _read_json_or_none_path, _receipts, _record_claims, _refine,
     _refine_count, _refine_round, _reorder_literature, _replicate_result_intervals, _rerun_from,
     _resolve_selected_skills, _results_by_setting, _retractions, _review_items, _review_sends_the_experiment_back,
     _run_facts, _same_statement, _second_impl, _skeleton, _skill_mount_plan, _source_text, _split_figure_readings,
@@ -44,6 +44,7 @@ from .engine_base import (  # noqa: F401
 from . import asked_points as _asked_points
 from . import asked_results as _asked_results
 from . import asked_tables as _asked_tables
+from . import file_figures as _file_figures
 from . import file_tables as _file_tables
 from . import named_works as _named_works
 from . import quality_pointer as _quality_pointer
@@ -401,7 +402,11 @@ class WriteStageMixin:
             asked = []
         sheet = _paper_values.writer_block(rec, asked)
         if sheet:
-            sheet = f"{sheet}{_asked_tables.writer_note(rec, self._protocol_block(state))}{_file_tables.writer_note(self.quest_root)}"
+            self._write_asked_results(state)  # which tables the paper's body shows is said by the files it writes
+            more = _supplement.more_tables(self.quest_root)
+            moved = {line.split("**", 2)[2].strip() for line in more.split("\n") if line.startswith("**Table S")}
+            sheet = (f"{sheet}{_asked_tables.writer_note(rec, self._protocol_block(state), moved)}"
+                     f"{_file_tables.writer_note(self.quest_root, moved)}")
         self._sheet_given = bool(sheet)
         if not sheet:
             self._log.info("[write] this study has no per-setting trial record, so FI fills in no result number and the "
@@ -442,7 +447,7 @@ class WriteStageMixin:
         try:
             before = Path(path).read_text(encoding="utf-8")
             after = self._with_fi_blocks(before, state)
-            if _supplement.anything(self.quest_root):
+            if _supplement.anything(self.quest_root) or (self.quest_root / _supplement.FILE).is_file():
                 # the supplement says what the records say now, as the pointer in the paper does
                 self._write_supplement(state, _supplement.read(self.quest_root).get("limit"), paper=after)
             if after == before:
@@ -504,35 +509,49 @@ class WriteStageMixin:
                                                             "study's code left no result table FI can read"] if ran else [])
                 return
             protocol = self._protocol_block(state)
-            of = _file_tables.sha(found)
+            rec = self._paper_records(state)
+            made = _asked_tables.tables(rec, protocol)[0] if rec is not None else []
+            of = _file_tables.sha(found, made)
             if _file_tables.kept(self.quest_root).get("of") == of:
                 return
             _file_tables.keep(self.quest_root, "", [], [])  # an answer about other files is never printed
-            rec = self._paper_records(state)
-            made = _asked_tables.tables(rec, protocol)[0] if rec is not None else []
             words = json.dumps(commission, ensure_ascii=False, default=str)
             self._log.info("[write] looking in the study's %d result table(s) for what the commission asks to be listed", len(found))
-            best: tuple[list[str], list[str]] | None = None
+            records = state.get("figure_records") or {}
+            drawn = [_figure_caption_text(str(f), records.get(str(f)), n_seeds=None,
+                                          calls=_figure_claims.load_calls(self.quest_root, Path(str(f)).stem))
+                     for f in state.get("figures") or [] if not str(f).startswith(_file_figures.STEM)]
+            best: tuple[list[str], list[str], list[str], list[dict[str, Any]]] | None = None
+            shown = (0, 0)
             wrong: list[str] = []
             before = ""
             for _turn in range(2):
-                r = _file_tables.request(found, commission, protocol, made, wrong, before)
+                r = _file_tables.request(found, commission, protocol, made, wrong, before, drawn)
                 reply = await self._chat(self._prompts["file_tables"].substitute(
-                    max_rows=r["max_rows"], max_columns=r["max_columns"], max_tables=r["max_tables"], asked_block=r["asked_block"],
+                    max_rows=r["max_rows"], max_columns=r["max_columns"], max_tables=r["max_tables"],
+                    max_body=r["max_body"], max_figures=r["max_figures"], max_panels=r["max_panels"], max_lines=r["max_lines"],
+                    drawn_block=r["drawn_block"], asked_block=r["asked_block"],
                     made_block=r["made_block"], plan_block=r["plan_block"], files_block=r["files_block"],
                     again_block=r["again_block"]), node="write.tables")
                 before = reply.strip()
                 data = _parse_json_lenient(reply)
                 answer = _file_tables.parse_reply(data)
                 texts, wrong = _file_tables.made(answer, found, protocol, words)
-                if not (isinstance(data, dict) and {"tables", "not_found"} & set(data)):
+                figures, unfit = _file_figures.made(answer, found, protocol, words)
+                wrong += unfit
+                open_, nowhere = _file_tables.uncovered(answer, commission, found, len(made), len(drawn))
+                if not (isinstance(data, dict) and {"tables", "figures", "not_found"} & set(data)):
                     wrong = ["the answer could not be read as one JSON object with `tables` and `not_found`"]
-                if best is None or len(texts) >= len(best[0]):
-                    best = texts, [*_file_tables.missing(answer), *wrong]
+                if best is None or (len(texts) + len(figures), -len(nowhere)) >= shown:
+                    shown = len(texts) + len(figures), -len(nowhere)
+                    best = texts, [*_file_tables.missing(answer), *nowhere, *wrong], (
+                        _file_tables.body(answer, made, found, protocol, words)), figures
+                wrong = [*wrong, *open_]
                 if not wrong:
                     break
             _file_tables.keep(self.quest_root, of, *best)
-            self._log.info("[write] %d table(s) made from the study's files; %d asked for and not made", len(best[0]), len(best[1]))
+            self._log.info("[write] %d table(s) and %d figure(s) made from the study's files; %d asked for and not made",
+                           len(best[0]), len(best[3]), len(best[1]))
         except Exception as e:  # noqa: BLE001 -- the paper is written without them
             self._log.warning("[write] the tables the commission asks for could not be looked for in the study's files (%s: %s)",
                               type(e).__name__, str(e)[:200])
@@ -541,11 +560,37 @@ class WriteStageMixin:
             except OSError:
                 pass
 
+    async def _file_figures(self, state: QuestState) -> dict[str, Any]:
+        """The state's ``figures`` and ``figure_records`` with the figures FI draws from the study's files
+        (core/file_figures.py), drawn when they are not there yet; the state's own when there is none. Never raises: a
+        figure that cannot be drawn is said in the quality report."""
+        figures = [str(f) for f in state.get("figures") or [] if not str(f).startswith(_file_figures.STEM)]
+        records = {k: v for k, v in (state.get("figure_records") or {}).items() if not str(k).startswith(_file_figures.STEM)}
+        kept = _file_tables.kept(self.quest_root)
+        specs = [s for s in kept.get("figures") or [] if isinstance(s, dict)]
+        if specs:
+            try:
+                names, why = await _file_figures.draw(self.quest_root, self.fi_dir, specs, self.config.output.paper_style)
+            except Exception as e:  # noqa: BLE001 -- the paper is written without them
+                names, why = [], f"{type(e).__name__}: {str(e)[:200]}"
+            if why:
+                self._log.warning("[write] a figure from the study's files could not be drawn (%s)", why)
+                gone = "a figure of " + "; ".join(str(p.get("ylabel")) for s in specs for p in s.get("panels") or []) + " (FI could not draw it)"
+                _file_tables.keep(self.quest_root, str(kept.get("of") or ""), kept.get("tables") or [],
+                                  list(dict.fromkeys([*(kept.get("not_made") or []), gone])), kept.get("body") or [], specs)
+            figures += names
+            records.update(_read_figure_records(self.fi_dir / "figure_records", names))
+        if figures == list(state.get("figures") or []) and records == (state.get("figure_records") or {}):
+            return {}
+        return {"figures": figures, "figure_records": records}
+
     def _write_asked_results(self, state: QuestState) -> None:
         """Save (or take away, when FI holds a value for none of them) the text of the table of the results the topic asks
-        for, from the same list and keys the writer is given (:meth:`_values_sheet`). Never raises: the paper then has no
+        for, from the same list and keys the writer is given (:meth:`_values_sheet`), with the tables the plan declares, those
+        made from the study's files and that of the code's checks: the few that answer the study's questions for the paper's
+        body, the others for its supplement (:func:`core.asked_results.split`). Never raises: the paper then has no
         such table, and the quality report still lists a quantity it never gives."""
-        path = self.quest_root / _asked_results.FILE
+        path, more = self.quest_root / _asked_results.FILE, self.quest_root / _asked_results.MORE_FILE
         try:
             rec = self._paper_records(state)
             protocol = self._protocol_block(state)
@@ -553,11 +598,20 @@ class WriteStageMixin:
             asked = goal_coverage.asked_answers(req, protocol, rec.fillable()) if rec is not None else []
             made, not_made, shown = _asked_tables.tables(rec, protocol)
             if made:  # the plan's own tables: the pooled comparison, and a row for a result one of them shows, add nothing
-                rest = _asked_results.table(rec, [a for a in asked if a["metric"] not in shown], protocol, [])
-                text = _asked_results.joined([*made, rest])
+                pooled = _asked_results.table(rec, [a for a in asked if a["metric"] not in shown], protocol, [])
             else:
-                text = _asked_results.table(rec, asked, protocol, list(_topic_req.compared_axes(req, {}, protocol)))
-            text = _asked_results.joined([text, *_file_tables.tables(self.quest_root), _paper_facts.checks_table(self.quest_root)])
+                pooled = _asked_results.table(rec, asked, protocol, list(_topic_req.compared_axes(req, {}, protocol)))
+            answers = _asked_tables.answer_titles(rec, protocol)
+            body, others = _asked_results.split(
+                [*((1 if _asked_results.title_of(t) in answers else 3, t) for t in made), (0, pooled),
+                 *((2, t) for t in _file_tables.tables(self.quest_root)), (4, _paper_facts.checks_table(self.quest_root))],
+                _file_tables.for_body(self.quest_root))
+            text = "\n\n".join(t for t in (_asked_results.joined(body), _asked_results.pointer(len(others))) if t)
+            if others:
+                more.parent.mkdir(parents=True, exist_ok=True)
+                more.write_text(_asked_results.for_supplement(others) + "\n", encoding="utf-8")
+            else:
+                more.unlink(missing_ok=True)
             _asked_tables.keep(self.quest_root, sorted(shown), not_made)
             for why in not_made:
                 self._log.warning("[write] a table the plan declares is not made: %s", why)
@@ -571,6 +625,7 @@ class WriteStageMixin:
                               type(e).__name__, str(e)[:200])
             try:
                 path.unlink(missing_ok=True)
+                more.unlink(missing_ok=True)
             except OSError:
                 pass
 
@@ -833,6 +888,8 @@ class WriteStageMixin:
         _optimise.stamp_stored(self.quest_root, self._protocol_block(state), state.get("design"), self._log)
         await self._check_code_project()
         await self._ask_file_tables(state)
+        drawn = await self._file_figures(state)
+        state = {**state, **drawn}  # type: ignore[typeddict-item]
         # A rewrite reads the paper on disk: what the page check moved to the supplement comes back first, so the writer
         # is given its own Limitations paragraphs and FI's parts as they were, and the next review decides again.
         earlier = _rerun_from.in_quest(state.get("paper_md"), self.quest_root)
@@ -1052,7 +1109,7 @@ class WriteStageMixin:
             if any(_hit_name(h) == _UNANSWERED_NOTE_HIT for h in (state.get("review") or {}).get("must_flag_hits") or []):
                 # A rewrite for a note the review said the paper leaves unanswered: flagged again, it goes to the design.
                 out["feedback_rewrite_for"] = _refine_count(state)
-        return out
+        return {**out, **drawn}  # type: ignore[return-value]
 
     async def _report_what_the_extension_added(
         self, state: QuestState, persona_block: str, markdown: str,
@@ -1381,14 +1438,14 @@ class WriteStageMixin:
         (core/asked_points.py): one call reads the draft as a reader has it (values, tables and captions in) against the
         list of points, one writes what is missing as additions after sentences of the draft, by FI's result keys. What the
         record does not hold is kept, with the reason, for QUALITY.md. The draft as it was when there is no list, nothing is
-        missing, or a call or its reply fails: this step only improves a paper that exists."""
+        missing, or a call or its reply fails (a figure no sentence of the draft names is missing too, found without a call): this step only improves a paper that exists."""
         try:
             data = self._commission_data() if self._commissioned() else {}  # type: ignore[attr-defined]
         except (OSError, ValueError):
             data = {}
         asked = _asked_points.points(data)
         (self.quest_root / _asked_points.FILE).unlink(missing_ok=True)  # an earlier draft's
-        if not asked or not markdown.strip():
+        if not markdown.strip():
             return markdown
         missing: list[tuple[int, str]] = []
 
@@ -1405,16 +1462,23 @@ class WriteStageMixin:
             cited = _cite_labels.CITE.sub(lambda m: f"[{m.group(1).strip()}]", markdown)
             seen, _placed, _written = _place_figures(cited, state, facts=_figure_facts.facts(self.quest_root), root=self.quest_root)
             seen = self._render_paper_facts(self._place_blocks(self._mark_best_design(state, seen), state), state)
-            listed = _asked_points.numbered(asked)
+            unnamed = _asked_points.unnamed_figures(seen)
+            if not asked and not unnamed:
+                return markdown
+            listed = _asked_points.numbered(asked + ([_asked_points.FIGURES] if unnamed else []))
+            more = self.quest_root / _asked_results.MORE_FILE
+            supplement = _asked_points.supplement_tables(more.read_text(encoding="utf-8") if more.is_file() else "")
             reading = self._prompts["write_asked"].substitute(
-                points=listed, paper_block=_paper_for_prompt(_asked_points.as_read(seen), "write", self._log))
+                points=_asked_points.numbered(asked), supplement=supplement, paper_block=_paper_for_prompt(_asked_points.as_read(seen), "write", self._log))
             # Two readers: one alone passes over a part the other names (each found about three of four on real papers).
-            replies = await asyncio.gather(*(self._chat(reading, node="write.asked") for _ in range(2)), return_exceptions=True)
+            replies = await asyncio.gather(*(self._chat(reading, node="write.asked") for _ in range(2 if asked else 0)),
+                                           return_exceptions=True)
             for r in replies:
                 if isinstance(r, _ModelAnswerProblem):
                     raise r
             lists = [m for m in (_asked_points.parse_missing(r, len(asked)) for r in replies if isinstance(r, str)) if m is not None]
             missing = sorted(dict.fromkeys(m for parts, _whole in lists for m in parts), key=lambda m: m[0])
+            missing += [(len(asked) + 1, part) for part in unnamed]
             if not missing and not any(whole for _parts, whole in lists):
                 self._log.warning("[write] what the draft leaves out of the points asked for could not be read; the draft stays")
                 return markdown
@@ -1431,7 +1495,7 @@ class WriteStageMixin:
                 points=listed, missing="\n".join(f"- point {n}: {part}" for n, part in missing),
                 literature_block=_format_lit_from_state(
                     state, audience=self.config.output.audience, mark_thin=True, **self._lit_kwargs(state)),
-                values_sheet=self._patch_record_block(state), tables=tables.strip()[:60000] or "(none)",
+                values_sheet=self._patch_record_block(state), supplement=supplement, tables=tables.strip()[:60000] or "(none)",
                 paper_block=markdown), node="write.add")
             answer = _asked_points.parse_additions(reply)
             if answer is None:
@@ -1439,11 +1503,12 @@ class WriteStageMixin:
                 none_added("the writer's answer could not be read")
                 return markdown
             start = _SOURCE_LIST_HEADING_RE.search(markdown)
-            text, used, refused = _asked_points.put_in(markdown, start.start() if start else len(markdown), answer[0])
+            text, used, refused = _asked_points.put_in(markdown, start.start() if start else len(markdown), answer[0],
+                                                       max(0, _asked_results.MAX_BODY - _asked_points.tables_in(seen)))
             keep(used, answer[1] + [
                 {"point": e.get("point"), "part": "; ".join(p for n, p in missing if str(n) == str(e.get("point"))) or e["add"],
                  "why": f"an addition for it was not put in: {e['why']}"} for e in refused])
-            self._log.info("[write] of the points the commission asks for, the draft left out %d part(s): %d addition(s) "
+            self._log.info("[write] of what the paper is to show, the draft left out %d part(s): %d addition(s) "
                            "put in, %d part(s) the record does not hold or the text already says%s", len(missing), len(used),
                            len(answer[1]), f"; {len(refused)} addition(s) not used: " + "; ".join(e["why"] for e in refused) if refused else "")
             return text
@@ -1915,6 +1980,10 @@ class WriteStageMixin:
         paper_now = _rerun_from.in_quest(state.get("paper_md"), self.quest_root) or None
         before_step = Path(paper_now).read_text(encoding="utf-8") if paper_now and Path(paper_now).is_file() else None
         out.update(await self._correct_refuted_sentences({**state, **out}))  # type: ignore[arg-type]
+        # The reading of the corrected paper finds sentences the reading before it passed over: those are corrected once
+        # too, never one that was already tried. Two rounds, no more.
+        if (first := self._refuted_record()).get("corrected") and first.get("rounds") == 1:
+            out.update(await self._correct_refuted_sentences({**state, **out}, after=first))  # type: ignore[arg-type]
         if before_step is not None:
             self._citation_record_follows(before_step, Path(paper_now))  # a paper this step changed is the citation check's too
             after_step = Path(paper_now).read_text(encoding="utf-8")
@@ -1933,7 +2002,8 @@ class WriteStageMixin:
             now: QuestState = {**state, **out}  # type: ignore[assignment]
             # The supplement holds what the records say now; one that cannot
             # be written is no place to point to, so what moved comes back into the paper.
-            if _supplement.anything(self.quest_root) and not self._write_supplement(now, limit):
+            if (_supplement.anything(self.quest_root) or (self.quest_root / _supplement.FILE).is_file()
+                    ) and not self._write_supplement(now, limit):
                 self._supplement_reset(now, Path(paper_path))
             measured = await self._measure_draft_pages(Path(paper_path), now)
             if measured is not None and int(measured["pages"]) > limit:
@@ -1967,11 +2037,15 @@ class WriteStageMixin:
         return rec if isinstance(rec, dict) else {}
 
     def _refuted_record_write(self, sha_in: str, sha_out: str, *, corrected: int, put_back: int,
-                              places: list[dict[str, Any]] | None = None) -> None:
+                              places: list[dict[str, Any]] | None = None, after: dict[str, Any] | None = None) -> None:
+        """``after``: the record of the round before this one, which this one is added to."""
+        if after:
+            sha_in, corrected = after.get("sha_in") or sha_in, corrected + int(after.get("corrected") or 0)
+            put_back, places = put_back + int(after.get("put_back") or 0), [*(after.get("places") or []), *(places or [])]
         try:
             self.fi_dir.mkdir(parents=True, exist_ok=True)
             (self.fi_dir / self._REFUTED_RECORD).write_text(json.dumps(
-                {"sha_in": sha_in, "sha_out": sha_out, "corrected": corrected, "put_back": put_back,
+                {"sha_in": sha_in, "sha_out": sha_out, "rounds": 2 if after else 1, "corrected": corrected, "put_back": put_back,
                  "places": places or []}, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
         except OSError as e:
             self._log.warning("[claim_check] the record of the corrected sentences could not be written (%r)", e)
@@ -2000,12 +2074,13 @@ class WriteStageMixin:
                 return set(re.findall(r"\d+(?:\.\d+)?", re.sub(r"\{\{.*?\}\}", " ", text)))
         return numbers
 
-    async def _correct_refuted_sentences(self, state: QuestState) -> QuestState:
+    async def _correct_refuted_sentences(self, state: QuestState, after: dict[str, Any] | None = None) -> QuestState:
         """The last claim check names sentences whose words the study's own results contradict (fault ``wording``: a
         statement that holds at one setting written as if it held at all, an exception the sentence leaves out) and writes
         the evidence. One model call corrects each of them, in every place of the paper that states it, to what the evidence
         shows; the claim check then reads the changed paper once more, and a corrected sentence stays unless that reading
-        still finds it unsupported (any fault, wording too): it goes back as it was. No second round. A claim whose
+        still finds it unsupported (any fault, wording too): it goes back as it was. ``after`` (the record of the first
+        round) makes this the second and last round: only sentences the first did not try are corrected. A claim whose
         only problem is a source is the citation check's and is left alone. The paper, its ledgers, the receipts and the
         record of unsupported claims change together: if any call or write fails, every file is put back as it was.
         Returns the claim grounding the paper as delivered has (empty when nothing changed)."""
@@ -2030,7 +2105,9 @@ class WriteStageMixin:
 
         sha = _cs.paper_hash(_paper_facts.without_unconfirmed(text))
         record = self._refuted_record()
-        if sha in (record.get("sha_in"), record.get("sha_out")):
+        if after is not None and sha != record.get("sha_out"):
+            return {}  # the first round's record is of another paper
+        if after is None and sha in (record.get("sha_in"), record.get("sha_out")):
             self._log.info("[claim_check] the sentences the results contradict were already corrected in this paper; "
                            "nothing is asked again")
             # The state a resume re-enters with is from before the step: the ledger on disk is for the paper as it is.
@@ -2045,7 +2122,9 @@ class WriteStageMixin:
             keyed = _paper_facts.to_placeholders(text)
             heading = _SOURCE_LIST_HEADING_RE.search(keyed)
             end = heading.start() if heading else len(keyed)
-            places = _refuted.plan(keyed, end, claims, _same_statement)
+            tried = {" ".join(str(t).split()) for p in (after or {}).get("places") or [] if isinstance(p, dict)
+                     for t in (p.get("before"), p.get("proposed")) if t}
+            places = _refuted.plan(keyed, end, claims, _same_statement, tried)
             if not places:
                 return {}
             heads = _refuted.headings(keyed, end, len(places))
@@ -2109,7 +2188,7 @@ class WriteStageMixin:
             for i in set(changed) - kept:
                 outcome[i]["outcome"] = "not used: another place of the same statement could not be corrected"
             if not kept:
-                self._refuted_record_write(sha, sha, corrected=0, put_back=0, places=list(outcome.values()))
+                self._refuted_record_write(sha, sha, corrected=0, put_back=0, places=list(outcome.values()), after=after)
                 self._log.info("[claim_check] 0 passage(s) corrected, 0 put back: the paper stays as it was")
                 return {}
             corrected = paper_patch.apply_edits(
@@ -2169,7 +2248,8 @@ class WriteStageMixin:
                                      "FI put back corrected sentences and added no citation")
                 out = {"claim_grounding": mixed, "claim_check_failed": ""}
             self._refuted_record_write(sha, _cs.paper_hash(_paper_facts.without_unconfirmed(final_text)),
-                                       corrected=len(final), put_back=len(put_back), places=list(outcome.values()))
+                                       corrected=len(final), put_back=len(put_back), places=list(outcome.values()),
+                                       after=after)
             self._log.info("[claim_check] %d passage(s) of the paper (sentences the study's results contradict) were "
                            "corrected, %d put back as they were (the second reading still found them unsupported)",
                            len(final), len(put_back))
@@ -3579,7 +3659,7 @@ class WriteStageMixin:
         hold them again. No model call. Returns ``False`` only when the file could not be written."""
         root = self.quest_root
         moved = _supplement.moved(root)
-        parts: dict[str, str] = {}
+        parts: dict[str, str] = {_supplement.MORE: _supplement.more_tables(root)}
         if _supplement.TABLES in moved:
             parts[_supplement.TABLES] = _paper_facts.block_text(root, _supplement.TABLES, full=True)
         if _supplement.LIMITATIONS in moved:
@@ -3760,7 +3840,7 @@ class WriteStageMixin:
             return []
         # The paper as it leaves this step points only to a supplement that is there and says what the records say: one
         # left unwritten (a stop between a move and its write) is written now; written as it should be, it is left as is.
-        if newly or cited or _supplement.anything(root):
+        if newly or cited or _supplement.anything(root) or (root / _supplement.FILE).is_file():
             if not self._write_supplement(state, limit):
                 self._restore_files(keep)  # the paper cannot point to a supplement that is not there
                 if not (newly or cited):

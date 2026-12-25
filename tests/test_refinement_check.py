@@ -633,7 +633,7 @@ def test_a_check_that_could_run_no_setting_again_is_not_told_as_run(tmp_path: Pa
     assert "ran the headline results again" not in note
     assert note.startswith("FI's check of the study's results at finer numerical settings could not run any setting")
     # The reason is FI's Run paragraph's (run_sentence), not the writer's to restate.
-    assert "did not finish in time" not in note and "did not finish in time" in rc.run_sentence(root, protocol)
+    assert "did not finish in time" not in note and "did not finish in time" in rc._run_sentence(root, protocol)
 
 
 def test_a_converged_check_keeps_its_header(tmp_path: Path) -> None:
@@ -643,7 +643,7 @@ def test_a_converged_check_keeps_its_header(tmp_path: Path) -> None:
     note = rc.write_note(root, protocol)
     assert note.startswith("FI ran the headline results again at finer numerical settings (needs/REFINEMENT_CHECK.json)")
     # The outcome in one phrase, the record lines left to FI's Run paragraph.
-    assert "Every headline result was shown converged at the finer settings." in note
+    assert "within this check's own tolerance" in note and "a limit the topic sets" in note
     assert "every result is converged" not in note
 
 
@@ -725,7 +725,7 @@ def test_a_record_on_other_code_asks_for_no_finding(tmp_path: Path, searched: bo
     assert note.startswith("There is no record of FI's check of the study's results") and "Say in one sentence" not in note
     assert ("a different check" in note) is searched
     # Nothing in FI's Run paragraph to point to: a record on other code gives no sentence there.
-    assert rc.RUN_POINTER not in note and rc.run_sentence(root, _SEARCH) == ""
+    assert rc.RUN_POINTER not in note and rc._run_sentence(root, _SEARCH) == ""
 
 
 def test_without_a_search_the_note_names_no_other_check(tmp_path: Path) -> None:
@@ -805,7 +805,7 @@ _NOTE_PINS = {
     "ran": "FI ran the headline results again at finer numerical settings (needs/REFINEMENT_CHECK.json). This is FI's check of the study's results at finer numerical settings. Not every headline result was shown converged at the finer settings. FI's Run paragraph (the {{run_facts}} block) states this check and its outcome in FI's own words; do not state this check's outcome or its details yourself.",
     "could_not_run": "FI's check of the study's results at finer numerical settings could not run any setting again (needs/REFINEMENT_CHECK.json). FI's Run paragraph (the {{run_facts}} block) states this check and its outcome in FI's own words; do not state this check's outcome or its details yourself.",
     "other_code_searched": "There is no record of FI's check of the study's results at finer numerical settings for the code and settings that ran (needs/REFINEMENT_CHECK.json holds one made on other code or other settings). FI's check of the search's best design at finer settings is a different check, stated in FI's section \"Best design found\": never give one check's result as the other's, and for that check point to that section.",
-    "converged": "FI ran the headline results again at finer numerical settings (needs/REFINEMENT_CHECK.json). This is FI's check of the study's results at finer numerical settings. Every headline result was shown converged at the finer settings. FI's Run paragraph (the {{run_facts}} block) states this check and its outcome in FI's own words; do not state this check's outcome or its details yourself.",
+    "converged": "FI ran the headline results again at finer numerical settings (needs/REFINEMENT_CHECK.json). This is FI's check of the study's results at finer numerical settings. The numerical error of every headline result was within this check's own tolerance; whether a limit the topic sets is met is read from the study's results. FI's Run paragraph (the {{run_facts}} block) states this check and its outcome in FI's own words; do not state this check's outcome or its details yourself.",
 }
 
 
@@ -831,12 +831,12 @@ def test_the_writer_is_pointed_to_fis_sentence_and_never_asked_for_one(tmp_path:
         assert note == _NOTE_PINS[name], name
         assert "Say in one sentence" not in note and "This check's record" not in note, name
         assert not any(line in note for line in rc.lines(rc.read(root))), "no record line goes to the writer"
-        assert (rc.RUN_POINTER in note) is bool(rc.run_sentence(root, p)), "the pointer only when FI states it"
+        assert (rc.RUN_POINTER in note) is bool(rc._run_sentence(root, p)), "the pointer only when FI states it"
 
 
 def test_fis_sentence_when_the_check_did_not_run(tmp_path: Path) -> None:
     root, p = _shapes(tmp_path)["not_run_searched"]
-    assert rc.run_sentence(root, p) == (
+    assert rc._run_sentence(root, p) == (
         f"{rc.STUDY_CHECK} did not run, because the simulation uses random numbers, so its results at finer values would "
         "differ by noise as well.")
 
@@ -848,20 +848,20 @@ def test_a_check_that_did_not_run_for_another_or_no_reason_says_no_reason(tmp_pa
         (tmp_path / str(i)).mkdir()
         record = {"status": "not_judged", "settings": {}, **({"why": why} if why is not None else {})}
         root = _quest(tmp_path / str(i), protocol, record)
-        assert rc.run_sentence(root, protocol) == f"{rc.STUDY_CHECK} did not run.", why
+        assert rc._run_sentence(root, protocol) == f"{rc.STUDY_CHECK} did not run.", why
 
 
 def test_fis_sentence_when_every_headline_result_was_converged(tmp_path: Path) -> None:
     root, p = _shapes(tmp_path)["converged"]
-    assert rc.run_sentence(root, p) == (
-        "FI ran 8 of the study's settings again with finer values of the numerical setting `step_mm`. Every headline "
-        "result was converged, and the largest numerical error was 1.2% of that result's range over the study "
+    assert rc._run_sentence(root, p) == (
+        "FI ran 8 of the study's settings again with finer values of the numerical setting `step_mm`. At the settings "
+        "run again, the numerical error of every headline result was within the tolerance; the largest was 1.2% of that result's range over the study "
         "(tolerance 5%).")
 
 
 def test_fis_sentence_when_a_result_was_not_converged_and_settings_did_not_run(tmp_path: Path) -> None:
     root, p = _shapes(tmp_path)["ran"]
-    assert rc.run_sentence(root, p) == (
+    assert rc._run_sentence(root, p) == (
         "FI ran 5 of the study's settings again with finer values of the numerical setting `step_mm`. Not every "
         "headline result was shown converged. With finer values of `step_mm`, `width` was not converged at 1 of the 5 "
         "settings run again. With finer values of `step_mm`, 2 of the 7 settings chosen could not be run again (recorded "
@@ -870,7 +870,7 @@ def test_fis_sentence_when_a_result_was_not_converged_and_settings_did_not_run(t
 
 def test_fis_sentence_when_no_setting_could_run_again(tmp_path: Path) -> None:
     root, p = _shapes(tmp_path)["could_not_run"]
-    assert rc.run_sentence(root, p) == (
+    assert rc._run_sentence(root, p) == (
         f"{rc.STUDY_CHECK} could not run any of the 6 settings it chose again (recorded reason: did not finish in time).")
 
 
@@ -881,16 +881,16 @@ def test_a_check_that_found_no_setting_to_run_again_says_so(tmp_path: Path) -> N
         "levels": [0.1, 0.05, 0.025], "settings_run": 0, "settings_chosen": 0, "not_run": 0, "verdict": "not_run",
         "results": [], "why": "no setting could be run again at the finer levels"}}}
     root = _quest(tmp_path, protocol, record)
-    assert rc.run_sentence(root, protocol) == f"{rc.STUDY_CHECK} found no setting of the study to run again."
+    assert rc._run_sentence(root, protocol) == f"{rc.STUDY_CHECK} found no setting of the study to run again."
 
 
 def test_no_sentence_without_settings_a_record_or_one_for_the_code_that_ran(tmp_path: Path) -> None:
     root, p = _shapes(tmp_path)["other_code_searched"]
-    assert rc.run_sentence(root, p) == "", "a record on other code: nothing of it is the run's"
-    assert rc.run_sentence(root, {"grid": {"gap_mm": [1.0, 2.0]}}) == "", "no numerical settings"
-    assert rc.run_sentence(root, None) == ""
+    assert rc._run_sentence(root, p) == "", "a record on other code: nothing of it is the run's"
+    assert rc._run_sentence(root, {"grid": {"gap_mm": [1.0, 2.0]}}) == "", "no numerical settings"
+    assert rc._run_sentence(root, None) == ""
     (tmp_path / "bare").mkdir()
-    assert rc.run_sentence(tmp_path / "bare", _SEARCH) == "", "no record"
+    assert rc._run_sentence(tmp_path / "bare", _SEARCH) == "", "no record"
 
 
 def test_a_record_fi_cannot_read_gives_no_note_and_no_sentence(tmp_path: Path) -> None:
@@ -899,7 +899,7 @@ def test_a_record_fi_cannot_read_gives_no_note_and_no_sentence(tmp_path: Path) -
     for i, shape in enumerate(([1, 2], {"step_mm": "x"}, {"step_mm": {**_setting([_OK]), "results": ["x"]}})):
         (tmp_path / str(i)).mkdir()
         root = _quest(tmp_path / str(i), protocol, {"status": "gaps", "settings": shape})
-        assert rc.write_note(root, protocol) == "" and rc.run_sentence(root, protocol) == "", shape
+        assert rc.write_note(root, protocol) == "" and rc._run_sentence(root, protocol) == "", shape
 
 
 def test_two_numerical_settings_run_at_different_counts_are_each_counted(tmp_path: Path) -> None:
@@ -910,7 +910,7 @@ def test_two_numerical_settings_run_at_different_counts_are_each_counted(tmp_pat
                     "could_not_run": ["gap_mm=3.0 at step_mm=0.025: did not finish in time"] * 3},
         "tol": _setting([_OK], verdict="converged")}}
     root = _quest(tmp_path, _TWO, record)
-    assert rc.run_sentence(root, _TWO) == (
+    assert rc._run_sentence(root, _TWO) == (
         "FI ran the study's settings again with finer values of one numerical setting at a time (5 settings for "
         "`step_mm`, 8 for `tol`). Not every headline result was shown converged. With finer values of `step_mm`, `width` "
         "could not be shown converged at 1 of the 5 settings run again (a number was missing at one level or more). "
@@ -925,7 +925,7 @@ def test_a_setting_that_could_not_run_beside_one_that_ran(tmp_path: Path) -> Non
                     "could_not_run": ["gap_mm=1.0 at step_mm=0.05: FI could not run it (ValueError('bad'))"]},
         "tol": _setting([_OK], verdict="converged")}}
     root = _quest(tmp_path, _TWO, record)
-    said = rc.run_sentence(root, _TWO)
+    said = rc._run_sentence(root, _TWO)
     assert said == (
         "FI ran 8 of the study's settings again with finer values of the numerical setting `tol`. Not every headline "
         "result was shown converged. With finer values of `step_mm`, none of the 8 settings chosen could be run again "
@@ -938,7 +938,7 @@ def test_a_refinement_that_changed_nothing_is_not_called_converged(tmp_path: Pat
     record = {"status": "gaps", "settings": {"step_mm": {
         **_setting([_OK], verdict="no_effect"), "why": "every result was the very same number at every level"}}}
     root = _quest(tmp_path, protocol, record)
-    assert rc.run_sentence(root, protocol) == (
+    assert rc._run_sentence(root, protocol) == (
         "FI ran 8 of the study's settings again with finer values of the numerical setting `step_mm`. Not every "
         "headline result was shown converged. The finer values of `step_mm` changed no result, so they checked nothing "
         "(the code may not read this setting).")
@@ -950,7 +950,7 @@ def test_converged_results_with_settings_not_run_say_only_what_did_not_run(tmp_p
         **_setting([_OK], verdict="converged", run=7, chosen=8),
         "could_not_run": ["gap_mm=2.0 at step_mm=0.025: did not finish in time"]}}}
     root = _quest(tmp_path, protocol, record)
-    assert rc.run_sentence(root, protocol) == (
+    assert rc._run_sentence(root, protocol) == (
         "FI ran 7 of the study's settings again with finer values of the numerical setting `step_mm`. Not every "
         "headline result was shown converged. With finer values of `step_mm`, 1 of the 8 settings chosen could not be "
         "run again (recorded reason: did not finish in time).")
@@ -962,7 +962,7 @@ def test_one_result_at_several_settings_is_one_result(tmp_path: Path) -> None:
     protocol, _why = plan.normalize_protocol(dict(PROTOCOL))
     entries = [{**_off(f"gap_mm={g}.0", 0.3), "result": f"speed={s}: width"} for g in range(8) for s in (1, 2)]
     root = _quest(tmp_path, protocol, {"status": "gaps", "settings": {"step_mm": _setting(entries)}})
-    said = rc.run_sentence(root, protocol)
+    said = rc._run_sentence(root, protocol)
     assert "With finer values of `step_mm`, `width` was not converged at 8 of the 8 settings run again." in said, said
     assert "16" not in said and "result(s)" not in said
 
@@ -973,7 +973,7 @@ def test_results_not_converged_under_two_numerical_settings_are_named_once(tmp_p
         "step_mm": _setting([_off("gap_mm=1.0", 0.3), _off("gap_mm=2.0", 0.2)]),
         "tol": _setting([_off("gap_mm=1.0", 0.4)])}}
     root = _quest(tmp_path, _TWO, record)
-    assert rc.run_sentence(root, _TWO) == (
+    assert rc._run_sentence(root, _TWO) == (
         "FI ran 8 of the study's settings again with finer values of the numerical settings `step_mm` and `tol`, one at "
         "a time. Not every headline result was shown converged. With finer values of `step_mm` and `tol`, `width` was "
         "not converged at up to 2 of the 8 settings run again.")
@@ -987,7 +987,7 @@ def test_many_results_are_named_up_to_three(tmp_path: Path) -> None:
     root = _quest(tmp_path, protocol, {"status": "gaps", "settings": {"step_mm": _setting(entries)}})
     assert ("With finer values of `step_mm`, `out_0`, `out_1`, `out_2` and 2 more were not converged across 1 of the 8 "
             "settings run again and `spare` could not be shown converged at 1 of the 8 settings run again (a number was "
-            "missing at one level or more).") in rc.run_sentence(root, protocol)
+            "missing at one level or more).") in rc._run_sentence(root, protocol)
 
 
 def test_settings_are_counted_for_each_kind_of_result_apart(tmp_path: Path) -> None:
@@ -997,7 +997,7 @@ def test_settings_are_counted_for_each_kind_of_result_apart(tmp_path: Path) -> N
     nan = float("nan")
     entries = [_off("gap_mm=1.0", 0.3), _off("gap_mm=2.0", 0.3), _lost("gap_mm=3.0", [1.0, nan, nan])]
     root = _quest(tmp_path, protocol, {"status": "gaps", "settings": {"step_mm": _setting(entries)}})
-    said = rc.run_sentence(root, protocol)
+    said = rc._run_sentence(root, protocol)
     assert "`width` was not converged at 2 of the 8 settings run again." in said, said
     assert "could not be shown converged" not in said, "a result shown off is not also said to be only missing"
 
@@ -1018,7 +1018,7 @@ def test_the_sentence_stays_short_with_many_numerical_settings(tmp_path: Path) -
         found[n] = {**_setting(entries, run=run, chosen=8),
                     "could_not_run": [f"gap_mm=9.0 at {n}=0.05: did not finish in time"] * (k % 3)}
     root = _quest(tmp_path, protocol, {"status": "gaps", "settings": found})
-    said = rc.run_sentence(root, protocol)
+    said = rc._run_sentence(root, protocol)
     assert len(said) <= 800, (len(said), said)
     assert said.count("(a number was missing at one level or more)") == 1, said
     # Said together, the results and the numerical settings are a union: no count, and "one or more of" them.
@@ -1053,7 +1053,7 @@ def test_reasons_are_fixed_phrases_never_the_reasons_own_text(tmp_path: Path) ->
     record = {"status": "gaps", "settings": {"step_mm": {**_setting([_OK], verdict="converged", run=6, chosen=8),
                                                          "could_not_run": [f"gap_mm=1.0 at step_mm=0.05: {r}"
                                                                            for r in list(given)[2:4]]}}}
-    said = rc.run_sentence(_quest(tmp_path, protocol, record), protocol)
+    said = rc._run_sentence(_quest(tmp_path, protocol, record), protocol)
     assert "(recorded reasons: a trial failed with an error, the simulation could not be loaded)" in said, said
     for bad in ("$", "C:/", "KeyError", "simulate.py", "\n"):
         assert bad not in said, bad
@@ -1068,10 +1068,10 @@ def test_numbers_are_plain_decimals(tmp_path: Path) -> None:
         result = {**_OK, "share_of_spread": share}
         root = _quest(tmp_path / str(i), protocol,
                       {"status": "converged", "settings": {"step_mm": _setting([result], verdict="converged")}})
-        text = rc.run_sentence(root, protocol)
+        text = rc._run_sentence(root, protocol)
         assert "e-0" not in text and "e+0" not in text, text
         if said is None:
-            assert text.endswith("Every headline result was converged.") and "0%" not in text, text
+            assert text.endswith("At the settings run again, the numerical error of every headline result was within the tolerance.") and "0%" not in text, text
         else:
             assert f"was {said} of that result's range over the study" in text, text
     assert [rc._percent(x) for x in (5.0, 0.5, 12.34, 123.4, 0.0)] == ["5", "0.5", "12", "123", "0"]
@@ -1079,7 +1079,7 @@ def test_numbers_are_plain_decimals(tmp_path: Path) -> None:
 
 def test_each_sentence_has_at_most_one_colon(tmp_path: Path) -> None:
     for name, (root, p) in _shapes(tmp_path).items():
-        for sentence in rc.run_sentence(root, p).split(". "):
+        for sentence in rc._run_sentence(root, p).split(". "):
             assert sentence.count(":") <= 1, (name, sentence)
 
 
@@ -1096,11 +1096,11 @@ def test_the_sentence_is_one_line(tmp_path: Path) -> None:
         **_setting([_off("gap_mm=1.0", 0.3)], run=6, chosen=8),
         "could_not_run": [f"{key_text} at step_mm=0.05: it stopped\nwith an error", "x" * 900]}}}
     root = _quest(tmp_path, protocol, record)
-    said = rc.run_sentence(root, protocol)
+    said = rc._run_sentence(root, protocol)
     assert "\n" not in said and "part_0" not in said and "xxx" not in said and len(said) < 400, said
     (tmp_path / "b").mkdir()
     root2 = _quest(tmp_path / "b", protocol, {"status": "not_judged", "settings": {}, "why": "y\n" * 400})
-    said = rc.run_sentence(root2, protocol)
+    said = rc._run_sentence(root2, protocol)
     assert "\n" not in said and len(said) < 400
 
 
@@ -1109,7 +1109,7 @@ def test_a_record_without_its_counts_gives_no_made_up_number(tmp_path: Path) -> 
     bare = {k: v for k, v in _setting([_off("gap_mm=1.0", 0.3)]).items()
             if k not in ("settings_run", "settings_chosen", "not_run")}
     root = _quest(tmp_path, protocol, {"status": "gaps", "settings": {"step_mm": bare}})
-    said = rc.run_sentence(root, protocol)
+    said = rc._run_sentence(root, protocol)
     assert said == ("FI ran the study's settings again with finer values of the numerical setting `step_mm`. Not every "
                     "headline result was shown converged. With finer values of `step_mm`, `width` was not converged."), said
     assert " 0 of " not in said and "None" not in said
@@ -1121,7 +1121,7 @@ def test_a_check_that_could_run_nothing_under_two_numerical_settings_counts_no_r
                "results": [], "could_not_run": [f"gap_mm={g}.0 at step_mm=0.05: did not finish in time" for g in range(5)]}
     other = {**nothing, "could_not_run": [x.replace("step_mm=", "tol=") for x in nothing["could_not_run"]]}
     root = _quest(tmp_path, _TWO, {"status": "gaps", "settings": {"step_mm": nothing, "tol": other}})
-    assert rc.run_sentence(root, _TWO) == (
+    assert rc._run_sentence(root, _TWO) == (
         f"{rc.STUDY_CHECK} could not run any of the 6 settings it chose again (recorded reason: did not finish in time).")
 
 
@@ -1393,3 +1393,10 @@ def test_a_change_within_the_trials_scatter_is_no_numerical_error_measured(tmp_p
     rc.write(tmp_path, {"settings": {"dt": {"results": rows}}})
     found = rc.numerical_errors(tmp_path)
     assert found["drag"]["by_setting"] == {"b": 0.3} and found["lift"]["by_setting"] == {"c": 0.15}
+
+
+def test_the_paper_is_told_of_the_check_in_the_plan_s_words(tmp_path: Path) -> None:
+    root, p = _shapes(tmp_path)["ran"]
+    assert "`step_mm`" in rc._run_sentence(root, p) and "`width`" in rc._run_sentence(root, p)
+    said = rc.run_sentence(root, {**p, "labels": {"width": "Width of the pan (mm)"}})
+    assert "finer values of step mm, width of the pan was not converged" in said and "`" not in said and "_" not in said

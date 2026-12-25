@@ -284,6 +284,26 @@ def test_a_grid_of_panels_is_described_by_name_and_panel_count() -> None:
     assert _figure_caption_text("spread_grid.png", record, n_seeds=None).startswith("Spread grid (9 panels).")
 
 
+def test_a_grid_of_several_results_against_one_axis_is_not_described_by_its_file_name() -> None:
+    """A paper printed "Fig yields by speed (6 panels)." under five results against one setting and a key."""
+    drawn = [{"label": "A", "min": 0.1, "max": 0.9, "shows": "yes"}]
+    results = ["Yield", "Loss", "Drift", "Rate"]
+    axes = [{"title": "", "xlabel": "Width (cm)", "ylabel": y, "series": drawn} for y in results]
+    key = {"title": "", "xlabel": "", "ylabel": "", "series": [], "texts": ["Dashed: the limit"]}
+    assert _figure_caption_text("fig_part1_measures.png", {"axes": [*axes, key]}, n_seeds=None).startswith(
+        "Yield, Loss, Drift and Rate against Width (cm) (4 panels).")
+    # another axis in one panel: nothing they share, so the file's name
+    other = [*axes[:3], {**axes[3], "xlabel": "Depth (cm)"}]
+    assert _figure_caption_text("fig_part1_measures.png", {"axes": other}, n_seeds=None).startswith(
+        "Fig part1 measures (4 panels).")
+
+
+def test_a_grid_with_the_figures_own_axis_labels_is_described_by_them() -> None:
+    axes = [{"title": f"kiln {i}", "xlabel": "", "ylabel": "", "series": []} for i in range(4)]
+    record = {"axes": axes, "shared_xlabel": "Hour", "shared_ylabel": "Heat (kW)"}
+    assert _figure_caption_text("fig_heat_kilns.png", record, n_seeds=None) == "Heat (kW) against Hour (4 panels)."
+
+
 def test_a_grid_whose_titles_the_papers_copy_leaves_out_is_told_apart_in_the_caption() -> None:
     """Before: "Depth against Width (4 panels)." under four maps with no title on them: nothing said which was which."""
     titles = ["Wax: first pass", "Wax: second pass", "Resin: first pass", "Resin: second pass"]
@@ -538,6 +558,21 @@ def test_a_caption_does_not_copy_a_title_that_names_a_line_the_figure_does_not_d
 def test_a_figure_title_the_paper_copy_drops_is_not_copied_into_the_caption() -> None:
     record = {"axes": [{"ylabel": "Rate", "series": []}], "paper_dropped": ["Rate, dotted: the model"]}
     assert _figure_caption_text("r.png", record, n_seeds=None) == "Rate."
+
+
+def test_the_title_over_a_figure_opens_its_caption_when_the_paper_s_copy_leaves_it_out() -> None:
+    """Two figures of a delivered paper had one caption: only the titles left out said which case each drew, and another
+    title held the key of its colours."""
+    axes = [{"title": "", "ylabel": "Rate", "xlabel": "Hour", "series": [{"label": "a", "shows": "yes"}]}]
+    record = {"axes": axes, "texts": ["Wax, 5 mm coating"], "paper_dropped": ["Wax, 5 mm coating"]}
+    assert _figure_caption_text("r.png", record, n_seeds=None) == "Wax, 5 mm coating. Rate against Hour."
+    assert _figure_caption_text("r.png", {**record, "paper_dropped": []}, n_seeds=None) == "Rate against Hour."  # it stands on it
+    grid = {**record, "axes": [{"title": f"kiln {i}", "series": [], "xlabel": "", "ylabel": ""} for i in range(4)]}
+    assert _figure_caption_text("fig_kilns.png", grid, n_seeds=None) == "Wax, 5 mm coating (4 panels)."
+    dotted = {**record, "texts": ["Rate, dotted: the model"], "paper_dropped": ["Rate, dotted: the model"]}
+    for absent in ("no dotted line is drawn", "no dashed or dotted line is drawn"):
+        assert _figure_caption_text("r.png", dotted, n_seeds=None, facts={"s:lines": f"solid lines are drawn; {absent}"}) == "Rate against Hour."
+    assert _figure_caption_text("r.png", dotted, n_seeds=None, facts={"s:lines": "solid and dotted lines are drawn"}).startswith("Rate, dotted: the model. ")
 
 
 # ---- a caption states what the saved axes and legends say, never what FI guesses from which results the body read -------

@@ -203,10 +203,65 @@ def test_a_claim_whose_only_problem_is_a_source_is_left_alone_and_nothing_is_ask
 
 def test_other_faults_and_supported_claims_are_not_candidates() -> None:
     assert R.is_candidate(_claim("a", "a."))
-    for fault in ("number", "scope", "no_source", "unread", None):
+    for fault in ("number", "no_source", "unread", None):
         assert not R.is_candidate(_claim("a", "a.", fault=fault))
     assert not R.is_candidate({**_claim("a", "a."), "basis": "experiment"})
     assert not R.is_candidate({k: v for k, v in _claim("a", "a.").items() if k != "about"})  # a ledger of an older FI
+
+
+def test_a_value_under_a_wrong_name_is_corrected_when_the_evidence_says_what_it_is() -> None:
+    assert R.is_candidate(_claim("a", "a.", fault="scope", about=None, evidence="70 is the depth with fins, not the gain"))
+    assert not R.is_candidate(_claim("a", "a.", fault="scope", about=None, evidence=" "))
+
+
+def test_what_only_the_second_reading_finds_is_corrected_too_and_nothing_is_tried_twice(tmp_path: Path) -> None:
+    """The first reading passed over STRONG2; the reading of the corrected paper finds it, and finds it only then."""
+    import asyncio
+
+    eng, path, g1, calls = _setup(tmp_path, [STRONG_CLAIM()], [_reply((1, FIXED), (2, CONCL_FIXED)), _reply((1, FIXED2))])
+    late = _claim("The sink stays stable for every airflow value", STRONG2, fault="scope", about=None)
+    readings = [_grounding([late, _claim(OTHER, OTHER, about="other")]), _grounding([_claim(OTHER, OTHER, about="other")])]
+
+    async def check(state: dict[str, Any]) -> dict[str, Any]:
+        g = readings.pop(0)
+        eng._write_claims_ledger(g)
+        eng._write_receipt("claim_check", "fail", started_at=_receipts.now(), inputs={"paper": path.read_bytes()}, output=g)
+        return {"claim_grounding": g, "claim_check_failed": ""}
+
+    eng._node_claim_check = check  # type: ignore[method-assign]
+
+    async def citations(state: dict[str, Any]) -> dict[str, Any]:
+        return {}
+
+    eng._check_citations = citations  # type: ignore[method-assign]
+    asyncio.run(eng._node_citation_check(_state(path, g1)))  # type: ignore[arg-type]
+    text = path.read_text(encoding="utf-8")
+    assert calls == ["write.correct"] * 2 and not readings
+    assert FIXED in text and FIXED2 in text and STRONG2 not in text and OTHER in text
+    rec = json.loads((eng.fi_dir / "refuted_sentences.json").read_text(encoding="utf-8"))
+    assert rec["corrected"] == 3 and len(rec["places"]) == 3
+    # A passage of the first round is not given to a second one.
+    claims = [_claim(STRONG, STRONG), _claim(STRONG2, STRONG2)]
+    assert [(p.id, p.text) for p in R.plan(PAPER, len(PAPER), claims, _same_statement, {STRONG})] == [(1, STRONG2)]
+    asyncio.run(eng._node_citation_check(_state(path, g1)))  # type: ignore[arg-type]
+    assert calls == ["write.correct"] * 2, "a resume asks nothing again"
+
+
+def test_a_study_stopped_between_the_two_rounds_has_its_second_when_it_goes_on(tmp_path: Path) -> None:
+    import asyncio
+
+    eng, path, g1, calls = _setup(tmp_path, [STRONG_CLAIM()], [_reply((1, FIXED), (2, CONCL_FIXED)), _reply((1, FIXED2))])
+    _second_reading(eng, path, [_claim("The sink stays stable for every airflow value", STRONG2)])
+    _run(eng, path, g1)
+    assert calls == ["write.correct"]
+    _second_reading(eng, path, [])
+
+    async def citations(state: dict[str, Any]) -> dict[str, Any]:
+        return {}
+
+    eng._check_citations = citations  # type: ignore[method-assign]
+    asyncio.run(eng._node_citation_check(_state(path, g1)))  # type: ignore[arg-type]
+    assert calls == ["write.correct"] * 2 and FIXED2 in path.read_text(encoding="utf-8")
 
 
 def test_a_failed_call_leaves_the_paper_and_its_records_as_they_were(tmp_path: Path) -> None:

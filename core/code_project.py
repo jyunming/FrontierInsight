@@ -177,7 +177,10 @@ def run_trials(study):
             study_file.write_text(json.dumps(study), encoding="utf-8")
             subprocess.call([sys.executable, str(HERE / "run.py"), "--cell", str(index), str(result), str(study_file)])
             rows = json.loads(result.read_text(encoding="utf-8")) if result.is_file() else []
-        out.extend(summary_cells(cell, key, planned, rows, levels))
+        records = summary_cells(cell, key, planned, rows, levels)
+        if rows and study["entry"] == "run_cell":  # no seed is given: an error the simulation returns is numerical
+            records = [dict(r, no_random=True) for r in records]
+        out.extend(records)
         ok = sum(1 for r in rows if r.get("ok"))
         print(f"[run] {key or 'the one setting'}: {ok} of {planned} ok", file=sys.stderr)
     return {"schema": "fi.trials/v1", "thresholds": study.get("thresholds") or {}, "cells": out}

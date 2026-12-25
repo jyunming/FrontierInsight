@@ -11,7 +11,7 @@ from core import file_tables as F
 from core.engine import Engine
 
 PROTOCOL = {"grid": {"speed": [1, 2, 4], "mixer": ["paddle", "anchor"]},
-            "metrics": [{"id": "yield_pct", "label": "Yield", "unit": "%"}]}
+            "metrics": [{"id": "yield_pct", "label": "Yield", "physical_unit": "%", "unit": "one run"}]}
 COMMISSION = {"question": "Which mixer?", "success": [
     {"condition": "every gap of the yield curve is listed with its best remedy", "verify": "one row for each gap"}]}
 CSV = ("mixer,speed,kind,yield_pct,remedy_width_mm,remedy_fine_mm,works,mesh\n"
@@ -89,6 +89,12 @@ def test_a_second_computation_of_the_same_result_is_counted_in_the_caption(tmp_p
     assert "A second computation of Width of the remedy (mm) differs by more than 1% in 1 of 2 rows." in text
 
 
+def test_a_place_on_the_study_s_grid_is_not_rounded_away():
+    """A delivered table printed the half step 37.5 as 38, and the text then named the wrong setting."""
+    told = F._told_apart([("mm", [42, 37.5, None, 204]), ("", [-5, 3, 0]), ("%", [40.25, 38, 55.5, 1])])
+    assert told[0] == ["42.0", "37.5", "n/a", "204.0"] and told[1] == ["\u22125", "3", "0"] and told[2][0] == "40.2"
+
+
 def test_the_two_ends_of_a_narrow_interval_do_not_read_the_same(tmp_path):
     text, why = _build(tmp_path, {
         "sheet": "e.csv", "row": ["mixer"], "caption": "The edges", "columns": [
@@ -131,6 +137,30 @@ def test_records_in_a_json_are_sheets_with_their_settings_as_columns(tmp_path):
     assert got["s.json: limits.strict"] == [{"mixer": "paddle", "low": 1, "high": 2}, {"mixer": "anchor", "low": 3, "high": 4}]
 
 
+def test_every_asked_result_is_somewhere_or_is_said_not_to_be():
+    """A real answer said of three results that "the files give these only as curves" and left them out of the paper."""
+    asks = {"success": [{"condition": "depth and slope against speed"}, {"condition": "the gaps are listed"}], "failure": [{"condition": "it drifts"}]}
+
+    def left(lines, **more):
+        return F.uncovered(F.parse_reply({"lines": lines, **more}), asks, [F.Sheet("curves.csv", ["speed", "slope"], [])], 1, 1)
+
+    listed = {"line": 2, "result": "the gaps", "where": "T1"}
+    assert left([{"line": 1, "result": "depth", "where": "F1"}, {"line": "1", "result": "slope", "where": "text"}, listed]) == ([], [])
+    assert left([listed]) == (["`lines` has no entry for line 1"], [])  # the failure line needs none
+    asked, nowhere = left([{"line": 1, "result": "slope", "where": "G1"}, listed])
+    assert "said to be in G1, which is not there" in asked[0] and nowhere == ["slope"]
+    assert left([{"line": 1, "result": " ", "where": "none"}, listed])[0] == ["`lines` has no entry for line 1"]
+    drift = {"line": 3, "result": "it drifts", "where": "none"}
+    assert left([{"line": 1, "result": "slope", "where": "text"}, listed, drift]) == ([], [])
+    lacking = {"line": 1, "result": "Slope", "where": "none", "sheet": ""}
+    assert left([lacking, listed])[1] == ["Slope"]
+    said = {"not_found": [{"line": 1, "asked": "how steep it is", "why": "no file holds it"}]}
+    assert left([lacking, listed], **said) == ([], [])
+    held, nowhere = left([{**lacking, "sheet": "curves.csv"}, listed], **said)
+    assert "the sheet 'curves.csv' holds it: make a figure" in held[0] and nowhere == []
+    assert left([{**lacking, "sheet": "curves"}, listed], **said)[0]  # a name without the file's ending is that sheet
+
+
 def _engine(q, replies):
     calls = []
 
@@ -148,9 +178,10 @@ def _engine(q, replies):
 
 def test_a_choice_that_fails_is_put_right_once_and_the_answer_is_kept(tmp_path):
     q = _quest(tmp_path)
+    lines = [{"line": 1, "result": "the gaps", "where": "N1"}]
     lacking = {"asked": "the cost of each remedy", "why": "no file holds a cost."}
-    me, calls = _engine(q, [json.dumps({"tables": [_choice(where={})], "not_found": [lacking]}),
-                            json.dumps({"tables": [_choice()], "not_found": [lacking]})])
+    me, calls = _engine(q, [json.dumps({"lines": lines, "tables": [_choice(where={})], "not_found": [lacking]}),
+                            json.dumps({"lines": lines, "tables": [_choice()], "not_found": [lacking]})])
     asyncio.run(Engine._ask_file_tables(me, {}))
     assert [n for n, _p in calls] == ["write.tables"] * 2
     assert "every gap of the yield curve is listed" in calls[0][1] and '### "gaps.csv" (4 rows)' in calls[0][1]
@@ -163,6 +194,16 @@ def test_a_choice_that_fails_is_put_right_once_and_the_answer_is_kept(tmp_path):
     calls.clear()
     asyncio.run(Engine._ask_file_tables(me, {}))
     assert len(calls) == 2 and "| paddle | 1 | 41.2 |" in F.tables(q)[0]
+
+
+def test_a_second_answer_with_nothing_made_never_takes_the_place_of_the_first(tmp_path):
+    q = _quest(tmp_path)
+    open_ = [{"line": 1, "result": r, "where": "none"} for r in ("the cost", "the wear")]
+    for second in ("not json", json.dumps({"lines": [], "tables": [], "not_found": [{"line": 1, "asked": "the gaps", "why": "none"}]})):
+        me, calls = _engine(q, [json.dumps({"lines": open_, "tables": [_choice()]}), second])
+        asyncio.run(Engine._ask_file_tables(me, {}))
+        assert len(calls) == 2 and len(F.tables(q)) == 1 and F.not_made(q) == ["the cost", "the wear"]
+        (q / F.RECORD).unlink()
 
 
 def test_an_answer_that_cannot_be_read_leaves_no_table_and_says_so(tmp_path):
@@ -180,3 +221,17 @@ def test_a_study_with_no_result_table_asks_nothing_and_says_so(tmp_path):
     me._commissioned = lambda: False
     asyncio.run(Engine._ask_file_tables(me, {}))
     assert calls == [] and not (q / F.RECORD).exists()
+
+
+def test_the_answer_names_the_tables_of_the_paper_s_body(tmp_path):
+    q = _quest(tmp_path)
+    have = ["**Table {n}.** Yield at every speed.\n\n| a |", "**Table {n}.** Where the yield falls below its limit.\n\n| a |"]
+    answer = F.parse_reply({"tables": [_choice()], "body": ["T2", "N1", "T9", "N4", "x", 3]})
+    got = F.body(answer, have, F.sheets(q), PROTOCOL, "at speed 4 and mesh 1.0")
+    assert got[0] == "Where the yield falls below its limit." and got[1].startswith("The gaps of the yield curve") and len(got) == 2
+    F.keep(q, "x", [], [], got)
+    assert F.for_body(q) == got
+    r = F.request(F.sheets(q), COMMISSION, PROTOCOL, have)
+    against = {**COMMISSION, "failure": [{"condition": "a finer mesh moves a gap", "verify": "the mesh check"}]}
+    assert F.asked(against)[-1] == F.AGAINST + "a finer mesh moves a gap (checked by: the mesh check)"
+    assert "- T1: **Table {n}.** Yield at every speed." in r["made_block"] and r["max_body"] == "5"

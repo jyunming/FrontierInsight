@@ -1212,3 +1212,37 @@ def test_a_checks_case_is_sampled_whole_with_what_the_grid_does_not_vary():
     cells = improve_speed.sample_cells({"kind": ["ring", "point"], "pitch": [70, 80]}, oracles, {})
     assert {"kind": "point", "where": 0.99} in cells
     assert all("where" not in c for c in cells[:-1])
+
+
+CASE_OR_ROW = '''
+import os
+
+def run_cell(cell):
+    if "part" not in cell and os.environ.get("FI_CELL_KIND") != "check":
+        raise ValueError("a setting of the study needs part")
+    return {"y": sum(i * i for i in range(20000)) * 0.0 + float(cell["s"])}
+'''
+
+
+@pytest.mark.asyncio
+async def test_a_check_s_case_is_sampled_as_the_check_calls_it(tmp_path: Path, monkeypatch) -> None:
+    """A code that tells a check's case from a row of the study refused 15 of a sample's 23 settings, which were called as rows."""
+    engine = _engine(tmp_path, source=CASE_OR_ROW)
+    engine._client = _Model(["{}"])
+    root = engine.quest_root
+    told: dict[str, str] = {}
+    real = sp.run_sample
+
+    async def seen(*a, **k):
+        told.update(k.get("kinds") or {})
+        got = await real(*a, **k)
+        assert not got.failed, got.failed
+        return got
+
+    monkeypatch.setattr(sp, "run_sample", seen)
+    grid = {"s": [1, 2, 3], "part": ["a"]}
+    cases = sp.sample_cells(grid)
+    monkeypatch.setattr(sp, "sample_cells", lambda g, oracles=None, protocol=None: cases + ([{"s": 9}] if oracles is not None else []))
+    runner = SimpleNamespace(simulate=root / "code" / "simulate.py", deterministic=True)
+    await engine._speed_up({}, runner, engine.executor.python_path(root), None, grid, 1, {}, {}, SimpleNamespace(seconds=36_000.0), 10.0)
+    assert told == {tr.cell_key({"s": 9}): "check"}

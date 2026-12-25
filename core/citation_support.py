@@ -300,6 +300,32 @@ class _OwnHere:
         return token in self.here or token in self.own
 
 
+def about_the_source(site: "Site", own: Any, filled: bool) -> bool:
+    """Whether a sentence that cannot stand without its citation can go whole: it holds no number of the study, or, where FI
+    fills the results in (``filled``), it names the sources as what it speaks of ("Neither [2] nor [6] compares five designs
+    at 2.5") and holds no value FI filled: a setting typed in it is no result."""
+    if not any(n in own_here(own, site.text) for n in _numbers(site.text)):
+        return True
+    return filled and bool(_NAMES_ITS_OWN_RE.match(site.text)) and not _FI_VALUE_RE.search(site.text) and (
+        site.text.split()[0].strip("*_(\"'").lower() in _POINTS_BACK)
+
+
+def says_who(sentence: str, src: "Source | None") -> bool:
+    """Whether ``sentence`` gives its words to an author of ``src`` by name: it opens with the surname ("Rao and Lee show"),
+    or the surname leads a group ("as Rao and co-workers report"). "Young's modulus" names no one, and neither does a surname
+    the source also writes as a plain word ("White noise was added", by White)."""
+    for author in src.authors if src else []:
+        name = re.sub(r"[\s,]*\bet al\b\.?", "", str(author)).strip()
+        surname = (name.split(",")[0] if "," in name else name).split()[-1:] or [""]
+        if re.search(rf"\b{re.escape(surname[0].lower())}\b", src.text):
+            continue
+        if len(surname[0]) > 1 and surname[0][0].isupper() and re.search(
+                rf"^[\s*_(\"']*{re.escape(surname[0])}(?=\s)|\b{re.escape(surname[0])}(?=\s+(?:and\s+(?:co-?workers|colleagues|others)|et\s+al)\b)",
+                sentence):
+            return True
+    return False
+
+
 def own_here(own: Any, sentence: str) -> Any:
     """The study's own numbers as one sentence is kept or changed: ``own``, and every number inside a value FI filled there
     ("7.90 (250 of 300 trials gave a value)"), whether or not the results list it."""
@@ -680,10 +706,29 @@ def without_cut_aside(sentence: str, remove: set[str]) -> str:
     return re.sub(r"[ \t]*\(([^()\n]*)\)", cut, sentence)
 
 
+def _subject(sentence: str, remove: set[str]) -> tuple[int, int] | None:
+    """Where the brackets a sentence opens with stand when they are what it speaks of ("[3] does not measure ...", "[2] and
+    [3] do") and every one of them goes; ``None`` otherwise (a bracket before a capital belongs to the sentence before)."""
+    start = re.match(r"[\s*_(\"']*", sentence).end()  # type: ignore[union-attr]
+    end, m = start, CITE_RE.match(sentence, start)
+    while m and labels_in(m.group(1)) and all(x in remove for x in labels_in(m.group(1))):
+        end = m.end()
+        between = next((k for k in range(end + 1, len(sentence)) if CITE_RE.match(sentence, k)), None)
+        m = CITE_RE.match(sentence, between) if between and _BETWEEN_BRACKETS_RE.fullmatch(sentence[end:between]) else None
+        if m and not all(x in remove for x in labels_in(m.group(1))):
+            return None
+    own = re.match(r"\s*\([^()]*\)", sentence[end:])  # "[3] (Rao, 2020) does not ...": the name goes with the bracket
+    after = end + (own.end() if own else 0)
+    return (start, after) if end > start and re.match(r"[*_]*,?\s+[a-z]", sentence[after:]) else None
+
+
 def object_dropped(sentence: str, remove: set[str]) -> bool:
     """Whether a bracket that goes whole (every label in ``remove``) stands right after a word that cannot end a clause
     ("a contradiction of [3], because", "the statements in [2] and ..."): the bracket was that word's object, so taking it
-    out leaves the word with nothing after it. A bracket after a complete clause ("as shown [2], and ...") is not."""
+    out leaves the word with nothing after it. A bracket after a complete clause ("as shown [2], and ...") is not. One the
+    sentence is about (:func:`_subject`) leaves its verb with nothing before it."""
+    if _subject(sentence, remove):
+        return True
     spans = [(m.start(), m.end()) for m in _NOT_PROSE_RE.finditer(sentence)]
     for m in CITE_RE.finditer(sentence):
         if sentence[m.end():m.end() + 1] == "(" or any(a <= m.start() < b for a, b in spans):
@@ -715,6 +760,9 @@ def standing_in(sentence: str, remove: set[str]) -> str:
         else:
             lists.append([m])
     out, last = "", 0
+    if first := _subject(sentence, remove):
+        out, last = sentence[:first[0]] + _STAND_IN.capitalize(), first[1]
+        lists = [one for one in lists if one[0].start() >= last]
     for one in lists:
         before = re.search(r"([A-Za-z]+)\s+$", sentence[:one[0].start()])
         if before and before.group(1).lower() in _CANNOT_END and all(x in remove for m in one for x in labels_in(m.group(1))):
@@ -736,15 +784,16 @@ def uncut(sentence: str) -> str:
     return out + (tail.group(0) if tail else ".")
 
 
-def referrer_end(paper: str, site: Site) -> tuple[int, str]:
+def referrer_end(paper: str, site: Site, gone: tuple[tuple[int, int], ...] | list[tuple[int, int]] = ()) -> tuple[int, str]:
     """``(end, why)`` for a sentence about to be cut out whole: ``(site.end, "")`` when the next sentence of its paragraph
     does not point back at it, ``(end of that sentence, "")`` when the next sentence starts with a word that points back
     ("Neither was run", "This holds...") and has no number and no citation of its own (it goes with it: left alone it
-    would refer to nothing), and ``(-1, why)`` when it points back but carries a number or a citation (then the
+    would refer to nothing; one that starts inside a span of ``gone`` is taken out already, and the one after it is read),
+    and ``(-1, why)`` when it points back but carries a number or a citation (then the
     sentence is kept, with only its citation taken out)."""
     end = cited_text_end(paper)
     units = _pp.sentence_units(paper[:end])
-    nxt = next(((a, b, blk) for a, b, blk in units if a >= site.end), None)
+    nxt = next(((a, b, blk) for a, b, blk in units if a >= site.end and not any(s <= a < e for s, e in gone)), None)
     cur = next((blk for a, b, blk in units if a <= site.start < b), None)
     if nxt is None or nxt[2] != cur:
         return site.end, ""
@@ -761,8 +810,9 @@ def referrer_end(paper: str, site: Site) -> tuple[int, str]:
 
 def _apply(paper: str, edits: list[tuple[int, int, str]]) -> str:
     """The paper with each ``(start, end, replacement)`` made, from the end back so the spans stay true. A sentence cut
-    out takes one of the spaces beside it."""
+    out takes one of the spaces beside it; one inside a longer cut goes with that cut."""
     out = paper
+    edits = [e for e in edits if not any(o[0] < e[0] and e[1] <= o[1] for o in edits)]
     for start, stop, text in sorted(edits, key=lambda e: -e[0]):
         if not text:
             if stop < len(out) and out[stop] in " \t":
@@ -915,7 +965,7 @@ async def check_paper(
         for t in targets:
             site = by_key[t["id"]]
             plan, why = _judge_fix(site, t, fixes.get(t["id"]), sources, own_here(own_numbers, site.text), quote_ok, quote_short,
-                                   quote_min_chars)
+                                   quote_min_chars, filled=bool(_FI_VALUE_RE.search(paper)))
             if plan:
                 plans[site.key] = plan
             elif why and fixes[t["id"]].get("refused") != why:
@@ -958,12 +1008,15 @@ async def check_paper(
     rows: list[Row] = []
     edits: list[tuple[int, int, str]] = []
     base_shape = _shape(paper[:cited_text_end(paper)])
+    filled = bool(_FI_VALUE_RE.search(paper))
 
     def keeps_shape(site: Site, text: str) -> bool:
         done = _apply(paper, [(site.start, site.end, text)])
         return _shape(done[:cited_text_end(done)]) == base_shape
 
-    for sk, labels in bad_sites.items():
+    # From the last sentence to the first: one that refers back to the sentence before it may itself be gone by then.
+    gone: list[tuple[int, int]] = []
+    for sk, labels in sorted(bad_sites.items(), key=lambda one: -by_key[one[0]].start):
         site = by_key[sk]
         plan = plans.get(sk)
         fell_back = plan is None
@@ -997,7 +1050,7 @@ async def check_paper(
             # The citation was the object of a word in the middle of the sentence ("a contradiction of [3], because"):
             # without it that word hangs, and no word can be taken out to mend it, so the sentence goes whole when it holds
             # no result of the study.
-            if (site.kind in ("prose", "list") and not any(n in own_here(own_numbers, site.text) for n in _numbers(site.text))
+            if (site.kind in ("prose", "list") and about_the_source(site, own_numbers, filled)
                     and keeps_shape(site, "")):
                 plan, new_text = {"action": "drop_sentence", "text": ""}, ""
                 note = note or "the sentence was about the source itself and could not stand without it"
@@ -1010,7 +1063,7 @@ async def check_paper(
                 and cut_off(site.text) is False):
             # The citation was the object of the sentence's last words: without it the sentence stops mid-phrase and
             # cannot be repaired by taking a word out, so it goes whole when it holds no result of the study.
-            if (site.kind in ("prose", "list") and not any(n in own_here(own_numbers, site.text) for n in _numbers(site.text))
+            if (site.kind in ("prose", "list") and about_the_source(site, own_numbers, filled)
                     and keeps_shape(site, "")):
                 plan, new_text = {"action": "drop_sentence", "text": ""}, ""
                 note = note or "the sentence was about the source itself and could not stand without it"
@@ -1019,14 +1072,23 @@ async def check_paper(
                 note = note or "the words that led to the citation were taken out with it"
             else:
                 note = note or "left in the paper with its citation taken out: the sentence now ends cut off"
+        elif (new_text and plan.get("action") in ("drop_citation", "drop_clause") and site.kind in ("prose", "list")
+                and not set(labels_in_text(new_text)) and any(says_who(site.text, sources.get(lb)) for lb in labels)
+                and about_the_source(site, own_numbers, filled) and keeps_shape(site, "")):
+            # "Rao and co-workers report that ..." names whose words they are: with the source gone from the sentence and
+            # the reference list, a reader has nobody to look up.
+            plan, new_text = {"action": "drop_sentence", "text": ""}, ""
+            note = note or "the sentence gave its words to an author whose work it no longer cites"
         cut_end = site.end
         if not new_text:
-            cut_end, why = referrer_end(paper, site)
+            cut_end, why = referrer_end(paper, site, gone)
             if cut_end < 0:  # something refers back to the sentence and cannot go with it: only its citation goes
                 cut_end, new_text = site.end, standing_in(site.text, set(labels))
                 plan, note = {"action": "drop_citation", "text": ""}, note or why
             elif cut_end > site.end:
                 note = note or "the next sentence, which referred back to it, was taken out with it"
+        if not new_text:
+            gone.append((site.start, cut_end))
         edits.append((site.start, cut_end, new_text))
         plan.update(final=new_text, fell_back=fell_back, note=note)
         plans[sk] = plan
@@ -1082,9 +1144,10 @@ def _validate_fix(
 def _judge_fix(
     site: Site, target: dict[str, Any], fix: dict[str, Any] | None, sources: dict[str, Source],
     own_numbers: Any, quote_ok: Callable[[str, str], bool],
-    quote_short: Callable[[str, str], bool] | None = None, min_chars: int = 0,
+    quote_short: Callable[[str, str], bool] | None = None, min_chars: int = 0, filled: bool = False,
 ) -> tuple[dict[str, Any] | None, str]:
-    """:func:`_validate_fix`, with the reason a fix the reply gave is refused (``""`` when it stands or none was given)."""
+    """:func:`_validate_fix`, with the reason a fix the reply gave is refused (``""`` when it stands or none was given).
+    ``filled``: FI fills in every result of this paper itself, so a number typed beside its values is no result."""
     if not fix:
         return None, ""
     action = fix["action"]
@@ -1117,9 +1180,14 @@ def _judge_fix(
     if not new or "\n" in fix["text"].strip() or new == " ".join(site.text.split()):
         return None, "the new wording is empty, more than one line, or the same sentence"
     # The study's own results in the sentence are kept exactly, and none is added: a new wording may not change a result.
-    kept_own = {n for n in _numbers(site.text) if n in own_numbers}
-    new_numbers = _numbers(new)
-    if not kept_own <= set(new_numbers) or any(n in own_numbers and n not in kept_own for n in new_numbers):
+    # Where FI fills the results in, they are the values in its marks: a number typed beside them is said of the source
+    # ("38 nm in water [2]"), though the study runs at the same one, and taking it out is what the fix is for.
+    results = _numbers(" ".join(m.group(1) for m in _FI_VALUE_RE.finditer(site.text))) if filled else [
+        n for n in _numbers(site.text) if n in own_numbers]
+    before, new_numbers = set(_numbers(site.text)), _numbers(new)
+    said = _numbers(fix["quote"]) if filled else []  # the passage the wording rests on, looked up in the source below
+    if (not set(results) <= set(new_numbers)
+            or any(n in own_numbers and n not in (before if filled else results) and n not in said for n in new_numbers)):
         return None, "the new wording changes a result of the study"
     allowed = set(target["kept"]) | ({fix["source"]} if fix["source"] else set())
     cited = labels_in_text(new)

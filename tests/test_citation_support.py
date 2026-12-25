@@ -553,8 +553,9 @@ _DANGLING = ("BH's proof of FDR control for independent statistics is in [2]. "
              "We did not verify the equality itself against the text of [3]. BH power has no reference line.\n")
 
 
-def _drop_citation_run(paper: str, action: str, own: Any = None) -> cs.Result:
+def _drop_citation_run(paper: str, action: str, own: Any = None, by: str = "") -> cs.Result:
     sources = {"2": _src("2", "Two", FULL, full=True), "3": _src("3", "Three", FULL + "something else", full=True)}
+    sources["3"].authors = [by] if by else []
 
     async def judge(prompt: str) -> str:
         rows = [ln.split(" | ") for ln in prompt.splitlines() if " | cites [" in ln]
@@ -687,6 +688,61 @@ def test_a_sentence_that_names_its_own_two_does_not_point_back_at_the_one_before
     assert "Neither [2] nor a later proof mixes forms. Next point." in out.paper
 
 
+def test_a_sentence_about_two_sources_goes_whole_though_it_types_a_setting_of_the_study() -> None:
+    """A delivered paper read "Neither nor earlier work reports a comparison ... at a fixed opening of 2.5": the setting
+    typed in it was taken for a result of the study, so the sentence stayed, without its two sources."""
+    said = "Neither [2] nor [3] compares five shapes at a fixed opening of 2.5."
+    own = cs.OwnNumbers(["2.5", "22"])
+    filled = _PROOF + "We find <!-- fi:v {{v:t}} -->22<!-- /fi:v --> grams. " + said + " Next point.\n"
+    out = _drop_citation_run(filled, "drop_citation", own=own)
+    assert "five shapes" not in out.paper and "grams. Next point." in out.paper
+    typed = _drop_citation_run(_PROOF + "We find 22 grams. " + said + " Next point.\n", "drop_citation", own=own)
+    assert "five shapes at a fixed opening of 2.5" in typed.paper  # there a typed number may be a result
+
+
+def test_a_sentence_goes_though_the_one_that_refers_back_to_it_cites_when_that_one_goes_too() -> None:
+    """A delivered paper read "None of earlier work reports a bracket ...": the next sentence, "None of them ... neither [5]
+    nor [6] ...", kept it in the paper and was then taken out itself."""
+    paper = _PROOF + ("We find <!-- fi:v {{v:t}} -->22<!-- /fi:v --> grams. None of [3] reports a limit for five shapes. "
+                      "None of them varies the opening, and none of [3] searches it. Next point.\n")
+    out = _drop_citation_run(paper, "drop_citation")
+    assert "earlier work" not in out.paper and "grams. Next point." in out.paper
+    kept = _drop_citation_run(paper.replace("none of [3] searches it", "[2] has the proof"), "drop_citation")
+    assert "None of them varies the opening, and [2] has the proof." in kept.paper and "five shapes" in kept.paper
+
+
+def test_what_goes_with_a_dropped_sentence_is_gone_for_the_one_before_too() -> None:
+    """The follower a later sentence took with it is not read again as the follower of an earlier one, and a cut inside a
+    longer cut takes nothing more."""
+    start = _PROOF + "None of [3] reports a bound. None of [3] agrees. "
+    out = _drop_citation_run(start + "This is expected. Next point. Last point.\n", "drop_citation")
+    assert out.paper.rstrip().endswith("Next point. Last point.") and "None of" not in out.paper and "expected" not in out.paper
+    held = _drop_citation_run(start + "This is expected. This 22 gram yield holds. Last point.\n", "drop_citation")
+    assert "reports a bound. This 22 gram yield holds. Last point." in held.paper and "agrees" not in held.paper
+    a, b = "One is so. ", "Two is so. "
+    assert cs._apply(a + b + "Both hold. Next.", [(0, 32, ""), (11, 21, "")]) == "Next."
+
+
+def test_words_given_to_an_author_go_with_the_author_s_work() -> None:
+    """A delivered paper read "Rao and co-workers report that ..." with no number after it and no such work in its list."""
+    for by, said in (("Mina Rao et al.", "Rao and co-workers report that round pans brown best [3]."),
+                     ("Rao, Mina", "Round pans brown best, as Rao et al. report [3]."),
+                     ("Mina Rao", "Rao makes the same argument for round pans [3].")):
+        out = _drop_citation_run(_PROOF + said + " Next point.\n", "drop_citation", by=by)
+        assert "Rao" not in out.paper and "Next point." in out.paper, out.paper
+        assert "no longer cites" in next(r for r in out.rows if r.label == "3").note
+    # A surname that is a word of the source names no one.
+    assert "Else pans were used." in _drop_citation_run(_PROOF + "Else pans were used [3]. Next.\n", "drop_citation",
+                                         by="Ann Else").paper
+    # No person speaks in "Rao's number"; and a sentence that still cites a work of the author keeps its words.
+    for said in ("Rao's number sets how a round pan browns [3].", "Rao shows the proof for round pans [2, 3]."):
+        assert "Rao" in _drop_citation_run(_PROOF + said + " Next point.\n", "drop_citation", by="Mina Rao").paper
+    # A result of the study in the sentence is never cut out.
+    kept = _drop_citation_run(_PROOF + "Rao reports the 22 grams we find [3]. Next point.\n", "drop_citation",
+                              own=cs.OwnNumbers(["22"]), by="Mina Rao")
+    assert "22 grams" in kept.paper
+
+
 def test_a_sentence_that_only_joins_two_things_said_of_the_one_before_still_points_back() -> None:
     paper = "The rule is in [3]. Both were run and gave the same. Next.\n"
     site = cs.find_sites(paper)[0]
@@ -695,9 +751,23 @@ def test_a_sentence_that_only_joins_two_things_said_of_the_one_before_still_poin
     assert cs.referrer_end(own, cs.find_sites(own)[0]) == (site.end, "")
 
 
+def test_a_sentence_about_a_source_it_no_longer_cites_goes() -> None:
+    """A delivered paper read "...the mechanism.  does not quantify ...": the citation was the sentence's subject."""
+    out = _drop_citation_run(_PROOF + "Together they cover it. [3] does not weigh the loaves. Next point.\n", "drop_citation")
+    assert "Together they cover it. Next point." in out.paper
+    kept = _drop_citation_run(_PROOF + "Together they cover it. [3] does not reach the 22 grams we find. Next point.\n",
+                              "drop_citation", own=cs.OwnNumbers(["22"]))
+    assert "cover it. Earlier work does not reach the 22 grams we find. Next point." in kept.paper
+
+
 def test_a_hanging_word_is_given_something_to_stand_on() -> None:
     assert cs.standing_in("A rounding of the model of [3], with load 0.3.", {"3"}) == "A rounding of the model of earlier work, with load 0.3."
     assert cs.standing_in("[2] and [3] show it.", {"3"}) == "[2] show it."
+    assert cs.standing_in("[3] does not show it.", {"3"}) == "Earlier work does not show it."
+    assert cs.standing_in("[3] (Rao, 2020) does not show it.", {"3"}) == "Earlier work does not show it."
+    assert cs.standing_in("**[3]** does not show it.", {"3"}) == "**Earlier work** does not show it."
+    assert cs.standing_in("[2] and [3] left it open at 22 grams [4].", {"2", "3"}) == "Earlier work left it open at 22 grams [4]."
+    assert not cs.object_dropped("[3] The next sentence stands.", {"3"}) and cs._subject("[2] and [3] show it.", {"3"}) is None
     assert cs.standing_in("None of [3], [2] or [5] shows it.", {"3"}) == "None of [2] or [5] shows it."
     assert cs.standing_in("The relations of [2, 3] hold [3].", {"3"}) == "The relations of [2] hold."
 
@@ -923,3 +993,26 @@ def test_an_aside_that_only_led_to_the_citation_goes_with_it() -> None:
         "One door (at 12 of [3]) and (as others found [3]).")
     assert cs.without_cut_aside("One door (see [3]).", {"3"}) == "One door."
     assert cs.without_cut_aside("One door (quoted from [4]).", {"3"}) == "One door (quoted from [4])."
+
+
+def test_a_rewording_may_take_out_a_typed_number_the_study_shares_but_no_value_fi_filled() -> None:
+    """Refused before: the study also runs at 38, so taking the unsupported "38 in water [2]" out of a sentence about
+    sources counted as changing a result, and the false half stayed."""
+    src = _src("3", "Queues", "Values near 0.17 are possible in principle, at 24 doors.", full=True)
+    own = cs.OwnNumbers(["38", "7.9", "24", "12"])
+
+    def judged(old: str, new: str, filled: bool = True, quote: str = ""):
+        site = cs.Site(0, 0, old, ["3"], "prose")
+        return cs._judge_fix(site, {"labels": [], "kept": ["3"]}, {"action": "reword", "source": "", "quote": quote, "text": new},
+                             {"3": src}, cs.own_here(own, old), lambda *_: True, filled=filled)
+
+    old, new = "Early work reached 38 posts and argued that 0.17 is possible [3].", "Early work argued that 0.17 is possible [3]."
+    assert judged(old, new)[0]["text"] == new
+    assert "changes a result" in judged(old, new, filled=False)[1], "a paper whose writer types the results keeps the old rule"
+    value = "<!-- fi:v {{v:t}} -->7.9<!-- /fi:v -->"
+    assert "changes a result" in judged(f"We find {value}, near 0.17 [3].", "It is near 0.17 [3].")[1]
+    assert judged(f"We find {value} at 38 posts, near 0.17 [3].", f"We find {value}, near 0.17 [3].")[0]
+    # a number of the study the sentence did not have is taken only when the passage named says it
+    assert "changes a result" in judged(old, "Early work argued that 0.17 is possible at 12 doors [3].")[1]
+    assert judged(old, "Early work argued that 0.17 is possible at 24 doors [3].", quote="possible in principle, at 24 doors")[0]
+    assert "changes a result" in judged(old, "Early work argued that 0.17 is possible at 24 doors [3].")[1]

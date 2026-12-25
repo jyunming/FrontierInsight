@@ -34,10 +34,16 @@ _BLOCK_ONLY_RE = re.compile(r"\{\{[^{}\s]+\}\}")
 
 def is_candidate(claim: Any) -> bool:
     """Whether ``claim`` (one of the claim check's) is a sentence to correct: unsupported with fault ``wording``, and the
-    check says the study's own results or code show it (``about``: ``study``). A sentence on earlier work or on the field
-    in general, which nothing here speaks for or against, is left: a correction could only make it vaguer."""
-    if not isinstance(claim, dict) or claim.get("basis") != "unsupported" or claim.get("fault") != "wording" \
-            or claim.get("about") != "study":
+    check says the study's own results or code show it (``about``: ``study``), or with fault ``scope`` (a true value under
+    a name or a setting that is not its own: "recovers 70" where 70 is the result and not the gain) and the evidence says
+    what the value is. A sentence on earlier work or on the field in general, which nothing here speaks for or against, is
+    left: a correction could only make it vaguer. A ``scope`` sentence that cannot be corrected is taken out, as before."""
+    if not isinstance(claim, dict) or claim.get("basis") != "unsupported":
+        return False
+    if claim.get("fault") == "scope":
+        if not str(claim.get("evidence") or "").strip():
+            return False
+    elif claim.get("fault") != "wording" or claim.get("about") != "study":
         return False
     text = str(claim.get("claim") or "").strip()
     return bool(text) and claim.get("citation_index") is None and not paper_patch._CITE_RE.search(text)
@@ -69,12 +75,14 @@ def _prose(text: str) -> bool:
         and "<!--" not in stripped
 
 
-def plan(keyed: str, end: int, claims: list[dict[str, Any]], same_statement: Callable[[str, str], bool]) -> list[Place]:
+def plan(keyed: str, end: int, claims: list[dict[str, Any]], same_statement: Callable[[str, str], bool],
+         tried: set[str] | None = None) -> list[Place]:
     """The places to correct: for each claim, every passage the check stored for it that stands exactly once in ``keyed``
     (the paper in the writer's placeholder form, before ``end`` where the source lists begin), and every other sentence
     that states the same thing (``same_statement``, so the Abstract, Results, Discussion and Conclusion are corrected
     together). A passage with a citation marker is left out (the citation check reads it); so is anything that is not
-    the writer's prose (a heading, a table row, a figure, one of FI's blocks). Places never overlap."""
+    the writer's prose (a heading, a table row, a figure, one of FI's blocks). Places never overlap. ``tried``: passages an
+    earlier round was given or wrote; a claim with one of them is left out whole, never asked about twice."""
     units = [(s, e) for s, e, _b in paper_patch.sentence_units(keyed[:end]) if _prose(keyed[s:e])]
     places: list[Place] = []
 
@@ -98,7 +106,8 @@ def plan(keyed: str, end: int, claims: list[dict[str, Any]], same_statement: Cal
         for s, e in units:
             if same_statement(said, keyed[s:e]):
                 add(index, s, e)
-    places = sorted(places, key=lambda p: p.start)[:MAX_PLACES]
+    done = {i for p in places if tried and " ".join(p.text.split()) in tried for i in p.claims}
+    places = sorted((p for p in places if not done.intersection(p.claims)), key=lambda p: p.start)[:MAX_PLACES]
     for n, p in enumerate(places, 1):
         p.id = n
     return places

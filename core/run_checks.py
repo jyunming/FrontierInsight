@@ -36,6 +36,7 @@ from typing import Any
 
 from . import cost_model as _cost_model
 from . import cut_off as _cut_off
+from . import value_steps as _value_steps
 from . import execution as _execution
 from . import frozen_protocol as _frozen
 from . import mc_error as _mc_error
@@ -1144,6 +1145,8 @@ class RunChecksMixin:
             parts.append(one_case)
         if at_cut_off := _cut_off.note(self.quest_root):  # type: ignore[attr-defined]
             parts.append(at_cut_off)
+        if in_steps := _value_steps.note(self.quest_root):  # type: ignore[attr-defined]
+            parts.append(in_steps)
         sized = _read_json(self.quest_root / _estimate.RECORD)  # type: ignore[attr-defined]
         reduced = sized.get("reduced")
         if isinstance(reduced, dict) and reduced.get("note"):
@@ -4540,7 +4543,10 @@ class RunChecksMixin:
         # design that is also a row of the sample stays a row: the row's numbers are the ones the change is held to.
         added = [dict(c) for c in extra_cells or [] if c not in cells]
         cells += added
-        kinds = {_trial_runner.cell_key(c): SEARCH_KIND for c in added}
+        # The case of a known-answer check is called as the check calls it: a code that tells a check's case from a row of the
+        # study refuses it as a row, and the check's number was then in no sample.
+        rows = _speed.sample_cells(grid)
+        kinds = {_trial_runner.cell_key(c): SEARCH_KIND if c in added else "check" for c in cells if c not in rows}
 
         def kind_of(cell: dict[str, Any]) -> str:
             return kinds.get(_trial_runner.cell_key(cell), "scan")
@@ -4768,7 +4774,7 @@ class RunChecksMixin:
         used = 0
         last_wall_s = 0.0
         start_sample = best["sample"]
-        search_keys = frozenset(kinds)
+        search_keys = frozenset(k for k, kind in kinds.items() if kind == SEARCH_KIND)
 
         def study_s(s: Any) -> float:
             """The study's estimate with the code that gave the sample ``s``."""
