@@ -23,6 +23,12 @@ from typing import Any
 
 #: Where the engine keeps the table's text (the block's file, core/paper_facts.py ``_BLOCK_FILES``). ``{n}`` is its number.
 FILE = Path(".fi") / "asked_results.md"
+#: The tables that do not fit the body (:func:`split`), for the supplement (core/supplement.py ``MORE``).
+MORE_FILE = Path(".fi") / "asked_results_more.md"
+#: The tables the paper's own text shows. A study made 17, half of its pages: one for each result at every setting, which
+#: its figures plot, and the few that answered its questions were lost among them.
+MAX_BODY = 5
+IN_SUPPLEMENT = " (in the supplement)"
 CAPTION = "**Table {n}.** The quantities the study set out to determine."
 NUMBER = "{n}"
 NEXT = "{n+1}"  # the number of a second table of the block
@@ -244,6 +250,45 @@ def joined(blocks: list[str]) -> str:
         out.append(_NUMBERS.sub(lambda m, k=first: "{n%s}" % (f"+{k + int(m.group(1) or 0)}" if k + int(m.group(1) or 0) else ""), block))
         first += max(steps, default=-1) + 1
     return "\n\n".join(out)
+
+
+def title_of(table: str) -> str:
+    """The first line of a table's text without its number: what one table is known by."""
+    parts = table.split("**", 2)
+    return (parts[2] if len(parts) == 3 else table).strip().split("\n", 1)[0].strip()
+
+
+def marked(table: str, moved: set[str]) -> str:
+    """A table as the writer is shown it: without its number, its title marked when it is one of ``moved``."""
+    title, _nl, rest = table.split("**", 2)[2].strip().partition("\n")
+    return f"{title}{IN_SUPPLEMENT if title.strip() in moved else ''}{_nl}{rest}"
+
+
+def split(tables: list[tuple[int, str]], chosen: list[str]) -> tuple[list[str], list[str]]:
+    """``(the tables the paper's body shows, those for the supplement)``, each in the order given. ``tables``: each with its
+    rank, 0 for the one that always stays (the results the topic asks for); ``chosen``: the titles (:func:`title_of`) the
+    tables stage named for the body. Up to :data:`MAX_BODY` tables all stay. Without a usable choice the lowest ranks stay."""
+    tables = [(rank, t) for rank, t in tables if t]
+    if len(tables) <= MAX_BODY:
+        return [t for _rank, t in tables], []
+    keep = {i for i, (rank, _t) in enumerate(tables) if rank == 0}
+    named = [i for title in chosen for i, (_rank, t) in enumerate(tables) if title_of(t) == title and i not in keep]
+    rest = named or sorted((i for i in range(len(tables)) if i not in keep), key=lambda i: tables[i][0])
+    keep |= set(rest[:max(0, MAX_BODY - len(keep))])
+    return [t for i, (_r, t) in enumerate(tables) if i in keep], [t for i, (_r, t) in enumerate(tables) if i not in keep]
+
+
+def for_supplement(tables: list[str]) -> str:
+    """The text of the supplement's tables, numbered S1, S2, ... (:data:`MORE_FILE`)."""
+    return _NUMBERS.sub(lambda m: f"S{1 + int(m.group(1) or 0)}", joined(tables))
+
+
+def pointer(more: int) -> str:
+    """The sentence under the body's tables that says where the others are."""
+    from . import supplement as _supplement
+
+    return (f"The supplement (`{_supplement.SHOWN}`) holds {'one more table' if more == 1 else f'{more} more tables'} of the "
+            "results, with every value.") if more else ""
 
 
 def number_at(markdown: str, at: int, tables: int = 1) -> int:

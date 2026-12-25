@@ -7,6 +7,7 @@ The engine puts your corrected passage in the place of the passage it was given.
 # What to do with each passage
 
 - **The sentence is true at some settings only.** Say where it holds: name the setting as the evidence names it (the evidence may give a setting, a size or a value; use it exactly as given).
+- **The sentence gives a value under a wrong name or setting** (a result with the change called the gain, one setting's value called the highest). Keep the value's `{{...}}` key and say what the value is, as the evidence says it; when the sentence cannot hold the value any more, say it without the value.
 - **The evidence names an exception.** Say so in the sentence: name the exception, or limit the sentence so that it no longer covers it.
 - **The sentence is too strong for the evidence** (always, never, every, none, any, wider than, requires, caused by, explains, proves). Use the weaker word the evidence supports ("at the settings tested", "in some", "can", "is consistent with"), or say what was and was not compared.
 - **The evidence shows the sentence is right, or only says that nothing shows it** (it does not contradict the sentence). Leave it: give no entry for it.
@@ -16,6 +17,7 @@ The engine puts your corrected passage in the place of the passage it was given.
 
 # Rules for what you write
 
+- The corrected passage reads as if it had been written so from the start: short plain sentences, each of them whole. Never hang the verdict on the old words ("that the loss comes from the drag, which grows with speed, was not tested"), never two negatives ("it was not established that no part fails"). When little of a sentence stands, write the short true statement the evidence gives and let the rest go.
 - The evidence is all you know of the study. Never invent how the study was done or what it found. When the evidence shows that the sentence's account of a method or a result is wrong, say what the evidence says was done or found, in its words, or say that this was not established. A corrected passage never states what the evidence contradicts, even to make it read more smoothly. When the evidence does not contradict the sentence, leave it as it is: it only says that nothing shows it (a remark about earlier work, a general statement), which is not a reason to change it. Never write words about the check, the sources retrieved or what is "shown here".
 - Use only what the check's evidence and the tables of every setting below show. Add no result, and no number of your own: a number may be written only when the passage already has it or the evidence names it as a setting, and a result value is never typed.
 - Keep every `{{...}}` key or placeholder the passage holds exactly as it is written, in a sentence of its own meaning; add none.

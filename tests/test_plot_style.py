@@ -774,11 +774,17 @@ def test_figure_prints_text_is_recorded_and_the_writer_is_told_a_number_no_resul
         "fig2, ax2 = plt.subplots()\n"
         "ax2.plot([1, 2, 3], [1, 2, 3], label='curve A')\n"
         "fig2.savefig('plain.png')\n"
+        "fig3, pair = plt.subplots(1, 2)\n"
+        "[a.plot([1, 2], [1, 2]) for a in pair]\n"
+        "fig3.supxlabel('Hour'); fig3.supylabel('Heat (kW)')\n"
+        "fig3.savefig('shared.png')\n"
     )
     out = subprocess.run([sys.executable, "-c", probe], env=env, cwd=tmp_path,
                          capture_output=True, text=True, timeout=120)
     assert out.returncode == 0, out.stderr
-    got = _read_figure_records(records, ["printed.png", "plain.png"])
+    got = _read_figure_records(records, ["printed.png", "plain.png", "shared.png"])
+    assert (got["shared.png"]["shared_xlabel"], got["shared.png"]["shared_ylabel"]) == ("Hour", "Heat (kW)")
+    assert "shared_xlabel" not in got["plain.png"]
     assert "fit quality q = 0.9991" in got["printed.png"]["axes"][0]["texts"]
     assert "curve A" in got["printed.png"]["axes"][0]["texts"]
     assert got["printed.png"]["texts"] == ["note: three runs"]
@@ -1081,3 +1087,31 @@ def test_a_log_axis_with_hardly_a_label_gets_readable_ticks(tmp_path) -> None:
     assert own == ["low", "high"]
     assert len(linear) >= 3
     assert data["limits"]
+
+
+def test_marks_put_along_the_axis_are_all_recorded_and_said(tmp_path) -> None:
+    """Crosses at the settings where nothing helped were drawn by one call at a fixed height of the axes. Read as one
+    vertical line, only the first reached the caption, which then named 6 of the 11 crosses of a real figure."""
+    from core.engine import _figure_caption_text
+
+    pytest.importorskip("matplotlib")
+    boot_dir = write_boot(tmp_path, "latex")
+    env = {**os.environ, "FI_FIGURE_RECORDS": str(tmp_path / "records"),
+           "PYTHONPATH": os.pathsep.join(p for p in (str(boot_dir), os.environ.get("PYTHONPATH", "")) if p)}
+    probe = (
+        "import matplotlib; matplotlib.use('Agg'); import matplotlib.pyplot as plt\n"
+        "fig, ax = plt.subplots()\n"
+        "ax.plot([1, 2, 3, 9], [4, 5, 3, 6], label='gain')\n"
+        "t = ax.get_xaxis_transform()\n"
+        "ax.plot([2, 3], [0.03, 0.03], 'x', transform=t, label='nothing helps')\n"
+        "ax.plot(range(1, 9), [0.06] * 8, '+', transform=t, label='tried')\n"
+        "ax.plot([4, 6], [0.9, 0.9], '-', transform=t, label='span')\n"
+        "ax.legend(); fig.savefig('marks.png')\n")
+    out = subprocess.run([sys.executable, "-c", probe], env=env, cwd=tmp_path, capture_output=True, text=True, timeout=120)
+    assert out.returncode == 0, out.stderr
+    record = json.loads((tmp_path / "records" / "marks.json").read_text(encoding="utf-8"))
+    said = [{k: v for k, v in s.items() if k != "shows"} for s in record["axes"][0]["series"] if s["label"] != "gain"]
+    assert said == [{"label": "nothing helps", "x": 2.0, "mark": True}, {"label": "nothing helps", "x": 3.0, "mark": True},
+                    {"label": "tried", "marks": 8}, {"label": "span", "x": 4.0}]
+    caption = _figure_caption_text("marks.png", record, n_seeds=None)
+    assert "nothing helps at 2 (" in caption and "and 3 (" in caption and "tried" not in caption

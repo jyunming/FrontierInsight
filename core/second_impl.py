@@ -2032,6 +2032,10 @@ class SecondImpl:
         verdict = judge_rows(rows, inputs, tol.rel, setup=state, abs_tol=tol.abs)
         if rows:  # the first input is the example's (:func:`build_inputs`): its values as both versions returned them
             verdict["at_example"] = example_row(rows[0])
+        own = [base, *self.captured.get(spec.name, [])]  # the plan's example and the calls the study made
+        verdict["only_at_made_inputs"] = bool(verdict["disagreements"]) and not any(
+            d["inputs"] in own for d in verdict["disagreements"]) and any(
+            case in own and not r.get("main_err") and not r.get("ref_err") for case, r in zip(inputs, rows))
         verdict["setup"] = state
         verdict["tolerance"] = tol.basis
         if verdict["status"] == UNCONFIRMED:
@@ -2136,6 +2140,7 @@ class SecondImpl:
                 # time compares again (run_all ends it as a time cut). A difference it found is a difference still.
                 raise CallOutOfTime("the comparison ended after the second versions' time", stage="compare")
             entry["disagreements"] = res["disagreements"][:3]
+            entry["only_at_made_inputs"] = bool(res.get("only_at_made_inputs"))
             entry["compared"] = res.get("compared", 0)
             entry["excluded"] = res.get("excluded", 0)
             if res.get("setup"):  # whatever the verdict: what the versions were compared on
@@ -2496,6 +2501,11 @@ class SecondImpl:
                 return UNCONFIRMED, f"the second version could not be rewritten: {why}"
             adj["outcome"] = "reference rewritten"
             return None
+        if entry.get("only_at_made_inputs"):
+            # Neither version is wrong, and they agree wherever the study calls the function: they part only at inputs FI
+            # made up (a loading of 1.2, a third kind of test), where the description says nothing. No result rests on it.
+            return AGREE, ("the two versions agree at the study's own inputs; they differ only at inputs FI made up, where the "
+                           f"description does not say what to return ({reason or 'no reason given'})")
         return UNRESOLVED, f"the description allows both readings ({reason})" if reason else "the description allows both readings"
 
     # -- all --

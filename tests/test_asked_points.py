@@ -20,6 +20,11 @@ DATA = {"scope": "Two shapes.", "success": [{"condition": "The temperature of ea
                                             {"condition": "Say which result is new", "verify": "one sentence"}]}
 
 
+def test_what_would_count_against_the_study_is_a_point_too():
+    got = A.points({**DATA, "failure": [{"condition": "a finer mesh moves the result", "verify": "the mesh check"}]})
+    assert got[:2] == A.points(DATA) and got[2] == A.AGAINST + "a finer mesh moves the result (checked by: the mesh check)"
+
+
 def _end() -> int:
     return DRAFT.index("## References")
 
@@ -126,3 +131,50 @@ async def test_the_draft_stays_when_nothing_is_missing_or_a_call_fails(tmp_path,
 async def test_a_study_without_a_commission_is_not_asked(tmp_path):
     eng, asked = _engine(tmp_path, [], data=None)
     assert await eng._add_what_was_asked(dict(STATE), DRAFT) == DRAFT and not asked
+
+
+FIGURE = '![**Figure {n}.** Temperature against flow ("round", left).](figures/{f}.png)'
+
+
+def test_a_figure_no_sentence_names_is_missing_from_the_draft():
+    seen = "Figures 1 and 3 show the fins.\n\n" + "\n\n".join(FIGURE.format(n=n, f=f"f{n}") for n in (1, 2, 3)) + "\n\nSee [4], Figure 2 there.\n"
+    parts = A.unnamed_figures(seen.replace("See [4], Figure 2 there.", ""))
+    assert len(parts) == 1 and "Figure 2" in parts[0] and 'Temperature against flow ("round", left).' in parts[0]
+    assert A.unnamed_figures(seen.replace("Figures 1 and 3", "Figures 1 to 3")) == []
+
+
+@pytest.mark.parametrize("data,replies,nodes", [
+    (DATA, [NONE, NONE, ADDED], ["write.asked", "write.asked", "write.add"]),
+    (DATA, ["what?", "what?", ADDED], ["write.asked", "write.asked", "write.add"]),
+    (None, [ADDED], ["write.add"]),
+])
+async def test_a_sentence_is_asked_for_a_figure_nothing_names(tmp_path, monkeypatch, data, replies, nodes):
+    from core import engine_write
+
+    monkeypatch.setattr(engine_write, "_place_figures", lambda text, *_a, **_k: (text + "\n" + FIGURE.format(n=1, f="a") + "\n", ["a.png"], 0))
+    eng, asked = _engine(tmp_path, replies, data)
+    text = await eng._add_what_was_asked(dict(STATE), DRAFT)
+    assert "The flat fin is warmer. This result is new." in text and [n for n, _ in asked] == nodes
+    assert A.FIGURES in asked[-1][1] and "a sentence that names Figure 1" in asked[-1][1]
+    assert all(A.FIGURES not in prompt for node, prompt in asked if node == "write.asked")
+
+
+async def test_the_supplements_tables_are_told_and_no_table_goes_past_what_a_paper_shows(tmp_path, monkeypatch):
+    """One step put five tables into a paper whose supplement held them all: the reader was never told of the supplement."""
+    from core import asked_results as R
+
+    table = {"point": 1, "after": "The flat fin is warmer.", "add": "The values are:\n\n| shape | temp |\n|---|---|\n| flat | 52 |"}
+    reply = json.dumps({"edits": [table], "not_added": []})
+    for room, put in ((1, True), (0, False)):
+        monkeypatch.setattr(R, "MAX_BODY", 1 + room)  # the draft has one table
+        eng, asked = _engine(tmp_path / str(room), [MISSING, NONE, reply])
+        monkeypatch.setattr(eng, "_write_asked_results", lambda _state: None)  # it would write the file from this study's (no) records
+        (eng.quest_root / R.MORE_FILE).write_text("**Table S1.** Yield at each speed.\n\n| speed | yield |\n|---|---|\n| 1 | 2 |\n", encoding="utf-8")
+        text = await eng._add_what_was_asked(dict(STATE), DRAFT)
+        assert ("| flat | 52 |" in text) is put
+        assert put or "as many tables" in str(A.left_out(eng.quest_root))
+        assert all("- **Table S1.** Yield at each speed. Columns: speed | yield. 1 rows, for 1" in p for _n, p in asked)
+
+
+def test_the_supplements_tables_are_listed_by_title_and_columns():
+    assert A.supplement_tables("") == "(none)" and A.tables_in(DRAFT) == 1

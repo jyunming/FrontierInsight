@@ -382,6 +382,11 @@ class PlanStageMixin:
                 if not ask:
                     print("[FI] The plan has no way to judge whether the code got better (no check of correctness FI can "
                           "compute); going on without one. See plan.md and .fi/run.log")
+        if isinstance(normalized.get("protocol"), dict):
+            exact, fraction_notes = _plan.with_exact_fractions(normalized["protocol"])
+            normalized, repaired_notes = {**normalized, "protocol": exact}, repaired_notes + fraction_notes
+            for note in fraction_notes:
+                self._log.info("[plan] %s", note)
         # The plan writes the audited design in its own canonical form: the audit's verdict covers it.
         _receipts.carry_output(self.quest_root, "design_audit", _receipts.design_core(design),
                                _receipts.design_core(normalized), "the plan wrote the audited design in its own form")

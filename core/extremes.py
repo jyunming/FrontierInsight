@@ -18,6 +18,10 @@ pooled. Runs of different records are never pooled: a record is a setting.
 **Errors.** A candidate's error is the run's ``<id>_error`` (finite and above 0). With the metric's ``exact: true``
 every candidate's error is 0. Otherwise a returned 0, a negative or a missing error is "error not recorded": the
 candidate is listed, never picked, never separates anything and is not counted among the m candidates judged.
+In a study without random numbers (every record says so, :data:`NO_RANDOM`) that error is how far the value can be off, a
+bound and not the spread of repeated runs: the interval ends at value +- error and a bound over m candidates is as far
+from its point as one candidate's (:func:`quantiles`). Taken for a standard error, a grid step of 5 read as "60.2 to
+79.8" around 70.
 
 **With ``select_by``.** The winner is the candidate with the largest (smallest) value of ``select_by`` (a candidate
 without one cannot win). Its own value, measured on the other sample, is reported with its 95% interval
@@ -88,11 +92,14 @@ ERROR_SUFFIX = "_error"
 DESIGN_SUFFIX = "_design"
 LEVEL = 0.95
 ALPHA = 0.05
+#: What a setting's record (``raw/trials.json``) says when its runs were given no seed: the study draws no random numbers.
+NO_RANDOM = "no_random"
 
 #: What the agent writing the analysis is told (spliced into its request by the engine).
 AGENT_RULE = (
     "A result the plan declares `largest` or `smallest` is FI's to compute: return, from each run, the result itself, "
-    "its standard error as `<id>_error` (never 0 unless the plan declares the metric exact) and the design the value "
+    "its standard error as `<id>_error` (in a study without random numbers, how far the value can be off; never 0 unless "
+    "the plan declares the metric exact) and the design the value "
     "was computed at as `<id>_design` (one number) or `<id>_design_<part>` (one number per part), and the value it was "
     "picked on under the plan's `select_by` name when it has one. Draw such a result only with "
     "`fi_extremes.draw(ax, \"<id>\", x=\"<setting>\")` (import fi_extremes; it reads FI's file `FI_EXTREMES`); it "
@@ -112,6 +119,12 @@ def _z_two(level: float = LEVEL) -> float:
 def z_simultaneous(m: int) -> float:
     """The one-sided normal quantile that holds over ``m`` candidates at once (each at level 0.05 / m): 1 - 0.05 / m."""
     return _NORMAL.inv_cdf(1.0 - ALPHA / max(1, int(m)))
+
+
+def quantiles(m, numerical=False):
+    """``(two-sided, one-sided over m candidates)``: how many of a candidate's errors its interval and its bound reach. One
+    error each when the error is itself a bound (``numerical``: no random numbers)."""
+    return (1.0, 1.0) if numerical else (_z_two(), z_simultaneous(m))
 
 
 def _finite(x):
@@ -370,11 +383,11 @@ def _count(candidates, kind, select_by, missing=None):
     return out
 
 
-def judge(candidates, kind="largest", select_by=None, exact=False, counted=False, missing=None, limits=None):
+def judge(candidates, kind="largest", select_by=None, exact=False, counted=False, missing=None, limits=None, numerical=False):
     """The rule of the module docstring on one list of candidates: the entry FI reports. ``select_by`` None (or no
     candidate with a selection value) gives the at-least (at-most) rule; ``counted`` (a result 0 or 1 in every run and
     every candidate, :func:`compute`) gives the count, which reads no error and says the runs ``missing`` that gave no
-    value. A bound never lies past ``limits``, the ends of the result's physical range: "at least -2.4" of a length says
+    value; ``numerical``: the errors are bounds, not standard errors (:func:`quantiles`). A bound never lies past ``limits``, the ends of the result's physical range: "at least -2.4" of a length says
     less than what is known of it."""
     if counted:
         return _count(candidates, kind, select_by, missing)
@@ -382,17 +395,18 @@ def judge(candidates, kind="largest", select_by=None, exact=False, counted=False
     judged = [c for c in candidates if c["se"] is not None]
     unrecorded = [_short(c) for c in candidates if c["se"] is None]
     m = len(judged)
-    entry = {"kind": kind, "m": m, "unrecorded": unrecorded, "candidates": [dict(c) for c in candidates]}
+    entry = {"kind": kind, "m": m, "unrecorded": unrecorded, "candidates": [dict(c) for c in candidates],
+             **({"numerical": True} if numerical else {})}
     if not judged:
         why = ("no candidate has a recorded error (`<id>_error`, above 0, or the metric declared exact), so FI cannot say "
                "which is the " + kind) if candidates else "no run gave a value"
         return {**entry, "value": None, "low": None, "high": None, "how": None, "why": why, "winner": None,
                 "beyond": [], "not_separated": []}
-    z = z_simultaneous(m)
+    two, z = quantiles(m, numerical)
     selectable = [c for c in judged if c["select"] is not None] if select_by else []
     if m == 1 and not unrecorded:  # nothing was picked: the candidate's own value and interval, inside the physical range
         w, (low, high) = judged[0], limits or (None, None)
-        half = _z_two() * w["se"]
+        half = two * w["se"]
         ends = [w["value"] - half, w["value"] + half]
         if low is not None and ends[0] < low <= w["value"]:
             ends[0] = low
@@ -404,7 +418,7 @@ def judge(candidates, kind="largest", select_by=None, exact=False, counted=False
                 "beyond": [], "not_separated": [], "same_data": False, **({"select_by": select_by} if selectable else {})}
     if selectable:
         w = max(selectable, key=lambda c: sign * c["select"])
-        half = _z_two() * w["se"]
+        half = two * w["se"]
         edge = sign * w["value"] + half
         beyond = [c for c in judged if c is not w and sign * c["value"] - z * c["se"] > edge]
         beyond.sort(key=lambda c: -sign * c["value"])
@@ -415,6 +429,8 @@ def judge(candidates, kind="largest", select_by=None, exact=False, counted=False
                 "same_data": False, "select_by": select_by}
     p = max(judged, key=lambda c: sign * c["value"] - z * c["se"])
     bound = p["value"] - sign * z * p["se"]
+    if numerical:  # the largest measured is the point (nothing drew it by chance); the bound is still the best one of all
+        p = max(judged, key=lambda c: (sign * c["value"], -c["se"]))
     near = [c for c in judged if c is not p and sign * c["value"] + z * c["se"] >= sign * bound]
     end = (limits or [None, None])[0 if sign > 0 else 1]
     if end is not None and sign * bound < sign * end <= sign * p["value"]:
@@ -519,7 +535,7 @@ def _how_many(k, m):
     return "both candidates" if k == m == 2 else f"all {m} candidates" if k == m else f"{k} of the {m} candidates"
 
 
-def point_words(entry, number=None, where=None, design=None):
+def point_words(entry, number=None, where=None, design=None, leads=False):
     """The candidate an "at least" ("at most") value over candidates at two or more settings comes from, in one phrase every
     reader prints beside the value: "from the candidate at temperature = 350, material = B, which gives 1.420; 2 of the 4
     candidates are not shown to fall below 1.380". The place is the candidate's settings along every setting whose values
@@ -528,7 +544,9 @@ def point_words(entry, number=None, where=None, design=None):
     naming one place would mislead, so none is named: "all 4 candidates give 1.000 to four significant figures". The
     candidates whose own bound reaches the value (``not_separated``, and the one it comes from) are counted against it.
     ``number(x, digits)`` formats a value (:func:`_sig` by default); ``where`` says a ``{setting: value}`` in words;
-    ``design(winner)`` the design the candidate ran at, in a few words (``""`` for none)."""
+    ``design(winner)`` the design the candidate ran at, in a few words (``""`` for none). ``leads``: the text beside it
+    already leads with the candidate's own value, so only the place is said ("at temperature = 350", or
+    "2 of the 4 candidates give it")."""
     if entry.get("how") not in ("at_least", "at_most") or int(entry.get("m") or 0) < 2:
         return ""
     w = entry.get("winner") or {}
@@ -554,9 +572,12 @@ def point_words(entry, number=None, where=None, design=None):
                  and not all(a in (c.get("at") or {}) and _same(c["at"][a], v) for a, v in at.items())]
     if any(number(c["value"], POINT_DIGITS) == shown for c in elsewhere):
         alike = sum(1 for c in judged if _finite(c.get("value")) and number(c["value"], POINT_DIGITS) == shown)
+        if leads:
+            return f"{_how_many(alike, len(judged))} give it"
         return f"{_how_many(alike, len(judged))} give {shown} to four significant figures" + tail
     own = design(w) if design else ""
-    return f"from the candidate at {where(at)}" + (f" ({own})" if own else "") + f", which gives {shown}" + tail
+    place_said = f"at {where(at)}" + (f" ({own})" if own else "")
+    return place_said if leads else f"from the candidate {place_said}, which gives {shown}" + tail
 
 
 def unrecorded_words(entry):
@@ -680,7 +701,8 @@ def says(entry, ident="", digits=4):
     if entry["how"] == "split":
         head = _picked_from(entry) or ("one candidate, no selection" if int(entry.get("m") or 0) == 1
                                        else "the candidate picked on a separate sample")
-        text = (f"{name}{f(entry['value'])} (95% interval {f(entry['low'])} to {f(entry['high'])}): {head}, at "
+        spread = "within its numerical error" if entry.get("numerical") else "95% interval"
+        text = (f"{name}{f(entry['value'])} ({spread} {f(entry['low'])} to {f(entry['high'])}): {head}, at "
                 f"{place(entry['winner'])}")
         if unselected_words(entry):
             text += "; " + unselected_words(entry)
@@ -740,13 +762,15 @@ def compute(summary, protocol):
             key = _label(where)
             members.setdefault(key, (where, []))[1].append(c)
         found = {key: (where, _candidates(group, spec, axes, never)) for key, (where, group) in members.items()}
+        numerical = bool(records) and all(c.get(NO_RANDOM) is True for c in records)
         counted = bool(spec.get("zero_one")) and _all_zero_one(records, ident, [c for _w, cs in found.values() for c in cs])
         for key, (where, candidates) in found.items():
             entry = judge(candidates, spec["kind"], spec["select_by"], spec["exact"], counted,
-                          _missing(members[key][1], ident, axes) if counted else None, spec.get("limits"))
+                          _missing(members[key][1], ident, axes) if counted else None, spec.get("limits"), numerical)
             groups[key] = {"where": where, **entry}
         out[ident] = {"kind": spec["kind"], "over": spec["over"], "select_by": spec["select_by"],
                       "exact": spec["exact"], **({"counted": True} if counted else {}),
+                      **({"numerical": True} if numerical else {}),
                       **({"limits": spec["limits"]} if spec.get("limits") else {}), "by": by, "axes": axes,
                       "notes": notes, "groups": groups,
                       **({"labels": names} if (names := _reader_names(protocol, [ident, *by])) else {})}
@@ -783,7 +807,7 @@ def union(metric_entry, keys=None):
     pooled = [c for g in chosen for c in g.get("candidates") or []]
     entry = judge(pooled, metric_entry.get("kind") or "largest", None, metric_entry.get("exact", False),
                   metric_entry.get("counted") is True, [x for g in chosen for x in g.get("missing") or []],
-                  metric_entry.get("limits"))
+                  metric_entry.get("limits"), metric_entry.get("numerical") is True)
     return {"where": {}, "groups": len(chosen), **entry}
 
 
@@ -800,7 +824,7 @@ def within(metric_entry, keys, fixed, select=True):
             if all(a in (x.get("at") or {}) and _same(x["at"][a], v) for a, v in fixed.items())]
     select_by = metric_entry.get("select_by") if select and len(chosen) == 1 else None
     entry = judge(pooled, metric_entry.get("kind") or "largest", select_by, metric_entry.get("exact", False),
-                  metric_entry.get("counted") is True, gone, metric_entry.get("limits"))
+                  metric_entry.get("counted") is True, gone, metric_entry.get("limits"), metric_entry.get("numerical") is True)
     return {"where": dict(chosen[0].get("where") or {}) if len(chosen) == 1 else {}, "groups": len(chosen), **entry}
 
 
@@ -1001,6 +1025,28 @@ def _told_apart(ax, metric, name, full, call):
     return (full if alike else name), lambda artist, end="": before.append((full, artist, end, call))
 
 
+def _said_by_axis(ax, metric, words, flat):
+    """Whether the lines of ``metric`` drawn now on ``ax`` need no word of the result itself: they are the first lines with a
+    name there, so the axis says what they show (its label is set when it has none yet) and each line only what tells it from
+    the others. Lines of another result drawn there before then take their full names (one axis cannot say two)."""
+    for other, before in ax.__dict__.get("_fi_extreme_names", {}).items():
+        for whole, artist, end, _call in before if other != metric else ():
+            if hasattr(artist, "set_label"):
+                artist.set_label(whole + end)
+    label = getattr(ax, "get_xlabel" if flat else "get_ylabel", None)
+    if label is None:
+        return False
+    name, set_label = _drawable(words.get(metric, metric)), ax.set_xlabel if flat else ax.set_ylabel
+    if ax.get_legend_handles_labels()[1]:
+        if label() and label() == ax.__dict__.get("_fi_axis_name") != name:
+            set_label("")  # the name set here was the first result's alone
+        return False
+    if not label():
+        ax.__dict__["_fi_axis_name"] = name
+        set_label(name)
+    return True
+
+
 def draw(ax, metric, x, path=None, where=None, value_on=None, **style):
     """Draw FI's value of the declared extreme ``metric`` along the setting ``x`` on the matplotlib axes ``ax``, from
     FI's file (``path``, else ``FI_EXTREMES``): a value picked on a separate sample with its 95% interval; an "at least"
@@ -1008,7 +1054,8 @@ def draw(ax, metric, x, path=None, where=None, value_on=None, **style):
     plain points. One line for each value of the other settings; ``where`` (``{setting: value}``) keeps only the lines
     at those values (a panel for one value of another setting), and a setting, value or combination of values the
     file does not hold raises KeyError naming what it holds. Each line is named by :func:`line_name`
-    without the settings ``where`` fixes (they are the panel's), unless two calls draw on one axes; a ``label`` given is used in place of the result's own words. The value goes on the vertical axis and the setting on the
+    without the settings ``where`` fixes (they are the panel's), unless two calls draw on one axes, and several lines of one
+    result alone on their axes only by what tells them apart (:func:`_said_by_axis`); a ``label`` given is used in place of the result's own words. The value goes on the vertical axis and the setting on the
     horizontal one; ``value_on="x"`` turns them round (a threshold over a map whose horizontal axis is what it is measured in).
     On an axes that holds a map both are settings, so ``value_on`` (``"x"`` or ``"y"``) must be given there. Each line is tagged ``fi_extreme:<metric>``. Returns the
     lines drawn."""
@@ -1026,6 +1073,7 @@ def draw(ax, metric, x, path=None, where=None, value_on=None, **style):
     drawn = []
     given = style.pop("label", None)
     lines = series(entry, x, where)
+    short = _said_by_axis(ax, metric, entry.get("labels") or {}, flat) and len(lines) > 1 and not given
     for label, points in lines.items():
         xs = [p[0] for p in points]
         split = [p[1] for p in points if p[1]["how"] == "split"]
@@ -1036,6 +1084,8 @@ def draw(ax, metric, x, path=None, where=None, value_on=None, **style):
         full = given if given and len(lines) == 1 else _drawable(line_name({**entry, "labels": words}, metric, rest))
         name = full if full == given else _drawable(line_name(
             {**entry, "labels": words}, metric, {a: v for a, v in rest.items() if a not in (where or {})}))
+        if short and name.startswith(own := _drawable((entry.get("labels") or {}).get(metric, metric)) + " (") and name.endswith(")"):
+            name = name[len(own):-1]
         name, named = _told_apart(ax, metric, name, full, lines)
         if all(p[1]["how"] == "count" for p in points):  # a counted result: its values, no bound and no interval
             line = ax.plot(*_axes(xs, [g["value"] for _x, g in points], flat), marker="o", label=name, **style)[0]

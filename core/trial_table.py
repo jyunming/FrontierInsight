@@ -295,7 +295,7 @@ def _extreme_precision(entry: dict[str, Any], metric: str, target: float) -> dic
     """:func:`per_setting_precision` of a declared largest or smallest: each group's reported candidate's own error (pooled
     over its runs) times the distance FI reports at, against the target: 1.96 for a candidate picked on a separate sample
     (its two-sided 95% interval), and for "at least" / "at most" the one-sided quantile that holds over the group's m
-    candidates at once (:func:`core.extremes.z_simultaneous`: the bound is that far from its point). A group with no value is
+    candidates at once (:func:`core.extremes.quantiles`: the bound is that far from its point). A group with no value is
     never counted as met. A result 0 or 1 in every run (``how: count``) is said as a count, but its precision is judged the
     same way, on the errors the code recorded (:func:`core.extremes.judge` without the count): the record cannot tell a 0/1
     outcome from an estimated probability whose every estimate came out 0 or 1, and a count's zero width would claim a
@@ -307,12 +307,13 @@ def _extreme_precision(entry: dict[str, Any], metric: str, target: float) -> dic
         settings += 1
         if g.get("how") == "count":
             g = _extremes.judge(g.get("candidates") or [], entry.get("kind") or "largest", entry.get("select_by"),
-                                entry.get("exact") is True)
+                                entry.get("exact") is True, numerical=entry.get("numerical") is True)
         se = (g.get("winner") or {}).get("se")
         if g.get("how") is None or not isinstance(se, (int, float)):
             no_value.append(key)
             continue
-        z = _stats._Z95 if g.get("how") == "split" else _extremes.z_simultaneous(int(g.get("m") or 1))
+        two, one = _extremes.quantiles(int(g.get("m") or 1), entry.get("numerical") is True)
+        z = two if g.get("how") == "split" else one
         half = z * float(se)
         met += half <= target
         if half > widest:
@@ -434,6 +435,8 @@ def how_words(entry: dict[str, Any]) -> str:
         return _extremes.count_words(entry)
     left = _extremes.unrecorded_words(entry)
     tail = f"; {left}" if left else ""
+    numerical = entry.get("numerical") is True  # no random numbers: the error is how far the value can be off
+    interval = "the interval is its numerical error" if numerical else "95% interval of its own value"
     if entry.get("how") == "split":
         higher = _extremes.higher_words(entry)
         unselected = _extremes.unselected_words(entry)
@@ -441,16 +444,18 @@ def how_words(entry: dict[str, Any]) -> str:
         # count them; the judged ones are said "judged" where they are counted (unselected_words)
         total = int(entry.get("m") or 0) + len(entry.get("unrecorded") or [])
         if total == 1:
-            return "one candidate, no selection; 95% interval of its own value"
-        return (f"the candidate picked on a separate sample (`{entry.get('select_by')}`), 95% interval of its own value; "
+            return f"one candidate, no selection; {interval}"
+        return (f"the candidate picked on a separate sample (`{entry.get('select_by')}`), {interval}; "
                 f"{total} candidates" + (f"; {unselected}" if unselected else "")
                 + (f"; {higher}" if higher else "") + tail)
     if entry.get("how") in ("at_least", "at_most"):
         word = "at least" if entry["how"] == "at_least" else "at most"
         if entry.get("m") == 1:
-            return f"{word}: one-sided 95% bound of one candidate" + (" judged" if left else "") + ", no selection" + tail
+            return (f"{word}: " + ("bound (its numerical error)" if numerical else "one-sided 95% bound") + " of one candidate"
+                    + (" judged" if left else "") + ", no selection" + tail)
         point = _extremes.point_words(entry)
-        return (f"{word}: one-sided bound over {entry.get('m')} candidates judged together (95%); "
+        return (f"{word}: " + ("bound" if numerical else "one-sided bound") + f" over {entry.get('m')} candidates judged together "
+                + ("(their numerical errors); " if numerical else "(95%); ")
                 + (f"{point}; the candidate it comes from was picked on the same data" if point else
                    "its point was picked on the same data")
                 + tail)

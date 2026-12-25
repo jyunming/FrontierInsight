@@ -307,6 +307,17 @@ def test_a_formula_quoted_in_another_rendering_than_the_source_s_is_not_found() 
         assert _quote_in_source(quote, text) is (name == "verbatim, script R"), name
 
 
+def test_a_mark_the_pdf_had_no_letter_for_is_no_part_of_a_quotation() -> None:
+    """A stored source reads "a low square error \\x01MSE\\x02" where the page prints "(MSE)": four real papers lost a true
+    citation, because a reader quotes the words and not the control characters."""
+    from core.engine import _quote_in_source
+
+    text = "it provides low depth\nof heat \x01DOH\x02\nand oven latitude \x01OL\x02 for the more iso-\nlated pans, in\x01sensitivity"
+    assert _quote_in_source("it provides low depth of heat DOH and oven latitude OL for the more isolated pans", text)
+    assert not _quote_in_source("it provides low depth of heat DOH and no oven latitude OL for the pans", text)
+    assert not _quote_in_source("OL for the more isolated pans, insensitivity", text)  # two words stay two
+
+
 def test_a_quotation_that_changes_the_mathematics_is_not_in_the_source() -> None:
     """The fold must buy nothing for a quote the source does not support: a
     changed number, a changed operator, a reordering, a translated word and an

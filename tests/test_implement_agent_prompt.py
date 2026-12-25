@@ -35,3 +35,11 @@ def test_agent_prompt_states_the_three_rules() -> None:
     assert ".fi/" in text and "needs/" in text and "plan.md" in text
     # No self-check script exists for the agent to run: the prompt must not tell it to run one.
     assert "fi_check.py" not in text
+
+
+def test_agent_prompt_asks_for_a_title_over_each_figure_and_three_panels_at_most() -> None:
+    """FI opens a figure's caption with the title over the whole figure (core/engine_base.py, _title_left_out): a coding agent
+    that was never asked for one left captions that only repeat the axis labels, and drew figures of 6 and 15 panels."""
+    text = (AGENTS / "implement_agent.md").read_text(encoding="utf-8")
+    assert "fig.suptitle" in text and "never what was found" in text
+    assert "at most 3 panels" in text and "at most 3 panels" in (AGENTS / "implement.md").read_text(encoding="utf-8")

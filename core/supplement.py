@@ -35,17 +35,18 @@ SHOWN = "paper/supplement.md"
 TRIM_RECORD = Path(".fi") / "supplement_trim.json"
 TABLES, LIMITATIONS, FURTHER_READING = "results_table", "limitations", "further_reading"
 SENTENCES = "moved_sentences"
+MORE = "more_tables"  # the tables of results the paper's body has no room for (core/asked_results.py ``MORE_FILE``)
 ORDER = (TABLES, LIMITATIONS, FURTHER_READING)
 #: The parts every paper sends here, with or without a page limit; the others move only for a page limit.
 ALWAYS = (TABLES, FURTHER_READING)
-_TITLES = {TABLES: "Results for every setting", LIMITATIONS: "Limitations", FURTHER_READING: "Further reading",
+_TITLES = {MORE: "More tables of the results", TABLES: "Results for every setting", LIMITATIONS: "Limitations", FURTHER_READING: "Further reading",
            SENTENCES: "Sentences moved for length"}
 #: How much of the text on each side of a moved sentence its record keeps, to find its place again (never past the
 #: paragraph it stood in).
 _ANCHOR = 60
 BLANK = chr(10) * 2
 #: What the supplement's first lines call each part.
-_WHY = {TABLES: "tables of every setting", FURTHER_READING: "Further reading", LIMITATIONS: "the Limitations in full",
+_WHY = {MORE: "tables of results beyond the few its text shows", TABLES: "tables of every setting", FURTHER_READING: "Further reading", LIMITATIONS: "the Limitations in full",
         SENTENCES: "some sentences of its text"}
 #: What the run log calls each part.
 NAMES = {TABLES: "tables of every setting", LIMITATIONS: "Limitations", FURTHER_READING: "Further reading"}
@@ -243,8 +244,18 @@ def sentences(quest_root: Path | str) -> list[dict[str, Any]]:
 
 
 def anything(quest_root: Path | str) -> bool:
-    """Whether the supplement holds anything: a part FI moved, or sentences the page trim moved."""
-    return bool(read(quest_root)) or bool(sentences(quest_root))
+    """Whether the supplement holds anything: a part FI moved, sentences the page trim moved, or further tables."""
+    return bool(read(quest_root)) or bool(sentences(quest_root)) or bool(more_tables(quest_root))
+
+
+def more_tables(quest_root: Path | str) -> str:
+    """The tables of results that are not in the paper's body (:data:`MORE`); ``""`` for none."""
+    from . import asked_results as _asked
+
+    try:
+        return (Path(quest_root) / _asked.MORE_FILE).read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeDecodeError):
+        return ""
 
 
 def save_sentences(quest_root: Path | str, places: list[dict[str, Any]]) -> None:
@@ -332,16 +343,16 @@ def _listed(names: list[str]) -> str:
 
 
 def text(limit: int | None, parts: dict[str, str]) -> str:
-    """The supplement's Markdown: one section per moved part with text, in :data:`ORDER`, then the moved sentences
-    (:data:`SENTENCES`); ``""`` with none. Its first lines say why each part is here: the tables of every setting and
+    """The supplement's Markdown: the further tables (:data:`MORE`), one section per moved part with text, in :data:`ORDER`,
+    then the moved sentences (:data:`SENTENCES`); ``""`` with none. Its first lines say why each part is here: the tables of every setting and
     the Further reading are always kept here, the others moved for the page limit (``limit``: its pages, ``None``
     without one)."""
-    shown = [p for p in (*ORDER, SENTENCES) if (parts.get(p) or "").strip()]
+    shown = [p for p in (MORE, *ORDER, SENTENCES) if (parts.get(p) or "").strip()]
     if not shown:
         return ""
     sections = [f"## {_TITLES[p]}\n\n{parts[p].strip()}\n" for p in shown]
-    always = [_WHY[p] for p in shown if p in ALWAYS]
-    for_limit = [_WHY[p] for p in shown if p not in ALWAYS]
+    always = [_WHY[p] for p in shown if p in (MORE, *ALWAYS)]
+    for_limit = [_WHY[p] for p in shown if p not in (MORE, *ALWAYS)]
     said = ["These parts of the paper stand here as FI wrote them; nothing in them was changed."]
     if always:
         said.append(f"FI always keeps the paper's {_listed(always)} here, out of its main text.")

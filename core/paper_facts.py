@@ -1785,7 +1785,8 @@ def checks_sentences(quest_root: Path | str) -> list[str]:
     if rest and all(item.endswith(", met") for item in rest):
         out.append("The other check of the code was met as well." if len(rest) == 1
                    else f"The other {len(rest)} checks of the code were met as well"
-                        + ("; the table of the checks gives the number of each." if checks_table(root) else "."))
+                        + (f"; the table of the checks{_asked.IN_SUPPLEMENT if (table := checks_table(root)) and _asked.title_of(table) in _supplement.more_tables(root) else ''}"
+                           " gives the number of each." if checks_table(root) else "."))
     elif rest:
         out.append(f"The other {_plural(str(len(rest)), 'check')}: " + "; ".join(rest) + ".")
     return out + _set_aside_sentence(root, grouped) + [
@@ -2212,7 +2213,8 @@ def block_text(quest_root: Path | str, name: str, *, fallback_s: Any = None, ful
     if name == "value_names":  # what the settings' names stand for (core/plan_ledger.py), for those the paper uses
         protocol = plan_protocol(quest_root)
         # in its own text or in the tables FI puts in it, which name the settings' values too
-        used = None if markdown is None else f"{without_blocks(markdown)}\n\n{block_text(quest_root, 'asked_results', full=True)}"
+        used = None if markdown is None else (f"{without_blocks(markdown)}\n\n{block_text(quest_root, 'asked_results', full=True)}"
+                                              f"\n\n{_supplement.more_tables(quest_root)}")
         return _ledger.meanings_text(protocol, _plan.plan_labels(protocol), used)
     rel = _BLOCK_FILES.get(name)
     if rel is None:

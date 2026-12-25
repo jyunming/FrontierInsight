@@ -1146,6 +1146,55 @@ def test_a_value_of_a_study_without_randomness_has_a_numerical_error_not_a_confi
     assert pv.resolve(key, rec).text == "0.5000 (0.4922 to 0.5078 with its numerical error)"
 
 
+def test_the_largest_of_a_study_without_randomness_leads_with_what_was_measured() -> None:
+    """A reader met "at least 42.23 (... 5 of the 14 candidates give 50.00 ...)": a number no run gave, before the one five
+    runs did. Without random numbers the measured largest leads and the bound says how far the numerical errors reach."""
+    rec = _materials_records()
+    rec.drew = False
+    assert pv.resolve("{{v:peak_yield @ temperature=all, material=all}}", rec).text == (
+        "0.600 (the largest of 4, at temperature = 300, material = B; "
+        "at least 0.591 with the numerical errors)")
+    assert pv.resolve("{{v:peak_yield @ temperature=300, material=all | %}}", rec).text == (
+        "60.00% (the largest of 2, at material = B; at least 59.21% with the "
+        "numerical errors)")
+    assert pv.resolve("{{v:peak_yield @ temperature=each, material=all | range}}", rec).text == (
+        "0.5850 to 0.6000 (in each setting, the largest measured over its candidates)")
+    low = _materials_records("smallest")
+    low.drew = False
+    assert pv.resolve("{{v:peak_yield @ temperature=all, material=all}}", low).text == (
+        "0.400 (the smallest of 4, at temperature = 300, material = B; "
+        "at most 0.409 with the numerical errors)")
+    for drew in (None, True):  # a study with random numbers, or one that does not say, keeps the bound first
+        rec.drew = drew
+        assert pv.resolve("{{v:peak_yield @ temperature=all, material=all}}", rec).text.startswith("at least 0.5910 ")
+
+
+def test_the_place_of_a_largest_is_said_in_the_plans_words() -> None:
+    """Every referee of one paper objected to names of the code ("at speed_mm_s = 5") in its Abstract."""
+    rec = _materials_records()
+    rec.drew = False
+    rec.protocol = {**rec.protocol, "labels": {"temperature": "Temperature $T$ (K)", "material": "Material (A or B)"}}
+    text = pv.resolve("{{v:peak_yield @ temperature=all, material=all}}", rec).text
+    assert "at temperature $T$ = 300 K, material = B;" in text
+    assert pv._paper_setting_words({"temperature": None, "x_y": 2}, rec) == "no temperature $T$, x_y = 2"
+    rec.protocol["labels"]["load"] = "Load (nominal)"  # a remark, not a unit
+    assert pv._paper_setting_words({"load": 5}, rec) == "load (nominal) = 5"
+    assert pv._same_places("70.00", "at least 65.00") == ("70", "at least 65")
+    assert pv._same_places("70.00", "at least 64.50") == ("70.0", "at least 64.5")
+    assert pv._same_places("7000", "at least 65.00") == ("7000", "at least 65.00")
+
+
+def test_a_reader_meets_the_unit_beside_the_number() -> None:
+    def seen(text: str, after: str, key: str = "width_nm @ speed=all") -> str:
+        return pv.without_marks("It reaches <!-- fi:v {{v:" + key + "}} -->" + text + "<!-- /fi:v -->" + after)
+
+    assert seen("70 (the largest of 14, at speed = 5)", " nm for A.") == "It reaches 70 nm (the largest of 14, at speed = 5) for A."
+    assert seen("70", " nm for A.") == "It reaches 70 nm for A."
+    assert seen("70 (the largest of 14)", " at speed 5.") == "It reaches 70 (the largest of 14) at speed 5."
+    assert seen("70 (the largest of 14)", " nm/s.") == "It reaches 70 (the largest of 14) nm/s."
+    assert seen("70 (of 14)", " nm, 5 mm", "width_mm") == "It reaches 70 (of 14) nm, 5 mm"
+
+
 def test_a_point_given_by_a_candidate_elsewhere_too_names_no_place() -> None:
     # equal at the four significant figures printed: no place is named
     cells = [{"cell": {"temperature": t}, "key": f"temperature={t}",

@@ -400,6 +400,17 @@ def test_card_ambiguous_is_unresolved_with_the_plain_sentence(tmp_path):
     assert "Two independently written versions of step S1 (activation energy) gave different results" in e["limitation"]
 
 
+def test_a_difference_only_where_the_study_never_calls_the_function_is_no_open_point(tmp_path):
+    """21 of 34 stored "gave different results" were this: FI doubled an input past where the formula is defined, one
+    version returned a number there and the other did not, and the judge found the description silent about it."""
+    ref = "def activation_energy(slope):\n    R = 8.314\n    return -R * slope if slope > -8000 else float('nan')\n"
+    fake = Fake(write=[fenced(ref)], adjudicate=[verdict("card_ambiguous", "no range is stated")])
+    _root, _s, rec = run_it(tmp_path, fake)
+    e = rec["functions"]["activation_energy"]
+    assert e["status"] == "agree" and "differ only at inputs FI made up" in e["why"] and si.limitations(rec) == []
+    assert e["disagreements"] and rec["calls"] == 2  # what differed is kept, and the judge was asked first
+
+
 @pytest.mark.parametrize("main", [MUTANT_MAIN, UNITS_MAIN])
 def test_a_mutant_of_the_kinetics_function_disagrees(tmp_path, main):
     fake = Fake(write=[fenced(GOOD_REF)])

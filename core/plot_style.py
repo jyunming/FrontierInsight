@@ -323,8 +323,8 @@ DECLARED_DRAWN = ("shows", "drawn", "not_drawn", "calls", "raw_panels", "no_valu
 DECLARED_NOT_DRAWN = ("labels",)
 FIGURE_DRAWN = ("axes", "declared", "replicate_mean", "single_seed")
 #: ``fallback`` says FI drew the figure from the plan's description: how it was drawn, not what it draws (the redraw does
-#: not carry it).
-FIGURE_NOT_DRAWN = ("file", "texts", "tick_pt", "layout", "paper", "paper_dropped", "legend_box", "fallback")
+#: not carry it). ``note``: from which rows of the study's files FI drew it (core/file_figures.py).
+FIGURE_NOT_DRAWN = ("file", "texts", "tick_pt", "layout", "paper", "paper_dropped", "legend_box", "fallback", "note")
 
 # Appended to the bootstrap. A figure of the validation quest was captioned
 # "energy drift rates for RK4 and Velocity-Verlet" while both lines lay flat at
@@ -659,7 +659,14 @@ try:
                             # a caption was then told to call a vertical line horizontal.
                             xs = _fi_values(artist.get_xdata())
                             if xs and label and not label.startswith("_"):
-                                verticals.append({"label": label, "x": xs[0], "shows": "vertical line"})
+                                # Marks put at several places along the axis (ax.plot(places, [0.03] * n, "x")) are each
+                                # recorded: the first alone read as the only one. Many of them are said to be many.
+                                places = list(dict.fromkeys(xs)) if artist.get_linestyle() in ("None", "", " ") else xs[:1]
+                                mark = {"mark": True} if len(places) > 1 else {}
+                                if len(places) > 6:
+                                    verticals.append({"label": label, "marks": len(places), "shows": "vertical line"})
+                                else:
+                                    verticals.extend({"label": label, "x": x, "shows": "vertical line", **mark} for x in places)
                             continue
                         if kind == "hline":
                             # An axhline is a reference drawn flat on purpose (a threshold, a known
@@ -1286,6 +1293,10 @@ try:
                     # The words printed on the figure outside any panel (its title, a note), as the panels' are.
                     try:
                         record["texts"] = _fi_texts([getattr(self, "_suptitle", None)] + list(self.texts))[:12]
+                        # the axis labels the whole figure shares (fig.supxlabel, fig.supylabel), for panels that write none
+                        for key, side in (("shared_xlabel", "_supxlabel"), ("shared_ylabel", "_supylabel")):
+                            for words in _fi_texts([getattr(self, side, None)])[:1]:
+                                record[key] = words
                         # every entry of the figure's own legend (never cut: each is read for the numbers it prints)
                         for words in _fi_texts([t for leg in getattr(self, "legends", []) for t in leg.get_texts()]):
                             if words not in record["texts"]:

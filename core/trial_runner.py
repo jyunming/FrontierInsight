@@ -50,6 +50,7 @@ from pathlib import Path
 from typing import Any
 
 from . import execution as _execution
+from . import extremes as _extremes
 from . import in_run as _in_run
 from . import mc_error as _mc
 from . import step_writes as _step_writes
@@ -853,6 +854,10 @@ def _summary(runs: list[CellRun], thresholds: dict[str, Any] | None = None) -> d
         # every setting was read; without the field the record cannot tell (a failed trial, the cell taken as a whole).
         if (reads := design_read_facts(cell_rows([run]), run.cell))["measurable"]:
             records = [{**r, "never_read": reads["never"]} for r in records]
+        # Trials given no seed, or seen to draw none, are the same each time: an error such a trial returns is numerical
+        # (core/extremes.py).
+        if run.rows and all(("seed" in row and row["seed"] is None) or row.get("drew") is False for row in run.rows):
+            records = [{**r, _extremes.NO_RANDOM: True} for r in records]
         out.extend(records)
     summary: dict[str, Any] = {"schema": "fi.trials/v1", "thresholds": dict(thresholds or {}), "cells": out}
     # The settings of the study no trial of the run read (FI's own record of what the code asked for): the analysis does not

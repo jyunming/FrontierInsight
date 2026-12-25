@@ -56,6 +56,26 @@ def test_noisy_high_candidate_does_not_win_over_a_tight_one():
     assert "at least 2.098" in extremes.says(e)
 
 
+def test_the_error_of_a_study_without_random_numbers_is_a_bound_not_a_standard_error():
+    """A value of 70 with an error of one step of 5 was printed as "60.2 to 79.8": 1.96 errors, as if the step were the
+    spread of repeated runs. A record that says its runs drew nothing gives value +- error, for many candidates too."""
+    one = {"peak_yield": _metric([70.0]), "peak_yield_error": _metric([5.0])}
+    cells = [{**_cell({"temperature": 300}, one), extremes.NO_RANDOM: True}]
+    e = _one_group(_protocol(), cells)
+    assert (e["low"], e["high"], e["numerical"]) == (65.0, 75.0, True)
+    assert "within its numerical error 65 to 75" in extremes.says(e) and "95%" not in extremes.says(e)
+    assert _one_group(_protocol(), [_cell({"temperature": 300}, one)])["low"] == pytest.approx(70 - Z975 * 5)  # as before
+
+    several = {"peak_yield": _metric([70.0, 60.0, 68.0]), "peak_yield_error": _metric([5.0, 5.0, 1.0])}
+    e = _one_group(_protocol(), [{**_cell({"temperature": 300}, several), extremes.NO_RANDOM: True}])
+    assert e["value"] == 70.0 and e["bound"] == 67.0, "the largest measured; the best bound is the exact candidate's"
+    metric = extremes.compute({"cells": [{**c, "metrics": several} for c in cells]}, _protocol())["peak_yield"]
+    assert extremes.union(metric)["bound"] == 67.0
+    # one setting whose record does not say so: the errors are read as standard errors, for every setting
+    mixed = [*cells, _cell({"temperature": 350}, one)]
+    assert "numerical" not in extremes.compute({"cells": mixed}, _protocol())["peak_yield"]
+
+
 def test_split_winner_keeps_its_value_and_names_a_separated_higher_candidate():
     # P2: picked on the selection sample; another candidate's confirmed value is clearly higher
     metrics = {"peak_yield": _metric([5.00, 5.60]), "peak_yield_error": _metric([0.05, 0.01]),
@@ -361,6 +381,28 @@ def test_two_draws_on_one_axes_never_name_two_lines_alike(tmp_path):
         extremes.draw(ax, "peak_yield", x="temperature", path=str(path), where={"method": "plain"})
         extremes.draw(ax, "peak_yield", x="temperature", path=str(path))  # every method: the first line says which it is
         assert ax.get_legend_handles_labels()[1] == ["peak_yield (method = plain)"] * 2 + ["peak_yield (method = tuned)"]
+    finally:
+        plt.close(fig)
+
+
+def test_several_lines_of_one_result_are_named_by_what_tells_them_apart_and_the_axis_says_the_result(tmp_path):
+    """A delivered figure's legend gave the result's long name five times and covered the lines."""
+    plt = pytest.importorskip("matplotlib.pyplot")
+    path = _two_methods(tmp_path)
+    fig, (ax, other) = plt.subplots(1, 2)
+    try:
+        extremes.draw(ax, "peak_yield", x="temperature", path=str(path))
+        assert ax.get_legend_handles_labels()[1] == ["method = plain (at least)", "method = tuned (at least)"]
+        assert ax.get_ylabel() == "peak_yield"
+        both = plt.figure().subplots()
+        for metric in ("peak_yield", "other"):
+            extremes._said_by_axis(both, metric, {}, False)
+            both.plot([1], [1], label=metric)
+        assert both.get_ylabel() == "", "two results on one axis: it takes neither name"
+        other.plot([300, 350], [1, 2], label="Earlier work")
+        other.set_ylabel("Yield")
+        extremes.draw(other, "peak_yield", x="temperature", path=str(path))  # another line is there: the result is named
+        assert other.get_legend_handles_labels()[1][1] == "peak_yield (method = plain) (at least)" and other.get_ylabel() == "Yield"
     finally:
         plt.close(fig)
 

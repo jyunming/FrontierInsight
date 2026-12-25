@@ -330,7 +330,7 @@ def _held(rec: Any, table: dict[str, Any], protocol: dict[str, Any], shown: list
     said, notes = [], []
     for name in shown:
         if name in table["not_set"]:  # the plan's own words for what the setting is in this part
-            notes.append(f"{_title(protocol, rec, name)} is not set here: {table['not_set'][name]}")
+            notes.append(f"{_title(protocol, rec, name)} is not set here: {_reader_words(rec, table['not_set'][name])}")
             continue
         text = f"{_title(protocol, rec, name)} = {table['at'][name]}"
         idle = [cell for cell, never in behind if name in (never or ())]
@@ -347,6 +347,24 @@ def _held(rec: Any, table: dict[str, Any], protocol: dict[str, Any], shown: list
                          "the other results do not use this setting" if apart else
                          f"{text} applies to a part of the results only; the others do not use this setting")
     return ", ".join(said), notes
+
+
+def _reader_words(rec: Any, words: str) -> str:
+    """The plan's words on a setting as a caption prints them: a setting's name in the code by its label ("twice half_width_mm"
+    is "twice half-width $w$"), a bracket that holds nothing but a name of the code left out, and the caption's own "not a
+    setting here" not said again."""
+    from . import asked_results as _asked
+
+    def named(m: re.Match[str]) -> str:
+        label = _asked._plain(rec.label(m[0]))
+        if label == _asked._plain(m[0]):
+            return m[0]
+        label = re.sub(r"\s*\([^()]*\)$", "", label)
+        return label[0].lower() + label[1:] if label[1:2].islower() else label
+
+    words = re.sub(r"^not (?:a setting|set) here\s*[:;,]\s*(?=\S)", "", words, flags=re.IGNORECASE)
+    words = re.sub(r"\s*\((?=[\w.]*_)[A-Za-z][\w.]*\)", "", words)
+    return re.sub(r"(?<![\w.$\\])[A-Za-z]\w*_\w+(?![\w(])", named, words)
 
 
 def _title(protocol: dict[str, Any], rec: Any, name: str) -> str:
@@ -495,10 +513,15 @@ def _extremes(rec: Any, table: dict[str, Any], protocol: dict[str, Any]) -> str:
                       "|" + "---|" * (len(left) + len(shows)), *("| " + " | ".join(line) + " |" for line in lines)])
 
 
+#: What an entry of a table of limits ends with when a result that decides it lies within its numerical error of its limit.
+CLOSE = ", close"
+
+
 def _from_which(rec: Any, table: dict[str, Any], protocol: dict[str, Any]) -> str:
     """The markdown of a table of the values from which conditions hold (``ranges``: of every range at which they hold), its
     number ``{n}``; ``""`` when nothing was run."""
     from . import asked_results as _asked
+    from . import paper_values as _values
 
     axis, rows, axes = table["columns"], table["rows"], table["axes"]
     values = sorted(axes[axis], reverse=table["from"] == "smallest")  # from the end where the condition has to hold
@@ -517,6 +540,12 @@ def _from_which(rec: Any, table: dict[str, Any], protocol: dict[str, Any]) -> st
                 out.append(metric)
         return out if ran else None
 
+    def near(rule: tuple[str, str, float], where: dict[str, Any]) -> bool:
+        """Whether a result lies within its own numerical error of its limit: which side it is on is then not shown."""
+        value = _number(rec, rule[0], where)[0]
+        error = _values._numerical(_cells_at(rec, rule[0], where), rule[0]).get("numerical_error") if value is not None else None
+        return bool(error) and abs(value - rule[2]) <= error
+
     blank: list[str] = []  # the results with no number at a value a cell names as failing
     names: dict[str, str] = {}  # the results a cell names, by the letter the caption explains
 
@@ -528,25 +557,31 @@ def _from_which(rec: Any, table: dict[str, Any], protocol: dict[str, Any]) -> st
         ran_at.append(ran)
         blank.extend(m for v in ran for m in missed[v] if _number(rec, m, {**table["at"], **combo, axis: v})[0] is None)
         holds = [v for v in ran if not missed[v]]
-        return NOT_RUN if not ran else "none" if not holds else "all" if len(holds) == len(ran) else _ranges(holds, ran)
+        if not ran:
+            return NOT_RUN
+        undecided = any(all(near(r, {**table["at"], **combo, axis: v}) for r in rules if r[0] in missed[v]) if missed[v]
+                        else any(near(r, {**table["at"], **combo, axis: v}) for r in rules) for v in ran)
+        return ("none" if not holds else "all" if len(holds) == len(ran) else _ranges(holds, ran)) + (CLOSE if undecided else "")
 
     def cell(rules: list[tuple[str, str, float]], combo: dict[str, Any]) -> str:
         if table["from"] == "ranges":
             return spans(rules, combo)
-        last = None
+        last, open_ = None, False  # open_: a value at which the limits hold could miss one within its numerical error
         for v in values:
-            missed = fails(rules, {**table["at"], **combo, axis: v})
+            where = {**table["at"], **combo, axis: v}
+            missed = fails(rules, where)
             if missed is None:
                 continue  # not a value sampled here
             if missed:
-                blank.extend(m for m in missed if _number(rec, m, {**table["at"], **combo, axis: v})[0] is None)
+                blank.extend(m for m in missed if _number(rec, m, where)[0] is None)
+                close = CLOSE if open_ or all(near(r, where) for r in rules if r[0] in missed) else ""
                 if last is None:
-                    return "none"
+                    return "none" + close
                 why = "".join(names.setdefault(m, chr(ord("a") + len(names))) for m in missed) if len(rules) > 1 else ""
                 low, high = sorted((v, last))
-                return f"{low} to {high}" + (f" ({', '.join(why)})" if why else "")
-            last = v
-        return NOT_RUN if last is None else "all"
+                return f"{low} to {high}" + (f" ({', '.join(why)})" if why else "") + close
+            last, open_ = v, open_ or any(near(r, where) for r in rules)
+        return NOT_RUN if last is None else "all" + (CLOSE if open_ else "")
 
     lines = [[_asked._cell(str(c[a])) for a in rows] + [cell(rules, c) for rules in table["conditions"]] for c in combos]
     lines = [line for line in lines if any(t != NOT_RUN for t in line[len(rows):])]
@@ -556,7 +591,7 @@ def _from_which(rec: Any, table: dict[str, Any], protocol: dict[str, Any]) -> st
     head = [said(rules[0]) if len(rules) == 1 else "All limits" if len(several) == 1 else f"Limits {several.index(k) + 1}"
             for k, rules in enumerate(table["conditions"])]
     notes = [f"{head[k]}: {', '.join(said(r) for r in table['conditions'][k])}" for k in several]
-    used = {t.split(" (")[0] for line in lines for t in line[len(rows):]}
+    used = {t.removesuffix(CLOSE).split(" (")[0] for line in lines for t in line[len(rows):]}
     other = "larger" if table["from"] == "smallest" else "smaller"
     if table["from"] == "ranges":
         notes += (["\"p to q\": they hold at every value sampled from p to q"] if any(" to " in t for t in used) else []) + _sampled(ran_at, len(values))
@@ -566,7 +601,10 @@ def _from_which(rec: Any, table: dict[str, Any], protocol: dict[str, Any]) -> st
     if blank:
         notes.append("where a result has no number its limit counts as not met")
     if names:
-        notes.append("in brackets, what fails there: " + ", ".join(f"{k} {_title(protocol, rec, m)}" for m, k in names.items()))
+        notes.append("in brackets, what fails there: " + ", ".join(f"({k}) {_title(protocol, rec, m)}" for m, k in names.items()))
+    if any(t.endswith(CLOSE) for line in lines for t in line[len(rows):]):
+        notes.append(f"\"{CLOSE.strip(' ,')}\": a result that decides the entry lies within its numerical error of its limit, so finer "
+                     "numerical settings could move the entry")
     notes += [f"\"{w}\": {t}" for w, t in (("all", "they hold at every value sampled"),
                                           ("none", "they hold at no value sampled" if table["from"] == "ranges" else
                                            f"they fail at the {'largest' if other == 'larger' else 'smallest'} value sampled")) if w in used]
@@ -654,21 +692,34 @@ def _made(rec: Any, protocol: Any) -> tuple[list[tuple[dict[str, Any], str]], li
     return out, wrong, seen
 
 
-def writer_note(rec: Any, protocol: Any) -> str:
-    """What the writer is told about these tables: that FI places them, and the title of each; ``""`` when there are none."""
+def answer_titles(rec: Any, protocol: Any) -> set[str]:
+    """The titles of the tables that say where limits hold or where a result is lowest or highest: answers, not values at
+    every setting."""
+    from . import asked_results as _asked
+
+    return {_asked.title_of(text) for table, text in _made(rec, protocol)[0] if table["from"]}
+
+
+def writer_note(rec: Any, protocol: Any, moved: set[str] = frozenset()) -> str:
+    """What the writer is told about these tables: that FI places them, and the title of each, those of ``moved`` (titles)
+    marked as in the supplement; ``""`` when there are none."""
+    from . import asked_results as _asked
+
     try:
         made = _made(rec, protocol)[0]
     except Exception:  # noqa: BLE001 -- the tables are said again when they are made; the writer goes on without the note
         return ""
     if not made:
         return ""
-    said = [text.split("**", 2)[2].strip() for _table, text in made]  # without "Table {n}."
+    said = [_asked.marked(text, moved) for _table, text in made]
     titles = [t.split("\n", 1)[0] for t in said]
     # A table that says where limits hold is the answer itself: the writer reads it whole, and tells no other story.
     whole = [t for (table, _text), t in zip(made, said) if table["from"]]
+    where = (f" One marked{_asked.IN_SUPPLEMENT} is not in the paper itself: say \"in the supplement\" where you refer to it."
+             if moved else "")
     return ("\nFI adds these tables, with every value, at the end of the results section. Do not write such a table yourself; "
             "refer to one by what it holds (\"the table of the yield at each speed\"), never by a number, and discuss the "
-            "values that matter:\n" + "\n".join(f"- {t}" for t in titles) + "\n"
+            f"values that matter.{where}\n" + "\n".join(f"- {t}" for t in titles) + "\n"
             + ("\nWhat the text says of where a result meets a limit, or is lowest or highest, is what these of them say, over all "
                "the values sampled and not only those looked at more closely:\n\n" + "\n\n".join(whole) + "\n" if whole else ""))
 

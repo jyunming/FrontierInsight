@@ -1790,9 +1790,10 @@ _CLAIM_NUMBER_RE = re.compile(r"(?:(?<![\w)\]])-)?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?
 
 def _claim_numbers_shown(claim: dict[str, Any], sentence: str) -> bool:
     """Whether every number ``claim`` states is shown in ``sentence`` (as a reader sees it): a claim placed by its passage
-    alone must quote the sentence's own values, so one that misquotes a value never stands for the sentence."""
-    def numbers(text: str) -> set[str]:
-        return set(_CLAIM_NUMBER_RE.findall(text.replace("\u2212", "-")))  # a typeset minus is a minus
+    alone must quote the sentence's own values, so one that misquotes a value never stands for the sentence. A value is
+    one value however many digits it is written with (70 and 70.00)."""
+    def numbers(text: str) -> set[float]:
+        return {float(n) for n in _CLAIM_NUMBER_RE.findall(text.replace("\u2212", "-"))}  # a typeset minus is a minus
     return numbers(str(claim.get("claim") or "")) <= numbers(sentence)
 
 
@@ -3588,10 +3589,15 @@ def _claim_result_units(group: str, path: str, value: Any, room: int, *, top: bo
 _LINE_END_HYPHEN = "\x01"
 
 
+#: Control characters other than white space; group 1 when they stand between two word characters (then they part them).
+_CONTROL_RE = re.compile(r"(?<=\w)([\x00-\x08\x0e-\x1b\x7f-\x84\x86-\x9f]+)(?=\w)|[\x00-\x08\x0e-\x1b\x7f-\x84\x86-\x9f]+")
+
+
 def _normalized_text(text: str, line_end_hyphen: str = "") -> str:
     """Lower case, one space between words, straight dashes, no quote marks,
-    and words a PDF hyphenated across lines joined again (or ``line_end_hyphen`` where they were cut)."""
-    text = unicodedata.normalize("NFKC", text or "")
+    and words a PDF hyphenated across lines joined again (or ``line_end_hyphen`` where they were cut). A control character
+    a PDF left in place of a mark it had no letter for ("\\x01MSE\\x02" for "(MSE)") is no text: nobody can read or quote it."""
+    text = _CONTROL_RE.sub(lambda m: " " if m.group(1) else "", unicodedata.normalize("NFKC", text or ""))
     text = re.sub(r"(\w)-\s*\n\s*(\w)", rf"\1{line_end_hyphen}\2", text)
     text = re.sub(r"[‘’‚‛“”„\"'`´]", "", text.lower())
     text = re.sub(r"[‐-―−]", "-", text)
@@ -7262,7 +7268,10 @@ def _figure_record_note(record: dict[str, Any] | None, *, n_seeds: int | None = 
                 continue
             shows = s.get("shows")
             if shows == "vertical line" and isinstance(s.get("x"), (int, float)):
-                series.append(f"{s.get('label')} a vertical line at x = {s['x']:.3g}")
+                series.append(f"{s.get('label')} a {'mark' if s.get('mark') else 'vertical line'} at x = {s['x']:.3g}")
+                continue
+            if shows == "vertical line" and s.get("marks"):
+                series.append(f"{s.get('label')} marked at {s['marks']} places along x")
                 continue
             if shows == "reference line" and isinstance(s.get("y"), (int, float)):
                 series.append(f"{s.get('label')} a reference line at y = {s['y']:.3g}")
@@ -7305,9 +7314,11 @@ def _figure_record_note(record: dict[str, Any] | None, *, n_seeds: int | None = 
         note += f" — each line is the mean of {mean_of} seeds, shaded with its 95% confidence interval"
     elif single_seed is not None:
         note += f" — shows {_single_seed_note(single_seed, n_seeds)}"
-    # The paper copy drops a figure's title (core/plot_style.py), and FI's caption does not copy a title (it states the
-    # axes and the lines FI recorded): what the title said does not reach the reader.
-    gone = [" ".join(str(t).split()) for t in ((record or {}).get("paper_dropped") or []) if str(t).strip()]
+    # The paper copy drops the figure's titles (core/plot_style.py). FI's caption opens with the title over the whole figure;
+    # what a dropped panel title said does not reach the reader.
+    said = _title_left_out(record)
+    gone = [t for t in (" ".join(str(t).split()) for t in ((record or {}).get("paper_dropped") or [])) if t]
+    gone = gone[1:] if said else gone
     if gone:
         note += (" — in a one-column paper.pdf this figure does not show its title" + ("s " if len(gone) > 1 else " ")
                  + "; ".join(f'"{_one_line(t, 120)}"' for t in gone)
@@ -7946,6 +7957,30 @@ def _and_list(items: list[str]) -> str:
     return ", ".join(items[:-1]) + (" and " if items[1:] else "") + items[-1] if items else ""
 
 
+def _against_one_axis(plotted: list[str]) -> str:
+    """``"A, B and C against X"`` for ``["A against X", "B against X", "C against X"]``, when every panel plots a result against
+    the same axis and the list is short enough to read (eight results); ``""`` otherwise."""
+    pairs = [what.rsplit(" against ", 1) for what in plotted]
+    if not 3 <= len(pairs) <= 8 or any(len(p) != 2 for p in pairs) or len({p[1] for p in pairs}) != 1:
+        return ""
+    return f"{_and_list([p[0] for p in pairs])} against {pairs[0][1]}"
+
+
+def _title_left_out(record: dict[str, Any] | None, facts: dict[str, str] | None = None) -> str:
+    """The title over the whole figure, when the paper's copy leaves it out: it is often the only place that says which case
+    is drawn or what a colour or a hatching stands for ("5 mm coating", "filled: the first wave; hatched: the second"), and
+    two figures of one kind read the same without it. "" for a title that speaks of a line style the record says is not drawn."""
+    record = record or {}
+    gone, printed = (" ".join(str(next(iter(record.get(k) or []), "")).split()) for k in ("paper_dropped", "texts"))
+    if not gone or gone != printed or gone in {" ".join(str(ax.get("title") or "").split()) for ax in record.get("axes") or [] if isinstance(ax, dict)}:
+        return ""
+    drawn = " ".join(str(v) for v in (facts or {}).values())
+    if any(re.search(rf"\bno (?:\w+ or )?{style}\b[\w ]* line is drawn|\bno {style} line is drawn", drawn) and re.search(rf"\b{style}\b", gone, re.I)
+           for style in ("dashed", "dotted")):
+        return ""
+    return _caption_words(gone, 200)
+
+
 def _figure_caption_text(
     name: str, record: dict[str, Any] | None, *, n_seeds: int | None, facts: dict[str, str] | None = None,
     credit: dict[str, Any] | None = None, calls: dict[str, Any] | None = None, design: str = "",
@@ -7973,6 +8008,11 @@ def _figure_caption_text(
     # A panel keeps its place in the saved figure ("panel 3" is the third one drawn) when an empty one is left out.
     numbered = [(k, ax) for k, ax in enumerate((record or {}).get("axes") or [], start=1)
                 if isinstance(ax, dict) and not _panel_draws_nothing(ax)]
+    # A panel that holds only words (the key of the others, a note) plots nothing: it is no panel of the caption, as long as
+    # another one is.
+    plotting = [(k, ax) for k, ax in numbered
+                if ax.get("series") or any(str(ax.get(key) or "").strip() for key in ("title", "xlabel", "ylabel")) or not ax.get("texts")]
+    numbered = plotting or numbered
     axes = [ax for _, ax in numbered]
     # What a panel plots is what its saved axes say: the labels of the panels that hold drawn data, as FI measured them on
     # the figure it saved (an empty panel is left out above). Nothing is inferred from which declared results the body
@@ -7992,7 +8032,8 @@ def _figure_caption_text(
         return labels.pop() if len(labels) == 1 else ""
 
     def plots(ax: dict[str, Any]) -> str:
-        y, x = _caption_words(ax.get("ylabel")) or shared_y(ax), _caption_words(ax.get("xlabel"))
+        y = _caption_words(ax.get("ylabel")) or shared_y(ax) or _caption_words((record or {}).get("shared_ylabel"))
+        x = _caption_words(ax.get("xlabel")) or _caption_words((record or {}).get("shared_xlabel"))
         return f"{y} against {x}" if y and x else y or x
 
     places = _figure_facts.panel_places(record)
@@ -8001,8 +8042,10 @@ def _figure_caption_text(
     plotted = list(dict.fromkeys(what for what, _t, _w in said if what))
     gone = {" ".join(str(t).split()) for t in (record or {}).get("paper_dropped") or []}  # the titles the paper's copy leaves out
     if len(axes) > 3 and not any(" ".join(str(ax.get("title")).split()) in gone for ax in axes if ax.get("title")):
-        # A grid of panels: what they all plot, each panel's title standing above it; the file's own name when they differ.
-        description = f"{'; '.join(plotted) if 1 <= len(plotted) <= 2 else stem} ({len(axes)} panels)"
+        # A grid of panels: what they all plot, each panel's title standing above it; several results against one axis are said
+        # together, and the file's own name only when the panels share nothing.
+        together = "; ".join(plotted) if 1 <= len(plotted) <= 2 else _against_one_axis(plotted)
+        description = f"{together or stem} ({len(axes)} panels)"
     elif len(axes) > 1 and len({what for what, _t, _w in said}) == 1 and plotted and not any(t for _y, t, _w in said):
         description = f"{plotted[0]} ({len(axes)} panels)"
     elif len(axes) > 1:
@@ -8015,6 +8058,11 @@ def _figure_caption_text(
     if re.match(r"[a-z]{2,}(?![\w=])", description):
         description = description[0].upper() + description[1:]
     parts = [description + "."]
+    if title := _title_left_out(record, facts):
+        if f"{description} (".lower().startswith(f"{stem} (".lower()):  # only the file's name was left to say: the title says it
+            parts = [title.rstrip(" .;,") + description[len(stem):] + "."]
+        else:
+            parts.insert(0, title.rstrip(" .;,") + ".")
     appears: dict[str, list[str]] = {}
     outside: dict[str, list[str]] = {}
     marks: dict[str, dict[str, list[str]]] = {}  # the reference line -> where it stands -> the panels it stands there in
@@ -8077,6 +8125,8 @@ def _figure_caption_text(
         parts.append(f"Each line is the mean of {mean_of} seeds, shaded with its 95% confidence interval.")
     elif single_seed is not None:
         parts.append(f"Shows {_single_seed_note(single_seed, n_seeds)}.")
+    if (record or {}).get("note"):  # a figure FI drew from the study's files: which of their rows (core/file_figures.py)
+        parts.append(str((record or {})["note"]))
     if design:
         parts.append(design.strip())
     return _caption_safe(" ".join(parts))

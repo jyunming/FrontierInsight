@@ -141,10 +141,29 @@ def test_the_value_from_which_limits_hold_lies_between_two_sampled_ones() -> Non
     lines = made[0].split("\n")
     assert "The smallest Speed (rev/s) from which the limits hold, at" not in lines[0], "one time step was run: nothing to say"
     assert lines[0].startswith("**Table {n}.** The smallest Speed (rev/s) from which the limits hold.")
-    assert "All limits: Yield (%) ≥ 30, Clarity ≥ 0.5." in lines[0] and "a Yield (%), b Clarity" in lines[0]
+    assert "All limits: Yield (%) ≥ 30, Clarity ≥ 0.5." in lines[0] and "(a) Yield (%), (b) Clarity" in lines[0]
     assert lines[2] == "| Mixer | Yield (%) ≥ 15 | All limits |"
     # M2 meets the limits at 1 as well, but not at 2: from 4 on is where they hold at every larger value
     assert lines[4:] == ["| M1 | 1 to 2 | 2 to 4 (a) |", "| M2 | 2 to 4 | 2 to 4 (a, b) |"]
+
+
+@pytest.mark.parametrize("at_1,at_2,error,close", [
+    (14.9, 20, 0.2, True),    # misses 15 by less than its error: 1 may hold too
+    (10, 15.1, 0.2, True),    # meets 15 by less than its error: 2 may fail
+    (10, 20, 0.2, False),
+    (14.9, 20, None, False),  # no error known
+])
+def test_an_edge_decided_within_the_numerical_error_says_so(at_1, at_2, error, close) -> None:
+    """A study's edge rested on 1.4998 against a limit of 1.5, with a numerical error of 0.0005; a referee found it."""
+    cells = [_cell("M1", s, 0.05, y) for s, y in ((1, at_1), (2, at_2), (4, 40))]
+    for c in cells if error else []:
+        c["metrics"]["yield"]["numerical_error"] = error
+    made = at.tables(pv.from_cells(cells, PROTOCOL), {**PROTOCOL, "tables": [FROM]})[0][0]
+    assert ("| M1 | 1 to 2, close |" in made) is close and ("| M1 | 1 to 2 |" in made) is not close
+    assert ("within its numerical error of its limit" in made) is close
+    every = at.tables(pv.from_cells(cells, PROTOCOL), {**PROTOCOL, "tables": [{**FROM, "from": "ranges"}]})[0][0]
+    assert ("| M1 | 2 to 4, close |" in every) is close and ("| M1 | 2 to 4 |" in every) is not close
+    assert ("within its numerical error of its limit" in every) is close
 
 
 def test_a_value_with_no_number_is_said_to_count_as_a_limit_not_met() -> None:

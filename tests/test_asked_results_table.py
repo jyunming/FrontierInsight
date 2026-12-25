@@ -9,6 +9,7 @@ import re
 from pathlib import Path
 from types import SimpleNamespace
 
+from core import asked_results
 from core import goal_coverage as gc
 from core import paper_facts as pf
 from core import paper_values as pv
@@ -620,3 +621,61 @@ def test_a_setting_without_an_axis_is_said_to_have_none_of_it(tmp_path):
     cells[0]["metrics"]["decay_rate"].update(values=[], trials=[], count=0, total=0.0, non_finite=2)
     text = pv.resolve(key % "range", pv.from_cells(cells, COATED)).text
     assert text.endswith("(no number at coating = wax, depth = 1, no speed)"), text
+
+
+def _t(name, rows="| a | 1 |"):
+    return f"**Table {{n}}.** {name}\n\n| s | v |\n|---|---|\n{rows}"
+
+
+def test_the_body_keeps_the_tables_the_model_named_and_the_supplement_takes_the_others():
+    tables = [(3, _t(f"grid {k}")) for k in "abcd"] + [(1, _t("limits")), (0, _t("asked for")), (2, _t("remedies")), (4, _t("checks"))]
+    body, more = asked_results.split(tables, ["remedies", "limits", "no such table"])
+    assert [asked_results.title_of(t) for t in body] == ["limits", "asked for", "remedies"]
+    assert [asked_results.title_of(t) for t in more] == ["grid a", "grid b", "grid c", "grid d", "checks"]
+    text = asked_results.for_supplement(more)
+    assert "**Table S1.** grid a" in text and "**Table S5.** checks" in text and "{n" not in text
+    assert "5 more tables" in asked_results.pointer(5) and asked_results.pointer(0) == ""
+
+
+def test_without_a_choice_the_tables_that_answer_stay_and_a_few_tables_all_stay():
+    tables = [(3, _t("grid a")), (3, _t("grid b")), (1, _t("limits")), (0, ""), (2, _t("remedies")), (2, _t("gaps")), (4, _t("checks"))]
+    body, more = asked_results.split(tables, [])
+    assert [asked_results.title_of(t) for t in body] == ["grid a", "grid b", "limits", "remedies", "gaps"]
+    assert [asked_results.title_of(t) for t in more] == ["checks"]
+    assert asked_results.split(tables[:5], ["limits"]) == ([t for _r, t in tables[:5] if t], [])
+
+
+def test_the_supplement_opens_with_the_tables_the_body_has_no_room_for(tmp_path):
+    from core import supplement
+
+    assert not supplement.anything(tmp_path)
+    (tmp_path / ".fi").mkdir()
+    (tmp_path / asked_results.MORE_FILE).write_text(asked_results.for_supplement([_t("grid a")]), encoding="utf-8")
+    assert supplement.anything(tmp_path)
+    said = supplement.text(None, {supplement.MORE: supplement.more_tables(tmp_path)})
+    assert "## More tables of the results\n\n**Table S1.** grid a" in said and "page limit" not in said
+
+
+def test_the_writer_is_told_which_tables_are_in_the_supplement():
+    assert asked_results.marked(_t("grid a"), {"grid a"}).startswith("grid a (in the supplement)\n")
+    assert asked_results.marked(_t("grid a"), set()).startswith("grid a\n")
+
+
+def test_a_supplement_with_nothing_left_in_it_goes_and_the_claim_check_reads_its_tables(tmp_path):
+    from core import results_by_setting, supplement
+    from tests.test_page_limit import _engine, _quiet_log
+
+    eng = _engine(tmp_path)
+    _quiet_log(eng)
+    more = tmp_path / asked_results.MORE_FILE
+    more.parent.mkdir(parents=True, exist_ok=True)
+    more.write_text(asked_results.for_supplement([_t("grid a")]), encoding="utf-8")
+    paper = tmp_path / "paper" / "paper.md"
+    paper.parent.mkdir(exist_ok=True)
+    paper.write_text("# A\n\n## Results\n\nText.\n", encoding="utf-8")
+    eng._supplement_always({}, paper, None)
+    assert "Table S1.** grid a" in (tmp_path / supplement.FILE).read_text(encoding="utf-8")
+    assert "Table S1.** grid a" in results_by_setting.claim_note(tmp_path, None)
+    more.unlink()
+    eng._supplement_always({}, paper, None)
+    assert not (tmp_path / supplement.FILE).exists()

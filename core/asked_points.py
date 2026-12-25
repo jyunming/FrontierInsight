@@ -18,24 +18,46 @@ from .paper_patch import _latex_from_json_escapes, _load_json
 #: What the reader missed, what was added and what was not, with the reason (``.fi/asked_points.json``).
 FILE = Path(".fi") / "asked_points.json"
 
+#: What a point says before a condition of the commission's ``failure``.
+AGAINST = "the paper says in words whether this happened, and how large it was where it did: "
+
+#: The point FI adds for the figures no sentence of the draft names (:func:`unnamed_figures`).
+FIGURES = "every figure of the paper is named in its text, beside what it shows of the question"
+
 _HEADING = re.compile(r"^\s{0,3}#{1,6}\s", re.M)
+_FIGURE = re.compile(r"!\[\*\*Figure (\d+)\.\*\*(.*)\]\(figures/[^)]*\)\s*$", re.M)
 _COMMENT = re.compile(r"<!--.*?-->", re.S)
 #: A block of FI's own ({{results_table}}): FI places those. A result key ({{v:...}}, {{calc:...}}) or a citation is no block.
 _BLOCK = re.compile(r"\{\{\s*(?!v:|calc:|cite\b|interval_level\b)[^{}]*\}\}")
 
 
 def points(data: dict[str, Any]) -> list[str]:
-    """The commission's points, one text each, in its order."""
+    """The commission's points, one text each, in its order: what the study shows, then each thing that would count against
+    it, for the paper to say whether it happened. A paper was silent on one that had: its own check table showed it."""
     out = []
-    for item in data.get("success") or []:
-        if isinstance(item, dict) and str(item.get("condition") or "").strip():
-            verify = " ".join(str(item.get("verify") or "").split())
-            out.append(" ".join(str(item["condition"]).split()) + (f" (checked by: {verify})" if verify else ""))
+    for key, head in (("success", ""), ("failure", AGAINST)):
+        for item in data.get(key) or []:
+            if isinstance(item, dict) and str(item.get("condition") or "").strip():
+                verify = " ".join(str(item.get("verify") or "").split())
+                out.append(head + " ".join(str(item["condition"]).split()) + (f" (checked by: {verify})" if verify else ""))
     return out
 
 
 def numbered(items: list[str]) -> str:
     return "\n".join(f"{n}. {t}" for n, t in enumerate(items, 1))
+
+
+def unnamed_figures(seen: str) -> list[str]:
+    """What the draft leaves out about each figure that stands in it (``seen``, FI's figures in place) and that no sentence
+    names: a reader meets a picture nothing refers to. Three of sixteen papers of one set of studies had one."""
+    from generation._figure_captions import numbers_named
+
+    text = as_read(seen)
+    figures = {int(m.group(1)): " ".join(m.group(2).split()) for m in _FIGURE.finditer(text)}
+    prose = [line for line in text.split("\n") if not _FIGURE.search(line)]
+    named = set().union(*(numbers_named(line) for line in prose)) if prose else set()
+    return [f"a sentence that names Figure {n} (\"Figure {n} shows ...\") and says what a reader takes from it for the question; "
+            f"its caption: {caption[:600]}" for n, caption in sorted(figures.items()) if n not in named]
 
 
 def as_read(markdown: str) -> str:
@@ -86,9 +108,34 @@ def problem_of(add: str) -> str:
     return "it holds a block FI places itself" if _BLOCK.search(add) else ""
 
 
-def put_in(draft: str, end: int, edits: list[dict[str, Any]]) -> tuple[str, list[dict[str, Any]], list[dict[str, Any]]]:
+_RULE_ROW = re.compile(r"(?m)^\s*\|[ :|-]*-[ :|-]*\|\s*$")
+
+
+def tables_in(text: str) -> int:
+    """How many tables ``text`` holds."""
+    return len(_RULE_ROW.findall(text))
+
+
+def supplement_tables(text: str) -> str:
+    """The title, the columns and the rows (their first cells, up to 12) of each table of the supplement's text, one line
+    each, so a table that stops short of a setting asked for is not taken to hold it; ``"(none)"`` without one."""
+    out = []
+    for part in re.split(r"(?m)^(?=\*\*Table )", text or ""):
+        if part.startswith("**Table "):
+            grid = [line for line in part.split("\n") if line.startswith("|")]
+            first = list(dict.fromkeys(line.strip("| ").split("|")[0].strip() for line in grid[2:]))
+            rows = ", ".join(first[:12]) + (f", ... {first[-1]}" if len(first) > 12 else "")
+            out.append(f"- {part.split(chr(10), 1)[0].strip()[:300]} Columns: {grid[0].strip(' |')[:300] if grid else ''}. "
+                       f"{max(0, len(grid) - 2)} rows, for {rows}")
+    return "\n".join(out) or "(none)"
+
+
+def put_in(draft: str, end: int, edits: list[dict[str, Any]],
+           tables_left: int | None = None) -> tuple[str, list[dict[str, Any]], list[dict[str, Any]]]:
     """``draft`` with each addition right after its sentence: ``(text, the edits used, the others with "why")``. ``end`` is
-    where the source lists start. The places are found in the draft as it was given, so one addition never moves another."""
+    where the source lists start. ``tables_left``: how many more tables the paper may show (``None``: any number); an
+    addition with one more is not used (one step put five tables into a paper whose supplement held them all). The
+    places are found in the draft as it was given, so one addition never moves another."""
     body = draft[:end]
     places: list[tuple[int, int, str, dict[str, Any]]] = []
     refused: list[dict[str, Any]] = []
@@ -96,7 +143,8 @@ def put_in(draft: str, end: int, edits: list[dict[str, Any]]) -> tuple[str, list
         after, add = e["after"].strip(), e["add"].strip()
         if after not in body:
             after, add = _latex_from_json_escapes(after), _latex_from_json_escapes(add)
-        why = problem_of(add) or ("" if after and body.count(after) == 1 else "its sentence is not in the draft exactly once")
+        held = tables_in(add)
+        why = problem_of(add) or ("the paper has as many tables as a reader is given" if tables_left is not None and held > tables_left else "") or ("" if after and body.count(after) == 1 else "its sentence is not in the draft exactly once")
         if not why:
             at = body.index(after) + len(after)
             rest = body[at:].split("\n", 1)[0]
@@ -114,6 +162,8 @@ def put_in(draft: str, end: int, edits: list[dict[str, Any]]) -> tuple[str, list
         if why:
             refused.append({**e, "why": why})
             continue
+        if tables_left is not None:
+            tables_left -= held
         places.append((at, n, ("\n\n" if table else " ") + add, e))
     text = draft
     for at, _n, add, _e in sorted(places, key=lambda p: (p[0], p[1]), reverse=True):

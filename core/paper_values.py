@@ -1689,6 +1689,30 @@ def _setting_words(setting: dict[str, Any]) -> str:
     return ", ".join(f"no {a}" if v is None else f"{a} = {v}" for a, v in setting.items())
 
 
+#: A setting's label in a plan: its words, then its unit (or another remark) in one bracket at the end.
+_LABEL = re.compile(r"(.*\S)\s*\(([^()]*)\)")
+
+
+def _paper_setting_words(setting: dict[str, Any], rec: Records | None) -> str:
+    """:func:`_setting_words` as the paper says it: the plan's label of a setting for its name in the code, the label's unit
+    after the number ("speed $v$ = 5 mm/s", never "speed_mm_s = 5"). A bracket with a word longer than any unit is a remark and
+    stays in the name ("speed (nominal) = 5"); beside a value that is no number it is left out. A setting without a label
+    keeps its name."""
+    said = []
+    for a, v in setting.items():
+        label = rec.label(a) if rec is not None else a
+        if label == a:
+            said.append(_setting_words({a: v}))
+            continue
+        name, unit = m.groups() if (m := _LABEL.fullmatch(label)) else (label, "")
+        name = name[0].lower() + name[1:] if name[1:2].islower() else name
+        number = isinstance(v, (int, float)) and not isinstance(v, bool)
+        if number and re.search(r"[^\W\d_]{5}", unit):
+            name, unit = f"{name} ({unit})", ""
+        said.append(f"no {name}" if v is None else f"{name} = {v}" + (f" {unit.strip()}" if number and unit.strip() else ""))
+    return ", ".join(said)
+
+
 def _missing_words(missing: list[tuple[Any, ...]], each: list[str], universe: list[tuple[Any, ...]]) -> str:
     """Which settings of a ``| range`` gave no number, said whole and compactly. A set that is every combination of some
     values of the axes (the usual case: every value of one setting at fixed others) is one clause; any other set is split by
@@ -1825,7 +1849,7 @@ def _reduce(rec: Records, key: Key) -> tuple[Measured, str]:
             return Measured(xs[0], kind, note=note), r  # one number as the paper writes it, not "1.000 to 1.000"
         return Measured(min(xs), kind, parts=[min(xs), max(xs)], note=note), r
     pick = xs.index(min(xs) if r == "argmin" else max(xs))
-    return Measured(xs[pick], "words", words=f"at {_setting_words(settings[pick])}", note=note), r
+    return Measured(xs[pick], "words", words=f"at {_paper_setting_words(settings[pick], rec)}", note=note), r
 
 
 #: The forms of a key a declared largest or smallest answers with FI's own value; ``n``, ``failed`` and ``ref`` read the record
@@ -1834,7 +1858,7 @@ _EXTREME_FORMS = ("mean", "mean_ci", "ci", "pm")
 _EXTREME_AS_BEFORE = ("n", "failed", "ref")
 
 
-def _higher_words(entry: dict[str, Any], percent: bool = False) -> str:
+def _higher_words(entry: dict[str, Any], percent: bool = False, rec: Records | None = None) -> str:
     """The designs found with a confirmed value past a split pick's interval, in the paper's words
     (:func:`core.extremes.higher_words`); ``""`` when there are none. A value of a result 0 or 1 in every run (``how:
     count``) is printed as the record holds it ("1"), never "1.000"."""
@@ -1842,11 +1866,19 @@ def _higher_words(entry: dict[str, Any], percent: bool = False) -> str:
     return _extremes.higher_words(
         entry, number=lambda x: (_extremes.zero_one_text(x * (100.0 if percent else 1.0)) if exact
                                  else sig(x * (100.0 if percent else 1.0), 4)) + ("%" if percent else ""),
-        where=lambda c: (_setting_words(c.get("at") or {}) or "the one setting") + ", " + _extremes.runs_words(c))
+        where=lambda c: (_paper_setting_words(c.get("at") or {}, rec) or "the one setting") + ", " + _extremes.runs_words(c))
+
+
+def _measured_leads(entry: dict[str, Any], rec: Records | None) -> bool:
+    """Whether a bound over several candidates is printed after the value measured: in a study where no trial drew random
+    numbers the largest of the measured values is itself a result, and the bound says only how far the numerical errors
+    could move it. Leading with the bound gave the reader a number no run gave ("at least 42.23" for a measured 50)."""
+    return (rec is not None and rec.drew is False and entry.get("how") in ("at_least", "at_most")
+            and int(entry.get("m") or 0) >= 2 and _finite(entry.get("value")))
 
 
 def _point_words(entry: dict[str, Any], percent: bool = False, rec: Records | None = None,
-                 metric: str = "") -> tuple[str, bool]:
+                 metric: str = "", leads: bool = False) -> tuple[str, bool]:
     """The candidate an at-least (at-most) value over several candidates comes from, in the paper's words
     (:func:`core.extremes.point_words`), with the design it ran at in a search study (its ``design_from``, for a result
     the search watches); ``("", False)`` for one candidate. The flag says whether the design was said."""
@@ -1866,8 +1898,19 @@ def _point_words(entry: dict[str, Any], percent: bool = False, rec: Records | No
 
     text = _extremes.point_words(
         entry, number=lambda x, digits: sig(x * (100.0 if percent else 1.0), digits) + ("%" if percent else ""),
-        where=_setting_words, design=design)
+        where=lambda at: _paper_setting_words(at, rec), design=design, leads=leads)
     return text, bool(said)
+
+
+def _same_places(value: str, bound: str) -> tuple[str, str]:
+    """A value and the bound printed beside it without the zeros after the decimal point that both end with: "70" and "at
+    least 65", never "70.00" beside an error of 5. A number with a digit there, in either of them, keeps both as they are."""
+    pair = [re.fullmatch(r"(.*?\d+)\.(\d+)(%?)", t) for t in (value, bound)]
+    if not all(pair):
+        return value, bound
+    zeros = min(len(m[2]) - len(m[2].rstrip("0")) for m in pair if m)
+    cut = [m[2][:len(m[2]) - zeros] for m in pair if m]
+    return tuple(m[1] + (f".{d}" if d else "") + m[3] for m, d in zip(pair, cut) if m)  # type: ignore[return-value]
 
 
 def _extreme_how(entry: dict[str, Any], kind: str, many: bool) -> str:
@@ -1889,7 +1932,8 @@ def _extreme_measured(entry: dict[str, Any], kind: str, many: bool, percent: boo
     and where it is, over two or more candidates); a result 0 or 1 in every run as its value and how many runs gave it
     (:func:`core.extremes.count_words`, which says a pick on ``select_by`` itself), never a bound. When no trial drew random
     numbers (``rec.drew`` is ``False``) the interval is the value's numerical error and is called that: "95% CI" beside one
-    computed value read as a sampling interval the study cannot have."""
+    computed value read as a sampling interval the study cannot have; and a bound over several candidates follows the value
+    measured instead of standing for it (:func:`_measured_leads`)."""
     if entry.get("how") is None:
         raise _Unfilled(f"FI has no value of it there: {entry.get('why') or 'no candidate'}")
     if entry["how"] == "count":
@@ -1899,13 +1943,20 @@ def _extreme_measured(entry: dict[str, Any], kind: str, many: bool, percent: boo
     if entry["how"] == "split":
         # what the value is (one candidate picked from several, so never a mean over them), the higher designs found and
         # the candidates left out, in one parenthesis: the writer's next words never read as the last design's
-        said = [w for w in (_extremes.pick_words(entry), _higher_words(entry, percent), left) if w]
+        said = [w for w in (_extremes.pick_words(entry), _higher_words(entry, percent, rec), left) if w]
         note = " (" + "; ".join(said) + ")" if said else ""
         return Measured(entry["value"], "interval", entry["low"], entry["high"],
                         NUMERICAL_ERROR if rec is not None and rec.drew is False else
                         "95% interval of the candidate picked on a separate sample", note=note)
     shown = _extremes.bound_text(entry["how"], entry["bound"], lambda x, d: sig(x, d) + ("%" if percent else ""),
                                  4, 100.0 if percent else 1.0)
+    if _measured_leads(entry, rec):
+        point, own = _point_words(entry, percent, rec, metric, leads=True)
+        # a reader meets it in the middle of a sentence, the Abstract's too: short, and no word of FI's own
+        value, shown = _same_places(sig(entry["value"] * (100.0 if percent else 1.0), 4) + ("%" if percent else ""), shown)
+        said = [f"the {kind} of {entry.get('m')}" + (f", {point}" if point.startswith("at ") else f"; {point}" if point else ""),
+                f"{shown} with the numerical errors", left]
+        return Measured(entry["value"], "words", words=value, note=f" ({'; '.join(s for s in said if s)})", own_design=own)
     # the candidate it comes from and where, so a value over several settings can be matched with that candidate's own
     # value elsewhere (not in _extreme_how: | argmax reads that and already says where)
     point, own = _point_words(entry, percent, rec, metric)
@@ -1976,22 +2027,26 @@ def _extreme_value(rec: Records, key: Key) -> Measured | None:
                             f"{kind}; write its value with no | arg{top}")
         at = dict((one.get("winner") or {}).get("at") or {})
         how = _extreme_how(one, kind, len(keys) > 1)
-        return Measured(one["value"], "words", words=f"at {_setting_words(at)}",
+        return Measured(one["value"], "words", words=f"at {_paper_setting_words(at, rec)}",
                         note=f" ({how}; picked on the same data)" if one.get("same_data") else f" ({how})")
     if key.reducer == "range":
         groups = [one_of([k]) for k in keys]
         if any(g.get("how") is None for g in groups):
             empty = [k for k, g in zip(keys, groups) if g.get("how") is None]
             raise _Unfilled(f"FI has no value of {key.metric} at {'; '.join(empty)}")
-        xs = [g["value"] if g["how"] in ("split", "count") else g["bound"] for g in groups]
+        leads = [_measured_leads(g, rec) for g in groups]
+        xs = [g["value"] if g["how"] in ("split", "count") or first else g["bound"] for g, first in zip(groups, leads)]
         # a count (a result 0 or 1 in every run) is no bound: only "at least" / "at most" settings are counted as bounds
-        bounds = sum(1 for g in groups if g["how"] in ("at_least", "at_most"))
+        bounds = sum(1 for g, first in zip(groups, leads) if g["how"] in ("at_least", "at_most") and not first)
         word = "at least" if kind == "largest" else "at most"
         # what the plain key and | max say beside a value, said for the range too: the candidates left out for an error not
         # recorded, and the designs found with a confirmed value past a split pick. Each setting's words come from its own
         # value: the bound words count only the settings whose value is a bound
         said = ([f"{word}, " + ("in each setting" if bounds == len(groups) else f"in {bounds} of the {len(groups)} settings")]
                 if bounds else [])
+        if any(leads):
+            said += [("in each setting" if all(leads) else f"in {sum(leads)} of the {len(groups)} settings")
+                     + f", the {kind} measured over its candidates"]
         # a setting's value picked from several candidates is no mean over them, as the plain key says: a split pick, or a
         # count's pick on `select_by` (a metric's groups are all counts or none), each in its own plain key's words
         picks = [g for g in groups if _extremes.pick_words(g) or _extremes.counted_pick(g)]
@@ -2017,12 +2072,12 @@ def _extreme_value(rec: Records, key: Key) -> Measured | None:
         # a result 0 or 1 in every run: its two ends as the record holds them (0 to 1), never rounded to 1.000
         counted = all(g["how"] == "count" for g in groups)
         higher = _higher_words({"kind": kind, "beyond": [c for g in groups for c in g.get("beyond") or []],
-                                **({"how": "count"} if counted else {})}, key.percent)
+                                **({"how": "count"} if counted else {})}, key.percent, rec)
         said += [higher] if higher else []
         def side(end: float) -> str:
             """The ``how`` an end is printed as: a bound's when any setting whose value is that end is a bound (a bound
             and a point equal at an end print the bound's safe side, in any order of the settings), else the point's."""
-            tied = [str(g["how"]) for g, x in zip(groups, xs) if x == end]
+            tied = ["measured" if first else str(g["how"]) for g, x, first in zip(groups, xs, leads) if x == end]
             return next((h for h in tied if h in ("at_least", "at_most")), tied[0])
 
         return Measured(min(xs), "exact" if counted else "plain", parts=[min(xs), max(xs)],
@@ -2887,9 +2942,25 @@ def to_placeholders(markdown: str) -> str:
     return _MARK.sub(lambda m: placeholder(m.group(1)), _SPAN.sub(lambda m: m.group(1), markdown or ""))
 
 
+#: A filled value and the unit the writer typed right after it.
+_MARK_UNIT = re.compile(_MARK.pattern + r"([ \u00a0]([A-Za-z]{1,6})(?![\w/^$*-]))?", re.S)
+
+
+def _with_unit(m: re.Match[str]) -> str:
+    """The value of one marker, the unit after it moved to the number when words in a bracket stand between them ("70 nm (the
+    largest of 14)", never "70 (the largest of 14) nm"). Only a word the result's own name ends with (``width_nm``) is taken
+    for a unit."""
+    text, after = m.group(2), m.group(3) or ""
+    name = re.match(r"\s*(\w+)", m.group(1))
+    number, bracket, rest = text.partition(" (")
+    if after and name and bracket and text.endswith(")") and name.group(1).lower().endswith("_" + m.group(4).lower()):
+        return f"{number}{after}{bracket}{rest}"
+    return text + after
+
+
 def without_marks(markdown: str) -> str:
-    """The reader's text: the markers gone, the values kept."""
-    return _MARK.sub(lambda m: m.group(2), _SPAN.sub(lambda m: m.group(2), markdown or ""))
+    """The reader's text: the markers gone, the values kept, a value's unit beside its number (:func:`_with_unit`)."""
+    return _MARK_UNIT.sub(_with_unit, _SPAN.sub(lambda m: m.group(2), markdown or ""))
 
 
 # --- the sheet the writer is shown --------------------------------------------------------------------------------

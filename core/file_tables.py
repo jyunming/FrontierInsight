@@ -32,6 +32,7 @@ from typing import Any
 
 from . import asked_results as _asked
 from . import asked_tables as _tables
+from . import file_figures as _figures
 
 RECORD = Path(".fi") / "file_tables.json"
 #: What the finished run left, file by file (``{"data/results/x.csv": [size, time]}``).
@@ -177,7 +178,13 @@ def _told_apart(columns: list[tuple[str, list[float | None]]]) -> list[list[str]
     written = []
     for _unit_, values in columns:
         write = _tables._written([v for v in values if v is not None])
-        written.append([_tables.NO_VALUE if v is None else write(v) for v in values])
+        cells = [_tables.NO_VALUE if v is None else write(v) for v in values]
+        own = [v for v in values if v is not None]
+        if all(abs(v) < 1e4 and round(v, 1) == v for v in own) and any(
+                _number(c.replace("\u2212", "-")) != v for c, v in zip(cells, values) if v is not None):
+            # the file gives one decimal at most and the cells round it away: 37.5 is a place on the study's grid, not 38
+            cells = _finer(["0"] * len(cells), values, int(any(v % 1 for v in own)))
+        written.append(cells)
     for i, (unit, values) in enumerate(columns):
         for j, (other, theirs) in enumerate(columns[:i]):
             if not unit or unit != other:
@@ -211,22 +218,65 @@ def listing(found: list[Sheet]) -> str:
     return text if len(text) <= _LISTING else text[:_LISTING].rsplit("\n\n### ", 1)[0]
 
 
+#: What the request says before a condition of the commission's ``failure``.
+AGAINST = "(a table only when a file holds the rows of this check, never a `not_found`) whether this happened: "
+
+
 def asked(commission: Any) -> list[str]:
-    """Every success item of the commission with how it is checked: which of them ask for a table is the model's to say."""
-    items = commission.get("success") if isinstance(commission, dict) else None
+    """Every success item of the commission with how it is checked, and every failure item: which of them ask for a table is
+    the model's to say."""
     out = []
-    for item in items if isinstance(items, list) else []:
-        said, how = (" ".join(str(item.get(k) or "").split()) for k in ("condition", "verify")) if isinstance(item, dict) else ("", "")
-        if said or how:
-            out.append(f"{said} (checked by: {how})" if how else said)
+    for key, head in (("success", ""), ("failure", AGAINST)):
+        items = commission.get(key) if isinstance(commission, dict) else None
+        for item in items if isinstance(items, list) else []:
+            said, how = (" ".join(str(item.get(k) or "").split()) for k in ("condition", "verify")) if isinstance(item, dict) else ("", "")
+            if said or how:
+                out.append(head + (f"{said} (checked by: {how})" if how else said))
     return out
 
 
+_LABEL = re.compile(r"([TFNG])(\d+)")
+
+
+def uncovered(answer: dict[str, Any], commission: Any, found: list[Sheet], have: int, drawn: int) -> tuple[list[str], list[str]]:
+    """What the answer's own account of the asked lines (``lines``: each result a line names and where a reader finds it)
+    leaves open: a line it does not go through, a place that is not there, a result shown nowhere though a sheet holds it or
+    ``not_found`` does not say so. ``have`` and ``drawn``: how many tables FI makes and figures the study has.
+    Returns what to put right, for the second request, and the results shown nowhere, for the quality report."""
+    lines = sum(not a.startswith(AGAINST) for a in asked(commission))
+
+    def line(x: dict[str, Any]) -> int:
+        return int(n) if (n := str(x.get("line") or "").strip()).isascii() and n.isdigit() else 0
+
+    said = [x for x in answer.get("lines") or [] if 1 <= line(x) <= lines and str(x.get("result") or "").strip()]
+    out = [f"`lines` has no entry for line {n}" for n in range(1, lines + 1) if n not in {line(x) for x in said}]
+    there = {"T": have, "F": drawn, "N": len(answer.get("tables") or []), "G": len(answer.get("figures") or [])}
+    nowhere: list[str] = []
+    lost = {line(x) for x in answer.get("not_found") or []}
+    for x in said:
+        what, where = " ".join(str(x.get("result") or "").split())[:120], str(x.get("where") or "").strip()
+        labels = _LABEL.findall(where)
+        if bad := [a + n for a, n in labels if not 1 <= int(n) <= there[a]]:
+            out.append(f"line {x['line']}: {what} is said to be in {', '.join(bad)}, which is not there")
+            nowhere.append(what)
+        elif not labels and where.lower() != "text" and named(found, x.get("sheet")):
+            out.append(f"line {x['line']}: {what} is shown nowhere and the sheet {x['sheet']!r} holds it: make a figure of it (or a "
+                       "table, when its rows fit one), and take it out of `not_found`")
+            if line(x) not in lost:
+                nowhere.append(what)
+        elif not labels and where.lower() != "text" and line(x) not in lost:
+            out.append(f"line {x['line']}: {what} is shown nowhere: make a table or a figure of it from a sheet, or say in `not_found`, "
+                       "with this line's number, what the files lack")
+            nowhere.append(what)
+    return out, list(dict.fromkeys(nowhere))
+
+
 def parse_reply(data: Any) -> dict[str, Any]:
-    """The model's choices as a dict with ``tables`` and ``not_found``, whatever else it says; empty lists for no answer."""
+    """The model's choices as a dict with ``lines``, ``tables``, ``figures``, ``not_found`` and ``body``, whatever else it says; empty lists for no
+    answer."""
     data = data if isinstance(data, dict) else {}
-    return {k: [x for x in data.get(k) or [] if isinstance(x, dict)] if isinstance(data.get(k), list) else []
-            for k in ("tables", "not_found")}
+    return {k: [x for x in data.get(k) or [] if isinstance(x, kind)] if isinstance(data.get(k), list) else []
+            for k, kind in (("lines", dict), ("tables", dict), ("figures", dict), ("not_found", dict), ("body", str))}
 
 
 def _unit(column: str, said: str) -> str:
@@ -236,12 +286,25 @@ def _unit(column: str, said: str) -> str:
     return said if said and any(t == said.lower() or _UNITS.get(t) == said for t in tokens) else ""
 
 
+def held_said(rows: list[dict[str, Any]], held: list[str], protocol: dict[str, Any]) -> str:
+    """The rows a choice kept, in words: "speed (rpm) = 5; mixer = A or B", each setting by the plan's label where it has one."""
+    labels = protocol.get("labels") if isinstance(protocol, dict) and isinstance(protocol.get("labels"), dict) else {}
+    return "; ".join(f"{' '.join(str(labels.get(c) or c.replace('_', ' ')).split())} = "
+                     + " or ".join(dict.fromkeys(_text(r.get(c)) for r in rows)) for c in held)
+
+
+def heading(name: str, unit: str) -> str:
+    """A column's or an axis's heading: its unit in brackets, unless the name ends with a bracket already."""
+    return f"{name} ({unit})" if unit and not name.endswith(")") else name
+
+
 def _titles(protocol: dict[str, Any]) -> dict[str, tuple[str, str]]:
-    """``{a result's id: (its label, its unit)}`` as the plan gives them."""
+    """``{a result's id: (its label, its physical unit)}`` as the plan gives them; a plan's own ``unit`` of a result says what one
+    observation of it is (a run, a cell), and is no unit of a value."""
     out = {}
     for m in protocol.get("metrics") or [] if isinstance(protocol, dict) else []:
         if isinstance(m, dict) and m.get("id"):
-            out[str(m["id"])] = (" ".join(str(m.get("label") or "").split()), str(m.get("unit") or "").strip())
+            out[str(m["id"])] = (" ".join(str(m.get("label") or "").split()), str(m.get("physical_unit") or "").strip())
     return out
 
 
@@ -250,10 +313,34 @@ def _settings(protocol: dict[str, Any]) -> set[str]:
         (protocol or {}).get("numerical_settings"), dict) else {})
 
 
+def kept_rows(sheet: Sheet, said: Any) -> tuple[list[dict[str, Any]], dict[str, Any], str]:
+    """``(the rows of a sheet a choice's ``where`` keeps, the ``where``, "")``, or what is wrong with it."""
+    where = said if isinstance(said, dict) else {}
+    rows = sheet.rows
+    for column, want in where.items():
+        if column not in sheet.columns:
+            return [], where, f"`where` names {column}, which is no column of {sheet.name}"
+        wanted = {_text(v) for v in (want if isinstance(want, list) else [want])}
+        has = {v: next((w for w in wanted if v == w or (_number(v) is not None and _number(v) == _number(w))), None) for v in _values(sheet, column)}
+        if unknown := wanted - {w for w in has.values() if w is not None}:
+            return [], where, f"{column} of {sheet.name} never takes {', '.join(sorted(unknown))}"
+        rows = [r for r in rows if has[_text(r.get(column))] is not None]
+    return rows, where, "" if rows else "no row is left with `where`"
+
+
+def named(found: list[Sheet], name: Any) -> Sheet | None:
+    """The sheet of this name; a name without the file's ending is the one sheet it can be."""
+    said = str(name or "").strip()
+    if exact := next((s for s in found if s.name == said), None):
+        return exact
+    same = [s for s in found if s.name.rsplit(".", 1)[0] == said]
+    return same[0] if len(same) == 1 else None
+
+
 def build(choice: dict[str, Any], found: list[Sheet], protocol: dict[str, Any], words: str) -> tuple[str, str]:
     """``(the table's markdown, "")``, or ``("", what is wrong with the choice)``. ``words``: the commission's text, whose
     numbers a caption may repeat."""
-    sheet = next((s for s in found if s.name == choice.get("sheet")), None)
+    sheet = named(found, choice.get("sheet"))
     if sheet is None:
         return "", f"there is no sheet {choice.get('sheet')!r}"
     columns = [c for c in choice.get("columns") or [] if isinstance(c, dict)] if isinstance(choice.get("columns"), list) else []
@@ -264,21 +351,10 @@ def build(choice: dict[str, Any], found: list[Sheet], protocol: dict[str, Any], 
         return "", "`columns` must name two or more columns, each once"
     if len(ids) > MAX_COLUMNS:
         return "", f"it has {len(ids)} columns, more than the {MAX_COLUMNS} a page takes"
-    where = choice.get("where") if isinstance(choice.get("where"), dict) else {}
-    rows = sheet.rows
-    held: list[str] = []
-    for column, want in where.items():
-        if column not in sheet.columns:
-            return "", f"`where` names {column}, which is no column of {sheet.name}"
-        wanted = {_text(v) for v in (want if isinstance(want, list) else [want])}
-        has = {v: next((w for w in wanted if v == w or (_number(v) is not None and _number(v) == _number(w))), None) for v in _values(sheet, column)}
-        if unknown := wanted - {w for w in has.values() if w is not None}:
-            return "", f"{column} of {sheet.name} never takes {', '.join(sorted(unknown))}"
-        rows = [r for r in rows if has[_text(r.get(column))] is not None]
-        if column not in ids:
-            held.append(column)
-    if not rows:
-        return "", "no row is left with `where`"
+    rows, where, why = kept_rows(sheet, choice.get("where"))
+    if why:
+        return "", why
+    held = [column for column in where if column not in ids]
     if len(rows) > MAX_ROWS:
         return "", f"it has {len(rows)} rows, more than the {MAX_ROWS} a page takes: keep some of them with `where`"
     key = [str(k) for k in choice.get("row") or []] if isinstance(choice.get("row"), list) else []
@@ -315,8 +391,8 @@ def build(choice: dict[str, Any], found: list[Sheet], protocol: dict[str, Any], 
             return "", f"the `name` of {column} must say in words what it holds"
         if not label and (typed := [n for n in _DIGITS.findall(name) if n not in known]):
             return "", f"the `name` of {column} types a number ({', '.join(typed)}): say it without one"
-        unit = unit if label else _unit(column, str(c.get("unit") or ""))
-        heads.append(_asked._cell(f"{name} ({unit})" if unit and f"({unit})" not in name else name))
+        unit = unit or _unit(column, str(c.get("unit") or ""))
+        heads.append(_asked._cell(heading(name, unit)))
         if kind == "number":
             numbers.append((len(cells), unit, [_number(v) for v in values]))
             cells.append([])
@@ -342,14 +418,30 @@ def build(choice: dict[str, Any], found: list[Sheet], protocol: dict[str, Any], 
             if apart := [1 for a, b in pairs if not math.isclose(a, b, rel_tol=0.01, abs_tol=1e-9)]:
                 notes.append(f"A second computation of {head} differs by more than 1% in {len(apart)} of {len(pairs)} rows")
     if held:
-        notes.append("Only the rows with " + "; ".join(f"{_asked._cell(h.replace('_', ' '))} = " + " or ".join(
-            dict.fromkeys(_asked._cell(_text(r.get(h))) for r in rows)) for h in held))
+        notes.append("Only the rows with " + _asked._cell(held_said(rows, held, protocol)))
     if any(_tables.NO_VALUE in column for column in cells):
         notes.append(f"{_tables.NO_VALUE}: the study's files give no value")
     head = f"**Table {_asked.NUMBER}.** {_asked._cell(caption)}, as the study's own analysis worked it out." + "".join(f" {n}." for n in notes)
     aligned = "".join("---:|" if c.get("kind") == "number" else "---|" for c in columns)
     return "\n".join([head, "", "| " + " | ".join(heads) + " |", "|" + aligned,
                       *("| " + " | ".join(line) + " |" for line in zip(*cells))]), ""
+
+
+def body(answer: dict[str, Any], have: list[str], found: list[Sheet], protocol: dict[str, Any], words: str) -> list[str]:
+    """The titles (:func:`core.asked_results.title_of`) of the tables the answer names for the paper's body, the most important
+    first: ``T3`` is the third of ``have`` (the tables FI made already), ``N1`` the first of its own. A label that names no
+    table is left out."""
+    out: list[str] = []
+    own = answer.get("tables") or []
+    for label in answer.get("body") or []:
+        m = re.fullmatch(r"([TN])(\d+)", label.strip())
+        n = int(m.group(2)) - 1 if m else -1
+        if m is None or not 0 <= n < len(have if m.group(1) == "T" else own):
+            continue
+        text = have[n] if m.group(1) == "T" else build(own[n], found, protocol, words)[0]
+        if text:
+            out.append(_asked.title_of(text))
+    return list(dict.fromkeys(out))
 
 
 def made(answer: dict[str, Any], found: list[Sheet], protocol: dict[str, Any], words: str) -> tuple[list[str], list[str]]:
@@ -366,9 +458,10 @@ def made(answer: dict[str, Any], found: list[Sheet], protocol: dict[str, Any], w
     return out, wrong
 
 
-def sha(found: list[Sheet]) -> str:
-    """The files' content as the choices were made on it."""
-    return hashlib.sha256(json.dumps([[s.name, s.rows] for s in found], sort_keys=True, default=str).encode("utf-8")).hexdigest()
+def sha(found: list[Sheet], have: list[str]) -> str:
+    """What the choices were made on: the files' content and the titles of the tables FI made already."""
+    of = ["tables and figures", [[s.name, s.rows] for s in found], [_asked.title_of(t) for t in have]]
+    return hashlib.sha256(json.dumps(of, sort_keys=True, default=str).encode("utf-8")).hexdigest()
 
 
 def missing(answer: dict[str, Any]) -> list[str]:
@@ -377,18 +470,22 @@ def missing(answer: dict[str, Any]) -> list[str]:
     return list(dict.fromkeys(f"{what} ({why.rstrip('.')})" if why else what for what, why in said if what))
 
 
-def keep(quest_root: Path | str, of: str, texts: list[str], not_made_: list[str]) -> None:
-    """Record the tables made from the files ``of`` (:func:`sha`) and what is not made; no file when neither."""
+def keep(quest_root: Path | str, of: str, texts: list[str], not_made_: list[str], body_: list[str] | None = None,
+         figures: list[dict[str, Any]] | None = None) -> None:
+    """Record the tables made from the files ``of`` (:func:`sha`), what is not made, the titles of the tables for the
+    paper's body (:func:`body`) and what the figures draw (core/file_figures.py); no file when none."""
     path = Path(quest_root) / RECORD
     if not (of or texts or not_made_):
         path.unlink(missing_ok=True)
         return
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps({"of": of, "tables": texts, "not_made": not_made_}, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
+    path.write_text(json.dumps({"of": of, "tables": texts, "not_made": not_made_, "body": body_ or [],
+                                "figures": figures or []}, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
 
 
 def kept(quest_root: Path | str) -> dict[str, Any]:
-    """The record of the last answer: ``of`` (what it was made from), ``tables`` (markdown) and ``not_made`` (in words)."""
+    """The record of the last answer: ``of`` (what it was made from), ``tables`` (markdown), ``not_made`` (in words),
+    ``body`` (titles) and ``figures`` (what each draws)."""
     try:
         got = json.loads((Path(quest_root) / RECORD).read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -398,6 +495,10 @@ def kept(quest_root: Path | str) -> dict[str, Any]:
 
 def tables(quest_root: Path | str) -> list[str]:
     return [str(t) for t in kept(quest_root).get("tables") or []]
+
+
+def for_body(quest_root: Path | str) -> list[str]:
+    return [str(t) for t in kept(quest_root).get("body") or []]
 
 
 def not_made(quest_root: Path | str) -> list[str]:
@@ -411,9 +512,10 @@ def evidence(quest_root: Path | str) -> str:
     return f"The tables FI printed from the files the study's code wrote:\n\n{said}\n\n" if said else ""
 
 
-def writer_note(quest_root: Path | str) -> str:
-    """What the writer is told of these tables, each whole; ``""`` when there is none."""
-    said = [t.split("**", 2)[2].strip() for t in tables(quest_root) if t.count("**") >= 2]
+def writer_note(quest_root: Path | str, moved: set[str] = frozenset()) -> str:
+    """What the writer is told of these tables, each whole, those of ``moved`` (titles) marked as in the supplement; ``""``
+    when there is none."""
+    said = [_asked.marked(t, moved) for t in tables(quest_root) if t.count("**") >= 2]
     if not said:
         return ""
     return ("\nFI also adds these tables from the files the study's code wrote. Refer to one by what it holds and never write it "
@@ -422,16 +524,19 @@ def writer_note(quest_root: Path | str) -> str:
 
 
 def request(found: list[Sheet], commission: Any, protocol: dict[str, Any], made_: list[str], wrong: list[str] | None = None,
-            before: str = "") -> dict[str, str]:
+            before: str = "", drawn: list[str] | None = None) -> dict[str, str]:
     """The blocks of the prompt (``agents/file_tables.md``). ``made_``: the tables FI already makes, as markdown; ``wrong`` and
-    ``before``: what FI could not use of the answer before, and that answer."""
+    ``before``: what FI could not use of the answer before, and that answer. ``drawn``: the captions of the
+    figures the study has."""
     plan = protocol if isinstance(protocol, dict) else {}
     results = [f"- {i}: {label or i}{f' ({unit})' if unit else ''}" for i, (label, unit) in _titles(plan).items()]
     again = ("\n## Your answer before, and what FI could not use of it\n" + before + "\n\n" + "\n".join(f"- {w}" for w in wrong)
-             + "\n\nGive the whole answer again with these put right; leave out a table that cannot be made.\n") if wrong else ""
+             + "\n\nGive the whole answer again with these put right; leave out a table or a figure that cannot be made.\n") if wrong else ""
     have = [" / ".join(line for line in t.split("\n") if line.startswith(("**Table", "| ")))[:600] for t in made_]
     return {"max_rows": str(MAX_ROWS), "max_columns": str(MAX_COLUMNS), "max_tables": str(MAX_TABLES), "again_block": again,
-            "asked_block": "\n".join(f"- {a}" for a in asked(commission)) or "(nothing)",
-            "made_block": "\n".join(f"- {h}" for h in have) or "(none)",
+            "max_body": str(_asked.MAX_BODY), "max_figures": str(_figures.MAX_FIGURES), "max_panels": str(_figures.MAX_PANELS), "max_lines": str(_figures.MAX_LINES),
+            "drawn_block": "\n".join(f"- F{n}: {c}" for n, c in enumerate(drawn or [], 1)) or "(none)",
+            "asked_block": "\n".join(f"{n}. {a}" for n, a in enumerate(asked(commission), 1)) or "(nothing)",
+            "made_block": "\n".join(f"- T{n}: {h}" for n, h in enumerate(have, 1)) or "(none)",
             "plan_block": "Settings: " + (", ".join(sorted(_settings(plan))) or "(none)") + "\nResults:\n" + "\n".join(results),
             "files_block": listing(found)}

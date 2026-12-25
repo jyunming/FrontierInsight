@@ -831,3 +831,14 @@ async def test_a_largest_the_plan_declares_reaches_plan_md_as_written(tmp_path: 
     await eng._node_plan({"topic": "beam loads", "iteration": 0})
     written = plan.parse(plan.plan_path(eng.quest_root).read_text(encoding="utf-8")).design
     assert written is not None and written["protocol"]["metrics"] == [peak, share]
+
+
+def test_a_rounded_fraction_of_the_plan_is_the_fraction_itself():
+    from core import plan as plan_mod
+
+    protocol = {"thresholds": {"share": 0.6667, "level": 0.05, "seventh": 0.1429}, "constants": {"n": 3, "part": 0.33333, "c": 0.667, "steps": [0.3333]}}
+    got, notes = plan_mod.with_exact_fractions(protocol)
+    assert got["thresholds"] == {"share": 2 / 3, "level": 0.05, "seventh": 1 / 7}
+    assert got["constants"] == {"n": 3, "part": 1 / 3, "c": 0.667, "steps": [0.3333]}
+    assert not 20 < 30 * got["thresholds"]["share"] and 20 < 30 * protocol["thresholds"]["share"]
+    assert len(notes) == 3 and plan_mod.with_exact_fractions(got) == (got, [])

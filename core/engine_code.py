@@ -3324,8 +3324,9 @@ class CodeStageMixin:
                     self._log.info("[implement] a second version of %s showed the first was wrong: the first was repaired and "
                                    "still passes its own checks", name)
                 if status == _second_impl.AGREE:
-                    self._log.info("[implement] a second, independently written version of %s agrees on %d inputs%s", name,
-                                   int(e.get("inputs_tried") or 0),
+                    self._log.info("[implement] a second, independently written version of %s agrees on %s%s", name,
+                                   "the study's own inputs, and differs only at some FI made up, where the description says nothing"
+                                   if e.get("only_at_made_inputs") else f"{int(e.get('inputs_tried') or 0)} inputs",
                                    " (both versions were written by the same kind of model, so this counts for less)"
                                    if e.get("same_family") else "")
                 elif status == _second_impl.UNRESOLVED and e.get("known_value"):
