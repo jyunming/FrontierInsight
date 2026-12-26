@@ -2272,15 +2272,18 @@ _PAPER_SOURCE = '''\
                         panel_share = share if panel_share is None else min(panel_share, share)
             except Exception:
                 measure_failed = True
-            if panel_share is not None and panel_share < p["panel_min_share"]:
-                raise ValueError("a panel is left %.0f%% of its drawn size, under the %.0f%% a copy keeps"
-                                 % (100 * panel_share, 100 * p["panel_min_share"]))
             plot_in = None
             try:
                 boxes = [ax.get_window_extent(renderer) for ax in panels]
                 plot_in = [round(min(b.width for b in boxes) / fig.dpi, 3), round(min(b.height for b in boxes) / fig.dpi, 3)]
             except Exception:
                 pass
+            # A copy tried at the full text width because the half-width one could not be read is kept when its own plotting
+            # area can be: turning it down leaves the unreadable one in the paper.
+            rescued = full and plot_in is not None and _fi_readable({"plot_in": plot_in}) >= 1.0
+            if panel_share is not None and panel_share < p["panel_min_share"] and not rescued:
+                raise ValueError("a panel is left %.0f%% of its drawn size, under the %.0f%% a copy keeps"
+                                 % (100 * panel_share, 100 * p["panel_min_share"]))
             # Texts of the copy that run into each other: the words written in the cells of a map, the ticks of an axis.
             try:
                 crowded = sum(1 for f in _fi_label_findings(fig, renderer, True) if f["check"] == "label_overlap")
