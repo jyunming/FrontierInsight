@@ -1253,7 +1253,9 @@ PART_RULES = {
     "value_meanings": "`protocol.value_meanings`: a mapping of each setting named below to a mapping of each of its values to "
                       "what that value is, in at most 15 words with the numbers that set it apart from the others, for a reader "
                       "who has only the paper (never the name again).",
-    "tables": "`protocol.tables`. " + _asked_tables.DIRECTIVE_TEXT,
+    "tables": "`protocol.tables`. " + _asked_tables.DIRECTIVE_TEXT + " When a table needs a result that `protocol.metrics` does "
+              "not have and each run can give, write that result's entry of `protocol.metrics` (`id`, `kind`, `estimand`, "
+              "`unit`) in the same answer: it is added to the plan.",
     # A known-answer check on a number the plan declares as an average over trials (core/mc_error.py): asked once.
     "per_trial": "`protocol.oracles`, for each check named below and nothing else about it: does it hold in every "
                  "single trial, or only on average over trials? Write each as `{\"name\": \"<the check's name>\", "

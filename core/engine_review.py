@@ -26,6 +26,7 @@ from .engine_base import (  # noqa: F401
     node_provider_for, os, platform, resolve_endpoint_async, scrub_secrets, shutil, sys, threading, time, traceback,
     uuid, write_cost_summary,
 )
+from . import wording_repair as _wording_repair
 import contextlib
 import contextvars
 from collections.abc import Iterator
@@ -165,6 +166,7 @@ class ReviewStageMixin:
                 [str(h).strip() for h in mfh if str(h).strip()], self._log,
             )
             review["hit_places"] = _read_hit_places(review.get("must_flag_places"), review_ids)
+            review["wording_places"] = _wording_repair.read_places(review.get("wording_places"), review_ids)
             review["must_flag_hits"] += _unsupported_claim_hit(state, review["must_flag_hits"])
             # Arithmetic, not judgement: compare the paper's numbers against
             # the ones the run actually produced. Every other gate here ends
@@ -286,6 +288,7 @@ class ReviewStageMixin:
                 if isinstance(parsed.get("design_parts"), list) else [],
                 "must_flag_hits": [str(h).strip() for h in mfh if str(h).strip()],
                 "hit_places": _read_hit_places(parsed.get("must_flag_places"), review_ids),
+                "wording_places": _wording_repair.read_places(parsed.get("wording_places"), review_ids),
                 "status": "ok",
                 # Which model was asked for, and which provider and model actually answered (after a fallback, the
                 # fallback's): panelists answered by one model are one reviewer's view in several roles.
@@ -357,6 +360,7 @@ class ReviewStageMixin:
         # present.
         review: dict[str, Any] = {**agg}
         review["hit_places"] = {k: v for r in panel_results for k, v in (r.get("hit_places") or {}).items()}
+        review["wording_places"] = _wording_repair.merge([r.get("wording_places") or [] for r in panel_results])
         review["must_flag_hits"] = _without_reviewer_page_limit_hits(
             review.get("must_flag_hits") or [], self._log,
         )

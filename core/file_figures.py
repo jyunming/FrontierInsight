@@ -112,7 +112,7 @@ def build(choice: dict[str, Any], found: list[Any], protocol: dict[str, Any], wo
             return {}, f"{column} holds a number in {len(values)} of {len(rows)} rows only"
         gaps, asked = gaps + len(rows) - len(values), asked + len(rows)
         panels.append({"ylabel": head, "log": min(values) > 0 and max(values) / min(values) > _LOG_FROM, "lines": drawn})
-    note = "Drawn by FI from the file the study's own analysis wrote."
+    note = "Drawn from the file the study's analysis wrote."
     if held := [c for c in where if c not in (x, by)]:
         note += f" Only the rows with {_files.held_said(rows, held, protocol)}."
     if x in where and len(places) < len({_files._text(r.get(x)) for r in sheet.rows}):

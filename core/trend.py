@@ -82,6 +82,12 @@ def _names(rec: _pv.Records, setting: dict[str, Any], plain: bool = True) -> str
     return ", ".join(f"{rec.label(a) if plain else rec.short(a)} = {v}" for a, v in setting.items())
 
 
+def _mid(rec: _pv.Records, name: str) -> str:
+    """The plan's label of a setting as it stands inside a sentence (``Pump speed``: "pump speed"; ``CO2 share`` stays)."""
+    label = rec.label(name)
+    return label[0].lower() + label[1:] if label[1:2].islower() else label
+
+
 def _in_words(rec: _pv.Records, metric: str) -> str:
     """The plan's label of a result, else its own name as words (``peak_load``: "peak load"), for a sentence of the paper."""
     label = rec.label(metric)
@@ -159,6 +165,7 @@ def _point(rec: _pv.Records, metric: str, where: dict[str, Pick], scope: dict[st
     s = _tt.summary(obs)
     if not s["n"]:
         return None
+    _pv.refuse_held(rec, metric, cells, f"a trend of the mean of {metric}")
     return _Point(x, s["mean"], s["sd"], s["n"], cells)
 
 
@@ -274,7 +281,8 @@ def _direction(rec: _pv.Records, metric: str, axis: str, points: list[_Point], p
     first, last = points[0], points[-1]
     ch = _change(rec, metric, first, last)
     ratio = last.mean / first.mean if first.mean > 0 and last.mean > 0 else None
-    ends = f"from {_pv.sig(first.mean)} at {rec.label(axis)} = {first.x} to {_pv.sig(last.mean)} at {rec.label(axis)} = {last.x}"
+    name = _mid(rec, axis) if prose or subject else rec.label(axis)
+    ends = f"from {_pv.sig(first.mean)} at {name} = {first.x} to {_pv.sig(last.mean)} at {name} = {last.x}"
     if subject:
         ratio_words, shape = _ratio(first.mean, last.mean), _shape(rec, axis, points)
         said = {"rises": "rises", "falls": "falls", "point": "changes",
@@ -284,6 +292,8 @@ def _direction(rec: _pv.Records, metric: str, axis: str, points: list[_Point], p
                 else f"change {_signed(ch)}, 95% interval{ratio_words}{ch.note}{shape}")
         return ch.word, f"{ends} ({subject} {said}: {size})", ratio
     if ch.word == "point":
+        if prose:  # a sentence of the paper: its Run paragraph says how many trials each setting has
+            return "point", f"changes {ends}", ratio
         lead = "changes"
         detail = (f" {ends} (the change is {_pv.sig(ch.diff)}{_ratio(first.mean, last.mean)}); {ch.how}, so there is no 95% "
                   "interval")
@@ -404,7 +414,7 @@ def trend_text(rec: _pv.Records, body: str, prose: bool = False, inside: bool = 
     label_axes = [a for a, p in where.items() if p.kind == "each"]
     unit = f"values of {rec.label(label_axes[0])}" if len(label_axes) == 1 else "settings"
     # One series placed inside a sentence of the writer's: what it is of and at which settings, for its brackets.
-    held = _names(rec, {a: p.value for a, p in where.items() if p.kind == "value"})
+    held = ", ".join(f"{_mid(rec, a)} = {p.value}" for a, p in where.items() if p.kind == "value" and a in rec.varied())
     subject = "" if prose or order or label_axes or not inside else _in_words(rec, metric) + (f" at {held}" if held else "")
     results: list[tuple[dict[str, Any], str, str, float | None]] = []
     skipped: list[dict[str, Any]] = []
@@ -441,6 +451,8 @@ def trend_text(rec: _pv.Records, body: str, prose: bool = False, inside: bool = 
     k = len(results)
     inputs = {"value": metric, "along": axis, "settings": "each" if label_axes else "fixed"}
     fixed = {a: p.value for a, p in where.items() if p.kind == "value"}
+    # A sentence names the settings that set this series apart, not those the whole study ran at one value.
+    apart = {a: v for a, v in fixed.items() if a in rec.varied()}
 
     def at(scope: dict[str, Any]) -> str:
         return _names(rec, {**fixed, **scope})
@@ -464,8 +476,8 @@ def trend_text(rec: _pv.Records, body: str, prose: bool = False, inside: bool = 
         return (f"{rec.label(metric)} over {rec.label(axis)}, pairwise {detail}{left}", order_numbers, inputs)
     ratios = [r[3] for r in results if r[3] is not None]
     if k == 1 and prose and not order:
-        where_words = at(results[0][0])
-        text = f"{_in_words(rec, metric)} {results[0][2]}" + (f", for {where_words.replace(', ', ' and ')}" if where_words else "") + reached[0] + "."
+        where_words = " and ".join(f"{_mid(rec, a)} = {v}" for a, v in {**apart, **results[0][0]}.items())
+        text = f"{_in_words(rec, metric)} {results[0][2]}" + (f", for {where_words}" if where_words else "") + reached[0] + "."
     elif k == 1 and subject and not order:
         text = results[0][2][:-1] + reached[0] + ")"
     elif k == 1:
@@ -491,6 +503,7 @@ def _form_value(rec: _pv.Records, metric: str, form: str, cells: list[dict[str, 
     values = _pv._trials(cells, metric)
     if not values:
         raise _pv._NoNumbers(f"{metric} has no numeric trials at that setting")
+    _pv.refuse_held(rec, metric, cells, f"{_form_name(form, metric)} in a comparison")
     if form == "mean":
         return sum(values) / len(values)
     if form == "rms":

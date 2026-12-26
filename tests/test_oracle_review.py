@@ -89,7 +89,7 @@ def test_the_prompt_is_a_template_with_its_parts_and_a_first_line_no_other_node_
     text = (Path(__file__).resolve().parents[1] / "agents" / "oracle_review.md").read_text(encoding="utf-8")
     model, oracles, partial = orv.prompt_parts(PROTOCOL)
     assert not partial
-    filled = string.Template(text).substitute(topic="t", model=model, oracles=oracles)
+    filled = string.Template(text).substitute(topic="t", model=model, oracles=oracles, ordered="")
     assert "power_conservation" in filled and "E2" in filled
     assert _classify(filled) == "(unknown)", "the fake models of other tests must not mistake it for another step"
 

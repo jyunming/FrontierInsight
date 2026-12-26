@@ -120,6 +120,29 @@ def test_the_harness_tells_a_failure_by_assertion_from_a_test_that_could_not_run
     assert fr.parse_runs("nothing printed", ["a.py"])["a.py"].status == "error"
 
 
+def test_a_failed_assertion_on_a_value_the_test_itself_made_nan_shows_nothing(tmp_path: Path) -> None:
+    """A test compared the code with its own 0/0: every right repair was refused, as no code could pass it."""
+    head = "import numpy as np\nimport spring\n\n"
+    own = "def test_own():\n    want = np.sin(np.zeros(2)) / np.zeros(2)\n    assert np.allclose(spring.quality(2, 3, 2), want), 'differs'\n"
+    wrong = "def test_wrong():\n    assert np.isclose(spring.quality(2, 3, 2), 4), 'wrong by design'\n"
+    runs = _run(tmp_path, {
+        "own.py": head + own,
+        "loaded.py": head + "WANT = np.zeros(1) / np.zeros(1)\n\ndef test_a():\n    assert spring.quality(2, 3, 2) == WANT[0]\n",
+        "wrong.py": head + wrong,
+        "both.py": head + own + "\n" + wrong,
+        "unused.py": head + "def test_a():\n    np.zeros(1) / np.zeros(1)\n    assert spring.quality(2, 3, 2) == 3\n",
+        "unused_wrong.py": head + "def test_a():\n    spare = np.zeros(1) / np.zeros(1)\n    assert spring.quality(2, 3, 2) == 4\n",
+        "too_large.py": head + "def test_a():\n    big = np.exp(np.array([1000.0]))\n    assert spring.quality(2, 3, 2) > big[0]\n",
+        "in_line.py": head + "def test_a():\n    assert np.isclose(spring.quality(2, 3, 2),\n                      np.zeros(1) / np.zeros(1))\n"})
+    for name in ("own.py", "loaded.py", "in_line.py"):
+        assert (runs[name].status, runs[name].kind) == ("error", "own_nan"), runs[name]
+        assert "not a number" in runs[name].detail and "zeros" in runs[name].detail
+    assert runs["wrong.py"].status == "fail" and runs["wrong.py"].kind == "assertion"
+    assert runs["both.py"].status == "fail" and "wrong by design" in runs["both.py"].detail, "another test's own fault hides nothing"
+    assert runs["unused.py"].status == "pass"
+    assert runs["unused_wrong.py"].status == runs["too_large.py"].status == "fail", "the value compared is a number"
+
+
 def test_what_passed_before_must_still_pass_and_a_static_check_may_not_find_more() -> None:
     before = {"equation:E1": "pass", "finding:a": "pass", "finding:b": "fail"}
     assert fr.regressions(before, {"equation:E1": "pass", "finding:a": "fail", "finding:b": "pass"}) == ["finding:a"]
@@ -475,6 +498,24 @@ def test_a_finding_that_names_no_function_may_change_one_function_and_the_functi
     why = fr.outside_scope(NESTED, two, issue)
     assert "may change one existing function" in why and "`level`" in why and "`spread`" in why
     assert fr.put_back_outside(NESTED, two, issue) == (None, why)
+
+
+def test_a_finding_that_names_no_function_may_change_a_function_and_what_flows_into_it() -> None:
+    """A result a run lacks is computed in one function and returned by the one that calls it: the finding's own test asks for
+    both, so a repair that changed both was refused at every try."""
+    old = ("def points(kind):\n    return [1.0, 2.0]\n\n\ndef run(cell):\n    xs = points(cell['kind'])\n    return {'total': sum(xs)}\n\n\n"
+           "def other(cell):\n    return cell['kind']\n")
+    issue = {"function": "", "quantity": "largest"}
+    new = (old.replace("    return [1.0, 2.0]\n", "    return [0.0] if kind == 'centre' else [1.0, 2.0]\n")
+           .replace("{'total': sum(xs)}", "{'total': sum(xs), 'largest': max(xs)}"))
+    assert fr.put_back_outside(old, new, issue) == (new, "")
+    # known positive: a function on no line with the others is still another change
+    wide = new.replace("    return cell['kind']\n", "    return cell['kind'] * 2\n")
+    assert "may change one existing function" in fr.outside_scope(old, wide, issue)
+    assert fr.put_back_outside(old, wide, issue)[0] is None
+    # a call the reply itself adds does not make the other function part of the change
+    joined = wide.replace("'largest': max(xs)", "'largest': max(xs), 'kind': other(cell)")
+    assert "may change one existing function" in fr.outside_scope(old, joined, issue)
 
 
 def test_a_repair_of_a_method_that_alters_another_function_is_rejected_and_one_that_does_not_is_kept(tmp_path: Path) -> None:

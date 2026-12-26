@@ -362,6 +362,10 @@ def _shape(text: str) -> tuple[list[str], list[str]]:
     return [m.group("src") for m in _IMAGE_RE.finditer(text)], _HEADING_RE.findall(text)
 
 
+#: The text before a place where a new sentence begins.
+_AFTER_SENTENCE = re.compile(r"(?:\A|\n|[.!?][\"')\]]*(?:\s*<!--[^>]*-->)*)\s*\Z")
+
+
 def apply_edits(paper: str, end: int, edits: list[Edit], *, one_by_one: bool = False) -> Patched:
     """``paper`` with ``edits`` applied to the text before ``end``, and every
     other character as it was.
@@ -412,7 +416,10 @@ def apply_edits(paper: str, end: int, edits: list[Edit], *, one_by_one: bool = F
         if replace == find:
             ignored += 1
             continue
-        located.append((at, at + len(find), find, replace))
+        stop = at + len(find)
+        if not replace.strip() and region[stop:stop + 1] in (".", "!", "?") and _AFTER_SENTENCE.search(region[:at]):
+            stop += 1  # the sentence goes and its full stop, left out of the text to find, goes with it
+        located.append((at, stop, find, replace))
     if not located:
         raise PatchError("the edits change nothing")
     located.sort()

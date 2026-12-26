@@ -712,6 +712,17 @@ def enforce(protocol: dict[str, Any] | None, *, fi_runs: bool = True,
                 "`expected: 0` and an absolute `tolerance`."
             )
             continue
+        if kind == "convergence_rate" and expected == 0 and tolerance is not None and tolerance > 0 and not relative:
+            # "Doubling the number of terms changes the answer by at most 0.001" is no rate: its number is a change that
+            # should vanish. The check stays as it was ordered, under the kind whose number is a violation; asked for "the
+            # order the method should show", a plan gave up the ordered check for another one.
+            oracle["kind"] = "invariant"
+            out.rewrites.append(
+                f"The check {name!r} was called a convergence rate but expects 0 within {_fmt(tolerance)}: its number is how "
+                "much a result changes when a numerical setting is made finer, not the order of the method. FI reads it as "
+                "a value that must stay the same; its measure, case, expected value and tolerance are as the plan wrote them."
+            )
+            continue
         if kind == "convergence_rate" and expected is not None and expected <= 0:
             out.requests.append(
                 f"The check {name!r} is a convergence rate, so its number is the observed order itself and it expects the "
@@ -983,6 +994,12 @@ def _kept(name: str) -> str:
     return f"{name}_" if keyword.iskeyword(name) and name not in ("True", "False", "None") else name
 
 
+def same_kept(names: Any) -> str:
+    """Two of ``names`` that :func:`_kept` holds as one (``lambda`` and ``lambda_``), as text, else ``""``."""
+    found = {str(n).strip() for n in names}
+    return next((f"`{n}` and `{_kept(n)}`" for n in sorted(found) if _kept(n) != n and _kept(n) in found), "")
+
+
 def _renamed(text: str) -> str:
     return re.sub(r"(?<![A-Za-z0-9_.])([A-Za-z_][A-Za-z_0-9]*)(?![A-Za-z0-9_])",
                   lambda m: _kept(m.group(1)), text)
@@ -1006,8 +1023,12 @@ def _formula_result(oracle: dict[str, Any], fixed: dict[str, float] | None) -> t
         from .numeric_oracle import latex_to_arithmetic
 
         again = latex_to_arithmetic(text, names=True).strip()
-        if again and again != text:
-            held = _renamed(again)
+        held = _renamed(again)
+        used_names = set(re.findall(r"[A-Za-z_][A-Za-z_0-9]*", again))
+        two = same_kept(used_names) or same_kept(n for n in values if _kept(n) in {_kept(u) for u in used_names})
+        if two:
+            return None, f"{two} are one name to FI's calculator: give one of them another name", [], used
+        if again and (again != text or held != text):  # a name Python reserves is no LaTeX, and is held under another name
             held_values = {_kept(k): v for k, v in values.items()}
             second = evaluate(held, held_values, special=True)
             if not second.unreadable:

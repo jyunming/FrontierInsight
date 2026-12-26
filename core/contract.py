@@ -110,6 +110,10 @@ class Result(_Strict):
     exact: bool | None = None
     family: str = ""
     undefined_when: dict[str, Any] = Field(default_factory=dict)
+    #: The limit the study's code returns for a value beyond it (``{"max": 10}``: a value above 10 is returned as 10; ``min``
+    #: for a floor), as the plan's model answered FI's question after the plan: a value equal to it is a bound, never a
+    #: measurement (core/capped_values.py).
+    capped: dict[str, Any] | None = None
     #: What one run returns for it: one ``number`` (the default), a ``curve`` along one name of :attr:`along`, or a ``map``
     #: over two. A name is ``time``, a position (``x``, ``y``, ``z``) in the studied system, or another quantity one run steps
     #: through named in a word or two; never a setting of the plan (FI records a number for each of its values itself).
@@ -558,7 +562,8 @@ def from_design(design: dict[str, Any] | None, *, fi_analysis: bool = False,
                 "known_value": m.get("known_value"), "reference": m.get("reference"), "given": _ident(given),
                 "cluster": m.get("cluster"), "paired": bool(m.get("paired")), "exact": m.get("exact") if isinstance(m.get("exact"), bool) else None,
                 "family": str(m.get("family") or ""),
-                "undefined_when": _mapping(m.get("undefined_when"))}
+                "undefined_when": _mapping(m.get("undefined_when")),
+                "capped": m.get("capped_at") if isinstance(m.get("capped_at"), dict) and not check_capped(rid, m["capped_at"], {}) else None}
         r = _first_valid(Result, {k: v for k, v in data.items() if v is not None}, gaps, f"result `{rid}`")
         if r is not None:
             results.append(r)
@@ -883,6 +888,30 @@ def check_bound(rid: str, bound: Any, design: Any) -> list[str]:
         if (lo is not None and _is_number(ohi) and ohi < lo) or (hi is not None and _is_number(olo) and olo > hi):
             out.append(f"`{rid}`: the plan's own bound on it is {olo if _is_number(olo) else '-inf'} to "
                        f"{ohi if _is_number(ohi) else 'inf'}, which lies outside the physical bound; correct it, or answer null")
+    return out
+
+
+def check_capped(rid: str, capped: Any, design: Any) -> list[str]:
+    """Why the limit an answer states for the result ``rid`` (the value the study's code returns for one beyond it) cannot be
+    used; empty when it can, or when it states none (``None``). It gives ``max`` (a value above it is returned as it) and/or
+    ``min`` (a value below it is returned as it): finite numbers, ``min`` below ``max``. It is held to the plan's
+    own facts about the result: a value the plan says the result takes cannot lie beyond it. Nothing is judged by its words."""
+    if capped is None:
+        return []
+    if not isinstance(capped, dict):
+        return [f"`{rid}`: `capped` must be a mapping with `max` and/or `min`, or null"]
+    lo, hi = capped.get("min"), capped.get("max")
+    if (lo is not None and not _is_number(lo)) or (hi is not None and not _is_number(hi)):
+        return [f"`{rid}`: the limit's `min` and `max` must be finite numbers (or left out for no limit on that side)"]
+    if lo is None and hi is None:
+        return [f"`{rid}`: `capped` gives `max`, `min` or both; answer `capped`: null when the code returns every value as it is"]
+    if lo is not None and hi is not None and lo >= hi:
+        return [f"`{rid}`: the limit's `min` {lo} is not below its `max` {hi}"]
+    out = []
+    if design:
+        for where, v in _known_numbers(design, rid):
+            if (lo is not None and v < lo) or (hi is not None and v > hi):
+                out.append(f"`{rid}`: {where} is {v:g}, beyond the limit the code returns; correct the limit, or answer null")
     return out
 
 

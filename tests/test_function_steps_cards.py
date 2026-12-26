@@ -330,3 +330,14 @@ def test_replay_kinetics_helper_steps_parse_and_produce_specs() -> None:
     assert names.index("first_order_concentration") < names.index("fit_rate")
     assert names.index("activation_energy_from_slope") < names.index("fit_arrhenius")
     assert next(s for s in specs if s.name == "fit_arrhenius").card["untested_by_example"] is True
+
+
+def test_a_step_is_asked_for_whole_arrays_and_not_sent_to_a_one_value_function(tmp_path: Path) -> None:
+    """A step told to call an equation's function and never write the formula again called it once per point, in a Python loop."""
+    specs, _notes = fs.model_functions(OUTLINE, PROTOCOL)
+    filler = _filler(tmp_path, _Model({}), repairs=0, max_calls=9)
+    step = next(s for s in specs if s.name == "mean_quality")
+    assert "compute the same formula here for all of them at once" in filler._step_block(step.card)
+    for name in ("implement_function", "implement_body", "implement"):
+        text = (AGENTS / f"{name}.md").read_text(encoding="utf-8")
+        assert "never with a Python loop that handles one value at a time" in text, name

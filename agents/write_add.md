@@ -6,6 +6,7 @@ A study was commissioned with the points below. A reader of its paper did not fi
 - The points say what was asked for, never what was done or found: never restate a requirement of a point (what a test must give, what must equal what) as if it were part of the study. Write that something was tested, run or found only when RESULTS YOU CAN PLACE, THE STUDY'S TABLES or the draft shows it was.
 - When the record does not hold a part, or the part is there already in other words, add nothing for it: give it under "not_added" with the reason in one short sentence.
 - Never state a pattern (always, every, the lowest, whenever one then the other) unless the tables show it at every setting it covers; read each of those rows first, and name the exception when there is one.
+- A check of the code that the commission ordered is reported by FI itself, by its name, as met, not met, not shown or not run (the Run paragraph and the table of the checks): never write that such a check passed, or that the code was checked against a formula or a limit; the writer's sentence cannot know it.
 - Keep the voice of the paper; never mention these points, FI, the pipeline or a check. Write every formula and symbol in LaTeX math between dollar signs, as the draft does.
 
 THE POINTS

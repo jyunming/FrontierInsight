@@ -634,7 +634,21 @@ def test_the_body_keeps_the_tables_the_model_named_and_the_supplement_takes_the_
     assert [asked_results.title_of(t) for t in more] == ["grid a", "grid b", "grid c", "grid d", "checks"]
     text = asked_results.for_supplement(more)
     assert "**Table S1.** grid a" in text and "**Table S5.** checks" in text and "{n" not in text
-    assert "5 more tables" in asked_results.pointer(5) and asked_results.pointer(0) == ""
+    assert asked_results.pointer(text).endswith("holds, with every value: grid a (Table S1); grid b (Table S2); "
+                                                "grid c (Table S3); grid d (Table S4); checks (Table S5).")
+    assert asked_results.pointer("") == ""
+
+
+def test_the_sentence_that_points_to_the_supplement_names_each_table_without_how_to_read_it():
+    more = asked_results.for_supplement([
+        _t("Drift, step $\\pm$0.5 mm; the columns are Load $a_1$. - is not resolved."),
+        _t("Gain, at Part = main, Load = 1.0. n/a: no value."),
+        _t("Gain, at Part = side."),
+        _t("Shift needed at each load (mm), as the study's own analysis worked it out."),
+        _t("Checks of the code before the study ran, against known answers: the number beside the one expected.")])
+    assert asked_results.pointer(more).split("every value: ")[1] == (
+        "Drift, step $\\pm$0.5 mm (Table S1); Gain (Tables S2, S3); Shift needed at each load (mm) (Table S4); "
+        "Checks of the code before the study ran, against known answers (Table S5).")
 
 
 def test_without_a_choice_the_tables_that_answer_stay_and_a_few_tables_all_stay():

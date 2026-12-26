@@ -59,7 +59,7 @@ MAX_CALLS_IN_QUEST = 24
 #: Pairs the reader judges in one call. A paper with more is read in several calls, so a normal paper is covered whole
 #: within the cap: the cap for a paper is one call per batch plus ``MAX_JUDGE_CALLS - 1`` for the pairs a reply left out
 #: or backed with a passage too short. Each pair brings its own share of its source's text
-#: (``core.engine_base._CITATION_SOURCE_CHARS``), so a call holds about 120,000 characters of sources.
+#: (``core.engine_base._CITATION_SOURCE_CHARS``), so a call holds about 180,000 characters of sources.
 BATCH_PAIRS = 20
 
 #: A sentence that names this many words its source's title, authors and stored text do not, when that text is only a
@@ -117,6 +117,60 @@ def without_citations(text: str, labels: set[str] | frozenset[str] | None) -> st
         return "" if all(lb in labels for lb in labels_in(m.group(1))) else m.group(0)
 
     return re.sub(r"[ \t]+" + CITE_RE.pattern, drop, str(text)).strip()
+
+
+def plan_source_numbers(listed: list[dict[str, str]], paper_sources: list[tuple[str, str, str]],
+                        cited: int | None = None) -> dict[str, str]:
+    """``{plan label: the paper's label}`` for each source the plan lists (``core.plan.listed_sources``): the plan numbered
+    its sources before the paper's list existed, so a plan text's ``[12]`` is the paper's ``[4]`` when the same source is
+    the paper's fourth. ``paper_sources`` are the paper's ``(label, title, doi)``; a source is the same by DOI, else by its
+    whole title. A plan source the paper's References do not list (a number above ``cited``) maps to ``""``: its number
+    is nothing the paper holds."""
+    def squash(text: str) -> str:
+        return re.sub(r"[^a-z0-9]+", "", (text or "").lower())
+
+    out: dict[str, str] = {}
+    for src in listed:
+        label, title, doi = str(src.get("label") or "").upper(), squash(src.get("title") or ""), str(src.get("doi") or "").lower()
+        found = ""
+        for plabel, ptitle, pdoi in paper_sources:
+            same = bool(doi and doi == str(pdoi or "").lower().strip()) or bool(title and (
+                title == squash(ptitle) or len(title) >= 25 and title in squash(ptitle)))
+            if same:
+                found = plabel if not (plabel.isdigit() and cited is not None and int(plabel) > cited) else ""
+                break
+        if label:
+            out[label] = found
+    return out
+
+
+def plan_text_to_paper(text: str, numbers: dict[str, str]) -> str:
+    """``text`` taken from the plan, with the source numbers in its brackets turned into the paper's (``numbers``:
+    :func:`plan_source_numbers`). A bracket counts only when every label in it is a source the plan lists, as in
+    :func:`without_citations`, and is no index (``x[1]``), link or code; one whose source the paper does not list goes, with
+    the space before it, never a number that is another work's. Without ``numbers`` the text is as it was."""
+    if not numbers:
+        return str(text)
+    text = str(text)
+    spans = [(m.start(), m.end()) for m in _NOT_PROSE_RE.finditer(text)]
+
+    out: list[str] = []
+    last = 0
+    turned = -1  # where the last bracket turned ends: one written right after it is a source too, not an index
+    for m in CITE_RE.finditer(text):
+        before = text[m.start() - 1:m.start()] if m.start() else ""
+        labels = labels_in(m.group(1))
+        if (text[m.end():m.end() + 1] == "(" or before.isalnum() or before in ("_", ")") or (before == "]" and m.start() != turned)
+                or any(a <= m.start() < b for a, b in spans) or not all(lb in numbers for lb in labels)):
+            continue
+        mapped = [numbers[lb] for lb in labels if numbers[lb]]
+        start = m.start()
+        if not mapped:  # the paper holds none of its sources: the bracket goes, with the space before it
+            while start > last and text[start - 1] in " \t":
+                start -= 1
+        out += [text[last:start], f"[{_bracket_text(mapped)}]" if mapped else ""]
+        last = turned = m.end()
+    return "".join(out) + text[last:]
 
 
 def references_start(paper: str) -> int:
@@ -680,6 +734,7 @@ _NAMES_ITS_OWN_RE = re.compile(r"[\s*_(\"']*[A-Za-z]+\s+(?:of\s+)?(?=\[)")
 _CANNOT_END = frozenset("""an the of in on at by for to from with without within into onto over under between among against
     toward towards through during about after before as than via per and or but nor if whether that which who whose whom
     is are was were be been being has have had do does did will would can could may might shall should must not""".split())
+_PAIRS = {"neither": "nor", "either": "or", "both": "and"}
 
 
 def cut_off(sentence: str) -> bool:
@@ -722,6 +777,15 @@ def _subject(sentence: str, remove: set[str]) -> tuple[int, int] | None:
     return (start, after) if end > start and re.match(r"[*_]*,?\s+[a-z]", sentence[after:]) else None
 
 
+def _leads_to(sentence: str, start: int, end: int) -> bool:
+    """Whether the word before the bracket at ``start:end`` needs what the bracket names: one that cannot end a clause, or
+    the first word of a pair ("neither [1] nor [2]", "both [1] and [2]")."""
+    before = re.search(r"([A-Za-z]+)\s+$", sentence[:start])
+    word = before.group(1).lower() if before else ""
+    return word in _CANNOT_END or bool(
+        word in _PAIRS and re.match(rf"\s+{_PAIRS[word]}\b", sentence[end:], re.IGNORECASE))
+
+
 def object_dropped(sentence: str, remove: set[str]) -> bool:
     """Whether a bracket that goes whole (every label in ``remove``) stands right after a word that cannot end a clause
     ("a contradiction of [3], because", "the statements in [2] and ..."): the bracket was that word's object, so taking it
@@ -736,8 +800,7 @@ def object_dropped(sentence: str, remove: set[str]) -> bool:
         labels = labels_in(m.group(1))
         if not labels or any(x not in remove for x in labels):
             continue
-        before = re.search(r"([A-Za-z]+)\s+$", sentence[:m.start()])
-        if before and before.group(1).lower() in _CANNOT_END:
+        if _leads_to(sentence, m.start(), m.end()):
             return True
     return False
 
@@ -764,8 +827,7 @@ def standing_in(sentence: str, remove: set[str]) -> str:
         out, last = sentence[:first[0]] + _STAND_IN.capitalize(), first[1]
         lists = [one for one in lists if one[0].start() >= last]
     for one in lists:
-        before = re.search(r"([A-Za-z]+)\s+$", sentence[:one[0].start()])
-        if before and before.group(1).lower() in _CANNOT_END and all(x in remove for m in one for x in labels_in(m.group(1))):
+        if _leads_to(sentence, one[0].start(), one[-1].end()) and all(x in remove for m in one for x in labels_in(m.group(1))):
             out, last = out + sentence[last:one[0].start()] + _STAND_IN, one[-1].end()
     return rewrite_brackets(out + sentence[last:], remove=remove)
 

@@ -2,6 +2,8 @@ A study was commissioned with the points below. Read its paper and say, for each
 
 Split each point into its parts (each quantity, each condition it is asked at, each statement asked for). A part is shown when the paper gives it (a number, a table, a figure of it, or the sentence asked for) or says plainly that it was not done. Do not judge whether a result is right. Be exact: name only a part the point asks for in words, and look in the tables, the captions and the pointers to a supplement before calling it missing. A part that a table of the supplement gives is shown: its tables are listed below the paper, each with its columns.
 
+A check of the code that the commission ordered is reported by FI itself, by its name, as met, not met, not shown or not run: never list the result of such a check as a missing part.
+
 THE POINTS
 $points
 

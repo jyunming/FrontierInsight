@@ -20,6 +20,8 @@ $model
 $oracles
 ```
 
+$ordered
+
 Each kind has one numeric form: an `invariant`, a `symmetry` or a `second_implementation` is measured as the worst violation and expects 0; a `special_case`, a `published_value` or a `convergence_rate` is measured as the quantity itself and expects its known value.
 
 # What to judge, for each check

@@ -35,6 +35,8 @@ import re
 from dataclasses import dataclass
 from typing import Any
 
+from . import not_a_number as _missing
+
 _WARNING_LINE = re.compile(r"(?P<cls>[A-Za-z]*Warning)\s*:\s*(?P<text>.*)$")
 _IGNORED_CLASSES = ("DeprecationWarning", "FutureWarning", "PendingDeprecationWarning", "ResourceWarning", "SyntaxWarning")
 _BENIGN_TEXT = re.compile(r"tight_layout|constrained_layout|font|glyph|matplotlib|cmap|colorbar|legend|no artists|Tight", re.IGNORECASE)
@@ -54,7 +56,7 @@ _IGNORED_ARG = re.compile(
 
 @dataclass(frozen=True)
 class NumericWarning:
-    kind: str  # "runtime", "solver", "ignored_argument", "complex" or "non_finite"
+    kind: str  # "runtime", "solver", "ignored_argument", "complex", "non_finite" or "compared_missing"
     text: str
 
     def describe(self) -> str:
@@ -64,6 +66,7 @@ class NumericWarning:
             "ignored_argument": "an argument had no effect",
             "complex": "an imaginary part was discarded",
             "non_finite": "a result is not finite",
+            _missing.KIND: "the analysis compared a value that is not a number",
         }.get(self.kind, self.kind) + f": {self.text}"
 
 
@@ -178,6 +181,12 @@ def scan(stderr: str, result_json: Any = None, *, limit: int = 8, results: set[s
 REPAIR_FOR = "numeric_warnings"
 
 
+def stands_after_repairs(w: NumericWarning) -> bool:
+    """Whether a warning that the repairs made for it did not remove goes on with a note in the evidence instead of stopping
+    the study: a comparison with a value that is not a number (core/not_a_number.py) is one a study can be written over."""
+    return w.kind == _missing.KIND
+
+
 def repairs_for_warnings(history: Any) -> int:
     """How many repairs in an ``exec_reflect_history`` were made for the run's numeric warnings."""
     return sum(1 for h in history or [] if isinstance(h, dict) and h.get("for") == REPAIR_FOR)
@@ -196,6 +205,7 @@ def directive(found: list[NumericWarning]) -> str:
         "This script ran to the end and printed a RESULT_JSON, but its numerics reported problems, and a paper must not be "
         "written over numbers whose computation warned:\n"
         + "\n".join(f"- {w.describe()}" for w in found)
+        + (f"\n\n{_missing.directive()}" if any(w.kind == _missing.KIND for w in found) else "")
         + "\n\nFind the cause before changing anything, and fix the computation: a solver that did not converge needs a "
         "different method, step or tolerance (and the tolerance arguments must be the ones the function takes: for SciPy's "
         "solve_ivp they are `atol` and `rtol`, not `abs_tol` and `rel_tol`); an argument that had no effect must be the "

@@ -32,6 +32,7 @@ from . import breakdown as _breakdown
 from . import code_review as _code_review
 from . import commission as _commission
 from . import known_values as _known_values
+from . import order_match as _order_match
 from .oracle_challenge import NUMERIC_NODE, numeric_timeout
 from .run_checks import WRITING_RESERVE_S
 
@@ -397,8 +398,11 @@ class PlanStageMixin:
             normalized, contract_notes = await self._ask_contract_parts(normalized)
             repaired_notes += contract_notes
         unchecked: list[str] = []  # the known values the draft has no check for: FI adds one (said in plan.md)
-        if known is not None:  # the checks of the known values: their numbers and sources are FI's, from the commission
-            data = self._commission_data()  # type: ignore[attr-defined]
+        data = self._commission_data() if self._commissioned() else {}  # type: ignore[attr-defined]
+        if known is not None or _commission.ordered(data):
+            # the checks of the known values and of the ordered checks: their numbers are FI's, from the commission
+            normalized, order_notes = await self._match_the_orders(state, normalized, data)
+            repaired_notes += order_notes
             unchecked = _commission.oracle_gaps(data, normalized.get("protocol"))
             normalized = _known_values.fill_checks(normalized, data, _known_values.labels(state.get("literature") or [], data),
                                                    known)
@@ -459,6 +463,52 @@ class PlanStageMixin:
         if ask:
             self._pause_for_plan(no_criteria=no_criteria)
         return {"design_objections": objections} if isinstance(objections, list) else {}
+
+    async def _match_the_orders(self, state: QuestState, design: dict[str, Any],
+                                data: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
+        """``(design, notes)``: the commission's ordered checks (and exact known values) the draft has no check with a measure
+        named for are put to the plan's model all in one call, and once more those whose answer FI could not use
+        (:mod:`core.order_match`): each is one of the plan's own checks under a name of its own (renamed, so no duplicate is left), or gets the case and measure the model gives, or is
+        said not to be judgeable. FI believes only what its numbers show; the rest stays without a measure, which the gate
+        sets aside. No call when every one has its check, and none without a model or a study that runs code. What was asked
+        and answered is kept in ``.fi/order_match.json``; the same orders put to the same plan checks are not asked again: the
+        answers kept are settled on the plan as it is now. Never a stop."""
+        orders = _order_match.wanted(design.get("protocol"), data) if isinstance(design.get("protocol"), dict) else []
+        if not orders or not self._runs_code(state) or self._client is None:
+            return design, []
+        path = self.fi_dir / _order_match.FILE
+        asked = [[kv["name"] for kv in orders], sorted(str(o["name"]) for o in _order_match.own_checks(design["protocol"], data))]
+        given: list[Any] | None = None  # the answers kept for the same orders and the same plan checks (written again, or resumed)
+        try:
+            kept = json.loads(path.read_text(encoding="utf-8"))
+            if kept.get("plan") == asked:
+                given = [a for a in json.loads(kept["answer"]) if isinstance(a, dict)]
+        except (OSError, ValueError, AttributeError, KeyError, TypeError):
+            pass
+
+        async def ask(prompt: str) -> Any:
+            if given is not None:
+                return given.pop(0) if given else None
+            return _parse_json_lenient(await self._chat(prompt, node="plan_contract"), node="plan_contract")
+
+        try:
+            protocol, record, answer = await _order_match.match(design["protocol"], data, ask, self._prompts["plan_orders"])
+        except Exception:  # noqa: BLE001 -- the orders stay as FI wrote them: without a measure, so set aside
+            self._log.warning("[plan] the plan's model could not be asked which of its checks the ordered checks are", exc_info=True)
+            return design, ["The plan's model could not be asked which of its checks are the checks the commission orders; "
+                            "each that has no measure is set aside and the paper says it was not run."]
+        if not answer:
+            return {**design, "protocol": protocol}, _order_match.notes(record)  # no answer could be read: nothing kept, asked again at the next plan
+        try:
+            self.fi_dir.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps({"asked": asked[0], "plan": asked, "answer": answer, "outcome": record},
+                                       indent=1, default=str) + "\n", encoding="utf-8")
+        except OSError as e:
+            self._log.warning("[plan] couldn't write .fi/%s: %r", _order_match.FILE, e)
+        for name, r in record.items():
+            self._log.info("[plan] ordered check %r: %s%s", name, r["outcome"],
+                           f" ({r.get('with') or r.get('why') or ''})" if r.get("with") or r.get("why") else "")
+        return {**design, "protocol": protocol}, _order_match.notes(record)
 
     async def _ask_contract_parts(self, design: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
         """``(design, notes)``: ``design`` with the contract parts the plan's model gave in a form that could be used
@@ -2374,6 +2424,9 @@ class PlanStageMixin:
             elif part == "grid":
                 # a rewritten grid replaces the old division into sub-studies (the answer's own comes next, as its own part)
                 candidate = {**{k: v for k, v in merged.items() if k != "sub_studies"}, part: new_protocol[part]}
+            elif part == "tables":
+                # A result the tables show and the plan lacks comes with them, or no answer to this request could be complete.
+                candidate = {**_asked_tables.with_their_results(merged, new_protocol), part: new_protocol[part]}
             else:
                 candidate = {**merged, part: new_protocol[part]}
             criteria_left_out: list[str] = []
@@ -2443,6 +2496,12 @@ class PlanStageMixin:
                     reasons.append(f"`protocol.{part}` as you wrote it is not complete: {problems}")
                     continue
             merged[part] = fixed[part]
+            if part == "tables" and candidate.get("metrics") != merged.get("metrics"):
+                merged["metrics"] = fixed["metrics"]
+                if "derived" not in fixed:
+                    merged.pop("derived", None)
+                else:
+                    merged["derived"] = fixed["derived"]
             if criteria_left_out:
                 if fixed.get("criteria"):
                     merged["criteria"] = fixed["criteria"]

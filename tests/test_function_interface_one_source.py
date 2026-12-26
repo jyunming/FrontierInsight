@@ -13,7 +13,7 @@ import sys
 from pathlib import Path
 
 from core import code_layout as cl, equation_measure as em, equation_tests as eqt, function_steps as fs
-from core import oracle_check as oc, run_estimate as re_, second_impl as si
+from core import oracle_check as oc, oracle_forms as forms, run_estimate as re_, second_impl as si
 from tests.test_equation_gate import GOOD, OUTLINE, PROTOCOL
 
 OUTLINE_NAMES = {"E1": "frequency", "E2": "quality"}
@@ -244,3 +244,25 @@ def test_a_reserved_word_symbol_is_the_input_with_a_trailing_underscore() -> Non
     assert _rows(wrong)["E1"]["state"] == "unusable" and "the equation as written gives" in _rows(wrong)["E1"]["why"]
     good = {**equation, "example": {"inputs": inputs, "expected_formula": "0.61*lambda_/(sigma*NA)"}}
     assert _rows(good)["E1"]["state"] == "ok" and _rows(good)["E1"]["equation_agrees"] is True
+
+
+def test_an_example_that_names_the_reserved_word_itself_gives_a_name_a_function_can_take() -> None:
+    """The plan wrote the input as `lambda`: the outline then got `def f(*, lambda)`, which no code can define, and the
+    test asked for an argument no function can take."""
+    equation = {"id": "E1", "formula": "y = 0.5*lambda/(k*m)", "role": "generates",
+                "example": {"inputs": {"lambda": 200.0, "k": 0.5, "m": 4.0}, "expected_formula": "0.5*lambda/(k*m)"}}
+    row = _rows(equation)["E1"]
+    assert row["state"] == "ok" and set(row["inputs"]) == {"lambda_", "k", "m"} and abs(row["expected"] - 50.0) < 1e-9
+    outline = {"functions": [{"name": "scale", "implements": "E1", "signature": "def scale(rate, k, m) -> float:"}],
+               "scaffold": "def scale(rate, k, m) -> float:\n    raise NotImplementedError\n"}
+    aligned, _said = fs.align_outline(outline, {"model": {"equations": [equation]}})
+    compile(aligned["scaffold"], "scaffold", "exec")
+    assert "lambda_" in aligned["functions"][0]["signature"]
+    # Known positive: a wrong example written with the reserved word is still refused.
+    wrong = {**equation, "example": {**equation["example"], "expected_formula": "0.8*lambda/(k*m)"}}
+    assert _rows(wrong)["E1"]["state"] == "unusable"
+    # Two inputs that are one name to a function are never merged into one value.
+    both = {**equation, "example": {"inputs": {"lambda": 2.0, "lambda_": 5.0, "k": 1.0, "m": 1.0}, "expected_formula": "0.5*lambda/(k*m)"}}
+    assert _rows(both)["E1"]["state"] == "unusable" and "one name" in _rows(both)["E1"]["why"]
+    value, why = forms.formula_value({"expected_formula": "lambda*2 + lambda_", "case": {"lambda": 3, "lambda_": 10}})
+    assert value is None and "one name" in why

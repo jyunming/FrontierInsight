@@ -95,8 +95,9 @@ the writer gets a word budget. After each draft the review renders it the way
 `paper.pdf` will be and counts its pages. The limit is a guideline: a draft over
 it is never sent back to be written again. Every paper, with or without a
 limit, keeps FI's tables of every setting and its Further reading in a
-supplement, `paper/supplement.md` (one line in the paper points to each),
-without a model call; the References stay. When the body is still a few sentences over (about 400 words or
+supplement, `paper/supplement.md` (one line in the paper points to each); of the
+tables a study is asked for, the paper shows at most five and the supplement the
+others. This is done without a model call; the References stay. When the body is still a few sentences over (about 400 words or
 fewer), the model is asked which sentences of the background and discussion to
 take out, and the engine decides what may go. A paper still over is delivered as
 written, and QUALITY.md says so.

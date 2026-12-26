@@ -177,8 +177,8 @@ def test_the_run_paragraph_names_a_set_aside_check_of_the_plans_own(tmp_path: Pa
     "1 known answer: 1 met" left a declared check out without a word."""
     root = _record(tmp_path / "q", no_numbers={"level after one hour": "the plan gives it no expected value"})
     out = pf.checks_sentences(root)
-    assert out[0] == "Before the main run, FI checked the code against 1 known answer the plan gives: 1 met."
-    assert out[-1] == ("FI set aside 1 other check the plan declares, \"level after one hour\": the plan gives it no "
+    assert out[0] == "Before the main run the code was checked against 1 known answer given in the study's plan: 1 met."
+    assert out[-1] == ("1 other check declared in the plan, \"level after one hour\", was set aside: the plan gives it no "
                        "number to judge by, so it checks nothing in this study.")
     # the known negative: with no check set aside, the paragraph is the count and the checks only
     assert len(pf.checks_sentences(_record(tmp_path / "none"))) == 2
@@ -188,7 +188,7 @@ def test_the_run_paragraph_names_a_set_aside_check_of_the_plans_own(tmp_path: Pa
     record["attempts"][0]["judged"] = []
     (crashed / "needs" / "ORACLE_CHECK.json").write_text(json.dumps(record), encoding="utf-8")
     assert pf.checks_sentences(crashed) == [
-        "FI set aside 1 check the plan declares, \"level after one hour\": the plan gives it no number to judge by, so it "
+        "1 check declared in the plan, \"level after one hour\", was set aside: the plan gives it no number to judge by, so it "
         "checks nothing in this study."], "no other check was judged, so it is not called another one"
 
 
@@ -198,9 +198,9 @@ def test_the_commissions_value_says_its_check_was_set_aside_and_the_judged_check
     (root / "inputs").mkdir()
     commission.staged_path(root).write_text(json.dumps(COMMISSION), encoding="utf-8")
     out = pf.checks_sentences(root)
-    assert out[0] == "Before the main run, FI checked the code against 1 known answer the plan gives: 1 met."
-    # The old row: "FI judged no check under this name", as if the plan had none.
-    assert (f"{DRAIN} (published at least 0.5): FI's check of it names no number FI can judge (the plan gave it no "
+    assert out[0] == "Before the main run the code was checked against 1 known answer given in the study's plan: 1 met."
+    # The old row: "no check was judged under this name", as if the plan had none.
+    assert (f"{DRAIN} (published at least 0.5): its check names no number that can be judged (the plan gave it no "
             "quantity to measure), so it was set aside and not judged") in out[1]
     assert out[2] == "The other check of the code was met as well."
     # named once, in its published value's row: no second sentence for it
@@ -209,4 +209,4 @@ def test_the_commissions_value_says_its_check_was_set_aside_and_the_judged_check
     plain = _record(tmp_path / "plain")
     (plain / "inputs").mkdir()
     commission.staged_path(plain).write_text(json.dumps(COMMISSION), encoding="utf-8")
-    assert "FI judged no check under this name" in pf.checks_sentences(plain)[1]
+    assert "no check was judged under this name" in pf.checks_sentences(plain)[1]

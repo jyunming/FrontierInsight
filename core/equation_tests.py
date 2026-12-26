@@ -50,6 +50,7 @@ says plainly that the core equation is not tested at all (:func:`write_note`), w
 from __future__ import annotations
 
 import json
+import keyword
 import math
 import re
 from pathlib import Path
@@ -269,6 +270,11 @@ def property_check_for(eid: str, protocol: dict[str, Any] | None) -> str:
     return ""
 
 
+#: The keys of a worked example that FI reads; any other key is the plan's own note.
+_EXAMPLE_KEYS = frozenset({"inputs", "expected_formula", "untestable", "method", "tolerance", "tolerance_mode", "random",
+                           "variance_formula"})
+
+
 def example_rows(protocol: dict[str, Any] | None) -> list[dict[str, Any]]:
     """One row per equation that should have a worked example: ``{"id", "formula", "state", "why", "inputs",
     "expected", "rel", "abs", "method", "random", "variance"}``. ``state``: ``ok`` (FI computed the output), ``missing`` (no example),
@@ -301,11 +307,24 @@ def example_rows(protocol: dict[str, Any] | None) -> list[dict[str, Any]]:
                     row["state"] = "unprotected"
             continue
         inputs = example.get("inputs")
-        good = {str(k).strip(): _number(v) for k, v in inputs.items()} if isinstance(inputs, dict) else {}
+        # A name Python reserves (`lambda`) is held as the one a function can take for it (`lambda_`), whatever the plan wrote:
+        # the outline's signature, the test's call and the repair all take the names from here.
+        good = {_forms._kept(str(k).strip()): _number(v) for k, v in inputs.items()} if isinstance(inputs, dict) else {}
         if row["random"]:  # FI supplies the generator and the seed; they are not inputs of the example
             good = {k: v for k, v in good.items() if k not in (*RNG_PARAMS, SEED_PARAM)}
-        if not good or any(v is None or not re.fullmatch(r"[A-Za-z_][A-Za-z_0-9]*", k) for k, v in good.items()):
+        # A value the plan gave for a name of the formula BESIDE `inputs` is part of the example the test cannot call the
+        # function with: the example is incomplete, so the plan is asked (FI never cuts the function's parameters to it).
+        words = set(re.findall(r"[A-Za-z_]\w*\b(?!\s*\()", row["formula"])) - set(found)  # not a function, nor its own output
+        beside = sorted(str(k) for k in example if str(k) not in _EXAMPLE_KEYS and str(k) in words and str(k) not in good)
+        if beside:
+            row.update(state="unusable", why=f"it gives {', '.join(beside)} beside `inputs`; put every value the equation needs in `inputs`")
+            continue
+        if not good or any(v is None or not re.fullmatch(r"[A-Za-z_][A-Za-z_0-9]*", k) or keyword.iskeyword(k)
+                           for k, v in good.items()):
             row.update(state="unusable", why="`inputs` must be a mapping of names (that are valid parameter names) to numbers")
+            continue
+        if clash := _forms.same_kept(inputs):
+            row.update(state="unusable", why=f"its `inputs` {clash} are one name to a function: give one of them another name")
             continue
         formula = example.get("expected_formula")
         if isinstance(formula, dict):  # the plan says the equation has several outputs: one formula for each

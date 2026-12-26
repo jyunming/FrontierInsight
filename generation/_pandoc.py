@@ -110,6 +110,22 @@ TEX_MATH_BACKSLASH = (
 # ``generation/paper.py`` does.
 MATH_SPAN_RE = re.compile(TEX_MATH_BACKSLASH + "|" + TEX_MATH_DOLLARS, re.DOTALL)
 BLANK_LINE_RE = re.compile(r"\n[ \t]*\n")
+# Code, a formula set straight before a digit (``$\pm$1 nm``), or a span pandoc reads itself, whichever comes first.
+_FORMULA_BEFORE_DIGIT_RE = re.compile(
+    r"^```[^\n]*\n.*?^```[ \t]*$|``[^`\n]*?``|`[^`\n]+?`"
+    r"|(?<![\\$])\$(?P<formula>\\[a-zA-Z][^$\n]*?)[ \t]*\$(?=\d)"
+    r"|" + MATH_SPAN_RE.pattern,
+    re.DOTALL | re.MULTILINE,
+)
+
+
+def formulas_before_digits(markdown: str) -> str:
+    r"""``$\pm$1 nm`` as ``$\pm$<!-- -->1 nm``, which prints the same. Pandoc reads a ``$`` before a digit as money (and
+    ``\(\pm\)1`` no better), so the command stood outside math and the LaTeX build stopped there. Only a formula that
+    starts with a command is parted from its digit: ``$5–6 and $7`` is money and stays as typed, like code and every
+    span pandoc reads as math."""
+    return _FORMULA_BEFORE_DIGIT_RE.sub(
+        lambda m: f"${m.group('formula')}$<!-- -->" if m.group("formula") else m.group(0), markdown)
 
 
 def _pypandoc_pandoc() -> str | None:

@@ -1,7 +1,7 @@
 """Stratification-by-factor pipeline tests.
 
 Pin the three-prompt contract that lets the engine surface
-per-stratum findings (per-clip-class, per-method, per-dataset, ...)
+per-stratum findings (per-loaf-shape, per-method, per-dataset, ...)
 instead of collapsing everything into aggregate means:
 
   1. ``implement`` prompt must instruct the experiment script to emit
@@ -39,11 +39,11 @@ def test_implement_prompt_requires_by_factor_stratification() -> None:
         "implement prompt missing the stratify-when-natural-strata "
         "header — without it the LLM defaults to aggregate-only."
     )
-    assert "by_<factor>" in text or "by_clip_class" in text, (
+    assert "by_<factor>" in text or "by_loaf_shape" in text, (
         "implement prompt missing the by_<factor> key convention."
     )
     # Concrete example so the LLM has a template to follow, not just a rule.
-    assert "by_clip_class" in text, (
+    assert "by_loaf_shape" in text, (
         "implement prompt missing the stratified RESULT_JSON example."
     )
     # Single-condition carve-out so the LLM doesn't manufacture
@@ -71,7 +71,7 @@ def test_analyze_prompt_surfaces_per_stratum_findings() -> None:
     )
     # The tag convention is how the writer downstream knows which
     # findings to render as a per-stratum table.
-    assert "by_clip_class:" in text or "[by_" in text, (
+    assert "by_loaf_shape:" in text or "[by_" in text, (
         "analyze prompt missing the tagged-bullet convention "
         "(``[by_<factor>:<stratum>]`` prefix)."
     )

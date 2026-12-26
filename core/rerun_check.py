@@ -841,11 +841,13 @@ def parallel(quest_root: Path | str, protocol: Any, default: int = 1) -> int | N
 
 
 async def _analysis(executor: Any, python: Path | str, code: Path, trials: Path, out: Path, timeout_s: float,
-                    env: dict[str, str] | None, raw: Path | None = None, protocol: Any = None) -> Any:
+                    env: dict[str, str] | None, raw: Path | None = None, protocol: Any = None,
+                    launch: list[str] | None = None) -> Any:
     """The study's analysis (``experiment.py`` of ``code``) on the record of the trials ``trials``, in ``out``; with ``raw``,
     the other files of that folder too (a search's record of the designs it evaluated). FI's value of each result
     ``protocol`` declares largest or smallest is written again from these trials (core/extremes.py), after the copy, so the
-    analysis never reads the delivered run's."""
+    analysis never reads the delivered run's. ``launch``: a script that runs ``code/experiment.py`` in place of python itself
+    (the observer of core/not_a_number.py)."""
     from . import extremes as _extremes
 
     (out / "raw").mkdir(parents=True)
@@ -857,7 +859,7 @@ async def _analysis(executor: Any, python: Path | str, code: Path, trials: Path,
     shutil.copytree(code, out / "code", ignore=_COPY_SKIP)
     env = {**(env or {}), "FI_TRIALS": "raw/trials.json", "FI_RAW_DIR": "raw", "FI_REPLICATE_SEED": "0", "FI_REPLICATE_INDEX": "0"}
     _extremes.provide(env, out, out / "raw" / "trials.json", protocol)
-    return await _run(executor, python, ["code/experiment.py"], out, max(1, int(timeout_s)), env)
+    return await _run(executor, python, [*(launch or []), "code/experiment.py"], out, max(1, int(timeout_s)), env)
 
 
 def _ended(ran: Any, out: Path, names: list[str], timeout_s: float, mode: str, secs: float,

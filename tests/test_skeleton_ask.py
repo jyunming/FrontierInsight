@@ -95,10 +95,10 @@ def _sans_frame(prompt: str) -> str:
 
 @pytest.mark.asyncio
 async def test_with_the_frame_off_the_code_request_is_what_it_was(tmp_path: Path) -> None:
-    """The request hash is that of the commit before this change (6ad6c160), except for the one placeholder line of the setup block, now "(none — no setup questions were asked)" (it said "clarify mode is off"), and the sentence on what a check's call is told it must compute (``oracle_check.CHECK_READS_RULE``; without it the hash is 47b10734...), and the sentence on the reason `"not measured"` for a quantity a trial does not measure (without it the hash is 8451c3eb...), and the rule on a value where the answer switches (without it the hash is 45cb9782...), and the rule that a table the question asks for is a file of its own (without it the hash is ac2364c6...)."""
+    """The request hash is that of the commit before this change (6ad6c160), except for the one placeholder line of the setup block, now "(none — no setup questions were asked)" (it said "clarify mode is off"), and the sentence on what a check's call is told it must compute (``oracle_check.CHECK_READS_RULE``; without it the hash is 47b10734...), and the sentence on the reason `"not measured"` for a quantity a trial does not measure (without it the hash is 8451c3eb...), and the rule on a value where the answer switches (without it the hash is 45cb9782...), and the rule that a table the question asks for is a file of its own (without it the hash is ac2364c6...), and the rule that many values are computed with whole arrays (without it the hash is a8ab8224...), and the rule that a numerical setting is read from the cell (without it the hash is c9f08b18...), and what a missing value is in the record (without it the hash is c58edbec...)."""
     engine, model = await _implement(tmp_path, skeleton_on=False)
     text = model.prompts[0].replace(str(engine.quest_root), "<quest>").replace(str(tmp_path), "<tmp>")
-    assert hashlib.sha256(text.encode("utf-8")).hexdigest() == "a8ab822432bdb9c951e10ce181544484130e8502e395696317a1497ce76e08b9"
+    assert hashlib.sha256(text.encode("utf-8")).hexdigest() == "f83f62e7c0390c7762b39587386b9f1f8208b2010641a4ec739d74aa6989f0af"
 
 
 @pytest.mark.asyncio

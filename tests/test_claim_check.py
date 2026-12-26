@@ -240,6 +240,27 @@ def test_a_sentence_that_cites_its_source_is_left_to_the_citation_check(tmp_path
     assert claims[3]["evidence"] == "the code uses a fixed step"
 
 
+def test_a_claim_over_sentences_that_cite_sources_of_their_own_is_left_to_the_citation_check(tmp_path: Path) -> None:
+    """Before: one claim drawn over two sentences, the first citing [1] and the second [2], named one source and counted as
+    unsupported ("no quote from [1] given"), though the citation check had read both sentences against their own sources and
+    confirmed them; the paper's last line then told its reader that they are not supported."""
+    from core import paper_scope
+    paper = ("# P\n\n## Introduction\n\nDiscrete gradients were proposed decades ago [1]. Plasma echoes were simulated too [2]. "
+             "They are well known.\n")
+    _marked, table = paper_scope.mark(paper)
+    at = {" ".join(p.passage.split())[:8]: i for i, p in table.items() if p.passage}
+    one, two, plain = at["Discrete"], at["Plasma e"], at["They are"]
+    eng = _engine(tmp_path)
+    _set_chat(eng, json.dumps({"claims": [
+        {"claim": "Discrete gradients are old; echoes were simulated", "basis": "citation", "citation_index": 1, "where": [one, two]},
+        {"claim": "Both are old and well known", "basis": "citation", "citation_index": 1, "where": [one, two, plain]},
+        {"claim": "Both are old", "basis": "citation", "citation_index": "W1", "where": [one, two]},
+    ], "summary": ""}))
+    state = {"topic": "t", "paper_md": _paper(tmp_path, paper), "literature": _literature()}
+    claims = asyncio.run(eng._node_claim_check(state))["claim_grounding"]["claims"]  # type: ignore[arg-type]
+    assert [c["basis"] for c in claims] == ["citation", "unsupported", "unsupported"], claims
+
+
 # --- a formula the source and the paper render differently ------------------
 
 # Allen & Lahodny 2012 as FI really stored it, trimmed to the passages that

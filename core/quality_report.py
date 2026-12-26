@@ -1474,6 +1474,14 @@ def _suggestions(q: _Quest, stages: dict[str, dict[str, Any]], outcome: dict[str
             add(_one(m.group(1), 300), "quest_failed.md")
     if outcome["kind"] == "paused" and _is_choice(str(q.pause.get("recommended") or "")):
         add(_one(q.pause["recommended"], 300), ".fi/pause.json")
+    # The paper's "Preliminary result" line says what is wrong with the result, not how to change it: the key is told here.
+    try:
+        marked = "**Preliminary result.**" in (q.root / "paper" / "paper.md").read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        marked = False
+    if marked:
+        add("The paper is marked as a preliminary result because the study was set up to explore, or did not say what its "
+            "result is for: to run it for research, set `result_use: research` in the configuration.", "paper/paper.md")
     # A step that timed out or was limited, again and again.
     errors: dict[tuple[str, str], int] = Counter()
     for r in q.calls:

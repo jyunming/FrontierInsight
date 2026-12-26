@@ -53,6 +53,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable, NamedTuple
 
+from . import capped_values as _capped
 from . import extremes as _extremes
 from . import frame_table as _frame_table
 from . import in_run as _in_run
@@ -159,14 +160,23 @@ def _shift(x: float, scale: float) -> float:
     return float(Decimal(repr(float(x))) * Decimal(repr(float(scale)))) if scale != 1.0 else x
 
 
+#: An exact result that is not a whole number is printed in full up to this many significant digits (0.52817, a share of
+#: counts); one that needs more is a computed real number whose last digits are the machine's, not the study's.
+_EXACT_DIGITS = 6
+
+
 def exact_text(x: float) -> str:
-    """``x`` as the record holds it: an integer-valued number in full, any other as its shortest round-trip digits
-    (``repr``), so a result with no spread is never changed by rounding, not even past 12 digits."""
+    """``x`` as a paper prints a result with no spread: an integer-valued number in full, any other in full when that takes
+    at most ``_EXACT_DIGITS`` significant digits, else at four significant figures like every other value without an
+    interval (sixteen digits in a sentence claim a precision no study has; ``paper/results_by_setting.csv`` keeps them)."""
     if not math.isfinite(x):
         raise _Unfilled("the value is not a finite number")
     if x == int(x):
         return str(int(x))
-    return _clean(repr(float(x)))
+    full = repr(float(x))
+    if len(re.sub(r"e.*", "", full).replace(".", "").strip("-0")) > _EXACT_DIGITS:
+        return _clean(sig(float(x), 4))
+    return _clean(full)
 
 
 def _rounding_changes(x: float) -> bool:
@@ -210,7 +220,7 @@ def _exact_kind(rec: "Records", metric: str, cells: list[dict[str, Any]], values
 def interval_places(value: float, lower: float, upper: float) -> tuple[str, str, str]:
     """``(value, lower, upper)`` all to one decimal place: that of the larger half-width at two significant figures."""
     half = max(value - lower, upper - value, 0.0)
-    if half == 0:
+    if half <= 1e-12 * abs(value):  # none, or only the rounding of the machine's own numbers
         return sig(value, 6), sig(lower, 6), sig(upper, 6)
     place = math.floor(math.log10(half)) - 1
     if math.floor(math.log10(round(half, -place))) - 1 > place:  # 0.0996 rounds up to 0.10
@@ -252,6 +262,14 @@ class Measured:
     #: Of an interval of no width, since every trial gave the same number: the kind the number alone is written as. A
     #: check that compares the interval with another value still reads its (equal) ends.
     same: str = ""
+    #: ``at_least`` / ``at_most`` when a trial's value is the limit the study's code returns for one beyond it (a cap, a
+    #: floor; core/capped_values.py): the number is then a bound of the true value, and ``fmt`` says so in words.
+    bound: str = ""
+
+
+def bound_after(m: Measured) -> str:
+    """The words that stay after a bound's number inside math, where the number stands alone (``fmt`` with ``bare``)."""
+    return f" ({_capped.WORDS[m.bound]} this value)" if m.bound and m.kind not in ("int", "count") else ""
 
 
 def gave_words(gave: tuple[int, int], by: str = "trials") -> str:
@@ -280,6 +298,8 @@ def fmt(m: Measured, form: str = "mean", percent: bool = False, bare: bool = Fal
     (``bare``), the interval's ends (``ci``) and ``pm`` do not."""
     if m.kind == "words":
         return m.words
+    if m.bound and not bare and m.kind not in ("int", "count"):
+        return f"{_capped.WORDS[m.bound]} " + fmt(replace(m, bound=""), form, percent, bare)
     if m.same:
         return fmt(Measured(m.value, m.same), form, percent, bare)
     if m.kind == "int":
@@ -1494,8 +1514,32 @@ def _pooled_settings(rec: Records, cells: list[dict[str, Any]], metric: str) -> 
     return len(per)
 
 
+def _held_spread_reason(metric: str) -> str:
+    """Why a spread is not given of a result some of whose trials are held at the limit the study's code returns."""
+    return (f"some trials of {metric} are at the limit the study's code returns there, so their values are bounds of the true "
+            "ones and their spread is not the spread of the true values; use the value alone")
+
+
+def refuse_held(rec: Records, metric: str, cells: list[dict[str, Any]], what: str) -> None:
+    """Refuse ``what`` (words for a reader) of ``metric`` over ``cells`` when a trial is at the limit the study's code returns
+    for a value beyond it: a mean or a spread of such values is not a value (core/capped_values.py)."""
+    if _capped.of_values(rec.protocol, metric, _trials(cells, metric)):
+        raise _Unfilled(f"{what} is not given: some trials of {metric} are at the limit the study's code returns there, so "
+                        "their values are bounds of the true ones")
+
+
 def _measure(rec: Records, metric: str, form: str, arg: str, where: dict[str, Pick]) -> Measured:
     cells = _matching(rec, where, metric)
+    held = _capped.of_values(rec.protocol, metric, _trials(cells, metric)) if form in ("mean", "mean_ci", "ci", "pm", "sd", "sd_ci", "se") else ""
+    if held and form in ("sd", "sd_ci", "se"):
+        raise _Unfilled(_held_spread_reason(metric))
+    if held:
+        # a trial gave the limit the study's code returns for a value beyond it: the mean is a bound, with no interval
+        if form == "ci":
+            raise _Unfilled(f"{metric} is at the limit the study's code returns there, so it is a bound and has no interval; "
+                            "use the value alone")
+        base = _measure_cells(rec, metric, "mean", arg, cells)
+        return replace(base, bound=held, **({"kind": "plain"} if base.kind == "interval" else {}))
     got = _measure_cells(rec, metric, form, arg, cells)
     if form in ("mean", "mean_ci") and got.kind in ("plain", "interval"):
         got.settings = _pooled_settings(rec, cells, metric)
@@ -1610,12 +1654,23 @@ def _measure_cells(rec: Records, metric: str, form: str, arg: str, cells: list[d
 
 
 def _combine(key: Key, a: Measured, b: float) -> Measured:
+    if a.bound:
+        raise _Unfilled("the value is at the limit the study's code returns there, so it is a bound; a difference or a ratio "
+                        "with it is not a value")
     if key.op == "diff":
         return Measured(a.value - b)
     if b == 0:
         raise _Unfilled("the value it is compared with is 0")
     return Measured(a.value / b - 1 if key.op == "rel_diff" else a.value / b,
                     "plain" if key.op == "rel_diff" else "ratio")
+
+
+def _operand_value(rec: Records, metric: str, where: dict[str, Pick]) -> float:
+    """The mean of ``metric`` that another value is compared with; a bound (a mean held at the study's limit) is no value."""
+    got = _measure(rec, metric, "mean", "", where)
+    if got.bound:
+        raise _Unfilled(f"{metric} is at the limit the study's code returns there, so it is a bound, not a value to compare with")
+    return got.value
 
 
 def _operand(rec: Records, key: Key, where: dict[str, Pick]) -> float:
@@ -1625,9 +1680,13 @@ def _operand(rec: Records, key: Key, where: dict[str, Pick]) -> float:
         assert key.operand_where is not None
         _check_where(rec, key.operand_where, allow_each=False)
         form = key.form
-        return _measure(rec, key.metric, form, key.form_arg, key.operand_where).value
-    form, _, arg = key.operand_form.partition(":")
-    return _measure(rec, key.operand_metric, form, arg, where).value
+        got = _measure(rec, key.metric, form, key.form_arg, key.operand_where)
+    else:
+        form, _, arg = key.operand_form.partition(":")
+        got = _measure(rec, key.operand_metric, form, arg, where)
+    if got.bound:
+        raise _Unfilled("the value it is compared with is at the limit the study's code returns there, so it is a bound, not a value")
+    return got.value
 
 
 def _refuse_mean_over_changing_axis(rec: Records, key: Key) -> None:
@@ -1828,6 +1887,9 @@ def _reduce(rec: Records, key: Key) -> tuple[Measured, str]:
             fixed = {a: (Pick("value", combo[each.index(a)]) if a in each else p) for a, p in key.where.items()}
             cells = _matching(rec, fixed, key.metric)
             ref, ref_kind = _reference(rec, key.metric, cells)
+            if m.bound and not _capped.decides(m.bound, ref_kind, ref, m.value):
+                raise _Unfilled(f"count_where cannot count a setting whose mean is at the limit the study's code returns "
+                                f"({_capped.WORDS[m.bound]} {sig(m.value)}): the limit does not say whether it meets the reference")
             obs, shared = _observations(rec, cells, key.metric)
             s = {**_tt.summary(obs, rec.is_proportion(key.metric)), **_numerical(cells, key.metric)}
             if shared:
@@ -1838,16 +1900,25 @@ def _reduce(rec: Records, key: Key) -> tuple[Measured, str]:
                 lo, hi, _how = _tt.widened(s["mean"], s["mean"] - half, s["mean"] + half, "", s)
             else:
                 lo, hi, _how = _tt.interval(s)
+            if m.bound:
+                lo = hi = m.value  # the limit decides it (checked above): the interval of the held trials adds no doubt
             k += _rbs.comparison(ref_kind, ref, m.value, lo, hi, s["n"]) == key.word
         return Measured(k, "words", words=_number_word(k), note=note), "count"
     if r in ("min", "max"):
-        return Measured((min if r == "min" else max)(xs), kind, note=note), r
+        at = xs.index((min if r == "min" else max)(xs))
+        return Measured(xs[at], kind, note=note, bound=results[at].bound), r
     if r == "max_abs":
-        return Measured(max(abs(x) for x in xs), kind, note=note), r
+        at = xs.index(max(xs, key=abs))
+        side = results[at].bound
+        if side and (side == _capped.AT_LEAST) != (xs[at] >= 0):
+            raise _Unfilled("the largest size is a value held at the limit the study's code returns, on the side that does not "
+                            "bound its size")
+        return Measured(abs(xs[at]), kind, note=note, bound=_capped.AT_LEAST if side else ""), r
     if r == "range":
         if key.word == RANGE_BRIEF and sig(min(xs), 4) == sig(max(xs), 4):
             return Measured(xs[0], kind, note=note), r  # one number as the paper writes it, not "1.000 to 1.000"
-        return Measured(min(xs), kind, parts=[min(xs), max(xs)], note=note), r
+        return Measured(min(xs), kind, parts=[min(xs), max(xs)], note=note,
+                        sides=[results[xs.index(min(xs))].bound, results[xs.index(max(xs))].bound] if any(m.bound for m in results) else []), r
     pick = xs.index(min(xs) if r == "argmin" else max(xs))
     return Measured(xs[pick], "words", words=f"at {_paper_setting_words(settings[pick], rec)}", note=note), r
 
@@ -2131,17 +2202,27 @@ def _versus(rec: Records, key: Key) -> tuple[str, list[float]]:
         try:
             got = _measure(rec, key.metric, _VS_INTERVAL[key.form], key.form_arg, fixed)
             ref = (_reference(rec, key.metric, _matching(rec, fixed, key.metric))[0] if key.operand == "ref"
-                   else _measure(rec, key.operand_metric, "mean", "", fixed).value)
+                   else _operand_value(rec, key.operand_metric, fixed))
             if key.operand == "metric":
                 if _setting_values(_matching(rec, fixed, key.operand_metric), key.operand_metric) is None:
                     raise _Unfilled(f"{key.operand_metric} is measured, not set by the setting, so it has no single value to "
                                     f"compare with")
-            if got.lower is None or got.upper is None:
+            if got.bound:
+                # a mean held at the study's limit has no interval: the limit settles the comparison only where the true
+                # value, beyond the mean, cannot cross back over the reference
+                verdict = ("above" if got.bound == _capped.AT_LEAST and got.value > ref else
+                           "below" if got.bound == _capped.AT_MOST and got.value < ref else "")
+                if not verdict:
+                    raise _Unfilled(f"{key.metric} is at the limit the study's code returns there, so it is {_capped.WORDS[got.bound]} "
+                                    f"{sig(got.value)}, and that does not say how it compares with the reference")
+            elif got.lower is None or got.upper is None:
                 raise _Unfilled("each setting ran once, so there is no interval to compare with")
+            else:
+                verdict = "above" if got.lower > ref else "below" if got.upper < ref else "within"
         except _Unfilled as why:
             raise _Unfilled(f"not computable at {here}: {why}" + _versus_instead(rec, key, str(why))) from None
-        verdicts.append("above" if got.lower > ref else "below" if got.upper < ref else "within")
-        if ref != 0:
+        verdicts.append(verdict)
+        if ref != 0 and not got.bound:
             ratios.append(got.value / ref)
     name = "the plan's reference" if key.operand == "ref" else key.operand_metric
     unit = f"values of {each[0]}" if len(each) == 1 else "settings"
@@ -2538,16 +2619,18 @@ def _resolve(text: str, rec: Records | None, prose: bool = False, typed_stop: bo
                 digits = 3 if measured.kind == "ratio" else 4
                 # a range with an exact end is written at the places that end needs, both ends alike (41 to 52817)
                 exactly = measured.kind == "exact" or (measured.kind == "whole" and any(_rounding_changes(x * scale) for x in measured.parts))
-                out = " to ".join((exact_text(_shift(x, scale)) if exactly and (measured.kind == "exact" or float(_shift(x, scale)).is_integer())
-                                   else sig(x * scale, digits)) + tail
-                                  for x in measured.parts)
+                out = " to ".join((f"{_capped.WORDS[side]} " if side else "") + (
+                                      exact_text(_shift(x, scale)) if exactly and (measured.kind == "exact" or float(_shift(x, scale)).is_integer())
+                                      else sig(x * scale, digits)) + tail
+                                  for x, side in zip(measured.parts, measured.sides or [""] * len(measured.parts)))
             else:
                 out = fmt(measured, key.form, key.percent and measured.kind != "words")
             out += measured.note
             # the bare form (inside math) is the number alone: the design words go after it in the text only
             bare = out if how == "range" and measured.parts else fmt(measured, key.form, key.percent and measured.kind != "words", bare=True)
             out += _design_tail(rec, key)
-            return Value(shown, out, numbers=measured.parts or [measured.value], inputs=_inputs(rec, key), bare=bare)
+            return Value(shown, out, numbers=measured.parts or [measured.value], inputs=_inputs(rec, key), bare=bare,
+                         after="" if how == "range" and measured.parts else bound_after(measured))
         measured = _one(rec, key, key.where)
         if not key.op and not key.reducer and key.form in ("mean", "mean_ci", "ci", "pm"):
             _refuse_mean_over_changing_axis(rec, key)  # after the value, so a refusal that names the cause comes first
@@ -2555,7 +2638,7 @@ def _resolve(text: str, rec: Records | None, prose: bool = False, typed_stop: bo
             measured = _measure(rec, key.metric, "sd_ci", key.form_arg, key.where)
         out = fmt(measured, key.form, key.percent) + measured.note + _design_tail(rec, key)
         return Value(shown, out, numbers=[measured.value] + ([measured.lower, measured.upper] if measured.lower is not None else []),
-                     inputs=_inputs(rec, key), bare=fmt(measured, key.form, key.percent, bare=True))
+                     inputs=_inputs(rec, key), bare=fmt(measured, key.form, key.percent, bare=True), after=bound_after(measured))
     except _Unfilled as why:
         return Value(shown, NOT_RECORDED, Hit(shown, str(why), why.fact))
 
@@ -3328,6 +3411,11 @@ def writer_block(rec: Records | None, asked: list[dict[str, str]] | None = None)
         rules = rules.replace("{{v:coverage:mean_ci @ noise=0.05, n=20}}", "{{v:coverage @ noise=0.05, n=20}}")
         rules += ("\nThis study has one trial in each setting, so no interval exists: place a mean as {{v:<value> @ <where>}}, "
                   "never with :mean_ci, :ci, :pm, :sd, :sd_ci or :se.\n")
+    held = [m for m in rec.metrics() if _capped.limits(rec.protocol, m)]
+    if held:
+        rules += ("\nThe study's code returns a limit for a value beyond it for " + ", ".join(held) + ": a key that fills as \"at least X\" "
+                  "(\"at most X\") is a value held at that limit, so the true value is not X. Write it as a bound, never as a "
+                  "measured value, and keep FI's words with the key.\n")
     wanted = asked_lines(rec, asked or [])
     return rules + "\n" + head + "\n" + _once_per_run_lines(rec) + "\n" + (wanted + "\n" if wanted else "") + sheet(rec, no_interval=no_interval)
 

@@ -158,7 +158,7 @@ def test_the_quantity_kinds_keep_their_form_and_an_old_error_measure_expecting_0
     old = {"name": "rk4 error", "kind": "closed_form", "expected": 0.0, "tolerance": 1e-5, "case": {"dt": 0.1},
            "measure": "error"}
     assert of.enforce({"oracles": [old]}).requests == [] and of.enforce({"oracles": [old]}).rewrites == []
-    assert "observed order itself" in of.enforce({"oracles": [{**old, "kind": "convergence_rate"}]}).requests[0]
+    assert "observed order itself" in of.enforce({"oracles": [{**old, "kind": "convergence_rate", "expected": -1}]}).requests[0]
     assert of.enforce({"oracles": [{**old, "kind": "convergence_rate", "expected": 4.0, "tolerance": 0.2}]}).requests == []
 
 
@@ -782,3 +782,13 @@ def test_the_plan_is_told_a_special_function_may_take_fixed_numbers() -> None:
     from core import engine_base
 
     assert "on numbers alone (never on a name the simulation returns) also ndtr, ndtri" in engine_base._PLAN_DIRECTIVE
+
+
+def test_a_change_that_should_vanish_is_kept_as_ordered_not_turned_into_a_rate() -> None:
+    """"Doubling the number of slices changes the mean temperature by at most 0.001" was declared a convergence rate; the plan
+    was asked for the method's order instead and gave up the ordered check."""
+    check = {"name": "slice doubling", "kind": "convergence_rate", "check": "the change when the slices are doubled",
+             "expected": 0, "tolerance": 0.001, "measure": "doubling_change", "case": {"cup": "thin", "slices": 40}}
+    got = of.enforce({"oracles": [dict(check)]})
+    assert got.requests == [] and len(got.rewrites) == 1
+    assert got.oracles[0] == {**check, "kind": "invariant"}

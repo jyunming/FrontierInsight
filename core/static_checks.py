@@ -21,6 +21,7 @@ import json
 from pathlib import Path
 from typing import Any
 
+from .agent_build import RepairForAgent as _RepairForAgent
 from . import grid_keys as _grid_keys
 from . import independent_check as _independent
 from . import typed_constants as _constants
@@ -125,11 +126,18 @@ class StaticChecksMixin:
                 self._log.warning("[execute] the check %s could not read the code (%r)", name, exc)  # type: ignore[attr-defined]
                 continue
             used = self._static_counter(name, sha)
-            while found and used < REPAIRS:
+            # The coding agent has no round left to make a repair in (its last judgement, or the end of its rounds): a
+            # request now could only end the study, so what stands is handled as it is with the chat writer's code.
+            no_one_to_ask = self._repairs_go_to == "agent" and getattr(self, "_no_agent_round_after", False)  # type: ignore[attr-defined]
+            while found and used < REPAIRS and not no_one_to_ask:
                 used += 1
                 self._log.warning(  # type: ignore[attr-defined]
                     "[execute] %s; asking for it to be repaired (%d of %d)", module.plain_note(found, protocol), used, REPAIRS)
-                await self._repair_static(state, module, found, protocol, design, used)
+                try:
+                    await self._repair_static(state, module, found, protocol, design, used)
+                except _RepairForAgent as asked:  # the code is the agent's: its judge names which check asked
+                    asked.about = asked.about or name
+                    raise
                 files = self._static_files()
                 sha = self._static_fingerprint(files)
                 self._save_static_counter(name, sha, used)

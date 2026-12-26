@@ -9,7 +9,7 @@ from __future__ import annotations
 from . import commission as _commission
 from .engine_base import (  # noqa: F401
     _ANY_HEADING_RE, _REFERENCES_HEADING_LINE_RE, _STATE_TEXT_CHARS,
-    Any, Callable, DEFAULT_PAPER_FORMAT, NON_SCIENTIFIC_PAPER_FORMATS, PRELIMINARY_NOTE, Path, QuestState,
+    Any, Callable, DEFAULT_PAPER_FORMAT, NON_SCIENTIFIC_PAPER_FORMATS, Path, QuestState,
     paper_format_with_old_venue,
     SCIENTIFIC_PAPER_FORMATS, _CITATION_SOURCE_CHARS, _CLAIM_EVIDENCE_CHARS, _CLAIM_FAULTS_TAKEN_OUT,
     _CODE_REEXECUTES, _ModelAnswerProblem, _NO_SIM_WRITE_NOTE, _PAGE_LIMIT_HIT, _PAPER_PROMPT_CHARS, _REFINE_POINT_RE,
@@ -22,12 +22,12 @@ from .engine_base import (  # noqa: F401
     _finalize_paper_sources_numbered, _finalize_with_numbering, _oracle, _oracle_with_reader_flags, _format_clarify, _format_cross_check, _format_evidence_note,
     _format_lit_excerpt, _format_lit_from_state, cited_numbers, _format_review_for_writer,
     _frozen, _further_reading_block, _grounding_after_trim, _has_full_text, _hit_name,
-    _improve, _is_not_a_paper, _is_supplied, _item_content, _labelled_sources, _literature_key, _mark_preliminary, _metric_spec,
+    _improve, _is_not_a_paper, _is_supplied, _item_content, _labelled_sources, _literature_key, _mark_preliminary, _metric_spec, _without_preliminary,
     _objection_key, _one_line, _optim, _optimise, _optimise_refine, _page_limit_note, _paper_basis,
     _paper_basis_change,
     _paper_facts, _paper_figure_count, _paper_for_prompt, _paper_scope, _paper_sections, _paper_values,
     _claim_numbers_shown, _parse_json_lenient, _passage_names_claim, _passage_stands, _phased, _place_figures, _places_as_placeholders, _figure_numbers, _keep_figure_numbers,
-    _number_figures_by_place,
+    _number_figures_by_place, _rooted, _setup_flow, _temperature_for_node, _without_figure_embeds,
     _plan_settings,
     _QUOTE_MIN_CHARS, _quote_in_source, _quote_lookup, _quote_parts,
     _raise_if_required_skills_unusable, _read_figure_records, _read_json_or_none_path, _receipts, _record_claims, _refine,
@@ -51,7 +51,11 @@ from . import quality_pointer as _quality_pointer
 from . import refuted_sentences as _refuted
 from . import quest_title as _quest_title
 from . import supplement as _supplement
+from . import wording_repair as _wording
 from . import worked_out as _worked_out
+from . import written_captions as _written_captions
+
+_CAPTIONS_PER_CALL = 10  # figures shown in one caption call
 
 
 _FURTHER_LABEL = re.compile(r"^\s*[-*]\s*\[(W\d+)\]")
@@ -115,6 +119,10 @@ def _finer_check_notes(quest_root: Path, protocol: dict[str, Any] | None) -> tup
 _CLAIM_NOTES_CHARS = 20_000
 
 
+#: How long FI runs code/ in a clean environment when the study's own run is known not to end within the whole try.
+CLEAN_START_S = 120.0
+
+
 class WriteStageMixin:
     """Methods of :class:`core.engine.Engine`; see the module docstring."""
 
@@ -143,8 +151,10 @@ class WriteStageMixin:
         # Every known-answer check FI judged, the ones that passed too (the claim check is given the same words): a writer
         # told only of the failed ones copied the plan's list and called checks that ran and passed "planned". FI's Run
         # paragraph states each outcome (core/paper_facts.py ``checks_sentences``).
-        judged_note = _oracle.analysis_note(_oracle_with_reader_flags(
-            self.quest_root, _oracle.last_judged(self._oracle_record_read()))).strip()
+        flagged_rows = _oracle_with_reader_flags(self.quest_root, _oracle.last_judged(self._oracle_record_read()))
+        judged_note = _oracle.analysis_note(flagged_rows).strip()
+        if ordered_note := _paper_facts.ordered_note(self.quest_root, flagged_rows or []):  # a check a person ordered, not met
+            evidence_note = f"{evidence_note}\n\n{ordered_note}".strip()
         if judged_note:
             evidence_note = (f"{evidence_note}\n\n{judged_note.replace('[FI NOTE] ', '', 1)}\nFI's Run paragraph (the "
                              "{{run_facts}} block) states each of these checks with its measured number; do not describe "
@@ -363,6 +373,7 @@ class WriteStageMixin:
         label, never a number they do not hold. They list what the paper cites, and after the citation check that
         includes FI's Run paragraph, so a source only that paragraph cites keeps its label there. A quest that is not
         commissioned keeps none."""
+        self._keep_plan_source_numbers(literature, cited=cited)
         if not self._commissioned():
             return
         try:
@@ -374,6 +385,23 @@ class WriteStageMixin:
             _run_facts.record_source_labels(self.quest_root, labels)
         except Exception as e:  # noqa: BLE001 -- without the record the paragraph names no label, never a wrong one
             self._log.warning("[write] the labels of the commission's sources could not be kept (%s: %s)",
+                              type(e).__name__, str(e)[:200])
+
+    def _keep_plan_source_numbers(self, literature: list[Any], *, cited: int | None = None) -> None:
+        """Keep the paper's label for each source the plan lists (``.fi/run_facts.json`` ``plan_sources``), at the same times
+        as :meth:`_keep_source_labels`, so a text taken from the plan has its source numbers turned into the paper's."""
+        try:
+            from . import plan as _plan_module
+
+            try:
+                listed = _plan_module.listed_sources((self.quest_root / "plan.md").read_text(encoding="utf-8"))
+            except OSError:
+                listed = []  # a record of an earlier plan that listed sources must not stay when this one has none
+            paper = [(label, str(meta.get("title") or ""), str(meta.get("doi") or ""))
+                     for label, meta, _item in _labelled_sources(literature, self.config.output.audience)]
+            _run_facts.record_plan_sources(self.quest_root, _cs.plan_source_numbers(listed, paper, cited))
+        except Exception as e:  # noqa: BLE001 -- without the record the plan's text keeps its numbers, as before
+            self._log.warning("[write] the paper's numbers for the plan's sources could not be kept (%s: %s)",
                               type(e).__name__, str(e)[:200])
 
     def _paper_records(self, state: QuestState) -> Any:
@@ -560,6 +588,36 @@ class WriteStageMixin:
             except OSError:
                 pass
 
+    async def _ask_captions(self, markdown: str, state: QuestState) -> None:
+        """The captions of the run's figures that have none yet, by a model that sees the pictures with the draft and FI's
+        records (core/written_captions.py). Never raises: a figure without one keeps the caption FI composes, which is also
+        what a model that cannot read images leaves."""
+        try:
+            from .provider import image_part
+
+            records = state.get("figure_records") or {}
+            sourced = {Path(str(c.get("file") or "")).name for c in state.get("figure_credits") or [] if isinstance(c, dict)}
+            setups = set(_setup_flow.figures(self.quest_root))
+            names = [n for n in _figure_numbers(_rooted(state, self.quest_root)) if n not in setups and n not in sourced]
+            paper = _paper_for_prompt(_without_figure_embeds(markdown)[0], "write", self._log)
+            _written_captions.let_go(self.quest_root, names, paper, records)
+            for _turn in range(2):  # a figure the first answer leaves out is asked for once more
+                left = _written_captions.wanting(self.quest_root, names)
+                for start in range(0, len(left), _CAPTIONS_PER_CALL):
+                    batch = left[start:start + _CAPTIONS_PER_CALL]
+                    block = _written_captions.records_block(records, batch)
+                    content: list[dict[str, Any]] = [{"type": "text", "text": self._prompts["figure_captions"].substitute(
+                        count=len(batch), paper_block=paper, records_block=block)}]
+                    for name in batch:
+                        content.append({"type": "text", "text": f"[{name}]"})
+                        content.append(image_part(_written_captions.picture(self.quest_root, name).read_bytes()))  # type: ignore[union-attr]
+                    reply = await self._chat_messages([{"role": "user", "content": content}], node="write.captions",
+                                                      temperature=_temperature_for_node("write.captions"))
+                    done = _written_captions.keep(self.quest_root, _parse_json_lenient(reply), batch, paper, records)
+                    self._log.info("[write] captions written from the pictures: %d of %d", len(done), len(batch))
+        except Exception as e:  # noqa: BLE001 -- FI's own captions stand
+            self._log.info("[write] the figures keep the captions FI composes (%s: %s)", type(e).__name__, str(e)[:200])
+
     async def _file_figures(self, state: QuestState) -> dict[str, Any]:
         """The state's ``figures`` and ``figure_records`` with the figures FI draws from the study's files
         (core/file_figures.py), drawn when they are not there yet; the state's own when there is none. Never raises: a
@@ -606,10 +664,11 @@ class WriteStageMixin:
                 [*((1 if _asked_results.title_of(t) in answers else 3, t) for t in made), (0, pooled),
                  *((2, t) for t in _file_tables.tables(self.quest_root)), (4, _paper_facts.checks_table(self.quest_root))],
                 _file_tables.for_body(self.quest_root))
-            text = "\n\n".join(t for t in (_asked_results.joined(body), _asked_results.pointer(len(others))) if t)
+            moved = _asked_results.for_supplement(others)
+            text = "\n\n".join(t for t in (_asked_results.joined(body), _asked_results.pointer(moved)) if t)
             if others:
                 more.parent.mkdir(parents=True, exist_ok=True)
-                more.write_text(_asked_results.for_supplement(others) + "\n", encoding="utf-8")
+                more.write_text(moved + "\n", encoding="utf-8")
             else:
                 more.unlink(missing_ok=True)
             _asked_tables.keep(self.quest_root, sorted(shown), not_made)
@@ -864,6 +923,10 @@ class WriteStageMixin:
                     self._log.info("[code] code/ was not tried in a clean environment: the commission's time is used "
                                    "up, and what is left goes to the paper")
                     return
+            # A run known to take longer than this try is stopped whatever it does: the try then shows that the packages
+            # install and the run starts, which a short one shows as well (17 min before each paper of a 46 min study).
+            if (_run_facts.run_seconds(self.quest_root) or 0.0) > limit:
+                limit = min(limit, CLEAN_START_S)
             self._progress(
                 f"Trying code/ in a clean environment (at most {limit / 60:g} min; it does not change the results)"
             )
@@ -1008,11 +1071,12 @@ class WriteStageMixin:
                 ", ".join(f"[{n}]" for n in dropped),
             )
         # The figures are FI's: every figure of the run goes in under the number the writer was given, with the caption
-        # FI writes from its record of what the figure draws, and every image the draft wrote itself is taken out. No
-        # model call; the same on every write, so a rewrite gets the same figures back.
+        # written from its picture once and kept (else the one FI composes from its record of what the figure draws), and
+        # every image the draft wrote itself is taken out; a rewrite gets the same figures back.
+        await self._ask_captions(markdown, state)
         markdown, placed, written = _place_figures(markdown, state, facts=_figure_facts.facts(self.quest_root), root=self.quest_root)
         if placed or written:
-            self._log.info("[write] FI placed %d figure(s) with captions from its records (%s); the draft's own images "
+            self._log.info("[write] FI placed %d figure(s) with their captions (%s); the draft's own images "
                            "taken out: %d", len(placed), ", ".join(placed) or "-", written)
         # FI numbers the figures in the order they now stand, the text's references and the captions with them, and keeps
         # the numbers: the PDF, the slides, the poster, the quality report and the next draft all give a figure this one.
@@ -1024,7 +1088,7 @@ class WriteStageMixin:
                            ", ".join(f"{name} {before.get(name)} -> {k}" for name, k in by_place.items()
                                      if before.get(name) != k))
         markdown = (_mark_preliminary(markdown) if self.config.effective_result_use == "explore"
-                    else markdown.replace("\n" + PRELIMINARY_NOTE + "\n", "\n"))
+                    else _without_preliminary(markdown))
         markdown = _paper_facts.without_marks_note(markdown)  # the note an older FI put under the title
         if _phased.enabled(self.config):
             markdown = _phased.mark_paper(markdown, _phased.load(self.quest_root))
@@ -1459,7 +1523,7 @@ class WriteStageMixin:
 
         try:
             # A citation is still the writer's placeholder here; the reader has its label.
-            cited = _cite_labels.CITE.sub(lambda m: f"[{m.group(1).strip()}]", markdown)
+            cited = _cite_labels.CITE.sub(lambda m: f"[{m.group(1).strip()}]", _cite_labels.unbracketed(markdown))
             seen, _placed, _written = _place_figures(cited, state, facts=_figure_facts.facts(self.quest_root), root=self.quest_root)
             seen = self._render_paper_facts(self._place_blocks(self._mark_best_design(state, seen), state), state)
             unnamed = _asked_points.unnamed_figures(seen)
@@ -1804,9 +1868,10 @@ class WriteStageMixin:
             # A sentence that cites a source is read against that source by the citation check, which runs last
             # (core/citation_support.py). Only a sentence without a citation is looked up here: nothing after this check
             # reads it, so a claim over sentences of both kinds, or one
-            # laid on a source its sentence does not cite, is looked up too. What cites is what that check reads as a citation.
-            read_later = (basis == "citation" and cite_idx is not None and bool(places)
-                          and all(any(str(cite_idx) in s.labels for s in _cs.find_sites(p["passage"])) for p in places))
+            # laid on a source none of its sentences cites, is looked up too. What cites is what that check reads as a
+            # citation. A claim over several citing sentences names one source where each cites its own: each is read there.
+            cited = [{label for s in _cs.find_sites(p["passage"]) for label in s.labels} for p in places]
+            read_later = basis == "citation" and bool(cited) and all(cited) and str(cite_idx) in set().union(*cited)
             if read_later:
                 quote = ""
             # FI's own look-up of a citation: a claim it cannot place in a source's text is unsupported, and its sentence
@@ -1979,10 +2044,13 @@ class WriteStageMixin:
         # standing are recorded (the check's own faults are about the paper as it is delivered).
         paper_now = _rerun_from.in_quest(state.get("paper_md"), self.quest_root) or None
         before_step = Path(paper_now).read_text(encoding="utf-8") if paper_now and Path(paper_now).is_file() else None
+        if out.get("citation_next") == "done":
+            await self._repair_named_wording({**state, **out})  # type: ignore[arg-type]
         out.update(await self._correct_refuted_sentences({**state, **out}))  # type: ignore[arg-type]
         # The reading of the corrected paper finds sentences the reading before it passed over: those are corrected once
-        # too, never one that was already tried. Two rounds, no more.
-        if (first := self._refuted_record()).get("corrected") and first.get("rounds") == 1:
+        # too, with those whose first correction could not stand. Two rounds, no more.
+        first = self._refuted_record()
+        if first.get("rounds") == 1 and (first.get("corrected") or _refuted.failed(first)):
             out.update(await self._correct_refuted_sentences({**state, **out}, after=first))  # type: ignore[arg-type]
         if before_step is not None:
             self._citation_record_follows(before_step, Path(paper_now))  # a paper this step changed is the citation check's too
@@ -2080,7 +2148,8 @@ class WriteStageMixin:
         the evidence. One model call corrects each of them, in every place of the paper that states it, to what the evidence
         shows; the claim check then reads the changed paper once more, and a corrected sentence stays unless that reading
         still finds it unsupported (any fault, wording too): it goes back as it was. ``after`` (the record of the first
-        round) makes this the second and last round: only sentences the first did not try are corrected. A claim whose
+        round) makes this the second and last round: the sentences the first did not try, and those whose first correction could
+        not stand, given again with what was wrong with it. A claim whose
         only problem is a source is the citation check's and is left alone. The paper, its ledgers, the receipts and the
         record of unsupported claims change together: if any call or write fails, every file is put back as it was.
         Returns the claim grounding the paper as delivered has (empty when nothing changed)."""
@@ -2124,10 +2193,12 @@ class WriteStageMixin:
             end = heading.start() if heading else len(keyed)
             tried = {" ".join(str(t).split()) for p in (after or {}).get("places") or [] if isinstance(p, dict)
                      for t in (p.get("before"), p.get("proposed")) if t}
-            places = _refuted.plan(keyed, end, claims, _same_statement, tried)
+            before = _refuted.failed(after)
+            places = _refuted.plan(keyed, end, claims, _same_statement, tried, before)
             if not places:
                 return {}
             heads = _refuted.headings(keyed, end, len(places))
+            near = _refuted.neighbours(keyed, end, places, len(places) + len(heads) + 1)
             try:
                 tables = _results_by_setting.claim_note(self.quest_root, self._protocol_block(state), self._judged_checks())
             except Exception as e:  # noqa: BLE001 -- evidence FI cannot read is left out, never a reason to stop
@@ -2136,7 +2207,8 @@ class WriteStageMixin:
                 tables = ""
             prompt = self._prompts["write_correct"].substitute(
                 topic=state.get("topic") or self.config.topic,
-                claims_block=_refuted.claims_block(claims, places), passages_block=_refuted.passages_block([*places, *heads]),
+                claims_block=_refuted.claims_block(claims, places, before),
+                passages_block=_refuted.passages_block([*sorted([*places, *near], key=lambda p: p.start), *heads]),
                 evidence_block=(tables.strip()[:20000] or "(none)"))
             self._log.info("[claim_check] correcting %d sentence(s) the study's results contradict, in %d place(s)",
                            len(claims), len(places))
@@ -2152,7 +2224,7 @@ class WriteStageMixin:
                                   "(%s: %s); the paper is delivered as it was", type(e).__name__, str(e)[:200])
                 return {}
             numbers = self._untraced_numbers(state)
-            by_id = {p.id: p for p in places}
+            by_id = {p.id: p for p in [*places, *near]}
             changed: dict[int, str] = {}
             invalid: set[int] = set()
             # What became of every place, kept in the record (``.fi/refuted_sentences.json``) beside the totals.
@@ -2175,18 +2247,26 @@ class WriteStageMixin:
                 as_given, new = new, " ".join(new.split())
                 if p is None or new == " ".join(p.text.split()):
                     continue
+                outcome.setdefault(p.id, {"before": p.text, "proposed": "", "outcome": "", "second_reading": ""})
                 outcome[p.id]["proposed"] = new
                 problem = _refuted.replacement_problem(p.text, as_given, numbers) \
                     or ("" if keyed[:end].count(p.text) == 1 else "the passage stands twice in the paper")
-                if problem:
+                if problem and p.beside:
+                    outcome[p.id]["outcome"] = f"not used: {problem}"  # a neighbour that cannot be corrected stays as it is
+                    self._log.info("[claim_check] a correction was not used: %s (%s)", problem, p.text[:80])
+                elif problem:
                     invalid.add(p.id)
-                    outcome[p.id]["outcome"] = f"not used: {problem}"
+                    outcome[p.id].update(outcome=f"not used: {problem}", why=problem)
                     self._log.info("[claim_check] a correction was not used: %s (%s)", problem, p.text[:80])
                 else:
                     changed[p.id] = new
-            kept = set(changed) - _refuted.spread(places, invalid, set(changed))
+            kept = set(changed) - _refuted.spread(places, invalid, {i for i in changed if not by_id[i].beside})
+            # A neighbour is corrected only together with a place it stands beside.
+            kept -= {i for i in kept if by_id[i].beside and not set(by_id[i].beside) & kept}
             for i in set(changed) - kept:
                 outcome[i]["outcome"] = "not used: another place of the same statement could not be corrected"
+                if not by_id[i].beside:
+                    outcome[i]["why"] = "another passage of the same statement could not be corrected"
             if not kept:
                 self._refuted_record_write(sha, sha, corrected=0, put_back=0, places=list(outcome.values()), after=after)
                 self._log.info("[claim_check] 0 passage(s) corrected, 0 put back: the paper stays as it was")
@@ -2212,11 +2292,14 @@ class WriteStageMixin:
             for i in kept:  # the second reading's verdict on each corrected passage, whatever is done with it
                 outcome[i]["second_reading"] = _refuted.flagged_in(second.get("claims") or [], changed[i], _same_statement)
             flagged = {i for i in kept if outcome[i]["second_reading"]}
-            put_back = _refuted.spread(places, flagged, kept) & kept
+            put_back = _refuted.spread([*places, *near], flagged, kept) & kept
             final = kept - put_back
             for i in kept:
                 outcome[i]["outcome"] = ("put back as it was (the second reading still found it unsupported)"
                                          if i in put_back else "corrected")
+                if i in put_back and not by_id[i].beside:
+                    outcome[i]["why"] = _refuted.why_flagged(second.get("claims") or [], changed[i], _same_statement) \
+                        or "another passage of the same statement could not stand"
             out: dict[str, Any] = {"claim_grounding": second, "claim_check_failed": ""}
             final_text = corrected_text
             if put_back and not final:
@@ -2261,6 +2344,96 @@ class WriteStageMixin:
             self._log.warning("[claim_check] the sentences the results contradict could not be corrected (%s: %s); every "
                               "file was put back as it was", type(e).__name__, str(e)[:200])
             return {}
+
+    async def _repair_named_wording(self, state: QuestState) -> None:
+        """The sentences the last review cited by FI's id as unreadable as written (``review["wording_places"]``: words doubled
+        or out of order, a broken formula, a sentence that contradicts itself) are written again, once, in one model call.
+        This is outside ``engine.max_iterations``: a review that names only wording asks for no round. A repaired sentence
+        keeps every number, ``{{...}}`` key and citation the sentence had and adds none (core/wording_repair.py); one that
+        does not is left as it was, and so is every other character of the paper. The claim check's and the citation
+        check's receipts move to the paper with the repaired sentences (they add no claim). Best-effort: a call that fails
+        or a reply that cannot be used leaves the paper as it is."""
+        review = state.get("review") or {}
+        named = [p for p in review.get("wording_places") or [] if isinstance(p, dict) and str(p.get("passage") or "").strip()]
+        paper_path = _rerun_from.in_quest(state.get("paper_md"), self.quest_root)
+        if not named or not paper_path or not Path(paper_path).is_file():
+            return
+        path = Path(paper_path)
+        try:
+            raw = path.read_bytes()
+            text = raw.decode("utf-8").replace("\r\n", "\n")
+        except (OSError, UnicodeDecodeError):
+            return
+        crlf = b"\r\n" in raw
+        keyed = _paper_facts.to_placeholders(text)
+        heading = _SOURCE_LIST_HEADING_RE.search(keyed)
+        end = heading.start() if heading else len(keyed)
+        found: dict[str, tuple[int, int, str, str]] = {}  # id -> (start, stop, paragraph, the reviewer's words)
+        for p in named:
+            at = _wording.locate(keyed, end, _paper_facts.to_placeholders(str(p["passage"])))
+            if at is None:
+                self._log.info("[review] the sentence %s the review named as unreadable is not in the paper exactly once; "
+                               "it is left as it is", p.get("id"))
+                continue
+            found[str(p["id"])] = (*at, str(p.get("fault") or ""))
+        if not found:
+            return
+        prompt = self._prompts["write_wording"].substitute(
+            topic=state.get("topic") or self.config.topic,
+            passages_block=_wording.passages_block(
+                [(i, f, keyed[s:e], para) for i, (s, e, para, f) in found.items()]))
+        self._log.info("[review] writing again %d sentence(s) the last review named as unreadable", len(found))
+        try:
+            given = _wording.parse_reply(await self._chat(prompt, node="write.wording"))
+        except paper_patch.PatchError as e:
+            self._log.warning("[review] the repaired sentences could not be used (%s); the paper is delivered as it was", e)
+            return
+        except Exception as e:  # noqa: BLE001 -- the paper is already written; this step only improves it
+            self._log.warning("[review] the call that writes the unreadable sentences again failed (%s: %s); the paper "
+                              "is delivered as it was", type(e).__name__, str(e)[:200])
+            return
+        edits: list[paper_patch.Edit] = []
+        for ident, new in given.items():
+            if ident not in found:
+                continue
+            old = keyed[found[ident][0]:found[ident][1]]
+            why = _wording.problem(old, new)
+            if why:
+                self._log.info("[review] a repaired sentence was not used: %s (%s)", why, old[:80])
+            else:
+                edits.append(paper_patch.Edit(old, new))
+        if not edits:
+            self._log.info("[review] 0 of %d sentence(s) the review named as unreadable were written again", len(found))
+            return
+        snapshot = self._snapshot_files(path)
+        try:
+            new_text = None
+            if not any("{{" in e.find or "{{" in e.replace for e in edits):
+                # A sentence without a value key is in the paper as it stands: the edit goes in there directly, so every
+                # character outside it stays as it was (nothing of FI's own blocks is written again).
+                at = _SOURCE_LIST_HEADING_RE.search(text)
+                try:
+                    new_text = paper_patch.apply_edits(text, at.start() if at else len(text), edits).text
+                except paper_patch.PatchError:
+                    new_text = None
+            if new_text is None:
+                new_text = self._render_paper_facts(paper_patch.apply_edits(keyed, end, edits).text, state)
+            new_bytes = (new_text.replace("\n", "\r\n") if crlf else new_text).encode("utf-8")
+            path.write_bytes(new_bytes)
+            for check in ("claim_check", "citation_check"):
+                _receipts.carry_over(self.quest_root, check, "paper", raw, new_bytes,
+                                     "FI wrote sentences the review named as unreadable again, with the same numbers and "
+                                     "citations")
+        except BaseException as e:  # noqa: BLE001 -- nothing is changed unless every part could be made
+            self._restore_files(snapshot)
+            if not isinstance(e, Exception):
+                raise
+            self._log.warning("[review] the repaired sentences could not be put into the paper (%s: %s); it was put back "
+                              "as it was", type(e).__name__, str(e)[:200])
+            return
+        _disclosure.note_wording_repair(self.quest_root, named=len(named), repaired=len(edits))
+        self._log.info("[review] %d of %d sentence(s) the review named as unreadable were written again, with the same "
+                       "numbers and citations", len(edits), len(named))
 
     def _citation_record_follows(self, checked: str, path: Path) -> None:
         """The citation check's record names the paper it left (``final_sha``), so a pass over that same paper (a resume)

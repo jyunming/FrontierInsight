@@ -74,6 +74,65 @@ def _given(kv: dict[str, Any]) -> str:
     return stated(float(kv["value"]), float(kv["tolerance"]), bound) if bound else f"{kv['value']} with tolerance {kv['tolerance']}"
 
 
+ORDERED_KEY = "checks"  # the commission's checks of the code that a person orders (beside ``known_values``)
+
+
+def _ordered_problems(item: Any, who: str, taken: set[str]) -> list[str]:
+    """What is wrong with one ordered check ``item`` (``who``: how the sentences name it; ``taken``: the names already
+    used, folded, which this one is added to)."""
+    if not isinstance(item, dict):
+        return [f"{who} is not a set of named keys"]
+    out: list[str] = []
+    name = " ".join(item["name"].split()) if isinstance(item.get("name"), str) else ""
+    if not name:
+        out.append(f"{who} has no `name`")
+    else:
+        who = f"the check {name!r}"
+        if name.lower() in taken:
+            out.append(f"the name {name!r} is used twice (by two checks, or by a check and a known value)")
+        taken.add(name.lower())
+    if not _text(item.get("case")):
+        out.append(f"{who} has no `case` (the situation it is judged at: which form, which parameter values)")
+    if "cases" in item and not (isinstance(item["cases"], list) and item["cases"] and all(_text(c) for c in item["cases"])):
+        out.append(f"the `cases` of {who} is not a list of settings in words (leave it out when `case` is the only one)")
+    if "expected" not in item:
+        out.append(f"the commission has no `expected` for {who}")
+    elif not _number(item["expected"]):
+        out.append(f"the `expected` of {who} is not a number")
+    if "tolerance" not in item:
+        out.append(f"the commission has no `tolerance` for {who}")
+    elif not _number(item["tolerance"]) or item["tolerance"] <= 0:
+        out.append(f"the `tolerance` of {who} is not a number above 0")
+    if not _text(item.get("why")):
+        out.append(f"{who} has no `why` (the formula or source its expected value follows from, in one line)")
+    return out
+
+
+def ordered(data: dict[str, Any]) -> list[dict[str, Any]]:
+    """The checks the commission orders (``checks``), each in the shape of a known value, so the code that holds the plan to a
+    known value holds it to these: ``name``, ``value`` (its ``expected``), ``tolerance``, ``case`` (its ``case`` and each of
+    its ``cases`` in words), ``passage`` (its ``why``) and ``ordered: True``; it has no ``source``. Only a well formed one
+    (:func:`form_problems` refuses the others at the door)."""
+    out: list[dict[str, Any]] = []
+    items = data.get(ORDERED_KEY) if isinstance(data, dict) else None
+    taken = {" ".join(str(kv.get("name") or "").split()).lower() for kv in data.get("known_values") or [] if isinstance(kv, dict)}
+    for item in items if isinstance(items, list) else []:
+        if _ordered_problems(item, "", taken):  # (a name used twice is refused at the door; a hand-edited file keeps the first)
+            continue
+        case = " ".join(str(item["case"]).split())
+        if more := [" ".join(str(c).split()) for c in item.get("cases") or []]:
+            case += "; at each of these settings: " + "; ".join(more)
+        out.append({"name": " ".join(str(item["name"]).split()), "value": item["expected"], "tolerance": item["tolerance"],
+                    "case": case, "settings": 1 + len(more), "passage": " ".join(str(item["why"]).split()), "ordered": True})
+    return out
+
+
+def pinned(data: dict[str, Any]) -> list[dict[str, Any]]:
+    """Every value the plan's checks are held to by name: the commission's known values, then its ordered checks."""
+    known = [kv for kv in data.get("known_values") or [] if isinstance(kv, dict)] if isinstance(data, dict) else []
+    return known + ordered(data)
+
+
 def number_value(m: re.Match[str]) -> float | None:
     """The number a match of :data:`_NUMBER` writes, with its sign; ``None`` for one whose exponent no float holds
     (it is no value of a commission)."""
@@ -239,6 +298,14 @@ def form_problems(data: dict[str, Any]) -> list[str]:
     for i, src in enumerate(others or []):
         out += (_source_form(src, f"source {i + 1}") if isinstance(src, dict)
                 else [f"source {i + 1} is not a set of named keys"])
+    ordered_items = data.get(ORDERED_KEY)
+    if ordered_items is not None and not isinstance(ordered_items, list):
+        out.append("`checks` is not a list (each with a `name`, `case`, `expected`, `tolerance` and `why`; leave it out when "
+                   "you order none)")
+    else:
+        taken = {" ".join(str(kv.get("name") or "").split()).lower() for kv in known if isinstance(kv, dict)}
+        for i, item in enumerate(ordered_items or []):
+            out += _ordered_problems(item, f"check {i + 1}", taken)
     for key in ("success", "failure"):
         items = data.get(key)
         if not isinstance(items, list) or not items:
@@ -339,9 +406,14 @@ def shown_at_the_end(data: dict[str, Any]) -> list[str]:
     also holds the values the results are checked against, and code is never written to those: every number that the question,
     the scope and the known values' settings do not give is left out, and so is every known value; an item that is mostly
     such numbers is not shown (the plan's checks tell the code what to measure for it)."""
-    cases = [kv for kv in data.get("known_values") or [] if isinstance(kv, dict)]
+    from core import known_values
+
+    # An ordered check's expected value hides only when a number can be told from a computed one (not 0 or 1: an identity
+    # expects 0, and a 0 hidden from every item would hide the rest of the commission's words).
+    cases = pinned(data)
     given = " ".join([str(data.get("question") or ""), str(data.get("scope") or ""), *(str(kv.get("case") or "") for kv in cases)])
-    answers = {round(abs(float(n)) * by, 12) for kv in cases for n in _ANY_NUMBER.findall(str(kv.get("value"))) for by in (1, 100)}
+    secret = [kv for kv in cases if not kv.get("ordered") or known_values.decisive(kv["value"])]
+    answers = {round(abs(float(n)) * by, 12) for kv in secret for n in _ANY_NUMBER.findall(str(kv.get("value"))) for by in (1, 100)}
     known = {abs(float(n)) for n in _ANY_NUMBER.findall(given)} | set(range(10))  # "part 2", "at most 6"
 
     def stays(number: str) -> bool:
@@ -367,7 +439,7 @@ def study_text(data: dict[str, Any], scrub: Any = None) -> str:
     scope = str(data.get("scope") or "").strip()
     lines = ["The study's scope, as the person fixed it (its settings, its measures and their definitions hold for the code, "
              "also where the plan leaves one out):", scrub(scope) if callable(scrub) else scope]
-    known = [kv for kv in data.get("known_values") or [] if isinstance(kv, dict) and str(kv.get("case") or "").strip()]
+    known = [kv for kv in pinned(data) if str(kv.get("case") or "").strip()]
     if known:
         lines += ["", "The settings of the numbers FI checks the code against (FI keeps the numbers themselves):",
                   *(f"- {kv.get('name')}: {' '.join(str(kv['case']).split())}" for kv in known)]
@@ -600,6 +672,12 @@ def prompt_block(data: dict[str, Any], labels: dict[str, str]) -> str:
                  "the quantity itself, and a criterion on this check uses its `error`)" if bound else "")
         lines.append(f"- name {kv['name']!r}: {_given(kv)}{limit}, for "
                      f"{kv['case']}; stated in {where} ({kv['source']['title']}): \"{kv['passage']}\"")
+    if orders := ordered(data):
+        lines.append("Ordered checks. A person ordered these checks of the code, and each must pass before any result is "
+                     "reported. Give each one a check in `protocol.oracles` with this exact `name`, the study's `case` "
+                     "(at every setting named) and its `measure`; FI writes its kind, expected value, tolerance and "
+                     "reason from the commission. Stronger checks may be added; none of these may be left out or loosened:")
+        lines += [f"- name {kv['name']!r}: {_given(kv)}, for {kv['case']}; it follows from: {kv['passage']}" for kv in orders]
     of_known = {str(kv["source"]["file"]) for kv in known}
     if others := {raw: src for raw, src in sources_of(data).items() if raw not in of_known}:
         lines.append("Other sources the commission gives, with no known value to check (use and cite them where the study "
@@ -636,11 +714,13 @@ def oracle_gaps(data: dict[str, Any], protocol: Any) -> list[str]:
     _kept, left_out = known_values.limit_criteria(criteria, data) if isinstance(criteria, list) else ([], [])
     return [f"The criterion {name!r} sets a bar on the value of a check of a commission's limit, whose number is how "
             "far the quantity falls beyond the limit, so FI left it out" for name in left_out] + [
-            f"The commission's known value {kv['name']!r} ({_given(kv)}) has no check "
+            f"The commission's {'ordered check' if kv.get('ordered') else 'known value'} {kv['name']!r} ({_given(kv)}) has no check "
             f"in this plan's draft: no entry of `protocol.oracles` is named {kv['name']!r}"
-            + (", so FI added one from the commission (its number, tolerance and source; the plan gives it no case or "
-               "measure)." if isinstance(protocol, dict) else ".")
-            for kv in data.get("known_values") or [] if fold(kv.get("name")) not in have]
+            + (", so FI added one from the commission "
+               + ("(its reason; the plan gives it no case or measure, so it has no number FI can judge it by: it is set aside "
+                  "and the paper says it was not run)." if kv.get("ordered") else
+                  "(its number, tolerance and source; the plan gives it no case or measure).") if isinstance(protocol, dict) else ".")
+            for kv in pinned(data) if fold(kv.get("name")) not in have]
 
 
 def too_long_problem(fit: dict[str, Any] | None, said: str) -> str:
@@ -673,7 +753,7 @@ def mismatch_reason(oracle: dict[str, Any], data: dict[str, Any]) -> str:
     def fold(name: Any) -> str:
         return re.sub(r"\s+", " ", str(name or "")).strip().lower()
 
-    given = {fold(kv.get("name")) for kv in data.get("known_values") or [] if isinstance(kv, dict)}
+    given = {fold(kv.get("name")) for kv in pinned(data)}
     return ("known_value_mismatch" if oracle_check.kind_of(oracle) == "published_value" or fold(oracle.get("name")) in given
             else "plan_contradicts_sources")
 
@@ -744,6 +824,17 @@ known_values: []
 
 # true when no value is known yet (the results then have no outside value to agree with).
 no_known_values: false
+
+# Checks of the code that must pass before any result is reported, each with the number it must give (a formula, a limit,
+# an identity). FI keeps them in the plan as they are written here: none is left out or loosened. Optional; one block per
+# check (remove the leading "# "):
+# checks:
+# - name: ""          # a short name for the check
+#   case: ""          # the situation it is judged at: which form, which parameter values
+#   cases: []         # only when it must hold at several settings: each one in words
+#   expected: 0.0     # the number the code must give
+#   tolerance: 0.0    # how far from it still passes (above 0)
+#   why: ""           # the formula or source the number follows from, one line
 
 # Other papers the study should read and may cite, with no value to check against: FI searches for none itself.
 # One block per paper (remove the leading "# "); doi, authors and year as above:

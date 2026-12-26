@@ -119,7 +119,7 @@ Run `fi new` for a commission and a config to fill in, or copy `examples/integra
 Minimum viable config:
 
 ```yaml
-commission: my_commission.yaml   # the question, scope, limits and known values (`fi new` writes one)
+commission: my_commission.yaml   # the question, scope, limits, known values and any checks the code must pass (`fi new` writes one)
 
 title: my-quest
 

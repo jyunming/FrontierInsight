@@ -854,7 +854,7 @@ def test_a_check_that_did_not_run_for_another_or_no_reason_says_no_reason(tmp_pa
 def test_fis_sentence_when_every_headline_result_was_converged(tmp_path: Path) -> None:
     root, p = _shapes(tmp_path)["converged"]
     assert rc._run_sentence(root, p) == (
-        "FI ran 8 of the study's settings again with finer values of the numerical setting `step_mm`. At the settings "
+        "Of the study's settings, 8 were run again with finer values of the numerical setting `step_mm`. At the settings "
         "run again, the numerical error of every headline result was within the tolerance; the largest was 1.2% of that result's range over the study "
         "(tolerance 5%).")
 
@@ -862,7 +862,7 @@ def test_fis_sentence_when_every_headline_result_was_converged(tmp_path: Path) -
 def test_fis_sentence_when_a_result_was_not_converged_and_settings_did_not_run(tmp_path: Path) -> None:
     root, p = _shapes(tmp_path)["ran"]
     assert rc._run_sentence(root, p) == (
-        "FI ran 5 of the study's settings again with finer values of the numerical setting `step_mm`. Not every "
+        "Of the study's settings, 5 were run again with finer values of the numerical setting `step_mm`. Not every "
         "headline result was shown converged. With finer values of `step_mm`, `width` was not converged at 1 of the 5 "
         "settings run again. With finer values of `step_mm`, 2 of the 7 settings chosen could not be run again (recorded "
         "reason: did not finish in time).")
@@ -911,7 +911,7 @@ def test_two_numerical_settings_run_at_different_counts_are_each_counted(tmp_pat
         "tol": _setting([_OK], verdict="converged")}}
     root = _quest(tmp_path, _TWO, record)
     assert rc._run_sentence(root, _TWO) == (
-        "FI ran the study's settings again with finer values of one numerical setting at a time (5 settings for "
+        "The study's settings were run again with finer values of one numerical setting at a time (5 settings for "
         "`step_mm`, 8 for `tol`). Not every headline result was shown converged. With finer values of `step_mm`, `width` "
         "could not be shown converged at 1 of the 5 settings run again (a number was missing at one level or more). "
         "With finer values of `step_mm`, 3 of the 8 settings chosen could not be run again (recorded reason: did not "
@@ -927,7 +927,7 @@ def test_a_setting_that_could_not_run_beside_one_that_ran(tmp_path: Path) -> Non
     root = _quest(tmp_path, _TWO, record)
     said = rc._run_sentence(root, _TWO)
     assert said == (
-        "FI ran 8 of the study's settings again with finer values of the numerical setting `tol`. Not every headline "
+        "Of the study's settings, 8 were run again with finer values of the numerical setting `tol`. Not every headline "
         "result was shown converged. With finer values of `step_mm`, none of the 8 settings chosen could be run again "
         "(recorded reason: FI could not run it).")
     assert "ValueError" not in said and "bad" not in said, "the exception's text stays in the quality report"
@@ -939,7 +939,7 @@ def test_a_refinement_that_changed_nothing_is_not_called_converged(tmp_path: Pat
         **_setting([_OK], verdict="no_effect"), "why": "every result was the very same number at every level"}}}
     root = _quest(tmp_path, protocol, record)
     assert rc._run_sentence(root, protocol) == (
-        "FI ran 8 of the study's settings again with finer values of the numerical setting `step_mm`. Not every "
+        "Of the study's settings, 8 were run again with finer values of the numerical setting `step_mm`. Not every "
         "headline result was shown converged. The finer values of `step_mm` changed no result, so they checked nothing "
         "(the code may not read this setting).")
 
@@ -951,7 +951,7 @@ def test_converged_results_with_settings_not_run_say_only_what_did_not_run(tmp_p
         "could_not_run": ["gap_mm=2.0 at step_mm=0.025: did not finish in time"]}}}
     root = _quest(tmp_path, protocol, record)
     assert rc._run_sentence(root, protocol) == (
-        "FI ran 7 of the study's settings again with finer values of the numerical setting `step_mm`. Not every "
+        "Of the study's settings, 7 were run again with finer values of the numerical setting `step_mm`. Not every "
         "headline result was shown converged. With finer values of `step_mm`, 1 of the 8 settings chosen could not be "
         "run again (recorded reason: did not finish in time).")
 
@@ -974,7 +974,7 @@ def test_results_not_converged_under_two_numerical_settings_are_named_once(tmp_p
         "tol": _setting([_off("gap_mm=1.0", 0.4)])}}
     root = _quest(tmp_path, _TWO, record)
     assert rc._run_sentence(root, _TWO) == (
-        "FI ran 8 of the study's settings again with finer values of the numerical settings `step_mm` and `tol`, one at "
+        "Of the study's settings, 8 were run again with finer values of the numerical settings `step_mm` and `tol`, one at "
         "a time. Not every headline result was shown converged. With finer values of `step_mm` and `tol`, `width` was "
         "not converged at up to 2 of the 8 settings run again.")
 
@@ -1110,7 +1110,7 @@ def test_a_record_without_its_counts_gives_no_made_up_number(tmp_path: Path) -> 
             if k not in ("settings_run", "settings_chosen", "not_run")}
     root = _quest(tmp_path, protocol, {"status": "gaps", "settings": {"step_mm": bare}})
     said = rc._run_sentence(root, protocol)
-    assert said == ("FI ran the study's settings again with finer values of the numerical setting `step_mm`. Not every "
+    assert said == ("The study's settings were run again with finer values of the numerical setting `step_mm`. Not every "
                     "headline result was shown converged. With finer values of `step_mm`, `width` was not converged."), said
     assert " 0 of " not in said and "None" not in said
 
@@ -1377,7 +1377,7 @@ def test_the_sentence_says_the_same_trials_were_run_and_what_noise_hides(tmp_pat
 
     ran = {"dt": {"settings_run": 8, "trials": 4, "verdict": "undecided", "results": [
         {"setting": "a", "result": "drag", "status": "undecided"}, {"setting": "b", "result": "drag", "status": "converged"}]}}
-    assert r._opening(ran) == ("FI ran 8 of the study's settings again with finer values of the numerical setting `dt`, with "
+    assert r._opening(ran) == ("Of the study's settings, 8 were run again with finer values of the numerical setting `dt`, with "
                                "the same 4 trials (the same random seeds) at every value.")
     assert r._not_converged(ran) == []
     assert r._undecided(ran) == ["With finer values of `dt`, the change of `drag` could not be told from the scatter of the "

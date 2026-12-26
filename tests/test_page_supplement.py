@@ -142,7 +142,7 @@ def test_without_a_page_limit_the_tables_and_further_reading_go_to_the_supplemen
     assert "## References\n\n1. Kermack, W. O. (1927). A contribution." in text
     shown = (tmp_path / sup.FILE).read_text(encoding="utf-8")
     assert "| a = 1 |" in shown and "- [W1] Page 1." in shown and "- [W2] Page 2." in shown
-    assert "page limit" not in shown and "always keeps" in shown
+    assert "page limit" not in shown and "The paper keeps its tables of every setting" in shown
     assert "page limit" not in pf.page_limit_text(tmp_path)
     assert "FI keeps its tables of every setting and its Further reading" in pf.page_limit_text(tmp_path)
     assert [c for c in calls if c != "review"] == [], "no model call for the move"
@@ -271,9 +271,9 @@ def test_a_tables_block_without_a_table_stays_where_it_is(tmp_path: Path, monkey
 
 def test_the_supplement_says_why_each_part_is_there() -> None:
     both = sup.text(None, {sup.TABLES: "| a |", sup.FURTHER_READING: "- [W1] A page."})
-    assert "always keeps" in both and "page limit" not in both
+    assert "The paper keeps its tables of every setting and Further reading here" in both and "page limit" not in both
     limited = sup.text(4, {sup.TABLES: "| a |", sup.LIMITATIONS: "- One thing."})
-    assert "always keeps the paper's tables of every setting here" in limited
+    assert "The paper keeps its tables of every setting here, out of its main text." in limited
     assert "The Limitations in full moved here to keep the paper within its page limit of 4 pages." in limited
     assert sup.further_pointer(1) == ("Further reading: 1 web page the text does not cite is listed in the supplement "
                                       "(`paper/supplement.md`).")

@@ -293,6 +293,7 @@ _DETERMINISTIC_GATE_NODES = frozenset({
     "cross_check",
     "figures",
     "write.trim",
+    "write.captions",  # the captions of the run's figures, from the pictures (core/written_captions.py)
     "write.tables",  # which rows and columns of the run's files make a table the commission asks for (core/file_tables.py)
     "oracle_review",  # a referee's verdict on the plan's checks
     "design_review",  # the design audit, when another step reads the design than the one that wrote it
@@ -895,6 +896,7 @@ def _load_prompts() -> dict[str, string.Template]:
         "design_parts",                     # a redesign: ONLY the parts the reason concerns, the rest carried over
         "plan_revise",                      # --revise-plan: rewrite plan.md as the person asked
         "plan_parts",                       # FI asks for ONLY the missing parts of the plan, as JSON (never the whole file)
+        "plan_orders",                      # which of the plan's checks is each commissioned check (core/order_match.py)
         "plan_criteria",                    # the plan named no check of correctness: ask once more
         "plan_roles", "plan_names", "plan_comparisons",  # the contract's parts, asked one at a time (core/contract_parts.py)
         "plan_formulas",                    # ... and a formula FI cannot work out as written, when FI writes the analysis
@@ -943,7 +945,9 @@ def _load_prompts() -> dict[str, string.Template]:
         "write_asked",      # which of the points the commission asks for the first draft leaves out
         "write_add",        # ... and those added to it from the study's record
         "write_correct",    # the sentences the last claim check found contradicted by the results: corrected, once
+        "write_wording",    # the sentences the last review named as unreadable: written again, same numbers and citations
         "file_tables",      # the tables the commission asks for whose rows the study's own code wrote to its files
+        "figure_captions",  # the captions of the run's figures, by a model that sees the pictures
         "write_trim",       # a draft a little over its page limit: sentences to take out
         "write_abstract",   # a scientific paper whose draft has no Abstract: the Abstract alone, from the draft
         "replot_layout",    # a refine that only asks for the figures arranged again: redraw from saved data
@@ -1894,8 +1898,9 @@ _CLAIM_SOURCE_CHARS = 6000
 # The citation check shows the reader this much of a cited source for EACH sentence that cites it: the passages most
 # related to those sentences. With 2,500 characters for all of them together the reader called 29 of a paper's 45
 # citations unsupported and FI cut them, although the full texts bore out every one that was about the source; with this
-# much it accepts them and still refuses every planted false one.
-_CITATION_SOURCE_CHARS = 6000
+# much it accepts them and still refuses every planted false one. At 6,000 the passage a true citation rests on was still
+# left out for 8 of 54 (a long thesis or report); at 9,000 for 4.
+_CITATION_SOURCE_CHARS = 9000
 # A quote shorter than this could be found in almost any source. Measured on stored papers: a 15-character span of one
 # topic's sources turned up in another topic's about 4% of the time (25 characters: 1%), while at 25 nearly every
 # rejected quote under 25 characters (19 of 21: a formula, a bound, a percentage) was in its source as written.
@@ -2002,6 +2007,10 @@ the line `# file: experiment.py`, then the `DEPS:` line, and nothing else.
   the call that started it. """ + _oracle.CHECK_READS_RULE + """
 - For a deterministic study (no randomness): `def run_cell(cell: dict) -> dict` computes one setting, called once per
   setting. It takes no seed and reads no `FI_REPLICATE_SEED`: FI calls it once for each setting, with nothing repeated.
+- Every numerical setting of the plan (a step, a sampling density, a number of terms) arrives in `cell`, and FI may run the
+  study at a finer value than the one the plan lists. Read each from `cell` by name and work out every other level of it
+  (halved, finer, more terms) from that value; never write the plan's value into the script as a constant, nor compare a
+  setting with one.
 - Each equation of the design's `model` whose role is `generates` carries its id in a comment (`# E1`) on or above the
   code that computes it (in simulate.py, or in the model's package when the code has one).
 - The function RETURNS a flat dict of numbers, one entry per quantity the analysis needs from that trial
@@ -2034,7 +2043,10 @@ the line `# file: experiment.py`, then the `DEPS:` line, and nothing else.
 the environment variable `FI_TRIALS` names: `json.load(open(os.environ["FI_TRIALS"]))` gives
 `{"thresholds": {"<name>": <value>}, "cells": [{"cell": {...}, "key": "R0=1.5,N=1000", "planned": n, "ok": k,
 "failed": f, "metrics": {"<name>": {"values": [...], "trials": [...], "count": k, "total": ...}}}]}`, one entry per
-setting, the values of the trials that succeeded (`trials` gives the trial each value came from), and the protocol's
+setting, the values of the trials that succeeded (`trials` gives the trial each value came from). A value a trial returned as
+`null` (it does not exist) stands in `values` as NaN, never as `None`, counted under the metric's `non_finite` with its
+reasons under `why_missing`: look for it with `math.isfinite` before a value is compared, averaged or printed, and say what
+the reason makes of it (a NaN answers "no" to every `<` and `>`). The record also gives the protocol's
 thresholds: a threshold the analysis applies (what counts as an outbreak,
 a success, a pass) is read from there, never written into a script as a number of its own. It never imports or calls simulate.py. It computes the summary statistics from those values, draws the
 figures into `figures/` and prints the `RESULT_JSON: {...}` last line, exactly as the rules above ask: the figure
@@ -3354,7 +3366,10 @@ def _claim_method_block(quest_root: Path, state: QuestState) -> str:
         record = None
     # The engine's own oracle verdicts: a real run's script re-read its oracle results from the wrong folder and
     # reported them failed, and the check called the paper's true "every oracle passed" unsupported.
-    oracle_note = _oracle.analysis_note(_oracle_with_reader_flags(quest_root, _oracle.last_judged(record))).strip()
+    flagged_rows = _oracle_with_reader_flags(quest_root, _oracle.last_judged(record))
+    oracle_note = _oracle.analysis_note(flagged_rows).strip()
+    if ordered_note := _paper_facts.ordered_note(quest_root, flagged_rows or []):
+        parts.append(ordered_note)
     if oracle_note:
         parts.append(oracle_note.replace("[FI NOTE] ", "", 1).replace("the results below", "the results above"))
     if state.get("figures"):
@@ -3883,6 +3898,7 @@ def _renumber_citations(
 
     Returns the new text, the map from old number to new, and the labels
     that were taken out."""
+    body = _cite_labels.unbracketed(body)
     spans = [(s.start(), s.end()) for s in _NOT_PROSE_RE.finditer(body)]
     found: list[tuple[int, int, list[str], list[str]]] = []
     placeholders = _cite_labels.has_placeholder(body, spans)
@@ -5392,17 +5408,31 @@ def _replicate_line_figure(
 
 #: The line an exploration's paper carries under its title (what the result is for: explore, or not said).
 PRELIMINARY_NOTE = (
+    "> **Preliminary result.** This study was run as an exploration, or its purpose was not stated, so its findings are "
+    "a first look and not a publication-ready result."
+)
+#: The line papers written by an earlier FI carry (it named the quest and a configuration key): still found, to be
+#: replaced or taken out.
+_OLD_PRELIMINARY_NOTES = (
     "> **Preliminary result.** This quest was set up to explore, or did not say what its result is for, so what it "
     "found is a first look, not a publication-ready result. Run it again for research (`result_use: research`) to "
-    "check it."
+    "check it.",
 )
+
+
+def _without_preliminary(markdown: str) -> str:
+    """``markdown`` without the preliminary line, in its words now or an earlier FI's."""
+    for note in (PRELIMINARY_NOTE, *_OLD_PRELIMINARY_NOTES):
+        markdown = markdown.replace("\n" + note + "\n", "\n")
+    return markdown
 
 
 def _mark_preliminary(markdown: str) -> str:
     """``markdown`` with :data:`PRELIMINARY_NOTE` under its title, once. With no title it goes at the top, after any
     YAML front matter; a ``# comment`` inside a fenced code block is not a title."""
-    if PRELIMINARY_NOTE in markdown:
+    if PRELIMINARY_NOTE in markdown and not any(old in markdown for old in _OLD_PRELIMINARY_NOTES):
         return markdown
+    markdown = _without_preliminary(markdown)
     lines = markdown.split("\n")
     start = 0
     if lines and lines[0].strip() == "---":
@@ -7508,6 +7538,7 @@ def _place_figures(markdown: str, state: QuestState, *,
     n_seeds = _replicate_seed_count(state)
     from . import analysis_figures as _analysis_figures
     from . import results_by_setting as _rbs
+    from . import written_captions as _written_captions
 
     # Which design a figure the analysis drew shows is said only from FI's own record of what it drew: the lines FI's
     # helper drew of a declared extreme (their tag). Which rows the study's own lines drew is not in FI's record, so no
@@ -7529,11 +7560,12 @@ def _place_figures(markdown: str, state: QuestState, *,
     # so where one figure goes never moves another.
     plan: list[tuple[int, int, str, tuple[int | None, str] | None]] = []
     for name, number in by_number:
-        caption = (_caption_safe(_setup_flow.caption_for(state.get("quest_root"), name)) if name in setups else
+        caption = (_caption_safe(_paper_facts.plan_text(state["quest_root"], _setup_flow.caption_for(state.get("quest_root"), name))
+                                 if state.get("quest_root") else _setup_flow.caption_for(None, name)) if name in setups else
                    _figure_caption_text(name, records.get(name), n_seeds=n_seeds, facts=facts, credit=credits.get(name),
                                         calls=(_figure_claims.load_calls(state["quest_root"], Path(name).stem)
                                                if state.get("quest_root") else None),
-                                        design=design_of(name)))
+                                        design=design_of(name), written=_written_captions.caption(root_of, name)))
         at = _figure_insertion_line(lines, number, stems[number])
         said = _figure_minimum_sentence(lines, number, name, state)
         plan.append((at, number, f"![**Figure {number}.** {caption}](figures/{name})", said))
@@ -7983,7 +8015,7 @@ def _title_left_out(record: dict[str, Any] | None, facts: dict[str, str] | None 
 
 def _figure_caption_text(
     name: str, record: dict[str, Any] | None, *, n_seeds: int | None, facts: dict[str, str] | None = None,
-    credit: dict[str, Any] | None = None, calls: dict[str, Any] | None = None, design: str = "",
+    credit: dict[str, Any] | None = None, calls: dict[str, Any] | None = None, design: str = "", written: str = "",
 ) -> str:
     """The caption FI writes for a figure, from its own records only, as a published paper's: what each panel that draws data
     plots against what (as the saved figure's axis labels say), with its title quoted and its place, its reference lines, a
@@ -7994,14 +8026,16 @@ def _figure_caption_text(
     describes it. ``design``: FI's words of which design the lines it has a record of come from
     (:func:`core.results_by_setting.extreme_line_design`); the caption of a figure the analysis drew itself ends with
     them. Panels with a title and no axis label are described by their titles; one titled panel, or panels with neither,
-    keep the file's name."""
+    keep the file's name. ``written``: the caption the model wrote from the picture (:mod:`core.written_captions`), used in
+    place of FI's description; what only FI's record knows (a legend's line outside the plotted range, points that are bounds,
+    seeds, rows, design) still follows it."""
     stem = " ".join(Path(name).stem.replace("_", " ").replace("-", " ").split()) or "the figure"
     if credit:
         what = _caption_words(credit.get("caption"), 200) or stem
         return _caption_safe(f"{what.rstrip(' .;,')}. Source: {credit.get('source_url') or 'not recorded'}, "
                              f"{credit.get('license') or 'licence not recorded'}; an illustration from that source, not "
                              "this study's data.")
-    if calls:  # FI's record of the drawing calls: the caption says only what the calls drew
+    if calls and not written:  # FI's record of the drawing calls: the caption says only what the calls drew
         from_calls = _caption_from_calls(name, calls, record, n_seeds=n_seeds, facts=facts)
         if from_calls is not None:
             return from_calls
@@ -8063,6 +8097,8 @@ def _figure_caption_text(
             parts = [title.rstrip(" .;,") + description[len(stem):] + "."]
         else:
             parts.insert(0, title.rstrip(" .;,") + ".")
+    if written:
+        parts = [written]
     appears: dict[str, list[str]] = {}
     outside: dict[str, list[str]] = {}
     marks: dict[str, dict[str, list[str]]] = {}  # the reference line -> where it stands -> the panels it stands there in
@@ -8092,7 +8128,7 @@ def _figure_caption_text(
                          + (", ".join(seen[:-1]) + " and " if seen[1:] else "") + seen[-1] + ".")
     for k, ax in numbered:
         loose = ax.get("unlabelled_curves")
-        if isinstance(loose, dict) and loose.get("count"):
+        if isinstance(loose, dict) and loose.get("count") and not written:
             place = places.get(k - 1) or ("an inset" if places else f"panel {k}")
             where = "" if len(axes) == 1 else f" in {place}"
             n, drawn = int(loose["count"]), int(loose["drawn"])
@@ -8111,7 +8147,7 @@ def _figure_caption_text(
         parts.append(f"Each point drawn{'' if len(axes) == 1 else ' in ' + _and_list(where)} is a bound "
                      f"(\"{word}\"): the {'largest' if word == 'at least' else 'smallest'} value found, "
                      f"{'less' if word == 'at least' else 'plus'} its margin of error.")
-    if marks:
+    if marks and not written:
         def stands(at: dict[str, list[str]]) -> str:
             """The place of one line; the panels too when it stands at another place in another panel, or in one or two only."""
             if len(at) == 1 and not 0 < len(set(next(iter(at.values())))) < min(len(axes), 3):
@@ -8119,17 +8155,17 @@ def _figure_caption_text(
             return _and_list([f"{value} ({_and_list([_panel_place(w) or w for w in dict.fromkeys(where)])})" for value, where in at.items()])
 
         parts.append("Marked: " + "; ".join(f"{line} at {stands(at)}" for line, at in marks.items()) + ".")  # every reference line drawn, never a cut list
-    mean_of = ((record or {}).get("replicate_mean") or {}).get("n")
-    single_seed = (record or {}).get("single_seed")
-    if mean_of:
-        parts.append(f"Each line is the mean of {mean_of} seeds, shaded with its 95% confidence interval.")
-    elif single_seed is not None:
-        parts.append(f"Shows {_single_seed_note(single_seed, n_seeds)}.")
-    if (record or {}).get("note"):  # a figure FI drew from the study's files: which of their rows (core/file_figures.py)
-        parts.append(str((record or {})["note"]))
-    if design:
-        parts.append(design.strip())
-    return _caption_safe(" ".join(parts))
+    return _caption_safe(" ".join([*parts, *_caption_tail(record, n_seeds, design)]))
+
+
+def _caption_tail(record: dict[str, Any] | None, n_seeds: int | None, design: str) -> list[str]:
+    """What a caption says from FI's record alone, after what the figure shows: whether a line is a mean over seeds, which
+    rows of the study's files a figure FI drew from them holds (core/file_figures.py), which design its lines come from."""
+    record = record or {}
+    mean_of, single_seed = (record.get("replicate_mean") or {}).get("n"), record.get("single_seed")
+    parts = ([f"Each line is the mean of {mean_of} seeds, shaded with its 95% confidence interval."] if mean_of else
+             [f"Shows {_single_seed_note(single_seed, n_seeds)}."] if single_seed is not None else [])
+    return parts + [str(x).strip() for x in (record.get("note"), design) if x]
 
 
 def _figure_reference_end(lines: list[str], number: int, stem: str | None = None) -> int | None:

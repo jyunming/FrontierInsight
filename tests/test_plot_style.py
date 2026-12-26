@@ -1115,3 +1115,47 @@ def test_marks_put_along_the_axis_are_all_recorded_and_said(tmp_path) -> None:
                     {"label": "tried", "marks": 8}, {"label": "span", "x": 4.0}]
     caption = _figure_caption_text("marks.png", record, n_seeds=None)
     assert "nothing helps at 2 (" in caption and "and 3 (" in caption and "tried" not in caption
+
+
+def test_bootstrap_tells_lines_apart_past_the_colours_and_leaves_a_small_figure_alone(tmp_path) -> None:
+    """A script that sets no look gets, past the palette, a second channel: 24 lines are 24 looks, the first colours-many
+    are solid, and a figure of up to that many lines is the very image the colour cycle alone drew. The recorder reads
+    the cycle's dashes as no choice of the script: a family of runs of one hand-set colour (label on the first) is
+    one series over all its runs, and a flat series is flat, not a reference line."""
+    pytest.importorskip("matplotlib")
+    boot_dir = write_boot(tmp_path, "briefing")
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join(p for p in (str(boot_dir), os.environ.get("PYTHONPATH", "")) if p)}
+    probe = (
+        "import io, json, matplotlib; matplotlib.use('Agg'); import matplotlib.pyplot as plt; from cycler import cycler\n"
+        "def draw(n):\n"
+        "    fig, ax = plt.subplots()\n"
+        "    for k in range(n):\n"
+        "        ax.plot([0, 1, 2], [k, k + 1, k], label=str(k))\n"
+        "    buf = io.BytesIO(); fig.savefig(buf, format='png'); plt.close(fig)\n"
+        "    return [(l.get_color(), str(l._unscaled_dash_pattern), l.get_marker()) for l in ax.lines], buf.getvalue()\n"
+        "looks, _ = draw(24)\n"
+        "colours = matplotlib.rcParams['axes.prop_cycle'].by_key()['color'][:8]\n"
+        "few, image = draw(8)\n"
+        "matplotlib.rcParams['axes.prop_cycle'] = cycler(color=colours)\n"
+        "_, plain = draw(8)\n"
+        "print(json.dumps({'distinct': len(set(looks)), 'solid': [l[1] for l in looks[:8]], 'same_image': image == plain}))\n"
+    )
+    out = subprocess.run([sys.executable, "-c", probe], env=env, capture_output=True, text=True, timeout=120)
+    assert out.returncode == 0, out.stderr
+    data = json.loads(out.stdout.strip().splitlines()[-1])
+    assert data["distinct"] == 24
+    assert data["solid"] == ["(0, None)"] * 8
+    assert data["same_image"] is True
+
+
+def test_a_dash_the_cycle_gave_is_no_choice_of_the_script_to_the_recorder(tmp_path) -> None:
+    """12 runs of one hand-set colour, the label on the first only, are one series over all 12 runs (the 9th on are dashed by
+    the cycle); and a flat series drawn 9th is a flat series, not a reference line."""
+    axes = _recorded_axes(tmp_path, (
+        "fig, a = plt.subplots()\nx = np.linspace(0, 1, 20)\n"
+        "for i in range(12):\n    a.plot(x, 1 + i * x, color='#1f77b4', label='runs' if i == 0 else None)\n"))
+    assert {k: v for k, v in axes[0]["series"][0].items() if k in ("label", "min", "max")} == {"label": "runs", "min": 1.0, "max": 12.0}
+    axes = _recorded_axes(tmp_path, (
+        "fig, a = plt.subplots()\nx = np.linspace(0, 1, 20)\n"
+        "for i in range(10):\n    a.plot(x, np.full_like(x, 0.5) if i >= 8 else x * (i + 1), label='s%d' % i)\n"))
+    assert [s["shows"] for s in axes[0]["series"][8:]] == ["flat", "flat"]

@@ -5,6 +5,7 @@ The model behind a study's numbers is kept in a package, one function per equati
 # Rules
 
 - Compute the equation (or carry out the step) exactly as it is written below. Do not "improve" it, normalise it differently, or replace it with a form you remember: if the equation names a length, area, time or amount that something is divided or multiplied by, use exactly that one.
+- Compute a sum, a product or a formula over many values (positions, samples, terms) with whole numpy arrays (broadcasting, `axis=`), never with a Python loop that handles one value at a time: such a loop is hundreds of times slower, and the study calls this function many thousands of times. Keep a loop only where each pass needs the result of the one before, or to work through a large array in blocks that fit in memory.
 - Keep the signature exactly: the same parameter names, in the same order. Every parameter is an argument; the function reads no file, no environment variable and no global setting, and creates no random generator at module level.
 - When the equation is a random draw, the signature has a parameter `rng` (a numpy random generator) or `seed` after the inputs: draw only with it (never the global random state), and return one draw.
 - Put the equation's or step's id in a comment on the line above the `def` (for example `# E1`, or `# S1` for a step).

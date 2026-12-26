@@ -154,67 +154,8 @@ def main():
     largest = max(cell["fit_failure_fraction"] for cell in supported)
     return supported, largest
 '''
-OVER_RECORD = '''\
-def main(record):
-    for cell in record["cells"]:
-        cell["missing"]
-    for entry in record["cells"]:
-        c = entry["cell"]
-        c["missing"]
-'''
-BUILT_FROM_SETTINGS = '''\
-def main(record):
-    cells = []
-    for entry in record["cells"]:
-        c = entry["cell"]
-        cells.append(c)
-    return [1 for cell in cells if cell["missing"]]
-'''
-BUILT_FROM_COPIES = '''\
-def main(record):
-    cells = []
-    for entry in record["cells"]:
-        cells.append(dict(entry["cell"]))
-    return [1 for cell in cells if cell["missing"]]
-'''
-BUILT_AS_DICT = '''\
-def main(record):
-    cells = {}
-    for entry in record["cells"]:
-        cells[entry["key"]] = entry["cell"]
-    return [1 for cell in cells.values() if cell["missing"]]
-'''
-UNTRUSTED_LISTS = (
-    'def f(cells):\n    return [1 for cell in cells if cell["missing"]]\n',
-    'def f(grid):\n    cells = []\n    cells.extend(grid)\n    cells.append({"missing": 1})\n    return [1 for cell in cells if cell["missing"]]\n',
-    'def f(grid):\n    cells = []\n    cells = grid\n    cells.append({"missing": 1})\n    return [1 for cell in cells if cell["missing"]]\n',
-)
-
-
 def test_a_loop_variable_over_the_scripts_own_summaries_is_not_a_setting() -> None:
     assert _names({"experiment.py": KINETICS}) == []
-
-
-def test_an_annotated_list_of_the_scripts_own_summaries_is_not_a_setting() -> None:
-    annotated = KINETICS.replace("cells = []", "cells: list[dict] = []", 1)
-    assert annotated != KINETICS
-    assert _names({"experiment.py": annotated}) == []
-    assert _names({"a.py": 'def f(grid):\n    cells: list = grid\n    return [1 for cell in cells if cell["missing"]]\n'}) == [
-        ("a.py", ("missing",))]
-
-
-def test_a_loop_over_the_record_or_a_parameter_called_cell_is_still_read_as_a_setting() -> None:
-    assert _names({"a.py": OVER_RECORD}) == [("a.py", ("missing",)), ("a.py", ("missing",))]
-    # a helper the entry point hands its cell to
-    called = 'def f(cell):\n    return cell["missing"]\n\n\ndef run_cell(cell):\n    return {"y": f(cell)}\n'
-    assert _names({"a.py": called}) == [("a.py", ("missing",))]
-    for src in UNTRUSTED_LISTS:  # a list not plainly built here (a parameter, an extend, a second assignment) is not trusted
-        assert _names({"a.py": src}) == [("a.py", ("missing",))], src
-
-
-def test_a_comprehension_over_a_list_built_from_settings_is_still_checked() -> None:
-    for src in (BUILT_FROM_SETTINGS, BUILT_FROM_COPIES, BUILT_AS_DICT):
-        assert _names({"a.py": src}) == [("a.py", ("missing",))], src
 
 
 def test_no_grid_means_nothing_to_compare_with() -> None:
@@ -305,101 +246,6 @@ async def test_code_that_reads_only_the_studys_names_is_not_asked_about(tmp_path
     eng, asked = _engine(tmp_path, monkeypatch, ["{}"])
     (eng.quest_root / "code" / "simulate.py").write_text(SIM_OK, encoding="utf-8")
     assert await eng._static_gate({}) is None and asked == []
-
-
-def test_a_list_picked_from_settings_by_a_comprehension_is_still_checked() -> None:
-    src = ('def main(record):\n    cells = [entry["cell"] for entry in record["cells"]]\n'
-           '    picked = [cell for cell in cells if cell["missing"]]\n    return picked\n')
-    assert _names({"a.py": src}) == [("a.py", ("missing",))]
-
-
-KINETICS_MODULE = '''\
-import json, os
-record = json.load(open(os.environ["FI_TRIALS"]))
-cells = []
-for entry in record["cells"]:
-    setting = entry["cell"]
-    result = {"rate": float(setting["rate"]), "fit_failure_fraction": 0.0, "by_method": {"weighted": {}}}
-    cells.append(result)
-supported = [cell for cell in cells if cell["fit_failure_fraction"] <= 0.01 and cell["by_method"]["weighted"]]
-largest = max(cell["fit_failure_fraction"] for cell in supported)
-for cell in cells:
-    print(cell["by_method"])
-'''
-FLOW_TEMPLATE = '''\
-def get_cell(entry):
-    return entry["cell"]
-
-
-def main(record, labels):
-    cells = []
-{build}
-    return [1 for cell in cells if cell["missing"]]
-
-
-def second(record, labels):
-    cells = []
-{build}
-    for cell in cells:
-        print(cell["missing"])
-'''
-# Each builds a list of settings in a way the check cannot see through, then reads a name the grid lacks.
-FLOW_BUILDS = {
-    "spread into a literal": ('    for entry in record["cells"]:\n        setting = entry["cell"]\n'
-                              '        result = {**setting, "metric": 1}\n        cells.append(result)'),
-    "dict(**setting)": ('    for entry in record["cells"]:\n        setting = entry["cell"]\n'
-                        '        cells.append(dict(**setting))'),
-    "helper that returns the cell": '    for entry in record["cells"]:\n        cells.append(get_cell(entry))',
-    "zip target": '    for cell, _ in zip(record["cells"], labels):\n        cells.append(cell)',
-    "enumerate target": '    for i, cell in enumerate(record["cells"]):\n        cells.append(cell)',
-    "nested loop": '    for group in record["groups"]:\n        for c in group["cells"]:\n            cells.append(c)',
-}
-
-
-def test_every_way_a_list_of_settings_can_be_built_unseen_is_still_checked() -> None:
-    for label, build in FLOW_BUILDS.items():
-        src = FLOW_TEMPLATE.format(build=build)
-        found = _names({"a.py": src})
-        assert found == [("a.py", ("missing",)), ("a.py", ("missing",))], (label, found)
-
-
-def test_the_scripts_own_summaries_are_not_settings_at_module_level_either() -> None:
-    assert _names({"experiment.py": KINETICS_MODULE}) == []
-    # ... but a comprehension over something else, in the same module, still is
-    src = KINETICS_MODULE + 'other = [1 for cell in record["cells"] if cell["missing"]]\n'
-    assert _names({"experiment.py": src}) == [("experiment.py", ("missing",))]
-
-
-def test_a_summary_dict_that_is_changed_or_spread_is_not_trusted() -> None:
-    for body in ('result = {"a": 1}\n        result.update(entry["cell"])\n        cells.append(result)',
-                 'result = {"a": 1}\n        result |= entry["cell"]\n        cells.append(result)',
-                 'result = {"a": 1, **entry["cell"]}\n        cells.append(result)',
-                 'cells.append({"a": 1, **entry["cell"]})'):
-        src = ('def main(record):\n    cells = []\n    for entry in record["cells"]:\n        ' + body
-               + '\n    return [1 for cell in cells if cell["missing"]]\n')
-        assert _names({"a.py": src}) == [("a.py", ("missing",))], body
-
-
-def test_a_loop_over_settings_inside_a_loop_over_summaries_is_still_checked() -> None:
-    head = ('def main(record):\n    cells = []\n    for entry in record["cells"]:\n        cells.append({"a": 1})\n')
-    as_loop = head + ('    for cell in cells:\n        print(cell["by_method"])\n'
-                      '        for cell in record["cells"]:\n            print(cell["missing"])\n')
-    as_comprehension = head + ('    for cell in cells:\n        print(cell["by_method"])\n'
-                               '        print([1 for cell in record["cells"] if cell["missing"]])\n')
-    as_inner_comprehension = head + ('    print([[cell["missing"] for cell in record["cells"]] for cell in cells])\n')
-    for src in (as_loop, as_comprehension, as_inner_comprehension):
-        assert _names({"a.py": src}) == [("a.py", ("missing",))], src
-
-
-def test_a_summary_dict_filled_by_item_assignment_is_not_trusted() -> None:
-    for body in ('result = {}\n        for k, v in entry["cell"].items():\n            result[k] = v\n        cells.append(result)',
-                 'result = {"a": 1}\n        result["b"] = entry["cell"]["rate"]\n        cells.append(result)',
-                 'result = {"a": 1}\n        result["a"] += 1\n        cells.append(result)',
-                 'result = {"a": 1}\n        fill(result, entry["cell"])\n        cells.append(result)'):
-        base = 'def main(record):\n    cells = []\n    for entry in record["cells"]:\n        ' + body + '\n'
-        for tail in ('    return [1 for cell in cells if cell["missing"]]\n',
-                     '    for cell in cells:\n        print(cell["missing"])\n'):
-            assert _names({"a.py": base + tail}) == [("a.py", ("missing",))], (body, tail)
 
 
 # A search for the best design keeps its fixed conditions, grid, search settings, sub-studies and design variables in
@@ -607,48 +453,6 @@ def test_a_name_bound_again_over_a_list_of_the_studys_cells_still_holds_a_cell(o
     assert _names({"experiment.py": src}) == [("experiment.py", ("rat",))]
 
 
-SPELT_LIKE_AN_AXIS = '''\
-BASE = {"ref_level": 2.0}
-
-
-def evaluate(x, PARAM):
-    return x * PARAM.get("rat", 1.0)
-
-
-def run_trial(cell, trial_id=0):
-    st = dict(BASE)
-    st["rate"] = cell["rate"]
-    return {"y": evaluate(1.0, st)}
-'''
-
-
-def test_a_dict_the_check_cannot_trace_is_still_judged_by_its_name_when_the_read_is_spelt_like_a_setting() -> None:
-    """An exception, kept on purpose: a dict FI cannot trace to its cell is still read as a setting when it is NAMED
-    cell / setting / settings and the name read is spelt like a setting the study varies (``rat`` beside ``rate``), so a
-    copy that carries the cell's values under a misspelt name is caught. It is the old name rule, kept only for names
-    spelt like a setting; it reaches no further: the same read through a parameter called ``params`` is not caught."""
-    assert _names({"simulate.py": SPELT_LIKE_AN_AXIS.replace("PARAM", "settings")}) == [("simulate.py", ("rat",))]
-    assert _names({"simulate.py": SPELT_LIKE_AN_AXIS.replace("PARAM", "params")}) == []
-
-
-def test_a_short_name_the_code_gives_its_own_dict_is_not_a_misspelt_setting() -> None:
-    """The code packs the cell's values into a dict of its own under shorter names, in another function, and hands it to
-    the model as ``settings``: ``settings["step"]`` stops the run when the name is not there, so nothing can go wrong
-    unseen. The same short name read out of FI's own cell is still a fault, however it is read."""
-    files = {"simulate.py": "from model import level\n\n\ndef _pack(cell):\n    return {'step': cell['rate']}\n\n\n"
-                            "def run_trial(cell, trial_id=0):\n    return {'y': level(_pack(cell))}\n",
-             "model.py": "def level(settings):\n    return 2 * settings['rat']\n"}
-    assert _names(files) == []
-    assert _names({**files, "model.py": files["model.py"].replace("['rat']", ".get('rat')")}) == [("model.py", ("rat",))]
-    guarded = ["    return 2 * (settings['rat'] if 'rat' in settings else 1.0)\n",
-               "    try:\n        r = settings['rat']\n    except KeyError:\n        r = 1.0\n    return 2 * r\n",
-               "    r = 1.0\n    with contextlib.suppress(KeyError):\n        r = settings['rat']\n    return 2 * r\n"]
-    for body in guarded:  # the missing name is passed over in silence, as with .get
-        assert _names({**files, "model.py": "import contextlib\n\n\ndef level(settings):\n" + body}) == [("model.py", ("rat",))]
-    direct = {"simulate.py": "def run_trial(cell, trial_id=0):\n    return {'y': cell['rat']}\n"}
-    assert _names(direct) == [("simulate.py", ("rat",))]
-
-
 CONSTANT_DESIGN = {"_text": "Every run uses a declared reference level of 80 while the rate is swept."}
 CONSTANT_OLD = 'def reference(cell):\n    base = float(cell.get("reference_level", 80.0))\n    return base\n'
 CONSTANT_NEW = 'def reference(cell):\n    base = float(cell["rate"])\n    return base\n'
@@ -670,13 +474,6 @@ def test_the_repair_guard_reads_the_one_file_it_is_handed_the_same_way_after_any
 
 # ---- a function is the one a call reaches, not every function of that name ---------------------------------------------
 
-SAME_NAME = {
-    "simulate.py": "from helpers_a import helper\n\n\ndef run_cell(cell):\n    return {'y': helper(cell)}\n",
-    "helpers_a.py": "def helper(cfg):\n    return cfg['rate']\n",
-    "helpers_b.py": "def helper(cfg):\n    return cfg['rat']\n",
-}
-
-
 @pytest.mark.parametrize("head, call", [
     ("from helpers_a import helper\n", "helper(cell)"),
     ("import helpers_a as h\n", "h.helper(cell)"),
@@ -690,15 +487,6 @@ def test_a_function_of_the_same_name_in_another_file_is_not_handed_the_cell(head
     # the function the call reaches is still read
     files["pkg/helpers_a.py"] = "def helper(cfg):\n    return cfg['rat']\n"
     assert _names(files) == [("pkg/helpers_a.py", ("rat",))]
-
-
-def test_a_call_the_check_cannot_resolve_keeps_the_name_rule_for_every_function_of_that_name() -> None:
-    """A star import does not say which ``helper`` is called: no parameter of either is the cell by the call alone, and a
-    parameter called ``cell`` is, by its name (the name rule, the floor of this check)."""
-    files = dict(SAME_NAME, **{"simulate.py": SAME_NAME["simulate.py"].replace("import helper", "import *")})
-    assert _names(files) == []
-    files["helpers_b.py"] = "def helper(cell):\n    return cell['rat']\n"
-    assert _names(files) == [("helpers_b.py", ("rat",))]
 
 
 def test_a_class_of_the_same_file_that_is_not_built_with_the_cell_is_not_handed_it() -> None:
@@ -757,20 +545,6 @@ def run_cell(cell):
 STEP_PLAN = {"grid": {"step_size": [1, 2]}}
 
 
-@pytest.mark.parametrize("call", [
-    "list(map(helper, [cell]))",
-    "threading.Thread(target=helper, args=(cell,)).start()",
-    "ThreadPoolExecutor().map(helper, (cell,))",
-    "helper(*(cell,))",
-    "helper(*[cell])",
-])
-def test_the_cell_handed_on_with_a_function_in_a_way_the_check_does_not_follow_keeps_the_name_rule(call: str) -> None:
-    """A function handed on as a value together with the cell (``map``, a thread, a pool) reaches a parameter FI cannot
-    pick out; that function's parameters called cell / setting / settings hold the cell, as before the cell was followed.
-    A call written with ``*(cell,)`` is followed like ``helper(cell)``."""
-    assert _names({"simulate.py": HANDED_ON.replace("CALL", call)}, STEP_PLAN) == [("simulate.py", ("size_of_step",))]
-
-
 def test_a_function_handed_on_without_the_cell_is_not_handed_the_cell() -> None:
     src = HANDED_ON.replace("CALL", 'cell["step_size"] + sum(map(helper, [{"step_size": 1}]))')
     assert _names({"simulate.py": src}, STEP_PLAN) == []
@@ -806,24 +580,6 @@ def test_a_name_given_a_dict_of_the_codes_own_after_it_held_the_cell_hands_no_ce
     assert _names({"simulate.py": HELD_THEN_GIVEN.replace("BODY", body)}, STEP_PLAN) == []
 
 
-@pytest.mark.parametrize("body", [
-    # bound twice: no proof the name no longer holds the cell, so the name rule's read stays (decision change: it was
-    # dropped before the single-binding rule)
-    '    settings = {"step_size": 1}\n    return {"y": settings.get("size_of_step", 1.0)}',
-    # read in the statement that gives the name its new value: still the cell
-    '    settings = {"step_size": settings.get("size_of_step", 1.0)}\n    return {"y": settings}',
-    # given a new value only on one branch: it may still be the cell
-    '    if trial_id:\n        settings = {"step_size": 1}\n    return {"y": settings.get("size_of_step", 1.0)}',
-    # given the cell again
-    '    settings = {"step_size": 1}\n    settings = dict(cell)\n    return {"y": settings.get("size_of_step", 1.0)}',
-    # given a value made from the cell
-    '    settings = normalise(settings)\n    return {"y": settings.get("size_of_step", 1.0)}',
-    '    settings = {"step_size": settings["step_size"]}\n    return {"y": settings.get("size_of_step", 1.0)}',
-])
-def test_a_name_that_may_still_hold_the_cell_is_still_read(body: str) -> None:
-    assert [k for _s, k in _names({"simulate.py": HELD_THEN_GIVEN.replace("BODY", body)}, STEP_PLAN)] == [("size_of_step",)]
-
-
 def test_a_settings_dict_the_module_writes_itself_is_not_the_studys_cell() -> None:
     """The exception for dicts named cell / setting / settings does not reach a name the code gives a dict of its own
     (made without the cell); the same name given FI's record cell is still read."""
@@ -853,15 +609,6 @@ def test_a_function_called_under_another_name_is_handed_the_cell(files: dict[str
     assert [k for _s, k in _names(files, STEP_PLAN)] == [("size_of_step",)]
 
 
-@pytest.mark.parametrize("src", [
-    'rows = []\nsettings = {}\nsettings.update(rows[0]["cell"])\nprint(settings.get("rat", 1.0))\n',
-    'def run_cell(cell):\n    settings = cell\n    settings = {}\n    settings.update(cell)\n    return {"y": settings.get("rat", 1.0)}\n',
-    'def run_cell(cell):\n    settings = cell\n    settings = {}\n    settings["rate"] = cell["rate"]\n    return {"y": settings.get("rat", 1.0)}\n',
-])
-def test_a_dict_of_the_codes_own_filled_from_the_cell_afterwards_is_judged_again(src: str) -> None:
-    assert [k for _s, k in _names({"simulate.py": src})] == [("rat",)]
-
-
 # ---- a closure sees what its enclosing function gave a name --------------------------------------------------------------
 
 @pytest.mark.parametrize("src", [
@@ -888,7 +635,7 @@ def test_the_cell_read_in_a_closure_for_a_name_a_copy_adds_is_still_judged(src: 
     assert _names({"simulate.py": src}) == [("simulate.py", ("rate_hz",))]
 
 
-# ---- a call reaches the function a name bound once names, else only the name rule ----------------------------------------------
+# ---- a call reaches the function a name bound once names, and nothing else ----------------------------------------------
 
 TWO_RUNS = '''\
 class Kept:
@@ -934,15 +681,6 @@ def test_a_call_reaches_the_function_its_scope_sees_by_that_name(src: str) -> No
     assert _names({"simulate.py": src}) == []
 
 
-def test_a_call_the_check_cannot_resolve_keeps_the_name_rule() -> None:
-    """A method called on an object of unknown class may be any method of that name, or none of the code's: such a
-    function's parameters called cell / setting / settings hold the cell (the name rule), and no other parameter does."""
-    unknown = TWO_RUNS.replace("CALL", "return {'y': model.run(cell)}")
-    assert _names({"simulate.py": unknown}) == []
-    by_name = unknown.replace("def run(self, cfg):\n        return cfg.get(", "def run(self, cell):\n        return cell.get(")
-    assert _names({"simulate.py": by_name}) == [("simulate.py", ("rate_hz",))]
-
-
 @pytest.mark.parametrize("read, want", [
     ('cfg.get("rat", 1.0)', [("simulate.py", ("rat",))]),
     ('opts.get("rate_hz", 1.0) if opts else cfg["rate"]', []),
@@ -972,17 +710,6 @@ def test_a_method_called_on_its_class_under_another_name_is_handed_its_receiver(
     assert _names(files) == []
 
 
-@pytest.mark.parametrize("src", [
-    # a nested function that writes the name back (nonlocal) may run after the name is given the code's own dict
-    'def run_cell(cell):\n    settings = cell\n    def setup():\n        nonlocal settings\n        settings = dict(cell)\n'
-    '    settings = {"rate": 1}\n    def helper():\n        return settings.get("rate_hz", 1.0)\n    setup()\n    return {"y": helper()}\n',
-    'def run_cell(cell):\n    settings = cell\n    def setup():\n        nonlocal settings\n        settings = dict(cell)\n'
-    '    settings = {"rate": 1}\n    setup()\n    return {"y": settings.get("rate_hz", 1.0)}\n',
-])
-def test_a_name_a_nested_function_writes_back_may_still_hold_the_cell(src: str) -> None:
-    assert _names({"simulate.py": src}) == [("simulate.py", ("rate_hz",))]
-
-
 MODELS_RAT = 'class Kept:\n    def run(self, cfg):\n        return cfg.get("rat", 1.0)\n'
 
 
@@ -999,40 +726,8 @@ def test_a_method_reached_through_a_base_or_another_script_is_read(files: dict[s
     assert [k for _s, k in _names(files)] == [("rat",)]
 
 
-OVERRIDDEN = '''\
-class Base:
-    def run(self, cfg):
-        return cfg["rate"]
-
-    def go(self, cell):
-        return self.run(cell)
-
-
-class A(Base):
-    def run(self, PARAM):
-        return PARAM.get("rate_hz", 1.0)
-
-
-class B(Base):
-    def run(self, cfg):
-        return cfg["rate"]
-
-
-def run_cell(cell):
-    return {"y": Base().go(cell)}
-'''
-
-
-def test_a_method_a_subclass_overrides_keeps_the_name_rule_on_self() -> None:
-    """``self.run(cell)`` in a base class whose subclasses override ``run`` may reach any of them: the name rule decides."""
-    assert _names({"simulate.py": OVERRIDDEN.replace("PARAM", "cfg")}) == []
-    assert _names({"simulate.py": OVERRIDDEN.replace("PARAM", "cell")}) == [("simulate.py", ("rate_hz",))]
-
-
-# ---- the single-binding rule: the branch gives exactly the name rule's verdict where it has no proof ----------------------
-# Each input below was found by a review of an earlier cut of this check. The expected flags are those the name rule
-# alone raises (the check before FI followed its cell): a read the name rule catches is dropped only on proof that the
-# dict read is not FI's cell, and FI adds a read only where a call resolves through a name bound exactly once.
+# ---- the single-binding rule: a call resolves through a name bound exactly once, else it reaches nothing ---------------
+# Each input below was found by a review of an earlier cut of this check.
 
 RATE_PLAN = {"grid": {"rate": [1, 2]}}
 TWO_MODELS = ('class Kept:\n    def run(self, cfg):\n        return cfg.get("rate_hz", 1.0)\n\n'
@@ -1041,26 +736,6 @@ TWO_MODELS = ('class Kept:\n    def run(self, cfg):\n        return cfg.get("rat
 
 def _flags(files: dict[str, str]) -> list[tuple[str, int, str]]:
     return sorted((r.script, r.line, k) for r in gk.problems(files, RATE_PLAN) for k in r.keys)
-
-
-@pytest.mark.parametrize("files, want", [
-    # a function bound again after its def: the call does not reach the def (no flag, as the name rule)
-    ({"simulate.py": 'def helper(cfg):\n    return cfg.get("rate_hz", 1.0)\n\nhelper = lambda cfg: {"rate": 1}\n\n'
-                     'def run_cell(cell):\n    return {"y": helper(cell)["rate"]}\n'}, []),
-    # a name bound again after a closure read it: the closure reads the cell
-    ({"simulate.py": 'def run_cell(cell):\n    clone = cell\n    def helper():\n        return clone.get("rate_hz", 1.0)\n'
-                     '    value = helper()\n    clone = dict(cell, rate_hz=1)\n    return {"y": value}\n'},
-     [("simulate.py", 4, "rate_hz")]),
-    # given a dict of its own, then filled from the cell by the unbound method
-    ({"simulate.py": 'def run_cell(cell):\n    settings = cell\n    settings = {"rate": 1}\n    dict.update(settings, cell)\n'
-                     '    def helper():\n        return settings.get("rate_hz", 1.0)\n    return {"y": helper()}\n'},
-     [("simulate.py", 6, "rate_hz")]),
-    # an import alias bound again: the call does not reach the imported class
-    ({"models.py": TWO_MODELS, "simulate.py": 'from models import Kept as K, Other\nK = Other\n\n'
-                                              'def run_cell(cell):\n    return {"y": K.run(K(), cell)}\n'}, []),
-], ids=["function-rebound", "closure-copy-rebound", "dict-update-refill", "import-alias-rebound"])
-def test_the_third_reviews_inputs_get_the_name_rules_verdict(files: dict[str, str], want: list) -> None:
-    assert _flags(files) == want
 
 
 @pytest.mark.parametrize("files, want", [
@@ -1078,45 +753,6 @@ def test_the_second_reviews_inputs_get_the_name_rules_verdict(files: dict[str, s
     assert _flags(files) == want
 
 
-REBOUND = 'def run_cell(cell):\n    settings = cell\n    settings = {"rate": 1}\nFILL    return {"y": settings.get("rate_hz", 1.0)}\n'
-
-
-@pytest.mark.parametrize("fill", [
-    "    dict.update(settings, cell)\n",
-    "    settings |= cell\n",
-    "    settings.update(**cell)\n",
-    "    for k in cell:\n        settings[k] = cell[k]\n",
-    "    for k, v in cell.items():\n        settings.setdefault(k, v)\n",
-    "",
-], ids=["dict-update", "or-assign", "update-kwargs", "item-loop", "setdefault-loop", "bound-twice"])
-def test_a_name_bound_twice_or_filled_again_keeps_the_name_rules_read(fill: str) -> None:
-    assert [k for _s, _l, k in _flags({"s.py": REBOUND.replace("FILL", fill)})] == ["rate_hz"]
-
-
-@pytest.mark.parametrize("src", [
-    # filled by a helper the cell is handed to with it
-    'def merge(a, b):\n    a.update(b)\n\ndef run_cell(cell):\n    settings = cell\n    settings = {}\n    merge(settings, cell)\n'
-    '    return {"y": settings.get("rate_hz", 1.0)}\n',
-    # a nested function writes the name back
-    'def run_cell(cell):\n    settings = cell\n    def setup():\n        nonlocal settings\n        settings = dict(cell)\n'
-    '    settings = {"rate": 1}\n    setup()\n    return {"y": settings.get("rate_hz", 1.0)}\n',
-    # a for target binds it again
-    'def run_cell(cell):\n    settings = {"rate": 1}\n    for settings in [cell]:\n        pass\n    return {"y": settings.get("rate_hz", 1.0)}\n',
-    # a copy that adds the key, bound after the read
-    'def run_cell(cell):\n    clone = cell\n    value = clone.get("rate_hz", 1.0)\n    clone = dict(cell, rate_hz=1)\n    return {"y": value}\n',
-    # a key a copy adds, but a second call hands the plain cell
-    'def h(cell):\n    return cell["rate_hz"]\n\ndef run_cell(cell):\n    return {"y": h(dict(cell, rate_hz=1)) + h(cell)}\n',
-    # the module's own dict, filled from the record, or written back by a function
-    'import json\nrows = json.load(open("r.json"))\nsettings = {"rate": 1}\nsettings.update(rows[0]["cell"])\n'
-    'print(settings.get("rate_hz", 1.0))\n',
-    'settings = {"rate": 1}\n\ndef load(cell):\n    global settings\n    settings = cell\n\nprint(settings.get("rate_hz", 1.0))\n\n'
-    'def run_cell(cell):\n    load(cell)\n    return {}\n',
-], ids=["merge-helper", "nonlocal-writer", "for-target", "copy-after-read", "plain-cell-second-call", "module-refill",
-        "module-global-writer"])
-def test_a_read_the_name_rule_catches_stays_without_proof(src: str) -> None:
-    assert [k for _s, _l, k in _flags({"s.py": src})] == ["rate_hz"]
-
-
 @pytest.mark.parametrize("src", [
     'def helper(cfg):\n    return cfg.get("rate_hz", 1.0)\n\ndef helper(cfg):\n    return cfg["rate"]\n\n'
     'def run_cell(cell):\n    return {"y": helper(cell)}\n',
@@ -1132,27 +768,9 @@ def test_a_call_through_a_name_bound_more_than_once_adds_no_read(src: str) -> No
     assert _flags({"s.py": src}) == []
 
 
-@pytest.mark.parametrize("src", [
-    # the function a name may hold, among two
-    'def a(cell):\n    return cell["ghost_value"]\n\ndef b(cell):\n    return 1\n\n'
-    'def run_cell(cell, x=1):\n    if x:\n        f = a\n    else:\n        f = b\n    return f(cell)\n',
-    # a function FI cannot name: a table, a string
-    'def a(cell):\n    return cell["ghost_value"]\n\nMODELS = {"a": a}\n\ndef run_cell(cell):\n    return MODELS["a"](cell)\n',
-    'import sys\ndef a(cell):\n    return cell["ghost_value"]\n\n'
-    'def run_cell(cell):\n    return getattr(sys.modules[__name__], "a")(cell)\n',
-    # the cell on one path only, or as a default
-    'def helper(settings):\n    return settings["ghost_value"]\n\ndef run_cell(cell, x=1):\n    return helper(cell if x else {})\n',
-    'def helper(settings):\n    return settings["ghost_value"]\n\ndef run_cell(cell):\n    return helper(cell or {})\n',
-    'def run_cell(cell):\n    def helper(settings=cell):\n        return settings["ghost_value"]\n    return helper()\n',
-], ids=["two-aliases", "table", "by-string", "if-else", "or", "default"])
-def test_a_helper_the_cell_may_reach_keeps_the_name_rules_read(src: str) -> None:
-    assert [k for _s, _l, k in _flags({"s.py": src})] == ["ghost_value"]
-
-
 # ---- what a call named partial or submit is, and what a call may do to a dict handed to it --------------------------------
 # A call is read as handing its first argument the rest only when it is functools.partial (through its import) or the
-# submit of an object bound once to a concurrent.futures executor; any other partial / submit keeps the name rule. A dict
-# the module binds once is its own only while no call that may fill it is handed it.
+# submit of an object bound once to a concurrent.futures executor; any other partial / submit is a call like any other.
 
 RATE_HELPER = 'def helper(cfg):\n    return cfg.get("rate_hz", 1.0)\n\n'
 
@@ -1190,18 +808,117 @@ def test_functools_partial_and_an_executors_submit_hand_the_cell_to_the_function
     assert [k for _s, _l, k in _flags({"s.py": src})] == ["rate_hz"]
 
 
-@pytest.mark.parametrize("src", [
-    'from store import load\nsettings = {}\nload(settings)\nprint(settings.get("rat", 1.0))\n',
-    'import json\n\ndef fill(d):\n    d.update(json.load(open("r.json"))[0]["cell"])\n\n'
-    'settings = {"rate": 1}\nfill(settings)\nprint(settings.get("rat"))\n',
-    'from store import load\nsettings = {}\nload(into=settings)\nprint(settings.get("rat"))\n',
-], ids=["imported-loader", "own-filler", "keyword"])
-def test_the_modules_own_dict_handed_to_a_call_that_may_fill_it_keeps_the_name_rules_read(src: str) -> None:
-    assert [k for _s, _l, k in _flags({"s.py": src})] == ["rat"]
-
-
 def test_the_modules_own_dict_handed_only_to_calls_that_do_not_change_it_is_still_its_own() -> None:
     src = ('import json\nsettings = {"rate": 1}\nprint(len(settings), str(settings), repr(settings))\n'
            'print(isinstance(settings, dict), sorted(settings), list(settings), dict(settings), tuple(settings))\n'
            'print(json.dumps(settings))\nprint(settings["rat"])\n')
     assert _flags({"s.py": src}) == []
+
+
+# ---- no read is judged because of what a variable is called -----------------------------------------------------------
+# A dict is judged only when FI itself handed it to the code (the trial contract's entry point, FI's record of the cells)
+# or the trace followed it there from one of those. A parameter, a loop variable or a module name called `cell` / `setting`
+# / `settings` that FI never handed anything to is the code's own business.
+
+ROW_PLAN = {"grid": {"mode": ["a", "b"], "batch": [1, 2]}}
+#: ``summarise`` takes a row of results built by ``read_row`` (the parameter is called ``cell`` and is not a setting);
+#: ``pick(cell)`` is a call of something FI cannot name, which carries FI's cell.
+RESULTS_AS_CELL = '''\
+TABLE = {"a": len, "b": str}
+
+
+def read_row(batch):
+    return {"status": 1, "verdict": "ok", "batch_rat": batch}
+
+
+def summarise(cell):
+    if cell["status"] == 0:
+        return "none"
+    return cell.get("batch_rat", 1.0) and cell["verdict"]
+
+
+def run_cell(cell):
+    pick = TABLE[cell["mode"]]
+    value = pick(cell)
+    row = read_row(cell["batch"])
+    return {"y": value, "text": summarise(row)}
+'''
+
+
+def test_a_parameter_called_cell_that_holds_results_is_not_judged_even_beside_a_call_fi_cannot_follow() -> None:
+    """The fault of a live study: ``anomaly_mark(cell, ...)`` and ``apply_bar(cell, ...)`` took result rows, and one call of
+    a function chosen at run time that carried FI's cell made every parameter called ``cell`` a setting."""
+    assert _names({"simulate.py": RESULTS_AS_CELL}, ROW_PLAN) == []
+    # the cell FI handed over is still judged where it is read, however the call that carries it is made
+    wrong = RESULTS_AS_CELL.replace('cell["batch"]', 'cell["batc"]')
+    assert _names({"simulate.py": wrong}, ROW_PLAN) == [("simulate.py", ("batc",))]
+
+
+@pytest.mark.parametrize("src", [
+    # a function FI is not told the call of: by a string, handed on as a value, a thread's target
+    'def helper(cell):\n    return cell.get("batch_x", 1.0)\n\n\ndef run_cell(cell):\n    return {"y": globals()["helper"](cell)}\n',
+    'def helper(cell):\n    return cell.get("batch_x", 1.0)\n\n\ndef run_cell(cell):\n    return {"y": list(map(helper, [cell]))}\n',
+    ('import threading\n\n\ndef helper(cell):\n    return cell.get("batch_x", 1.0)\n\n\ndef run_cell(cell):\n'
+     '    threading.Thread(target=helper, args=(cell,)).start()\n    return {"y": 1}\n'),
+    # a dict the code builds or fills itself, whatever it is called
+    'def run_cell(cell):\n    settings = {}\n    settings.update(cell)\n    return {"y": settings.get("batch_x", 1.0)}\n',
+    'def model(settings):\n    return settings.get("batch_x", 1.0)\n\n\ndef run_cell(cell):\n    return {"y": model({"a": 1})}\n',
+    'def run_cell(cell):\n    rows = [{"batch_x": 1}]\n    return {"y": [c.get("batch_x", 1.0) for c in rows]}\n',
+    'def run_cell(cell):\n    rows = [{"batch_x": 1}]\n    return {"y": [cell.get("batch_x", 1.0) for cell in rows]}\n',
+], ids=["by-string", "map", "thread", "filled-after", "own-dict", "rows", "rows-named-cell"])
+def test_a_read_FI_has_not_followed_the_cell_to_is_not_judged_by_the_name_of_the_dict(src: str) -> None:
+    assert _names({"simulate.py": src}, ROW_PLAN) == []
+
+
+def test_a_flag_says_what_makes_fi_take_the_dict_for_the_studys_own_setting() -> None:
+    entry = 'def run_cell(cell):\n    return {"y": cell["batc"]}\n'
+    helper = ('def level(cfg):\n    return cfg["batc"]\n\n\ndef run_cell(cell):\n    return {"y": level(cell)}\n')
+    record = 'import json\nrecord = json.load(open("t.json"))\nfor e in record["cells"]:\n    print(e["cell"]["batc"])\n'
+    for src, words in ((entry, "the first argument of every trial"), (helper, "handed on to it by the call at line 6"),
+                       (record, "`cell` field of an entry of FI's record")):
+        found = gk.problems({"a.py": src}, ROW_PLAN)
+        assert [r.keys for r in found] == [("batc",)], src
+        text = found[0].says(["mode", "batch"])
+        assert "FI takes this dict for the study's own setting because" in text and words in text, text
+
+
+@pytest.mark.parametrize("src", [
+    # a function called through a table: the cell surely reaches one of the functions the table lists
+    ('def level(cell):\n    return cell.get("batc", 1.0)\n\n\nCHECKS = {"a": (level, {"batch"})}\n\n\ndef run_cell(cell):\n'
+     '    for _name, (fn, _need) in CHECKS.items():\n        fn(cell)\n    return {"y": 1}\n'),
+    ('def level(cell):\n    return cell.get("batc", 1.0)\n\n\nTABLE = {"a": level}\n\n\ndef run_cell(cell):\n'
+     '    return {"y": TABLE["a"](cell)}\n'),
+    # the variable of a loop over copies of the cell kept in a list
+    ('def analyse(record):\n    rows = []\n    for e in record["cells"]:\n        row = dict(e["cell"])\n'
+     '        row["y"] = 1\n        rows.append(row)\n    for row in rows:\n        print(row.get("batc", 1.0))\n'),
+    'def run_cell(cell):\n    for c in [cell]:\n        print(c.get("batc", 1.0))\n',
+], ids=["table-loop", "table-key", "list-of-copies", "loop-over-cell"])
+def test_the_cell_followed_through_a_table_a_list_or_a_loop_is_still_read(src: str) -> None:
+    assert _names({"simulate.py": src}, ROW_PLAN) == [("simulate.py", ("batc",))]
+
+
+def test_a_function_only_called_by_name_is_not_one_a_call_through_a_variable_reaches() -> None:
+    src = ('def other(cell):\n    return cell.get("batc", 1.0)\n\n\ndef run_cell(cell):\n    fn = len\n    fn(cell)\n'
+           '    return {"y": other({"a": 1})}\n')
+    assert _names({"simulate.py": src}, ROW_PLAN) == []
+
+
+@pytest.mark.asyncio
+async def test_with_the_coding_agent_a_misread_name_is_its_to_repair_until_it_has_no_round_left(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """In agent mode the repair goes to the agent's round (the request names the check that asked). With no round left
+    nothing is asked: the reading is recorded as with the chat writer's code, and the quest goes on."""
+    from core.agent_build import RepairForAgent
+
+    eng, asked = _engine(tmp_path, monkeypatch, ["{}"])
+    eng._repairs_go_to = "agent"
+    with pytest.raises(RepairForAgent) as sent:
+        await eng._static_gate({})
+    assert sent.value.check == "execute_reflect:grid_keys" and asked == []
+    eng._no_agent_round_after = True
+    assert await eng._static_gate({}) is None and asked == []
+    record = json.loads((eng.quest_root / "needs" / "grid_keys_check.json").read_text(encoding="utf-8"))
+    assert record["reads"][0]["names"] == ["rate_hz", "freq"]
+    assert [(p["check"], p["source"]) for p in eng._cannot_repair_problems()] == [("grid_keys", "read")]
+    assert eng._cannot_repair_stop() is None

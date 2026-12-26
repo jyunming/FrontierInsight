@@ -247,6 +247,44 @@ def test_what_only_the_second_reading_finds_is_corrected_too_and_nothing_is_trie
     assert calls == ["write.correct"] * 2, "a resume asks nothing again"
 
 
+def test_a_correction_that_could_not_stand_is_written_once_more_with_what_was_wrong_with_it(tmp_path: Path) -> None:
+    """A refused or put-back correction left the wrong sentence in the paper for good."""
+    import asyncio
+
+    prompts: list[str] = []
+    typed = _reply((1, FIXED + " It gave 0.97."), (2, CONCL_FIXED))
+    for name, first, second, reading in (("refused", typed, _reply((1, FIXED), (2, CONCL_FIXED)), None),
+                                         ("put back", _reply((1, FIXED2), (2, CONCL_FIXED)), _reply((1, FIXED), (2, CONCL_FIXED)),
+                                          _claim(FIXED2, FIXED2, evidence="It fails at the thinnest fin."))):
+        eng, path, g1, _calls = _setup(tmp_path / name, [STRONG_CLAIM()], [])
+        answers = _fixed_chat([first, second])
+
+        async def chat(prompt: str, *, node: str | None = None, answers=answers, **_kw: Any) -> str:
+            prompts.append(prompt)
+            return await answers(prompt, node=node)
+
+        async def citations(state: dict[str, Any]) -> dict[str, Any]:
+            return {}
+
+        eng._chat, eng._check_citations = chat, citations  # type: ignore[method-assign]
+        readings = [_grounding([reading])] if reading else []
+
+        async def check(state: dict[str, Any], readings=readings, eng=eng, path=path) -> dict[str, Any]:
+            g = readings.pop(0) if readings else _grounding([])
+            eng._write_claims_ledger(g)
+            eng._write_receipt("claim_check", "pass", started_at=_receipts.now(), inputs={"paper": path.read_bytes()}, output=g)
+            return {"claim_grounding": g, "claim_check_failed": ""}
+
+        eng._node_claim_check = check  # type: ignore[method-assign]
+        asyncio.run(eng._node_citation_check(_state(path, g1)))  # type: ignore[arg-type]
+        text = path.read_text(encoding="utf-8")
+        assert FIXED in text and STRONG not in text, name
+    assert len(prompts) == 4 and not any("A first correction of passage" in prompts[i] for i in (0, 2))
+    assert "A first correction of passage 1 could not stand" in prompts[1] and "types a number FI cannot trace" in prompts[1]
+    assert "(0.97)" in prompts[1]
+    assert "Why: It fails at the thinnest fin." in prompts[3]
+
+
 def test_a_study_stopped_between_the_two_rounds_has_its_second_when_it_goes_on(tmp_path: Path) -> None:
     import asyncio
 
@@ -498,3 +536,75 @@ def test_a_heading_stands_over_its_part_past_a_line_of_code() -> None:
     one, two = R.headings(text, len(text), 0)  # the two that differ by a space at the end stand twice
     at = lambda words: R.Place(9, text.index(words), text.index(words) + 2, words, [])  # noqa: E731
     assert R.stands_over(text, one, at("A.")) and not R.stands_over(text, one, at("B.")) and R.stands_over(text, two, at("B."))
+
+
+PARA_BEFORE = "The ribbed fin refutes the hypothesis that it would lose heat."
+PARA_STRONG = "Instead, the heat rose, so the ribbed fin keeps its full output."
+PARA_FIXED = "Instead, the heat fell at the settings tested, so the ribbed fin does not keep its full output."
+PARA_BEFORE_FIXED = "The ribbed fin does not refute the hypothesis that it would lose heat."
+PARA_UNRELATED = "The mesh had one hundred cells."
+PARA_PAPER = (
+    "# Fin conduction\n\n## Methods\n" + FILLER + "\n\n## Discussion\n" + PARA_UNRELATED + " " + PARA_BEFORE + " " + PARA_STRONG
+    + "\n\nThe next paragraph is on its own.\n\n## References\n1. A. Author. A paper. 2020.\n")
+
+
+def _para_claim() -> dict[str, Any]:
+    return _claim("The ribbed fin keeps its full output", PARA_STRONG)
+
+
+def test_a_sentence_beside_a_corrected_one_that_rests_on_the_same_statement_is_corrected_with_it(tmp_path: Path) -> None:
+    """The corrected sentence said the heat fell, the sentence before it still said the fin refutes the loss of heat."""
+    prompts: list[str] = []
+    eng, path, g1, _calls = _setup(tmp_path, [_para_claim()], [], paper=PARA_PAPER)
+
+    async def chat(prompt: str, *, node: str | None = None, **_kw: Any) -> str:
+        prompts.append(prompt)
+        return _reply((1, PARA_FIXED), (3, PARA_BEFORE_FIXED))
+
+    eng._chat = chat  # type: ignore[method-assign]
+    _second_reading(eng, path, [])
+    _run(eng, path, g1)
+    text = path.read_text(encoding="utf-8")
+    assert "a sentence of the same paragraph, beside passage 1" in prompts[0]
+    assert PARA_UNRELATED + " " + PARA_BEFORE_FIXED + " " + PARA_FIXED in text and PARA_BEFORE + " " not in text
+    assert "The next paragraph is on its own." in text and "## References\n1. A. Author." in text
+    places = json.loads((eng.fi_dir / "refuted_sentences.json").read_text(encoding="utf-8"))["places"]
+    assert [p["outcome"] for p in places] == ["corrected", "corrected"]  # a neighbour the model left is no entry
+
+
+def test_neighbours_the_model_leaves_alone_stay_word_for_word(tmp_path: Path) -> None:
+    eng, path, g1, _calls = _setup(tmp_path, [_para_claim()], [_reply((1, PARA_FIXED))], paper=PARA_PAPER)
+    _second_reading(eng, path, [])
+    _run(eng, path, g1)
+    text = path.read_text(encoding="utf-8")
+    assert PARA_UNRELATED + " " + PARA_BEFORE + " " + PARA_FIXED in text
+
+
+def test_a_neighbour_goes_back_with_the_sentence_it_follows_and_the_other_way_round(tmp_path: Path) -> None:
+    """One flagged by the second reading puts both back (known positive for the keep rule, both directions)."""
+    for flagged in (PARA_FIXED, PARA_BEFORE_FIXED):
+        eng, path, g1, _calls = _setup(tmp_path / ("a" if flagged == PARA_FIXED else "b"), [_para_claim()],
+                                       [_reply((1, PARA_FIXED), (3, PARA_BEFORE_FIXED))], paper=PARA_PAPER)
+        before = path.read_bytes()
+        _second_reading(eng, path, [_claim(flagged, flagged, fault="scope")])
+        _run(eng, path, g1)
+        assert path.read_bytes() == before
+
+
+def test_a_neighbour_that_cannot_be_used_leaves_the_corrected_sentence_standing(tmp_path: Path) -> None:
+    eng, path, g1, _calls = _setup(tmp_path, [_para_claim()],
+                                   [_reply((1, PARA_FIXED), (3, PARA_BEFORE_FIXED + " It rose by 37.5 percent."))], paper=PARA_PAPER)
+    _second_reading(eng, path, [])
+    _run(eng, path, g1)
+    text = path.read_text(encoding="utf-8")
+    assert PARA_BEFORE + " " + PARA_FIXED in text and "37.5" not in text
+
+
+def test_neighbours_are_only_the_prose_of_the_same_paragraph() -> None:
+    keyed = PARA_PAPER
+    end = keyed.index("## References")
+    s = keyed.index(PARA_STRONG)
+    place = R.Place(1, s, s + len(PARA_STRONG), PARA_STRONG, [0])
+    near = R.neighbours(keyed, end, [place], 2)
+    assert [n.text for n in near] == [PARA_UNRELATED, PARA_BEFORE] and [n.id for n in near] == [2, 3]
+    assert all(n.beside == [1] and n.claims == [0] for n in near)

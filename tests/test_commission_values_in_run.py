@@ -59,7 +59,7 @@ def _replace(judged: list[dict[str, Any]], name: str, **changes: Any) -> list[di
     return [{**j, **changes} if j["name"] == name else j for j in judged]
 
 
-LEAD = "Before the main run, FI checked the code against 4 known answers the plan gives: 4 met."
+LEAD = "Before the main run the code was checked against 4 known answers given in the study's plan: 4 met."
 OTHERS = "The other 2 checks of the code were met as well; the table of the checks gives the number of each."
 CLOSING = "The study was given no published value for its other results: they are its own, not reproductions of a source."
 
@@ -141,9 +141,9 @@ def test_the_check_against_fis_own_computation_of_the_construction_is_named_besi
     judged = _judged() + [_met(own, 40.3, 40.25, 0.2)]
     out = pf.checks_sentences(_quest(tmp_path, judged))
     assert (f"{FREQUENCY} [2], at or above the published limit 40, and at the source's own construction the code gives "
-            "40.3, which agrees with FI's own computation of that construction (40.25 ± 0.2)") in out[1]
+            "40.3, which agrees with a direct computation of that construction (40.25 ± 0.2)") in out[1]
     assert own not in out[2], "it is not listed again with the other checks"
-    assert out[0] == "Before the main run, FI checked the code against 5 known answers the plan gives: 5 met."
+    assert out[0] == "Before the main run the code was checked against 5 known answers given in the study's plan: 5 met."
 
 
 # ---- 6: the check's band against the published tolerance ----------------------------------------------------------------
@@ -246,8 +246,8 @@ def test_a_published_tolerance_of_0_is_judged_at_the_band_fi_reads_it_as(tmp_pat
 def test_a_known_value_with_no_judged_check_says_so_and_the_counts_add_up(tmp_path: Path) -> None:
     judged = [j for j in _judged() if j["name"] != FREQUENCY]
     out = pf.checks_sentences(_quest(tmp_path, judged))
-    assert out[0] == "Before the main run, FI checked the code against 3 known answers the plan gives: 3 met."
-    assert f"{FREQUENCY} [2] (published at least 40): FI judged no check under this name" in out[1]
+    assert out[0] == "Before the main run the code was checked against 3 known answers given in the study's plan: 3 met."
+    assert f"{FREQUENCY} [2] (published at least 40): no check was judged under this name" in out[1]
     assert out[1].startswith("The check has its own runs, separate from the study's results. Against the 2 published values:")
     assert out[2] == OTHERS, "1 named + 2 others = the 3 of the lead"
 
@@ -255,7 +255,7 @@ def test_a_known_value_with_no_judged_check_says_so_and_the_counts_add_up(tmp_pa
 def test_a_known_value_check_with_no_number_to_judge_names_no_none(tmp_path: Path) -> None:
     judged = _replace(_judged(), FREQUENCY, value=None, expected=None, limit=None, passed_by_engine=None)
     out = pf.checks_sentences(_quest(tmp_path, judged))
-    assert (f"{FREQUENCY} [2] (published at least 40): FI's check of it names no number FI can judge (the plan gave it "
+    assert (f"{FREQUENCY} [2] (published at least 40): its check names no number that can be judged (the plan gave it "
             "no quantity to measure), so it was not judged") in out[1]
     assert "None" not in " ".join(out)
 
@@ -302,9 +302,22 @@ def test_the_writers_note_has_no_example_requirement_and_the_typed_code_files_it
         {"name": "the code in one file", "kind": "code_files"}]}), encoding="utf-8")
     note = tr.write_note(root)
     assert "The topic set these requirements on the study and the paper: Run on one laptop; Keep it under an hour." in note
-    assert "For each other requirement the study did not meet, say plainly in the discussion" in note
+    assert "For each requirement the study did not meet, say plainly in the discussion" in note
+    # neither is named to a writer whose topic sets none: a paper said "the topic sets no run-time limit"
+    assert "seed" not in note and "run time against" not in note and "never says that all were met" in note
     assert "the code files" not in note and "uncertainty of every number" not in note
     assert [i.name for i in pf.required_items(root)] == ["the code in one file"]
+
+
+def test_the_writers_note_asks_for_the_seed_and_the_time_a_topic_sets(tmp_path: Path) -> None:
+    (tmp_path / ".fi").mkdir()
+    (tmp_path / ".fi" / tr.FILE).write_text(json.dumps({"constraints": ["Use a fixed seed.", "It must run in under 60 seconds."]}),
+                                            encoding="utf-8")
+    assert "State the seed the code used and the measured run time against the topic's limit in the Methods" in tr.write_note(tmp_path)
+    # a duration of the subject beside another requirement that says "run" is no time limit of the study
+    (tmp_path / ".fi" / tr.FILE).write_text(json.dumps({"constraints": ["The mixing time is under 60 seconds", "The code must run on a laptop"]}),
+                                            encoding="utf-8")
+    assert "run time against" not in tr.write_note(tmp_path)
 
 
 # ---- 11: the write step keeps the labels the paper's reference list gives --------------------------------------------------
@@ -341,6 +354,20 @@ def test_the_write_step_records_the_labels_of_the_papers_reference_list(tmp_path
     assert run_facts.read(eng.quest_root)["source_labels"] == {"vibration_notes.txt": "1", "beam_handbook.txt": "2"}
     assert f"{DEFLECTION} [2], reproduced" in section and f"{FREQUENCY} [1], at or above" in section
     assert f"{DEFLECTION} [2], reproduced" in eng._patch_record_block(state), "the passage editor reads the same label"
+
+
+def test_the_write_step_records_the_papers_number_for_each_source_the_plan_lists(tmp_path: Path) -> None:
+    """The plan numbered its sources before the paper's list existed; the record kept at the write step says which number
+    the paper gives each, and a plan that lists none clears an earlier record."""
+    eng = _engine(tmp_path)
+    lit = _literature(eng.quest_root)
+    (eng.quest_root / "plan.md").write_text(
+        "# Plan\n\n## The sources this quest found\n\n- [12] Beams\n- [7] A work the paper does not hold\n", encoding="utf-8")
+    eng._keep_plan_source_numbers(lit, cited=2)
+    assert run_facts.plan_sources(eng.quest_root) == {"12": "2", "7": ""}
+    (eng.quest_root / "plan.md").write_text("# Plan\n", encoding="utf-8")
+    eng._keep_plan_source_numbers(lit, cited=2)
+    assert run_facts.plan_sources(eng.quest_root) == {}, "no stale record of an earlier plan"
 
 
 def test_the_labels_follow_the_papers_audience(tmp_path: Path) -> None:

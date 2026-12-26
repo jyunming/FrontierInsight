@@ -43,6 +43,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from . import capped_values as _capped
 from . import extremes as _extremes
 from . import grid_keys as _grid_keys
 from . import optimise_search as _optimise_search
@@ -117,6 +118,8 @@ def pooled(items: list[dict[str, Any]]) -> dict[str, Any]:
     return {"n": n, "mean": mean, "sd": math.sqrt(ss / (n - 1)) if n > 1 else 0.0, "binary": binary,
             "successes": sum(s["successes"] for s in items) if binary else None, "index": False,
             "constant": all(s.get("constant") for s in items) and len({s["mean"] for s in items}) == 1,
+            "low": min(s["low"] for s in items) if all(s.get("low") is not None for s in items) else None,
+            "high": max(s["high"] for s in items) if all(s.get("high") is not None for s in items) else None,
             "digest": "+".join(sorted(s["digest"] for s in items))}
 
 
@@ -722,6 +725,8 @@ def build(summarised: list[dict[str, Any]], protocol: dict[str, Any] | None, fil
                  + (["r", "l"] if has_ref else []))
         body: list[list[str]] = []
         methods: set[str] = set()
+        spread_held = False  # a cell at the limit had several trials, so its SD is left out
+        at_limit: set[tuple[str, str]] = set()  # (result, side) of each cell that is a bound: the value is the limit the study's code returns
         for s, summary, lower, upper, method in stats:
             cells = [_axis_text(s.setting.get(a, "")) if a in s.setting else "" for a in columns_axes]
             ref_entry = at.get((metric, json.dumps(s.setting, default=str))) if metric else None
@@ -729,10 +734,19 @@ def build(summarised: list[dict[str, Any]], protocol: dict[str, Any] | None, fil
             if summary and summary.get("n"):
                 methods.add(method)
                 mean = summary["mean"]
-                cells += ["–" if summary.get("derived") else str(summary["n"]), format_pm(mean, lower, upper) + _missing_text(summary)]
+                held_of = value if _capped.of_summary(protocol, value, summary) or not metric else metric
+                held = _capped.of_summary(protocol, held_of, summary)
+                if held:
+                    at_limit.add((held_of, held))
+                shown = _capped.table_text(_sig(mean), held) if held else format_pm(mean, lower, upper)
+                cells += ["–" if summary.get("derived") else str(summary["n"]), shown + _missing_text(summary)]
                 if not binary:
-                    cells.append(_sig(summary["sd"]) if int(summary["n"]) > 1 else "")  # one trial has no spread
+                    # one trial has no spread; the spread of values some of which are held at a limit is not the spread of the true ones
+                    spread_held = spread_held or bool(held) and int(summary["n"]) > 1
+                    cells.append("" if int(summary["n"]) <= 1 else "–" if held else _sig(summary["sd"]))
                 verdict = comparison(kind, ref, mean, lower, upper, int(summary["n"]))
+                if held and not _capped.decides(held, kind, ref, mean):
+                    verdict = "not judged (value at the study's limit)" if ref is not None else verdict
             else:
                 if summary and summary.get("status") == _trial_table.NOT_RUN:
                     # No trial ran at this setting: said so, and never as a failure with a reason it does not have.
@@ -741,7 +755,7 @@ def build(summarised: list[dict[str, Any]], protocol: dict[str, Any] | None, fil
                     cells += ["0", "no value" + _missing_text(summary, every=True)]
                 if not binary:
                     cells.append("")
-                mean = None
+                mean = held = None
                 verdict = ("not run" if summary and summary.get("status") == _trial_table.NOT_RUN else "no value")                     if ref is not None else "no reference"
             if by_row:
                 cells.append(design_words(s.design, watched))
@@ -751,8 +765,9 @@ def build(summarised: list[dict[str, Any]], protocol: dict[str, Any] | None, fil
             ats = list(dict.fromkeys(str(d.get("at") or "") for d in s.design))
             rows.append({"value": value, "metric": metric, "setting": s.label, **s.setting,
                          "n": None if (summary or {}).get("derived") else (summary or {}).get("n", 0), "mean": mean,
-                         "sd": None if (summary or {}).get("derived") else (summary or {}).get("sd"),
+                         "sd": None if (summary or {}).get("derived") or held else (summary or {}).get("sd"),
                          "ci_lower": lower, "ci_upper": upper, "interval": method, "status": (summary or {}).get("status", ""), "reference": ref,
+                         **({"at_limit": held} if held else {}),
                          "reference_kind": kind if ref is not None else "", "comparison": verdict,
                          **({_optimise_search.DESIGN_FROM: ats[0] if len(ats) == 1 else "mixed"} if ats else {})})
         how = " and ".join(sorted(m for m in methods if m)) or "no interval"
@@ -787,6 +802,8 @@ def build(summarised: list[dict[str, Any]], protocol: dict[str, Any] | None, fil
                      f"{MAX_HALF_WIDTH_SHARE:.0%} of the reference either side.")
         else:
             tail = " It has no reference value to compare with" + (f": {why_none}." if why_none else ".")
+        if at_limit:
+            tail += " " + _capped.caption(protocol, at_limit) + (" No SD is given for such a value." if spread_held else "")
         tables.append(Table(label=f"fi-results-{re.sub(r'[^A-Za-z0-9]+', '-', value).strip('-').lower()}",
                             caption=caption + tail, columns=cols, align=align, rows=body, value=value,
                             name=name if name != value else "", paper_caption=paper_caption + tail, worked_out=bool(worked)))
@@ -1158,7 +1175,7 @@ def paper_block(built: Built | None, cap: int | None = None) -> str:
         cut = _slice(built, cap)
         if 0 < sum(len(t.rows) for t in cut) <= cap:
             tables = cut
-            lead = [f"FI's tables of every setting have more rows than fit here; the full tables are in {files}."]
+            lead = [f"The tables of every setting have more rows than fit here; the full tables are in {files}."]
         else:
             # Whole tables, in the plan's order, while they fit: a number is never given here without its interval,
             # and a quantity that does not fit is named with the files that hold it.
@@ -1171,7 +1188,7 @@ def paper_block(built: Built | None, cap: int | None = None) -> str:
                 return (f"Results for all {built.distinct.n_settings} settings are in the supplementary table "
                         "`paper/results_by_setting.csv`.\n")
             left = [t.name or f"`{t.value}`" for t in built.tables if t not in tables]
-            lead = [f"FI's tables of every setting have more rows than fit here; the tables of "
+            lead = [f"The tables of every setting have more rows than fit here; the tables of "
                     f"{', '.join(left)} are in {files}."]
     return "\n\n".join([*lead, *notes, *(markdown(t, plain=True).rstrip("\n") for t in tables)]) + "\n"
 

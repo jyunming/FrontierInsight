@@ -493,7 +493,7 @@ async def test_a_set_aside_check_beside_passing_ones_leaves_the_result_unchecked
     assert f"'{_BARE['name']}' was set aside" in json.dumps(got)
     assert disclosure._no_numbers_sentence(engine.quest_root).startswith("The known-answer check")
     # the paper itself: FI's Run paragraph names it after the judged check
-    named = '"' + _BARE["name"] + '": the plan gives it no number to judge by'
+    named = '"' + _BARE["name"] + '", was set aside: the plan gives it no number to judge by'
     assert named in paper_facts.checks_sentences(engine.quest_root)[-1]
     assert "1 set aside with no number to judge by ('level after one hour')" in (
         engine.quest_root / ".fi" / "run.log").read_text(encoding="utf-8")

@@ -705,18 +705,28 @@ def known_too_long(est: Estimate, limit_s: float, *, timed_again: bool = False) 
     return est.seconds * (1.0 if timed_again else SAFETY) > limit_s
 
 
+#: The first setting took at least this long to time: the others are timed several at a time (:func:`measure`).
+SLOW_FIRST_S = 60.0
+#: At most this many settings are timed at the same time.
+TIMED_BESIDE = 6
+
+
 async def measure(
     executor: Any, python: Path | str, quest_root: Path, module: Path | str, grid: dict[str, list[Any]], *, runs: int,
     deterministic: bool, limit_s: float, budget_s: float, env: dict[str, str] | None = None,
     thresholds: dict[str, Any] | None = None, cached: dict[str, Probe] | None = None,
-    in_each_run: dict[str, list[Any]] | None = None, keep: Callable[[Probe], None] | None = None,
+    in_each_run: dict[str, list[Any]] | None = None, keep: Callable[[Probe], None] | None = None, at_once: int = 1,
 ) -> tuple[list[Probe] | None, str]:
     """Time the settings of :func:`probe_cells`. ``(probes, "")``, or ``(None, why)`` when the simulation could not be timed
     (it failed, or could not be loaded: the real run's repair is what handles that). ``budget_s`` is the most time all the
     timing together may take; the settings not reached are left out (the estimate then says it is not complete).
     ``cached``: settings already timed on this grid (by their key), not timed again. ``keep`` is given each setting as soon as
     it is timed. ``in_each_run``: the values each run
-    goes through together; a timed run is given all of them, as the study gives them, so one run's time is one trial's."""
+    goes through together; a timed run is given all of them, as the study gives them, so one run's time is one trial's.
+    ``at_once``: how many settings the study runs at the same time. When the first setting took :data:`SLOW_FIRST_S` or more
+    the others are timed that many (at most :data:`TIMED_BESIDE`) at a time, beside the first one again when it finished, and
+    their times are brought back to what they take alone by what it took there (:func:`_alone`): one study of slow settings
+    timed nine of them one after another for two hours."""
     quest_root = Path(quest_root)
     total_trials = trial_count(grid, runs, deterministic)
     allowance = max(60.0, 3.0 * limit_s / max(1, total_trials))
@@ -732,7 +742,7 @@ async def measure(
         """Time one setting into ``probes``; ``(False, why)`` when the simulation could not be timed."""
         key = probe_key(cell, runs)
         # a setting two parts share, or the base again, is timed once
-        hit = next((p for p in probes if probe_key(p.cell, runs) == key), None) or (cached or {}).get(key)
+        hit = next((p for p in probes if probe_key(p.cell, runs) == key), None) or (cached or {}).get(key) or beside.get(key)
         if hit is not None:
             probes.append(Probe(axis, index, cell, hit.seconds, hit.at_least, dict(hit.spread), [dict(t) for t in hit.trials],
                                 hit.fixed_s, hit.per_trial_s, hit.timed_trials, hit.call_s, hit.first_s, given_s=hit.given_s))
@@ -792,7 +802,42 @@ async def measure(
         given = [c for _a, _k, c in cells + parts + big]
         last = [(PART, k, cell) for k, cell in _search.own_costly_cells(grid, given)]
     each = 1 if deterministic else max(1, int(runs))
+    beside: dict[str, Probe] = {}  # the settings timed several at a time, by their key
+
+    async def several(todo: list[dict[str, Any]]) -> None:
+        """Time ``todo`` several at a time into ``beside``."""
+        base = probes[0]
+        n = _execution.at_once_for_memory(min(int(at_once), TIMED_BESIDE), base.peak_mb)
+        finished = not base.at_least
+        left_cells = [c for k, c in dict((probe_key(c, runs), c) for c in todo).items()
+                      if k != probe_key(base.cell, runs) and k not in (cached or {})]
+        if n < 2 or len(left_cells) < 2 or shares[0]:
+            return  # (settings that reuse what the first computed are timed one by one: each is run twice to split its cost)
+        room = n - 1 if finished else n
+        while left_cells:
+            now, left_cells = left_cells[:max(1, room)], left_cells[max(1, room):]
+            left = budget_s - (time.monotonic() - started)
+            if left < 5:
+                return
+            timeout = int(min(max(allowance, limit_s / 20.0), left))
+            run = ([base.cell] if finished else []) + now
+            env_n = _execution.threads_beside(env, len(run), _execution.quest_cores(executor))
+            got = await asyncio.gather(*(
+                _time_one(executor, python, quest_root, module, c, runs=runs, deterministic=deterministic, timeout_s=timeout,
+                          env=env_n, thresholds=thresholds, in_each_run=in_each_run, name=f"beside{i}") for i, c in enumerate(run)))
+            first = got[0][0] if finished else None
+            for p, _why in got[1:] if finished else got:
+                if p is None:
+                    continue  # it failed beside the others: timed alone below, which says whether the simulation fails at it
+                beside[probe_key(p.cell, runs)] = p = _alone(p, base, first)
+                if keep is not None:
+                    keep(p)
+
     for axis, index, cell in cells[:1] + parts + big + cells[1:] + last:
+        if len(probes) == 1 and int(at_once) > 1:
+            took = (probes[0].given_s if probes[0].at_least else probes[0].call_s) or 0.0
+            if max(took, time.monotonic() - started) >= SLOW_FIRST_S:
+                await several([c for _a, _k, c in parts + big + cells[1:] + last])
         ok, why = await time_cell(axis, index, cell, longer_now=axis != PART)
         if not ok:
             return None, why
@@ -828,6 +873,19 @@ async def measure(
         if not ok:
             return None, why
     return probes, ""
+
+
+def _alone(p: Probe, base: Probe, first: Probe | None) -> Probe:
+    """``p``, timed beside other settings, at what it takes alone: its times by what the first setting (``base``) takes alone
+    over what it took beside them (``first``), when that finished in both. Otherwise as it was timed: the study runs its
+    settings beside each other too."""
+    if first is None or first.at_least or first.seconds <= base.seconds:
+        return p
+    share = base.seconds / first.seconds
+    for name in ("seconds", "fixed_s", "per_trial_s", "call_s"):
+        if getattr(p, name) is not None:
+            setattr(p, name, getattr(p, name) * share)
+    return p
 
 
 async def _time_one(

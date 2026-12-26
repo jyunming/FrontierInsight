@@ -1750,7 +1750,7 @@ class ImproveStageMixin:
         else:
             prompt = self._prompts["oracle_review"].substitute(
                 topic=" ".join(str(state.get("topic") or self.config.topic or "").split())[:1500],
-                model=model_text, oracles=oracles_text)
+                model=model_text, oracles=oracles_text, ordered=self._ordered_given().strip())
             try:
                 reply = await self._chat(prompt, node=_review.NODE)
                 review = _review.parse(_parse_json_lenient(reply, node=_review.NODE), protocol, partial=partial)

@@ -147,6 +147,19 @@ def test_the_value_from_which_limits_hold_lies_between_two_sampled_ones() -> Non
     assert lines[4:] == ["| M1 | 1 to 2 | 2 to 4 (a) |", "| M2 | 2 to 4 | 2 to 4 (a, b) |"]
 
 
+def test_tables_that_differ_only_in_their_limit_are_one_table() -> None:
+    """A plan declared one table for each of three limits of one result: three tables under one caption."""
+    rec = _swept({"M1": [(10, 0.9), (20, 0.9), (40, 0.9)]})
+    one = lambda limit, **other: {**FROM, "conditions": [[{"metric": "yield", "at_least": limit}]], **other}  # noqa: E731
+    both = {**FROM, "conditions": [FROM["conditions"][1]]}
+    made, wrong, _shown = at.tables(rec, {**PROTOCOL, "tables": [one(15), both, one(5), one(30), one(15)]})
+    assert not wrong and len(made) == 1
+    assert made[0].split("\n")[2] == "| Mixer | Yield (%) ≥ 5 | Yield (%) ≥ 15 | Yield (%) ≥ 30 | All limits |"
+    # another end to start from, other values or more limits than a line takes stay tables of their own
+    assert len(at.tables(rec, {**PROTOCOL, "tables": [one(15), one(5, **{"from": "largest"})]})[0]) == 2
+    assert len(at.parse({**PROTOCOL, "tables": [one(k) for k in range(1, at.MAX_LIMITS + 2)]})[0]) == 2
+
+
 @pytest.mark.parametrize("at_1,at_2,error,close", [
     (14.9, 20, 0.2, True),    # misses 15 by less than its error: 1 may hold too
     (10, 15.1, 0.2, True),    # meets 15 by less than its error: 2 may fail
@@ -215,6 +228,33 @@ def test_limits_that_hold_everywhere_nowhere_and_from_the_other_side() -> None:
     assert cells == ["all", "none"]
     text = at.tables(rec, {**PROTOCOL, "tables": [{**one, "from": "largest"}]})[0][0]
     assert "| M2 | 2 to 4 |" in text and "they hold at p and at every smaller value sampled, and fail at q" in text.replace("They", "they")
+
+
+def test_a_table_read_from_the_end_where_the_limits_fail_is_read_from_the_other_end() -> None:
+    # the limits fail at the smallest speed and hold from 2 up: "the largest value from which they hold" would say "none" in
+    # every row, so the table is read from the end where they hold, and its caption says which
+    rec = _swept({"M1": [(1, 0.9), (20, 0.9), (30, 0.9)], "M2": [(1, 0.9), (1, 0.9), (30, 0.9)]})
+    one = {**FROM, "from": "largest", "conditions": [[{"metric": "yield", "at_least": 15}]]}
+    text = at.tables(rec, {**PROTOCOL, "tables": [one]})[0][0]
+    assert text.split("\n")[0].startswith("**Table {n}.** The smallest Speed (rev/s) from which the limits hold")
+    assert text.split("\n")[4:] == ["| M1 | 1 to 2 |", "| M2 | 2 to 4 |"]
+    # asked from the end where they hold, it is the same table
+    assert at.tables(rec, {**PROTOCOL, "tables": [{**one, "from": "smallest"}]})[0][0] == text
+
+
+def test_a_table_stays_as_declared_when_the_other_end_says_none_no_less_often() -> None:
+    rec = _swept({"M1": [(1, 0.9), (30, 0.9), (1, 0.9)], "M2": [(1, 0.9), (30, 0.9), (1, 0.9)]})
+    one = {**FROM, "from": "largest", "conditions": [[{"metric": "yield", "at_least": 15}]]}
+    text = at.tables(rec, {**PROTOCOL, "tables": [one]})[0][0]
+    assert text.split("\n")[0].startswith("**Table {n}.** The largest Speed (rev/s) from which the limits hold")
+    assert text.split("\n")[4:] == ["| M1 | none |", "| M2 | none |"]
+
+
+def test_a_table_that_says_none_in_a_few_rows_only_is_never_turned_round() -> None:
+    rec = _swept({"M1": [(20, 0.9), (20, 0.9), (20, 0.9)], "M2": [(50, 0.9), (40, 0.9), (1, 0.9)]})
+    one = {**FROM, "conditions": [[{"metric": "yield", "at_least": 15}]]}
+    text = at.tables(rec, {**PROTOCOL, "tables": [one]})[0][0]
+    assert "The smallest Speed" in text.split("\n")[0] and text.split("\n")[4:] == ["| M1 | all |", "| M2 | none |"]
 
 
 @pytest.mark.parametrize("change, said", [
@@ -327,3 +367,20 @@ def test_the_writer_reads_the_tables_that_are_an_answer_whole() -> None:
     assert "| M1 | 1, 3 to 4 | all |" in note and "| M1 | 70 |" not in note and "Table {n}" not in note
     assert "whole" not in at.writer_note(rec, {**protocol, "tables": [grid]}) and "is lowest or highest" not in at.writer_note(
         rec, {**protocol, "tables": [grid]})
+
+
+def test_a_result_a_table_needs_comes_with_the_table() -> None:
+    """A plan measured one result and its table showed two: the request took only the table, so no answer could complete it."""
+    from core import asked_tables as A
+
+    plan_now = {"metrics": [{"id": "yield", "kind": "mean"}], "derived": [{"id": "loss", "inputs": ["yield"]}, {"id": "gain", "inputs": ["yield"]}]}
+    loss = {"id": "loss", "kind": "mean", "estimand": "mass lost", "unit": "g"}
+    answer = {"tables": [{"shows": ["yield", "loss"], "rows": ["speed"], "empty": {"says": "none", "metric": "yield", "below": 0}}],
+              "metrics": [loss, {"id": "colour", "kind": "mean"}, {"id": "yield", "kind": "largest"}]}
+    got = A.with_their_results(plan_now, answer)
+    assert got["metrics"] == [{"id": "yield", "kind": "mean"}, loss]  # only what a table names, never a change of the plan's own
+    assert [d["id"] for d in got["derived"]] == ["gain"]
+    assert A.with_their_results(got, answer) is got
+    blank = {"tables": [{"shows": ["loss"], "empty": {"says": "none", "metric": " "}}], "metrics": [{"kind": "mean"}]}
+    assert A.with_their_results(plan_now, blank) is plan_now and A.with_their_results(plan_now, {**blank, "metrics": 2}) is plan_now
+    assert A.results_named([{"conditions": [[{"metric": "a"}], {"metric": "b"}]}, "x"]) == {"a", "b"}

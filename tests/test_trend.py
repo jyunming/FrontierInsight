@@ -418,6 +418,17 @@ def test_a_change_between_single_runs_says_there_is_no_interval_and_no_verdict_c
     assert "95% interval" in _say(_grid(lambda s, g: 1.0 - 0.4 * (s - 10) / 30), "score over size @ group=a").text  # an interval is still said when there is one
 
 
+def test_a_sentence_on_single_runs_names_only_the_settings_that_set_the_series_apart() -> None:
+    """Before: a paper read 'Peak load changes from 1.4 at Rod length = 10 to 1.8 at Rod length = 40 (the change is ...; the
+    last is ... times the first); each setting ran once, so there is no 95% interval, for Group = a and Mesh size = 0.1 and
+    Terms kept = 5', the last two held at one value in the whole study."""
+    cells = [_cell({"size": s, "group": g, "mesh": 0.1, "terms": 5}, score=[1.0 + 0.01 * s]) for s in (10, 20, 40) for g in "ab"]
+    rec = pv.from_cells(cells, {"labels": {"size": "Rod length", "group": "Group"}})
+    mark = "{{v:trend:score over size @ group=a, mesh=0.1, terms=5}}"
+    said = pv.without_marks(pv.fill_values(f"The load grows. {mark} It is clear.", rec)[0])
+    assert "score changes from 1.100 at rod length = 10 to 1.400 at rod length = 40, for group = a. It is clear." in said, said
+
+
 def test_a_trend_mark_in_running_text_is_one_sentence_and_in_a_list_it_keeps_the_list_form() -> None:
     """Before: a mark between two sentences was filled 'score over size at group = a: falls, from ...' (a label, a colon, a
     fragment, no full stop). Now, standing in a paragraph, it is a sentence with a capital and a full stop; in a list item

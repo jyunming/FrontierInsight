@@ -21,7 +21,7 @@ import pytest
 from core.config import Config
 from generation import _pptx_math
 from generation import paper as paper_mod
-from generation._pandoc import MATH_SPAN_RE, TEX_MATH_DOLLARS
+from generation._pandoc import MATH_SPAN_RE, TEX_MATH_DOLLARS, formulas_before_digits
 from generation.paper import PaperGenerator, _sanitize_unicode_for_latex as sanitize
 from tests.paper_fakes import fake_pandoc
 
@@ -87,6 +87,19 @@ def test_a_digit_right_after_the_closing_dollar_ends_it_as_math() -> None:
     """``$\\pm$1nm`` is not math to pandoc; the tightening rule must not make it
     one either (it has no digit rule of its own)."""
     assert sanitize(f"$\\pm {EN} x$1 nm") == "$\\pm -- x$1 nm"
+
+
+@pytest.mark.parametrize("text, want", [
+    (r"A shift ($\pm$1 mm); the columns are $a_1$.", r"A shift ($\pm$<!-- -->1 mm); the columns are $a_1$."),
+    (r"A shift of $\pm$1 mm($a_1$).", r"A shift of $\pm$<!-- -->1 mm($a_1$)."),
+    (r"Doses $0.975$ and $\alpha = 2$ or $\beta$.", None),
+    (r"It costs $5 and $10, or $\$3$4.", None),
+    (r"Typed as `$\pm$1` in code.", None),
+    ("```\n$\\pm$1\n```\n", None),
+])
+def test_a_formula_set_straight_before_a_digit_is_math(text: str, want: str | None) -> None:
+    """The LaTeX build stopped at ``$\\pm$1 mm`` ("Missing $ inserted"), and the reader got the browser's copy."""
+    assert formulas_before_digits(text) == (text if want is None else want)
 
 
 def test_code_keeps_its_dash_as_it_always_did() -> None:

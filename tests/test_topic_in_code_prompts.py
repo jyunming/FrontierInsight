@@ -68,6 +68,7 @@ async def test_a_whole_fake_quests_code_prompts_all_show_the_topic_and_none_a_ch
 
     async def fake_chat(self, messages, **kw):  # noqa: ANN001
         prompt = messages[-1]["content"]
+        prompt = prompt[0]["text"] if isinstance(prompt, list) else prompt  # a request with pictures: its text comes first
         kind = _classify(prompt)
         seen.append((kind, prompt))
         if prompt.lstrip().startswith("# What a Research Topic Asks For"):

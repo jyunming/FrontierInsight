@@ -906,3 +906,26 @@ def test_only_the_rows_whose_titles_take_more_lines_make_the_figure_taller():
 
     assert height(()) == 0 and height((0,)) > 0
     assert abs(height((0, 1)) - 2 * height((0,))) < 1e-6
+
+
+def test_series_past_the_colours_are_told_apart_by_line_style_in_every_panel():
+    """13 series on the house cycle: the colours repeat after 8, so the second channel (line style) tells them apart; a series
+    has one look in every panel even when a panel draws it at another place; the first 8 stay solid."""
+    from cycler import cycler
+
+    from core import plot_style as ps
+
+    ids = ["s%d" % k for k in range(13)]
+    with matplotlib.rc_context({"axes.prop_cycle": cycler(linestyle=ps.FI_LINE_STYLES) * cycler(color=ps.FI_COLOR_CYCLE)}):
+        h = _Host(panels=2, figsize=(9.6, 4.8))
+        h.series_ids = list(ids)
+        for k, i in enumerate(ids):
+            h.line(0, i, [1, 2, 3], [1.0 + k, 2.0 + k, 3.0 + k], "growth")
+        for k, i in enumerate(reversed(ids)):  # the second panel draws them in the other order
+            h.line(1, i, [1, 2, 3], [1.0 + k, 2.0 + k, 3.0 + k], "growth")
+        h.finish(SPEC, INFO)
+        looks = [[(l.get_color(), l._unscaled_dash_pattern) for l in ax.lines] for ax in h.axes]
+    assert len(set(looks[0])) == 13
+    assert looks[1] == list(reversed(looks[0]))
+    assert all(look[1][1] is None for look in looks[0][:8])
+    assert all(look[1][1] is not None for look in looks[0][8:])

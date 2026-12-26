@@ -126,6 +126,8 @@ def draw(figure: dict, out_dir: Path) -> None:
         ax = fig.add_subplot(grids[(rows, cols)][row_start:row_stop, col_start:col_stop])
         for line in panel["lines"]:
             style = {key: line[key] for key in STYLE_KEYS if line.get(key) is not None}
+            if isinstance(style.get("linestyle"), list):  # a dash pattern the recorder kept as [offset, [on, off, ...]]
+                style["linestyle"] = (style["linestyle"][0], tuple(style["linestyle"][1]))
             label = line.get("label") or None
             if line["kind"] == "hline":
                 ax.axhline(line["mean"][0], label=label, **style)

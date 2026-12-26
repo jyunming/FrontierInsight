@@ -24,7 +24,7 @@ def _grounding(*unsupported: str, status: str = "ok") -> dict:
     return {"claims": claims, "total": len(claims), "unsupported": list(unsupported), "status": status}
 
 
-POINTER = "Statements that the study's results and the cited sources do not support are listed in the accompanying quality report."
+POINTER = "Two statements of this paper that the study's results and the cited sources do not support are listed in the accompanying quality report."
 
 
 def _pointers(text: str) -> int:

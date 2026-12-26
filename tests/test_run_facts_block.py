@@ -272,7 +272,7 @@ def test_the_run_paragraph_states_each_known_answer_check_with_its_measured_numb
     (q / "needs").mkdir()
     (q / "needs" / "ORACLE_CHECK.json").write_text(json.dumps(ORACLE), encoding="utf-8")
     text = pf.run_facts_text(q)
-    assert "FI checked the code against 3 known answers the plan gives: 2 met (1 of them on part of their planned " \
+    assert "the code was checked against 3 known answers given in the study's plan: 2 met (1 of them on part of their planned " \
            "trials), 1 not met." in text
     assert "filter gain at rest: 0.5 against 0.5 ± 0.001, met" in text
     assert ("settling time stays under its limit: max(settle_s - 2.5, 0) = 0 against 0 ± 1e-06 (settle_s = 2.41), met on "
@@ -292,7 +292,7 @@ def test_a_check_the_run_went_on_without_deciding_is_said_not_confirmed(tmp_path
     (q / "needs" / "ORACLE_CHECK.json").write_text(
         json.dumps({**ORACLE, "status": "went_on_failing", "attempts": [attempt]}), encoding="utf-8")
     text = pf.run_facts_text(q)
-    assert "2 known answers the plan gives: 1 met, 1 not decided." in text
+    assert "2 known answers given in the study's plan: 1 met, 1 not decided." in text
     assert ("noise floor: 0.021 against 0.02 ± 0.005, not decided at its tolerance, so the result is not confirmed "
             "against it") in text
     assert "not judged" not in text
@@ -339,7 +339,7 @@ def test_the_run_paragraph_states_the_study_s_check_once_after_the_known_answers
     (q / "needs" / "ORACLE_CHECK.json").write_text(json.dumps(ORACLE), encoding="utf-8")
     text = pf.run_facts_text(q)
     assert text.count(SAID) == 1, text
-    assert text.index("known answers the plan gives") < text.index(SAID) < text.index("the run took 611.1 s"), text
+    assert text.index("known answers given in the study's plan") < text.index(SAID) < text.index("the run took 611.1 s"), text
 
 
 def test_without_numerical_settings_or_a_record_the_paragraph_is_as_before(tmp_path: Path) -> None:
@@ -400,3 +400,18 @@ def test_what_the_settings_names_stand_for_goes_above_the_run_paragraph(tmp_path
     assert "Names of the settings" not in gone, "FI's own paragraph is not a use of the names"
     (root / ".fi" / "asked_results.md").write_text("**Table {n}.** Yield.\n\n| filter | yield |\n|---|---:|\n| F2 | 3 |\n", encoding="utf-8")
     assert pf.render(pf.place_blocks(PAPER, root), root).text.count(said) == 1, "a table FI puts in the paper uses them"
+
+
+def test_the_names_of_the_settings_cite_the_papers_number_of_a_source_the_plan_numbered_otherwise(tmp_path: Path, monkeypatch) -> None:
+    """The plan listed its sources before the paper's list existed: its [12] is the paper's [4]. The paragraph FI writes
+    from the plan's words must send a reader to the work the paper numbers 4, never to the paper's own 12th."""
+    from core import run_facts
+
+    root = _quest(tmp_path, AT_ONCE)
+    plan = {"grid": {"part": ["P1", "P2"]}, "value_meanings": {"part": {"P1": "the study itself",
+            "P2": "comparison with [12] and [7], on x[12] and in [0, 1]"}}}
+    monkeypatch.setattr(pf, "plan_protocol", lambda *_a, **_k: plan)
+    run_facts.record_plan_sources(root, {"12": "4", "7": ""})
+    paper = PAPER.replace("It agrees.", "P1 agrees.")
+    out = pf.render(pf.place_blocks(paper, root), root).text
+    assert "P2 = comparison with [4] and, on x[12] and in [0, 1]." in out

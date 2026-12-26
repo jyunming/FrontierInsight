@@ -44,6 +44,8 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
+from .latex_text import for_mathtext
+
 FILE = "setup_flow.png"
 RECORD = "setup_flow.json"
 SCHEMA = 1
@@ -565,7 +567,7 @@ def _short(text: str) -> str:
 
 
 #: What the caption adds when the figure shows the runs per setting that ran rather than the plan's count.
-RUNS_RAN_SAYS = "The runs per setting are those FI's record of the run holds, with the plan's count beside them."
+RUNS_RAN_SAYS = "The runs per setting are those the run recorded, with the planned count beside them."
 
 
 def caption_of(flow: Flow) -> str:
@@ -575,7 +577,7 @@ def caption_of(flow: Flow) -> str:
                       + " and the values it holds fixed",
             "sub_studies": "its sub-studies with the settings each one varies, and the values it holds fixed",
             "grid": "the settings it varies and the values it holds fixed"}.get(flow.shape, "its inputs")
-    parts = [f"How the study is set up, drawn by FI from the study's frozen plan (not a result of the run): {left} (left)"]
+    parts = [f"Set-up of the study as planned (not a result of the run): {left} (left)"]
     if "computation" in flow.columns:
         equations = any(b.source == "model.equations" for b in flow.columns["computation"])
         parts.append(f"the steps{' and equations' if equations else ''} of its computation (middle)")
@@ -614,6 +616,7 @@ class _Painter:
         self.renderer = self.canvas.get_renderer()
 
     def text(self, x: float, y: float, s: str, *, size: float, bold: bool = False, **kw: Any) -> Any:
+        s = for_mathtext(s)
         t = self.fig.text(x, y, s, fontsize=size, fontweight="bold" if bold else "normal",
                           transform=self.fig.dpi_scale_trans, **kw)
         try:
@@ -659,7 +662,7 @@ class _Painter:
         if len(lines) > MAX_WRAP:
             last = lines[MAX_WRAP - 1]
             while last and self.size(last + " ...", size=size, bold=bold)[0] > width:
-                last = last[:-1]
+                last = last.rsplit(" ", 1)[0] if " " in last else last[:-1]  # a word is left out whole
             lines = lines[: MAX_WRAP - 1] + [last.rstrip() + " ..."]
         return lines
 

@@ -2105,6 +2105,21 @@ class FigureCalls:
         return keep
 
     @staticmethod
+    def _restyle(art, look):
+        """Give the data line of a drawn series the line style that the house cycle gives its place (the first lines of a
+        figure get a solid line, as the colour cycle alone gave them)."""
+        try:
+            line = art[0] if isinstance(art, (list, tuple)) and art else art
+            if not hasattr(line, "set_linestyle") and getattr(line, "lines", None):  # an error-bar container's data line
+                line = line.lines[0]
+            if line is None or not hasattr(line, "set_linestyle") or not hasattr(line, "get_marker"):
+                return
+            if look.get("linestyle") and str(line.get_linestyle()) not in ("None", "none", "", " "):
+                line.set_linestyle(look["linestyle"])
+        except Exception:  # noqa: BLE001 -- a line that cannot be restyled keeps the look it was drawn with
+            pass
+
+    @staticmethod
     def _recolour(art, colour):
         """Give a drawn artist, or the container or list of the artists of one call, one colour."""
         if art is None:
@@ -2238,12 +2253,16 @@ class FigureCalls:
         """One colour for one series in every panel (a panel's colour cycle starts again, so the second panel's first series would
         otherwise take the first panel's colour): by the order the series first appear in, along the house style's cycle. The
         line, markers, bars and band of a series share it; a curve of a level of a setting is coloured again by
-        ``_level_colours`` after this."""
+        ``_level_colours`` after this. Past the colours the cycle goes on with the line style
+        (``plot_style.FI_LINE_STYLES``); a line takes those of its series too, so a series is one look in every panel and no
+        two series of a figure look the same (a curve of a condensed level scale keeps its solid line: the colour ramp tells
+        those apart)."""
         try:
             import matplotlib
-            cycle = list(matplotlib.rcParams["axes.prop_cycle"].by_key().get("color") or [])
+            cycle = [dict(p) for p in matplotlib.rcParams["axes.prop_cycle"]]
         except Exception:  # noqa: BLE001 -- no cycle to read: the series keep the colours they were drawn with
             return
+        cycle = [p for p in cycle if p.get("color")]
         if not cycle:
             return
         # a value of a setting is one colour in every panel, unless some panel draws two results at that value (then each
@@ -2274,17 +2293,21 @@ class FigureCalls:
             _ax, rec = self._panel(i)
             extra = self._fc_extra.get(i, {"series": []})
             arts = extra["series"]
+            condensed = self._condensed(rec)
             for k, e in enumerate(rec["series"]):
                 if e["kind"] in ("curve", "image") or k >= len(arts) or arts[k][0] is None:
                     continue
                 key = key_of(e)
                 if key not in colour:
                     colour[key] = cycle[len(colour) % len(cycle)]
-                self._recolour((extra.get("drawn") or {}).get(k) or arts[k][0], colour[key])
+                look = colour[key]
+                self._recolour((extra.get("drawn") or {}).get(k) or arts[k][0], look["color"])
+                if e["kind"] == "line" and not (e.get("level") and self._result_key(e) in condensed):
+                    self._restyle(arts[k][0], look)
             for sid, art in extra.get("bands") or []:
                 for e in rec["series"]:
                     if e["id"] == sid and e["kind"] != "curve" and key_of(e) in colour:
-                        self._recolour(art, colour[key_of(e)])
+                        self._recolour(art, colour[key_of(e)]["color"])
                         break
 
     def _write_legend(self, ax, panel, rec, entries):
