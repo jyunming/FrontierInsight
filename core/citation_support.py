@@ -1237,7 +1237,7 @@ def _judge_fix(
         if _numbers(new) != _numbers(site.text):
             return None, "moving the citation changed the numbers of the sentence"
         return {"action": action, "text": new, "source": label}, ""
-    # reword: a new sentence that cites only sources it may (the ones already supported, and the one it names)
+    # reword: a new sentence that cites only sources it may
     new = " ".join(fix["text"].split())
     if not new or "\n" in fix["text"].strip() or new == " ".join(site.text.split()):
         return None, "the new wording is empty, more than one line, or the same sentence"
@@ -1247,11 +1247,15 @@ def _judge_fix(
     results = _numbers(" ".join(m.group(1) for m in _FI_VALUE_RE.finditer(site.text))) if filled else [
         n for n in _numbers(site.text) if n in own_numbers]
     before, new_numbers = set(_numbers(site.text)), _numbers(new)
-    said = _numbers(fix["quote"]) if filled else []  # the passage the wording rests on, looked up in the source below
+    # What the new wording may say of a source: every number of the retrieved text it cites ("a clip with a 70 nm target
+    # [8]"), though the study runs at one of them too.
+    said = {n for lb in labels_in_text(new) if lb in sources for n in _numbers(sources[lb].text)} if filled else set()
     if (not set(results) <= set(new_numbers)
             or any(n in own_numbers and n not in (before if filled else results) and n not in said for n in new_numbers)):
         return None, "the new wording changes a result of the study"
-    allowed = set(target["kept"]) | ({fix["source"]} if fix["source"] else set())
+    # The sentence's own sources, the ones it was wrong about included (the reader looks at every new wording against each
+    # source it cites before it stands), and the one the fix names.
+    allowed = set(target["kept"]) | bad | ({fix["source"]} if fix["source"] else set())
     cited = labels_in_text(new)
     if any(lb not in allowed for lb in cited):
         return None, "the new wording cites a source it may not"

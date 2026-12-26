@@ -1746,8 +1746,10 @@ class AnalyzeStageMixin:
         protocol = _frozen.protocol_of(self.quest_root) or (self._protocol_block(state) if isinstance(state, dict) else None)
         values = _pairs.plan_values(protocol if isinstance(protocol, dict) else None)
 
+        review_node = self._review_node("code_review")
+
         async def ask(prompt: str, who: str, kind: str) -> str:
-            return await self._chat(prompt, node="implement.finding_test")
+            return await self._chat(prompt, node=(review_node + ".repair") if who == "other" else "implement.finding_test")
 
         async def run_tests(paths: list[str], capture: bool = False) -> dict[str, Any]:
             out: dict[str, Any] = {}
@@ -1768,7 +1770,9 @@ class AnalyzeStageMixin:
             ask=ask, run_tests=run_tests, capture_tests=capture_tests, snapshot=nothing, static=lambda: {}, keeps=lambda old, new, rel: "",
             prompts=self._prompts, topic=self._topic_block() or "(not stated)",
             equations=_code_review.equations_view(protocol if isinstance(protocol, dict) else None, values),
-            scrub=lambda text: _pairs.scrub(text, values), log=self._log, package=self._package_in_use(state) or "")
+            scrub=lambda text: _pairs.scrub(text, values), log=self._log, package=self._package_in_use(state) or "",
+            other=(self._model_for_node(review_node) or "" if record.get("same_model") is False else ""),
+            code_model=self._model_for_node("implement") or self.config.provider.model or "")
         rel = _finding_repair.target_file(issue, code)
         if not rel or not (code / rel).is_file():
             issue.update(demonstrated=False, outcome=_code_findings.NOT_DEMONSTRATED, reason="the file it concerns is not in the code")
