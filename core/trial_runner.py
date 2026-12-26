@@ -3093,6 +3093,36 @@ def _put_harness(path: Path, source: str) -> None:
 _OPENED: ContextVar[set[str] | None] = ContextVar("fi_checks_opened", default=None)
 
 
+#: While a case of the known-answer checks is measured: where each run's record of what the code asked of its settings is
+#: kept (:func:`unused_settings`).
+_CASE_READS: ContextVar[list[dict[str, Any]] | None] = ContextVar("fi_case_reads", default=None)
+
+
+def unused_settings(rows: Any, case: Any, protocol: Any = None) -> tuple[list[str], list[str]]:
+    """``(unread, defaults)`` of a check's case, from FI's own record of what each run asked for (:func:`read_facts`).
+    ``unread``: the settings the case names that the code never asked for (not even to test with ``in``). ``defaults``: the
+    settings the study varies that the case leaves out and the code asked for anyway, so took its own value. Both are empty
+    where the record makes no claim (a run failed or was cut short, or the code takes the settings whole). Only the
+    settings the case itself names count: one the study holds at the same value in every run (what
+    :func:`core.optimise.complete_case` adds) is no part of what the check says."""
+    from .optimise import block_of, complete_case  # a late import: core.optimise imports this module
+
+    rows = [r for r in rows if isinstance(r, dict)]
+    held = complete_case(protocol, {}) if protocol is not None else {}
+    # what a search varies is no setting the study holds, at its baseline value either
+    designs = {str(v.get("name")) for v in (block_of(protocol) or {}).get("design_variables") or [] if isinstance(v, dict)}
+    named = [str(k) for k, v in dict(case or {}).items() if str(k) in designs or str(k) not in held or held[str(k)] != v]
+    if not rows or any(r.get("status") != "ok" for r in rows) or not named:
+        return [], []
+    facts = read_facts(rows, named)
+    if not facts["measurable"] or not facts["never"]:
+        return [], []
+    grid = _search.study_grid(protocol) if protocol is not None else {}
+    varied = {str(a) for a, v in grid.items() if isinstance(v, (list, tuple)) and len(v) > 1}
+    asked = {str(k) for r in rows for k in r.get("unknown_reads") or []}
+    return list(facts["never"]), sorted((asked & varied) - {str(k) for k in dict(case or {})})
+
+
 @contextlib.contextmanager
 def opened_by_the_checks() -> Any:
     """Collect the files the check runs inside this block opened to read (what the reuse check has to compare)."""
@@ -3165,6 +3195,10 @@ async def _run_batch(executor: Any, python: Path | str, quest_root: Path, module
             continue
         seen.add(number)
         kept.append(row)
+    sink = _CASE_READS.get()
+    if sink is not None:
+        sink.extend({k: row[k] for k in ("status", "read", "tested", "read_all", "unknown_reads") if k in row}
+                    for row in kept if not row.get("load_error"))
     return kept, result
 
 
@@ -4159,11 +4193,34 @@ async def _measure_oracles(executor: Any, python: Path | str, quest_root: Path, 
     store: dict[str, Any] = {}  # the trials run in this one run of the checks, shared by the checks on one case
     per_run = _in_run.per_run_names(protocol) if protocol is not None else set()
     results: dict[int, tuple[list[dict[str, Any]], list[str], list[bool]]] = {}
+    read_rows: dict[str, list[dict[str, Any]]] = {}  # what each case's runs asked of their settings (shared by its checks)
     # The processes the cases do not fill (``at_once`` over the cases run side by side) go to each case's trials.
     cases = len({json.dumps(c[0], sort_keys=True, default=str) for c in map(_oracle.case_of, oracles) if c is not None})
     parts = max(1, int(at_once or 1) // max(1, min(int(at_once or 1), cases)))
 
     async def measure_one(index: int, oracle: dict[str, Any]) -> None:
+        """:func:`measure_inner`, and what FI's record says the code did not take from the check's case: kept on the
+        check, and said beside each of its problems."""
+        own = _oracle.case_of(oracle)
+        if own is None:
+            return
+        rows = read_rows.setdefault(_case_key(own[0]), [])
+        token = _CASE_READS.set(rows)
+        try:
+            await measure_inner(index, oracle)
+        finally:
+            _CASE_READS.reset(token)
+        unread, defaults = unused_settings(rows, own[0], protocol)
+        if unread:
+            got_checks, got_problems, _ = results[index]
+            for check in got_checks:
+                check["unread"] = list(unread)
+                if defaults:
+                    check["defaults"] = list(defaults)
+            if not got_checks:  # (a check that was measured says it itself, beside its verdict: oracle_check.problems)
+                got_problems[:] = [f"{p} ({_oracle.unread_words(unread)})" for p in got_problems]
+
+    async def measure_inner(index: int, oracle: dict[str, Any]) -> None:
         out: tuple[list[dict[str, Any]], list[str], list[bool]] = ([], [], [False])
         results[index] = out
         own = _oracle.case_of(oracle)

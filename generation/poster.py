@@ -68,7 +68,7 @@ from core.provider import (
 from generation import _cjk
 from generation._figure_captions import without_number
 from generation._paper_context import note_prompt_fit, paper_and_claims
-from generation._paper_figures import log_taken, paper_figure_set, take_out_unchecked
+from generation._paper_figures import all_figure_numbers, log_taken, paper_figure_set, take_out_unchecked
 from generation._pdf_engine import find_pdf_engine
 from generation._pdf_measure import measure_pdf, poster_report
 from generation._unicode_fonts import find_fonts
@@ -116,6 +116,8 @@ _FIGURE_STEP = 0.05
 _BALANCE_CM = 3.0
 # Added to the heading a column repeats when it opens inside a section.
 _CONTINUED = " (continued)"
+# The heading over the figures FI adds to the ones the model chose.
+_MORE_FIGURES = "More figures"
 # A compile that measures this much more column room than the plan assumed
 # is planned again for the measured room.
 _MORE_ROOM_CM = 3.0
@@ -331,6 +333,7 @@ class _Block:
     file: str = ""
     caption: str = ""
     number: int = 0  # the paper's figure number, when the poster takes it from the paper's own list
+    added: bool = False  # FI's own addition (a paper figure the model did not choose): the first thing to go for room
 
     def texts(self) -> list[str]:
         return [self.text, self.caption, *self.items]
@@ -428,21 +431,24 @@ def _figure_files(figures_dir: Path | None) -> list[str]:
 def _with_every_figure(
     blocks: list[_Block], figures: list[str], captions: dict[str, str], paper_numbers: dict[str, int] | None = None,
 ) -> list[_Block]:
-    """Add the figures the model left out, before the closing heading, so
-    the poster still ends on its conclusion. ``figures`` is the paper's own list: a figure the paper left out is not in
-    it and is not added."""
+    """Add the figures the model left out, in the paper's order under a heading of their own, before the closing
+    heading, so the poster still ends on its conclusion. They fill free room only: :meth:`_Layout._cut` takes them off
+    again before any text goes (a poster whose writer chose none keeps them). ``figures`` is the paper's own list: a
+    figure the paper left out is not in it and is not added."""
     if any(b.kind == "raw" for b in blocks):
         return blocks
     used = {b.file for b in blocks if b.kind == "figure"}
     missing = [
         _Block("figure", file=name, caption=captions.get(name) or Path(name).stem.replace("_", " "),
-               number=(paper_numbers or {}).get(name, 0))
+               number=(paper_numbers or {}).get(name, 0), added=bool(used))
         for name in figures if name not in used
     ]
     if not missing:
         return blocks
     headings = [i for i, b in enumerate(blocks) if b.kind == "heading"]
     at = headings[-1] if len(headings) > 1 else len(blocks)
+    if used:
+        missing.insert(0, _Block("heading", text=_MORE_FIGURES, added=True))
     return blocks[:at] + missing + blocks[at:]
 
 
@@ -820,11 +826,25 @@ class _Layout:
 
     def _cut(self) -> bool:
         return (
-            self._trim_list()
+            self._drop_added()
+            or self._trim_list()
             or self._trim_text()
             or self._drop_middle(("text", "bullets", "raw"))
             or self._drop_middle(("figure",))
         )
+
+    def _drop_added(self) -> bool:
+        """Drop the last figure FI added, and their heading with the last of them: a poster keeps its words before it
+        shows a figure nobody chose for it. (A study with eight figures had 6 of them on the sheet and every list and
+        all but two sentences cut to make room.)"""
+        added = [i for i, b in enumerate(self.blocks) if b.added]
+        if not added:
+            return False
+        self._delete(added[-1])
+        self.dropped += 1
+        if len(added) == 2 and self.blocks[added[0]].kind == "heading":
+            self._delete(added[0])
+        return True
 
     def _trim_list(self) -> bool:
         lists = [i for i, b in enumerate(self.blocks) if b.kind == "bullets" and len(b.items) > 2]
@@ -1174,9 +1194,12 @@ class PosterGenerator:
         headline = _take_out_unchecked(headline, art, raw_paper) or paper_title or "Untitled"
         subtitle = paper_title if paper_title and paper_title != headline else ""
 
+        numbers = all_figure_numbers(art.raw_state, art.quest_root)
         blocks = _with_every_figure(
-            _blocks_from_reply(parsed, set(figures), paper_numbers, captions), figures, captions, paper_numbers)
+            _blocks_from_reply(parsed, set(figures), paper_numbers, captions),
+            sorted(figures, key=lambda name: numbers.get(name, 0)), captions, paper_numbers)
         blocks = _take_out_unchecked_blocks(blocks, art, raw_paper)
+        blocks = [replace(b, number=b.number or numbers.get(b.file, 0)) if b.kind == "figure" else b for b in blocks]
         cited = _cited_labels(blocks, set(sources))
         blocks = [_with_citations(b, set(cited)) for b in blocks]
         if cited:

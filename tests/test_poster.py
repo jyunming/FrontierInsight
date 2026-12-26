@@ -15,6 +15,7 @@ is installed.
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import re
 import shutil
@@ -433,7 +434,45 @@ def test_figures_the_model_left_out_go_before_the_closing_heading() -> None:
     blocks = [_Block("heading", text="A"), _Block("text", text="a"), _Block("heading", text="End"), _Block("text", text="e")]
     out = poster_mod._with_every_figure(blocks, ["x.png"], {"x.png": "X"})
     assert [b.kind for b in out] == ["heading", "text", "figure", "heading", "text"]
-    assert out[2].caption == "X"
+    assert out[2].caption == "X" and not out[2].added  # the model chose none, so this one is not the first to go
+
+
+def test_a_figure_fi_added_gives_way_before_any_text_and_its_heading_with_the_last_one() -> None:
+    blocks = [
+        _Block("heading", text="Background"), _Block("text", text=_sentences(4)),
+        _Block("heading", text="Findings"), _Block("figure", file="chosen.png", caption="Chosen."),
+        _Block("bullets", items=[f"Item {k} with a few words" for k in range(4)]),
+        _Block("heading", text="What it means"), _Block("text", text=_sentences(4)),
+    ]
+    names = ["chosen.png", "b.png", "c.png", "d.png", "e.png"]
+    out = poster_mod._with_every_figure(blocks, names, {})
+    assert [b.text for b in out if b.kind == "heading"] == ["Background", "Findings", "More figures", "What it means"]
+
+    def plan(room_cm: float) -> _Layout:
+        layout = _Layout(A1, [dataclasses.replace(b) for b in out], {n: 0.6 for n in names}, {})
+        layout.plan(room_cm * PT_PER_CM)
+        return layout
+
+    some = plan(50)
+    kept = [b.file for b in some.blocks if b.kind == "figure"]
+    assert kept[0] == "chosen.png" and 1 < len(kept) < 5 and kept == names[:len(kept)]
+    tight = plan(29)
+    assert [b.file for b in tight.blocks if b.kind == "figure"] == ["chosen.png"]
+    assert "More figures" not in [b.text for b in tight.blocks]
+    assert some.trimmed == tight.trimmed == 0
+
+
+@pytest.mark.asyncio
+async def test_no_two_figures_of_a_poster_carry_one_number(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A figure with no call record used to be counted from 1 beside figures that carry the paper's own numbers."""
+    art = _make_artifacts(tmp_path)
+    _record_a_drawn_figure(art, {"second.png": True})
+    art.paper_md.write_text("# Toy\n\n![**Figure 1.** A.](figures/result.png)\n\n![**Figure 2.** B.](figures/second.png)\n",
+                            encoding="utf-8")
+    tex = await _checked_poster(tmp_path, monkeypatch, art, {"headline": "H", "blocks": [
+        {"type": "heading", "text": "A"}, {"type": "figure", "file": "figures/second.png", "caption": "B."},
+        {"type": "heading", "text": "End"}, {"type": "text", "text": "Done."}]})
+    assert "\\postercaption{2}{B" in tex and "\\postercaption{1}{A" in tex
 
 
 def test_lenient_json_keeps_latex_backslashes_the_model_left_single() -> None:

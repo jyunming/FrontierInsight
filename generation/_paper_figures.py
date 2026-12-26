@@ -191,6 +191,16 @@ def paper_figure_set(
     return shown, {name: numbers[name] for name in shown if name in with_calls}
 
 
+def all_figure_numbers(raw_state: dict | None, quest_root: Path) -> dict[str, int]:
+    """The paper's number of every figure it shows, one with no call record too: what the poster prints under a figure, so
+    two figures never carry one number. ``{}`` for a quest without figure records (an older one)."""
+    from core import setup_flow as _setup_flow
+    from core.engine import _figure_numbers
+
+    state = _paper_state(raw_state, quest_root)
+    return _figure_numbers(state) if state.get("figure_records") or _setup_flow.figures(quest_root) else {}
+
+
 def _fi_sentences(paper_raw: str) -> list[tuple[str, str]]:
     """``(marker key, rendered statement)`` of each figure statement FI composed in the paper (``paper_raw``, with its
     markers): the sentences a slide or a poster may repeat."""

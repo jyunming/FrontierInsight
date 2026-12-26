@@ -288,6 +288,133 @@ def test_a_test_that_passes_on_the_current_code_leaves_the_finding_alone(tmp_pat
     assert (run.code / "spring.py").read_text(encoding="utf-8") == SOURCE
 
 
+PASSING = "import spring\n\ndef test_q():\n    assert spring.quality(2, 3, 2) == 3\n"
+
+
+def test_when_the_code_model_s_test_passes_the_other_model_is_asked_once_and_its_test_is_judged_the_same_way(tmp_path: Path) -> None:
+    run = Run(tmp_path, [{"id": "F-1"}], {"code:test": [_block(PASSING)], "other:test": [_block(FAILING)],
+                                          "code:repair": [_block(GOOD)]}, other="the-other")
+    assert run.go() == ["spring.py"]
+    issue = run.record["issues"]["F-1"]
+    assert [(w, k) for w, k, _n in run.asked] == [("code", "test"), ("other", "test"), ("code", "repair")]
+    assert issue["demonstrated"] is True and issue["outcome"] == "fixed"
+    assert issue["shown_by"] == "the-other" and issue["shown_by_role"] == "other", "the record says which model's test showed it"
+    assert issue["calls"]["other_test"] == 1 and run.record["test_calls"] == 2 and run.record["finding_calls"] == 3
+    assert run.prompts[0] == run.prompts[1], "the same request"
+
+
+def test_a_test_the_code_model_wrote_that_shows_the_finding_never_asks_the_other_model(tmp_path: Path) -> None:
+    run = Run(tmp_path, [{"id": "F-1"}], {"code:test": [_block(FAILING)], "code:repair": [_block(GOOD)]}, other="the-other")
+    assert run.go() == ["spring.py"]
+    issue = run.record["issues"]["F-1"]
+    assert [(w, k) for w, k, _n in run.asked] == [("code", "test"), ("code", "repair")]
+    assert issue["shown_by"] == "writer" and issue["shown_by_role"] == "code"
+
+
+def test_the_other_models_test_that_also_passes_leaves_the_finding_not_demonstrated(tmp_path: Path) -> None:
+    run = Run(tmp_path, [{"id": "F-1"}], {"code:test": [_block(PASSING)], "other:test": [_block(PASSING)]}, other="the-other")
+    assert run.go() == []
+    issue = run.record["issues"]["F-1"]
+    assert issue["demonstrated"] is False and issue["outcome"] == "not demonstrated"
+    assert issue["reason"] == "the test written for this finding passes on the current code"
+    assert issue["other_test"] == {"model": "the-other", "outcome": "passes on the current code"}
+    assert [(w, k) for w, k, _n in run.asked] == [("code", "test"), ("other", "test")], "no repair is asked for"
+
+
+def test_the_other_models_test_is_refused_by_the_same_rules_as_the_code_models(tmp_path: Path) -> None:
+    swallowing = ("import spring\n\ndef test_q():\n    try:\n        assert spring.quality(2, 3, 2) == 3.5\n"
+                  "    except Exception:\n        pass\n")
+    run = Run(tmp_path, [{"id": "F-1"}], {"code:test": [_block(PASSING)], "other:test": [_block(swallowing)] * 2}, other="the-other")
+    assert run.go() == []
+    issue = run.record["issues"]["F-1"]
+    assert issue["outcome"] == "not demonstrated" and issue["other_test"]["model"] == "the-other"
+    assert [(w, k) for w, k, _n in run.asked].count(("other", "test")) == 1, "one request, not a second try"
+
+
+def test_the_other_models_test_request_is_counted_first_and_never_asked_again_after_a_resume(tmp_path: Path) -> None:
+    run = Run(tmp_path, [{"id": "F-1"}], {"code:test": [_block(PASSING)] * 3, "other:test": [_block(PASSING)]}, other="the-other")
+    run.go()
+    issue = run.record["issues"]["F-1"]
+    assert [n for w, _k, n in run.asked if w == "other"] == [2], "counted on disk before the request, with the code model's"
+    # a resumed quest reads the record again: the other model's request is counted, so it is never asked a second time
+    assert asyncio.run(fr.demonstrate(run.env, issue, "spring.py")) is False
+    assert [w for w, _k, _n in run.asked].count("other") == 1 and issue["calls"]["other_test"] == 1
+
+
+def test_the_other_models_test_request_obeys_the_quests_total(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from core import code_review as cr
+
+    monkeypatch.setattr(cr, "MAX_FINDING_CALLS", 1)
+    run = Run(tmp_path, [{"id": "F-1"}], {"code:test": [_block(PASSING)], "other:test": [_block(FAILING)]}, other="the-other")
+    run.go()
+    assert [(w, k) for w, k, _n in run.asked] == [("code", "test")]
+    assert run.record["issues"]["F-1"]["outcome"] == "not demonstrated"
+
+
+def test_a_failed_call_to_the_other_model_for_a_test_is_given_back_and_the_finding_stays_open(tmp_path: Path) -> None:
+    run = Run(tmp_path, [{"id": "F-1"}], {"code:test": [_block(PASSING)]}, other="the-other")
+
+    async def ask(prompt: str, who: str, kind: str) -> str:
+        if who == "other":
+            raise RuntimeError("the provider gave no answer")
+        return _block(PASSING)
+
+    run.env.ask = ask
+    assert run.go() == []
+    issue = run.record["issues"]["F-1"]
+    assert issue["outcome"] == "open" and issue["not_asked"]["kind"] == "other_test"
+    assert issue["calls"]["other_test"] == 0 and run.record["finding_calls"] == 1 and run.record["test_calls"] == 1
+
+
+def test_a_run_killed_before_the_other_model_is_asked_goes_on_with_the_other_model(tmp_path: Path) -> None:
+    """The code model's test passed; asked again after a resume it could write a failing one, and the finding would count as
+    shown after a test that passed. On a changed code it is asked again."""
+    run = Run(tmp_path, [{"id": "F-1"}], {}, other="the-other")
+    save, killed = run.env.save, []
+
+    def dies_once() -> None:
+        save()
+        if run.record["issues"]["F-1"].get("code_tries_over") and not killed:
+            killed.append(True)
+            raise KeyboardInterrupt
+
+    asked: list[str] = []
+
+    async def ask(prompt: str, who: str, kind: str) -> str:
+        asked.append(who)
+        return _block(PASSING)
+
+    run.env.save, run.env.ask = dies_once, ask
+    with pytest.raises(KeyboardInterrupt):
+        run.go()
+    issue = run.record["issues"]["F-1"]
+    assert asked == ["code"] and issue["outcome"] == "open"
+    assert asyncio.run(fr.demonstrate(run.env, issue, "spring.py")) is False and asked == ["code", "other"]
+    path = run.env.code / "spring.py"
+    path.write_text(path.read_text(encoding="utf-8") + "\n# changed\n", encoding="utf-8")
+    asyncio.run(fr.demonstrate(run.env, issue, "spring.py"))
+    assert asked == ["code", "other", "code"]
+
+
+def test_the_record_counts_the_other_models_test_that_ran_when_the_code_models_tests_errored(tmp_path: Path) -> None:
+    erroring = "import spring\n\ndef test_q():\n    raise RuntimeError('the test itself broke')\n"
+    run = Run(tmp_path, [{"id": "F-1"}], {"code:test": [_block(erroring)] * 3, "other:test": [_block(PASSING)]}, other="the-other")
+    assert run.go() == []
+    issue = run.record["issues"]["F-1"]
+    assert issue["errored_only"] is False, "a test ran and passed, so the finding is not one no test could show"
+    assert issue["reason"] == "the test written for this finding passes on the current code"
+    assert issue["other_test"]["outcome"] == "passes on the current code"
+
+
+def test_a_resume_after_the_code_models_requests_are_counted_asks_only_the_other_model(tmp_path: Path) -> None:
+    run = Run(tmp_path, [{"id": "F-1", "calls": {"test": fr.TEST_CALLS, "repair": 0, "other": 0}}], {"other:test": [_block(PASSING)]},
+              other="the-other")
+    run.record["finding_calls"] = run.record["test_calls"] = fr.TEST_CALLS
+    issue = run.record["issues"]["F-1"]
+    assert asyncio.run(fr.demonstrate(run.env, issue, "spring.py")) is False
+    assert [(w, k) for w, k, _n in run.asked] == [("other", "test")]
+
+
 def test_a_test_that_fails_once_and_passes_the_next_time_is_not_trusted(tmp_path: Path) -> None:
     flaky = ("import pathlib\nNOTE = pathlib.Path(__file__).with_suffix('.seen')\n\ndef test_q():\n"
              "    if not NOTE.exists():\n        NOTE.write_text('x')\n        assert False, 'first run only'\n")

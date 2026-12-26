@@ -1027,10 +1027,28 @@ def test_a_rewording_may_take_out_a_typed_number_the_study_shares_but_no_value_f
     value = "<!-- fi:v {{v:t}} -->7.9<!-- /fi:v -->"
     assert "changes a result" in judged(f"We find {value}, near 0.17 [3].", "It is near 0.17 [3].")[1]
     assert judged(f"We find {value} at 38 posts, near 0.17 [3].", f"We find {value}, near 0.17 [3].")[0]
-    # a number of the study the sentence did not have is taken only when the passage named says it
+    # a number of the study the sentence did not have is taken only when the retrieved text of a source it cites says it
     assert "changes a result" in judged(old, "Early work argued that 0.17 is possible at 12 doors [3].")[1]
     assert judged(old, "Early work argued that 0.17 is possible at 24 doors [3].", quote="possible in principle, at 24 doors")[0]
-    assert "changes a result" in judged(old, "Early work argued that 0.17 is possible at 24 doors [3].")[1]
+    assert judged(old, "Early work argued that 0.17 is possible at 24 doors [3].")[0], "the text says it, whatever passage was named"
+    assert "changes a result" in judged(old, "Early work argued that 0.17 is possible at 24 doors.")[1], "no source is cited for it"
+
+
+def test_a_sentence_put_right_to_what_its_own_source_says_is_not_refused() -> None:
+    """Refused before, so only the citation went and the wrong statement stayed: the fix cited the sentence's own source
+    without naming it again, and the right number was one the study runs at too."""
+    src = _src("2", "Queues", "With side doors the wait per guest fell to 35.")
+    own = cs.OwnNumbers(["35", "30"])
+    site = cs.Site(0, 0, "Rao [2] describes how the wait fell to 30 with side doors.", ["2"], "prose")
+    new = "Rao [2] describes how the wait fell to 35 with side doors."
+    target = {"labels": ["2"], "kept": []}
+
+    def judged(text: str):
+        return cs._judge_fix(site, target, {"action": "reword", "source": "", "quote": "", "text": text}, {"2": src, "4": src},
+                             own, lambda *_: True, filled=True)
+
+    assert judged(new) == ({"action": "reword", "text": new, "source": ""}, "")
+    assert "a source it may not" in judged(new.replace("[2]", "[4]"))[1]
 
 
 def test_a_plan_number_is_turned_into_the_papers_number_of_the_same_source() -> None:

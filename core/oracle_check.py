@@ -133,6 +133,17 @@ def _num(value: Any) -> float | None:
     return None
 
 
+def unread_words(names: Any, defaults: Any = ()) -> str:
+    """What FI's record says about a check's case the code did not use: ``names``, the settings of the case the code never
+    asked for in its runs, so the number is not the case's (``defaults``: the settings the study varies that the case leaves
+    out and the code took its own value for)."""
+    shown = ", ".join(repr(str(n)) for n in names)
+    own = ", ".join(repr(str(n)) for n in defaults)
+    return (f"the code never used {shown} of this check's case, so the number was not measured on that case"
+            + (f", and it took its own value for {own}, which the study varies" if own else "")
+            + "; the simulation must take every setting of the case from it")
+
+
 def limit_of(oracle: dict[str, Any]) -> tuple[float | None, float | None, str]:
     """``(expected, limit, mode)`` an oracle is judged by: ``limit`` is the largest difference from ``expected`` that counts as
     agreeing (``None`` when the oracle cannot be judged: no numeric expected or tolerance, or a relative tolerance around 0).
@@ -1033,6 +1044,8 @@ def judged(oracles: list[dict[str, Any]], reported: dict[str, Any] | None) -> li
         out.append({
             "name": name, "value": value, "expected": expected, "tolerance": oracle.get("tolerance"), "mode": mode,
             "limit": limit, "passed_by_engine": verdict, "script_said": (check or {}).get("passed"),
+            **({"unread": list(check["unread"]), **({"defaults": list(check["defaults"])} if check.get("defaults") else {})}
+               if check and check.get("unread") else {}),
             "measured_by": "engine" if (reported or {}).get("engine_measured") and (check or {}).get("measured_by") == "engine" else "script",
             **({"mc": mc} if mc else {}), **({"undecided": True} if undecided else {}),
             # "partial" counts as a pass for stop and repair (passed_by_engine stays True) but is kept apart so a record
@@ -1432,7 +1445,8 @@ def problems(oracles: list[dict[str, Any]], reported: dict[str, Any] | None, ret
         elif limit is None:
             out.append(unjudgeable([oracle])[0])
         elif _num(check.get("value")) is None:
-            out.append(f"the oracle {name!r} reported no finite numeric `value` (it reported {check.get('value')!r}): the script measures, the engine judges")
+            out.append(f"the oracle {name!r} reported no finite numeric `value` (it reported {check.get('value')!r}): the script measures, the engine judges"
+                       + (f"; {unread_words(check['unread'], check.get('defaults') or ())}" if check.get("unread") else ""))
         else:
             from . import mc_error as _mc
 
@@ -1451,6 +1465,8 @@ def problems(oracles: list[dict[str, Any]], reported: dict[str, Any] | None, ret
                 measured = (f"{'FI measured' if by_fi else 'the script measured'} {shown}" + (f" ({how})" if how else "")
                             + f", the protocol expects {shown_expected} within {_fmt(limit)} "
                               f"({mode} tolerance {_fmt(_num(oracle.get('tolerance')))})")
+                if check.get("unread"):
+                    measured += f"; {unread_words(check['unread'], check.get('defaults') or ())}"
                 if said == "undecided":
                     out.append(f"the oracle {name!r} was not decided: {measured}; {_mc.undecided_words(mc, limit)}, so "
                                "the result is not validated against it")

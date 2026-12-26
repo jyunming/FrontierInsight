@@ -187,6 +187,20 @@ def test_a_value_with_no_number_is_said_to_count_as_a_limit_not_met() -> None:
     assert note not in at.tables(_swept(full), {**PROTOCOL, "tables": [FROM]})[0][0]
 
 
+def test_values_with_no_number_at_the_start_of_a_limit_table_are_not_said_to_fail() -> None:
+    """A study asked for the largest setting at which a result is still above a limit; the first settings gave no number, and
+    the table said "none: they fail at the smallest value sampled" for rows whose result crossed the limit further along."""
+    entry = {"from": "largest", "conditions": [[{"metric": "yield", "above": 60}]], "rows": ["mixer"], "columns": "speed"}
+    rec, protocol = _band({"M1": [None, None, 70, 50, 40], "M2": [None, 50, 70, 50, 40], "M3": [70, 70, None, 50, 40],
+                           "M4": [None] * 5, "M5": [None, 70, 70, 70, 70]})
+    lines = at.tables(rec, {**protocol, "tables": [entry]})[0][0].split("\n")
+    assert lines[4:] == ["| M1 | 3 to 4; no number at 1 to 2 |", "| M2 | none; no number at 1 |", "| M3 | 2 to 3 |",
+                         "| M4 | n/a |", "| M5 | all; no number at 1 |"]
+    assert "the run gave no number there, so the entry starts from the next value" in lines[0]
+    assert "they hold at p and at every smaller value sampled that has a number, and fail at q" in lines[0]
+    assert '"none": they fail at the smallest value sampled that has a number' in lines[0] and "N/a: the run gave no number" in lines[0]
+
+
 def test_a_setting_the_code_never_read_there_is_not_said_to_be_the_tables() -> None:
     """A part of a study with no use for a setting still holds it at some value; a caption that names it states a condition
     the results do not have."""
@@ -275,7 +289,7 @@ SPEEDS = [1, 2, 3, 4, 5]
 
 def _band(values: dict[str, list[float | None]], *, grid: list[int] = SPEEDS) -> tuple[pv.Records, dict]:
     """The yield of each mixer at each speed; a value left out (a shorter list) was not run."""
-    protocol = {**PROTOCOL, "grid": {"mixer": ["M1", "M2"], "speed": grid, "step": [0.05]}}
+    protocol = {**PROTOCOL, "grid": {"mixer": list(values), "speed": grid, "step": [0.05]}}
     cells = [_cell(m, s, 0.05, v) for m, vs in values.items() for s, v in zip(grid, vs)]
     return pv.from_cells(cells, protocol), protocol
 
