@@ -458,6 +458,21 @@ def note_gate_end(quest_root: Path, outcome: str) -> None:
         _save_record(quest_root, data)
 
 
+def is_reading(check: str) -> bool:
+    """``check`` (a name of the ``checks`` of one judgement) rests only on FI's reading of the code, not on a measurement:
+    the source is the one each check states where it is defined (``SOURCE`` of the static checks and of the protocol
+    check, :mod:`core.stop_power`), never a list here. The name may carry what it stands for (``before_run:<check>:<what it
+    found>``, ``execute_reflect:<check>``); a check whose source is not stated counts as measured."""
+    from . import protocol_check as _protocol_check
+    from . import stop_power as _stop_power
+    from .static_checks import static_checks
+
+    parts = check.split(":")
+    key = parts[1] if parts[0] in (BEFORE_RUN, "execute_reflect") and len(parts) > 1 else parts[0]
+    source = _protocol_check.SOURCE if key == "protocol" else next((m.SOURCE for n, m, _ in static_checks() if n == key), None)
+    return source is not None and not _stop_power.may_stop(source)
+
+
 def _gate_check(name: str) -> bool:
     """``name`` is one of the known-answer gate's checks: the gate as a whole, or one of its checks (``implement_oracle:<check>``,
     ``known_answers:<check>``)."""
@@ -659,6 +674,7 @@ class AgentBuildMixin:
         the evidence reads). ``True`` when the code goes back to the agent: it differs and ``engine.protocol_check`` is
         ``block``; with ``warn`` the difference is recorded and the checks go on, with ``off`` nothing is compared."""
         from . import protocol_check as _protocol_check
+        from . import stop_power as _stop_power
 
         protocol = self._protocol_of(state)  # type: ignore[attr-defined]
         if protocol is None:
@@ -677,7 +693,8 @@ class AgentBuildMixin:
             return False  # the record of the person's extension stays as it is
         block = self.config.engine.protocol_check == "block"  # type: ignore[attr-defined]
         self._protocol_record({  # type: ignore[attr-defined]
-            "status": "ok" if not differences else ("stopped" if block else "warned"),
+            "status": "ok" if not differences else (
+                "stopped" if block and _stop_power.may_stop(_protocol_check.SOURCE) else "warned"),
             "attempts": [{"attempt": 0, "differences": differences}], "differences": differences,
             "protocol": protocol, "written_by": "the coding agent",
             **({"added_by_person": by_person} if by_person else {}), **({"notes": notes} if notes else {})})
@@ -731,17 +748,41 @@ class AgentBuildMixin:
         end decides the checks still failing (FI's referee, then on with each marked unconfirmed, or a commissioned study
         handed back). ``(the stop or None, the script as the gate left it, whether the gate rewrote it)``; None when the
         gate still asked for a repair (the caller stops as before). The round's own judgement stays in the record; what
-        the gate's end did is added to it (``gate_end``)."""
+        the gate's end did is added to it (``gate_end``).
+
+        When some of ``failing`` rest only on FI's reading of the code (:func:`is_reading`), the whole gate pass is made
+        again with no round after it: each such finding is then written down with what it rests on, as it is with the chat
+        writer's code (:mod:`core.stop_power`), the paper and QUALITY.md say it, and the study goes on; the known-answer
+        checks end as above. Anything measured that the pass still finds ends the study as before."""
+        readings = [c for c in failing if is_reading(c)]
         self._log.warning(  # type: ignore[attr-defined]
-            "[implement] the coding agent's last round fixed none of the plan's known-answer checks still failing (%s), "
-            "and nothing else fails: FI runs those checks once more without asking the agent again, so they end as the "
-            "plan's checks do (FI's referee, then on with each marked unconfirmed)",
+            "[implement] the coding agent's last round fixed none of the checks still failing (%s), and nothing else "
+            "fails: FI makes its checks once more without asking the agent again, so " + (
+                "what rests only on FI's reading of the code is written down and the study goes on"
+                if len(readings) == len(failing) else
+                "the plan's known-answer checks end as they do (FI's referee, then on with each marked unconfirmed)"
+                if not readings else
+                "the plan's known-answer checks end as they do (FI's referee, then on with each marked unconfirmed) and what "
+                "rests only on FI's reading of the code is written down and the study goes on"),
             "; ".join(check_words(c) for c in failing if c not in (ORACLE_NODE, "known_answers")) or "the gate")
+        if "protocol" in readings:
+            from . import protocol_check as _protocol_check
+
+            differences = _protocol_check.check_repairable(self._protocol_of(state), self._scripts_on_disk())  # type: ignore[attr-defined]
+            if differences:
+                self._stop_for_protocol(differences)  # type: ignore[attr-defined]
         before = seed_path.read_text(encoding="utf-8") if seed_path.is_file() else ""
         package_before = self._package_snapshot()  # type: ignore[attr-defined]
         self._pending_return = None  # a hand-back of this run of the gate only (:meth:`_returned_stop`)
         try:
             self._oracle_repairs_used, self._no_agent_round_after = used, True  # type: ignore[attr-defined]
+            if readings:
+                stop, oracle_code, rewrote = await self._gate_pass(state, py, exec_env, seed_path)  # type: ignore[attr-defined]
+                if stop is not None:
+                    note_gate_end(self.quest_root, "stopped")  # type: ignore[attr-defined]
+                    return (stop, None, False) if stop.get("exec_give_up_reason") else None
+                note_gate_end(self.quest_root, "went on")  # type: ignore[attr-defined]
+                return None, oracle_code, rewrote
             oracle_code = await self._oracle_gate(state, py, exec_env, seed_path)  # type: ignore[attr-defined]
         except RepairForAgent:
             note_gate_end(self.quest_root, "asked for a repair")  # type: ignore[attr-defined]
@@ -969,11 +1010,15 @@ class AgentBuildMixin:
             if why and capped:
                 why += f" (its last round was stopped at its limit of {round_limit_words(coder.timeout_s)})"
             failing = [c for c, v in checks.items() if v is False]
-            if why and not last and failing and all(_gate_check(c) for c in failing):
-                # The rounds made no progress and the only checks still failing are the known-answer gate's: the gate is
-                # run once more with no round after it, so those checks end as the gate's own do (FI's referee, then on
-                # with each marked unconfirmed) rather than the study stopping one round before that end. Only the gate
-                # runs again: every other check passed on this very code.
+            # With no round left (``last``) the gate has already ended on this code, so only readings, which the protocol
+            # check leaves to this branch, are made once more.
+            only_readings = bool(failing) and all(is_reading(c) for c in failing)
+            if why and failing and (not last or only_readings) and all(_gate_check(c) or is_reading(c) for c in failing):
+                # The rounds made no progress and the only checks still failing are the known-answer gate's, or rest only
+                # on FI's reading of the code: the checks are made once more with no round after it, so the gate's checks
+                # end as its own do (FI's referee, then on with each marked unconfirmed), and a reading is written down and
+                # the study goes on (core/stop_power.py), rather than the study stopping one round before that end. When
+                # only the gate's checks fail, only the gate runs again: every other check passed on this very code.
                 ended = await self._gate_end_without_a_round(state, py, exec_env, seed_path, used, failing)
                 if ended is not None:
                     return ended

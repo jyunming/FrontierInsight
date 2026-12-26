@@ -782,3 +782,75 @@ def test_a_finding_a_repair_settled_no_longer_flags_its_check(tmp_path: Path) ->
 def test_a_one_word_check_name_with_punctuation_is_still_matched_as_its_word() -> None:
     assert cr._names_check("The convergence test returns a constant.", "Convergence!")
     assert cr._names_check("The convergence test returns a constant.", " CONVERGENCE ")
+
+
+# ---- a check the reader answered "implemented differently, changes a result" for its own item is not confirmed --------
+
+
+LONG_NAME = "smallest step the ideal cooling cup resolves, in minutes per degree of the fixed room temperature"
+TYPED = "The value is a returned literal; no cooling of the cup produces it."
+
+
+def _cup(tmp_path: Path, *, status: str = cr.DIFFERENT, changes: bool = True, final: bool = True, fixed: bool = False,
+         second_long_name: str = "") -> tuple[Path, Path, dict[str, Any]]:
+    """A quest with two known-answer checks (one with a name longer than the reader's item keeps) and a reading whose open
+    finding for the first check's item says ``status`` (``second_long_name``: a third check that differs only after the cut)."""
+    from core import frozen_protocol
+
+    root = tmp_path / "q"
+    code = root / "code"
+    code.mkdir(parents=True)
+    (code / "simulate.py").write_text(SIM_FULL, encoding="utf-8")
+    protocol = {"oracles": [
+        {"name": LONG_NAME, "measure": "cooling_minutes", "expected": 0.5, "tolerance": 0.01, "case": {"cup": "ideal"}},
+        {"name": "cup_at_room_temperature", "measure": "final_gap", "expected": 0.0, "tolerance": 1e-6, "case": {}}]}
+    if second_long_name:
+        protocol["oracles"].append({**protocol["oracles"][0], "name": second_long_name})
+    frozen_protocol.freeze(root, protocol, approved_by="test", source="test")
+    finding = {"id": "R0", "kind": "check", "text": cr.check_item(protocol["oracles"][0]), "status": status,
+               "changes_result": changes, "note": TYPED, "fid": "F-1"}
+    cr.save(root, {"version": cr.version(code), "read_version": cr.version(code), "final": final, "problems": [finding],
+                   "issues": {"F-1": {"outcome": "fixed"}} if fixed else {}, "verdicts": [finding]})
+    return root, code, protocol
+
+
+def test_the_item_holds_a_name_cut_short_so_the_check_is_found_by_the_item_and_not_by_the_name(tmp_path: Path) -> None:
+    root, code, protocol = _cup(tmp_path)
+    assert LONG_NAME not in cr.check_item(protocol["oracles"][0]), "the reader is shown the name cut to 60 characters"
+    got = cr.flagged_checks(root, code, [o["name"] for o in protocol["oracles"]])
+    assert got == {LONG_NAME: TYPED[:-1]}, "the other check, which the reader found implemented, is not named"
+    assert [r["text"] for r in cr.requirements(None, protocol) if r["kind"] == "check"] == [
+        cr.check_item(o) for o in protocol["oracles"]]
+
+
+def test_only_an_open_finding_that_says_different_and_changes_a_result_counts(tmp_path: Path) -> None:
+    names = [LONG_NAME, "cup_at_room_temperature"]
+    for i, kwargs in enumerate(({"status": cr.MISSING}, {"changes": False}, {"final": False}, {"fixed": True})):
+        root, code, _ = _cup(tmp_path / str(i), **kwargs)
+        assert cr.flagged_checks(root, code, names) == {}, kwargs
+    root, code, _ = _cup(tmp_path / "ok")
+    (code / "simulate.py").write_text(SIM_OTHER, encoding="utf-8")  # the code changed after the reading: the flag sticks
+    assert list(cr.flagged_checks(root, code, names)) == [LONG_NAME]
+    assert cr.flagged_checks(tmp_path / "nowhere", code, names) == {}
+
+
+def test_two_checks_with_one_item_are_not_named_for_an_answer_that_cannot_tell_them_apart(tmp_path: Path) -> None:
+    other = LONG_NAME[:60] + " (the second cup)"
+    root, code, protocol = _cup(tmp_path, second_long_name=other)
+    assert cr.check_item(protocol["oracles"][0]) == cr.check_item(protocol["oracles"][2])
+    assert cr.flagged_checks(root, code, [o["name"] for o in protocol["oracles"]]) == {}
+
+
+def test_a_check_the_reader_flagged_is_counted_not_shown_in_the_paper_facts(tmp_path: Path) -> None:
+    from core import paper_facts
+
+    root, code, protocol = _cup(tmp_path)
+    judged = [{"name": o["name"], "value": o["expected"], "expected": o["expected"], "limit": o["tolerance"],
+               "passed_by_engine": True, "measured_by": "engine"} for o in protocol["oracles"]]
+    (root / "needs").mkdir(exist_ok=True)
+    (root / "needs" / "ORACLE_CHECK.json").write_text(json.dumps({"status": "ok", "attempts": [{"judged": judged}]}), encoding="utf-8")
+    lead, items = paper_facts.checks_sentences(root)[:2]
+    assert "2 known answers" in lead and "1 met, 1 not shown" in lead
+    assert "not shown (a second model flagged the code that computes it)" in items
+    assert TYPED[:20] not in items, "the reader's own words are not printed in the paper"
+    assert items.count(", met") == 1

@@ -6,6 +6,8 @@ import asyncio
 import json
 from pathlib import Path
 
+import pytest
+
 from core import citation_support as cs
 
 PAPER = """# Title
@@ -779,6 +781,19 @@ def test_a_citation_after_a_complete_clause_keeps_its_sentence() -> None:
     assert "The result holds as shown, and the rest follows." in out2.paper
 
 
+@pytest.mark.parametrize("sentence, gone, left", [
+    ("Neither [1] nor [8] varies the gain.", {"1"}, "Neither earlier work nor [8] varies the gain."),
+    ("Neither [1] nor [8] varies the gain.", {"8"}, "Neither [1] nor earlier work varies the gain."),
+])
+def test_a_pair_that_loses_one_of_its_sources_is_not_left_open(sentence: str, gone: set[str], left: str) -> None:
+    """The paper printed "Neither nor [8] varies ...": the first source of the pair went and its words stayed."""
+    assert cs.object_dropped(sentence, gone) and cs.standing_in(sentence, gone) == left
+    out = _drop_citation_run(_PROOF + "Neither [3] nor [2] weighs the loaves. Next point.\n", "drop_citation")
+    assert "Neither" not in out.paper and "Next point." in out.paper
+    assert cs.object_dropped("Both [1] and [8] report it.", {"1"})
+    assert not cs.object_dropped("The gain holds for both [1], and it is small.", {"1"})
+
+
 def test_object_dropped_reads_the_word_before_a_bracket_that_goes_whole() -> None:
     assert cs.object_dropped("A contradiction of [3], because x.", {"3"})
     assert not cs.object_dropped("A contradiction of [3], because x.", {"4"})
@@ -1016,3 +1031,17 @@ def test_a_rewording_may_take_out_a_typed_number_the_study_shares_but_no_value_f
     assert "changes a result" in judged(old, "Early work argued that 0.17 is possible at 12 doors [3].")[1]
     assert judged(old, "Early work argued that 0.17 is possible at 24 doors [3].", quote="possible in principle, at 24 doors")[0]
     assert "changes a result" in judged(old, "Early work argued that 0.17 is possible at 24 doors [3].")[1]
+
+
+def test_a_plan_number_is_turned_into_the_papers_number_of_the_same_source() -> None:
+    listed = [{"label": "12", "title": "Widgets from Plastic: effects on hardness", "doi": ""},
+              {"label": "3", "title": "Another work", "doi": "10.1/abc"}, {"label": "9", "title": "Not cited work", "doi": ""}]
+    paper = [("1", "A first work", ""), ("2", "Other", "10.1/ABC"), ("4", "widgets from plastic effects on hardness", ""),
+             ("5", "Not cited work", "")]
+    numbers = cs.plan_source_numbers(listed, paper, cited=4)
+    assert numbers == {"12": "4", "3": "2", "9": ""}, "by title or DOI; a source the References do not list has no number"
+    text = "comparison with [12]; with [3, 12] and [9]; x[12]; [0, 1]; `[12]`; [2, 3]; [12](link)"
+    assert cs.plan_text_to_paper(text, numbers) == (
+        "comparison with [4]; with [2, 4] and; x[12]; [0, 1]; `[12]`; [2, 3]; [12](link)")
+    assert cs.plan_text_to_paper("a [12][3] b x[3][12]", numbers) == "a [4][2] b x[3][12]", "a bracket after a source's own is one too"
+    assert cs.plan_text_to_paper(text, {}) == text, "an older quest, with no record, is left as it was"

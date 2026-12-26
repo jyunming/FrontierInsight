@@ -257,3 +257,16 @@ def test_a_stretch_the_caller_must_show_comes_in_before_the_ranking() -> None:
     assert "Table 2: computed values" in out and len(out) <= 1500
     assert select_relevant_excerpt(content, query, budget_chars=1500, mode="lexical",
                                    holds=[lambda chunk: False]) == plain
+
+
+def test_a_title_page_does_not_take_the_abstracts_place() -> None:
+    """A thesis or a report opens with a title page and a licence: what is always shown is where its abstract begins."""
+    page = "Growing Beans in Boxes\n\nA report of the garden school. " + "All rights reserved. " * 55
+    abstract = "Abstract\n\nBeans in boxes were watered by hand. " + "The boxes stood in rows. " * 38
+    more = "A quarter of the seeds never came up." + " The rest grew." * 60
+    rest = "\n\n".join(f"Chapter {i}. " + "Watering cans and soil and light. " * 30 for i in range(30))
+    text = "\n\n".join([page, abstract, more, rest])
+    shown = select_relevant_excerpt(text, "watering cans soil light", budget_chars=6000, mode="lexical")
+    assert "A quarter of the seeds never came up." in shown and "All rights reserved" not in shown
+    plain = select_relevant_excerpt(rest, "watering cans soil light", budget_chars=6000, mode="lexical")
+    assert plain.startswith("Chapter 0."), "without a heading the first passage stays the head"

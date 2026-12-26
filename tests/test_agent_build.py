@@ -1972,3 +1972,131 @@ def test_the_list_of_faults_tests_the_functions_the_outline_names(tmp_path: Path
     _first_write(eng, agent)
     asyncio.run(eng._agent_judge({}, "python", {}, eng.quest_root / "code" / "experiment.py"))
     assert seen.get("equation_names") == {"E1": "frequency"}
+
+
+# --- what rests only on FI's reading of the code never ends the study (core/stop_power.py) --------------------------------
+
+
+@pytest.mark.parametrize("name, reading", [
+    ("grid_keys", True), ("execute_reflect:grid_keys", True), ("before_run:grid_keys:ab12", True), ("typed_constants", True),
+    ("undefined_names", True), ("independent_check", True), ("protocol", True),
+    ("run", False), ("known_answers", False), ("known_answers:x", False), ("equation_tests:E1", False),
+    ("execute_reflect", False), ("before_run", False), ("before_run:small_run_crash:ab12", False), ("small_run", False),
+    ("implement_oracle:limit", False), ("typed_results", False), ("something_new", False)])
+def test_a_check_is_a_reading_only_when_its_own_module_says_so(name: str, reading: bool) -> None:
+    assert ab.is_reading(name) is reading
+
+
+def _reading_gate(eng: Engine, seen: list[bool]) -> Callable[..., Any]:
+    """A stand-in for the gate pass: its static check finds a fault the agent has not repaired; asked for a repair it
+    reports to the agent, and with no round after it, it records the reading as the real one does and goes on."""
+    async def gate(state: Any, py: Any, exec_env: Any, seed_path: Path) -> tuple[Any, Any, bool]:
+        no_round_after = bool(getattr(eng, "_no_agent_round_after", False))
+        seen.append(no_round_after)
+        if no_round_after:
+            eng._record_cannot_repair("the code reads a setting the study does not have", ["read the code"],
+                                      source="read", check="grid_keys")
+            return None, None, False
+        try:
+            await eng._chat("repair the setting names", node="execute_reflect")
+        except RepairForAgent as asked:  # as Engine._static_gate names the check that asked
+            asked.about = "grid_keys"
+            raise
+        raise AssertionError("the chat model was asked to repair the agent's code")
+    return gate
+
+
+def test_a_study_whose_only_failing_check_is_a_reading_goes_on_and_says_it(tmp_path: Path, monkeypatch) -> None:  # noqa: ANN001
+    """The stored study that stopped without a paper: every known answer, the equation tests and the small run passed, and
+    the one check still failing was the static check of the settings' names (a reading). The rounds made no progress; the
+    study now goes on, the reading written down with what it rests on."""
+    agent = _Agent([_write(1), _write(1)])
+    eng = _engine(tmp_path, agent=agent)
+    monkeypatch.setattr("core.code_checks.check_code", _verdicts_by_value(
+        {1: {"grid_keys": False, "known_answers": True, "equation_tests": True, "small_run": True}}))
+    seen: list[bool] = []
+    monkeypatch.setattr(eng, "_gate_pass", _reading_gate(eng, seen))
+    _first_write(eng, agent)
+    out = asyncio.run(eng._agent_build({}, "python", {}, eng.quest_root / "code" / "experiment.py"))
+    assert out == (None, None, False), "the study goes on"
+    assert seen == [False, False, True], "two judgements as before, then the checks once more with no round after"
+    assert len(agent.prompts) == 2, "no round was asked of the agent for it"
+    problems = eng._cannot_repair_problems()
+    assert [(p["check"], p["source"]) for p in problems] == [("grid_keys", "read")]
+    assert eng._cannot_repair_stop() is None, "nothing later stops for the same reading"
+    last = ac.AgentCoder(eng.quest_root, agent).load()["rounds"][-1]
+    assert last["gate_end"] == "went on" and last["checks"]["grid_keys"] is False
+
+
+def test_a_measured_failure_beside_a_reading_still_stops(tmp_path: Path, monkeypatch) -> None:  # noqa: ANN001
+    agent = _Agent([_write(1), _write(1)])
+    eng = _engine(tmp_path, agent=agent)
+    monkeypatch.setattr("core.code_checks.check_code", _verdicts_by_value(
+        {1: {"grid_keys": False, "equation_tests": False, "small_run": True}}))
+    seen: list[bool] = []
+    monkeypatch.setattr(eng, "_gate_pass", _reading_gate(eng, seen))
+    _first_write(eng, agent)
+    stop, _code, _r = asyncio.run(eng._agent_build({}, "python", {}, eng.quest_root / "code" / "experiment.py"))
+    assert "made no check of FI's pass that failed before" in stop["exec_result"]["cannot_repair"]
+    assert seen == [False, False] and eng._cannot_repair_problems() == []
+
+
+def test_a_reading_and_a_known_answer_left_together_end_together(tmp_path: Path, monkeypatch) -> None:  # noqa: ANN001
+    """Both kinds left: the whole pass is made once more with no round after it, which also gives the known-answer gate its
+    own end (here the stand-in gate pass passes it)."""
+    agent = _Agent([_write(1), _write(1)])
+    eng = _engine(tmp_path, agent=agent)
+    monkeypatch.setattr("core.code_checks.check_code", _verdicts_by_value(
+        {1: {"grid_keys": False, "known_answers": False}}))
+    seen: list[bool] = []
+
+    async def gate(state: Any, py: Any, exec_env: Any, seed_path: Path) -> tuple[Any, Any, bool]:
+        seen.append(bool(getattr(eng, "_no_agent_round_after", False)))
+        if seen[-1]:
+            return None, None, False
+        eng._oracle_failing = ("limit",)  # type: ignore[attr-defined]
+        await eng._chat("repair the script so the check passes", node="implement_oracle")
+        raise AssertionError("the chat model was asked to repair the agent's code")
+
+    monkeypatch.setattr(eng, "_gate_pass", gate)
+    _first_write(eng, agent)
+    out = asyncio.run(eng._agent_build({}, "python", {}, eng.quest_root / "code" / "experiment.py"))
+    assert out == (None, None, False) and seen == [False, False, True]
+
+
+def test_a_pass_that_still_finds_a_measured_fault_after_a_reading_stops_as_before(tmp_path: Path, monkeypatch) -> None:  # noqa: ANN001
+    agent = _Agent([_write(1), _write(1)])
+    eng = _engine(tmp_path, agent=agent)
+    monkeypatch.setattr("core.code_checks.check_code", _verdicts_by_value({1: {"grid_keys": False}}))
+
+    async def gate(state: Any, py: Any, exec_env: Any, seed_path: Path) -> tuple[Any, Any, bool]:
+        if getattr(eng, "_no_agent_round_after", False):
+            await eng._chat("repair the script so the check passes", node="implement_seed")  # a measured one asks again
+        await eng._chat("repair the setting names", node="execute_reflect")
+        raise AssertionError("unreachable")
+
+    monkeypatch.setattr(eng, "_gate_pass", gate)
+    _first_write(eng, agent)
+    stop, _code, _r = asyncio.run(eng._agent_build({}, "python", {}, eng.quest_root / "code" / "experiment.py"))
+    assert "made no check of FI's pass that failed before" in stop["exec_result"]["cannot_repair"]
+
+
+@pytest.mark.parametrize("seconds, status_is_warned", [(0, True), (ab.TOTAL_S + 5, True)])
+def test_a_protocol_reading_goes_on_whether_rounds_or_time_ran_out(tmp_path: Path, monkeypatch, seconds: int, status_is_warned: bool) -> None:  # noqa: ANN001
+    """The plan's grid is c = [1, 2] and the agent writes c = [1, 3]: that is FI's reading of the code, so the study goes on
+    and says it, with no round left (the time used) as with rounds left; the record says warned, as the chat mode's does."""
+    agent = _Agent([_write_grid("[1.0, 3.0]"), _write_grid("[1.0, 3.0]"), _write_grid("[1.0, 3.0]")])
+    eng = _engine(tmp_path, agent=agent)
+    monkeypatch.setattr(eng, "_protocol_of", lambda _s: {"grid": {"c": [1.0, 2.0]}})
+    _no_code_checks(monkeypatch)
+
+    async def gate(*a):  # noqa: ANN002, ANN202
+        return None, None, False
+    monkeypatch.setattr(eng, "_gate_pass", gate)
+    monkeypatch.setattr(ab, "seconds_used", lambda root: seconds)
+    _first_write(eng, agent)
+    stop, _code, _r = asyncio.run(eng._agent_build({}, "python", {}, eng.quest_root / "code" / "experiment.py"))
+    assert stop is None
+    assert [(p["check"], p["source"]) for p in eng._cannot_repair_problems()] == [("protocol", "read")]
+    record = json.loads((eng.quest_root / "needs" / "PROTOCOL_CHECK.json").read_text(encoding="utf-8"))
+    assert (record["status"] == "warned") is status_is_warned

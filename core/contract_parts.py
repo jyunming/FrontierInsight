@@ -22,7 +22,8 @@ cannot be used (at most :data:`MAX_ASKS` asks of a part in all):
   shows, along which setting, in how many panels (or that it cannot be drawn from the study's numbers). FI draws only the
   figures the contract declares, so a figure named only by file name would be drawn by nobody.
 
-The roles question also asks each result's shape (one number, a curve or a map in each run) and physical bound, what a
+The roles question also asks each result's shape (one number, a curve or a map in each run) and physical bound, the limit the
+study's code returns for a value beyond it (a cap or a floor; core/capped_values.py), what a
 result the plan declares the largest or smallest is taken over (:func:`_extremes_text`), a plain title for each sub-study and group of results named in code, and the studied system (its parts, what each carries by the
 plan's ids, what touches what); the figures question also asks each figure's reference lines. These are checked apart
 (:data:`EXTRA_WORDS`): one that cannot be used is asked again once, then left out alone with a note, and never changes the
@@ -43,6 +44,7 @@ import traceback
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable
 
+from . import capped_values as _capped
 from . import contract as _contract
 from . import dependent_map as _dependents
 from . import metric_spec as _metric_spec
@@ -69,6 +71,7 @@ _OWN_PARTS = ("formulas", "figures", "answers", "dependents")
 EXTRA_WORDS = {"titles": "a plain title for each sub-study and group of results named in code",
                "shape": "whether each result is one number, a curve or a map",
                "bound": "the physical bound of each result",
+               "capped": "the limit the study's code returns for a value beyond it, for each result",
                "extremes": "whether a largest or smallest is picked from several candidates",
                "system": "the studied system (its parts, what each carries and what touches what)",
                "references": "the reference lines each figure draws",
@@ -856,16 +859,17 @@ def _roles_extras(got: Any, value: Any, design: dict[str, Any]) -> tuple[dict[st
     """``(bad, problems)`` for what the roles answer also says: each result's shape and physical bound, and the studied
     system (``got["system"]``, only when the answer has the key). ``bad``: ``{"shape": {id: why}, "bound": {id: why},
     "system": why}`` for each one that cannot be used. A result whose row is missing is the roles check's to say."""
-    bad: dict[str, Any] = {"shape": {}, "bound": {}}
+    bad: dict[str, Any] = {"shape": {}, "bound": {}, "capped": {}}
     p = design.get("protocol") or {}
     for rid, row in (value.items() if isinstance(value, dict) else []):
         if not isinstance(row, dict):
             continue
         for key, found in (("shape", _contract.check_shape(rid, row, p)),
-                           ("bound", _contract.check_bound(rid, row.get("bound"), design))):
+                           ("bound", _contract.check_bound(rid, row.get("bound"), design)),
+                           ("capped", _contract.check_capped(rid, row.get("capped"), design))):
             if found:
                 bad[key][rid] = "; ".join(found)
-    problems = [*bad["shape"].values(), *bad["bound"].values()]
+    problems = [*bad["shape"].values(), *bad["bound"].values(), *bad["capped"].values()]
     # A physical bound the protocol keeps from an earlier answer (this one gives no usable one) is held to the plan as it
     # now is; one that no longer holds its values is left out and said, not asked for again (the answer said none).
     stale = {}
@@ -931,6 +935,10 @@ def _apply_role_extras(p: dict[str, Any], value: dict[str, Any], got: Any, bad: 
                 unit = str(bound.get("unit") or "").strip()
                 m["range"] = {"min": bound.get("min"), "max": bound.get("max"), "reason": _short(bound.get("why"), 300),
                               "physical": True, **({"unit": unit} if unit else {})}
+            capped = row.get("capped")
+            if isinstance(capped, dict) and rid not in bad.get("capped", {}):  # an answer of none writes nothing
+                m = {**m, _capped.KEY: {**{s: capped[s] for s in ("min", "max") if capped.get(s) is not None},
+                                         "why": _short(capped.get("why"), 300)}}
         metrics.append(m)
     out = {**p, "metrics": metrics}
     wanted = _contract.titles_to_ask(p)
@@ -989,6 +997,7 @@ def _left_out_note(bad: dict[str, Any]) -> list[str]:
     out = []
     for key, what in (("titles", "its name is printed as written"), ("shape", "it is read as one number"),
                       ("bound", "it is held to no physical bound"),
+                      ("capped", "it is read as returning every value as it is"),
                       ("extremes", "it stays the largest or smallest the plan declares"),
                       ("stale_bound", "the bound kept from an earlier answer no longer holds the plan's values, so it is "
                        "held to no physical bound"),
@@ -1130,7 +1139,7 @@ def without_answers(design: Any) -> Any:
 
 
 _FI_KEYS = ("form", "parts_left_out", "names_not_asked")
-_ANSWER_KEYS = ("role", "depends_on", "returned", "shape", "along", "declared_as")
+_ANSWER_KEYS = ("role", "depends_on", "returned", "shape", "along", "declared_as", _capped.KEY)
 _ASKED_ROWS = ("comparisons", "derived")
 
 

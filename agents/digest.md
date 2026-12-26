@@ -27,7 +27,7 @@ Copy the pre-computed velocity block from the Inputs section verbatim under this
 
 # Style constraints
 
-- Use the `[quest_id]` citation form (e.g. `[1778452404-euv-mor-photon-shot-noise-ler-e6bfe5]`) so the user can navigate by clicking IDs in their editor.
+- Use the `[quest_id]` citation form (e.g. `[1778452404-bread-crust-colour-against-heat-e6bfe5]`) so the user can navigate by clicking IDs in their editor.
 - Markdown only — no HTML, no images, no tables wider than 80 cols.
 - No filler ("It is worth noting that…"). Be specific or skip the sentence.
 - If the pre-computed diff says "(nothing changed since the prior digest)", the "What changed" section says exactly that and nothing more.

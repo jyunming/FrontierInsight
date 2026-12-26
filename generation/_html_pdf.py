@@ -33,7 +33,7 @@ from generation._figure_captions import (
 )
 from generation._headings import strip_heading_numbers
 from generation._keywords import keywords_block
-from generation._pandoc import HTML_MARKDOWN_READER
+from generation._pandoc import HTML_MARKDOWN_READER, formulas_before_digits
 from core.proc_tree import run_tree
 
 _ASSETS_DIR = Path(__file__).resolve().parent.parent / "templates" / "paper" / "_html"
@@ -220,7 +220,7 @@ def render_paper_html_pdf(
         from core import paper_facts as _paper_facts
 
         # FI's fact markers would print as text inside math or code.
-        md_text = _paper_facts.without_marks(paper_md.read_text(encoding="utf-8"))
+        md_text = formulas_before_digits(_paper_facts.without_marks(paper_md.read_text(encoding="utf-8")))
     except OSError as e:
         return None, f"could not read {paper_md}: {e}"
     # Both themes number figures, so the writer's "**Figure 2.**" comes off.

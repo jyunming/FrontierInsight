@@ -134,6 +134,20 @@ def source_labels(quest_root: Path | str) -> dict[str, str]:
     return {str(k): str(v) for k, v in labels.items()} if isinstance(labels, dict) else {}
 
 
+def record_plan_sources(quest_root: Path | str, numbers: dict[str, str]) -> None:
+    """Keep, at the time the paper is written, the paper's label for each source the plan lists (``{plan label: the
+    paper's label, or "" when the References do not list it}``, ``core.citation_support.plan_source_numbers``): the plan
+    numbered its sources before the paper's list existed, so a text FI takes from the plan into the paper has its source
+    numbers turned by this (``core.paper_facts.plan_text``)."""
+    _write(quest_root, plan_sources={str(k): str(v) for k, v in (numbers or {}).items()})
+
+
+def plan_sources(quest_root: Path | str) -> dict[str, str]:
+    """What :func:`record_plan_sources` kept, or ``{}`` (a quest written by an older FI: its plan text is left as it is)."""
+    numbers = read(quest_root).get("plan_sources")
+    return {str(k): str(v) for k, v in numbers.items()} if isinstance(numbers, dict) else {}
+
+
 def record_trials(quest_root: Path | str, *, key: str, wall_s: float | None, trials: int, cells: int,
                   trial_sum_s: float | None, stage: str | None = None, at_once: int | None = None,
                   settings_s: float | None = None, per_process: int | None = None) -> None:

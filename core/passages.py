@@ -277,6 +277,20 @@ def _same_number(cited: str, written: str) -> bool:
     return bool(plain) and written.startswith(cited)
 
 
+#: The heading of an abstract, looked for in the first pages of a text only.
+_ABSTRACT = re.compile(r"(?im)^[\W_]*abstract\b")
+_FRONT_CHARS = 12_000
+
+
+def _head(content: str, chunks: list[str]) -> list[int]:
+    """The passages always shown: the first, which holds a paper's title and abstract; or, where a title page comes before
+    the abstract (a thesis, a report), the passage the abstract begins in and the one after it."""
+    m = _ABSTRACT.search(content[:_FRONT_CHARS])
+    words = content[m.end():m.end() + 200].split()[:6] if m else []  # the heading itself may end the passage before
+    at = next((i for i, c in enumerate(chunks) if words and " ".join(words) in " ".join(c.split())), 0)
+    return [i for i in (at, at + 1) if i < len(chunks)] if at else [0]
+
+
 def select_relevant_excerpt(
     content: str,
     query: str,
@@ -289,7 +303,7 @@ def select_relevant_excerpt(
 ) -> str:
     """Return up to ``budget_chars`` of the passages in ``content`` most
     relevant to ``query``, in original document order (reading flow
-    preserved). The leading chunk (title + abstract) is always kept for
+    preserved). The head (title + abstract, :func:`_head`) is always kept for
     orientation. Falls back to ``content[:budget_chars]`` when there's
     nothing to rank — short content, no query, or a single chunk.
 
@@ -323,8 +337,12 @@ def select_relevant_excerpt(
         scores = _lexical_scores(chunks, query)
 
     order = sorted(range(len(chunks)), key=lambda i: scores[i], reverse=True)
-    chosen = {0}  # always keep the head (title + abstract) for orientation
-    total = len(chunks[0])
+    chosen: set[int] = set()  # always keep the head (title + abstract) for orientation
+    total = -len(_GAP)
+    for i in _head(content, chunks):
+        if not chosen or total + len(chunks[i]) + len(_GAP) <= budget_chars:
+            chosen.add(i)
+            total += len(chunks[i]) + len(_GAP)
     # For each number the caller names, the best-ranked passage holding it goes in before any passage picked for its
     # words alone: a number a sentence cites sits in a table or a list of values that shares few words with the
     # sentence, and ranking by words left one real source's table value out while keeping its caption.

@@ -99,6 +99,48 @@ def test_an_assertion_that_fails_on_the_tests_own_input_before_any_call_is_no_st
     assert v.kind == fr.NO_STUDY_CALL and v.names == [] and "own input" in v.why
 
 
+#: A stand-in for Numba: a compiled function is an object of the package that starts no frame of the study's file when it is
+#: called, and holds one version per kind of argument it was called with.
+NUMBA = '''
+import types
+
+
+class Dispatcher:
+    def __init__(self, fn):
+        self.overloads = {}
+        self.__module__ = fn.__module__
+        self._run = types.FunctionType(fn.__code__.replace(co_filename="<compiled>"), fn.__globals__)
+
+    def __call__(self, *args):
+        self.overloads[tuple(type(a) for a in args)] = True
+        return self._run(*args)
+
+
+def njit(fn):
+    return Dispatcher(fn)
+'''
+COMPILED = "from numba import njit\n\n\n@njit\ndef rate(x):\n    return 3.0 * x\n"
+
+
+@pytest.mark.parametrize("real", [False, True])
+def test_a_wrong_value_of_a_compiled_function_is_a_value_fault(tmp_path: Path, real: bool) -> None:
+    """The profiler sees no call into a compiled function, so a test that called one and failed on its value was taken for a
+    test that failed on its own input, and the fault it showed was not repaired."""
+    if real:
+        pytest.importorskip("numba")
+    else:
+        (tmp_path / "code").mkdir()
+        (tmp_path / "numba.py").write_text(NUMBA, encoding="utf-8")
+    called = "import study\n\ndef test_x():\n    v = study.rate(2)\n    assert v == 7.0, 'the rate is wrong'\n"
+    assert _verdict(tmp_path, called, COMPILED).kind == ""
+    own = "import study\n\ndef test_x():\n    cell = {'x': 2}\n    assert cell['x'] == 3, 'wrong input'\n    study.rate(2)\n"
+    assert _verdict(tmp_path, own, COMPILED).kind == fr.NO_STUDY_CALL  # it was never called: still no proof
+    held = "from numba import njit\n\n\nclass Model:\n    @staticmethod\n    @njit\n    def rate(x):\n        return 3.0 * x\n"
+    assert _verdict(tmp_path, called.replace("study.rate", "study.Model.rate"), held).kind == ""
+    if real:  # a name imported from Numba is not the study's compiled code
+        assert _verdict(tmp_path, own, COMPILED.replace("import njit", "import njit, objmode")).kind == fr.NO_STUDY_CALL
+
+
 def test_an_assertion_on_a_value_the_study_returned_is_a_value_fault(tmp_path: Path) -> None:
     for assertion in ("r['est_a'] == 3.0", "r['est_b'] == 4.0", "study.rate(2) == 7.0"):
         test = f"import study\n\ndef test_x():\n    r = study.trial({{'x': 1}})\n    assert {assertion}, 'wrong'\n"

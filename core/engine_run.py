@@ -1025,6 +1025,11 @@ class RunStageMixin:
                                        and not getattr(self, "_trial_mode", False)) else None,
             replicates_n if (replicates_ran and not seed_ignored and not searching
                              and not getattr(self, "_trial_mode", False)) else 1)
+        # The analysis, run again on the trials it read, with a value that is not a number noted wherever it is compared
+        # (core/not_a_number.py): only for a run that ended with results, and the same record is read as the one it ran on.
+        observed = await self._observe_not_a_number(
+            state, result.duration_s,
+            observe=bool(result.returncode == 0 and result_json and self._split_on(state) and not result_check_sent_back))
         patch: dict[str, Any] = {
             "exec_result": {
                 "returncode": result.returncode,
@@ -1052,7 +1057,7 @@ class RunStageMixin:
                 # The search's objective did not move across the design space, and the plan may still be revised for it
                 # (core/optimise.py): the gate sends what FI measured back to the plan.
                 "flat_objective": (dict(getattr(runner, "flat_objective", None) or {}) if result.returncode != 0 else {}),
-                "numeric_warnings": self._scan_numeric_warnings(state, result.stderr, result_json),
+                "numeric_warnings": self._scan_numeric_warnings(state, result.stderr, result_json, observed),
                 # The run finished with results and the results check sent it back (core/result_checks.py): a repair
                 # that gives up runs the same code once more, its results kept. Held on this run's own record, so it
                 # never outlives the run.

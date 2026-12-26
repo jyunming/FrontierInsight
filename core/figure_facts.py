@@ -325,6 +325,12 @@ def geometry_findings(record: Any) -> list[str]:
     return out
 
 
+def _line_style(line: dict[str, Any]) -> str:
+    """The recorded style of a line; a dash pattern of its own (``[offset, [on, off, ...]]``) is a dashed line."""
+    style = line.get("linestyle")
+    return "--" if isinstance(style, (list, tuple)) else str(style or "").lower()
+
+
 def styles_drawn(lines_data: Any) -> dict[str, int]:
     """How many lines of each style (``solid``, ``dashed``, ``dotted``, ``dash-dotted``) a figure's line file holds, and
     ``markers`` for the lines that draw a marker. A line with no style and no marker draws nothing and is not counted; a
@@ -334,7 +340,7 @@ def styles_drawn(lines_data: Any) -> dict[str, int]:
         for line in (ax.get("lines") if isinstance(ax, dict) else None) or []:
             if not isinstance(line, dict) or line.get("kind") == "other":
                 continue
-            style = str(line.get("linestyle") or "").lower()
+            style = _line_style(line)
             marked = str(line.get("marker") or "None").lower() not in _NO_MARKER
             if style not in _NO_LINE and style != "none" and len(line.get("x") or [0, 0]) > 1:
                 word = _STYLE_WORDS.get(style)
@@ -406,7 +412,7 @@ def series_drawn(record_panel: Any, lines_panel: Any, budget: int = _MAX_SERIES)
         if not label or label.startswith("_"):
             continue
         n = len(line["x"])
-        style = str(line.get("linestyle") or "").lower()
+        style = _line_style(line)
         has_line = style not in _NO_LINE and style != "none" and n > 1
         marked = str(line.get("marker") or "None").lower() not in _NO_MARKER
         word = _STYLE_WORDS.get(style, "")

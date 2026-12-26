@@ -65,16 +65,33 @@ def _keyed(key: str) -> dict[str, Any]:
 
 
 def _flat(record: dict[str, Any], before: str = "") -> dict[str, Any]:
-    """The scalars of a record, those of a record inside it by a dotted name; a short list of scalars is one text."""
+    """The scalars of a record, those of a record inside it by a dotted name; a list of scalars is one text (:func:`_listed`)."""
     out: dict[str, Any] = {}
     for k, v in record.items():
         if _scalar(v):
             out[before + str(k)] = v
         elif isinstance(v, dict) and before.count(".") < 2:
             out.update(_flat(v, f"{before}{k}."))
-        elif isinstance(v, list) and len(v) <= 4 and all(_scalar(x) for x in v):
-            out[before + str(k)] = ", ".join("" if x is None else str(x) for x in v)
+        elif isinstance(v, list) and all(_scalar(x) for x in v) and (text := _listed(v)) is not None:
+            out[before + str(k)] = text
     return out
+
+
+#: The longest list of numbers one cell holds (a longer one is a curve, not a cell), and of names (the rest is counted).
+_NUMBERS, _NAMES = 12, 40
+#: What a cell says of a list with nothing in it: the study's record holds the list, and it holds no name.
+NONE_LISTED = "none"
+
+
+def _listed(values: list[Any]) -> str | None:
+    """A list of scalars as one text: every name in full (a long list of names: its first ones and how many there are), "none"
+    for an empty list, and ``None`` for a list of numbers too long to be a cell (a curve), which is no column."""
+    if not values:
+        return NONE_LISTED
+    names = [("" if x is None else str(x)) for x in values]
+    if all(isinstance(x, (int, float)) and not isinstance(x, bool) for x in values):
+        return ", ".join(names) if len(values) <= _NUMBERS else None
+    return ", ".join(names) if len(names) <= _NAMES else ", ".join(names[:_NAMES]) + f", and {len(names) - _NAMES} more"
 
 
 def _by_setting(record: dict[str, Any]) -> bool:
@@ -421,7 +438,7 @@ def build(choice: dict[str, Any], found: list[Sheet], protocol: dict[str, Any], 
         notes.append("Only the rows with " + _asked._cell(held_said(rows, held, protocol)))
     if any(_tables.NO_VALUE in column for column in cells):
         notes.append(f"{_tables.NO_VALUE}: the study's files give no value")
-    head = f"**Table {_asked.NUMBER}.** {_asked._cell(caption)}, as the study's own analysis worked it out." + "".join(f" {n}." for n in notes)
+    head = f"**Table {_asked.NUMBER}.** {_asked._cell(caption)}." + "".join(f" {n}." for n in notes)
     aligned = "".join("---:|" if c.get("kind") == "number" else "---|" for c in columns)
     return "\n".join([head, "", "| " + " | ".join(heads) + " |", "|" + aligned,
                       *("| " + " | ".join(line) + " |" for line in zip(*cells))]), ""

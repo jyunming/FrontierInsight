@@ -44,7 +44,7 @@ def test_the_cells_are_the_file_s_and_the_plan_s_own_names_are_used(tmp_path):
     text, why = _build(tmp_path, _choice())
     assert why == ""
     lines = text.split("\n")
-    assert lines[0].startswith("**Table {n}.** The gaps of the yield curve, as the study's own analysis worked it out.")
+    assert lines[0].startswith("**Table {n}.** The gaps of the yield curve.")
     assert "Only the rows with mesh = 1.0." in lines[0] and "n/a: the study's files give no value." in lines[0]
     assert lines[2] == "| Mixer | Speed | Yield (%) | Width of the remedy (mm) |"
     assert lines[4:] == ["| paddle | 1 | 40.2 | 2.50 |", "| paddle | 2 | 55.5 | 3.00 |", "| anchor | 1 | 38.0 | n/a |"]
@@ -135,6 +135,28 @@ def test_records_in_a_json_are_sheets_with_their_settings_as_columns(tmp_path):
     assert got["s.json: by_mixer"][0] == {"mixer": "paddle", "speed": "1", "lowest": 4}
     assert got["s.json: by_mixer / gaps"] == [{"mixer": "paddle", "speed": "1", "at": 3, "width": 1}, {"mixer": "paddle", "speed": "1", "at": 5, "width": 2}]
     assert got["s.json: limits.strict"] == [{"mixer": "paddle", "low": 1, "high": 2}, {"mixer": "anchor", "low": 3, "high": 4}]
+
+
+def test_a_list_of_names_is_kept_in_full_an_empty_one_says_none_and_a_curve_is_no_cell(tmp_path):
+    names = ["P%d" % i for i in range(5)]
+    q = _quest(tmp_path, {"s.json": {"by_mixer": {
+        "mixer=paddle": {"holds": ["A", "B"], "fails": names, "curve": [0.5 * i for i in range(60)]},
+        "mixer=anchor": {"holds": ["A"], "fails": [], "curve": [0.5 * i for i in range(60)]}}}})
+    (sheet,) = F.sheets(q)
+    assert [r["fails"] for r in sheet.rows] == ["P0, P1, P2, P3, P4", F.NONE_LISTED]
+    assert "curve" not in sheet.columns and "curve" not in F.listing([sheet])
+    choice = {"sheet": "s.json: by_mixer", "row": ["mixer"], "caption": "The patterns that fail",
+              "columns": [{"column": "mixer", "name": "Mixer", "kind": "label"}, {"column": "fails", "name": "Fails at", "kind": "label"}]}
+    text, why = F.build(choice, [sheet], PROTOCOL, "")
+    assert why == "" and text.split("\n")[4:] == ["| paddle | P0, P1, P2, P3, P4 |", "| anchor | none |"]
+    assert "n/a" not in text
+
+
+def test_a_long_list_of_names_is_counted_and_never_becomes_a_missing_value():
+    many = ["N%d" % i for i in range(F._NAMES + 7)]
+    cell = F._flat({"names": many})["names"]
+    assert cell.startswith("N0, N1") and cell.endswith("N39, and 7 more")
+    assert F._flat({"curve": [1.5] * (F._NUMBERS + 1), "short": [1.5, 2]}) == {"short": "1.5, 2"}
 
 
 def test_every_asked_result_is_somewhere_or_is_said_not_to_be():

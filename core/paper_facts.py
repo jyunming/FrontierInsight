@@ -61,6 +61,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from . import citation_support as _cites
 from . import disclosure as _disclosure
 from . import figure_claims as _claims
 from . import figure_facts as _figures
@@ -646,7 +647,8 @@ def required_items(quest_root: Path | str) -> list[Item]:
         add(FIGURE_REFERENCE, name, said, key=key)
     points = _disclosure.last_review_points(root)
     if points:
-        add(LAST_REVIEW, "final review points", _disclosure.last_review_sentence(points), key="points")
+        add(LAST_REVIEW, "final review points",
+            _disclosure.last_review_sentence(points, _disclosure.wording_repair_sentence(root)), key="points")
     return items
 
 
@@ -1725,14 +1727,20 @@ def checks_sentences(quest_root: Path | str) -> list[str]:
     from . import oracle_check as _oracle
 
     root = Path(quest_root)
-    judged = _oracle.last_judged(_read(root, "needs/ORACLE_CHECK.json"))
+    judged = _oracle.last_judged(_read(root, "needs/ORACLE_CHECK.json")) or []
+    orders = _ordered_checks(root)
+    if judged:
+        try:
+            flagged = _code_review.flagged_checks(root, root / "code", [str(j.get("name")) for j in judged])
+        except Exception:  # noqa: BLE001 - a record that cannot be read marks nothing; it never loosens a check
+            flagged = {}
+        judged = _oracle.with_reader_flags(judged, flagged)
+    # The checks a person ordered are told apart from the plan's own: each is met, not met, not shown or not run, from FI's
+    # record (:func:`_ordered_sentence`), and the rest of this paragraph is about the other known answers.
+    head, ordered_names = _ordered_sentence(root, orders, judged)
+    judged = [j for j in judged if " ".join(str(j.get("name") or "").split()).lower() not in ordered_names]
     if not judged:
-        return _set_aside_sentence(root, set(), other=False)  # nothing judged: a check set aside is still named
-    try:
-        flagged = _code_review.flagged_checks(root, root / "code", [str(j.get("name")) for j in judged])
-    except Exception:  # noqa: BLE001 - a record that cannot be read marks nothing; it never loosens a check
-        flagged = {}
-    judged = _oracle.with_reader_flags(judged, flagged)
+        return head + _set_aside_sentence(root, ordered_names, other=False)  # nothing else judged: a check set aside is named
     checks = {str(c.get("name")): c for c in ((_read(root, "needs/ORACLE_CHECK.json") or {}).get("attempts") or [{}])[-1]
               .get("checks") or [] if isinstance(c, dict)}
     went_on = {str(e.get("name")): e for e in (_read(root, "needs/ORACLE_CHECK.json") or {}).get("went_on") or []
@@ -1768,19 +1776,19 @@ def checks_sentences(quest_root: Path | str) -> list[str]:
                      + (f" ({computed})" if computed else ""))
         names.append(str(j.get("name")))
     if not items:
-        return _set_aside_sentence(root, set(), other=False)
+        return head + _set_aside_sentence(root, ordered_names, other=False)
     counts = [f"{met} met" + (f" ({part} of them on part of their planned trials)" if part else "")]
     counts += [f"{failed} not met"] if failed else []
     counts += [f"{shown_not} not shown"] if shown_not else []
     counts += [f"{undecided} not decided"] if undecided else []
-    lead = (f"Before the main run, FI checked the code against {_plural(str(len(items)), 'known answer')} the plan gives: "
-            + ", ".join(counts) + ".")
+    lead = (f"Before the main run the code was checked against {_plural(str(len(items)), 'known answer')} given in the "
+            "study's plan: " + ", ".join(counts) + ".")
     published = _published_rows(root, judged)
     if published is None:
-        return [lead, "; ".join(items) + "."] + _set_aside_sentence(root, set())
+        return head + [lead, "; ".join(items) + "."] + _set_aside_sentence(root, ordered_names)
     rows, grouped = published
     rest = [item for name, item in zip(names, items) if name not in grouped]
-    out = [lead, "The check has its own runs, separate from the study's results. Against the "
+    out = head + [lead, "The check has its own runs, separate from the study's results. Against the "
            f"{'published value' if len(rows) == 1 else f'{len(rows)} published values'}: " + "; ".join(rows) + "."]
     if rest and all(item.endswith(", met") for item in rest):
         out.append("The other check of the code was met as well." if len(rest) == 1
@@ -1789,8 +1797,95 @@ def checks_sentences(quest_root: Path | str) -> list[str]:
                            " gives the number of each." if checks_table(root) else "."))
     elif rest:
         out.append(f"The other {_plural(str(len(rest)), 'check')}: " + "; ".join(rest) + ".")
-    return out + _set_aside_sentence(root, grouped) + [
+    return out + _set_aside_sentence(root, grouped | ordered_names) + [
         "The study was given no published value for its other results: they are its own, not reproductions of a source."]
+
+
+def _ordered_checks(root: Path) -> list[dict[str, Any]]:
+    """The checks of the quest's commission (``inputs/commission.json``) that a person ordered, each as
+    :func:`core.commission.ordered` gives it; ``[]`` without a commission or ordered checks."""
+    from . import commission as _commission
+
+    staged = _commission.staged_path(root)
+    try:
+        return _commission.ordered(_commission.read(staged)) if staged.is_file() else []
+    except _commission.CommissionRefused:
+        return []
+
+
+def _ordered_verdict(kv: dict[str, Any], j: dict[str, Any] | None) -> str:
+    """``met``, ``not met``, ``not shown`` or ``not run`` for the ordered check ``kv``, from FI's judged record ``j`` of the
+    check under its name (``None``: FI judged none). Numbers against numbers, as for a known value: the check counts only
+    when it expected the ordered number at the ordered tolerance or a stricter one (a met check at a wider band, or a
+    failed one at a stricter band, shows nothing of the order); one a second model flagged, or not decided, is not shown;
+    one with no number to judge by, or none judged, did not run."""
+    if j is None or j.get("expected") is None or j.get("limit") is None or j.get("value") is None:
+        return "not run"
+    if j.get("flagged_by_reader"):
+        return "not shown"
+    passed = j.get("passed_by_engine")
+    if passed is True and abs(float(j["expected"]) - float(kv["value"])) + float(j["limit"]) <= float(kv["tolerance"]) * (1 + 1e-9):
+        return "met"  # its band lies within the order's: it judges every result the order does
+    if passed is False and _same_number(j.get("expected"), kv["value"]) and _band_words(j, kv["tolerance"], kv["value"])[0] in ("same", "wider"):
+        return "not met"
+    return "not shown"
+
+
+def _ordered_sentence(root: Path, orders: list[dict[str, Any]], judged: list[dict[str, Any]]) -> tuple[list[str], set[str]]:
+    """``(the sentence of the ordered checks, their folded names)``: how many are met, and each one that is not met, not
+    shown or not run (:func:`_ordered_verdict`), in the commission's order, with the number FI measured where it measured
+    one; the table of the checks gives the met ones their numbers. ``[]`` without ordered checks. Written from FI's record alone; the paper's prose is never read for it."""
+    from . import known_values as _known_values
+
+    if not orders:
+        return [], set()
+    by = {_known_values._fold(j.get("name")): j for j in judged}
+    record = _read(root, "needs/ORACLE_CHECK.json")
+    aside = {_known_values._fold(n) for n in (record.get("no_numbers") if isinstance(record, dict)
+                                              and isinstance(record.get("no_numbers"), dict) else {})}
+    rows: list[str] = []
+    counts: dict[str, int] = {}
+    for kv in orders:
+        key = _known_values._fold(kv["name"])
+        j = by.get(key)
+        verdict = _ordered_verdict(kv, j)
+        counts[verdict] = counts.get(verdict, 0) + 1
+        order = f"{_check_number(kv['value'])} ± {_check_number(kv['tolerance'])}"
+        one_number = f"required at {kv['settings']} settings, judged on one number" if kv.get("settings", 1) > 1 else ""
+        if verdict == "met" and j is not None:
+            # Met: its numbers are in the table of the checks; only what limits it is said here.
+            limits = "; ".join(x for x in (one_number, _in_time_words(j).strip(" ,;()")) if x)
+            if limits:
+                rows.append(f"{' '.join(str(kv['name']).split())}: met ({limits})")
+            continue
+        if verdict == "not met" and j is not None:
+            more = f" ({_check_number(j.get('value'))} against {order}" + (f"; {one_number}" if one_number else "") + ")"
+        elif verdict == "not shown":
+            more = (" (a second model flagged the code that computes it)" if j is not None and j.get("flagged_by_reader") else
+                    f" (its check did not judge the ordered {order}, or could not decide)")
+        else:
+            more = (" (the plan gave it no quantity to measure)" if key in aside or j is not None
+                    else " (it was not measured)")
+        rows.append(f"{' '.join(str(kv['name']).split())}: {verdict}{more}")
+    said = ", ".join(f"{counts[v]} {v}" for v in ("met", "not met", "not shown", "not run") if counts.get(v))
+    if rows and rows[0][1:2].islower():
+        rows[0] = rows[0][0].upper() + rows[0][1:]
+    lead = (f"The study required {_plural(str(len(orders)), 'check')} of the code, set before the study ran, to pass before "
+            f"any result was reported: {said}." + (" " + "; ".join(rows) + "." if rows else ""))
+    return [lead], {_known_values._fold(kv["name"]) for kv in orders}
+
+
+def ordered_note(root: Path | str, judged: list[dict[str, Any]]) -> str:
+    """What the writer and the claim check are told of the commission's ordered checks that are not met (``judged``: the
+    judged record with the reader's flags): each, as FI's record has it. ``''`` when each is met or none was ordered, so a
+    paper that says all passed is left to the claim check against the checks it is shown."""
+    from . import known_values as _known_values
+
+    by = {_known_values._fold(j.get("name")): j for j in judged}
+    lines = [f"- {kv['name']}: ordered by the commission, {v}" for kv in _ordered_checks(Path(root))
+             if (v := _ordered_verdict(kv, by.get(_known_values._fold(kv["name"])))) != "met"]
+    return ("The commission ordered checks that are not met; never say all of them passed, and say of each what is told "
+            "here:\n" + "\n".join(lines)) if lines else ""
 
 
 def _table_number(value: Any) -> str:
@@ -1814,24 +1909,37 @@ def checks_table(quest_root: Path | str) -> str:
 
     root = Path(quest_root)
     judged = [j for j in _oracle.last_judged(_read(root, "needs/ORACLE_CHECK.json")) or [] if str(j.get("name") or "").strip()]
+    from . import known_values as _known_values
+
+    orders = _ordered_checks(root)  # a person's order is always in the table, run or not
     published = _published_rows(root, judged) if judged else None
-    if published is None:
+    if published is None and not orders:
         return ""
-    try:
-        flagged = _code_review.flagged_checks(root, root / "code", [str(j.get("name")) for j in judged])
-    except Exception:  # noqa: BLE001 - a record that cannot be read marks nothing; it never loosens a check
-        flagged = {}
-    judged = _oracle.with_reader_flags(judged, flagged)
-    rest = [j for j in judged if str(j.get("name")) not in published[1]]
-    if len(rest) < 2 or any(_check_verdict(j) != "met" for j in rest):
+    if judged:
+        try:
+            flagged = _code_review.flagged_checks(root, root / "code", [str(j.get("name")) for j in judged])
+        except Exception:  # noqa: BLE001 - a record that cannot be read marks nothing; it never loosens a check
+            flagged = {}
+        judged = _oracle.with_reader_flags(judged, flagged)
+    rest = [j for j in judged if published is None or str(j.get("name")) not in published[1]]
+    if not orders and (len(rest) < 2 or any(_check_verdict(j) != "met" for j in rest)):
         return ""
 
     def cell(text: str) -> str:
         return " ".join(text.split()).replace("|", r"\|")
 
+    by_order = {_known_values._fold(kv["name"]): kv for kv in orders}
+
+    def outcome(j: dict[str, Any]) -> str:
+        kv = by_order.get(_known_values._fold(j.get("name")))
+        return _check_verdict(j) if kv is None else _ordered_verdict(kv, j)
+
     lines = [f"| {cell(str(j['name']))} | {_table_number(j.get('value'))} | {_table_number(j.get('expected'))} | "
-             f"{_table_number(j['limit']) if j.get('limit') is not None else 'exact'} | {_check_verdict(j)} |" for j in judged]
-    return ("**Table {n}.** Checks of the code before the study ran, against known answers: the number FI measured beside the "
+             f"{_table_number(j['limit']) if j.get('limit') is not None else 'exact'} | {outcome(j)} |" for j in judged]
+    have = {_known_values._fold(j.get("name")) for j in judged}
+    lines += [f"| {cell(str(kv['name']))} | - | {_table_number(kv['value'])} | {_table_number(kv['tolerance'])} | not run |"
+              for kv in orders if _known_values._fold(kv["name"]) not in have]
+    return ("**Table {n}.** Checks of the code before the study ran, against known answers: the number measured beside the "
             "one expected.\n\n| Check | Measured | Expected | Tolerance | Outcome |\n|---|---:|---:|---:|---|\n" + "\n".join(lines))
 
 
@@ -1851,8 +1959,8 @@ def _set_aside_sentence(root: Path, said: set[str], *, other: bool = True) -> li
         return []
     one = len(names) == 1
     listed = ", ".join(f'"{n}"' for n in names[:-1]) + (" and " if not one else "") + f'"{names[-1]}"'
-    return [f"FI set aside {_plural(str(len(names)), 'other check' if other else 'check')} the plan declares, {listed}: "
-            "the plan gives "
+    return [f"{_plural(str(len(names)), 'other check' if other else 'check').capitalize()} declared in the plan, {listed}, "
+            f"{'was' if one else 'were'} set aside: the plan gives "
             + ("it" if one else "them") + " no number to judge by, so " + ("it checks" if one else "they check")
             + " nothing in this study."]
 
@@ -1953,11 +2061,11 @@ def _own_status(o: dict[str, Any]) -> str:
     if o.get("flagged_by_reader"):
         return f"its check at the source's own construction is {_NOT_SHOWN}"
     if o.get("passed_by_engine") is True:
-        return f"{head}, which agrees with FI's own computation of that construction ({e} ± {lim}){_in_time_words(o)}"
+        return f"{head}, which agrees with a direct computation of that construction ({e} ± {lim}){_in_time_words(o)}"
     if o.get("passed_by_engine") is False:
-        return f"{head}, which does not agree with FI's own computation of that construction ({e} ± {lim})"
+        return f"{head}, which does not agree with a direct computation of that construction ({e} ± {lim})"
     if o.get("undecided"):
-        return f"{head}, not decided against FI's own computation of that construction ({e} ± {lim})"
+        return f"{head}, not decided against a direct computation of that construction ({e} ± {lim})"
     return "its check at the source's own construction was not judged"
 
 
@@ -2007,14 +2115,14 @@ def _published_rows(root: Path, judged: list[dict[str, Any]]) -> tuple[list[str]
         own = by.get(_known_values._fold(_known_values.construction_name(kv["name"])))
         if j is None and _known_values._fold(kv["name"]) in aside:
             grouped.add(str(kv["name"]))  # named here, not again among the checks set aside
-            row = (f"{head} (published {published}): FI's check of it names no number FI can judge (the plan gave it "
+            row = (f"{head} (published {published}): its check names no number that can be judged (the plan gave it "
                    "no quantity to measure), so it was set aside and not judged")
         elif j is None:
-            row = f"{head} (published {published}): FI judged no check under this name"
+            row = f"{head} (published {published}): no check was judged under this name"
         else:
             grouped.add(str(j.get("name")))
             if j.get("expected") is None or j.get("limit") is None:  # a check given no measure (fill_checks)
-                row = (f"{head} (published {published}): FI's check of it names no number FI can judge (the plan gave it "
+                row = (f"{head} (published {published}): its check names no number that can be judged (the plan gave it "
                        "no quantity to measure), so it was not judged")
             elif not _same_number(j.get("expected"), 0.0 if bound else kv["value"]):
                 row = (f"{head}: its check tested {_check_number(j.get('expected'))} ± {_check_number(j.get('limit'))} "
@@ -2038,7 +2146,8 @@ def run_facts_text(quest_root: Path | str, *, fallback_s: Any = None) -> str:
     root = Path(quest_root)
     parts = _counts_sentences(root) + checks_sentences(root)
     try:
-        finer = " ".join(s for s in (_refine.first_sentence(root), _refine.run_sentence(root, _frozen.protocol_of(root))) if s)
+        plan = _frozen.protocol_of(root)
+        finer = " ".join(s for s in (_refine.first_sentence(root, plan), _refine.run_sentence(root, plan)) if s)
     except Exception as e:  # noqa: BLE001 -- a record FI cannot read never stops the paper; its gap stays in QUALITY.md
         _LOG.warning("[paper] FI's check at finer numerical settings left out of the Run paragraph: %r", e)
         finer = ""
@@ -2201,6 +2310,14 @@ def without_marks(markdown: str) -> str:
     return _TAG.sub("", _values.without_marks(markdown or ""))
 
 
+def plan_text(quest_root: Path | str, text: str) -> str:
+    """``text`` that FI took from the plan into the paper, with the plan's source numbers turned into the paper's
+    (``.fi/run_facts.json`` ``plan_sources``, kept by the write step): the plan numbered its sources before the paper's list
+    existed. A number whose source the References do not list goes. Text FI wrote from its own records (the Run paragraph)
+    already carries the paper's labels and is not passed through this."""
+    return _cites.plan_text_to_paper(text, _run_facts.plan_sources(quest_root))
+
+
 def block_text(quest_root: Path | str, name: str, *, fallback_s: Any = None, full: bool = False,
                markdown: str | None = None) -> str:
     """FI's block ``name`` (:data:`BLOCK_NAMES`) as it goes into the paper, from its file (``run_facts``: composed from
@@ -2215,7 +2332,7 @@ def block_text(quest_root: Path | str, name: str, *, fallback_s: Any = None, ful
         # in its own text or in the tables FI puts in it, which name the settings' values too
         used = None if markdown is None else (f"{without_blocks(markdown)}\n\n{block_text(quest_root, 'asked_results', full=True)}"
                                               f"\n\n{_supplement.more_tables(quest_root)}")
-        return _ledger.meanings_text(protocol, _plan.plan_labels(protocol), used)
+        return plan_text(quest_root, _ledger.meanings_text(protocol, _plan.plan_labels(protocol), used))
     rel = _BLOCK_FILES.get(name)
     if rel is None:
         return ""
@@ -2708,6 +2825,21 @@ def _whole_sentence(sentence: str) -> bool:
         t.count(a) == t.count(b) for a, b in ("()", "[]", "{}"))
 
 
+#: A line of values that names no quantity: nothing but numbers, a figure or table it points at and the words between them.
+_POINTER = re.compile(r"\b(?:Figures?|Figs?\.|Tables?)\s*\d+", re.I)
+_BETWEEN = frozenset({"to", "and", "or", "from", "vs", "see", "in", "at"})
+
+
+def _says_nothing(line: str) -> bool:
+    """Whether ``line`` holds a value and no word of what the value is ("1.02 to 20.4 (Figure 2)"): what is left of a line
+    whose statement went. A line with a formula, or with no value at all, is never one."""
+    text = _values.without_marks(line)
+    if not re.search(r"\d", text) or "$" in text or "\\" in text or _NOT_PROSE.match(line):
+        return False
+    words = re.findall(r"[^\W\d_]+", _POINTER.sub("", text))
+    return all(w.lower() in _BETWEEN for w in words)
+
+
 _SENTENCE_START = re.compile(r"(?:\A|\n|[.!?]|\*\*)[ \t]*\Z")
 
 
@@ -2879,6 +3011,10 @@ def take_out_unfilled(markdown: str, *, figures_only: bool = False) -> tuple[str
                     end += 1
                 if not lead and (line_end == -1 or end >= original(line_end)):  # nothing is left of the line
                     start, end = original(line_start), min(end + 1, len(markdown))
+                elif not lead and _says_nothing(rest := markdown[end:original(line_end)]):
+                    # The statement said what the values after it are; without it they are numbers of nothing.
+                    sentence = " ".join([sentence, *_values.without_marks(rest).split()])
+                    start, end = original(line_start), min(original(line_end) + 1, len(markdown))
             edits.append((start, end))
         if figures_only and drop:  # a result key FI could not fill goes with the sentence: it is listed like any other
             for v in _values._MARK.finditer(markdown, original(a), original(b)):

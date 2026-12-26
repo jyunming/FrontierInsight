@@ -159,10 +159,9 @@ def requirements(design: dict[str, Any] | None, protocol: dict[str, Any] | None)
             add("sweep", f"every run uses all {len(values)} values of {_text(name, 60)} it is given in its cell, on the same "
                 "random numbers", defined_by=[["in_each_run", str(name)]])
     for o in _oracle.declared(protocol):
-        name, measure = _check_names(o)  # as the plan view shows them, without the values the check owns
-        if measure:
-            add("check", f"the simulation returns what the measure '{measure}' of the check '{name}' uses",
-                defined_by=[["checks", name]])
+        item = check_item(o)
+        if item:
+            add("check", item, defined_by=[["checks", _check_names(o)[0]]])
     for eid in _oracle.generating_equations(protocol):
         add("equation", f"equation {eid} of the plan's model is computed in the code, in a function marked `# {eid}`",
             defined_by=[["equations", str(eid)]])
@@ -310,6 +309,14 @@ def _settings_of(protocol: dict[str, Any]) -> tuple[dict[str, Any], dict[str, An
         return value if isinstance(value, dict) else {}
 
     return own("grid"), own("in_each_run")
+
+
+def check_item(oracle: dict[str, Any]) -> str:
+    """The reader's item for a known-answer check, as FI writes it (``""`` for a check with no measure). The one place the
+    item is worded: :func:`requirements` asks the reader this, and :func:`flagged_checks` finds the reader's answer to
+    a check by the same text, so the two cannot drift apart."""
+    name, measure = _check_names(oracle)  # as the plan view shows them, without the values the check owns
+    return _text(f"the simulation returns what the measure '{measure}' of the check '{name}' uses") if measure else ""
 
 
 def _check_names(oracle: dict[str, Any]) -> tuple[str, str]:
@@ -2123,7 +2130,9 @@ def flagged_checks(quest_root: Path, code_dir: Path, names: list[str]) -> dict[s
     the improve loop) until a newer reading, one of that later version, no longer flags the check; a version nobody has
     read yet is not trusted more than the one that was. A finding the run's results contradict is not open, and a
     contradiction in the plan is not a fault of the code. A finding concerns a check only when it names it
-    (:func:`_names_check`); a likeness of words is not a match. Reads the record only."""
+    (:func:`_names_check`); a likeness of words is not a match. A check whose OWN item (:func:`check_item`) a finding answers
+    "implemented differently" and says it changes a result is named too, by the item and not by words, so a name cut short
+    in the item still finds its check. Reads the record only."""
     if not names:
         return {}
     record = load(quest_root)
@@ -2132,14 +2141,30 @@ def flagged_checks(quest_root: Path, code_dir: Path, names: list[str]) -> dict[s
     if "problems" in record and record.get("version") == version(code_dir) and not record.get("final"):
         return {}  # a reading in progress: the gate has not finished with this version
     out: dict[str, str] = {}
+    by_item = _checks_by_item(quest_root)
     for v in still_open(record):
         if v.get("contradicted") or v.get("plan_conflict"):
             continue
         text = _plain_text(v.get("text"))
+        mine = by_item.get(_text(v.get("text"))) if v.get("kind") == "check" else None
+        if mine in names and v.get("status") == DIFFERENT and v.get("changes_result") is True:
+            out.setdefault(mine, _plain_text(v.get("note")) or text)  # found by FI's own item, whatever the name's length
         for name in names:
             if name not in out and _names_check(f"{v.get('text') or ''}", str(name)):
                 out[name] = text
     return out
+
+
+def _checks_by_item(quest_root: Path) -> dict[str, str]:
+    """``{the reader's item (:func:`check_item`): the name of the plan's known-answer check}``. Two checks with one item are
+    one question to the reader, and neither is named: its answer cannot tell which of them it was about."""
+    from . import frozen_protocol as _frozen
+
+    found: dict[str, list[str]] = {}
+    for o in _oracle.declared(_frozen.protocol_of(Path(quest_root))):
+        if check_item(o):
+            found.setdefault(check_item(o), []).append(str(o.get("name")))
+    return {item: names[0] for item, names in found.items() if len(names) == 1}
 
 
 def _where(v: dict[str, Any], *, line: bool) -> str:

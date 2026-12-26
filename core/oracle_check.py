@@ -955,8 +955,9 @@ def judgeable(oracles: list[dict[str, Any]], *, ask: bool = False,
               fi_numbers: Any = ()) -> tuple[list[dict[str, Any]], dict[str, str]]:
     """``(the checks to measure and judge, {name: why} for the checks set aside)``: a check that fixes no number FI can
     judge it by (:func:`unjudgeable`) checks nothing, so it is set aside and every other check is still measured and
-    judged; one such check never silences the rest. When no check has numbers, nothing is set aside: the caller's own
-    path for a plan with no number to judge by (ask the plan, else "not judged") is unchanged.
+    judged; one such check never silences the rest. When no check has numbers, only a check whose numbers are FI's own
+    (``fi_numbers``) is set aside: for the others the caller's own path for a plan with no number to judge by (ask the
+    plan, else "not judged") is unchanged.
 
     ``ask``: the plan can still be asked for the numbers (before the freeze, with asks left). Then only a check whose
     numbers are FI's own is set aside without asking (``fi_numbers``: the folded names of the checks FI writes the
@@ -967,11 +968,12 @@ def judgeable(oracles: list[dict[str, Any]], *, ask: bool = False,
     set aside: every record names a check by its name, so the two
     could not be told apart, and the caller's guard against a duplicate name has to see both."""
     complete = [o for o in oracles if not unjudgeable([o])]
-    if not complete:
-        return list(oracles), {}
     own = {_fold_name(n) for n in fi_numbers or ()}
     keys = [str(o.get("name") or "").strip().lower() for o in oracles]  # as :func:`duplicate_names` compares names
+    # With no complete check the caller's own path decides (ask the plan, else "not judged"), except for a check whose
+    # numbers are FI's own: no answer can complete it, so it is set aside here whether or not another check has numbers.
     set_aside = [bool(unjudgeable([o])) and keys.count(key) == 1 and (not ask or _fold_name(o.get("name")) in own)
+                 and (bool(complete) or _fold_name(o.get("name")) in own)
                  for o, key in zip(oracles, keys)]
     return ([o for o, out in zip(oracles, set_aside) if not out],
             {str(o["name"]).strip(): _no_numbers_why(o) for o, out in zip(oracles, set_aside) if out})

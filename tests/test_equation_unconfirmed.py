@@ -401,3 +401,26 @@ def test_no_figure_caption_carries_a_mark_for_a_quantity_an_equation_could_not_c
     text, placed, _n = eb._place_figures("# T\n\n## Results\nSee Figure 1 and Figure 2.\n", state, root=tmp_path)
     assert set(placed) == {"fig_q.png", "fig_load.png"}
     assert "(unconfirmed)" not in text and "FI could not confirm" not in text
+
+
+@pytest.mark.asyncio
+async def test_when_the_runs_repairs_are_spent_the_study_goes_on_without_waiting_for_this_gates_own_count(tmp_path: Path) -> None:
+    """The run step's repairs went on crashes earlier: no repair can follow, so this gate's count could never grow."""
+    engine, _model, state = _setup(tmp_path, SLIP_EXAMPLE, RIGHT_CODE, rounds=3)
+    state["exec_reflect_iter"] = 3
+    assert await engine._equation_gate(state, None, None) is None
+    assert "E1" in _record(engine)["unconfirmed"]
+
+
+@pytest.mark.asyncio
+async def test_with_the_runs_repairs_spent_a_wrong_function_against_an_example_fi_computed_still_stops(tmp_path: Path) -> None:
+    readable = {"id": "E1", "formula": "Q = m * w / c", "role": "generates", "source": "derivation", "derivation": "d",
+                "example": RIGHT_EXAMPLE}
+    engine, _model, state = _setup(tmp_path, RIGHT_EXAMPLE, WRONG_CODE, rounds=3)
+    protocol = _protocol(RIGHT_EXAMPLE)
+    protocol["model"]["equations"] = [readable]
+    state = {"design": {"protocol": protocol}, "exec_reflect_iter": 3}
+    text = plan.render(engine.config.topic, {}, {"hypothesis": "h", "protocol": protocol})
+    plan.plan_path(engine.quest_root).write_text(text, encoding="utf-8")
+    assert await engine._equation_gate(state, None, None) is not None
+    assert not _record(engine).get("unconfirmed")

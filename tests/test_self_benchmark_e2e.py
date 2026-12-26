@@ -125,6 +125,8 @@ def _fake(calls: list[str]):
     async def fake_chat(self, messages, **kw):  # noqa: ANN001
         LAST_CALL.set({"provider": "openai", "model": kw.get("model") or "m-default", "reported": True})
         prompt = messages[-1]["content"]
+        if isinstance(prompt, list):  # a request with pictures: its text
+            prompt = "\n".join(p.get("text", "") for p in prompt)
         kind = _classify(prompt)
         calls.append(kind)
         if kind == "Experiment Design":

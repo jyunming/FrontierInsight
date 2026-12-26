@@ -50,6 +50,8 @@ def test_sentences(tmp_path):
         'two panels side by side in one row (left: "Fit"; right: "Residual")'
     assert figure_facts.layout_sentence(_record(TOP, BOTTOM, titles=("A", "B"))) ==         'two panels stacked in one column (top: "A"; bottom: "B")'
     assert figure_facts.lines_sentence(_lines("-")) == "solid lines are drawn; no dashed or dotted line is drawn"
+    assert figure_facts.lines_sentence(_lines("-", [0, [7, 2.5]])) == \
+        "solid lines and dashed lines are drawn; no dotted line is drawn", "a dash pattern of its own is a dashed line"
 
 
 def test_placeholder_is_filled_marked_and_turned_back(tmp_path):
@@ -325,3 +327,15 @@ def test_a_title_that_stops_at_an_equals_sign_is_a_finding_and_a_whole_one_is_no
     for cut in ("n = 5, k =", "n = 5, $K$ = ", "$K =$"):
         assert len(found(cut)) == 1 and "missing" in found(cut)[0], cut
     assert found("n = 5, k = 2") == [] and found("") == []
+
+
+def test_the_values_a_figure_statement_introduced_go_with_it(tmp_path):
+    root = _with_calls(tmp_path, _calls())
+    span = "<!-- fi:v {{v:gain @ size=10}} -->1.024<!-- /fi:v --> to <!-- fi:v {{v:gain @ size=40}} -->20.38<!-- /fi:v --> (Figure 2)"
+    out = paper_facts.render("Before.\n\n{{figure:fig1:trend @ series=zzz, panel=1}} SPAN\n\nNext.\n", root)
+    text, taken = paper_facts.take_out_unfilled(out.text.replace("SPAN", span), figures_only=True)
+    assert text == "Before.\n\n\nNext.\n" and len(taken) == 1 and "20.38" in taken[0]["sentence"]
+    # words that name the quantity keep their values
+    out = paper_facts.render("Before.\n\n{{figure:fig1:trend @ series=zzz, panel=1}} The gain rises from SPAN.\n\nNext.\n", root)
+    text, _taken = paper_facts.take_out_unfilled(out.text.replace("SPAN", span), figures_only=True)
+    assert "The gain rises from" in text and "20.38" in text

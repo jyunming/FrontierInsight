@@ -716,13 +716,13 @@ def _ex_text(cells, plan, name):
     ([52817.0], True, "52817"),                                  # a count, one trial
     ([52817.0] * 3, True, "52817"),                              # a count, three identical trials
     ([0.52817] * 3, True, "0.52817"),                            # a share of counts
-    ([0.5281700000001] * 3, True, "0.5281700000001"),            # written as the record holds it, every digit
+    ([0.5281700000001] * 3, True, "0.5282"),                     # past six digits: a computed real number, four figures
     ([123456.0], True, "123456"),                                # six digits
     ([0.12345678], False, "0.1235"),                             # a one-trial measurement the plan calls a measurement
     ([0.12345678], None, "0.1235"),                              # no word from the plan, not whole: four figures as before
     ([14281.0], None, "14281"),                                  # no word from the plan, whole: never another whole number
     ([14281.0] * 2, False, "14280"),                         # the plan calls it a measurement: believed
-    ([2.16834067696] * 2, True, "2.16834067696"),                # exact as the plan says, whatever the digits look like
+    ([2.16834067696] * 2, True, "2.168"),                       # exact, but its last digits are the machine's
     ([2.16834067696] * 2, None, "2.168"),                        # undeclared and not whole: four figures, as before
     ([1.2345678, 1.2445678, 1.2145678], True, "1.231"),         # declared exact but the trials differ: measured, 4 figures
 ])
@@ -776,14 +776,16 @@ def test_metric_spec_and_contract_carry_exact():
 
 
 @pytest.mark.parametrize("x, want", [
-    (0.123456789012345, "0.123456789012345"),   # past 12 digits: written as the record holds it
+    (0.123456789012345, "0.1235"),   # past six digits: four figures
     (1e15, "1000000000000000"),
     (123456789012345678.0, "123456789012345680"),  # the float's own integer value, in full
-    (0.30000000000000004, "0.30000000000000004"),
+    (0.30000000000000004, "0.3000"),
+    (0.0712345, "0.0712345"),
+    (0.07123456, "0.07123"),
     (-0.0, "0"),
     (2.0, "2"),
 ])
-def test_exact_text_is_the_value_in_full(x, want):
+def test_exact_text_is_the_value_as_a_paper_prints_it(x, want):
     assert pv.exact_text(x) == want
 
 
@@ -793,16 +795,22 @@ def test_exact_percent_adds_no_float_noise():
 
 
 @pytest.mark.parametrize("x, want", [
-    (0.123400000000001, "0.123400000000001"),   # past 12 digits: the real formatting entry does not cut it
-    (0.30000000000000004, "0.30000000000000004"),
+    (0.123400000000001, "0.1234"),   # the machine's own last digits are not printed
+    (0.30000000000000004, "0.3000"),
 ])
-def test_exact_through_fmt_is_never_rounded(x, want):
+def test_exact_through_fmt_prints_no_machine_digits(x, want):
     assert pv.fmt(pv.Measured(kind="exact", value=x)) == want
 
 
-def test_exact_metric_filled_into_the_paper_is_never_rounded():
+def test_exact_metric_filled_into_the_paper_prints_no_machine_digits():
     cells = _ex_cells(tally=[0.30000000000000004] * 2)
-    assert _ex_text(cells, _ex_plan(tally=True), "tally") == "0.30000000000000004"
+    assert _ex_text(cells, _ex_plan(tally=True), "tally") == "0.3000"
+
+
+def test_an_interval_of_round_off_alone_is_not_printed_to_seventeen_digits():
+    v = 0.46368070117063159
+    assert pv.interval_places(v, v - 1.7e-16, v + 1.7e-16) == ("0.463681",) * 3
+    assert pv.interval_places(0.5, 0.5 - 2e-7, 0.5 + 2e-7)[0] == "0.50000000"  # a real interval, however narrow, is kept
 
 
 def test_the_true_value_of_a_result_without_a_reference_is_its_reference_value() -> None:

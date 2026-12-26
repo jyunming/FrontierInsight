@@ -248,8 +248,8 @@ def _limits_in(text: str) -> set[float]:
 def _topic_limit(constraints: list[str], topic: str) -> float | None:
     """The one run-time limit the topic states (in seconds), or ``None`` when it states none or several different ones.
     The topic's constraints are read first; its text only when they state none."""
-    for source in ("\n".join(constraints), topic):
-        limits = _limits_in(source)
+    for sources in (constraints, [topic]):  # each constraint by itself: one's duration is not read with another's "run"
+        limits = {s for text in sources for s in _limits_in(text)}
         if limits:
             return next(iter(limits)) if len(limits) == 1 else None
     return None
@@ -755,13 +755,38 @@ def _quoted_point(point: str, cap: int | None) -> str:
     return chr(34) + one + chr(34)
 
 
-def last_review_sentence(points: list[str]) -> str:
+def note_wording_repair(quest_root: Path, *, named: int, repaired: int) -> None:
+    """Keep in ``.fi/last_review.json`` how many sentences the last review named as unreadable and how many FI wrote again
+    (``Engine._repair_named_wording``), so the quality report says so beside the review's own words. Best-effort."""
+    record = _last_review(quest_root)
+    if not record:
+        return
+    record["wording_named"], record["wording_repaired"] = int(named), int(repaired)
+    try:
+        (Path(quest_root) / LAST_REVIEW_RECORD).write_text(
+            json.dumps(record, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
+    except OSError:
+        pass
+
+
+def wording_repair_sentence(quest_root: Path) -> str:
+    """What FI did about the sentences the final review named as unreadable, or ``""`` when it wrote none again."""
+    record = _last_review(quest_root)
+    repaired, named = record.get("wording_repaired"), record.get("wording_named")
+    if not record.get("final") or not isinstance(repaired, int) or not isinstance(named, int) or repaired < 1:
+        return ""
+    return (f"FI wrote {repaired} of the {named} sentence{'s' if named != 1 else ''} that review named as unreadable again, "
+            "with the same numbers and citations, so a point about a sentence's wording may no longer stand.")
+
+
+def last_review_sentence(points: list[str], note: str = "") -> str:
     """The sentence for the quality report: every point, whole, quoted (they are the reviewer's, FI does not say they are
-    right)."""
+    right), then ``note`` (what FI did about some of them) when there is one."""
     if not points:
         return ""
-    return ("The final review raised these points, which no later round addressed: "
+    said = ("The final review raised these points, which no later round addressed: "
             + "; ".join(_quoted_point(p, None) for p in points) + ".")
+    return f"{said} {note}" if note else said
 
 
 def clear_objections(quest_root: Path) -> None:
@@ -1170,7 +1195,7 @@ def run_record(quest_root: Path, *, topic: str = "", duration_s: float | None = 
     parts.append(_no_numbers_sentence(quest_root))
     parts.append(_objections_sentence(_read_json(quest_root / OBJECTIONS_RECORD)))
     parts.append(unresolved_sentence(_read_json(quest_root / OBJECTIONS_RECORD)))
-    parts.append(last_review_sentence(last_review_points(quest_root)))
+    parts.append(last_review_sentence(last_review_points(quest_root), wording_repair_sentence(quest_root)))
     parts = [p for p in parts if p]
     return f"{_RECORD_LEAD} " + " ".join(parts) if parts else ""
 

@@ -9,7 +9,7 @@ $settings
 The numbers the study reports:
 $results
 
-For each number, say five things.
+For each number, say six things.
 
 1. What kind of number it is. Use one word:
 - result: a quantity the study measures and reports.
@@ -31,6 +31,8 @@ For a curve or a map, give `along`: the one or two things it runs along inside o
 
 5. Its physical bound, only when the physics of the quantity itself fixes one: a probability or a fraction of a whole cannot be above 1 or below 0; a count, an energy or a variance cannot be below 0; an absolute temperature cannot be below 0 K. Give `bound` with `min`, `max` or both, in the unit the study reports the number in, that `unit`, and `why` in one sentence. Write `"bound": null` when physics fixes no bound. A range you only expect the number to fall in is not a physical bound: never give one.
 
+6. Whether the study's code returns a limit itself for a value beyond it (a cap or a floor), so that a value equal to the limit means "this much or more" ("this much or less"): for example a ratio "above 10 is returned as 10", or a time "not reached within the run is reported as at least 50". Give `capped` with `max` when a value above it is returned as `max` itself, `min` when a value below it is returned as `min` itself (the other left out), and `why` in one sentence naming where the plan says so. Write `"capped": null` when the code returns every value as it is: this includes a value that sits at a physical bound (a fraction of exactly 1) and a cell the plan leaves empty or calls not resolved.
+
 Then describe the system the study simulates, so that FI can draw its set-up: its parts, each with a plain name a reader knows, and what touches or feeds what.
 - Each entry has an `id` (a short name in code), a plain `name` with no number in it, and a `kind`: "part" (a body, a region, a component), "boundary" (a wall, an edge or an interface where a condition is set) or "source" (what drives the system: an inflow, a heater, a load, an input signal).
 - `carries` lists the plan's names that belong to the entry: a setting, a constant or a number the study reports, each exactly as written here: $names_in_plan. FI writes every value from the plan by these names, so never write a number in a name.
@@ -40,7 +42,7 @@ Then describe the system the study simulates, so that FI can draw its set-up: it
 Write `"system": null` when the study has no physical set-up to draw (for example a study of a statistical method alone).
 $titles$again
 Answer with one JSON object and nothing else:
-{"results": {"<number>": {"role": "<one word>", "depends_on": ["<setting>"], "returned": "<each_run | afterwards>", "shape": "number", "bound": null}},
+{"results": {"<number>": {"role": "<one word>", "depends_on": ["<setting>"], "returned": "<each_run | afterwards>", "shape": "number", "bound": null, "capped": null}},
  "system": {"parts": [{"id": "<id>", "name": "<plain name>", "kind": "part", "carries": ["<plan name>"]}, {"id": "<id>", "name": "<plain name>", "kind": "boundary", "boundary": "wall", "carries": []}], "links": [{"from": "<id>", "to": "<id>", "what": "<a few words>"}], "direction": {"what": "<plain words>", "points": "down"}}}
-For a curve: "shape": "curve", "along": ["<thing>"]. For a bound: "bound": {"min": 0, "max": null, "unit": "<unit>", "why": "<one sentence>"}.
+For a curve: "shape": "curve", "along": ["<thing>"]. For a bound: "bound": {"min": 0, "max": null, "unit": "<unit>", "why": "<one sentence>"}. For a cap: "capped": {"max": 10, "why": "<one sentence>"}.
 Give every number above, once.

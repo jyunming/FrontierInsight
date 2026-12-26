@@ -1171,3 +1171,65 @@ def test_a_slow_setting_is_said_while_the_others_are_still_timed() -> None:
     assert est.timed_line(slow, 1) == f"Setting 1 tried before the study: {est.plain_duration(1678.0)} and had not finished"
     assert "not finished" not in est.timed_line(est.Probe(None, 0, {"size": 3}, 90.0, False), 2)
     assert est.timed_line(est.Probe(None, 0, {"size": 3}, 4.0, False), 1) == ""
+
+
+# --- settings that are each slow are timed several at a time -----------------------------------------------------------
+
+class _Counted(SharedInterpreterExecutor):
+    """Counts how many settings run at the same time; ``fails_beside``: a setting that fails unless it runs alone."""
+
+    def __init__(self, never: tuple = (), fails_beside: Any = None) -> None:
+        super().__init__(python_version="3.11")
+        self.now = self.most = self.calls = 0
+        self.never, self.fails_beside = never, fails_beside
+
+    async def execute(self, cmd, *, cwd, timeout_s, env=None):  # noqa: ANN001, ANN201
+        import json
+
+        cell = json.loads((Path(cwd) / cmd[2]).read_text(encoding="utf-8"))["cell"]
+        self.calls += 1
+        self.now += 1
+        self.most = max(self.most, self.now)
+        try:
+            await asyncio.sleep(0.05)
+            if cell["n"] in self.never:
+                return ExecutionResult(returncode=-1, stdout="", stderr="", duration_s=float(timeout_s), timed_out=True)
+            if cell["n"] == self.fails_beside and self.now > 1:
+                return ExecutionResult(returncode=1, stdout="", stderr="out of memory", duration_s=0.1)
+            return await super().execute(cmd, cwd=cwd, timeout_s=timeout_s, env=env)
+        finally:
+            self.now -= 1
+
+
+def _slow_first(monkeypatch: Any, tmp_path: Path, ex: _Counted, grid: dict, at_once: int = 4) -> tuple[Any, list]:
+    monkeypatch.setattr(est, "SLOW_FIRST_S", 0.1)
+    kept: list = []
+    probes, why = asyncio.run(est.measure(ex, sys.executable, _quest(tmp_path, TOY_CELL), "code/simulate.py", grid, runs=1,
+                                          deterministic=True, limit_s=6000.0, budget_s=600.0, keep=kept.append, at_once=at_once))
+    assert why == "" and probes is not None
+    return probes, kept
+
+
+def test_slow_settings_are_timed_several_at_a_time(monkeypatch: Any, tmp_path: Path) -> None:
+    ex, grid = _Counted(), {"n": [1, 2, 3, 4, 5]}
+    probes, kept = _slow_first(monkeypatch, tmp_path, ex, grid)
+    assert ex.most == 3, "the first one again beside the two others"
+    assert [p.cell["n"] for p in probes] == [3, 1, 5] and len(kept) == 3
+    assert probes[1].seconds < probes[0].seconds < probes[2].seconds
+    alone, _kept = _slow_first(monkeypatch, tmp_path / "alone", one := _Counted(), grid, at_once=1)
+    assert one.most == 1 and [p.cell for p in alone] == [p.cell for p in probes]
+
+
+def test_settings_that_do_not_finish_are_bounds_and_one_that_fails_beside_others_is_timed_alone(
+        monkeypatch: Any, tmp_path: Path) -> None:
+    probes, _kept = _slow_first(monkeypatch, tmp_path, _Counted(never=(5,), fails_beside=1), {"n": [1, 2, 3, 4, 5]})
+    by = {p.cell["n"]: p for p in probes}
+    assert by[5].at_least and not by[1].at_least and by[1].seconds < by[3].seconds
+
+
+def test_a_time_beside_others_is_brought_back_to_what_the_setting_takes_alone() -> None:
+    p = est._alone(est.Probe("n", 0, {"n": 1}, 30.0, fixed_s=10.0, per_trial_s=2.0), est.Probe(None, None, {}, 20.0),
+                   est.Probe(None, None, {}, 40.0))
+    assert (p.seconds, p.fixed_s, p.per_trial_s) == (15.0, 5.0, 1.0)
+    bound = est.Probe(None, None, {}, 40.0, at_least=True)
+    assert est._alone(est.Probe("n", 0, {"n": 1}, 30.0), est.Probe(None, None, {}, 20.0), bound).seconds == 30.0

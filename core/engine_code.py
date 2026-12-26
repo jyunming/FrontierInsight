@@ -3815,7 +3815,8 @@ class CodeStageMixin:
                              for eid, w in located.items() if isinstance(w, dict)}
         if rederived:
             record["example_rederived"] = rederived
-        failures = self._settle_unconfirmed(protocol, rows, failures, before, held, record, located, agent=agent)
+        failures = self._settle_unconfirmed(protocol, rows, failures, before, held, record, located, agent=agent,
+                                            repair_left=self._repair_budget_left(state))
         try:
             self.fi_dir.mkdir(parents=True, exist_ok=True)
             (self.fi_dir / "equation_tests.json").write_text(json.dumps(record, indent=1, default=str) + "\n", encoding="utf-8")
@@ -3845,14 +3846,16 @@ class CodeStageMixin:
 
     def _settle_unconfirmed(self, protocol: dict[str, Any] | None, rows: list[dict[str, Any]],
                             failures: list[dict[str, Any]], before: dict[str, Any], held: dict[str, Any],
-                            record: dict[str, Any], located: dict[str, Any], *, agent: bool = False) -> list[dict[str, Any]]:
+                            record: dict[str, Any], located: dict[str, Any], *, agent: bool = False,
+                            repair_left: bool = True) -> list[dict[str, Any]]:
         """The failures that stop the study, of the equations that still fail their worked example after their function was
         repaired alone (the same list as before when nothing changes).
 
         A number the example disagrees with can be the code's fault or the example's, and FI cannot always tell which (it
         reads an equation's text only when it defines one name). The code is repaired as before (the whole script, up to
         ``engine.exec_reflect_max_iterations`` times, each repair after one failed run of this gate). Only when those repairs
-        are spent and the plan, asked about the example, gave no new one, the study goes on with the equation **not
+        are spent (this gate's own count, or the run step's repairs, ``repair_left`` False: another failure may have used them
+        up, and then no repair can follow to raise the count) and the plan, asked about the example, gave no new one, the study goes on with the equation **not
         confirmed**: the record says so (``unconfirmed``, and a ``not_tested`` sentence that QUALITY.md and the paper
         repeat) and the quantities of the plan that the equation's function may reach are listed in the quality report
         (:func:`core.equation_tests.unconfirmed_marks`). Never so for an example that FI computed
@@ -3883,7 +3886,7 @@ class CodeStageMixin:
             # the plan has been put this example too, the study goes on with the equation not confirmed now.
             asked_plan = _rederive_key(eid, "tests", str(f.get("formula") or ""),
                                        _equation_tests.example_as_written(protocol, eid)) in put_to_plan
-            if eid not in held and passes[eid] <= limit and not asked_plan:
+            if eid not in held and passes[eid] <= limit and not asked_plan and repair_left:
                 stops.append(f)  # the whole script is repaired next, as before
                 continue
             reason = _equation_tests.failure_reason(f)
@@ -4652,9 +4655,56 @@ class CodeStageMixin:
             f"trials do not give."
         )
 
-    def _scan_numeric_warnings(self, state: QuestState, stderr: str, result_json: Any) -> list[dict[str, str]]:
+    async def _observe_not_a_number(self, state: QuestState, duration_s: float, observe: bool = True) -> list[Any]:
+        """Where the study's analysis, run again on its own stored trials, compared a value that is not a number
+        (core/not_a_number.py), as numeric warnings; ``[]`` when it did not, when there is nothing to run it on, or when the
+        observation could not be made (a note in the log: it never stops the study). Kept in ``needs/NOT_A_NUMBER.json``,
+        which always describes the last run of the study: ``observe=False`` (a run that was not observed) clears it."""
+        import shutil as _shutil
+        from . import not_a_number as _missing
+        from . import rerun_check as _rerun_check
+
+        code = self.quest_root / "code"
+        trials = self.quest_root / "raw" / "trials.json"
+        record = self.quest_root / "needs" / _missing.RECORD_NAME
+        record.unlink(missing_ok=True)  # the last observation, never an older one
+        if (not observe or self.config.engine.numeric_warnings == "off" or not (code / _analysis_frame.EXPERIMENT_FILE).is_file()
+                or not trials.is_file()):
+            return []
+        work = self.quest_root / ".fi" / "not_a_number"
+        try:
+            _shutil.rmtree(work, ignore_errors=True)
+            out = work / "run"
+            out.mkdir(parents=True)
+            # inside the folder the analysis runs in: a container sees only that folder, so a helper beside it would never run
+            tool = out / "fi_not_a_number.py"
+            tool.write_text(_missing.helper_text(), encoding="utf-8")
+            ran = await _rerun_check._analysis(
+                self.executor, self.executor.python_path(self.quest_root), code, trials, out,
+                min(_missing.MAX_SECONDS, max(60.0, 2.0 * float(duration_s or 0.0))), dict(getattr(self, "_last_exec_env", None) or {}),
+                protocol=self._protocol_block(state) or {}, launch=[str(tool)])
+            seen = _missing.read(out / _missing.SITES_NAME)
+            if seen is None:
+                self._log.info("[not_a_number] the analysis was not observed (%s)",
+                               "it ran out of time" if getattr(ran, "timed_out", False) else f"exit code {getattr(ran, 'returncode', '?')}")
+                return []
+            places = _missing.places_of(seen, code)
+            record.parent.mkdir(parents=True, exist_ok=True)
+            record.write_text(json.dumps({"places": places}, indent=1) + "\n", encoding="utf-8")
+            for p in places[:_missing.MAX_PLACES]:
+                self._log.warning("[not_a_number] %s", _missing.describe(p))
+            return [_numeric.NumericWarning(k, t) for k, t in _missing.findings(places)]
+        except Exception as e:  # noqa: BLE001 -- an observation that fails must never stall the study
+            self._log.warning("[not_a_number] the analysis was not observed (%r)", e)
+            return []
+        finally:
+            _shutil.rmtree(work, ignore_errors=True)
+
+    def _scan_numeric_warnings(self, state: QuestState, stderr: str, result_json: Any,
+                               observed: list[Any] | None = None) -> list[dict[str, str]]:
         """The numeric warnings a run reported, as plain records for the state; logged and written to
-        ``needs/NUMERIC_WARNINGS.json`` whatever ``engine.numeric_warnings`` says (unless it is ``off``)."""
+        ``needs/NUMERIC_WARNINGS.json`` whatever ``engine.numeric_warnings`` says (unless it is ``off``). ``observed``: the
+        warnings seen while the analysis ran again (:meth:`_observe_not_a_number`)."""
         if (
             self.config.engine.numeric_warnings == "off"
             or state.get("no_simulation_resolved")
@@ -4667,7 +4717,7 @@ class CodeStageMixin:
             frozen = _frozen.load(self.quest_root)
             protocol = frozen.get("protocol") if frozen is not None else (state.get("design") or {}).get("protocol")
             results = _numeric.declared_results(protocol)
-            found = _numeric.scan(stderr, result_json, results=results)
+            found = [*_numeric.scan(stderr, result_json, results=results), *(observed or [])]
             try:
                 own = _numeric.own_measurements(protocol, self._oracle_record_read())
             except Exception:  # noqa: BLE001 -- FI's value beside a disclosed number is a convenience
@@ -4750,10 +4800,15 @@ class CodeStageMixin:
         if self.config.engine.numeric_warnings != "block" or state.get("numeric_warnings_accepted"):
             return []
         recorded = (state.get("exec_result") or {}).get("numeric_warnings") or []
-        return [
+        found = [
             _numeric.NumericWarning(str(r.get("kind") or ""), str(r.get("text") or ""))
             for r in recorded if isinstance(r, dict)
         ]
+        # A warning a study can be written over is repaired for on the warnings' budget, and goes on, noted in the evidence,
+        # when the repairs did not remove it: only the others stop the study.
+        if _numeric.repairs_for_warnings(state.get("exec_reflect_history")) >= self.config.engine.exec_reflect_max_iterations:
+            found = [w for w in found if not _numeric.stands_after_repairs(w)]
+        return found
 
     def _numeric_turn(self, state: QuestState) -> bool:
         """Whether the last run ran to the end, its results stand on their own (not all zero, inside their bounds) and

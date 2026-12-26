@@ -51,7 +51,7 @@ empty rather than pad it.
 
 **`result_assertions` — declare what the numbers may legally be.** You chose the
 working point, so you are the only stage that knows a normalised contrast cannot
-exceed 1, that a CD is positive, that k1 at this NA and wavelength lives in a
+exceed 1, that a width is positive, that the Reynolds number at this speed and size lives in a
 particular band. These bounds are checked **in code** against the run's
 `result_json`; a violation sends the experiment back for repair before any paper
 is written, which is the only thing that catches wrong-but-plausible physics — a

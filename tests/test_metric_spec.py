@@ -661,3 +661,11 @@ def test_statistics_say_a_split_pick_is_one_of_its_candidates(tmp_path: Path) ->
     assert est["how"] == "split" and est["m"] == 4, est
     assert "the candidate picked on a separate sample, one of 4 candidates, at " in est["says"], est["says"]
     assert est["says"].endswith("; 1 of the 4 judged candidates returned no selection value"), est["says"]
+
+
+def test_a_result_called_deterministic_is_one_number_per_run() -> None:
+    """A design audit added four results the plan lacked, each of kind `deterministic`; the kind was not known and all four
+    were left out of the study."""
+    spec = {"id": "slope", "kind": "deterministic", "estimand": "slope of the curve at its edge", "unit": "1/m", "exact": False}
+    clean, why = ms.normalize([spec])
+    assert why is None and clean[0]["kind"] == "mean"

@@ -2010,7 +2010,8 @@ class RunChecksMixin:
                 self.executor, python, self.quest_root, runner.simulate.relative_to(self.quest_root).as_posix(), grid,  # type: ignore[attr-defined]
                 runs=runs, deterministic=runner.deterministic, limit_s=limit_s,
                 budget_s=left_s, env=env,
-                thresholds=thresholds, cached=cached, in_each_run=inside, keep=keep_timed)
+                thresholds=thresholds, cached=cached, in_each_run=inside, keep=keep_timed,
+                at_once=at_once)
             if probes is None:
                 # A setting that fails when timed is a setting the simulation fails at: the same repair as a failed run, naming
                 # it (the error only; the repair is never given an expected value).
@@ -2021,6 +2022,8 @@ class RunChecksMixin:
             # The checks of the pilot's trials get the time they always had (FI's own limit, not the topic's).
             if (broken := await self._pilot_gate(state, runner, python, env, grid, probes, thresholds, stated_s, budget_s)) is not None:
                 return broken
+            if finer_before and (lost := self._moved_lost_check(state, list(cached.values()), probes)) is not None:
+                return lost
             if isinstance(runner, _trial_runner.TrialsRunner):
                 runner.cost = _estimate.setting_cost(grid, probes)  # the run starts the costliest settings first
             est = _estimate.with_once(_estimate.estimate(grid, runs, runner.deterministic, probes), once_seen)
@@ -2271,7 +2274,7 @@ class RunChecksMixin:
             probes, why = await _estimate.measure(
                 self.executor, python, self.quest_root, runner.simulate.relative_to(self.quest_root).as_posix(), grid,  # type: ignore[attr-defined]
                 runs=runs, deterministic=runner.deterministic, limit_s=limit_s, budget_s=budget_s, env=env,
-                thresholds=thresholds, in_each_run=inside)
+                thresholds=thresholds, in_each_run=inside, at_once=int(getattr(runner, "at_once", 1) or 1))
             if probes is None:
                 self._log.info("[execute] the run was not timed before it started (%s)", why)  # type: ignore[attr-defined]
                 return
@@ -2560,7 +2563,7 @@ class RunChecksMixin:
             probes, why = await _estimate.measure(
                 self.executor, python, self.quest_root, runner.simulate.relative_to(self.quest_root).as_posix(),  # type: ignore[attr-defined]
                 grid, runs=runs, deterministic=deterministic, limit_s=limit_s, budget_s=budget_s, env=env,
-                thresholds=thresholds, in_each_run=inside or None)
+                thresholds=thresholds, in_each_run=inside or None, at_once=at_once)
             if probes is None:
                 # A setting that fails when timed is a setting the simulation fails at, as for a measurement: the same repair
                 # as a failed run, before the protocol is frozen. Going on, the scan was sized from the plan's claim alone.
@@ -3218,6 +3221,50 @@ class RunChecksMixin:
             return False
         self._sized_protocol = {**(getattr(self, "_sized_protocol", None) or {}), **protocol}
         return True
+
+    def _moved_lost_check(self, state: Any, known: list[_estimate.Probe], probes: list[_estimate.Probe]) -> Any:
+        """After FI made a numerical setting finer (``.fi/finer_before_the_run.json``): results the code gave at the plan's
+        value and gives none of at the finer one (:func:`core.refinement_check.lost_after_move`, on FI's own timings of the same
+        settings at both values). The code is sent back once to take the setting from the setting it is called with; the
+        names are in the record first, so a second look judges the repaired code on them. Still missing then, or the repairs
+        used up: the study goes on at the finer value and the record names them (``lost_left``), which the paper's Run
+        paragraph says (a simulation may leave a result out on purpose at a finer value, so the finer study is not undone).
+        ``None``: go on; otherwise the failed run that sends the code back."""
+        record_path = self.quest_root / _refine.FIRST_RECORD  # type: ignore[attr-defined]
+        try:
+            record = json.loads(record_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        moved = record.get("moved") or {}
+        if not moved or not record.get("before"):
+            return None
+        asked = [str(n) for n in record.get("lost") or []]
+        lost = _refine.still_lost(asked, probes) if asked else _refine.lost_after_move(
+            known, probes, {n: m["to"] for n, m in moved.items()})
+        if not lost:
+            if record.get("lost_left"):
+                record_path.write_text(json.dumps({k: v for k, v in record.items() if k != "lost_left"}, default=str), encoding="utf-8")
+            return None
+        said = ", ".join(f"`{n}` {m['from']:g} to {m['to']:g}" for n, m in moved.items())
+        shown = ", ".join(f"`{n}`" for n in lost[:12]) + (f" and {len(lost) - 12} more" if len(lost) > 12 else "")
+        iters = int(state.get("exec_reflect_iter") or 0)
+        if asked or iters >= self.config.engine.exec_reflect_max_iterations:  # type: ignore[attr-defined]
+            if record.get("lost_left") != lost:
+                record_path.write_text(json.dumps({**record, "lost_left": lost}, default=str), encoding="utf-8")
+                self._log.warning("[execute] after FI made %s finer the simulation gives no number of %d result(s) it gave at "  # type: ignore[attr-defined]
+                                  "the plan's value: %s; the study goes on and the paper says so", said, len(lost), shown)
+            return None
+        record_path.write_text(json.dumps({**record, "lost": lost}, default=str), encoding="utf-8")  # counted BEFORE it goes back
+        self._log.warning("[execute] after FI made %s finer the simulation gives no number of %d result(s) it gave at the plan's "  # type: ignore[attr-defined]
+                          "value: %s; sending it back to be repaired", said, len(lost), shown)
+        print(f"[FI] {len(lost)} result(s) the simulation gave at the plan's numerical settings it does not give at the finer ones "
+              "FI chose; sending it back to be repaired")
+        return self._code_review_failed_run(  # type: ignore[attr-defined]
+            f"FI made the numerical setting(s) {said} finer after your code was written, to see whether the results still move. "
+            f"At the plan's value your code gave a number for each of these {len(lost)} result(s); at the finer value it gives "
+            f"none: {shown}.\n\nRead every numerical setting from `cell` by name and work out every other level of it "
+            "(halved, finer, more terms) from that value; never write the plan's value into the script as a constant or compare "
+            "a setting with one. Keep everything else as it is.", script=_split_run.SIMULATE_NAME, check="pilot_run")
 
     def _put_back(self, before: dict[str, Any]) -> bool:
         """The plan's own numerical settings back in the plan. The record first, so a stop in between never leaves the paper

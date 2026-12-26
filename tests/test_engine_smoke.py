@@ -88,6 +88,8 @@ _FAKE_RESPONSES = {
 
 def _classify(prompt: str) -> str:
     """Routes the canned response based on the leading prompt header."""
+    if isinstance(prompt, list):  # a request with pictures: its text comes first
+        prompt = prompt[0]["text"]
     head = prompt.lstrip().splitlines()[0]
     if head.startswith("# What a Research Topic Asks For"):
         return "TopicReading"

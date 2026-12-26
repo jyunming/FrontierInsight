@@ -728,3 +728,14 @@ def test_a_check_that_names_no_sentence_is_not_answered_with_edits() -> None:
     hit = "paper_record_mismatch: a further 5 typed number(s) in other sentences are not numbers of the plan or the topic."
     got, reason = paper_patch.plan_passages(PAPER, END, hits=[("paper_record_mismatch", hit)], claims=[])
     assert got == [] and "names no passage" in reason
+
+
+@pytest.mark.parametrize("before, find, after", [
+    ("The checks were met. The gap is 0.02 wide. Next.\n", "The gap is 0.02 wide", "The checks were met. Next.\n"),
+    ("The checks were met. The gap is 0.02 wide.\n", "The gap is 0.02 wide", "The checks were met.\n"),
+    ("The checks were met, with a gap of 0.02. Next.\n", ", with a gap of 0.02", "The checks were met. Next.\n"),  # a clause: its full stop stays
+])
+def test_a_sentence_taken_out_without_its_full_stop_leaves_none_behind(before, find, after):
+    rest = "Other text of the draft. " * 8 + "\n\n"
+    done = paper_patch.apply_edits(rest + before, len(rest + before), [paper_patch.Edit(find, "")])
+    assert done.text[len(rest):].split() == after.split()

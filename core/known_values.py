@@ -843,11 +843,13 @@ def _fold(name: Any) -> str:
 
 
 def check_names(data: Any) -> set[str]:
-    """The folded names of the checks FI writes the numbers of (:func:`fill_checks`): one per known value of the
-    commission ``data``. A limit's check under such a name keeps an expected value only with a measure, and an ask for
-    a check's numbers admits no measure, so a plan's answer cannot complete one that has none."""
-    return {_fold(kv.get("name")) for kv in (data.get("known_values") if isinstance(data, dict) else None) or []
-            if isinstance(kv, dict) and str(kv.get("name") or "").strip()}
+    """The folded names of the checks FI writes the numbers of (:func:`fill_checks`): one per known value and per ordered
+    check of the commission ``data``. A limit's check under such a name keeps an expected value only with a measure, an
+    ordered check with no measure keeps none, and an ask for a check's numbers admits no measure, so a plan's answer cannot
+    complete one that has none: the gate sets such a check aside, without asking."""
+    if not isinstance(data, dict):
+        return set()
+    return {_fold(kv.get("name")) for kv in _commission.pinned(data) if str(kv.get("name") or "").strip()}
 
 
 def labels(literature: list[Any], data: dict[str, Any], audience: str = "external") -> dict[str, str]:
@@ -960,6 +962,23 @@ def _unclip(text: str, value: float) -> str:
     return text
 
 
+def no_looser(check: Any, kv: dict[str, Any]) -> dict[str, Any] | None:
+    """The plan's own ``expected`` and ``tolerance`` of ``check`` when its band lies within the band of the ordered check ``kv``
+    (``|expected - ordered| + tolerance <= ordered tolerance``; a relative tolerance as the absolute one it is there): such a
+    check judges every result the order does, and some it would let through, so an order never loosens it. ``None`` for any
+    other check."""
+    mode = str(check.get("tolerance_mode") or "absolute").strip().lower() if isinstance(check, dict) else ""
+    if mode not in ("absolute", "relative"):
+        return None
+    expected, tolerance = _number(check.get("expected")), _number(check.get("tolerance"))
+    if expected is None or tolerance is None or tolerance < 0:
+        return None
+    band = tolerance * abs(expected) if mode == "relative" else tolerance
+    if (band > 0 or mode == "absolute") and abs(expected - float(kv["value"])) + band <= float(kv["tolerance"]) * (1 + 1e-9):
+        return {"expected": check["expected"], "tolerance": check["tolerance"] if mode == "absolute" else band}
+    return None
+
+
 def fill_checks(design: dict[str, Any], data: dict[str, Any], source_labels: dict[str, str],
                 record: dict[str, Any] | None = None) -> dict[str, Any]:
     """The plan's checks named for a known value, with FI writing their kind, expected value, tolerance and source
@@ -977,9 +996,16 @@ def fill_checks(design: dict[str, Any], data: dict[str, Any], source_labels: dic
     protocol = design.get("protocol") if isinstance(design, dict) else None
     if not isinstance(protocol, dict):
         return design
-    by = {_fold(kv.get("name")): kv for kv in data.get("known_values") or []}
+    by = {_fold(kv.get("name")): kv for kv in _commission.pinned(data)}  # the known values, then the ordered checks
 
     def fi_part(kv: dict[str, Any], measure: Any = None) -> dict[str, Any]:
+        if kv.get("ordered"):  # a person's order: its number is theirs, its reason is what it follows from
+            part = {"kind": "published_value", "expected": float(kv["value"]), "tolerance": float(kv["tolerance"]),
+                    "tolerance_mode": "absolute", "reference": f"derivation: {kv['passage']}"}
+            # An order with nothing to measure (no `measure`) names no number FI can judge it by: written without its
+            # numbers, it is set aside by the gate (core/oracle_check.py ``judgeable``) and the paper says it was not run,
+            # never left to the script to report as it likes. The order itself is the commission's, in the paper.
+            return part if str(measure or "").strip() else {k: v for k, v in part.items() if k not in ("expected", "tolerance")}
         label = source_labels.get(str(kv["source"]["file"]))
         where = f"[{label}]" if label else f"the supplied full text {Path(str(kv['source']['file'])).name}"
         part = {"kind": "published_value", "expected": float(kv["value"]), "tolerance": float(kv["tolerance"]),
@@ -1012,7 +1038,10 @@ def fill_checks(design: dict[str, Any], data: dict[str, Any], source_labels: dic
         if kv is not None:
             named.add(_fold(kv.get("name")))
             part = fi_part(kv, o.get("measure"))
-            gone = ("expected", "measure") if _commission.bound_of(kv) and "expected" not in part else ()
+            if kv.get("ordered") and "expected" in part:  # a check at least as hard as the order keeps its own numbers: a floor
+                part = {**part, **(no_looser(o, kv) or {})}
+            gone = (("expected", "measure") if _commission.bound_of(kv) and "expected" not in part
+                    else ("expected", "tolerance") if kv.get("ordered") and "expected" not in part else ())
             o = {**{k: v for k, v in o.items()
                     if k not in (*_KIND_KEYS, *_REFERENCE_KEYS, "expected_formula", "bound", *gone)}, **part}
         oracles.append(o)
@@ -1026,8 +1055,8 @@ def fill_checks(design: dict[str, Any], data: dict[str, Any], source_labels: dic
             if own is not None:
                 oracles.append(own)
                 added.add(_fold(own["name"]))
-    oracles += [{"name": kv["name"], "check": f"the commission's known value for {kv['case']}", **fi_part(kv)}
-                for key, kv in by.items() if key not in named]
+    oracles += [{"name": kv["name"], "check": f"the commission's {'ordered check' if kv.get('ordered') else 'known value'} "
+                 f"for {kv['case']}", **fi_part(kv)} for key, kv in by.items() if key not in named]
     criteria = protocol.get("criteria")
     if isinstance(criteria, list) and any(_commission.bound_of(kv) for kv in by.values()):
         kept, _left_out = limit_criteria(criteria, data)
@@ -1052,10 +1081,9 @@ def kept(design: Any, quest_root: Path) -> Any:
         data = _commission.read(staged)
     except _commission.CommissionRefused:
         return design
-    if not data.get("known_values"):
+    if not _commission.pinned(data):
         return design
-    names = {_fold(k.get("name")): str((k.get("source") or {}).get("file")) for k in data["known_values"]
-             if isinstance(k, dict)}
+    names = {_fold(k.get("name")): str((k.get("source") or {}).get("file")) for k in _commission.pinned(data)}
     labels: dict[str, str] = {}
     for o in design["protocol"].get("oracles") if isinstance(design["protocol"].get("oracles"), list) else []:
         if isinstance(o, dict) and _fold(o.get("name")) in names:
@@ -1359,7 +1387,7 @@ def keep_by_name(before: list[Any], reply: list[Any], data: dict[str, Any]) -> t
     def key(o: Any) -> str:
         return _fold(o.get("name") if isinstance(o, dict) else o)
 
-    named = {_fold(kv.get("name")): kv for kv in data.get("known_values") or [] if isinstance(kv, dict)}
+    named = {_fold(kv.get("name")): kv for kv in _commission.pinned(data)}
     kept = {key(o): o for o in before if key(o) in named and not _fails_at_its_value(o, named[key(o)])}
     if not kept:
         return list(reply), []

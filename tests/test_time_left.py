@@ -354,6 +354,28 @@ async def test_the_paper_s_clean_try_of_the_code_gets_only_what_the_commission_s
     assert asked == ([] if expected is None else [pytest.approx(expected)])
 
 
+@pytest.mark.parametrize("took, expected", [(2757.0, 120.0), (850.0, 900.0), (None, 900.0)])
+async def test_a_run_that_cannot_end_within_the_clean_try_is_only_started(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, took: float | None, expected: float) -> None:
+    """Every paper of a study of 46 min waited 17 min for a try of its code that was stopped at 15 min each time."""
+    import logging
+
+    from core import code_project, run_facts
+    from core.engine_write import WriteStageMixin
+
+    asked: list[float] = []
+    monkeypatch.setattr(code_project, "code_digest", lambda root: "d1")
+    monkeypatch.setattr(run_facts, "run_seconds", lambda root, fallback=None: took)
+    monkeypatch.setattr(code_project, "verify", lambda root, run_timeout_s: asked.append(run_timeout_s) or {"says": "ran"})
+    eng = SimpleNamespace(
+        config=SimpleNamespace(execution=SimpleNamespace(sandbox="venv", background_jobs=False, clean_check_timeout_s=900,
+                                                         timeout_s=40000)),
+        quest_root=tmp_path, fi_dir=tmp_path / ".fi", _progress=lambda text: None, _log=logging.getLogger("t"),
+        _code_runs=None, _study_left_s=lambda: None)
+    await WriteStageMixin._check_code_project(eng)  # type: ignore[arg-type]
+    assert asked == [pytest.approx(expected)]
+
+
 def test_time_spent_now_counts_against_the_run_only_where_the_run_is_sized_to_what_is_left() -> None:
     """``_run_time_counted``: in a compute step (or under a commission's hours that bind) what FI spends before the run
     is taken from it; elsewhere the run gets its whole ``execution.timeout_s`` whatever came before."""

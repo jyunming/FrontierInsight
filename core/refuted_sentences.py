@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -58,6 +58,7 @@ class Place:
     end: int
     text: str
     claims: list[int] = field(default_factory=list)  # indexes into the claims given to :func:`plan`
+    beside: list[int] = field(default_factory=list)  # a neighbour sentence: the ids of the places of its paragraph
 
 
 def _find_once(keyed: str, end: int, passage: str) -> tuple[int, int] | None:
@@ -76,13 +77,14 @@ def _prose(text: str) -> bool:
 
 
 def plan(keyed: str, end: int, claims: list[dict[str, Any]], same_statement: Callable[[str, str], bool],
-         tried: set[str] | None = None) -> list[Place]:
+         tried: set[str] | None = None, again: Iterable[str] = ()) -> list[Place]:
     """The places to correct: for each claim, every passage the check stored for it that stands exactly once in ``keyed``
     (the paper in the writer's placeholder form, before ``end`` where the source lists begin), and every other sentence
     that states the same thing (``same_statement``, so the Abstract, Results, Discussion and Conclusion are corrected
     together). A passage with a citation marker is left out (the citation check reads it); so is anything that is not
     the writer's prose (a heading, a table row, a figure, one of FI's blocks). Places never overlap. ``tried``: passages an
-    earlier round was given or wrote; a claim with one of them is left out whole, never asked about twice."""
+    earlier round was given or wrote; a claim with one of them is left out whole, never asked about twice, unless it also has
+    a passage of ``again`` (:func:`failed`: one whose first correction could not stand)."""
     units = [(s, e) for s, e, _b in paper_patch.sentence_units(keyed[:end]) if _prose(keyed[s:e])]
     places: list[Place] = []
 
@@ -107,10 +109,51 @@ def plan(keyed: str, end: int, claims: list[dict[str, Any]], same_statement: Cal
             if same_statement(said, keyed[s:e]):
                 add(index, s, e)
     done = {i for p in places if tried and " ".join(p.text.split()) in tried for i in p.claims}
+    done -= {i for p in places if " ".join(p.text.split()) in set(again) for i in p.claims}
     places = sorted((p for p in places if not done.intersection(p.claims)), key=lambda p: p.start)[:MAX_PLACES]
     for n, p in enumerate(places, 1):
         p.id = n
     return places
+
+
+def failed(record: dict[str, Any] | None) -> dict[str, tuple[str, str]]:
+    """``{passage: (the correction that could not stand, why)}`` of the first round's record. The passage went back to words
+    the study's results contradict, so it is given once more with what was wrong with the correction."""
+    return {" ".join(str(p.get("before") or "").split()): (str(p["proposed"]), str(p["why"]))
+            for p in (record or {}).get("places") or [] if isinstance(p, dict) and p.get("proposed") and p.get("why")}
+
+
+#: The most sentences on each side of a place that are shown as its neighbours.
+NEIGHBOURS_EACH_SIDE = 3
+#: The most neighbour sentences one correction call is given.
+MAX_NEIGHBOURS = 48
+
+
+def neighbours(keyed: str, end: int, places: list[Place], first_id: int) -> list[Place]:
+    """The sentences beside each place in its own paragraph (up to :data:`NEIGHBOURS_EACH_SIDE` each side), numbered on
+    from ``first_id``: a sentence that rests on the statement a corrected sentence contradicts says the opposite once its
+    neighbour is corrected. They are given to the correction as context, and it may correct one that rests on the same
+    statement. A neighbour carries the claims of the places it stands beside (so the places and it are put back together),
+    and never overlaps a place, cites a source or is anything but the writer's prose."""
+    units = [(s, e, b) for s, e, b in paper_patch.sentence_units(keyed[:end]) if _prose(keyed[s:e])]
+    found: dict[tuple[int, int], Place] = {}
+    for place in places:
+        mine = [k for k, (s, e, _b) in enumerate(units) if s < place.end and place.start < e]
+        if not mine:
+            continue
+        block = units[mine[0]][2]
+        for k in range(max(0, mine[0] - NEIGHBOURS_EACH_SIDE), min(len(units), mine[-1] + NEIGHBOURS_EACH_SIDE + 1)):
+            s, e, b = units[k]
+            text = keyed[s:e]
+            if b != block or k in mine or paper_patch._CITE_RE.search(text) or any(s < p.end and p.start < e for p in places):
+                continue
+            near = found.setdefault((s, e), Place(0, s, e, text))
+            near.beside.append(place.id)
+            near.claims.extend(i for i in place.claims if i not in near.claims)
+    ordered = sorted(found.values(), key=lambda p: p.start)[:MAX_NEIGHBOURS]
+    for n, p in enumerate(ordered, first_id):
+        p.id = n
+    return ordered
 
 
 _CODE_BLOCK_RE = re.compile(r"^(```|~~~).*?^\1", re.M | re.S)
@@ -161,23 +204,30 @@ def stands_over(keyed: str, head: Place, place: Place) -> bool:
     return head.end <= place.start and not re.search(rf"^#{{1,{level}}}[ \t]", between, re.M)
 
 
-def claims_block(claims: list[dict[str, Any]], places: list[Place]) -> str:
-    """What the check said about each claim that has a place, for the prompt."""
+def claims_block(claims: list[dict[str, Any]], places: list[Place], before: dict[str, tuple[str, str]] | None = None) -> str:
+    """What the check said about each claim that has a place, for the prompt, with the first corrections that could not stand
+    (``before``: :func:`failed`)."""
     lines: list[str] = []
     for index, claim in enumerate(claims):
-        where = [p.id for p in places if index in p.claims]
+        where = [p.id for p in places if index in p.claims and not p.beside]
         if not where:
             continue
         lines.append(f"### Claim {index + 1} (stated in passage{'s' if len(where) > 1 else ''} "
                      f"{', '.join(str(i) for i in where)})\n"
                      f"The check read: {' '.join(str(claim.get('claim') or '').split())}\n"
-                     f"What the evidence shows: {' '.join(str(claim.get('evidence') or '').split()) or '(none given)'}")
+                     f"What the evidence shows: {' '.join(str(claim.get('evidence') or '').split()) or '(none given)'}"
+                     + "".join(f"\nA first correction of passage {p.id} could not stand: {json.dumps(tried[0], ensure_ascii=False)}\n"
+                               f"Why: {tried[1]}" for p in places if index in p.claims and not p.beside
+                               and (tried := (before or {}).get(" ".join(p.text.split())))))
     return "\n\n".join(lines)
 
 
 def passages_block(places: list[Place]) -> str:
     """The passages with their ids, each as a JSON string (its quotes and backslashes already as the reply needs them)."""
     def whose(p: Place) -> str:
+        if p.beside:
+            return f"a sentence of the same paragraph, beside passage{'s' if len(p.beside) > 1 else ''} " \
+                   f"{', '.join(str(i) for i in p.beside)}"
         return f"claim{'s' if len(p.claims) > 1 else ''} {', '.join(str(i + 1) for i in p.claims)}" if p.claims else "a heading"
 
     return "\n".join(f"{p.id}. ({whose(p)}) {json.dumps(p.text, ensure_ascii=False)}" for p in places)
@@ -242,8 +292,8 @@ def replacement_problem(original: str, new: str, untraced: Callable[[str], set[s
         return "it adds a citation"
     if "fi:" in new and "<!--" in new:
         return "it holds one of FI's markers"
-    if not untraced(new) <= untraced(original):
-        return "it types a number FI cannot trace to the plan or its records"
+    if typed := untraced(new) - untraced(original):
+        return f"it types a number FI cannot trace to the plan or its records ({', '.join(sorted(typed))})"
     if len(new) > 3 * len(original) + 300:
         return "it is much longer than the passage"
     return ""
@@ -266,10 +316,18 @@ def flagged_in(claims: list[dict[str, Any]], text: str, same_statement: Callable
     ``""`` when the reading finds nothing wrong with it. Any fault counts, ``wording`` too: a corrected sentence the claim
     check still cannot accept is not delivered (measured on three stored papers: a model that corrects from evidence the
     check itself later doubts writes a new account of the study that the second reading flags again as ``wording``)."""
-    for claim in claims:
-        if isinstance(claim, dict) and claim.get("basis") == "unsupported" and about(claim, text, same_statement):
-            return str(claim.get("fault") or "unsupported")
-    return ""
+    claim = _flagged(claims, text, same_statement)
+    return str(claim.get("fault") or "unsupported") if claim else ""
+
+
+def why_flagged(claims: list[dict[str, Any]], text: str, same_statement: Callable[[str, str], bool]) -> str:
+    """What the second reading's evidence says against ``text`` (:func:`flagged_in`)."""
+    return " ".join(str((_flagged(claims, text, same_statement) or {}).get("evidence") or "").split())
+
+
+def _flagged(claims: list[dict[str, Any]], text: str, same_statement: Callable[[str, str], bool]) -> dict[str, Any] | None:
+    return next((c for c in claims if isinstance(c, dict) and c.get("basis") == "unsupported"
+                 and about(c, text, same_statement)), None)
 
 
 def spread(places: list[Place], bad: set[int], corrected: set[int]) -> set[int]:

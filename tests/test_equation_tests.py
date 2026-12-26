@@ -337,3 +337,18 @@ def test_an_output_near_zero_that_differs_only_by_round_off_is_not_called_contra
     # Held to its size the test would fail; beyond round-off it does not differ: FI does not judge.
     row = _one("y = a - b", {"inputs": {"a": 1.0, "b": 1.0 - 1e-15}, "expected_formula": "1e-15"})
     assert row["state"] == "ok" and "equation_agrees" not in row
+
+
+def test_a_value_beside_inputs_for_a_name_of_the_formula_makes_the_example_unusable() -> None:
+    row = _one("y = a * b + c", {"inputs": {"a": 2.0}, "b": 3.0, "c": 1.0, "expected_formula": "a * 3 + 1"})
+    assert row["state"] == "unusable" and "it gives b, c beside `inputs`; put every value the equation needs in `inputs`" in row["why"]
+
+
+def test_a_note_key_that_is_not_a_name_of_the_formula_leaves_the_example_usable() -> None:
+    row = _one("y = a * b", {"inputs": {"a": 2.0, "b": 3.0}, "expected_value": 6.0, "expected_formula": "a * b"})
+    assert row["state"] == "ok" and row["expected"] == 6.0
+
+
+def test_a_key_that_is_the_equations_own_output_or_a_function_leaves_the_example_usable() -> None:
+    row = _one("y = sqrt(a * b)", {"inputs": {"a": 2.0, "b": 8.0}, "y": 4.0, "sqrt": 1, "expected_formula": "4"})
+    assert row["state"] == "ok"

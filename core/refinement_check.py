@@ -182,6 +182,45 @@ def _set_finer(item: dict[str, Any], value: float) -> dict[str, Any]:
     return {**{k: v for k, v in item.items() if k != "check"}, "search": value, **({"check": levels} if levels else {})}
 
 
+def _numbers_of(probe: Any) -> set[str]:
+    """The result names a timed setting's trials gave a number of (not-a-number and nothing do not count)."""
+    return {name for t in getattr(probe, "trials", None) or [] if isinstance(t, dict)
+            for name, v in _flat(t).items() if not math.isnan(v)}
+
+
+def _shape(name: str) -> str:
+    """A result's name with its numbers blanked: a name that carries a setting's value (``w_at_0p05``) changes with it."""
+    return re.sub(r"\d+(?:p\d+)?", "#", name)
+
+
+def lost_after_move(known: list[Any], now: list[Any], to: dict[str, Any]) -> list[str]:
+    """The results the code gave a number of at the plan's value of a numerical setting FI then made finer (``to``: the
+    new value of each) and gives none of at the new value, on the settings FI timed at both: FI's own record of the same
+    setting at the old and the new value, not a reading of the code. A name counts only when it has no number at ANY of
+    the paired settings now: a result that exists at one setting only is not lost by a move. A name with no number at the old
+    value either has none by its definition and is not named; nor is a name that differs from one with a number now only by
+    its numbers (it carries the setting's value). A pair counts only when the finer one finished and returned trials: a
+    timing that ran past its allowance says nothing of what the code returns. Each probe has ``cell`` and ``trials``."""
+    fresh = {_trial_runner.cell_key(p.cell): p for p in now}
+    had: set[str] = set()
+    has: set[str] = set()
+    for p in known:
+        where = {**p.cell, **to}
+        if where == p.cell or (q := fresh.get(_trial_runner.cell_key(where))) is None or q.at_least or not q.trials:
+            continue
+        had |= _numbers_of(p)
+        has |= _numbers_of(q)
+    shapes = {_shape(n) for n in has}
+    return sorted(n for n in had - has if _shape(n) not in shapes)
+
+
+def still_lost(lost: list[str], now: list[Any]) -> list[str]:
+    """Of the results named lost, those no timed setting now gives a number of."""
+    has = set().union(*[_numbers_of(p) for p in now]) if now else set()
+    shapes = {_shape(n) for n in has}
+    return [n for n in lost if n not in has and _shape(n) not in shapes]
+
+
 def before_the_change(quest_root: Path) -> dict[str, Any] | None:
     """The plan's parts as they were before FI made a numerical setting finer, from its record; ``None`` when none was, or
     when they are back in the plan."""
@@ -201,9 +240,9 @@ def being_put_back(quest_root: Path) -> bool:
         return False
 
 
-def first_sentence(quest_root: Path) -> str:
+def first_sentence(quest_root: Path, protocol: dict[str, Any] | None = None) -> str:
     """What FI changed before the run, for its Run paragraph: each numerical setting the study ran finer than planned, and
-    why. ``""`` when none was."""
+    why, in a reader's words (:func:`_in_a_readers_words`). ``""`` when none was."""
     try:
         record = json.loads((Path(quest_root) / FIRST_RECORD).read_text(encoding="utf-8"))
         moved = record.get("moved") or {}
@@ -212,9 +251,14 @@ def first_sentence(quest_root: Path) -> str:
         return ""
     if not said:
         return ""
-    return (f"Before the run, FI tried {_count(record.get('settings_run')) or 'a few'} of the study's settings at finer "
-            f"numerical settings. Results still moved by more than the tolerance, so the study ran finer than planned: "
-            f"{', '.join(said)}.")
+    left = [str(n) for n in record.get("lost_left") or []]
+    gap = (f" The simulation gave no number of {_names(left, 3)} at the finer value, though it gave one at the plan's value "
+           "(the same settings were run at both), so these are not measured in this study.") if left else ""
+    tried = _count(record.get("settings_run")) or 0
+    return _in_a_readers_words(
+        f"Before the study ran, {tried or 'a few'} of its settings {'was' if tried == 1 else 'were'} tried at finer numerical "
+        "settings. Results still moved by more than the tolerance, so the study ran finer than planned: "
+        f"{', '.join(said)}.{gap}", protocol)
 
 
 def _judged(name: str, names: set[str]) -> bool:
@@ -817,21 +861,22 @@ def _headline(name: Any) -> str:
 
 
 def _opening(ran: dict[str, dict[str, Any]]) -> str:
-    """What FI ran again: how many of the study's settings, with finer values of which numerical setting."""
+    """What was run again: how many of the study's settings, with finer values of which numerical setting."""
     counts = {n: _count(s.get("settings_run")) for n, s in ran.items()}
     trials = max((_count(s.get("trials")) or 0 for s in ran.values()), default=0)
     paired = f", with the same {trials} trials (the same random seeds) at every value" if trials else ""
     which = (f"the numerical setting {_code(next(iter(ran)))}" if len(ran) == 1
              else f"the numerical settings {_names(list(ran))}, one at a time")
     if None in counts.values():  # a record without its counts: no number FI does not hold
-        return f"FI ran the study's settings again with finer values of {which}{paired}."
+        return f"The study's settings were run again with finer values of {which}{paired}."
     by: dict[int, list[str]] = {}
     for n, c in counts.items():
         by.setdefault(c, []).append(n)
     if len(by) == 1:
-        return f"FI ran {next(iter(by))} of the study's settings again with finer values of {which}{paired}."
+        only = next(iter(by))
+        return f"Of the study's settings, {only} {'was' if only == 1 else 'were'} run again with finer values of {which}{paired}."
     each = [f"{c} {'settings ' if i == 0 else ''}for {_names(ns)}" for i, (c, ns) in enumerate(by.items())]
-    return "FI ran the study's settings again with finer values of one numerical setting at a time (" + ", ".join(each) + ")" + paired + "."
+    return "The study's settings were run again with finer values of one numerical setting at a time (" + ", ".join(each) + ")" + paired + "."
 
 
 def _at(members: list[tuple[str, int, int | None]], several: bool) -> str:
@@ -932,8 +977,13 @@ def _not_run(found: dict[str, dict[str, Any]], chosen: int) -> list[str]:
 
 
 def run_sentence(quest_root: Path, protocol: dict[str, Any] | None) -> str:
-    """:func:`_run_sentence` in a reader's words: a name of the code by its label in the plan (its unit in brackets left
-    out), one with no label with spaces in it."""
+    """:func:`_run_sentence` in a reader's words."""
+    return _in_a_readers_words(_run_sentence(quest_root, protocol), protocol)
+
+
+def _in_a_readers_words(text: str, protocol: dict[str, Any] | None) -> str:
+    """``text`` with each name of the code, in code marks, by its label in the plan (its unit in brackets left out), one
+    with no label with spaces in it."""
     labels = (protocol or {}).get("labels")
     labels = labels if isinstance(labels, dict) else {}
 
@@ -944,7 +994,7 @@ def run_sentence(quest_root: Path, protocol: dict[str, Any] | None) -> str:
         label = re.sub(r"\s*\([^()]*\)$", "", label.strip()) or label.strip()
         return label[0].lower() + label[1:] if label[1:2].islower() else label
 
-    return re.sub(r"`([^`]+)`", words, _run_sentence(quest_root, protocol))
+    return re.sub(r"`([^`]+)`", words, text)
 
 
 def _run_sentence(quest_root: Path, protocol: dict[str, Any] | None) -> str:

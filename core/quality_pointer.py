@@ -30,16 +30,21 @@ _BLOCK = re.compile(r"<!-- fi:fact-quality_pointer -->.*?<!-- /fi:fact-quality_p
 _AFTER_BODY = re.compile(r"^(?:\d+(?:\.\d+)*[.)]?\s+)?(?:references?|bibliography|works cited|further reading|acknowledg)", re.I)
 
 
-def has_unsupported(quest_root: Path | str) -> bool:
-    """Whether the last claim check left a sentence in the paper it found unsupported (``claims`` of the record)."""
+def unsupported_count(quest_root: Path | str) -> int:
+    """How many sentences the last claim check left in the paper that it found unsupported (``claims`` of the record)."""
     from . import paper_facts as _facts
 
     try:
         record = json.loads((Path(quest_root) / _facts.UNSUPPORTED_RECORD).read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        return False
+        return 0
     claims = record.get("claims") if isinstance(record, dict) else None
-    return any(isinstance(c, dict) and str(c.get("claim") or "").strip() for c in claims or [])
+    return sum(1 for c in claims or [] if isinstance(c, dict) and str(c.get("claim") or "").strip())
+
+
+def has_unsupported(quest_root: Path | str) -> bool:
+    """Whether the last claim check left a sentence in the paper it found unsupported (``claims`` of the record)."""
+    return unsupported_count(quest_root) > 0
 
 
 def has_outside_range(quest_root: Path | str) -> bool:
@@ -124,29 +129,39 @@ _LEFT_OUT = {"curves": "curves left out of a figure because their values did not
                                 "study's results"}
 
 
-def sentence(outside_range: bool, unsupported: bool, equation: bool = False, fewer_runs: bool = False,
+_NUMBER_WORDS = ("zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten")
+
+
+def sentence(outside_range: bool, unsupported: bool | int, equation: bool = False, fewer_runs: bool = False,
              failed_check: bool = False, left_out: str = "") -> str:
     """The closing sentence for the kinds that occur, in this order: values outside the expected range, results whose check against a known answer did not pass, results resting on an
     equation not confirmed before the run, results from fewer runs than planned, curves or maps left out of a figure
     (``left_out``: what :func:`has_left_out_figure` gives), statements not supported. One kind is named plainly; several are a
-    short list joined with commas and "and". ``""`` when none occurs."""
+    short list joined with commas and "and". ``""`` when none occurs. ``unsupported``: a count of the statements (the
+    sentence then says how many there are), or ``True`` for some, uncounted."""
+    count = unsupported if isinstance(unsupported, int) and not isinstance(unsupported, bool) else 0
+    said_unsupported = ("statements that the study's results and the cited sources do not support" if count < 1 else
+                        f"{_NUMBER_WORDS[count] if count < len(_NUMBER_WORDS) else count} "
+                        f"{'statement' if count == 1 else 'statements'} of this paper that the study's results and the cited "
+                        "sources do not support")
     kinds = [text for on, text in (
         (outside_range, "values that fell outside the range the study expected"),
         (failed_check, "results whose check against a known answer did not pass"),
         (equation, "results that rest on an equation not confirmed before the run"),
         (fewer_runs, "results from fewer runs than planned"),
         (bool(left_out), _LEFT_OUT.get(left_out, _LEFT_OUT["curves"])),
-        (unsupported, "statements that the study's results and the cited sources do not support")) if on]
+        (bool(unsupported), said_unsupported)) if on]
     if not kinds:
         return ""
     what = kinds[0] if len(kinds) == 1 else ", ".join(kinds[:-1]) + ", and " + kinds[-1] + ","
-    return what[0].upper() + what[1:] + " are listed in the accompanying quality report."
+    singular = len(kinds) == 1 and count == 1 and bool(unsupported)
+    return what[0].upper() + what[1:] + (" is" if singular else " are") + " listed in the accompanying quality report."
 
 
 def text(quest_root: Path | str, paper_md: str | None = None) -> str:
     """The sentence FI's records call for now, ``""`` with no case. ``paper_md``: the paper as it is being written, whose
     figures decide whether a figure FI left something out of is in it (else the saved paper)."""
-    return sentence(has_outside_range(quest_root), has_unsupported(quest_root),
+    return sentence(has_outside_range(quest_root), unsupported_count(quest_root),
                     has_unconfirmed_equation(quest_root), has_fewer_runs(quest_root),
                     has_failed_check(quest_root) or has_failed_control(quest_root),
                     has_left_out_figure(quest_root, paper_md))

@@ -127,6 +127,18 @@ def test_without_function_steps_the_plans_steps_are_drawn_and_a_failed_check_is_
     assert "dashed box is a step whose own check did not pass" in marked["caption"]
 
 
+def test_a_formula_command_the_drawing_does_not_know_is_drawn_as_the_one_it_knows_and_a_long_entry_ends_at_a_word() -> None:
+    p = setup_flow._Painter(1.0)
+    assert p.text(0, 0, r"Orders kept, $|m|\le$ n: 5", size=8).get_text() == r"Orders kept, $|m|\leq $ n: 5"
+    assert p.text(0, 0, r"Load $\bm x$, $\bm{y}$", size=8).get_text() == r"Load $\mathbf{x}$, $\mathbf{y}$"
+    assert setup_flow.for_mathtext(r"$a \bmod n$") == r"$a \bmod n$"
+    assert p.text(0, 0, r"$\left(a\right) \lesssim b$", size=8).get_text() == r"$\left(a\right) \lesssim b$"  # other names stay
+    lines = p.wrap("For every bed the smallest sampled depth reported as an interval of the sampled depths", 1.0, size=8)
+    assert len(lines) == setup_flow.MAX_WRAP and lines[-1].endswith(" ...")
+    assert "For every bed the smallest sampled depth reported as an interval".startswith(" ".join(lines)[:-4])
+    assert " ".join(lines)[:-4].split()[-1] in "For every bed the smallest sampled depth reported as an interval".split()
+
+
 def test_a_long_list_is_cut_with_and_more_and_the_caption_says_so(tmp_path: Path) -> None:
     plan = {**GRID_PLAN, "metrics": [{"id": f"m{i}", "label": f"Measure {i}", "role": "result"} for i in range(9)]}
     record = setup_flow.draw(_quest(tmp_path, plan), [])
@@ -234,7 +246,7 @@ def test_numbered_first_placed_in_the_method_with_fis_caption_and_listed_for_the
     lines = paper.split("\n")
     at = next(i for i, ln in enumerate(lines) if f"figures/{setup_flow.FILE}" in ln)
     assert lines.index("## Method") < at < lines.index("## Results")
-    assert lines[at].startswith("![**Figure 1.** How the study is set up, drawn by FI from the study's frozen plan")
+    assert lines[at].startswith("![**Figure 1.** Set-up of the study as planned (not a result of the run): ")
     listing = _figure_list_for_prompt(STATE, root=root)
     assert listing.startswith(f"- Figure 1: figures/{setup_flow.FILE}") and "not a result" in listing
 
@@ -269,7 +281,7 @@ def test_the_write_node_copies_it_and_places_it_without_a_model_call_for_it(tmp_
     patch = asyncio.run(eng._node_write({"topic": "t", "title": "t", "iteration": 0, **STATE}))  # type: ignore[arg-type]
     written = Path(patch["paper_md"]).read_text(encoding="utf-8")
     assert (root / "figures" / setup_flow.FILE).read_bytes() == (root / ".fi" / setup_flow.FILE).read_bytes()
-    assert "![**Figure 1.** How the study is set up" in written and "![**Figure 2.** Yield." in written
+    assert "![**Figure 1.** Set-up of the study as planned" in written and "![**Figure 2.** Yield." in written
     assert "figures" not in patch, "the run's own figure list is left as the run drew it"
     assert all(n not in ("setup_flow", "figures") for n in calls)
 

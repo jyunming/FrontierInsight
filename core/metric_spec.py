@@ -62,7 +62,7 @@ KINDS = ("proportion", "mean")
 EXTREME_KINDS = ("largest", "smallest")
 # Plain words for "one measured number per run": the estimator is the mean over runs, so these read as `mean`.
 KIND_ALIASES = {"value": "mean", "measure": "mean", "measurement": "mean", "number": "mean", "scalar": "mean",
-                "average": "mean", "continuous": "mean", "numeric": "mean",
+                "average": "mean", "continuous": "mean", "numeric": "mean", "deterministic": "mean", "computed": "mean",
                 "max": "largest", "maximum": "largest", "min": "smallest", "minimum": "smallest"}
 DEFAULT_FAMILY = "all"
 

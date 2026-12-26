@@ -135,3 +135,17 @@ def escape_latex_backslashes(text: str, *, yaml: bool = False, strict: bool = Fa
         out.append(ch)
         i += 1
     return "".join(out)
+
+
+#: Commands a plan's label may hold that matplotlib's formula reader does not know, each with one it does.
+_MATHTEXT = {"le": r"\leq ", "ge": r"\geq ", "lt": "<", "gt": ">", "land": r"\wedge ", "lor": r"\vee ", "lvert": "|",
+             "rvert": "|", "lVert": r"\Vert ", "rVert": r"\Vert ", "tfrac": r"\frac", "bm": r"\mathbf",
+             "implies": r"\Rightarrow ", "iff": r"\Leftrightarrow "}
+_MATHTEXT_RE = re.compile(r"\\(" + "|".join(_MATHTEXT) + r")(?![A-Za-z])\s*")
+
+
+def for_mathtext(text: str) -> str:
+    """``text`` with the commands matplotlib cannot draw written as ones it can: ``$|m|\\le n$`` is drawn, and not
+    shown as "|m|le n"."""
+    text = re.sub(r"\\bm(?![A-Za-z])\s*([A-Za-z0-9]|\\[A-Za-z]+)", r"\\mathbf{\1}", text)  # one symbol without braces
+    return _MATHTEXT_RE.sub(lambda m: _MATHTEXT[m.group(1)], text)

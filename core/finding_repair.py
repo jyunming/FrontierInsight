@@ -69,10 +69,11 @@ _FENCE = re.compile(r"```(?:python|py)?[ \t]*\n(.*?)```", re.DOTALL | re.IGNOREC
 #: Only an ``AssertionError`` raised by the test's own check of values is a failure (``kind: assertion``, with the line of
 #: the check). Anything else is an error that shows nothing, with the place it was raised (``place``: ``program`` when the
 #: deepest frame in the quest's files is under ``code/``, ``test`` when it is the test file) and its ``file:line``: an
-#: exception (``kind: exception``), an exception the test caught and turned into an assertion (``wrapped``; it is judged by
+#: exception (``kind: exception``), a failed assertion after the test's own arithmetic gave NaN, which no assertion can
+#: pass (``own_nan``), an exception the test caught and turned into an assertion (``wrapped``; it is judged by
 #: the exception it caught), and an assertion the program's own code raised (``program_assert``).
 HARNESS = '''
-import importlib.util, json, os, sys, traceback
+import ast, importlib.util, json, os, sys, traceback, warnings
 code_dir = os.path.abspath({code!r})
 sys.path.insert(0, code_dir)
 sys.path.append(os.path.abspath({helpers!r}))  # after code/ and the packages: only for FI's helper when code/ has none
@@ -107,6 +108,54 @@ def judged(name, e, path):
     return {{"test": name, "status": "error", "kind": "exception", "place": place, "at": at, "line": line,
              "detail": said(e)}}
 
+# The lines of a test file where its own arithmetic gave NaN (0/0): no assertion on such a value can pass.
+OWN_NAN = []
+show = warnings.showwarning
+
+def note(message, category, filename, lineno, file=None, line=None):
+    if issubclass(category, RuntimeWarning) and "invalid value" in str(message) and os.path.basename(filename) in TESTS:
+        OWN_NAN.append(lineno)
+    else:
+        show(message, category, filename, lineno, file, line)
+
+TESTS = {{os.path.basename(p) for p in {paths!r}}}
+warnings.showwarning = note
+warnings.filterwarnings("always", message="invalid value", category=RuntimeWarning, module="finding_test_")
+
+def is_nan(v):
+    if isinstance(v, (list, tuple, dict)):
+        return any(is_nan(x) for x in (v.values() if isinstance(v, dict) else v))
+    try:
+        return bool(getattr(v != v, "any", lambda: v != v)())
+    except Exception:
+        return False
+
+def not_a_number(row, path, e):
+    # Only when the statement that failed holds such a value: a NaN the test made and never compared changes nothing.
+    if row.get("status") != "fail" or not OWN_NAN:
+        return row
+    frames = [(f, n) for f, n in traceback.walk_tb(e.__traceback__) if os.path.abspath(f.f_code.co_filename) == path]
+    with open(path, encoding="utf-8") as f:
+        source = f.read()
+    tree = ast.parse(source)
+    held = [s for s in ast.walk(tree) if isinstance(s, ast.stmt) and frames
+            and s.lineno <= frames[-1][1] <= (s.end_lineno or s.lineno)]
+    if not held:
+        return row
+    failed, frame = max(held, key=lambda s: (s.lineno, -(s.end_lineno or s.lineno))), frames[-1][0]
+    known = {{**frame.f_globals, **frame.f_locals}}
+    names = {{x.id for x in ast.walk(failed) if isinstance(x, ast.Name)}}
+    # the statement itself, and the test's own functions it calls
+    parts = [failed, *(s for s in ast.walk(tree) if isinstance(s, ast.FunctionDef) and s.name in names)]
+    if not (any(is_nan(known.get(x)) for x in names)
+            or any(s.lineno <= n <= (s.end_lineno or s.lineno) for n in OWN_NAN for s in parts)):
+        return row
+    n = OWN_NAN[0]
+    text = (source.splitlines()[n - 1:n] or [""])[0].strip()[:200]
+    return {{**row, "status": "error", "kind": "own_nan", "place": "test", "at": os.path.basename(path) + ":" + str(n), "line": text,
+             "detail": "the test's own line gives a value that is not a number (NaN), and no assertion on such a value can pass: "
+                       + text[:120] + " (" + row["detail"][:120] + ")"}}
+
 HELD = {{}}
 
 def IMPORTING(on):
@@ -119,6 +168,7 @@ out = {{}}
 for given in {paths!r}:
     path = os.path.abspath(given)
     results = []
+    del OWN_NAN[:]
     try:
         spec = importlib.util.spec_from_file_location("finding_test_" + str(len(out)), path)
         mod = importlib.util.module_from_spec(spec)
@@ -134,14 +184,16 @@ for given in {paths!r}:
         if not names:
             results.append({{"test": "(none)", "status": "error", "kind": "exception", "place": "test",
                              "detail": "the file defines no test_* function"}})
+        loaded = len(OWN_NAN)  # a value made while the file loads stands for every test in it
         for n in names:
+            del OWN_NAN[loaded:]
             try:
                 RUN(getattr(mod, n), path)
             except BaseException as e:
                 row = judged(n, e, path)
                 if row.get("status") == "fail" and HELD.get(id(e)) is not None:
                     row["held"] = HELD[id(e)]
-                results.append(row)
+                results.append(not_a_number(row, path, e))
             else:
                 results.append({{"test": n, "status": "pass", "detail": ""}})
     out[given] = results
@@ -546,6 +598,22 @@ def _reexports_compiled(m):
             return True
     return False
 
+def _compiled_calls(m):
+    # a function Numba compiled holds one compiled version per kind of argument it was called with (none before its first
+    # call), and starts no Python frame when it is called, so the profiler cannot see it: a version there means it ran.
+    # Looked for in the module and its classes, whoever defined it, but not among the names imported from Numba itself.
+    found = list(dict.values(m.__dict__))
+    for c in list(found):
+        if _is_type_instance(type(c)) and getattr(c, "__module__", None) == m.__name__:
+            found += [getattr(v, "__func__", v) for v in list(type.__getattribute__(c, "__dict__").values())]
+    for v in found:
+        name = getattr(type(v), "__module__", None)
+        if type(name) is str and name.split(".")[0] == "numba" and not str(getattr(v, "__module__", "")).startswith("numba"):
+            made = getattr(v, "overloads", None)
+            if made is None or len(made) > 0:
+                return True  # called, or compiled in a way that does not say (a given signature, a ufunc, a class)
+    return False
+
 def _study_ran():
     # False only when no function of the study's code started and every study module that was loaded holds nothing but
     # imports and definitions; anything unclear is True (the finding then stays shown)
@@ -557,7 +625,7 @@ def _study_ran():
                 continue
             f = dict.get(m.__dict__, "__file__")
             if type(f) is str and _in_study(f):
-                if not _defs_only(f) or _reexports_compiled(m):
+                if not _defs_only(f) or _reexports_compiled(m) or _compiled_calls(m):
                     return True
         return False
     except Exception:
@@ -960,7 +1028,8 @@ def failure_from_study(src: str, held: Any, modules: Iterable[str]) -> StudyFail
       helpers, a wrapper module or a fixture too, in any thread), at import time or later, and every study module the test
       loaded holds only imports and definitions. The test's own input or a literal failed. Anything unclear (no record of
       it, a module whose top level does more than define, a child process, a stored result file read from the quest
-      folder, a compiled function the study re-exports, a replaced profiler) is ``StudyFailure()``.
+      folder, a compiled function the study re-exports, one of its own that Numba compiled and that was called, a
+      replaced profiler) is ``StudyFailure()``.
     * ``NAME_NOT_GIVEN``: the assertion depends on the study (read from the test's text), FI listed everything the study returned (every value a record
       of names), the assertion is a membership test, a ``.get`` lookup or a check on a value that held nothing, and a name
       it looks for is held by no name the study returned. Only the names the study returned are compared, never the test's
@@ -2176,10 +2245,18 @@ def other_functions_changed(old: str, new: str, allowed: str) -> list[str]:
     return sorted({outer_function(name, defs) for name, text in before.items() if after.get(name) != text} - {own, ""})
 
 
+def on_one_line(old: str, new: str, changed: list[str]) -> bool:
+    """Whether one of the functions ``changed`` takes the values of all the others (:func:`reached_functions`, as for a
+    finding that names a function): then they are one change of what that function gives. Before the repair and after it: a
+    call the reply adds or takes out makes no line."""
+    return any(set(changed) - {top} <= set(reached_functions(old, top)) & set(reached_functions(new, top)) for top in changed)
+
+
 def outside_scope(old: str, new: str, issue: dict[str, Any]) -> str:
     """Why ``new``, as a whole, changes more of the file than a repair of ``issue`` may (``""``: it does not). A finding
     that names a function may change that function only (new helpers and imports aside: :func:`frame_changes`); one that
-    names none may change one existing function and the module statements it speaks of (:func:`unspoken_frame_changes`).
+    names none may change one existing function, with the functions whose values flow into it (:func:`on_one_line`), and the
+    module statements it speaks of (:func:`unspoken_frame_changes`).
     Moving what runs on import under a main guard is not a change (:func:`without_main_guard`)."""
     dotted = str(issue.get("function") or "")
     was, now = without_main_guard(old, new)
@@ -2193,13 +2270,15 @@ def outside_scope(old: str, new: str, issue: dict[str, Any]) -> str:
             return "it changed " + "; ".join(outside[:3]) + f", which the finding is not about (only `{dotted}` may change)"
         return ""
     # A finding that names no function (a quantity the results lack, a module-level value): the repair may add helpers and
-    # change ONE existing function, and may change an existing module- or class-level statement only when a name it binds
+    # change ONE existing function (and what computes the values it passes on: a result a run lacks is computed in one
+    # function and returned by another), and may change an existing module- or class-level statement only when a name it binds
     # is one the finding speaks of, or when it is an entry of the finding's own quantity (a result dict built in one
     # module-level statement). Anything wider is not this finding's.
     changed = other_functions_changed(old, new, "")
-    if len(changed) > 1:
+    if len(changed) > 1 and not on_one_line(old, new, changed):
         return ("it changed " + ", ".join(f"`{n}`" for n in changed[:4])
-                + "; a repair of a finding that names no function may change one existing function")
+                + "; a repair of a finding that names no function may change one existing function and the functions whose "
+                "values flow into it")
     altered = unspoken_frame_changes(was, now, issue)
     if altered:
         return "it changed " + "; ".join(altered[:3]) + ", which the finding does not speak of"

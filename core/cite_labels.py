@@ -20,6 +20,8 @@ from pathlib import Path
 #: ``{{cite:3}}``, ``{{ cite : W2 }}``, ``{{cite:2,5}}``, ``{{cite:2-4}}``.
 CITE = re.compile(r"\{\{\s*cite\s*:\s*([^{}\n]{1,80}?)\s*\}\}", re.IGNORECASE)
 _VALID = re.compile(r"W?\d+\Z")
+# Placeholders the writer put in brackets of its own: ``[{{cite:3}}]``, ``[{{cite:1}}, {{cite:2}}]`` (not a link's text).
+_IN_BRACKETS = re.compile(rf"\[\s*({CITE.pattern}(?:[\s,;]*{CITE.pattern})*)\s*\](?!\()", re.IGNORECASE)
 REMOVED_RECORD = ".fi/citations_removed.json"
 
 
@@ -37,6 +39,13 @@ def split_labels(inside: str, expand: "callable") -> tuple[list[str], list[str]]
         else:
             bad.append(part)
     return labels, bad
+
+
+def unbracketed(body: str) -> str:
+    """``body`` with each bracket that holds only placeholders as one placeholder: FI writes the brackets itself, and the
+    paper printed ``[[3]]`` and ``[[1], [2]]``."""
+    return _IN_BRACKETS.sub(
+        lambda m: "{{cite:" + ", ".join(c.group(1) for c in CITE.finditer(m.group(1))) + "}}", body)
 
 
 def has_placeholder(body: str, spans: list[tuple[int, int]]) -> bool:

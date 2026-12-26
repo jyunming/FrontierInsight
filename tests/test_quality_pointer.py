@@ -13,6 +13,10 @@ from core import result_checks as rc
 BOTH = "Values that fell outside the range the study expected, and statements that the study's results and the cited sources do not support, are listed in the accompanying quality report."
 RANGE = "Values that fell outside the range the study expected are listed in the accompanying quality report."
 CLAIMS = "Statements that the study's results and the cited sources do not support are listed in the accompanying quality report."
+ONE = "One statement of this paper that the study's results and the cited sources do not support is listed in the accompanying quality report."
+TWO = "Two statements of this paper that the study's results and the cited sources do not support are listed in the accompanying quality report."
+BOTH_ONE = ("Values that fell outside the range the study expected, and one statement of this paper that the study's results and the cited "
+            "sources do not support, are listed in the accompanying quality report.")
 FORBIDDEN = ["FI", "check", "record", "recorded", "unconfirmed", "QUALITY.md", "quality.md", "ledger"]
 
 
@@ -40,11 +44,18 @@ def _root(tmp_path: Path, *, outside: bool = False, unsupported: bool = False) -
 def test_the_text_follows_the_records(tmp_path: Path) -> None:
     assert qp.text(_root(tmp_path / "a")) == ""
     assert qp.text(_root(tmp_path / "b", outside=True)) == RANGE
-    assert qp.text(_root(tmp_path / "c", unsupported=True)) == CLAIMS
-    assert qp.text(_root(tmp_path / "d", outside=True, unsupported=True)) == BOTH
+    assert qp.text(_root(tmp_path / "c", unsupported=True)) == ONE
+    assert qp.text(_root(tmp_path / "d", outside=True, unsupported=True)) == BOTH_ONE
     # an emptied record of claims names none
     pf.write_unsupported_record(tmp_path / "d", [])
     assert qp.text(tmp_path / "d") == RANGE
+
+
+def test_the_sentence_says_how_many_statements_it_points_to() -> None:
+    assert qp.sentence(False, 2) == TWO
+    assert qp.sentence(False, 11).startswith("11 statements of this paper that ")
+    assert qp.sentence(False, 0) == "" and qp.sentence(True, 0) == RANGE
+    assert qp.sentence(False, 1) == ONE and qp.sentence(True, 1) == BOTH_ONE
 
 
 def test_the_placeholder_goes_before_the_reference_list_or_at_the_end_of_the_body() -> None:
@@ -109,7 +120,7 @@ def test_all_four_kinds_from_the_records_stand_in_the_paper_once_and_go_with_the
     _equation(root)
     _fewer(root)
     full = qp.text(root)
-    assert full == qp.sentence(True, True, True, True)
+    assert full == qp.sentence(True, 1, True, True)
     draft = "# T\n\n## Results\n\nR.\n\n## References\n\n1. A.\n"
     marked = "<!-- fi:fact-quality_pointer -->" + full + "<!-- /fi:fact-quality_pointer -->"
     assert qp.in_paper(draft.replace("R.", marked)) == full

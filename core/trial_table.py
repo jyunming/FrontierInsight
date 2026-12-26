@@ -99,13 +99,14 @@ def summary(values: list[float], proportion: bool = False, index: bool = False) 
     """What the table needs of one value's trials in one setting, without the trials themselves: ``n``, ``mean``,
     ``sd``, whether the value is a proportion (the plan declares it one, or :func:`core.frame_table.yes_no_results`) and every trial gave 0 or 1
     (``binary``: the only case with a binomial interval; ``zero_one`` says only that every trial gave 0 or 1, and ``successes`` counts those), whether the
-    values are the trial number FI gave each trial (``index``: :func:`_is_index` on FI's record, given by the caller), whether they are all one number (``constant``), and a ``digest`` of the values (two settings with the
+    values are the trial number FI gave each trial (``index``: :func:`_is_index` on FI's record, given by the caller), whether they are all one number (``constant``), the smallest and the largest (``low``, ``high``: a value at the limit the study's code returns is read from them, core/capped_values.py), and a ``digest`` of the values (two settings with the
     same digest gave the very same trials: copies, not independent runs)."""
     mean, sd, n = _stats.mean_std(values)
     zero_one = bool(values) and all(v in (0.0, 1.0) for v in values)
     return {"n": n, "mean": mean, "sd": sd, "binary": bool(proportion) and zero_one, "zero_one": zero_one,
             "successes": sum(values) if zero_one else None,
             "index": bool(index), "constant": len(set(values)) <= 1,
+            "low": min(values) if values else None, "high": max(values) if values else None,
             "digest": hashlib.sha256(array("d", values).tobytes()).hexdigest()[:16]}
 
 

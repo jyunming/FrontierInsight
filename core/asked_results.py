@@ -25,6 +25,9 @@ from typing import Any
 FILE = Path(".fi") / "asked_results.md"
 #: The tables that do not fit the body (:func:`split`), for the supplement (core/supplement.py ``MORE``).
 MORE_FILE = Path(".fi") / "asked_results_more.md"
+_MOVED = re.compile(r"(?m)^\*\*Table (S\d+)\.\*\* (.+)$")  # a caption of the supplement's tables
+# where a caption stops saying what the table gives and starts on how to read it
+_SHORT = re.compile(r"; the columns are |, as the study's own analysis|, at (?=[^,;]* = )|\. |: ")
 #: The tables the paper's own text shows. A study made 17, half of its pages: one for each result at every setting, which
 #: its figures plot, and the few that answered its questions were lost among them.
 MAX_BODY = 5
@@ -283,12 +286,18 @@ def for_supplement(tables: list[str]) -> str:
     return _NUMBERS.sub(lambda m: f"S{1 + int(m.group(1) or 0)}", joined(tables))
 
 
-def pointer(more: int) -> str:
-    """The sentence under the body's tables that says where the others are."""
+def pointer(more: str) -> str:
+    """The sentence under the body's tables that names each table of ``more`` (:func:`for_supplement`) by its number and
+    what it gives, so that a reader who looks for one of them knows it was made and where it is."""
     from . import supplement as _supplement
 
-    return (f"The supplement (`{_supplement.SHOWN}`) holds {'one more table' if more == 1 else f'{more} more tables'} of the "
-            "results, with every value.") if more else ""
+    named: dict[str, list[str]] = {}  # tables that give the same thing are named once, with all their numbers
+    for n, title in _MOVED.findall(more):
+        named.setdefault(_SHORT.split(title, maxsplit=1)[0].strip().rstrip("."), []).append(n)
+    if not named:
+        return ""
+    listed = "; ".join(f"{title} (Table{'s' if len(n) > 1 else ''} {', '.join(n)})" for title, n in named.items())
+    return f"The supplement (`{_supplement.SHOWN}`) holds, with every value: {listed}."
 
 
 def number_at(markdown: str, at: int, tables: int = 1) -> int:

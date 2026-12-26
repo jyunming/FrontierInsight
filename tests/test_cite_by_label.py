@@ -86,3 +86,11 @@ def test_a_range_with_a_web_label_is_removed_not_a_crash() -> None:
         assert "W" not in out and "{{" not in out
         assert out.endswith("[1].") and mapping == {2: 1}
         assert dropped
+
+
+def test_brackets_the_writer_put_round_its_placeholders_are_not_printed_twice() -> None:
+    """A paper printed "[[3]]" and "[[1], [2]]" at 28 places."""
+    out, mapping, dropped = _renumber_citations(
+        "As [{{cite:3}}] and [{{cite:1}}, {{cite:2}}] say; see [{{cite:3}} for more] and [{{cite:1}}](a.html).", 3)
+    assert out == "As [1] and [2, 3] say; see [[1] for more] and [[2]](a.html)."
+    assert mapping == {3: 1, 1: 2, 2: 3} and dropped == []

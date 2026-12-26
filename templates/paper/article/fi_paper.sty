@@ -9,7 +9,7 @@
 % so a plain "\usepackage{fi_paper}" finds it. The pandoc-specific parts (tables, the figure
 % height cap, the float barrier) are in template.tex.
 \NeedsTeXFormat{LaTeX2e}
-\ProvidesPackage{fi_paper}[2026/10/15 neutral paper style]
+\ProvidesPackage{fi_paper}[2026/12/26 neutral paper style]
 
 \RequirePackage{iftex}
 \ifPDFTeX
@@ -24,6 +24,13 @@
 \RequirePackage[font=small,labelfont=bf,labelsep=period,skip=4pt,justification=centering,singlelinecheck=true]{caption}
 \captionsetup[table]{position=top}
 \captionsetup[figure]{position=bottom}
+
+% The abstract is as wide as the text and in its size (the article class sets it narrower and smaller).
+\renewenvironment{abstract}%
+  {\par\medskip\begin{center}\bfseries\abstractname\end{center}\noindent\ignorespaces}%
+  {\par\medskip}
+% So is a note set apart from the text (the note under the keywords that says how far a result goes).
+\renewenvironment{quote}{\par\medskip\noindent\ignorespaces}{\par\medskip}
 
 % Sections, subsections and subsubsections are numbered once (generation/_headings.py takes
 % the writer's own numbers off at those levels); deeper levels keep the writer's number.

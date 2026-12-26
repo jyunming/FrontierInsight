@@ -202,6 +202,18 @@ class IdeasStageMixin:
         chosen = state.get("chosen_idea")
         return json.dumps(chosen, indent=2) if isinstance(chosen, dict) and chosen else "(none)"
 
+    def _ordered_given(self) -> str:
+        """The checks a person ordered, for the reader of the design: a line saying a person ordered them (stronger checks may
+        be added, these stay), then each with its number and case. Empty without a commission or ordered checks."""
+        if not self._commissioned():  # type: ignore[attr-defined]
+            return ""
+        orders = _commission.ordered(self._commission_data())  # type: ignore[attr-defined]
+        if not orders:
+            return ""
+        return ("\n\nA person ordered these checks of the code, and each must pass before any result is reported. Stronger "
+                "checks may be added; these stay, none removed or loosened:\n"
+                + "\n".join(f"- {kv['name']}: {_commission._given(kv)}, for {kv['case']}" for kv in orders))
+
     def _commission_block(self, state: QuestState) -> str:
         """What the commission fixes, for the plan's model, with each known value's source by its label ([n])."""
         data = self._commission_data()  # type: ignore[attr-defined]
@@ -454,7 +466,7 @@ class IdeasStageMixin:
         review_node = self._review_node("design_review")
         critique_prompt = self._prompts["design_self_critique"].substitute(
             topic=state["topic"],
-            study=self._study_given(state),
+            study=self._study_given(state) + self._ordered_given(),
             clarify_block=_format_clarify(state),
             draft_design=json.dumps(design, indent=2),
         )

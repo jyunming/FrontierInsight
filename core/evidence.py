@@ -516,6 +516,13 @@ def assess(
     elif (isinstance(warnings, list) and any(isinstance(w, dict) and w.get("warnings") for w in warnings)
           and settings.get("numeric_warnings") == "warn"):
         matched_gaps.append("the run's numerics warned and the check only recorded it (engine.numeric_warnings: warn)")
+    missing = _json(needs / "NOT_A_NUMBER.json")
+    if isinstance(missing, dict) and missing.get("places"):
+        first = missing["places"][0] if isinstance(missing["places"][0], dict) else {}
+        matched_gaps.append(
+            f"the study's analysis compared a value that is not a number ({len(missing['places'])} place(s), the first "
+            f"{first.get('file', 'in its code')} line {first.get('line', '?')}) and each such comparison was answered no, so a "
+            "verdict printed from it (met, refuted, passes) may stand on a missing value (see needs/NOT_A_NUMBER.json)")
     if isinstance(last_warning_entry, dict) and last_warning_entry.get("disclosed"):
         shown = "; ".join(str(d) for d in last_warning_entry["disclosed"][:4])
         matched_gaps.append(

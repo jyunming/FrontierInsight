@@ -1239,7 +1239,9 @@ class FunctionFiller:
         for u in card.get("uses") or []:
             e = self._equation(_eqt._text(u))
             if _eqt._text(e.get("formula")):
-                lines.append(f"uses equation {u}: {_eqt._text(e.get('formula'))}  (call its function; do not write it again)")
+                lines.append(f"uses equation {u}: {_eqt._text(e.get('formula'))}  "
+                             "(call its function when one call can take all the values at once; when it takes one at a time, "
+                             "compute the same formula here for all of them at once)")
         if card.get("source"):
             lines.append(f"source: {card['source']}")
         if card.get("relations"):

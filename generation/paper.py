@@ -38,7 +38,7 @@ from core.engine import (
     web_pages_listed,
 )
 from core.proc_tree import run_tree
-from generation._pandoc import BLANK_LINE_RE, MARKDOWN_READER, MATH_SPAN_RE, find_pandoc
+from generation._pandoc import BLANK_LINE_RE, MARKDOWN_READER, MATH_SPAN_RE, find_pandoc, formulas_before_digits
 from generation import _cjk
 from generation._figure_captions import (
     blank_lines_around_figures,
@@ -808,8 +808,8 @@ _INLINE_MATH_TIGHTEN_RE = re.compile(
 # (``generation/_pandoc.py``) plus the spaced ``$ \beta $`` the tightening above
 # turns into one. The unicode rewrite runs before the tightening and has to
 # treat that text as the math it becomes. Once tight it is read by pandoc's
-# rule, so a digit right after the closing ``$`` ends it as math, as in
-# ``$\pm$1nm``.
+# rule, so a digit right after the closing ``$`` ends it as math; the formulas
+# typed that way (``$\pm$1 nm``) are rewritten before (``formulas_before_digits``).
 _MATH_OR_TIGHTENED_RE = re.compile(
     MATH_SPAN_RE.pattern + r"|(?<!\\)" + _INLINE_MATH_TIGHTEN_RE.pattern + r"(?!\d)",
     re.DOTALL,
@@ -1684,7 +1684,7 @@ class PaperGenerator:
             if md_text is None:
                 raise OSError("paper.md could not be read")
             prepared = _prepare_unicode(
-                md_text,
+                formulas_before_digits(md_text),
                 fonts=find_fonts(engine_path) if unicode_engine is not None else None,
                 cjk=cjk_font is not None,
             )

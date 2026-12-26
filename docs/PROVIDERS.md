@@ -398,6 +398,12 @@ provider:
     oracle_review: { name: openai, model: kimi-k3, base_url: https://api.moonshot.ai/v1, api_key_env: MOONSHOT_API_KEY, fixed_temperature: 1 }
 ```
 
+**With a small model, let a stronger one read and write.** Measured on one study, one blind grade out of 100 each: the
+small model did every step and a stronger one only read its plan and code, 76; the same results written up by the
+stronger model, 85; the stronger model for every step, 89. A small model that checks its own plan does not find its
+own faults. So name at least the reading steps (`design_review`, `oracle_review`, `code_review`), `claim_check` and
+`write` for the stronger model.
+
 An entry needs `name` and `model`; it may also set `base_url`, `api_key_env`, `fixed_temperature`, `extra_body`,
 `reasoning_effort` and `fallback` (providers to try when this one fails), each meaning what it means for `provider`.
 Only the entry's own values go to its provider: the main provider's temperature, request fields and reasoning level

@@ -1343,11 +1343,17 @@ def write_note(quest_root: Any, protocol: dict[str, Any] | None = None) -> str:
     constraints = [str(c).strip().rstrip(".").strip() for c in (raw if isinstance(raw, list) else [])]
     constraints = [c for c in constraints if c]
     if constraints:
-        parts.append(f"The topic set these requirements on the study and the paper: {'; '.join(constraints)}. State the seed "
-                     "the code used and the measured run time against the topic's limit in the Methods, from FI's record of "
-                     "this run (below). For each other requirement the study did not meet, say plainly in the "
-                     "discussion that it was not met and why; never leave one out silently, and never claim one was met "
-                     "unless the record shows it.")
+        from . import disclosure as _disclosure
+
+        # A seed or a time limit the topic never set is not named: a paper answered with "the topic sets no run-time limit".
+        given = [w for w, on in (("the seed the code used", any(re.search(r"\bseeds?\b", c, re.I) for c in constraints)),
+                                 ("the measured run time against the topic's limit",
+                                  any(_disclosure._limits_in(c) for c in constraints))) if on]
+        parts.append(f"The topic set these requirements on the study and the paper: {'; '.join(constraints)}. "
+                     + (f"State {' and '.join(given)} in the Methods, from FI's record of this run (below). " if given else "")
+                     + "For each requirement the study did not meet, say plainly in the "
+                     "discussion that it was not met and why; never leave one out silently. A requirement that was met needs no "
+                     "sentence, and the paper never says that all were met.")
     return " ".join(parts)
 
 

@@ -71,7 +71,7 @@ Want to see what happened, in order? `python launch.py --trace <quest id>` ([tra
 python launch.py new
 ```
 
-writes two files into the folder you are in, never over a file that is there: `commission.yaml` and `study.yaml`. The commission says what FI is asked to study: your question (one sentence), what the study covers and leaves out, the hours and model calls you allow, the values you already know from a source (or `no_known_values: true`), what counts as success and as failure, and any doubts. Every key has a one-line comment of what goes there. `study.yaml` names the commission and holds the model and where results go. Then:
+writes two files into the folder you are in, never over a file that is there: `commission.yaml` and `study.yaml`. The commission says what FI is asked to study: your question (one sentence), what the study covers and leaves out, the hours and model calls you allow, the values you already know from a source (or `no_known_values: true`), any checks the code must pass before a result is reported (`checks`, optional), what counts as success and as failure, and any doubts. Every key has a one-line comment of what goes there. `study.yaml` names the commission and holds the model and where results go. Then:
 
 ```bash
 python launch.py check commission.yaml     # one plain sentence per problem; no model call

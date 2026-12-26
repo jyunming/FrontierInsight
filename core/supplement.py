@@ -353,9 +353,9 @@ def text(limit: int | None, parts: dict[str, str]) -> str:
     sections = [f"## {_TITLES[p]}\n\n{parts[p].strip()}\n" for p in shown]
     always = [_WHY[p] for p in shown if p in (MORE, *ALWAYS)]
     for_limit = [_WHY[p] for p in shown if p not in (MORE, *ALWAYS)]
-    said = ["These parts of the paper stand here as FI wrote them; nothing in them was changed."]
+    said = ["These parts of the paper are moved here unchanged."]
     if always:
-        said.append(f"FI always keeps the paper's {_listed(always)} here, out of its main text.")
+        said.append(f"The paper keeps its {_listed(always)} here, out of its main text.")
     if for_limit:
         within = f" within its page limit of {limit} pages" if limit else " within its page limit"
         listed = _listed(for_limit)
@@ -397,5 +397,5 @@ FURTHER_POINTER = re.compile(r"^Further reading: \d+ web pages? the text does no
 
 def table_pointer() -> str:
     """What the paper keeps where its tables of every setting were."""
-    return (f"FI's tables of every setting the study computed, each value with its interval and reference, are in the "
+    return (f"The tables of every setting the study computed, each value with its interval and reference, are in the "
             f"supplement (`{SHOWN}`; every number also in `paper/results_by_setting.csv`).")

@@ -203,3 +203,93 @@ def test_the_next_finer_value_is_the_plan_s_then_fi_s_rule() -> None:
     assert rc.next_finer({"finer": "larger"}, 64) == 128
     assert rc.one_value({"grid": {"a": [1], "s": [0.1]}, "numerical_settings": {"s": {"search": 0.1}}}).keys() == {"s"}
     assert rc.one_value({"optimisation": {}, "numerical_settings": {"s": {"search": 0.1}}}) == {}
+
+
+# A rod's width at a step; the code also measures the width at half the step. ``READS`` decides how it knows the step.
+EXTRA = exact_timing.VIRTUAL_CLOCK + """
+STEP = 0.1
+def run_cell(cell):
+    time.sleep(1.0 * (0.1 / cell["step_mm"]))
+    step = cell["step_mm"]
+    out = {"width": 10.0 * cell["gap_mm"] + 100.0 * step ** 2}
+    if READS:
+        out["width_half_step"] = 10.0 * cell["gap_mm"] + 100.0 * (step / 2) ** 2
+    if NO_VALUE:
+        out["width_at_edge"] = None
+        out["why_missing"] = {"width_at_edge": "the rod has no edge"}
+    return out
+"""
+
+
+def _extra(*, reads: bool, no_value: bool = False) -> str:
+    return EXTRA.replace("READS", "True" if reads else 'step == STEP').replace("NO_VALUE", str(no_value))
+
+
+def test_a_result_the_code_gave_at_the_old_value_and_gives_at_no_setting_now_is_lost() -> None:
+    def probe(step: float, gap: float, **got: Any) -> Any:
+        return SimpleNamespace(cell={"gap_mm": gap, "step_mm": step}, at_least=False, trials=[{"width": 1.0, **got}])
+
+    old = [probe(0.1, 1.0, half=2.0, edge=None), probe(0.1, 2.0, half=3.0, edge=float("nan"), late=5.0)]
+    now = [probe(0.05, 1.0, late=4.0), probe(0.05, 2.0, late=4.5)]
+    assert rc.lost_after_move(old, now, {"step_mm": 0.05}) == ["half"], "edge: no value at the old value either"
+    assert rc.lost_after_move(old, [probe(0.05, 1.0, half=2.0, late=1.0), probe(0.05, 2.0)], {"step_mm": 0.05}) == [], \
+        "a result with a number at one setting is not lost"
+    assert rc.lost_after_move(old, [probe(0.05, 9.0)], {"step_mm": 0.05}) == [], "no setting timed at both values"
+    assert rc.still_lost(["half", "late"], now) == ["half"]
+
+
+def test_a_finer_timing_that_did_not_finish_and_names_that_carry_the_value_are_not_lost() -> None:
+    def probe(step: float, at_least: bool = False, **got: Any) -> Any:
+        return SimpleNamespace(cell={"gap_mm": 1.0, "step_mm": step}, at_least=at_least,
+                               trials=[{"width": 1.0, **got}] if got else [])
+
+    old = [probe(0.1, w_at_0p05=1.0, half=2.0)]
+    assert rc.lost_after_move(old, [probe(0.05, True)], {"step_mm": 0.05}) == [], "ran past its allowance: no numbers"
+    assert rc.lost_after_move(old, [probe(0.05, True, half=1.0)], {"step_mm": 0.05}) == [], "unfinished is not judged"
+    assert rc.lost_after_move(old, [probe(0.05, w_at_0p025=1.0, half=2.0)], {"step_mm": 0.05}) == [], "name carries the value"
+    assert rc.lost_after_move(old, [probe(0.05, w_at_0p025=1.0)], {"step_mm": 0.05}) == ["half"], "a real loss still shows"
+    assert rc.still_lost(["w_at_0p05", "half"], [probe(0.05, w_at_0p025=1.0)]) == ["half"]
+
+
+@pytest.mark.asyncio
+async def test_code_that_compares_a_setting_with_the_plan_s_value_is_sent_back_once_with_the_lost_results(
+        tmp_path: Path) -> None:
+    eng, patch = await _sized(tmp_path, source=_extra(reads=False))
+    assert isinstance(patch, dict) and patch["exec_result"]["directive"] and patch["exec_result"]["check"] == "pilot_run"
+    said = patch["exec_result"]["stderr_tail"]
+    assert "`width_half_step`" in said and "`step_mm` 0.1 to 0.05" in said and "`width_at_edge`" not in said
+    assert "never write the plan's value into the script as a constant" in said
+    record = json.loads((eng.quest_root / rc.FIRST_RECORD).read_text(encoding="utf-8"))
+    assert record["lost"] == ["width_half_step"], "counted before it goes back"
+    assert _protocol(eng)["grid"]["step_mm"] == [0.05], "the finer value stays while the code is repaired"
+
+
+@pytest.mark.asyncio
+async def test_code_that_reads_the_setting_loses_nothing_and_a_result_with_no_value_at_both_is_not_named(
+        tmp_path: Path) -> None:
+    eng, patch = await _sized(tmp_path, source=_extra(reads=True, no_value=True))
+    assert patch is None and _protocol(eng)["grid"]["step_mm"] == [0.05]
+    assert "lost" not in json.loads((eng.quest_root / rc.FIRST_RECORD).read_text(encoding="utf-8"))
+
+
+@pytest.mark.asyncio
+async def test_code_still_missing_the_results_after_the_repair_goes_on_finer_and_the_paper_says_so(tmp_path: Path) -> None:
+    _eng, patch = await _sized(tmp_path, source=_extra(reads=False))
+    assert isinstance(patch, dict)
+    # the same code again: the second look is on the names asked for
+    eng2, _m, runner2, _e = await _sizing(
+        tmp_path / "again", timeout_s=3600, grid={"gap_mm": [1.0, 2.0, 3.0, 4.0], "step_mm": [0.05]}, runs=1,
+        source=_extra(reads=False), numerical_settings={"step_mm": {"search": 0.05, "check": [0.025]}})
+    eng2.config.engine.improve_rounds = 0
+    runner2.deterministic = True
+    before = {"grid": {"gap_mm": [1.0, 2.0, 3.0, 4.0], "step_mm": [0.1]},
+              "numerical_settings": {"step_mm": {"search": 0.1, "check": [0.05]}}}
+    (eng2.quest_root / rc.FIRST_RECORD).parent.mkdir(parents=True, exist_ok=True)
+    (eng2.quest_root / rc.FIRST_RECORD).write_text(json.dumps(
+        {"moved": {"step_mm": {"from": 0.1, "to": 0.05}}, "before": before, "lost": ["width_half_step"]}), encoding="utf-8")
+    assert await eng2._size_the_run({"iteration": 0}, runner2, sys.executable, None) is None, "not sent back a second time"
+    assert _protocol(eng2)["grid"]["step_mm"] == [0.05], "the finer study is not undone"
+    said = rc.first_sentence(eng2.quest_root)
+    assert "gave no number of width half step at the finer value" in said and "step mm from 0.1 to 0.05" in said
+    named = rc.first_sentence(eng2.quest_root, {"labels": {"step_mm": "Mesh size (mm)"}})
+    assert "finer than planned: mesh size from 0.1 to 0.05." in named and "`" not in named and "FI" not in named

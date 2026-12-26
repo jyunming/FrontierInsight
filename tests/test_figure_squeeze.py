@@ -18,7 +18,7 @@ import pytest
 
 matplotlib = pytest.importorskip("matplotlib")
 
-from core.plot_style import PAPER_PANEL_MIN_SHARE, write_boot  # noqa: E402
+from core.plot_style import PAPER_PANEL_MIN_SHARE, PAPER_READABLE_IN, write_boot  # noqa: E402
 from generation._paper_figures import copy_is_unusable, placed_copies, prefer_paper_figures, recorded_panel_state  # noqa: E402
 from generation._pdf_measure import Document, Line, Page, paper_report, squeezed_copy_findings  # noqa: E402
 
@@ -213,3 +213,84 @@ def test_a_copy_whose_axes_could_not_be_measured_is_recorded_so_and_not_used(tmp
     (tmp_path / ".fi" / "figure_records" / "fig1_x.json").write_text(json.dumps(record), encoding="utf-8")
     assert record["paper"]["panel_measure"] == "failed", record["paper"]
     assert copy_is_unusable(tmp_path, "fig1_x"), "the paper sets the figure from its PNG"
+
+
+# A single panel drawn 7 x 4.5 in (not wide enough for the full width by its shape) with a six-entry legend and a long
+# y label: at half the text width its legend went under the plot and the plotting area was a thumbnail.
+CROWDED = r'''
+import os
+import matplotlib
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+import numpy as np
+fig, ax = plt.subplots(figsize=(7.0, 4.5))
+xs = np.linspace(36, 45, 19)
+for k in range(8):
+    ax.plot(xs, (k + 1) * 0.02 * np.sin((xs - 40) / 3.0), marker="o", label="source %d of the study" % (k + 1))
+ax.axvline(40.1, ls="--", color="k", label="two symmetric beams: zero at 40.1 mm")
+ax.set_xlabel("Gap width (mm)")
+ax.set_ylabel("Signed balance of the load carried across the beams (dimensionless)")
+ax.set_yticks([0.0, 0.1], ["no load on either beam", "a tenth on the left beam"])
+ax.legend(loc="upper left")
+fig.savefig("figures/fig1_x.png", dpi=150)
+'''
+
+# The same kind of figure with one line and short labels: its half-width copy is readable and stays as it is.
+PLAIN = CROWDED.replace('label="source %d of the study" % (k + 1)', 'label=None').replace("range(8)", "range(1)").replace(
+    '"Signed balance of the load carried across the beams (dimensionless)"', '"Contrast"').replace(
+    'ax.set_yticks([0.0, 0.1], ["no load on either beam", "a tenth on the left beam"])', "").replace(
+    ', label="two symmetric beams: zero at 40.1 mm"', "").replace("ax.legend(loc=\"upper left\")", "").replace(
+    "figsize=(7.0, 4.5)", "figsize=(5.0, 4.0)")
+
+
+def _copy_of(tmp_path: Path, script: str) -> dict:
+    tmp_path.mkdir(exist_ok=True)
+    boot = write_boot(tmp_path / "fi")
+    (tmp_path / "figures").mkdir()
+    (tmp_path / "rec").mkdir()
+    (tmp_path / "make.py").write_text(script, encoding="utf-8")
+    env = {**os.environ, "PYTHONPATH": str(boot), "FI_FIGURE_RECORDS": str(tmp_path / "rec")}
+    done = subprocess.run([sys.executable, str(tmp_path / "make.py")], cwd=tmp_path, env=env, capture_output=True,
+                          text=True, timeout=300)
+    assert done.returncode == 0, done.stderr[-800:]
+    return json.loads((tmp_path / "rec" / "fig1_x.json").read_text(encoding="utf-8"))["paper"]
+
+
+def test_a_half_width_copy_with_a_thumbnail_plot_is_made_again_at_the_full_width(tmp_path: Path) -> None:
+    copy = _copy_of(tmp_path, CROWDED)
+    least_w, least_h = PAPER_READABLE_IN
+    assert copy["width"] == "full" and copy.get("widened") is True, copy
+    assert copy["plot_in"][0] >= least_w and copy["plot_in"][1] >= least_h, copy
+
+
+def test_a_readable_half_width_copy_is_left_as_it_is(tmp_path: Path) -> None:
+    copy = _copy_of(tmp_path, PLAIN)
+    least_w, least_h = PAPER_READABLE_IN
+    assert copy["width"] == "half" and "widened" not in copy, copy
+    assert copy["plot_in"][0] >= least_w and copy["plot_in"][1] >= least_h, copy
+
+
+# A map of 11 rows and 8 columns with a word in each cell, drawn 11 x 6 in: large enough at half the text width by its
+# plotting area, but the words of neighbouring cells ran into each other there.
+MAP = r'''
+import matplotlib
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+import numpy as np
+fig, ax = plt.subplots(figsize=(11.0, 6.0))
+ax.imshow(np.arange(88).reshape(11, 8) % 3, aspect="auto", cmap="Pastel1")
+for i in range(11):
+    for j in range(8):
+        ax.text(j, i, "WORD", ha="center", va="center")
+ax.set_xticks(range(8), ["%.3f" % (0.3 - 0.005 * j) for j in range(8)])
+ax.set_yticks(range(11), ["row %d" % i for i in range(11)])
+fig.savefig("figures/fig1_x.png", dpi=150)
+'''
+
+
+def test_a_half_width_copy_whose_cell_words_run_into_each_other_is_made_at_the_full_width(tmp_path: Path) -> None:
+    crowded = _copy_of(tmp_path / "words", MAP.replace("WORD", "within limit"))
+    assert crowded["width"] == "full" and crowded.get("widened") is True and crowded["crowded"] == 0, crowded
+    plain = _copy_of(tmp_path / "letters", MAP.replace("WORD", "p").replace("range(8), [", "range(0, 8, 3), [").replace(
+        "for j in range(8)])", "for j in range(0, 8, 3)])"))
+    assert plain["width"] == "half" and plain["crowded"] == 0, plain
