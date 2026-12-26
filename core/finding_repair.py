@@ -123,8 +123,8 @@ warnings.showwarning = note
 warnings.filterwarnings("always", message="invalid value", category=RuntimeWarning, module="finding_test_")
 
 def is_nan(v):
-    if isinstance(v, (list, tuple)):
-        return any(is_nan(x) for x in v)
+    if isinstance(v, (list, tuple, dict)):
+        return any(is_nan(x) for x in (v.values() if isinstance(v, dict) else v))
     try:
         return bool(getattr(v != v, "any", lambda: v != v)())
     except Exception:
@@ -137,14 +137,18 @@ def not_a_number(row, path, e):
     frames = [(f, n) for f, n in traceback.walk_tb(e.__traceback__) if os.path.abspath(f.f_code.co_filename) == path]
     with open(path, encoding="utf-8") as f:
         source = f.read()
-    held = [s for s in ast.walk(ast.parse(source)) if isinstance(s, ast.stmt) and frames
+    tree = ast.parse(source)
+    held = [s for s in ast.walk(tree) if isinstance(s, ast.stmt) and frames
             and s.lineno <= frames[-1][1] <= (s.end_lineno or s.lineno)]
     if not held:
         return row
     failed, frame = max(held, key=lambda s: (s.lineno, -(s.end_lineno or s.lineno))), frames[-1][0]
     known = {{**frame.f_globals, **frame.f_locals}}
-    if not (any(isinstance(x, ast.Name) and is_nan(known.get(x.id)) for x in ast.walk(failed))
-            or any(failed.lineno <= n <= (failed.end_lineno or failed.lineno) for n in OWN_NAN)):
+    names = {{x.id for x in ast.walk(failed) if isinstance(x, ast.Name)}}
+    # the statement itself, and the test's own functions it calls
+    parts = [failed, *(s for s in ast.walk(tree) if isinstance(s, ast.FunctionDef) and s.name in names)]
+    if not (any(is_nan(known.get(x)) for x in names)
+            or any(s.lineno <= n <= (s.end_lineno or s.lineno) for n in OWN_NAN for s in parts)):
         return row
     n = OWN_NAN[0]
     text = (source.splitlines()[n - 1:n] or [""])[0].strip()[:200]

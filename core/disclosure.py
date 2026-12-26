@@ -248,8 +248,8 @@ def _limits_in(text: str) -> set[float]:
 def _topic_limit(constraints: list[str], topic: str) -> float | None:
     """The one run-time limit the topic states (in seconds), or ``None`` when it states none or several different ones.
     The topic's constraints are read first; its text only when they state none."""
-    for source in ("\n".join(constraints), topic):
-        limits = _limits_in(source)
+    for sources in (constraints, [topic]):  # each constraint by itself: one's duration is not read with another's "run"
+        limits = {s for text in sources for s in _limits_in(text)}
         if limits:
             return next(iter(limits)) if len(limits) == 1 else None
     return None

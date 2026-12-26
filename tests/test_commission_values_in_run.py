@@ -318,6 +318,10 @@ def test_the_writers_note_asks_for_the_seed_and_the_time_a_topic_sets(tmp_path: 
     (tmp_path / ".fi" / tr.FILE).write_text(json.dumps({"constraints": ["The mixing time is under 60 seconds", "The code must run on a laptop"]}),
                                             encoding="utf-8")
     assert "run time against" not in tr.write_note(tmp_path)
+    from core import disclosure
+
+    assert disclosure._topic_limit(["The mixing time is under 60 seconds", "The code must run on a laptop"], "") is None
+    assert disclosure._topic_limit(["It must run in under 60 seconds", "Run it on one laptop"], "") == 60.0
 
 
 # ---- 11: the write step keeps the labels the paper's reference list gives --------------------------------------------------

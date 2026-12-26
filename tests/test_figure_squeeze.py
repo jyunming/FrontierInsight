@@ -230,6 +230,7 @@ for k in range(8):
 ax.axvline(40.1, ls="--", color="k", label="two symmetric beams: zero at 40.1 mm")
 ax.set_xlabel("Gap width (mm)")
 ax.set_ylabel("Signed balance of the load carried across the beams (dimensionless)")
+ax.set_yticks([0.0, 0.1], ["no load on either beam", "a tenth on the left beam"])
 ax.legend(loc="upper left")
 fig.savefig("figures/fig1_x.png", dpi=150)
 '''
@@ -237,6 +238,7 @@ fig.savefig("figures/fig1_x.png", dpi=150)
 # The same kind of figure with one line and short labels: its half-width copy is readable and stays as it is.
 PLAIN = CROWDED.replace('label="source %d of the study" % (k + 1)', 'label=None').replace("range(8)", "range(1)").replace(
     '"Signed balance of the load carried across the beams (dimensionless)"', '"Contrast"').replace(
+    'ax.set_yticks([0.0, 0.1], ["no load on either beam", "a tenth on the left beam"])', "").replace(
     ', label="two symmetric beams: zero at 40.1 mm"', "").replace("ax.legend(loc=\"upper left\")", "").replace(
     "figsize=(7.0, 4.5)", "figsize=(5.0, 4.0)")
 

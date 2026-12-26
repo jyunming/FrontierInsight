@@ -147,5 +147,5 @@ _MATHTEXT_RE = re.compile(r"\\(" + "|".join(_MATHTEXT) + r")(?![A-Za-z])\s*")
 def for_mathtext(text: str) -> str:
     """``text`` with the commands matplotlib cannot draw written as ones it can: ``$|m|\\le n$`` is drawn, and not
     shown as "|m|le n"."""
-    text = re.sub(r"\\bm\s*([A-Za-z0-9]|\\[A-Za-z]+)", r"\\mathbf{\1}", text)  # one symbol without braces
+    text = re.sub(r"\\bm(?![A-Za-z])\s*([A-Za-z0-9]|\\[A-Za-z]+)", r"\\mathbf{\1}", text)  # one symbol without braces
     return _MATHTEXT_RE.sub(lambda m: _MATHTEXT[m.group(1)], text)

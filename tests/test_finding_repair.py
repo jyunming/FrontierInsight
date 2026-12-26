@@ -133,8 +133,10 @@ def test_a_failed_assertion_on_a_value_the_test_itself_made_nan_shows_nothing(tm
         "unused.py": head + "def test_a():\n    np.zeros(1) / np.zeros(1)\n    assert spring.quality(2, 3, 2) == 3\n",
         "unused_wrong.py": head + "def test_a():\n    spare = np.zeros(1) / np.zeros(1)\n    assert spring.quality(2, 3, 2) == 4\n",
         "too_large.py": head + "def test_a():\n    big = np.exp(np.array([1000.0]))\n    assert spring.quality(2, 3, 2) > big[0]\n",
+        "helper.py": head + "def want():\n    return (np.zeros(1) / np.zeros(1))[0]\n\ndef test_a():\n    assert spring.quality(2, 3, 2) == want()\n",
+        "held.py": head + "def test_a():\n    box = {'q': (np.zeros(1) / np.zeros(1))[0]}\n    assert spring.quality(2, 3, 2) == box['q']\n",
         "in_line.py": head + "def test_a():\n    assert np.isclose(spring.quality(2, 3, 2),\n                      np.zeros(1) / np.zeros(1))\n"})
-    for name in ("own.py", "loaded.py", "in_line.py"):
+    for name in ("own.py", "loaded.py", "in_line.py", "helper.py", "held.py"):
         assert (runs[name].status, runs[name].kind) == ("error", "own_nan"), runs[name]
         assert "not a number" in runs[name].detail and "zeros" in runs[name].detail
     assert runs["wrong.py"].status == "fail" and runs["wrong.py"].kind == "assertion"

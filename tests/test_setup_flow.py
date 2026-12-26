@@ -131,6 +131,7 @@ def test_a_formula_command_the_drawing_does_not_know_is_drawn_as_the_one_it_know
     p = setup_flow._Painter(1.0)
     assert p.text(0, 0, r"Orders kept, $|m|\le$ n: 5", size=8).get_text() == r"Orders kept, $|m|\leq $ n: 5"
     assert p.text(0, 0, r"Load $\bm x$, $\bm{y}$", size=8).get_text() == r"Load $\mathbf{x}$, $\mathbf{y}$"
+    assert setup_flow.for_mathtext(r"$a \bmod n$") == r"$a \bmod n$"
     assert p.text(0, 0, r"$\left(a\right) \lesssim b$", size=8).get_text() == r"$\left(a\right) \lesssim b$"  # other names stay
     lines = p.wrap("For every bed the smallest sampled depth reported as an interval of the sampled depths", 1.0, size=8)
     assert len(lines) == setup_flow.MAX_WRAP and lines[-1].endswith(" ...")
