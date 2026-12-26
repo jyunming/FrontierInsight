@@ -612,6 +612,8 @@ def _extremes(rec: Any, table: dict[str, Any], protocol: dict[str, Any]) -> str:
 
 #: What an entry of a table of limits ends with when a result that decides it lies within its numerical error of its limit.
 CLOSE = ", close"
+#: What such an entry says of the values at the end the table starts from at which the run gave no number.
+BEFORE = "; no number at "
 
 
 def _from_which(rec: Any, table: dict[str, Any], protocol: dict[str, Any], worse: int = -1) -> str:
@@ -671,27 +673,34 @@ def _from_which(rec: Any, table: dict[str, Any], protocol: dict[str, Any], worse
         if table["from"] == "ranges":
             return spans(rules, combo)
         last, open_ = None, False  # open_: a value at which the limits hold could miss one within its numerical error
+        unknown: list[Any] = []  # the values before the first number: nothing was measured there, so no limit is said to fail
         for v in values:
             where = {**table["at"], **combo, axis: v}
             missed = fails(rules, where)
             if missed is None:
                 continue  # not a value sampled here
+            empty = [m for m in missed if _number(rec, m, where)[0] is None]
+            if last is None and missed and len(empty) == len(missed):
+                unknown.append(v)
+                continue
+            past = f"{BEFORE}{_ranges(sorted(unknown), sorted(axes[axis]))}" if unknown else ""
             if missed:
-                blank.extend(m for m in missed if _number(rec, m, where)[0] is None)
+                blank.extend(empty)
                 close = CLOSE if open_ or all(near(r, where) for r in rules if r[0] in missed) else ""
                 if last is None:
-                    return "none" + close
+                    return "none" + close + past
                 why = "".join(names.setdefault(m, chr(ord("a") + len(names))) for m in missed) if len(rules) > 1 else ""
                 low, high = sorted((v, last))
-                return f"{low} to {high}" + (f" ({', '.join(why)})" if why else "") + close
+                return f"{low} to {high}" + (f" ({', '.join(why)})" if why else "") + close + past
             last, open_ = v, open_ or any(near(r, where) for r in rules)
-        return NOT_RUN if last is None else "all" + (CLOSE if open_ else "")
+        return (NO_VALUE if unknown else NOT_RUN) if last is None else "all" + (CLOSE if open_ else "") + past
 
     lines = [[_asked._cell(_word(protocol, a, c[a])) for a in rows] + [cell(rules, c) for rules in table["conditions"]] for c in combos]
     lines = [line for line in lines if any(t != NOT_RUN for t in line[len(rows):])]
     if not lines:
         return ""
-    entries = [t.removesuffix(CLOSE) for line in lines for t in line[len(rows):]]
+    cells = [t for line in lines for t in line[len(rows):]]
+    entries = [t.split(BEFORE)[0].removesuffix(CLOSE) for t in cells]
     if table["from"] != "ranges" and (worse < 0 and entries.count("none") * 2 > len(entries) or 0 <= worse <= entries.count("none")):
         # Most entries say "none": the limits fail at the end the table starts from, so it says little of where they begin to
         # hold. The data say which end that is: the table is read from the other end when that says "none" less often.
@@ -704,13 +713,15 @@ def _from_which(rec: Any, table: dict[str, Any], protocol: dict[str, Any], worse
     head = [said(rules[0]) if len(rules) == 1 else "All limits" if len(several) == 1 else f"Limits {several.index(k) + 1}"
             for k, rules in enumerate(table["conditions"])]
     notes = [f"{head[k]}: {', '.join(said(r) for r in table['conditions'][k])}" for k in several]
-    used = {t.removesuffix(CLOSE).split(" (")[0] for line in lines for t in line[len(rows):]}
+    used = {t.split(" (")[0] for t in entries}
     other = "larger" if table["from"] == "smallest" else "smaller"
+    past = any(BEFORE in t for t in cells)
+    with_one = " that has a number" if past else ""
     if table["from"] == "ranges":
         notes += (["\"p to q\": they hold at every value sampled from p to q"] if any(" to " in t for t in used) else []) + _sampled(ran_at, len(values))
     elif any(" to " in t for t in used):
-        notes.append("\"p to q\": " + ("they fail at p, and hold at q and at every larger value sampled" if other == "larger" else
-                                       "they hold at p and at every smaller value sampled, and fail at q"))
+        notes.append("\"p to q\": " + (f"they fail at p, and hold at q and at every larger value sampled{with_one}" if other == "larger" else
+                                       f"they hold at p and at every smaller value sampled{with_one}, and fail at q"))
     if blank:
         notes.append("where a result has no number its limit counts as not met")
     if unsure:
@@ -718,13 +729,15 @@ def _from_which(rec: Any, table: dict[str, Any], protocol: dict[str, Any], worse
                      + ") counts as not meeting a limit the true value could be beyond")
     if names:
         notes.append("in brackets, what fails there: " + ", ".join(f"({k}) {_title(protocol, rec, m)}" for m, k in names.items()))
-    if any(t.endswith(CLOSE) for line in lines for t in line[len(rows):]):
+    if past:
+        notes.append(f"\"{BEFORE.strip('; ')}\": the run gave no number there, so the entry starts from the next value")
+    if any(CLOSE in t for t in cells):
         notes.append(f"\"{CLOSE.strip(' ,')}\": a result that decides the entry lies within its numerical error of its limit, so finer "
                      "numerical settings could move the entry")
-    notes += [f"\"{w}\": {t}" for w, t in (("all", "they hold at every value sampled"),
+    notes += [f"\"{w}\": {t}" for w, t in (("all", f"they hold at every value sampled{with_one}"),
                                           ("none", "they hold at no value sampled" if table["from"] == "ranges" else
-                                           f"they fail at the {'largest' if other == 'larger' else 'smallest'} value sampled")) if w in used]
-    notes += [f"{NOT_RUN}: {_NOTES[NOT_RUN]}"] if NOT_RUN in used else []
+                                           f"they fail at the {'largest' if other == 'larger' else 'smallest'} value sampled{with_one}")) if w in used]
+    notes += [f"{mark}: {words}" for mark, words in _NOTES.items() if mark in used]
     varied = set(rec.varied())
     held, where_used = _held(rec, table, protocol, [a for a in table["at"] if a in varied])
     notes = where_used + notes

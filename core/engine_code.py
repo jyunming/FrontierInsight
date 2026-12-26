@@ -4959,6 +4959,12 @@ class CodeStageMixin:
         # A repair whose code cannot be used (it does not parse, or lacks the function FI calls) changed nothing: not
         # counted as one of the repairs, once per gate run (a second one is, so the loop stays bounded).
         unusable_left = 1
+        # Requests with no measured value to fix (every problem is a check that could not be run or judged) are paid from
+        # ``repairs_left`` like any other, but when they have used it up one more request is kept for the checks that run
+        # once the last of them lands and fail: with the plain count, two requests spent on a crash left a check that then
+        # failed none. The total stays at ``budget + 1``, once per run of the gate (the agent's rounds are counted on disk,
+        # ``oracle_rounds``, by what each sent back: one count there, and no extra request).
+        reserve_left, unrun_paid = 1, False
         hinted: set[str] = set()
         attempts: list[dict[str, Any]] = []
         found: list[str] = []
@@ -5187,9 +5193,12 @@ class CodeStageMixin:
             aside = [n for n in self._oracle_set_aside if n not in disputed]
             to_fix = _oracle.undisputed(found, disputed + aside + done)
             judged_now = attempts[-1]["judged"]
-            if ((not to_fix or repairs_left == 0)
+            kept_request = (reserve_left > 0 and unrun_paid and self._repairs_go_to != "agent"
+                            and any(j.get("passed_by_engine") is False and str(j.get("name")) not in disputed + aside + done
+                                    for j in judged_now))  # the request kept for a failure after requests for unrun checks
+            if ((not to_fix or (repairs_left == 0 and not kept_request))
                     and await self._referee_failing_checks(state, oracles, judged_now, protocol, attempts[-1],
-                                                           repair_left=repairs_left > 0)):
+                                                           repair_left=repairs_left > 0 or kept_request)):
                 # Before FI goes on with a check the plan worked out still failing, the number computed from the
                 # definitions decides which side is wrong: a corrected check is measured again, a wrong code repaired.
                 corrected = self._correct_expected_values(judged_now, oracles)
@@ -5217,10 +5226,11 @@ class CodeStageMixin:
                         + [self._oracle_construction_done[n] for n in done]),
                 )
                 break
-            if repairs_left == 0:
-                break
             measured_to_fix = [j for j in judged_now if j.get("passed_by_engine") is False
                                and str(j.get("name")) not in disputed + aside + done]
+            kept_request = kept_request and bool(measured_to_fix)
+            if repairs_left == 0 and not kept_request:
+                break
             again = "" if measured_to_fix else _oracle_triage.same_exception(attempts)
             if again:
                 # The repair changed the script and the same error came back: another rewrite of the same kind would not
@@ -5278,7 +5288,11 @@ class CodeStageMixin:
             elif outcome != "set_aside_disputed":
                 # A set-aside answer is not spent either: the next request, without that check, is the repair. It is
                 # bounded: a check can be newly disputed only once.
-                repairs_left -= 1
+                if repairs_left > 0:
+                    repairs_left -= 1
+                    unrun_paid = unrun_paid or not measured_to_fix
+                else:
+                    reserve_left -= 1
             if text is not None and seed_path.name == "experiment.py":
                 new_code = text
             # Every disputed check not passing now, measured or not: a repair that restores a missing measurement must

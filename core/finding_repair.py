@@ -7,7 +7,10 @@ figure first:
 1. **A failing test.** The code model is asked for a small test that fails, by an assertion, on the CURRENT code because
    of the finding (:data:`TEST_HEAD`). FI runs it twice. If it passes, the finding is *not demonstrated*: it is recorded
    as such and never repaired (a repair would chase the reader's wording). A test that fails for any other reason (it
-   raised, did not import) shows nothing and is asked for again, within its bound.
+   raised, did not import) shows nothing and is asked for again, within its bound. When the code model's tries end without
+   showing the finding (its test passes, errors or is refused), the other model configured for review is asked ONCE for the
+   test with the same request, and its test is judged by the same rules (:func:`_judge_reply`); the record says which model
+   wrote the test that showed the finding.
 2. **A repair of the function(s) involved**, not of the file (:data:`REPAIR_HEAD`): the reply's functions are spliced into
    the file (:func:`splice`), same names and same parameters; a finding that names no function is repaired in its file
    (the whole file, or the reply's functions when it holds nothing else), and the file must keep everything it had
@@ -18,7 +21,7 @@ figure first:
    equation tests, every earlier accepted finding test), no static check has more faults than before, and the file
    keeps what FI reads from it. Otherwise the previous text is put back: a version that broke something is never kept.
 4. **Bounded.** Each issue has a few tries of each kind (:data:`TEST_CALLS`, :data:`REPAIR_CALLS`) and the quest a
-   total (:data:`core.code_review.MAX_FINDING_CALLS`); every model request is counted on disk BEFORE it is made, so a
+   total (:data:`core.code_review.MAX_FINDING_CALLS`, the other model's test request included); every model request is counted on disk BEFORE it is made, so a
    resume never asks again. A function that still fails after its tries may be rewritten ONCE by the other model
    configured for review (:data:`OTHER_CALLS`), and the record says which model fixed it.
 
@@ -2560,13 +2563,13 @@ def spend(env: Env, issue: dict[str, Any], kind: str) -> bool:
     """Count one request on disk before it is made. ``False`` when the issue's bound for ``kind`` or the quest's is spent."""
     from . import code_review as _review
 
-    caps = {"test": TEST_CALLS, "repair": REPAIR_CALLS, "other": OTHER_CALLS}
+    caps = {"test": TEST_CALLS, "repair": REPAIR_CALLS, "other": OTHER_CALLS, "other_test": OTHER_CALLS}
     calls = issue.setdefault("calls", {"test": 0, "repair": 0, "other": 0})
     if int(env.record.get("finding_calls") or 0) >= _review.MAX_FINDING_CALLS or int(calls.get(kind) or 0) >= caps[kind]:
         return False
     calls[kind] = int(calls.get(kind) or 0) + 1
     env.record["finding_calls"] = int(env.record.get("finding_calls") or 0) + 1
-    key = "test_calls" if kind == "test" else "repair_calls"
+    key = "test_calls" if kind in ("test", "other_test") else "repair_calls"
     env.record[key] = int(env.record.get(key) or 0) + 1
     env.save()
     env.last_spend = (issue, kind)
@@ -2583,7 +2586,7 @@ def refund(env: Env) -> None:
     calls = issue.get("calls")
     if isinstance(calls, dict) and int(calls.get(kind) or 0) > 0:
         calls[kind] = int(calls[kind]) - 1
-    key = "test_calls" if kind == "test" else "repair_calls"
+    key = "test_calls" if kind in ("test", "other_test") else "repair_calls"
     for name in ("finding_calls", key):
         env.record[name] = max(0, int(env.record.get(name) or 0) - 1)
     env.save()
@@ -2770,92 +2773,137 @@ async def ask_again(env: Env, issue: dict[str, Any], rel: str, error: TestRun) -
     return run
 
 
+@dataclass
+class _Tries:
+    """What the tries of one model's tests for an issue amounted to (:func:`_judge_reply`)."""
+
+    detail: str = ""  # what the next request says went wrong with the last test
+    last: str = "no usable test could be made"
+    errored: int = 0  # tests that ran and errored
+    ran: bool = False  # a test that ran to a pass or a failing assertion
+    passed: bool = False  # a test ran and passed on the current code
+
+
+async def _judge_reply(env: Env, issue: dict[str, Any], rel: str, reply: str, tries: _Tries, who: str) -> str:
+    """The one place a reply to a test request is judged, whichever model wrote it (``who``: ``code`` or ``other``). Returns
+    ``shown`` (the test fails by an assertion on two runs, and the study's code was called: the issue is demonstrated and the
+    test kept, with the model that wrote it), ``passes`` (it passes on the current code), ``again`` (nothing was shown; another
+    request may follow, with ``tries.detail``) or ``stop`` (nothing was shown and no more are made)."""
+    text = reply_test(reply)
+    if not text:
+        tries.detail = "the reply held no Python test: answer with one fenced block that defines a function `test_...`"
+        tries.last = "the reply held no test"
+        return "again"
+    swallowed = swallowed_call(text)
+    if swallowed:
+        # not run: asked for once more with the reason, and a second such test ends the tries
+        tries.last = swallowed
+        if issue.get("swallowed"):
+            return "stop"
+        issue["swallowed"] = True
+        tries.detail = swallowed
+        return "again"
+    issue["tests"] = int(issue.get("tests") or 0) + 1
+    path = test_path(issue)
+    full = env.root / path
+    try:
+        full.parent.mkdir(parents=True, exist_ok=True)
+        full.write_text(text, encoding="utf-8")
+    except OSError as e:
+        env.log.warning("[code_review] could not write the test for %s: %r", issue["id"], e)
+        return "stop"
+    first = (await env.run_tests([path])).get(path) or TestRun("error", "not run")
+    if first.status == "pass":
+        tries.passed = tries.ran = True
+        return "passes"
+    if first.status == "fail":
+        tries.ran = True
+        second = (await env.run_tests([path])).get(path) or TestRun("error", "not run")
+        if second.status == "fail":
+            why = await _study_failure(env, issue, path, text)
+            if why.kind == NO_STUDY_CALL:
+                # the assertion failed on the test's own input, before the study returned anything: no proof. Asked for
+                # once more with the reason, and a second such test ends the tries
+                tries.last = why.why
+                if issue.get("no_study_call"):
+                    return "stop"
+                issue["no_study_call"] = True
+                tries.detail = (why.why + ". Call the study's code and assert on the values it returns (what you assert on "
+                                "must come from a call into the code)")
+                return "again"
+            # Only a test's own assertion about values shows a fault; what failed is kept, for the gate after the run.
+            issue.update(demonstrated=True, test=path, failure=first.detail[:300], failure_kind=_issues.ASSERTION,
+                         assertion=first.line[:200], assertion_at=first.at,
+                         shown_by=(env.other if who == "other" else env.code_model) or who, shown_by_role=who)
+            if why.kind == NAME_NOT_GIVEN:
+                # it looks for an output the study does not give: the gate places it as a part not done (core/shown_reach.py)
+                issue["absent_output"] = why.names[:8]
+            else:
+                issue.pop("absent_output", None)
+            env.save()
+            return "shown"
+        tries.detail = "the test did not fail on a second run, so it is not deterministic: fix the seeds and make it assert one thing"
+        tries.last = tries.detail
+        return "again"
+    # An error shows nothing, wherever it was raised: a test that calls the code on made-up data (a stub, a fixture)
+    # and crashes inside it is a fact about the test, never about the study's run. Where it was raised is kept in
+    # ``errors``; the test is not kept and another is asked for, within the bound.
+    tries.errored += 1
+    issue["errors"] = [*(issue.get("errors") or [])[-2:],
+                       {"test": path, "kind": first.kind, "place": first.place, "at": first.at,
+                        "detail": first.detail[:300]}]
+    tries.detail = _error_problem(first.detail)
+    tries.last = first.detail
+    return "again"
+
+
+async def _ask_test(env: Env, issue: dict[str, Any], prompt: str, who: str, kind: str) -> str:
+    try:
+        return await _ask(env, prompt, who, "test")
+    except NotAsked as e:
+        # no answer: nothing is shown either way, the request is given back and the finding stays as it was
+        # (raised again: a caller must not read it as "not demonstrated")
+        issue["not_asked"] = {"kind": kind, "why": str(e)[:300]}
+        env.save()
+        raise
+
+
 async def demonstrate(env: Env, issue: dict[str, Any], rel: str) -> bool:
     """Ask for a test that fails on the current code because of the finding, and run it. ``True`` when it fails by an
-    assertion on two runs (the issue is demonstrated and the test kept); otherwise the issue is ``not demonstrated``."""
-    detail = ""
-    last = "no usable test could be made"
-    errored = 0  # tests that ran and errored
-    ran = False  # a test that ran to a pass or a failing assertion
-    while spend(env, issue, "test"):
-        prompt = _test_prompt(env, issue, rel, detail)
-        try:
-            reply = await _ask(env, prompt, "code", "test")
-        except NotAsked as e:
-            # no answer: nothing is shown either way, the request is given back and the finding stays as it was
-            # (raised again: a caller must not read it as "not demonstrated")
-            issue["not_asked"] = {"kind": "test", "why": str(e)[:300]}
-            env.save()
-            raise
-        text = reply_test(reply)
-        if not text:
-            detail = "the reply held no Python test: answer with one fenced block that defines a function `test_...`"
-            last = "the reply held no test"
-            continue
-        swallowed = swallowed_call(text)
-        if swallowed:
-            # not run: asked for once more with the reason, and a second such test ends the tries
-            last = swallowed
-            if issue.get("swallowed"):
-                break
-            issue["swallowed"] = True
-            detail = swallowed
-            continue
-        issue["tests"] = int(issue.get("tests") or 0) + 1
-        path = test_path(issue)
-        full = env.root / path
-        try:
-            full.parent.mkdir(parents=True, exist_ok=True)
-            full.write_text(text, encoding="utf-8")
-        except OSError as e:
-            env.log.warning("[code_review] could not write the test for %s: %r", issue["id"], e)
+    assertion on two runs (the issue is demonstrated and the test kept, with the model that wrote it); otherwise the issue is
+    ``not demonstrated``. When the code model's tries end without showing it, the other model configured for review is asked
+    ONCE, with the same request and the same rules (none when there is no other model: ``env.other`` is empty when it is the
+    code model); a small model's test that passes, errors or is refused is not proof that the finding is false."""
+    from . import code_review as _review
+
+    tries = _Tries()
+    version = _review.version(env.code)
+    # a resume goes on with the other model when the code model's tries on this version of the code are over: asked again
+    # it could show the finding after a test of its own that passed
+    while issue.get("code_tries_over") != version and spend(env, issue, "test"):
+        reply = await _ask_test(env, issue, _test_prompt(env, issue, rel, tries.detail), "code", "test")
+        verdict = await _judge_reply(env, issue, rel, reply, tries, "code")
+        if verdict == "shown":
+            return True
+        if verdict in ("passes", "stop"):
             break
-        first = (await env.run_tests([path])).get(path) or TestRun("error", "not run")
-        if first.status == "pass":
-            issue.update(demonstrated=False, outcome=_issues.NOT_DEMONSTRATED, errored_only=False,
-                         reason="the test written for this finding passes on the current code")
-            env.save()
-            return False
-        if first.status == "fail":
-            ran = True
-            second = (await env.run_tests([path])).get(path) or TestRun("error", "not run")
-            if second.status == "fail":
-                why = await _study_failure(env, issue, path, text)
-                if why.kind == NO_STUDY_CALL:
-                    # the assertion failed on the test's own input, before the study returned anything: no proof. Asked for
-                    # once more with the reason, and a second such test ends the tries
-                    last = why.why
-                    if issue.get("no_study_call"):
-                        break
-                    issue["no_study_call"] = True
-                    detail = (why.why + ". Call the study's code and assert on the values it returns (what you assert on "
-                              "must come from a call into the code)")
-                    continue
-                # Only a test's own assertion about values shows a fault; what failed is kept, for the gate after the run.
-                issue.update(demonstrated=True, test=path, failure=first.detail[:300], failure_kind=_issues.ASSERTION,
-                             assertion=first.line[:200], assertion_at=first.at)
-                if why.kind == NAME_NOT_GIVEN:
-                    # it looks for an output the study does not give: the gate places it as a part not done (core/shown_reach.py)
-                    issue["absent_output"] = why.names[:8]
-                else:
-                    issue.pop("absent_output", None)
-                env.save()
-                return True
-            detail = "the test did not fail on a second run, so it is not deterministic: fix the seeds and make it assert one thing"
-            last = detail
-            continue
-        # An error shows nothing, wherever it was raised: a test that calls the code on made-up data (a stub, a fixture)
-        # and crashes inside it is a fact about the test, never about the study's run. Where it was raised is kept in
-        # ``errors``; the test is not kept and another is asked for, within the bound.
-        errored += 1
-        issue["errors"] = [*(issue.get("errors") or [])[-2:],
-                           {"test": path, "kind": first.kind, "place": first.place, "at": first.at,
-                            "detail": first.detail[:300]}]
-        detail = _error_problem(first.detail)
-        last = first.detail
+    issue["code_tries_over"] = version
+    env.save()
+    if env.other and spend(env, issue, "other_test"):
+        reply = await _ask_test(env, issue, _test_prompt(env, issue, rel, ""), "other", "other_test")
+        second = _Tries()
+        verdict = await _judge_reply(env, issue, rel, reply, second, "other")
+        if verdict == "shown":
+            return True
+        issue["other_test"] = {"model": env.other, "outcome": "passes on the current code" if second.passed else second.last[:200]}
+        # what both models' tests amounted to is what the record says (a test of the other model that ran is a test that ran)
+        tries.errored += second.errored
+        tries.ran = tries.ran or second.ran
+        tries.passed = tries.passed or second.passed
     # ``errored_only``: every test that ran errored (none passed, none failed by an assertion): nothing was shown either way.
-    issue.update(demonstrated=False, outcome=_issues.NOT_DEMONSTRATED, errored_only=bool(errored) and not ran,
-                 reason=f"no test showed it ({last[:160]})")
+    issue.update(demonstrated=False, outcome=_issues.NOT_DEMONSTRATED, errored_only=bool(tries.errored) and not tries.ran,
+                 reason=("the test written for this finding passes on the current code" if tries.passed
+                         else f"no test showed it ({tries.last[:160]})"))
     env.save()
     return False
 
