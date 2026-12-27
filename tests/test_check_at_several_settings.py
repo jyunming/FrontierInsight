@@ -22,8 +22,8 @@ from typing import Any
 
 import pytest
 
-from core import accepted_checks, code_layout, degenerate_results, engine_base, improve_speed, oracle_check, oracle_forms
-from core import oracle_review, oracle_triage, order_match, paper_facts, reference_values, trial_runner
+from core import accepted_checks, code_layout, degenerate_results, engine_base, hidden_check, improve_speed, oracle_check
+from core import oracle_forms, oracle_review, oracle_triage, order_match, paper_facts, reference_values, trial_runner
 from core import optimise_search as search
 from core.execution import SharedInterpreterExecutor
 
@@ -427,3 +427,30 @@ def test_the_plan_and_the_writers_of_the_code_are_told() -> None:
     # A real plan added the settings of its checks to the study's own grid, which then ran them all.
     assert "never add a parameter or a value to it for the sake of a check" in engine_base._PLAN_DIRECTIVE
     assert "one call for each value" in oracle_check.CHECK_READS_RULE
+
+
+def test_a_setting_that_another_check_names_among_several_is_not_a_hidden_one() -> None:
+    whole = _check({"load": [1, 5]}, name="at both loads")
+    protocol = {"grid": {"load": [1, 5]}, "oracles": [whole, _check({"load": 1})]}
+    got, why = hidden_check.derive(protocol["oracles"][1], protocol, random.Random(0))
+    assert got is None, (got, why)  # load 5 is where the first check runs: no setting is left that no check has shown
+
+
+@pytest.mark.parametrize("grid, first, second", [
+    ({"load": [1, 5], "mass": [1, 2]}, {"load": [1, 5], "mass": 2}, {"load": "every", "mass": 1}),  # moved, it is a list too
+    ({"load": [1, 5], "mass": [7]}, {"load": [1, 5], "mass": 7}, {"load": 1}),  # a setting of one value, left out
+])
+def test_a_hidden_setting_is_compared_by_the_runs_it_makes_not_by_how_a_case_is_written(grid: Any, first: Any, second: Any) -> None:
+    protocol = {"grid": grid, "oracles": [_check(first, name="first"), _check(second)]}
+    got, why = hidden_check.derive(protocol["oracles"][1], protocol, random.Random(0))
+    assert got is None, (got, why)
+    # Known positive: without the first check the same setting is new.
+    assert hidden_check.derive(protocol["oracles"][1], {"grid": grid, "oracles": protocol["oracles"][1:]}, random.Random(0))[0]
+
+
+def test_values_that_are_objects_are_listed_like_any_other() -> None:
+    fine, coarse = {"steps": 100}, {"steps": 10}
+    protocol = {"grid": {"solver": [coarse, fine]}}
+    assert oracle_check.settings_of(_check({"solver": [coarse, fine]}), protocol) == [{"solver": coarse}, {"solver": fine}]
+    finer = {"steps": 1000}  # one the study does not run
+    assert oracle_check.settings_of(_check({"solver": [coarse, finer]}), protocol) == [{"solver": coarse}, {"solver": finer}]

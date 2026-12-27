@@ -202,12 +202,16 @@ def says_every(given: Any) -> bool:
 
 def _lists_values(given: Any, values: list[Any]) -> bool:
     """Whether ``given`` is a list of values of a setting that runs ``values``, and not one value that is itself a list."""
-    if not isinstance(given, (list, tuple)) or not given or any(isinstance(g, dict) for g in given):
+    if not isinstance(given, (list, tuple)) or not given:
         return False
     if all(any(_is_value(g, v) for v in values) for g in given):
         return True
-    lists = {isinstance(x, (list, tuple)) for x in values}
-    return len(lists) == 1 and lists == {isinstance(g, (list, tuple)) for g in given}
+    forms = {_form(x) for x in values}
+    return len(forms) == 1 and forms == {_form(g) for g in given}
+
+
+def _form(value: Any) -> str:
+    return "list" if isinstance(value, (list, tuple)) else "mapping" if isinstance(value, dict) else "one value"
 
 
 def several_values(oracle: dict[str, Any], protocol: Any) -> dict[str, list[Any]]:
