@@ -2337,8 +2337,10 @@ class RunChecksMixin:
         """What is left of the commission's ``limits.hours`` for the whole study, or ``None`` (no commission, no hours, no
         start in the traces). The hours cover everything the study does, the analysis and the paper too. Used is the time
         each step of the chain ran: an earlier step from its first ``quest_started`` to its receipt (without one, to its
-        trace's last event), this folder's from its first start to now. The wait between two steps is not the study's: a
-        compute step run again hours after its design step had one second left of twelve hours. With an earlier step whose
+        trace's last event), this folder's from its first start to now, less the time no process ran it
+        (:func:`core.run_marker.stopped_s`). The wait between two steps, or between a stop and going on, is not the
+        study's: a compute step run again hours after its design step, and one gone on with three hours after it was
+        stopped, had one second left of twelve hours. With an earlier step whose
         trace cannot be read (its events are not given at all), all the time since the first start known counts, and the
         start in the name FI gives the folder this step runs after is one, so its hours are not taken as unused."""
         if not getattr(self.config, "commission", None):  # type: ignore[attr-defined]
@@ -2347,6 +2349,7 @@ class RunChecksMixin:
 
         from . import commission as _commission
         from . import rerun_from as _rerun_from
+        from . import run_marker as _run_marker
 
         try:
             limits = self._commission_data().get("limits")  # type: ignore[attr-defined]
@@ -2377,7 +2380,7 @@ class RunChecksMixin:
             return None
         if not starts:
             return None
-        now = time.time()
+        now = time.time() - _run_marker.stopped_s(self.quest_root)  # type: ignore[attr-defined]
         used = (max(0.0, now - min(starts.values())) if unread else
                 sum(max(0.0, (receipts.get(trace, ends[trace]) if trace else now) - at) for trace, at in starts.items()))
         return float(hours) * 3600.0 - used

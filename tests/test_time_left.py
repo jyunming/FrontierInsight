@@ -300,6 +300,35 @@ def test_the_wait_between_two_steps_does_not_use_the_commission_s_hours(monkeypa
     assert left is not None and 12 * 3600.0 - 41501.0 - 5.0 <= left <= 12 * 3600.0 - 41500.0 + 1.01
 
 
+def test_the_time_no_process_ran_the_study_does_not_use_the_commission_s_hours(tmp_path: Path) -> None:
+    """A study stopped from outside and gone on with three hours later: its run had one second left, so its last script was
+    cut off and it ended with no result. The list of its sessions says when it ran."""
+    import json
+
+    from core import run_marker
+
+    now = time.time()
+    eng = _commissioned(90000.0, "compute", 100.0, hours=12, study_spent_s=20000.0)
+    eng.quest_root = tmp_path
+    eng.config.step.after = ""
+    all_of_it = RunChecksMixin._study_left_s(eng)  # type: ignore[arg-type]
+    (tmp_path / ".fi").mkdir()
+
+    def line(event: str, ago_s: float, **more: Any) -> str:
+        return json.dumps({"at": run_marker._clock(now - ago_s), "event": event, "pid": 1, **more})
+
+    # 1000 s of a wait after a clean end, then a session stopped from outside and found 10000 s after its last sign of life
+    lines = [line("started", 20000.0), line("ended", 15000.0, how="finished"), line("started", 14000.0),
+             line("found_stopped", 100.0, seen_at=now - 10100.0), line("started", 100.0)]
+    (tmp_path / run_marker.HISTORY).write_text("\n".join(lines) + "\n", encoding="utf-8")
+    assert run_marker.stopped_s(tmp_path) == pytest.approx(11000.0, abs=3.0)
+    left = RunChecksMixin._study_left_s(eng)  # type: ignore[arg-type]
+    assert left == pytest.approx(all_of_it + 11000.0, abs=10.0) and left == pytest.approx(12 * 3600.0 - 9000.0, abs=10.0)
+    # a line that cannot be read gives nothing away: the time around it counts as run
+    (tmp_path / run_marker.HISTORY).write_text("\n".join([lines[0], "{broken", *lines[2:]]), encoding="utf-8")
+    assert run_marker.stopped_s(tmp_path) == pytest.approx(10000.0, abs=3.0)
+
+
 def test_without_a_commission_s_hours_or_a_recorded_start_the_limit_is_as_before() -> None:
     no_commission = _commissioned(1000.0, "compute", 300.0, hours=1, study_spent_s=3500.0, commission=None)
     assert 695.0 <= RunChecksMixin._time_left_s(no_commission) <= 700.0  # type: ignore[arg-type]
