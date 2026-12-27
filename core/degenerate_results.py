@@ -453,10 +453,13 @@ def _runs_on_fixed_inputs(oracle: dict[str, Any], protocol: dict[str, Any] | Non
     above 0 (``nsr = 0`` beside 0.01 to 0.2) is that axis switched off, the noise-free end of the study itself, and the
     estimate it measures there is still computed by the study's own pipeline (``ea_est``); it is not told apart from a
     setting."""
-    case = oracle.get("case")
     p = protocol if isinstance(protocol, dict) else {}
-    if not isinstance(case, dict):
+    if not isinstance(oracle.get("case"), dict):
         return False
+    from . import oracle_check as _oracle
+
+    # The settings of a check at several differ only in values the study runs, so the first answers for all of them.
+    case = (_oracle.settings_of(oracle, p) or [oracle["case"]])[0]
     constants = p.get("constants")
     if any(k in case and not isinstance(v, (dict, list, tuple)) and not _same_value(case[k], v) and not _is_off(case[k])
            for k, v in (constants.items() if isinstance(constants, dict) else ())):

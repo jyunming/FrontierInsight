@@ -123,15 +123,15 @@ def guards(protocol: dict[str, Any], oracles: list[dict[str, Any]], countable: l
     expected = [v for v in (_num(x) for x in [*(o.get("expected") for o in oracles),
                                               *(c.get("target") for c in countable if c.get("direction") == "target")])
                 if v is not None]
-    cases = [case for case in (_oracle.case_of(o) for o in oracles) if case]
     measures: set[str] = set(trial_names)
-    for case in cases:
-        measures |= measure_keys(case[1])
     settings: dict[str, list[Any]] = {}
-    for case in cases:
-        for key, value in case[0].items():
-            if isinstance(value, (int, float, str)) and not isinstance(value, bool):
-                settings.setdefault(str(key), []).append(value)
+    for oracle in oracles:
+        if (own := _oracle.case_of(oracle)) is not None:
+            measures |= measure_keys(own[1])
+        for case in _oracle.settings_of(oracle, protocol):
+            for key, value in case.items():
+                if isinstance(value, (int, float, str)) and not isinstance(value, bool):
+                    settings.setdefault(str(key), []).append(value)
     return expected, measures, settings
 
 

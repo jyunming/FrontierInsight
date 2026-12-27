@@ -112,6 +112,10 @@ def prompt_parts(protocol: dict[str, Any] | None) -> tuple[str, str, bool]:
     return model_text, text, partial
 
 
+def _plain(value: Any) -> bool:
+    return isinstance(value, (int, float, str)) and not isinstance(value, bool)
+
+
 def _add_item(item: Any, declared: set[str]) -> dict[str, Any] | None:
     """A proposed check with only the keys a plan's check has, text bounded and numbers numbers; ``None`` for one
     with no name or the name of a check the plan already has."""
@@ -136,7 +140,7 @@ def _add_item(item: Any, declared: set[str]) -> dict[str, Any] | None:
         elif key == "case":
             if isinstance(value, dict):
                 out[key] = {" ".join(str(k).replace("`", "'").split())[:60]: v for k, v in list(value.items())[:10]
-                            if isinstance(v, (int, float, str)) and not isinstance(v, bool)}
+                            if _plain(v) or (isinstance(v, list) and v and all(_plain(x) for x in v))}
         else:
             out[key] = _text(value, 400)
     out["name"] = name

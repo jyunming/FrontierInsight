@@ -286,20 +286,22 @@ def cross_check(protocol: dict[str, Any] | None, metric: dict[str, Any],
             why_not.append(f"the check {oname!r} measures `{o.get('measure')}`, not the value itself")
             continue
         raw_case = o.get("case")
-        case: dict[str, Any] = dict(raw_case) if isinstance(raw_case, dict) else {}
-        if not applies(ref, case, held_values(protocol)):
-            why_not.append(f"the check {oname!r} runs at a setting the reference does not cover")
-            continue
-        value, why = value_at(ref, case, given)
         expected, limit, _mode = _oracle.limit_of(o)
-        if value is None or expected is None or limit is None:
-            why_not.append(f"the check {oname!r} cannot be compared ({why or 'it has no numeric expected value and tolerance'})")
-            continue
-        if abs(value - expected) > limit:
-            return {"state": "disagrees", "check": oname,
-                    "why": (f"at the case of the check {oname!r} ({_case_words(case)}) the formula gives {_fmt(value)}, "
-                            f"where the check expects {_fmt(expected)} within {_fmt(limit)}")}
-        agreed.append(oname)
+        # Every setting the check is measured at: one, unless its case gives a varied setting several values.
+        for case in _oracle.settings_of(o, protocol) or [dict(raw_case) if isinstance(raw_case, dict) else {}]:
+            if not applies(ref, case, held_values(protocol)):
+                why_not.append(f"the check {oname!r} runs at a setting the reference does not cover")
+                break
+            value, why = value_at(ref, case, given)
+            if value is None or expected is None or limit is None:
+                why_not.append(f"the check {oname!r} cannot be compared ({why or 'it has no numeric expected value and tolerance'})")
+                break
+            if abs(value - expected) > limit:
+                return {"state": "disagrees", "check": oname,
+                        "why": (f"at the case of the check {oname!r} ({_case_words(case)}) the formula gives {_fmt(value)}, "
+                                f"where the check expects {_fmt(expected)} within {_fmt(limit)}")}
+        else:
+            agreed.append(oname)
     if agreed:
         confirmed = [n for n in agreed if passed is None or n.lower() in passed]
         if confirmed:

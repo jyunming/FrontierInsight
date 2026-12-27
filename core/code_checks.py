@@ -321,7 +321,7 @@ async def known_answer_values(quest_root: Path, protocol: dict[str, Any] | None,
     "undecided"}}``, for a caller that compares two versions of the code (the repair of a reader's finding). ``None`` when
     they cannot be run (no trial contract, no check with numbers to judge by). Nothing in the quest's own records changes."""
     simulate = quest_root / "code" / _split_run.SIMULATE_NAME
-    oracles = _oracle.computable([o for o in _oracle.declared(protocol) if _oracle.limit_of(o)[1] is not None])[0]
+    oracles = _oracle.computable([o for o in _oracle.declared(protocol) if _oracle.limit_of(o)[1] is not None], protocol)[0]
     if not oracles or not simulate.is_file() or not _trials.entries(simulate) & {"run_trial", "run_cell"}:
         return None
     protocol = protocol if isinstance(protocol, dict) else {}
@@ -367,7 +367,7 @@ async def _oracle_verdict(quest_root: Path, protocol: dict[str, Any] | None, *, 
     simulate = quest_root / "code" / _split_run.SIMULATE_NAME
     # A check whose number FI cannot compute from the plan's own measure is the plan's to fix: not run, never a failure of
     # the code (it is named in the details).
-    oracles, not_computed = _oracle.computable(_oracle.declared(protocol))
+    oracles, not_computed = _oracle.computable(_oracle.declared(protocol), protocol)
     # A check with no number to judge by is set aside and the others are judged (one such check never silences the rest;
     # the gate, which runs first, has asked the plan for its own such checks): named in the details.
     oracles, no_numbers = _oracle.judgeable(oracles)

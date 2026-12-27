@@ -459,7 +459,8 @@ def _check_lines(c: dict[str, Any], *, markdown: bool) -> list[str]:
     if c.get("expected_text"):
         rows.append(f"Expected: {c['expected_text']} — from: {c.get('reference') or 'the check does not say'}")
     if c.get("measured_text"):
-        rows.append(f"Measured: {c['measured_text']} — by {c.get('measured_by_text')}")
+        rows.append(f"Measured: {c['measured_text']}" + (f" ({c['settings_text']})" if c.get("settings_text") else "")
+                    + f" — by {c.get('measured_by_text')}")
     elif c.get("reported"):
         rows.append(f"Measured: {c['reported']}, which is not a finite number, so it cannot be compared")
     elif c.get("status") == "not_measured":
