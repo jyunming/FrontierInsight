@@ -97,19 +97,21 @@ def order_lines(orders: list[dict[str, Any]]) -> str:
         f"expected {kv['value']:g}; tolerance {kv['tolerance']:g}; why {_short(kv.get('passage'))}" for i, kv in enumerate(orders))
 
 
-def settings_of(protocol: Any, own: list[dict[str, Any]]) -> set[str]:
-    """The names of the settings the study knows: those its grid, its runs, its constants and numerical settings name, and
-    those the cases of the plan's own checks name."""
-    known: set[str] = set()
+def settings_of(protocol: Any, own: list[dict[str, Any]]) -> dict[str, str]:
+    """The settings the study knows: those its grid, its runs, its constants and numerical settings name, and those the cases
+    of the plan's own checks name; each with the values the study runs it at, as the plan writes them, when it varies it
+    between its runs (an order for several settings names them by these values)."""
+    known: dict[str, str] = {}
     if isinstance(protocol, dict):
         for part in ("grid", "in_each_run", "constants", "numerical_settings"):
             value = protocol.get(part)
             if isinstance(value, dict):
-                known |= {str(k) for k in value}
+                known.update({str(k): "" for k in value})
     for o in own:
         if isinstance(o.get("case"), dict):
-            known |= {str(k) for k in o["case"]}
-    return known
+            known.update({str(k): "" for k in o["case"] if str(k) not in known})
+    varied = _oracle.study_settings(protocol)[1]
+    return {k: json.dumps(varied[k], default=str, ensure_ascii=False) if k in varied else "" for k in sorted(known)}
 
 
 def _measure_problem(case: dict[str, Any], measure: Any) -> str:
@@ -228,11 +230,12 @@ def notes(record: dict[str, dict[str, Any]]) -> list[str]:
 
 
 def prompt(template: Any, protocol: dict[str, Any], orders: list[dict[str, Any]], own: list[dict[str, Any]],
-           settings: set[str], refused: dict[str, dict[str, Any]] | None = None) -> str:
+           settings: dict[str, str], refused: dict[str, dict[str, Any]] | None = None) -> str:
     """``refused``: the record of the answer before, when these orders are asked again for what FI could not use of it."""
     again = "".join(f"- {order_id(i)}: {refused[kv['name']]['why']}\n" for i, kv in enumerate(orders)) if refused else ""
     return template.substitute(own=own_lines(own), orders=order_lines(orders), language=_forms.LANGUAGE,
-                               settings=", ".join(sorted(settings)) or "(none named)",
+                               settings="; ".join(f"{k} (the study runs {v})" if v else k for k, v in settings.items())
+                               or "(none named)",
                                again_block=f"\nYou answered these before, and FI could not use the answer:\n{again}" if again else "")
 
 

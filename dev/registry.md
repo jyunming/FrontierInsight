@@ -73,12 +73,15 @@ same PR that adds, splits or renames one.
   `trial_runner.unused_settings`, says so in its problem);
   `settings_of(oracle, protocol)`: the settings a check is measured at, one for almost every check, and each of the study's
   own matching settings when its case gives a setting the study varies a list of its values or `"every"` (`several_values`;
+  `values_not_run`: listed values outside the study, measured too and asked about once;
   `settings_problem`: a case FI cannot place, which `computable(oracles, protocol)` leaves out as the plan's to fix; none of
   it for a search). Every reader that runs a check or works a number out of its case takes the settings from there
   (`trial_runner.measure_oracles`, `code_layout`'s test file, `second_impl`, `improve_speed`, `reference_values`,
   `degenerate_results`); `trial_runner._one_of_settings` makes them one check, the setting farthest from the expected value,
-  met only when every one was measured and met, with `settings` (`count`, `measured`, `met`, `at`) on its record, which
-  `how_measured` / `settings_words` / `measured_case` read
+  met only when every one was measured and met, with `settings` (`count`, `measured`, `met`, `at`, and `unread`: settings the
+  code never asked for) on its record, which `how_measured` / `settings_words` / `measured_case` read; settings there was no
+  time for leave it not decided (`mc.read_as: "settings"`), and `rejudge_on_delivered` judges all its settings again on the
+  delivered trials; `own_value_words`: a check measured at the code's own value of a varied setting
   and the note that carries the engine's verdicts to
   `analyze` (`analysis_note`). `judgeable` sets aside the checks that fix no number to judge by (`no_numbers` in the
   gate's record), so `Engine._oracle_gate`, `code_checks._oracle_verdict` and `accepted_checks.offer` judge every other

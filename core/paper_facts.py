@@ -707,8 +707,8 @@ def known_answer_items(root: Path) -> list[tuple[str, str, str]]:
             said = (f"{lead} could not be judged: the simulation and the plan's own working of the known value disagree, and "
                     "neither is confirmed")
         elif e.get("undecided"):
-            kinds.append("could not be decided with the trials the study ran")
-            said = f"{lead} could not be decided with the trials the study ran ({gave})"
+            kinds.append("could not be decided with the runs the study made")
+            said = f"{lead} could not be decided with the runs the study made ({gave})"
         elif e.get("source_construction") and e.get("measured") is not None:
             # FI's check of its own computation of a commission's limit at the source's construction (known_values.py)
             kinds.append("did not pass")
@@ -1756,7 +1756,7 @@ def checks_sentences(quest_root: Path | str) -> list[str]:
         check = checks.get(str(j.get("name"))) or {}
         how = str(check.get("computed_as") or "").strip()
         got = (f"{how} = {_check_number(value)}" if how else _check_number(value)) + (
-            f" ({said})" if (said := _oracle.settings_words(j)) else "")
+            f" ({said})" if (said := _oracle.settings_words(j) or _oracle.own_value_words(j)) else "")
         against = f"{_check_number(expected)}" + (f" ± {_check_number(limit)}" if limit is not None else "")
         returned = check.get("returned") if isinstance(check.get("returned"), dict) else {}
         named = [k for k in returned if how and re.search(rf"(?<![\w.]){re.escape(str(k))}(?![\w(])", how)]
@@ -1940,8 +1940,10 @@ def checks_table(quest_root: Path | str) -> str:
         return _check_verdict(j) if kv is None else _ordered_verdict(kv, j)
 
     def at(j: dict[str, Any]) -> str:
-        n = int((j.get("settings") or {}).get("count") or 0)
-        return f" (at {_plural(str(n), 'setting')}, the farthest shown)" if n else ""
+        s = j.get("settings") or {}
+        n, got = int(s.get("count") or 0), int(s.get("measured") or 0)
+        return (f" (at {_plural(str(n), 'setting')}, the farthest shown)" if n and got == n else
+                f" (at {got} of its {_plural(str(n), 'setting')})" if n else "")
 
     lines = [f"| {cell(str(j['name']) + at(j))} | {_table_number(j.get('value'))} | {_table_number(j.get('expected'))} | "
              f"{_table_number(j['limit']) if j.get('limit') is not None else 'exact'} | {outcome(j)} |" for j in judged]

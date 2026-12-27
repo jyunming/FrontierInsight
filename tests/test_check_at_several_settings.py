@@ -12,15 +12,18 @@ from __future__ import annotations
 import asyncio
 import json
 import random
+import string
 import subprocess
 import sys
+import time
+import types
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from core import accepted_checks, code_layout, degenerate_results, improve_speed, oracle_check, oracle_forms, oracle_review
-from core import paper_facts, reference_values, trial_runner
+from core import accepted_checks, code_layout, degenerate_results, engine_base, improve_speed, oracle_check, oracle_forms
+from core import oracle_review, oracle_triage, order_match, paper_facts, reference_values, trial_runner
 from core import optimise_search as search
 from core.execution import SharedInterpreterExecutor
 
@@ -87,9 +90,68 @@ def test_a_setting_that_cannot_run_leaves_the_check_without_a_number(tmp_path: P
 
 def test_settings_there_was_no_time_for_leave_the_check_open_and_ask_for_more_time(tmp_path: Path) -> None:
     protocol = {"grid": {**GRID, "mixer": ["paddle", "slow", "ribbon"]}}
-    _got, problems, judged = _measure(tmp_path, [_check({"mixer": "every"})], protocol, timeout_s=8)
-    assert judged[0]["passed_by_engine"] is None
+    unrun: dict[str, str] = {}
+    check = _check({"mixer": "every"})
+    got, problems, judged = _measure(tmp_path, [check], protocol, timeout_s=8, unrun=unrun)
+    assert judged[0]["passed_by_engine"] is None and judged[0]["undecided"] is True and not unrun
     assert any("ran out of time" in p for p in problems)  # what the gate reads to run the checks once more with twice the time
+    # It says nothing against the code: the look at a failing check sets it aside, as one its trials did not decide.
+    text = oracle_triage.trials_entry(check, judged[0])["cause"]["text"]
+    said = oracle_check.problems([check], {"checks": got, "engine_measured": True}, 0)[0]
+    n = judged[0]["settings"]["measured"]
+    assert 1 <= n < 3 and f"FI had time for {n} of the 3 settings" in text and "was not decided" in said and " on ." not in text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("lost, repairs", [("0.0", False), ("0.25", True)])
+async def test_the_gate_asks_no_repair_for_a_right_code_that_is_slow(tmp_path: Path, lost: str, repairs: bool) -> None:
+    """One mixer takes longer than the gate allows, at twice the time too. A code right at the others is not sent to a repair
+    and the check goes on not decided; a code wrong at one of the others is repaired."""
+    from core.engine import Engine
+    from tests import test_known_answer_self_checks as gates
+
+    engine = Engine(gates._config(tmp_path))
+    engine.config = engine.config.model_copy(update={"execution": engine.config.execution.model_copy(update={"timeout_s": 5})})
+    model = gates._Model(recompute={"expected": 0, "how": "mass is conserved"})
+    engine._client = model
+    code = SIMULATION.replace("time.sleep(30)", "time.sleep(200)").replace("0.01 * (mixer == \"ribbon\")", lost)
+    grid = {"mixer": ["paddle", "slow"], "load": [1, 5], "dt": [0.1]}
+    write = gates._write_plan
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(gates, "_write_plan", lambda e, oracles: write(e, oracles, grid))
+        await gates._gate(engine, [_check({"mixer": "every", "load": 1})], code)
+    record = gates._record(engine)
+    judged = record["attempts"][-1]["judged"][0]
+    assert bool(model.repairs) is repairs, record["attempts"]
+    if not repairs:
+        assert judged["undecided"] is True and record["went_on"][0]["undecided"] is True and record["status"] != "ok"
+        assert "FI had time for 1 of the 2 settings" in record["went_on"][0]["undecided_words"]
+
+
+def test_a_wrong_setting_fails_the_check_whatever_there_was_no_time_for(tmp_path: Path) -> None:
+    protocol = {"grid": {**GRID, "mixer": ["drum", "slow"]}}
+    _got, _problems, judged = _measure(tmp_path, [_check({"mixer": "every", "load": 5})], protocol, timeout_s=8)
+    assert judged[0]["passed_by_engine"] is False and judged[0]["value"] == 0.25
+
+
+def test_the_time_other_checks_hold_the_processes_is_not_the_checks_own(tmp_path: Path, monkeypatch: Any) -> None:
+    """Three checks at the same three settings, 3 s a run on a made-up clock, 10 s for each check: each needs 9 s of its own at
+    the most, and waits for the others. One that needs more than its own 10 s still runs out."""
+    now = [0.0]
+
+    async def run(*_a: Any, timeout_s: int, **_kw: Any) -> tuple[dict[str, Any] | None, str]:
+        end = now[0] + min(cost, timeout_s)
+        await asyncio.sleep(0.05)  # the runs beside it start on the same clock
+        now[0] = max(now[0], end)
+        return ({"lost": 0.0}, "") if timeout_s >= cost else (None, trial_runner.TimeLimit("run_cell() ran out of time"))
+
+    monkeypatch.setattr(trial_runner, "time", types.SimpleNamespace(**{**vars(time), "monotonic": lambda: now[0]}))
+    monkeypatch.setattr(trial_runner, "run_case", run)
+    checks = [_check({"mixer": "every"}, name=n) for n in "abc"]
+    for cost, met in ((3, True), (6, None)):
+        now[0] = 0.0
+        _got, problems, judged = _measure(tmp_path, checks, timeout_s=10, at_once=2)
+        assert [j["passed_by_engine"] for j in judged] == [met] * 3, problems
 
 
 def test_a_code_that_never_reads_the_setting_was_measured_at_one_setting_only(tmp_path: Path) -> None:
@@ -97,7 +159,98 @@ def test_a_code_that_never_reads_the_setting_was_measured_at_one_setting_only(tm
     check = _check({"mixer": "every"})
     _got, problems, judged = _measure(tmp_path, [check], code=code)
     assert judged[0]["passed_by_engine"] is None
-    assert any("not measured at its 3 settings" in p and "'mixer'" in p for p in problems)
+    assert any("measured at 1 of its 3 settings only" in p and "'mixer'" in p for p in problems)
+    assert judged[0]["settings"] == {"count": 3, "measured": 1, "met": 1, "at": {"mixer": "paddle"}, "unread": ["mixer"]}
+
+
+def test_a_code_that_asks_for_the_setting_under_another_name_did_not_use_it(tmp_path: Path) -> None:
+    code = 'def run_cell(cell):\n    m = cell.get("mixer_type", "paddle")\n    return {"lost": 0.25 if m == "drum" else 0.0}\n'
+    _got, problems, judged = _measure(tmp_path, [_check({"mixer": "every"})], {"grid": {"mixer": GRID["mixer"]}}, code=code)
+    assert judged[0]["passed_by_engine"] is None and any("never used 'mixer'" in p for p in problems)
+
+
+def test_a_code_that_asks_for_nothing_and_returns_one_answer_was_measured_once(tmp_path: Path) -> None:
+    _got, problems, judged = _measure(tmp_path, [_check({"mixer": "every"})], code='def run_cell(cell):\n    return {"lost": 0.0}\n')
+    assert judged[0]["passed_by_engine"] is None and judged[0]["settings"]["measured"] == 1
+    assert any("never used 'mixer'" in p for p in problems) and "asked_nothing" not in _got[0]
+
+
+def test_a_setting_the_number_does_not_need_is_measured_in_whole_runs(tmp_path: Path) -> None:
+    """A code told what the check reads skips the part that needs the load. Told nothing, it asks for the load, and the check
+    is judged on those runs: met when they are right, not met when the study's own way gives another number at one of them."""
+    code = """
+import json, os
+
+def run_cell(cell):
+    wanted = json.loads(os.environ.get("FI_CHECK_READS") or "null")
+    mixer, out = cell["mixer"], {"lost": 0.0, "dt_used": cell["dt"]}
+    if wanted is None or "power" in wanted:
+        out["power"] = 2.0 * cell["load"]
+        WRONG
+    return out
+"""
+    assert oracle_check.CHECK_READS_ENV in code
+    check = _check({"mixer": "every", "load": "every"})
+    _got, problems, judged = _measure(tmp_path / "a", [check], code=code.replace("WRONG", "pass"), at_once=2)
+    assert judged[0]["passed_by_engine"] is True and judged[0]["settings"]["measured"] == 6 and not problems
+    wrong = code.replace("WRONG", 'out["lost"] = 0.3 * (cell["load"] == 5)')
+    _got, _problems, judged = _measure(tmp_path / "b", [check], code=wrong)
+    assert judged[0]["passed_by_engine"] is False and judged[0]["settings"]["at"]["load"] == 5
+
+
+def test_a_wrong_number_of_a_code_that_ignores_the_setting_is_said_as_it_is(tmp_path: Path) -> None:
+    code = 'def run_cell(cell):\n    return {"lost": 0.25, "dt_used": cell["dt"]}\n'
+    check = _check({"mixer": "every"})
+    got, _problems, judged = _measure(tmp_path, [check], code=code)
+    said = oracle_check.problems([check], {"checks": got, "engine_measured": True}, 0)[0]
+    assert judged[0]["passed_by_engine"] is False and "no number" not in said
+    assert "measured at 1 of its 3 settings, as the code never used 'mixer'" in said
+
+
+def test_listed_values_the_study_does_not_run_are_measured_too(tmp_path: Path) -> None:
+    """A value outside the study in the list, or a value the study ran before FI made it smaller, once sent the whole list to
+    the code as one value, and one good default passed the check."""
+    code = 'def run_cell(cell):\n    return {"lost": 0.25 if cell["mixer"] in ("drum", 8) else 0.0, "dt_used": cell["dt"]}\n'
+    slip = _check({"mixer": ["paddle", "ribbon", "drum", "drums"]})
+    _got, _problems, judged = _measure(tmp_path / "a", [slip], code=code)
+    assert judged[0]["passed_by_engine"] is False and judged[0]["settings"]["count"] == 4
+    assert judged[0]["settings"]["at"] == {"mixer": "drum"}
+    whole, smaller = [1, 2, 3, 4, 5, 6, 8], [1, 2, 4, 6, 8]
+    assert engine_base._resize_values_problem("mixer", whole, smaller) == ""
+    _got, _problems, judged = _measure(tmp_path / "b", [_check({"mixer": whole})], {"grid": {"mixer": smaller, "dt": [0.1]}}, code=code)
+    assert judged[0]["passed_by_engine"] is False and judged[0]["settings"]["count"] == 7
+
+
+def test_a_listed_value_the_study_does_not_run_goes_with_the_studys_other_settings() -> None:
+    subs = [{"name": "mixers", "vary": ["mixer"], "hold": {"load": 1}}, {"name": "loads", "vary": ["load"], "hold": {"mixer": "drum"}}]
+    protocol = {"grid": GRID, "sub_studies": subs}
+    got = oracle_check.settings_of(_check({"mixer": ["drum", "none"], "load": [1, 5, 0]}), protocol)
+    assert got == [{"mixer": "drum", "load": 1}, {"mixer": "drum", "load": 5}, {"mixer": "drum", "load": 0},
+                   {"mixer": "none", "load": 1}, {"mixer": "none", "load": 5}, {"mixer": "none", "load": 0}]
+    asked = oracle_forms.enforce({**PROTOCOL, "oracles": [_check({"mixer": ["paddle", "drums"]})]}).requests
+    assert len(asked) == 1 and "'drums' for `mixer`" in asked[0] and "'paddle', 'ribbon', 'drum'" in asked[0]
+
+
+RATE = ('import random\n\ndef run_trial(cell, trial_id, seed):\n    mixer = cell["mixer"]\n'
+        '    return {"hit": 1.0 if random.Random(seed).random() < RIGHT else 0.0}\n')
+
+
+@pytest.mark.parametrize("rate, met", [("0.95", True), ("0.95 - 0.1 * (mixer == 'k3')", False), ("2", False)])
+def test_a_right_rate_at_many_settings_is_not_failed_by_a_run_of_equal_trials(tmp_path: Path, rate: str, met: bool) -> None:
+    """Twenty ones in a row, and twenty more, are what a rate of 0.95 gives at one setting in eight: over twelve settings a
+    right code was called wrong four times in five (the seeds of setting k5 give ninety). A rate that is wrong, at one setting or at all, still fails."""
+    protocol = {"grid": {"mixer": ["k3", "k5"], "dt": [0.1]}}
+    check = {"name": "hits", "kind": "special_case", "check": "rate", "expected": 0.95, "tolerance": 0.02,
+             "measure": "mean(hit)", "reference": "derivation: made up", "case": {"mixer": "every"}}
+    code = RATE.replace("RIGHT", rate)
+    root = tmp_path / "quest"
+    (root / "code").mkdir(parents=True)
+    (root / "code" / "simulate.py").write_text(code, encoding="utf-8")
+    got, problems, _ = asyncio.run(trial_runner.measure_oracles(
+        SharedInterpreterExecutor(python_version="3.11"), sys.executable, root, "code/simulate.py", [check],
+        timeout_s=600, in_each_run=None, protocol=protocol, at_once=2, repeated=True))
+    judged = oracle_check.judged([check], {"checks": got, "engine_measured": True})[0]
+    assert judged["passed_by_engine"] is met, (judged, problems)
 
 
 def test_a_random_simulation_is_judged_at_every_setting_on_its_trials(tmp_path: Path) -> None:
@@ -109,7 +262,7 @@ def test_a_random_simulation_is_judged_at_every_setting_on_its_trials(tmp_path: 
 
 
 def test_a_case_of_one_setting_is_read_as_before(tmp_path: Path) -> None:
-    for case in ({"mixer": "drum", "load": 5}, {"mixer": "drum", "load": 7}, {"speeds": [1, 2]}, {"load": [1, 9]},
+    for case in ({"mixer": "drum", "load": 5}, {"mixer": "drum", "load": 7}, {"speeds": [1, 2]}, {"load": [[1, 9]]},
                  {"dt": [0.1]}, {"mixer": "all three"}, {}):
         assert oracle_check.settings_of(_check(case), PROTOCOL) == [case]
         assert oracle_check.several_values(_check(case), PROTOCOL) == {}
@@ -248,9 +401,28 @@ def test_a_person_reads_how_many_settings_and_which_was_farthest(tmp_path: Path)
     assert "(the farthest of 6 settings, at mixer=drum, load=5)" in " ".join(paper_facts.checks_sentences(root))
 
 
-def test_the_plan_and_the_writers_of_the_code_are_told() -> None:
-    from core import engine_base
+def test_a_check_measured_on_the_codes_own_values_says_so(tmp_path: Path) -> None:
+    """A stored plan whose case names the settings in words is measured on one setting, as before: the note to the analysis and
+    the paper say which settings the code took from itself (FI's record of the run, not a reading of the words)."""
+    check = _check({"combinations": "all 6 (each mixer at both loads)", "dt": 0.1})
+    got, _problems, judged = _measure(tmp_path, [check])
+    assert judged[0]["passed_by_engine"] is True
+    said = "measured at one setting only: the code used no 'combinations' of the check's case"
+    assert said in oracle_check.analysis_note(judged) and "'load', 'mixer', which the study varies" in oracle_check.analysis_note(judged)
+    root = tmp_path / "quest"
+    (root / "needs").mkdir()
+    (root / "needs" / "ORACLE_CHECK.json").write_text(json.dumps(
+        {"status": "ok", "attempts": [{"judged": judged, "checks": got}]}), encoding="utf-8")
+    assert said in " ".join(paper_facts.checks_sentences(root))
 
+
+def test_the_question_about_the_ordered_checks_shows_the_values_the_study_runs() -> None:
+    known = order_match.settings_of({**PROTOCOL, "constants": {"depth": 3}}, [])
+    text = order_match.prompt(string.Template("$settings"), PROTOCOL, [], [], known)
+    assert text == 'depth; dt; load (the study runs [1, 5]); mixer (the study runs ["paddle", "ribbon", "drum"])'
+
+
+def test_the_plan_and_the_writers_of_the_code_are_told() -> None:
     assert '"every"' in engine_base._PLAN_DIRECTIVE and "never in words" in engine_base._PLAN_DIRECTIVE
     # A real plan added the settings of its checks to the study's own grid, which then ran them all.
     assert "never add a parameter or a value to it for the sake of a check" in engine_base._PLAN_DIRECTIVE

@@ -200,10 +200,22 @@ def says_every(given: Any) -> bool:
     return isinstance(given, str) and given.strip().lower() == EVERY
 
 
+def _lists_values(given: Any, values: list[Any]) -> bool:
+    """Whether ``given`` is a list of values of a setting that runs ``values``, and not one value that is itself a list."""
+    if not isinstance(given, (list, tuple)) or not given or any(isinstance(g, dict) for g in given):
+        return False
+    if all(any(_is_value(g, v) for v in values) for g in given):
+        return True
+    lists = {isinstance(x, (list, tuple)) for x in values}
+    return len(lists) == 1 and lists == {isinstance(g, (list, tuple)) for g in given}
+
+
 def several_values(oracle: dict[str, Any], protocol: Any) -> dict[str, list[Any]]:
     """The settings a check's case gives several values: ``{setting: its values}``. Only a setting the study varies between
-    its runs, given :data:`EVERY` or a list that holds nothing but values the study gives it; a list that is itself one of
-    those values is that one value. ``{}`` for every other case, which is one setting as written."""
+    its runs, given :data:`EVERY` or a list of values; a list that is itself one of the study's values, or of the same form
+    as one of them, is that one value. The study's own values come first, in its order, then those it does not run (a
+    limit, or a value the study ran before FI made it smaller): the check names them, so it is measured there too. ``{}``
+    for every other case, which is one setting as written."""
     own = case_of(oracle)
     varied = study_settings(protocol)[1] if own is not None else {}
     out: dict[str, list[Any]] = {}
@@ -213,17 +225,29 @@ def several_values(oracle: dict[str, Any], protocol: Any) -> dict[str, list[Any]
             continue
         if says_every(given):
             out[name] = values
-        elif isinstance(given, (list, tuple)) and given and all(any(_is_value(g, v) for v in values) for g in given):
+        elif _lists_values(given, values):
             out[name] = [v for v in values if any(_is_value(g, v) for g in given)]
+            for g in given:
+                if not any(_is_value(g, v) for v in out[name]):
+                    out[name].append(g)
     return out
+
+
+def values_not_run(oracle: dict[str, Any], protocol: Any) -> dict[str, list[Any]]:
+    """The values a check's case lists for a setting the study varies that the study does not run: ``{setting: values}``."""
+    varied = study_settings(protocol)[1]
+    found = {a: [g for g in given if not any(_is_value(g, v) for v in varied[a])]
+             for a, given in several_values(oracle, protocol).items()}
+    return {a: v for a, v in found.items() if v}
 
 
 def settings_of(oracle: dict[str, Any], protocol: Any) -> list[dict[str, Any]]:
     """The settings a check is measured at, each a whole case. Every reader that runs a check or works out a number from its
     case takes them from here. One for almost every check: its ``case`` as the plan wrote it. For a case that gives settings
     several values (:func:`several_values`): each combination of them the study itself runs, together with the other settings
-    of the case where those are values of the study too; the rest of the case as written. ``[]`` for a check with no case, or
-    when the study runs no such setting (:func:`settings_problem` says so)."""
+    of the case where those are values of the study too; the rest of the case as written. A listed value the study does not
+    run is taken as a case that gives that one value is: as written, at each of the study's settings the rest of the case
+    matches. ``[]`` for a check with no case, or when the study runs no such setting (:func:`settings_problem` says so)."""
     import itertools
 
     from . import optimise_search as _search
@@ -235,6 +259,10 @@ def settings_of(oracle: dict[str, Any], protocol: Any) -> list[dict[str, Any]]:
     if not several:
         return [own[0]]
     grid, varied = study_settings(protocol)
+    for name, given in values_not_run(oracle, protocol).items():
+        inside = [v for v in several[name] if not any(_is_value(v, g) for g in given)]
+        return [case for one in ([inside] if inside else []) + given
+                for case in settings_of({**oracle, "case": {**own[0], name: one}}, protocol)]
     wanted = {**{a: [g] for a, g in own[0].items() if any(_is_value(g, v) for v in varied.get(a, []))}, **several}
     axes = [a for a in grid if a in wanted]
     keep = {a: [i for i, v in enumerate(grid[a]) if any(_is_value(w, v) for w in wanted[a])] for a in axes}
@@ -291,11 +319,26 @@ def settings_words(check: Any) -> str:
     if not isinstance(s, dict) or not s.get("count"):
         return ""
     count, measured = int(s["count"]), int(s.get("measured") or 0)
+    where = {k: v for k, v in (s.get("at") or {}).items() if k not in (s.get("unread") or [])}
+    at = f", at {case_words(where)}" if where else ""
+    if s.get("unread"):
+        return (f"measured at {measured} of its {count} settings, as the code never used "
+                + ", ".join(repr(str(n)) for n in s["unread"]) + at)
     if not measured:
         return f"no number at any of its {count} settings"
-    return ((f"the farthest of {count} settings" if measured == count else
-             f"the farthest of the {measured} of its {count} settings that gave a number")
-            + (f", at {case_words(s['at'])}" if s.get("at") else ""))
+    return (f"the farthest of {count} settings" if measured == count else
+            f"the farthest of the {measured} of its {count} settings that gave a number") + at
+
+
+def own_value_words(check: Any) -> str:
+    """For a check measured on its case as written: the settings the study varies that its case leaves out and the code took
+    its own value for, while it left an entry of the case unused (FI's record of its runs, ``unread`` and ``defaults``), so
+    a person sees the number is of one setting only; ``""`` for any other check."""
+    if not isinstance(check, dict) or check.get("settings") or not check.get("unread") or not check.get("defaults"):
+        return ""
+    return ("measured at one setting only: the code used no "
+            + " or ".join(repr(str(n)) for n in check["unread"]) + " of the check's case and took its own value for "
+            + ", ".join(repr(str(n)) for n in check["defaults"]) + ", which the study varies")
 
 
 def how_measured(check: Any) -> str:
@@ -1269,6 +1312,41 @@ def _delivered_rows(cell: dict[str, Any], names: list[str]) -> list[dict[str, fl
     return [{n: p[t] for n, p in zip(names, per)} for t in shared]
 
 
+def _delivered_answer(here: list[dict[str, Any]], mc: dict[str, Any], names: list[str], expected: float, limit: float,
+                      statistic: Any) -> dict[str, Any] | None:
+    """What the delivered run's trials of one setting of a check (``here``: the cells its case names) make of it: ``value``,
+    the verdict (``said``), its record (``mc``) and what the trials ``returned`` on average. ``None`` when they cannot judge
+    it: not exactly one cell, a failed trial, no more trials than the check was last judged on (``mc``), or fewer than a
+    check needs for one that had no time at some of its settings. ``statistic``: rows -> :func:`core.mc_error.statistic`."""
+    from . import mc_error as _mc
+
+    if len(here) != 1 or int(here[0].get("failed") or 0) or int(here[0].get("ok") or 0) <= int(mc.get("trials") or 0):
+        return None
+    rows = _delivered_rows(here[0], names)
+    if len(rows) != int(here[0].get("ok") or 0) or (mc.get("read_as") == "settings" and len(rows) < _mc.MIN_TRIALS):
+        return None
+    stat = statistic(rows)
+    if stat is None or stat.get("value") is None:
+        return None
+    said = _mc.mean_verdict(stat, expected, limit)
+    new = _mc.record(stat, read_as="mean", verdict=said or "undecided", why="" if said else "delivered", failed=0,
+                     started=int(here[0].get("planned") or len(rows)), judged_on=DELIVERED_RUN)
+    # Only the delivered measurement stays: what the gate's side run returned is replaced, not mixed in. Every metric
+    # is averaged over the same joined trials the check is judged on.
+    every = _delivered_rows(here[0], sorted(k for k in (here[0].get("metrics") or {}) if isinstance(k, str)))
+    if every and len(every) == len(rows):
+        returned = {k: math.fsum(r[k] for r in every) / len(every) for k in every[0]}
+    else:  # a metric FI cannot join by trial number: each metric averaged over its own values, as before
+        returned = {}
+        for k, m in (here[0].get("metrics") or {}).items():
+            vals = [float(v) for v in (m.get("values") if isinstance(m, dict) else None) or []
+                    if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)]
+            if vals:
+                returned[k] = math.fsum(vals) / len(vals)
+    returned["n_trials"] = float(len(rows))
+    return {"value": float(stat["value"]), "said": said, "mc": new, "returned": returned}
+
+
 def rejudge_on_delivered(record: Any, trials: Any, protocol: dict[str, Any] | None, version: str,
                          design: dict[str, Any] | None = None) -> tuple[dict[str, Any] | None, list[str], list[str]]:
     """``(record, decided, reworded)``: ``needs/ORACLE_CHECK.json`` with each check that the trials of the gate could not
@@ -1285,7 +1363,9 @@ def rejudge_on_delivered(record: Any, trials: Any, protocol: dict[str, Any] | No
     check still not decided stays not decided, recorded on the delivered trials with why ``delivered`` (its count and its
     words replace the side run's everywhere they are kept); a check that was undecided for another reason is not touched.
     A pass leaves the list of checks the quest went on with; a fail stays in it as a failure; the quest's status becomes
-    ``ok`` when nothing is left in it.
+    ``ok`` when nothing is left in it. A check measured at several settings (:func:`settings_of`) is judged again only when
+    every one of them is a setting of the delivered run, each on its own trials there, and is again the setting that says
+    most against it: met only when all are.
 
     The trials must be the same trials: the entry's ``trial_basis`` (kept by the gate, :func:`trial_basis`) must equal the
     delivered run's. An entry with none (a record written before the gate kept it) is never judged again. A fail on the
@@ -1319,7 +1399,7 @@ def rejudge_on_delivered(record: Any, trials: Any, protocol: dict[str, Any] | No
         oracle, entry = named.get(name.lower()), entries.get(name.lower())
         if (not j.get("undecided") or mc is None or mc.get("verdict") != "undecided"
                 or mc.get("why") not in ("time", "delivered")
-                or mc.get("read_as") != "mean" or oracle is None or entry is None or not entry.get("undecided")):
+                or mc.get("read_as") not in ("mean", "settings") or oracle is None or entry is None or not entry.get("undecided")):
             continue
         if entry.get("script_version") != version or entry.get("fingerprint") != _accepted.fingerprint(oracle):
             continue
@@ -1329,47 +1409,37 @@ def rejudge_on_delivered(record: Any, trials: Any, protocol: dict[str, Any] | No
         expected, limit, _mode = limit_of(oracle)
         if own is None or expected is None or limit is None or not _mc.reads_a_mean(oracle):
             continue
-        case, measure = own
+        measure = own[1]
         names = _mc.measure_names(measure)
         if not names or not all(n in means for n in names):
             continue
-        full = complete_case(protocol, case)
-        here = [c for c in cells if case_names_cell(protocol, full, c["cell"])]
-        if len(here) != 1 or int(here[0].get("failed") or 0) or int(here[0].get("ok") or 0) <= int(mc.get("trials") or 0):
+        # Every setting the check is measured at (one for almost every check), each on its own delivered trials.
+        found = [_delivered_answer([c for c in cells if case_names_cell(protocol, complete_case(protocol, at), c["cell"])],
+                                   mc, names, expected, limit,
+                                   lambda rows: _mc.statistic(rows, measure, means, expected, limit, proportions, repeated=repeated))
+                 for at in settings_of(oracle, protocol)]
+        if not found or any(f is None for f in found):
             continue
-        rows = _delivered_rows(here[0], names)
-        if len(rows) != int(here[0].get("ok") or 0):
-            continue
-        stat = _mc.statistic(rows, measure, means, expected, limit, proportions, repeated=repeated)
-        if stat is None or stat.get("value") is None:
-            continue
-        said = _mc.mean_verdict(stat, expected, limit)
-        value = float(stat["value"])
-        started = int(here[0].get("planned") or len(rows))
-        new = _mc.record(stat, read_as="mean", verdict=said or "undecided", why="" if said else "delivered", failed=0,
-                         started=started, judged_on=DELIVERED_RUN)
-        # Only the delivered measurement stays: what the gate's side run returned is replaced, not mixed in. Every metric
-        # is averaged over the same joined trials the check is judged on.
-        every = _delivered_rows(here[0], sorted(k for k in (here[0].get("metrics") or {}) if isinstance(k, str)))
-        if every and len(every) == len(rows):
-            returned = {k: math.fsum(r[k] for r in every) / len(every) for k in every[0]}
-        else:  # a metric FI cannot join by trial number: each metric averaged over its own values, as before
-            returned = {}
-            for k, m in (here[0].get("metrics") or {}).items():
-                vals = [float(v) for v in (m.get("values") if isinstance(m, dict) else None) or []
-                        if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)]
-                if vals:
-                    returned[k] = math.fsum(vals) / len(vals)
-        returned["n_trials"] = float(len(rows))
+        # The setting that says most against the check: one that fails, else one not decided, else the farthest.
+        against = [(0 if f["said"] == "pass" and abs(f["value"] - expected) <= limit else 1 if f["said"] is None else 2,
+                    abs(f["value"] - expected)) for f in found]
+        worst = against.index(max(against))
+        value, said, new, returned = (found[worst][k] for k in ("value", "said", "mc", "returned"))
+        several = several_values(oracle, protocol)
+        settings = {"settings": {
+            "count": len(found), "measured": len(found), "met": sum(1 for rank, _gap in against if rank == 0),
+            "at": {k: settings_of(oracle, protocol)[worst][k] for k in several}}} if several else {}
+        j.update(settings)
+        words = how_measured({**j, "mc": new})
         for c in out_last.get("checks") or []:
             if isinstance(c, dict) and str(c.get("name") or "").strip().lower() == name.lower():
-                c.update(value=value, mc=new, returned=returned)
+                c.update(value=value, mc=new, returned=returned, **settings)
         stale = f"the oracle {name!r} "
         if said is None:
             # Still not decided on the delivered trials: the check stays not decided and set aside, and every copy of
             # its words now names the delivered run's trials, never the side run's count or its "time" reason.
             j.update(value=value, mc=new, judged_on=DELIVERED_RUN)
-            how, why_not = _mc.words(new), _mc.undecided_words(new, limit)
+            how, why_not = words, _mc.undecided_words(new, limit)
             for holder in (out, out_last):
                 holder["problems"] = [p for p in holder.get("problems") or [] if not str(p).startswith(stale)]
                 holder["problems"].append(
@@ -1391,7 +1461,7 @@ def rejudge_on_delivered(record: Any, trials: Any, protocol: dict[str, Any] | No
             holder["problems"] = [p for p in holder.get("problems") or [] if not str(p).startswith(stale)]
             if not passed:
                 holder["problems"].append(
-                    f"the oracle {name!r} failed on the delivered run: FI measured {_fmt(value)} ({_mc.words(new)}), the "
+                    f"the oracle {name!r} failed on the delivered run: FI measured {_fmt(value)} ({words}), the "
                     f"protocol expects {_fmt(expected)} within {_fmt(limit)}")
         out_last["triage"] = [t for t in out_last.get("triage") or []
                               if not (isinstance(t, dict) and t.get("check") == name and t.get("kind") == "trials")]
@@ -1402,7 +1472,7 @@ def rejudge_on_delivered(record: Any, trials: Any, protocol: dict[str, Any] | No
         else:
             for k in ("undecided", "undecided_words"):
                 entry.pop(k, None)
-            entry.update(measured=value, mc_words=_mc.words(new))
+            entry.update(measured=value, mc_words=words)
         done.append(name)
     if not done and not reworded:
         return None, [], []
@@ -1539,7 +1609,7 @@ def analysis_note(judged_list: list[dict[str, Any]]) -> str:
             if j.get("undecided"):
                 verdict = (f"not decided: {_mc.undecided_words(mc, limit)}; say plainly that this check could not be "
                            "decided at its tolerance and that the result is not validated against it")
-        how = how_measured(j)
+        how = "; ".join(w for w in (how_measured(j), own_value_words(j)) if w)
         verdict = (f"{verdict} ({how})" if how else verdict)
         if value is None or expected is None or limit is None:
             lines.append(f"- {j['name']}: {verdict}")

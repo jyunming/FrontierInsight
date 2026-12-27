@@ -458,8 +458,12 @@ def _runs_on_fixed_inputs(oracle: dict[str, Any], protocol: dict[str, Any] | Non
         return False
     from . import oracle_check as _oracle
 
-    # The settings of a check at several differ only in values the study runs, so the first answers for all of them.
-    case = (_oracle.settings_of(oracle, p) or [oracle["case"]])[0]
+    # A check at several settings runs on its own inputs when none of them is a setting of the study.
+    return all(_is_no_setting(case, p) for case in _oracle.settings_of(oracle, p) or [oracle["case"]])
+
+
+def _is_no_setting(case: dict[str, Any], p: dict[str, Any]) -> bool:
+    """:func:`_runs_on_fixed_inputs` of one setting."""
     constants = p.get("constants")
     if any(k in case and not isinstance(v, (dict, list, tuple)) and not _same_value(case[k], v) and not _is_off(case[k])
            for k, v in (constants.items() if isinstance(constants, dict) else ())):

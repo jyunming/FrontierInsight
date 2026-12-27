@@ -643,14 +643,18 @@ def _in_words(oracle: dict[str, Any], protocol: Any) -> list[tuple[str, str]]:
 
 def _settings_requests(oracle: dict[str, Any], protocol: Any) -> list[str]:
     """What the plan is asked about the settings a check is measured at: a case FI cannot read as settings of the study
-    (:func:`core.oracle_check.settings_problem`), and one that seems to name several in words (:func:`_in_words`)."""
+    (:func:`core.oracle_check.settings_problem`), one that lists a value the study does not run
+    (:func:`core.oracle_check.values_not_run`; it may be a slip), and one that seems to name several in words (:func:`_in_words`)."""
     name = str(oracle["name"]).strip()
     how = ("give each setting the study varies a value, a list of its values, or \"every\" (every value the study runs); "
            "FI then measures the check at each of the study's own settings that match")
     if (why := _oracle.settings_problem(oracle, protocol)) is not None:
         return [f"FI cannot tell at which settings to measure the check {name!r}: {why}. In its `case`, {how}."]
     varied = _oracle.study_settings(protocol)[1]
-    return [f"The check {name!r} has `{entry}: {text}` in its `case`. FI calls the simulation with that text as it is, so if "
+    return [f"The check {name!r} lists {', '.join(map(repr, given))} for `{entry}` in its `case`, which the study does not run "
+            f"(it runs {', '.join(map(repr, varied[entry]))}). FI measures the check there as well. If the study's own values "
+            "are meant, write them as `grid` writes them, or \"every\"; if a setting outside the study is meant, leave the "
+            "check as it is." for entry, given in _oracle.values_not_run(oracle, protocol).items()] + [f"The check {name!r} has `{entry}: {text}` in its `case`. FI calls the simulation with that text as it is, so if "
             f"the check must hold at several settings, only one would be measured. If it must, {how} (the study varies "
             f"{', '.join(varied)}). If it is one setting, leave the check as it is."
             for entry, text in _in_words(oracle, protocol)]

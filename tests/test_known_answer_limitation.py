@@ -45,7 +45,7 @@ def test_each_check_the_quest_went_on_without_is_said_by_fi_in_its_own_words(tmp
         'The check of the code against a known answer "The peak algae count at nutrient 1 equals the logistic closed form" '
         "did not pass (the run gave 131.5, the known value is 120 within 2); the results are not validated against it.",
         'The check of the code against a known answer "The bloom chance at the lowest nutrient is 0.2" could not be decided '
-        "with the trials the study ran (the run gave 0.212, the known value is 0.2 within 0.05 (relative)); the results are "
+        "with the runs the study made (the run gave 0.212, the known value is 0.2 within 0.05 (relative)); the results are "
         "not validated against it.",
         'The check of the code against a known answer "Doubling the nutrient doubles the growth rate" could not be run on its '
         "case; the results are not validated against it.",
@@ -96,8 +96,8 @@ def test_many_checks_folded_into_one_item_never_say_a_check_failed_that_was_not_
     assert f"({len(not_run)} could not be run on their cases)" in said[0], said
     mixed = [*not_run, {**WENT_ON[0], "name": "p"}, {**WENT_ON[1], "name": "u"}]
     said = _said(_quest(tmp_path / "mixed", mixed, oracles=[]))
-    assert (f"({len(not_run)} could not be run on their cases, 1 did not pass, 1 could not be decided with the trials the "
-            "study ran)") in said[0], said
+    assert (f"({len(not_run)} could not be run on their cases, 1 did not pass, 1 could not be decided with the runs the "
+            "study made)") in said[0], said
     one = [{**WENT_ON[2], "name": "c"}, *({**WENT_ON[0], "name": f"p{i}"} for i in range(pf._MAX_SETTING_ITEMS))]
     said = _said(_quest(tmp_path / "one_not_run", one, oracles=[]))
     assert "(1 could not be run on its case, " in said[0], said
