@@ -539,7 +539,7 @@ class WriteStageMixin:
             protocol = self._protocol_block(state)
             rec = self._paper_records(state)
             made = _asked_tables.tables(rec, protocol)[0] if rec is not None else []
-            of = _file_tables.sha(found, made)
+            of = _file_tables.sha(found, made, commission)
             if _file_tables.kept(self.quest_root).get("of") == of:
                 return
             _file_tables.keep(self.quest_root, "", [], [])  # an answer about other files is never printed

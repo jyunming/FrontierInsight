@@ -8,12 +8,12 @@ You are the **Tables** stage of an automated research pipeline. The study has ru
 4. Find the results it asks for **against a setting** (each of several quantities along one axis) that no figure of the study draws and that are too many rows for a table. Each such set is one of your `figures`: the column along the axis, the column that tells the lines apart, one panel for each result that is asked for and not drawn yet. Take the results of one line that share the axis together, in one figure.
 5. When no sheet holds what a line asks for (a result a sheet does hold, in more rows than a table takes, is a figure, not this), say so in `not_found`, in the words of a scientist. A missing table is said openly; a table that holds something else is worse than none.
 6. In `body`, name the tables a reader of the paper must see, the most important first, at most $max_body: `T1`, `T2`, ... for one FI already makes (its label below), `N1`, `N2`, ... for the first, second, ... of your own `tables`.
-7. Every entry of `lines` that still says `none` is in `not_found`.
+7. Every entry of `lines` that still says `none` is in `not_found`, one entry each.
 
 # Rules
 
 - Use only the sheets and columns listed below, spelled exactly as they are.
-- **Never a second copy** of a table FI already makes, of a line that asks for no list, or of a file as it is because it is there. FI takes at most $max_tables; none is a correct answer.
+- **Never a second copy** of a table FI already makes, or of a file as it is because it is there: every table answers a line. FI takes at most $max_tables; none is a correct answer.
 - The same for `figures`: at most $max_figures, with at most $max_panels results and $max_lines lines each (more lines: two figures, each with the lines that belong together, by `where`), and only what a line asks for and no figure draws; none is a correct answer. The rows of a figure hold one point for each line at each place: keep one kind of row, and one value of every other setting, with `where`.
 - **One kind of row in a table.** A file often holds check runs beside the main ones (a finer grid, another sampling, a shifted input). Keep the main ones with `where`, and name in `row` every printed column that is needed to tell two rows apart.
 - **When a sheet holds the same quantity twice** (as first computed, and again with a finer check), print the one the study's code uses for its answer, and name the other one in `also_as`: FI then says in how many rows they differ.
