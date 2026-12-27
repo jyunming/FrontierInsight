@@ -119,6 +119,7 @@ class RunStageMixin:
         # the skills can run their self-tests).
         if self.config.execution.sandbox == "docker":
             await asyncio.to_thread(self._mount_selected_skills, state)
+        await self._mend_unreadable("execute")  # a quest that goes on with code an earlier version wrote, or a repair broke
         deps = state.get("deps") or []
         usable_skills = self._experiment_skill_states(state)
         skills = [st.skill for st in usable_skills]
@@ -2415,6 +2416,10 @@ class RunStageMixin:
         if not new_code.strip() and repair_simulation and (self._package_repair_files(state, parsed) or refused):
             # The fix is in the model's package alone: simulate.py stays as it is.
             new_code, split_why = script_code, ""
+        if not new_code.strip() and not split_why and not overlaps and any(parsed.get(k) for k in read):
+            # The answer names a change, but nothing of it can be used: a repair that was tried, not the end of the repairs.
+            self._keep_repair_answer("execute", text)
+            split_why = "the answer holds no change to the code that can be used"
         if not new_code.strip() and not split_why:
             self._log.warning(
                 "[execute_reflect] LLM returned no `code` field; proceeding without repair"

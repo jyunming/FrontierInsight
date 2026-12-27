@@ -428,6 +428,8 @@ class CodeStageMixin:
                 self._log.info("[implement] wrote the model's package: %s",
                                ", ".join(f"code/{w}" for w in package_written))
                 self._write_plan_constants(state, package_written[0].replace("\\", "/").split("/")[0])
+        if await self._mend_unreadable("implement"):
+            code = code_path.read_text(encoding="utf-8")
         if extracted and not extend:  # nothing to seed in the stub written above; an extension changes as little as it can
             if simulate_code.strip() and _trial_runner.entries(simulate_path) & {"run_trial", "run_cell"}:
                 pass  # the trial contract: FI hands every trial its seed, there is no seed for the script to read
@@ -473,6 +475,39 @@ class CodeStageMixin:
             # after it is still checked for the number asked for.
             out["extend_check"], out["extend_unreported"] = {}, []
         return out
+
+    async def _mend_unreadable(self, step: str) -> list[str]:
+        """The scripts of ``code/`` that Python cannot read, mended before anything reads or runs them: the unreadable
+        functions are asked for (:func:`core.script_reply.mend`) and every other byte stays as it is. Returns the scripts
+        changed. No repair of a crash is spent: such a script never ran. A file FI writes itself is never sent; a script
+        still unreadable (an error outside its top-level functions, or replies that do not mend it) is said, and goes on to
+        the checks before the run."""
+        from . import script_reply as _script_reply
+
+        changed: list[str] = []
+        for name in (_split_run.SIMULATE_NAME, "derive.py", "experiment.py"):
+            path = self.quest_root / "code" / name
+            if not path.is_file() or _analysis_frame.is_fis_file(path):
+                continue
+            try:
+                raw = path.read_bytes().decode("utf-8")
+            except UnicodeDecodeError:
+                continue  # mended as text it would change bytes FI cannot read; the run says what is wrong with it
+            crlf = "\r\n" in raw and raw.count("\r\n") == raw.count("\n")
+            source = raw.replace("\r\n", "\n") if crlf else raw
+
+            async def ask(prompt: str) -> str:
+                return await self._chat(prompt, node="implement")
+
+            made, why = await _script_reply.mend(source, name, ask, self._prompts["unreadable_code"])
+            if made != source:
+                path.write_bytes((made.replace("\n", "\r\n") if crlf else made).encode("utf-8"))
+                changed.append(name)
+                self._log.info("[%s] Python could not read %s; the function with the fault was written again, the rest is as "
+                               "it was", step, name)
+            if why:
+                self._log.warning("[%s] Python cannot read %s: %s", step, name, why)
+        return changed
 
     async def _study_follows_protocol(self, state: QuestState) -> None:
         """Before any trial runs: the settings in ``code/study.json`` (the runs per setting and the settings to vary) are the
@@ -2827,7 +2862,7 @@ class CodeStageMixin:
             scrub=lambda text: _pairs.scrub(text, values), log=self._log, package=package,
             other=(reader if same is False else ""), code_model=self._model_for_node("implement") or self.config.provider.model or "",
             on_accept=on_accept, small_run=self._small_run_again, small_values=self._small_values_now,
-            small_missing=self._small_missing_now,
+            small_missing=self._small_missing_now, small_lost=self._small_lost_now,
             gate=lambda: self._finding_gate(state),
             known_answers=lambda: self._finding_known_answers(protocol, notes),
             design_response=lambda: self._finding_design_response(protocol, notes), notes=notes)
@@ -4252,13 +4287,17 @@ class CodeStageMixin:
         return files, dropped
 
     def _package_refused(self, state: QuestState, parsed: Any) -> list[str]:
-        """The package files a repair gave back that are not used because they change a parameter list the outline fixed
-        (:meth:`_package_files_kept`), each with why; ``[]`` when there is none."""
+        """Why the package files a repair gave back are not used, each with its reason; ``[]`` when they are, or when it gave
+        none. Whatever the reason (a parameter list the outline fixed, text that is not Python, another folder's file, the
+        file as it already is), such a reply is a repair that was tried: the next one is told, and the repairs go on."""
         shown = self._package_shown(state)
-        if not shown or not isinstance(parsed, dict):
+        given = parsed.get("package_files") if isinstance(parsed, dict) else None
+        if not shown or not given:
             return []
+        if not isinstance(given, dict):
+            return ["`package_files` is not an object of file names and their text"]
         dropped = self._package_files_kept(state, shown[0], parsed)[1]
-        return [d for d in dropped if "the outline fixed" in d]
+        return dropped or ([] if self._package_repair_files(state, parsed) else ["the files are the same as before"])
 
     def _apply_package_repair(self, state: QuestState, parsed: Any, *, node: str) -> list[str]:
         """Write the package files a repair gave back (its JSON ``package_files``); returns the files written."""

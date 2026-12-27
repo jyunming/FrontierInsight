@@ -226,3 +226,11 @@ async def test_the_main_models_own_empty_audit_is_accepted_as_it_always_was(tmp_
     await engine._audit_design({"topic": "t", "iteration": 0}, dict(DESIGN))
     assert len(client.prompts) == 1 and _critique_entry(engine)["status"] == "ok"
     assert _critique_entry(engine)["review"]["kind"] == "self_review"
+
+
+def test_a_repair_request_shows_the_formula_whole_though_a_check_has_the_same_number() -> None:
+    from core import code_review as cr
+
+    protocol = {"model": {"equations": [{"id": "E1", "formula": "s = sqrt(1 - b^2)", "role": "spread", "source": "expects 2"}]}}
+    text = cr.equations_view(protocol, [2.0])
+    assert "sqrt(1 - b^2)" in text and "expects " + pairs.PLACEHOLDER in text

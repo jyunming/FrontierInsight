@@ -3855,7 +3855,7 @@ class RunChecksMixin:
         plan declares and no trial returned, and FI's analysis on the small run's trials (whatever ``engine.pipeline_gate``
         says). A result the plan states is a curve or a map in each run is never sent back (FI keeps one number per run, so
         a trial that returned the curve would fail): a line only. An exact fault is sent back to the code once per quest
-        (its kind and quantity), on a counter of its own in ``.fi/small_run.json`` capped by
+        (its kind and quantity; for the study's own analysis, what it stopped with), on a counter of its own in ``.fi/small_run.json`` capped by
         ``engine.exec_reflect_max_iterations``; it never spends a crash repair, and a spent crash counter never blocks it. After that, and for everything a small sample can explain, a line in plan.md and
         run.log and a fact for the code's reader. Nothing here stops the quest. ``None`` to go on."""
         from . import optimise as _optimise
@@ -4317,6 +4317,15 @@ class RunChecksMixin:
             return None
         record = await self._small_run(*ctx, baseline=False)
         return _small.values_of(record) if record and not record.get("crashed") else None
+
+    async def _small_lost_now(self, before: dict[str, dict[str, list[Any]]]) -> list[str]:
+        """The results of ``before`` (:meth:`_small_values_now`, read earlier) that FI's small run of the code as it is now
+        has no number for and no reason why (:func:`core.small_run.lost_results`); none when it did not run."""
+        from . import small_run as _small
+
+        ctx = getattr(self, "_small_run_ctx", None)
+        record = await self._small_run(*ctx, baseline=False) if ctx else None
+        return _small.lost_results(before, record) if record and not record.get("crashed") else []
 
     async def _small_missing_now(self) -> list[str] | None:
         """The results the plan declares each run returns that no trial of FI's small run returned, on the code as it is

@@ -1,11 +1,17 @@
 """A repair of a script is asked for the functions to change; FI splices them in and keeps every other byte."""
 from __future__ import annotations
 
+import asyncio
 import json
+import logging
+import string
+import types
 from pathlib import Path
 
 import pytest
 
+from core import code_layout
+from core import finding_repair as fr
 from core import script_reply as sr
 from core import trial_runner as tr
 
@@ -149,3 +155,148 @@ def test_a_constant_the_reply_adds_goes_before_the_main_block(tmp_path: Path) ->
     assert made.why == "" and "SCALE = 3" in made.code
     assert made.code.index("SCALE = 3") < made.code.index('if __name__ == "__main__":')
     _runs_without_name_error(tmp_path, made.code)
+
+
+BROKEN = OLD.replace("    return x + 1\n", "    if all(v:\n        = None) else None:\n        pass\n    return x + 1\n")
+MENDED = "def helper(x):\n    return x + 2\n"
+
+
+def test_a_function_python_cannot_read_is_replaced_by_the_replys_and_the_rest_stays() -> None:
+    made = sr.resolve(BROKEN, "", MENDED)
+    assert made.kind == "functions" and "helper" in made.replaced
+    assert made.code == OLD.replace("return x + 1", "return x + 2")
+
+
+def test_a_reply_that_leaves_the_unreadable_function_out_is_told_which_one_to_give() -> None:
+    made = sr.resolve(BROKEN, "", "def run_trial(cell, trial_id, seed):\n    return {}\n")
+    assert made.kind == "none" and "give `helper` whole as well" in made.why
+
+
+def test_an_unreadable_function_keeps_its_parameters() -> None:
+    made = sr.resolve(BROKEN, "", "def helper(y):\n    return y\n")
+    assert made.kind == "none" and "must keep its parameters (x)" in made.why
+
+
+def test_a_fault_outside_every_function_asks_for_the_whole_file() -> None:
+    made = sr.resolve(OLD.replace("LIMIT = 3", "LIMIT = = 3"), "", MENDED)
+    assert made.kind == "none" and made.why.endswith("give the whole file")
+
+
+def test_a_repair_of_a_file_python_cannot_read_is_judged_on_what_else_it_changes() -> None:
+    issue = {"id": "F-1", "quantity": "value", "headline": "the run returns no value"}
+    whole = OLD.replace("return x + 1", "return x + 2").replace('helper(cell["x"])}', 'helper(cell["x"]) + 1}')
+    old = fr.mended(BROKEN, whole)[0]
+    assert fr.outside_scope(old, whole, issue) == ""  # the mended function is no change of the finding's
+    wide = whole.replace("* LIMIT", "/ LIMIT").replace("LIMIT = 3", "LIMIT = 4")
+    assert fr.outside_scope(fr.mended(BROKEN, wide)[0], wide, issue)  # what else it changes is still held to the rules
+
+
+def test_the_later_checks_still_hold_a_repair_of_a_file_python_cannot_read() -> None:
+    fine = BROKEN.replace("    if all(v:\n        = None) else None:\n        pass\n", "")
+    assert tr.repair_breaks_contract(BROKEN, fine, "simulate.py") == ""
+    # a function the old file had, gone from the reply: seen as it is when the old file can be read
+    whole = BROKEN.replace("def run_trial", "def spare():\n    return 0\n\n\ndef run_trial")
+    lost = fine.replace('helper(cell["x"])}', "spare()}")
+    assert "calls spare" in tr.repair_breaks_contract(whole, lost, "simulate.py")
+    assert code_layout.dropped_functions(whole, fine) == ["spare"]
+
+
+def test_a_reply_is_cut_at_the_lines_python_counts() -> None:
+    reply = 'NOTE = "p\u2028q\x0c"\n\n' + "def helper(x):\n    y = x * 2\n    return y\n"
+    assert "    y = x * 2\n    return y\n" in sr.resolve(BROKEN, "", reply).code
+    assert "    y = x * 2\n    return y\n" in sr.resolve(OLD, "", reply).code
+
+
+@pytest.mark.parametrize("line, why", [("def helper(x): return x +", "must keep its parameters (x)"),
+                                       ("def helper(x, y=):\n    return x", "cannot be read: give the whole file")])
+def test_parameters_are_held_when_the_def_line_itself_is_broken(line: str, why: str) -> None:
+    broken = OLD.replace("def helper(x):\n    return x + 1", line)
+    assert why in sr.resolve(broken, "", "def helper(a, b, c):\n    return a\n").why
+
+
+def test_a_whole_script_that_leaves_out_the_unreadable_helper_it_still_calls_is_refused() -> None:
+    lost = OLD.replace("def helper(x):\n    return x + 1\n\n\n", "")
+    assert "calls helper" in tr.repair_breaks_contract(BROKEN, lost, "simulate.py")
+
+
+BEGUN_TWICE = OLD.replace("    return x + 1\n", "    if all(x:\n        = None) else None:\n        pass\n    return x + 1\n")
+
+
+def _mend(source: str, *replies: str) -> tuple[str, str, list[str]]:
+    asked: list[str] = []
+
+    async def ask(prompt: str) -> str:
+        asked.append(prompt)
+        return replies[min(len(asked), len(replies)) - 1]
+
+    template = string.Template((Path(__file__).parent.parent / "agents" / "unreadable_code.md").read_text(encoding="utf-8"))
+    made, why = asyncio.run(sr.mend(source, "experiment.py", ask, template))
+    return made, why, asked
+
+
+def test_a_function_python_cannot_read_is_asked_for_alone_and_the_rest_stays() -> None:
+    made, why, asked = _mend(BEGUN_TWICE, "```python\ndef helper(x):\n    return x + 1\n```")
+    assert (made, why, len(asked)) == (OLD, "", 1)
+    assert "= None) else None:" in asked[0] and "line 7" in asked[0] and "`run_cell`" in asked[0]
+    assert "helper(cell" not in asked[0], "only the broken function is shown"
+
+
+def test_a_script_python_can_read_costs_no_request() -> None:
+    assert _mend(OLD, "") == (OLD, "", [])
+
+
+@pytest.mark.parametrize("reply", ["no code", "```python\ndef helper(x:\n    return\n```",
+                                   "```python\ndef helper(x, y):\n    return x + 1\n```"])
+def test_a_reply_that_does_not_mend_it_leaves_the_script_and_says_why(reply: str) -> None:
+    made, why, asked = _mend(BEGUN_TWICE, reply)
+    assert made == BEGUN_TWICE and "line 7" in why and len(asked) == sr.MEND_ASKS
+
+
+def test_the_engine_mends_the_scripts_on_disk_before_they_are_read(tmp_path: Path) -> None:
+    from core.engine_code import CodeStageMixin
+
+    (tmp_path / "code").mkdir()
+    (tmp_path / "code" / "simulate.py").write_text(OLD, encoding="utf-8")
+    (tmp_path / "code" / "experiment.py").write_text(BEGUN_TWICE, encoding="utf-8")
+
+    async def chat(prompt: str, node: str) -> str:
+        return "```python\ndef helper(x):\n    return x + 1\n```"
+
+    engine = types.SimpleNamespace(quest_root=tmp_path, _chat=chat, _log=logging.getLogger("t"),
+                                   _prompts={"unreadable_code": string.Template("$script $problem $function_block $others")})
+    assert asyncio.run(CodeStageMixin._mend_unreadable(engine, "execute")) == ["experiment.py"]
+    assert (tmp_path / "code" / "experiment.py").read_text(encoding="utf-8") == OLD
+
+
+def test_two_broken_functions_are_asked_for_together_and_the_line_ends_of_the_file_stay(tmp_path: Path) -> None:
+    from core.engine_code import CodeStageMixin
+
+    two = BEGUN_TWICE.replace('    return {"value": helper(cell["x"]) * LIMIT}\n', '    return {"value": helper(cell["x"] * LIMIT}\n')
+    (tmp_path / "code").mkdir()
+    path = tmp_path / "code" / "simulate.py"
+    path.write_bytes(two.replace("\n", "\r\n").encode())
+    asked: list[str] = []
+
+    async def chat(prompt: str, node: str) -> str:
+        asked.append(prompt)
+        return ('```python\ndef helper(x):\n    return x + 1\n\n\ndef run_cell(cell, seed):\n'
+                '    return {"value": helper(cell["x"]) * LIMIT}\n```')
+
+    engine = types.SimpleNamespace(quest_root=tmp_path, _chat=chat, _log=logging.getLogger("t"),
+                                   _prompts={"unreadable_code": string.Template("$script $problem $function_block $others")})
+    assert asyncio.run(CodeStageMixin._mend_unreadable(engine, "execute")) == ["simulate.py"]
+    assert path.read_bytes() == OLD.replace("\n", "\r\n").encode() and len(asked) == 1
+    assert "def helper" in asked[0] and "def run_cell" in asked[0]
+
+
+def test_a_file_fi_writes_itself_is_never_sent_to_the_model(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from core import analysis_frame
+    from core.engine_code import CodeStageMixin
+
+    (tmp_path / "code").mkdir()
+    path = tmp_path / "code" / "experiment.py"
+    path.write_text(BEGUN_TWICE, encoding="utf-8")
+    monkeypatch.setattr(analysis_frame, "is_fis", lambda text: True)
+    engine = types.SimpleNamespace(quest_root=tmp_path, _log=logging.getLogger("t"))  # it has no model to ask
+    assert asyncio.run(CodeStageMixin._mend_unreadable(engine, "execute")) == []
+    assert path.read_text(encoding="utf-8") == BEGUN_TWICE

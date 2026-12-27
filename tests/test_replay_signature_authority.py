@@ -111,3 +111,18 @@ async def test_a_refused_package_only_repair_is_a_spent_repair_with_its_reason_n
     summary = patch["exec_reflect_history"][-1]["patch_summary"]
     assert summary.startswith("[the package change was not used: spring/model.py (`quality` must keep the parameters")
     assert "scale" not in (engine.quest_root / "code" / "spring" / "model.py").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("given, why", [
+    ({"spring/model.py": "def quality(:"}, "not valid Python"), ({"other/model.py": "x = 1"}, "not a file of code/spring/"),
+    ("def quality(m, w, c): ...", "not an object of file names"), ({"spring/model.py": None}, "the same as before")])
+def test_every_reason_a_package_repair_is_not_used_is_named(tmp_path: Path, given: object, why: str) -> None:
+    engine = _engine(tmp_path)
+    _plan_md(engine)
+    _write_code(engine, GOOD["quality"])
+    cl.save(engine.quest_root, {"shape": cl.PACKAGE, "package": "spring"})
+    if given == {"spring/model.py": None}:
+        given = {"spring/model.py": (engine.quest_root / "code" / "spring" / "model.py").read_text(encoding="utf-8")}
+    [said] = engine._package_refused(WITH_OUTLINE, {"package_files": given})
+    assert why in said
+    assert engine._package_refused(WITH_OUTLINE, {"package_files": {}}) == []

@@ -1713,6 +1713,9 @@ class AnalyzeStageMixin:
     async def _ask_repair_on_copy(self, issue: dict[str, Any], rel: str, copy_dir: Path, protocol: Any,
                                   state: Any, problem: str = "") -> dict[str, str]:
         """One repair of ``issue`` from the code model, written on ``copy_dir`` only: the files the model gave."""
+        if self._repairs_go_to == "agent":  # type: ignore[attr-defined]
+            # a coding agent wrote the code and its rounds are over when the gate runs: there is no one to ask
+            raise _finding_repair.NotAsked("a coding agent wrote the code, and its rounds are over")
         values = _pairs.plan_values(protocol if isinstance(protocol, dict) else None)
         package = self._package_in_use(state) or ""
         ids = _oracle.generating_equations(protocol if isinstance(protocol, dict) else None)

@@ -32,14 +32,15 @@ print(f"{git} {py}", flush=True)
 '''
 
 
-def _stop_console_host(pid: int) -> list[str]:
+def _stop_console_host(pid: int) -> tuple[list[str], str]:
+    """The hosts of ``pid`` that were stopped, and what PowerShell said when it could not look for them or stop one."""
     query = ("Get-CimInstance Win32_Process -Filter \"Name='conhost.exe'\" | Where-Object { $_.ParentProcessId -eq %d } "
              "| ForEach-Object { $h = $_.ProcessId; Stop-Process -Id $h -Force -ErrorAction Stop; "
              "Wait-Process -Id $h -Timeout 10 -ErrorAction SilentlyContinue; "
              "if (-not (Get-Process -Id $h -ErrorAction SilentlyContinue)) { $h } }" % pid)  # only a host that is gone
     done = subprocess.run(["powershell", "-NoProfile", "-Command", query], capture_output=True, text=True, timeout=60,
                           creationflags=subprocess.CREATE_NO_WINDOW)
-    return done.stdout.split()
+    return done.stdout.split(), done.stderr.strip()
 
 
 @pytest.mark.skipif(shutil.which("git") is None or shutil.which("powershell") is None, reason="needs git and powershell")
@@ -48,9 +49,9 @@ def test_git_and_python_start_after_the_launchers_console_is_gone(tmp_path):
                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                              creationflags=subprocess.CREATE_NO_WINDOW)
     try:
-        stopped = []
+        stopped, said = [], ""
         for _ in range(50):  # the host appears a moment after the process
-            stopped = _stop_console_host(child.pid)
+            stopped, said = _stop_console_host(child.pid)
             if stopped:
                 break
             time.sleep(0.2)
@@ -59,7 +60,7 @@ def test_git_and_python_start_after_the_launchers_console_is_gone(tmp_path):
     finally:
         if child.poll() is None:
             child.kill()
-    assert stopped, "the test could not take the console away, so it shows nothing"
+    assert stopped, "the test could not take the console away, so it shows nothing: " + (said or "no host found")
     # before: git gave 3221225794 (0xC0000142: the program could not start), and so did a plain Python start
     assert out.strip() == "0 0", (out, err[-2000:])
     assert (tmp_path / "work" / ".git").is_dir()

@@ -1458,6 +1458,7 @@ def repair_problem(old: str, new: str, name: str) -> str:
     Any other file, and a ``simulate.py`` without a frame, is not this check's (so nothing changes when the frame is off)."""
     name = str(name).replace("\\", "/").rsplit("/", 1)[-1]
     old, new = (old or "").lstrip("\ufeff"), (new or "").lstrip("\ufeff")
+    old = _mended(old, new)
     if name in ANALYSIS_FILES:
         return _analysis_problem(old, new, name)
     if name == RUNTIME_FILE:  # only FI's own runtime; a module of the quest's that happens to share the name is not
@@ -1469,6 +1470,12 @@ def repair_problem(old: str, new: str, name: str) -> str:
         return ("the frame FI wrote was changed: the line that stops the run because of that is still in simulate.py "
                 "(remove it; the frame itself is FI's)")
     return frame_intact(old, new)
+
+
+def _mended(old: str, new: str) -> str:
+    from .finding_repair import mended
+
+    return mended(old, new)[0]
 
 
 def without_raise(text: str) -> str:

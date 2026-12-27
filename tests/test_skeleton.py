@@ -501,3 +501,14 @@ def test_a_figure_without_the_studys_series_says_it_is_a_fault_of_fi() -> None:
 
     with pytest.raises(ValueError, match="FI did not supply"):
         Host()._series_ok("s")
+
+
+def test_a_framed_script_with_a_helper_python_cannot_read_is_repaired_and_keeps_its_frame() -> None:
+    from core.trial_runner import repair_breaks_contract
+
+    good, _why = skeleton.fill(_frame(), BODY)
+    line = "return ctx.rng.random() * 0.01"
+    broken = good.replace(line, line + " +")
+    assert broken != good and repair_breaks_contract(broken, good, "simulate.py") == ""
+    tampered = good.replace("seed=seed", "seed=1")
+    assert tampered != good and repair_breaks_contract(broken, tampered, "simulate.py")

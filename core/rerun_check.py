@@ -85,6 +85,8 @@ VARYING_SETTINGS = 3
 ANALYSIS_FILES = frozenset({"derive.py", "experiment.py", "fi_figures.py", "fi_table.py", "fi_frame.py", "fi_figure_calls.py"})
 _SKIP_KEYS = frozenset({"seconds", "bodies", "figures", "figures_said", "fi_faults", "notes", "wall_s", "elapsed_s", "elapsed",
                         "runtime", "run_time", "time_s", "timestamp", "wall", "wall_time", "duration"})
+#: How FI's analysis marks a result whose function did not give a value it can use (core/analysis_frame.py).
+_BROKE = ("failed", "refused")
 _COPY_SKIP = shutil.ignore_patterns(".git", ".venv", "__pycache__", "output", "*.pyc", ".pytest_cache")
 
 
@@ -1567,13 +1569,28 @@ async def _judge(executor: Any, python: Path | str, quest_root: Path | str, copy
                              "compared: they have no delivered number"]
         keys = [c["key"] for c in keep]
         dropped = [c["key"] for c in keep if c["new"] is None]
-        if disputed is not None and dropped:
-            # A repair that lost a number it was not about to change has not been measured: it is no evidence that the number
-            # moves.
-            items = (_json(out / derived).get("derived") if isinstance(_json(out / derived), dict) else None) or {}
-            said = [f"{i}: {str(v.get('why') or v.get('status'))[:200]}" for k in dropped[:4]
-                    for i, v in [(metric_of(k)[0] or k, items.get(metric_of(k)[0] or "") or {})] if isinstance(v, dict) and v.get("status") != "ok"]
-            return Verdict("could_not", "the repaired study gave no number for " + ", ".join(dropped[:4])
+        items = (new_doc.get("derived") if isinstance(new_doc, dict) else None) or {}
+
+        def of_result(key: str) -> dict[str, Any]:
+            rec = items.get(metric_of(key)[0] or "") if isinstance(items, dict) else None
+            return rec if isinstance(rec, dict) else {}
+
+        by_function = {str(r["by"]): r.get("status") for r in (items.values() if isinstance(items, dict) else ())
+                       if isinstance(r, dict) and r.get("by")}
+
+        def broke(rec: dict[str, Any]) -> bool:
+            # a result worked out from another names the function that gave that one as its cause
+            said = by_function.get(str(rec.get("cause") or "")) if rec.get("status") == "blocked" else rec.get("status")
+            return said in _BROKE
+
+        # A number the repaired code gives no longer because its result stopped with an error, or came back in a form FI's
+        # analysis refuses (a pair where one number is read), is a fault of the repair: it is no evidence that the number
+        # moves. One the repair says does not exist is an answer, and counts; a reader's claim needs the number itself.
+        lost = dropped if disputed is not None else [k for k in dropped if broke(of_result(k))]
+        if lost:
+            said = [f"{metric_of(k)[0]}: {str(of_result(k).get('why') or of_result(k).get('status'))[:200]}"
+                    for k in {metric_of(k)[0]: k for k in reversed(lost)}.values() if of_result(k).get("status") not in (None, "ok")][:4]
+            return Verdict("could_not", "the repaired study gave no number for " + ", ".join(lost[:4])
                            + ("; its own record says " + "; ".join(said) if said else ""), keys=keys, notes=notes,
                            mode=mode, seconds=secs, source=source, files=files, crashed=True)
         if disputed is not None and not keep:

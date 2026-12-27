@@ -1357,3 +1357,89 @@ def test_the_splice_reports_what_it_leaves_out_and_why_a_reply_cannot_be_placed(
     form = []
     assert fr.splice(source, _block("def damping(m, k, c):\n    return 0\n"), {"quality"}, form=form)[0] is None
     assert form == []
+
+
+def test_a_fault_a_syntax_error_hid_is_not_one_the_repair_added(tmp_path: Path) -> None:
+    """A static check reads nothing in a file Python cannot read, so the first repair that mends it seemed to add the faults
+    the file had all along."""
+    import ast
+
+    broken = SOURCE.rstrip("\n") + "\n\n\ndef spare(x):\n    return x +\n\n\ndef other():\n    return hidden_name\n"
+    whole = broken.replace("return x +", "return x")
+    # the test reads the function out of the text, for the file cannot be imported
+    shown = ("import pathlib\nimport re\nimport sys\n\n\ndef test_quality():\n"
+             "    path = next(p for p in (pathlib.Path(d) / 'spring.py' for d in sys.path) if p.is_file())\n"
+             "    text = path.read_text(encoding='utf-8')\n    names = {}\n"
+             "    exec(re.search(r'def quality.*?(?=\\n\\n|\\Z)', text, re.S).group(0), names)\n"
+             "    assert names['quality'](2, 3, 2) == 3.5, 'the factor is wrong'\n")
+    fixed = whole.replace(_quality_of(SOURCE), GOOD.rstrip("\n"))
+    for extra, outcome in (("", "fixed"), ("\n\ndef more():\n    return hidden_name\n", "gave up")):
+        root = tmp_path / outcome.replace(" ", "")
+        run = Run(root, [{"id": "F-1", "function": ""}], {"code:test": [_block(shown)],
+                                                         "code:repair": [_block("# file: spring.py\n" + fixed + extra)] * 4})
+        (run.code / "spring.py").write_text(broken, encoding="utf-8")
+
+        def static(run: Run = run) -> dict[str, int]:
+            text = (run.code / "spring.py").read_text(encoding="utf-8")
+            try:
+                ast.parse(text)
+            except SyntaxError:
+                return {"undefined_names": 0}
+            return {"undefined_names": text.count("return hidden_name")}
+
+        run.env.static = static
+        run.go()
+        issue = run.record["issues"]["F-1"]
+        assert (issue["outcome"] == "fixed") is (outcome == "fixed") and issue["repairs"], issue
+        if extra:
+            assert "undefined_names" in issue["repairs"][0]["why"]
+
+
+def _quality_of(source: str) -> str:
+    import ast
+
+    return next(ast.get_source_segment(source, n) or "" for n in ast.parse(source).body if getattr(n, "name", "") == "quality")
+
+
+ROOT_FINDER = """def root(level):
+    if level == 7:
+        raise ValueError('no crossing at this level')
+    if level == 8:
+        return {}['nothing']
+    if level == 9:
+        return -1.0
+    if level == 6:
+        raise ValueError('no crossing at ' + nowhere)
+    if level == 5:
+        raise AssertionError('no crossing at this level')
+    if level == 3:
+        raise refusal(level)
+    return level / 2
+
+
+def inside(level):
+    return root(level) + 1
+
+
+def refusal(level):
+    return ValueError('no crossing at level ' + str(level))
+"""
+
+
+@pytest.mark.parametrize("call, status", [
+    ("root, 4", "pass"),  # a value that is right
+    ("root, 7", "pass"),  # the study refuses the case with a `raise` of its own
+    ("inside, 7", "pass"),  # so does a function it calls
+    ("root, 9", "fail"),  # a wrong value is still a failed assertion
+    ("root, 5", "pass"),  # whatever the type of the error it raises
+    ("root, 3", "pass"),  # or the function that makes it
+    ("root, 8", "error"),  # any other error is still a crash
+    ("root, 6", "error"),  # so is one met while the study's own error was being written
+    ("root, 4, 5", "error"),  # and so is a call that does not fit the function
+])
+def test_a_test_may_let_the_study_refuse_a_case_and_nothing_else(tmp_path: Path, call: str, status: str) -> None:
+    (tmp_path / "code").mkdir()
+    (tmp_path / "code" / "study.py").write_text(ROOT_FINDER, encoding="utf-8")
+    test = f"from study import root, inside\n\n\ndef test_a():\n    v = given({call})\n    assert v is None or v > 0, 'below zero'\n"
+    got = _run_finding_test(tmp_path, test)
+    assert got.status == status, got.detail

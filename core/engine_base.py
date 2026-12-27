@@ -926,8 +926,10 @@ def _load_prompts() -> dict[str, string.Template]:
         "implement_function",               # the model's package: ONE function body for ONE equation
         "implement_function_repair",        # ONE function repaired alone (never the whole script)
         "implement_module_repair",          # the failing functions of the model's package, with the passing ones named
+        "unreadable_code",                  # a function of a script that Python cannot read, mended before anything runs
         "code_review_repair",               # the code has not crashed: a second model's finding, to be fixed
         "code_finding_test",                # a small test that fails on the current code because of one finding
+        "code_finding_dispute",             # a repair breaks an earlier finding's test: which of the two tests states the plan
         "execute_reflect", "analyze",
         "improve",              # one change to the simulation against its checks of correctness
         "improve_speed",        # one change that makes a long study's simulation faster, same numbers

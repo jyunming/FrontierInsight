@@ -569,6 +569,29 @@ def test_the_simulation_is_sent_before_the_studys_own_analysis(tmp_path: Path) -
     assert back["exec_result"]["check"] == "small_run_plan"
 
 
+def test_the_next_fault_of_a_repaired_analysis_is_sent_back_too(tmp_path: Path) -> None:
+    """A script stops at its first fault: the one behind it was taken for the fault already sent, and the study ran its long
+    part with it."""
+    eng = _stand(tmp_path)
+    good = {"yield_rate": 1.0, "solve_error": 1.0, "pressure": 1.0, "stress": 1.0}
+    _write(tmp_path, {k: [v] for k, v in good.items()}, good)
+    stops = [("SyntaxError", "SyntaxError: invalid syntax"), ("SyntaxError", "SyntaxError: invalid syntax"),
+             ("AttributeError", "AttributeError: 'NoneType' object has no attribute 'get'")]
+    now = [0]
+
+    async def analysis(state: Any, protocol: Any, record: Any, *, search: bool) -> list[Any]:
+        exc, detail = stops[now[0]]
+        return [small_run.analysis_split(gate.GateResult(False, "derive", gate.FAULT, f"code/experiment.py line {now[0]}",
+                                                         detail, exc), script="experiment.py")]
+
+    eng._small_run_analysis = analysis
+    sent = []
+    for now[0] in range(len(stops)):
+        sent.append(asyncio.run(eng._small_run_checks({}, small_run.read_record(tmp_path))))
+    assert sent[0] is not None and sent[1] is None and sent[2] is not None
+    assert "NoneType" in str(sent[2]["exec_result"])
+
+
 def test_the_studys_own_analysis_split() -> None:
     """Every stop of the study's own script is sent (FI has no function of it to name and no record to split by); one that
     did not finish in time, or was not run, is a line."""
