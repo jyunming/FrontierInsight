@@ -422,7 +422,7 @@ async def test_an_extension_sees_the_package_and_a_part_of_it_never_replaces_the
 def test_a_repair_of_the_simulation_sees_the_package_and_can_fix_it(tmp_path: Path) -> None:
     engine, code, state = _engine_with_tool(tmp_path)
     note = engine._package_repair_note(state)
-    assert "package_files" in note and f"### code/{PKG}/model.py" in note and "def rhs" in note
+    assert f"`# file: {PKG}/model.py`" in note and f"### code/{PKG}/model.py" in note and "def rhs" in note
     before = engine._package_snapshot()
     fixed = MODEL_PY.replace("return -y", "return -1.0 * y")
     wrote = engine._apply_package_repair(state, {"code": SIM_PKG, "package_files": {

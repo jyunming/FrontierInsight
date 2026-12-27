@@ -138,6 +138,15 @@ def _has_data(panel: Any) -> bool:
     return bool(panel.get("draws_other")) or any(not _is_reference(line) for line in lines)
 
 
+def _no_point_drawn(panel: Any) -> bool:
+    """Every line of results the panel was given has no value at any x (a wrong name read in place of the result): its
+    axes, legend and reference lines are there, the data are not."""
+    if not isinstance(panel, dict) or panel.get("draws_other"):
+        return False
+    lines = [line for line in panel.get("lines") or [] if isinstance(line, dict) and not _is_reference(line)]
+    return bool(lines) and all(line.get("kind") == "data" and line.get("x") == [] for line in lines)
+
+
 def _shares_place_with_data(panels: list[Any], i: int) -> bool:
     """Another panel in the same place holds data (a twin axis): the same cell of a grid, or the same box on the figure
     for axes made without a grid."""
@@ -224,6 +233,10 @@ def figure_problems(records_dir: Path, figures: list[str]) -> list[FigureProblem
         shown = main.get("axes") if isinstance(main.get("axes"), list) else []
         if not panels and not shown:
             continue
+        # Only when no panel of the figure shows a point: one such panel beside others with data can be a result with no
+        # value there (the caption says that panel draws nothing).
+        given = [p for p in panels if isinstance(p, dict) and (p.get("lines") or p.get("draws_other"))]
+        none_drawn = bool(given) and all(_no_point_drawn(p) for p in given)
         for i, panel in enumerate(panels or [{} for _ in shown]):
             labelled = shown[i] if i < len(shown) and isinstance(shown[i], dict) else {}
             title = str(panel.get("title") or labelled.get("title") or "")
@@ -232,6 +245,9 @@ def figure_problems(records_dir: Path, figures: list[str]) -> list[FigureProblem
             # A panel that only holds a legend (shared by the other panels) is not empty.
             if (not drawn and not labelled.get("series") and not panel.get("draws_other") and not panel.get("legend")
                     and named):
+                out.append(FigureProblem(Path(name).name, title, "empty"))
+                continue
+            if none_drawn and drawn and named:
                 out.append(FigureProblem(Path(name).name, title, "empty"))
                 continue
             # A panel whose only lines are reference lines (a threshold, a known value) holds no result: the axes are

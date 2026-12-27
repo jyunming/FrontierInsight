@@ -12,7 +12,7 @@ from .engine_base import (  # noqa: F401
     _declare_scope, _equation_tests, _format_clarify, _format_reflect_history, _forms, _frozen, _gate_receipt,
     _hidden, _improve, _in_run, _mc_error, _one_line, _optimise_search, _oracle, _oracle_challenge, _oracle_triage,
     _oracle_with_reader_flags, _pairs, _parse_implement_response, _parse_json_lenient, _phased, _plan, _plan_scope,
-    _protocol, _refine, _repair_reply_json, _replicate_env, _review, _script_has_random_source,
+    _protocol, _refine, _repair_reply_json, _repair_script_given, _replicate_env, _review, _script_has_random_source,
     _script_reads_replicate_seed, _skeleton, _split_run, _stop_power, _trial_runner, _unseeded_rng_calls,
     _unseeded_rng_directive, _with_newline, asyncio, hashlib, json, re, shutil, unseeded_rng_calls,
 )
@@ -2510,9 +2510,7 @@ class ImproveStageMixin:
         except Exception as exc:  # noqa: BLE001 -- a repair is best-effort
             text, why = "", f"the repair call failed ({exc!r})"
         parsed = _repair_reply_json(text, node="implement_seed")
-        new_code, new_deps = parsed.get("code"), _coerce_dep_list(parsed.get("deps"))
-        if not (isinstance(new_code, str) and new_code.strip()):
-            new_code, new_deps = _parse_implement_response(text)  # fence drift
+        new_code, new_deps = _repair_script_given(text, parsed)
         if not why:
             self._keep_repair_answer("seed", text)
             new_code, split_why = self._script_from_reply("implement", code, new_code, parsed, code_path.name)

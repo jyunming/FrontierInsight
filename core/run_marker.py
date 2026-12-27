@@ -219,6 +219,7 @@ class RunMarker:
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self._record: dict[str, Any] = {}
+        self.stopped_s = 0.0  # how long no process ran the quest before this session (set by :meth:`start`)
 
     @property
     def path(self) -> Path:
@@ -253,6 +254,9 @@ class RunMarker:
                                    "seen_at": earlier.get("seen_at")})
                     self._clear_leftovers()
             now = time.time()
+            if isinstance(earlier, dict):  # its end, or, stopped from outside, its last sign of life
+                with contextlib.suppress(TypeError, ValueError):
+                    self.stopped_s = max(0.0, now - float(earlier.get("seen_at")))
             pid = os.getpid()
             self._record = {"pid": pid, "host": _host(), "started": _started_at(pid) or now, "seen_at": now, "ended": None}
             _write(self.path, self._record)

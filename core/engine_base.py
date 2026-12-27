@@ -6457,16 +6457,6 @@ _REPAIR_REPLY_KEYS = ("functions", "code", "package_files", "oracle_change", "pa
 _CODE_FENCE_RE = re.compile(r"```[ \t]*(\w*)[^\n]*\n.*?(?:```|\Z)", re.DOTALL)
 
 
-def _repair_template_values() -> set[str]:
-    """The placeholder text FI's own repair prompt (agents/execute_reflect.md) puts in ``functions`` and ``code`` of its
-    format example, read from the prompt file so a reply that echoes the format is told from one that fixes something."""
-    try:
-        text = (PROMPTS_DIR / "execute_reflect.md").read_text(encoding="utf-8")
-    except OSError:
-        return set()
-    return {m.group(1).strip() for m in re.finditer(r'^\s*"(?:functions|code)":\s*"(<.*>)",?\s*$', text, re.MULTILINE)}
-
-
 def _source_given(value: Any) -> Any:
     """``functions`` or ``code`` of a repair reply as the one text it stands for: an empty list or object is a field left
     out, and a list of functions (or an object of them by name), each its own source, is those sources one after another.
@@ -6479,25 +6469,93 @@ def _source_given(value: Any) -> Any:
     return value
 
 
+_FENCE_LINE_RE = re.compile(r"[ \t]*```[ \t]*(\w*)[ \t]*$")
+_REPAIR_BLOCK_RE = re.compile(r"[ \t]*#[ \t]*(?:(functions|code)|file:[ \t]*(\S+))[ \t]*:?[ \t]*$", re.IGNORECASE)
+
+
+def _repair_code_blocks(text: str) -> tuple[str, dict[str, Any]]:
+    """``(the reply without its Python blocks, what they give)``. A repair's code stands beside the JSON object, in blocks whose
+    first line names them (``# functions``, ``# code``, ``# file: <package>/model.py``): written inside the JSON every quote has to
+    be escaped, and a small model lost most of its repairs to a docstring opened with two quotes. One Python block without
+    such a line, beside an object, is the functions. A reply with no JSON object keeps its unnamed blocks, for the caller to read."""
+    kept: list[str] = []
+    blocks: list[tuple[str, list[str]]] = []
+    fence: tuple[str, list[str]] | None = None
+    for line in (text or "").splitlines():
+        found = _FENCE_LINE_RE.match(line)
+        if fence is None and found:
+            fence = (found.group(1).lower(), [line])
+        elif fence is not None and found and not found.group(1):
+            if fence[0] in ("python", "py", "") and not "\n".join(fence[1][1:]).lstrip().startswith("{"):
+                blocks.append((fence[0], fence[1][1:]))
+            else:
+                kept += [*fence[1], line]
+            fence = None
+        else:
+            (kept if fence is None else fence[1]).append(line)
+    if fence is not None:  # not closed: the code only when all of it reads as Python, else the answer was cut short
+        body = "\n".join(fence[1][1:])
+        try:
+            whole = fence[0] in ("python", "py") and bool(ast.parse(body).body)
+        except (SyntaxError, ValueError):
+            whole = False
+        if whole:
+            blocks.append((fence[0], fence[1][1:]))
+        else:
+            kept += fence[1]
+    given: dict[str, Any] = {}
+    unnamed: list[str] = []
+    for _lang, lines in blocks:
+        first = next((i for i, line in enumerate(lines) if line.strip()), None)
+        named = _REPAIR_BLOCK_RE.match(lines[first]) if first is not None else None
+        if named is None:
+            unnamed.append("\n".join(lines))
+            continue
+        body = "\n".join(lines[first + 1:]).strip("\n")
+        if not body.strip():
+            continue
+        if named.group(2):
+            given.setdefault("package_files", {})[named.group(2).replace("\\", "/").removeprefix("code/")] = body
+        else:
+            key = named.group(1).lower()
+            given[key] = f"{given[key]}\n\n\n{body}" if key == "functions" and key in given else body
+    rest = "\n".join(kept)
+    code = [b for b in unnamed if re.search(r"^(?:async[ \t]+)?def[ \t]", b, re.MULTILINE)]
+    said = _top_level_json_objects(rest)
+    if not given and (len(code) != 1 or not said or any(o.get(k) for o in said for k in ("functions", "code", "package_files"))):
+        return text, {}
+    if not given:  # beside a named block, one that says nothing may be the old code quoted
+        given["functions"] = code[0]
+    return rest, given
+
+
 def _repair_reply_json(text: str, *, node: str) -> dict[str, Any]:
     """The JSON object of a repair's reply, or ``{}`` when the reply holds none. A reply that is the object (bare or in one
     fence) is read as it is. A reply that opens with a sentence of the model's own ("I have not run this ...") is read from
     the objects it holds that carry a key of the repair format: the last one that carries a fix (functions, code, a change
     to a check or a package file), else the last one that carries any such key (a give-up). An object inside a code block
     that is not JSON (a dict in the script) is not the reply, and a reply that is a whole script in a code block gives
-    ``{}``, for the caller to read as code."""
-    template = _repair_template_values()
+    ``{}``, for the caller to read as code. The code of the fix stands in Python blocks beside the object
+    (:func:`_repair_code_blocks`); inside it, as an earlier format asked, it is read too."""
+    text, given = _repair_code_blocks(text)
 
     def blanked(o: dict[str, Any]) -> dict[str, Any]:
-        # The prompt's own format echoed back (its placeholder in `functions` or `code`) is not a fix. A field that must be
-        # text (`give_up_reason`, `patch_summary`) and is not text is absent; a list of strings in `give_up_reason` is read
-        # as one reason (the strings joined with "; "), any other value is not a reason.
-        out = {k: ("" if k in ("functions", "code") and isinstance(v, str) and v.strip() in template else v)
-               for k, v in o.items() if k not in _REPAIR_TEXT_KEYS or isinstance(v, str)}
+        # A field that must be text (`give_up_reason`, `patch_summary`) and is not text is absent; a list of strings in
+        # `give_up_reason` is read as one reason (the strings joined with "; "), any other value is not a reason.
+        out = {k: v for k, v in o.items() if k not in _REPAIR_TEXT_KEYS or isinstance(v, str)}
         listed = o.get("give_up_reason")
         if isinstance(listed, list) and listed and all(isinstance(x, str) for x in listed) and any(x.strip() for x in listed):
             out["give_up_reason"] = "; ".join(x.strip() for x in listed if x.strip())
         return out
+
+    if given:
+        said = [blanked(o) for o in _top_level_json_objects(text)
+                if any(k in o for k in (*_REPAIR_REPLY_KEYS, "deps", "values_stand"))]
+        # a change to a check is never lost to an object that follows it (an example, a second summary)
+        parsed = ([o for o in said if o.get("oracle_change")] or said or [{}])[-1]
+        files = {**(parsed["package_files"] if isinstance(parsed.get("package_files"), dict) else {}),
+                 **given.pop("package_files", {})}
+        return {**parsed, **given, **({"package_files": files} if files else {})}
 
     def one_text(o: dict[str, Any]) -> dict[str, Any]:
         return {k: _source_given(v) if k in ("functions", "code") else v for k, v in o.items()}
@@ -6520,12 +6578,22 @@ def _repair_reply_json(text: str, *, node: str) -> dict[str, Any]:
     return (fixes or found or [{}])[-1]
 
 
+def _repair_script_given(text: str, parsed: dict[str, Any]) -> tuple[str, list[str]]:
+    """``(the whole script a repair's reply gives, its deps)`` from the reply and what :func:`_repair_reply_json` read of it. Only
+    a reply with nothing of the repair format in it is read as one code block that is the script: a block of functions, or a
+    file of the model's package, is not a script."""
+    code = parsed.get("code")
+    if (isinstance(code, str) and code.strip()) or any(parsed.get(k) for k in _REPAIR_REPLY_KEYS):
+        return code if isinstance(code, str) else "", _coerce_dep_list(parsed.get("deps"))
+    return _parse_implement_response(text)
+
+
 _REPAIR_TEXT_KEYS = ("give_up_reason", "patch_summary")
 #: Added to a repair's request when its first answer gave no change FI can read.
 _UNREAD_REPAIR_NOTE = (
-    "\n\nYOUR LAST ANSWER TO THIS REQUEST COULD NOT BE USED: FI found no JSON object in it with the code of the change. Answer "
-    "with the one JSON object described above and nothing else. `functions` is one JSON string (never a list or an object) "
-    "holding the Python source of each function you change, with every line break written as \\n and every double quote as \\\".")
+    "\n\nYOUR LAST ANSWER TO THIS REQUEST COULD NOT BE USED: FI found no code of the change in it. Answer with the JSON object "
+    "described above and, after it, one ```python block whose first line is `# functions` and that holds each function you "
+    "change, whole, as plain Python source.")
 
 
 def _strip_outer_fence(text: str) -> str:

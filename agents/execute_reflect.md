@@ -25,18 +25,23 @@ If the experiment is genuinely impossible to run in this environment — missing
 
 # Output format
 
-Respond with a single JSON object, no prose, no markdown fence:
+Answer with one JSON object and, after it, the code. No other prose. The JSON holds no Python:
 
-```
+```json
 {
-  "functions": "<ONLY the functions to replace or add, each one written out whole (its def line, with the same parameters, and its body), as Python source. FI puts each into the script by name and keeps every other line as it is, so do not repeat what you do not change. REQUIRED (or `code`) unless give_up_reason is set, or the oracle request, or the note on the model's package, in this prompt says to leave it empty; never a stand-in word>",
-  "code": "<leave empty. Only if the fix changes a module-level statement (an import, a constant) that no function can carry, give the whole corrected script here, with every function it has now>",
   "deps": ["<pip-installable>", ...],
   "patch_summary": "<one sentence describing what you fixed and why>",
   "give_up_reason": "<set only if the experiment cannot be salvaged; leave empty/null otherwise>",
   "values_stand": {"<name of a value outside its declared range that is right as it is>": "<why it is right>"}
 }
 ```
+
+Python goes in its own ```python block after the object, as plain source with nothing escaped. The first line of a block says what it is:
+
+- `# functions`: ONLY the functions to replace or add, each one written out whole (its def line, with the same parameters, and its body). FI puts each into the script by name and keeps every other line as it is, so do not repeat what you do not change. REQUIRED (or `# code`) unless give_up_reason is set, or the oracle request, or the note on the model's package, in this prompt says to leave it out.
+- `# code`: leave this block out. Only if the fix changes a module-level statement (an import, a constant) that no function can carry, give the whole corrected script here, with every function it has now.
+
+Where this prompt speaks of `functions` or `code`, it means these blocks; "leave it empty" means no such block. Every other field it names is a key of the JSON object.
 
 ---
 

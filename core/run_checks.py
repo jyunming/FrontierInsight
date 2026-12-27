@@ -2337,8 +2337,10 @@ class RunChecksMixin:
         """What is left of the commission's ``limits.hours`` for the whole study, or ``None`` (no commission, no hours, no
         start in the traces). The hours cover everything the study does, the analysis and the paper too. Used is the time
         each step of the chain ran: an earlier step from its first ``quest_started`` to its receipt (without one, to its
-        trace's last event), this folder's from its first start to now. The wait between two steps is not the study's: a
-        compute step run again hours after its design step had one second left of twelve hours. With an earlier step whose
+        trace's last event), this folder's from its first start to now, each less the time no process ran it
+        (``stopped_s`` of its later starts). The wait between two steps, or between a stop and going on, is not the
+        study's: a compute step run again hours after its design step, and one gone on with three hours after it was
+        stopped, had one second left of twelve hours. With an earlier step whose
         trace cannot be read (its events are not given at all), all the time since the first start known counts, and the
         start in the name FI gives the folder this step runs after is one, so its hours are not taken as unused."""
         if not getattr(self.config, "commission", None):  # type: ignore[attr-defined]
@@ -2356,6 +2358,8 @@ class RunChecksMixin:
             starts: dict[str, float] = {}  # each step's trace ("": this folder's own) -> its first start
             ends: dict[str, float] = {}
             receipts: dict[str, float] = {}
+            stopped: dict[str, float] = {}  # the time no process ran it, since its first start
+            stopped_by_receipt: dict[str, float] = {}  # the same up to its receipt: a stop after it is not in its time
             for event in self._chain_events():  # type: ignore[attr-defined]
                 try:
                     at = datetime.fromisoformat(str(event.get("ts") or "")).timestamp()
@@ -2365,8 +2369,12 @@ class RunChecksMixin:
                 ends[trace] = max(at, ends.get(trace, at))
                 if event.get("kind") == "step_receipt":  # a title changed later is an event of its trace too
                     receipts[trace] = at
+                    stopped_by_receipt[trace] = stopped.get(trace, 0.0)
                 if event.get("kind") == "quest_started":
+                    if trace in starts:
+                        stopped[trace] = stopped.get(trace, 0.0) + float(event.get("stopped_s") or 0.0)
                     starts[trace] = min(at, starts.get(trace, at))
+            stopped.update({trace: s for trace, s in stopped_by_receipt.items() if trace})
             step = getattr(getattr(self.config, "step", None), "name", None)  # type: ignore[attr-defined]
             unread = bool(step) and bool(_rerun_from.unread_steps(self.quest_root, step))  # type: ignore[attr-defined]
             if unread:
@@ -2378,8 +2386,9 @@ class RunChecksMixin:
         if not starts:
             return None
         now = time.time()
-        used = (max(0.0, now - min(starts.values())) if unread else
-                sum(max(0.0, (receipts.get(trace, ends[trace]) if trace else now) - at) for trace, at in starts.items()))
+        used = (max(0.0, now - min(starts.values()) - sum(stopped.values())) if unread else
+                sum(max(0.0, (receipts.get(trace, ends[trace]) if trace else now) - at - stopped.get(trace, 0.0))
+                    for trace, at in starts.items()))
         return float(hours) * 3600.0 - used
 
     def _time_left_s(self) -> float:

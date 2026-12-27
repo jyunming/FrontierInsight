@@ -119,7 +119,7 @@ from .engine_base import (  # noqa: F401
     _readable_json_keys, _reading, _reads_replicate_env, _receipts, _record_anchor,
     _record_numbers, _redrawn_band_text, _ref_citation_text, _reference_entry, _reference_values,
     _refine, _refine_count, _refine_round, _rejudges_oracles_after, _rename_code_names, _render_auto_collected_md,
-    _render_data_readme, _renumber_citations, _reorder_literature, _repair_reply_json, _repair_template_values,
+    _render_data_readme, _renumber_citations, _reorder_literature, _repair_reply_json, _repair_script_given,
     _replicate_assertions, _replicate_env, _replicate_line_figure, _replicate_metric_kinds,
     _replicate_result_intervals, _replicate_seed_count, _replicate_seed_reaches_rng, _replicate_seeds, _rerun_check,
     _rerun_directive, _rerun_from, _resolve_selected_skills, _restore_primary_figures, _result_comparison_stats,
@@ -389,6 +389,7 @@ class Engine(IdeasStageMixin, PlanStageMixin, DataStageMixin, CodeStageMixin, Im
         # runs this quest: a quest another process is running now is not started a second time, nothing of it is touched
         # and no failure report is written for it. An earlier session that ended without recording an end was stopped
         # from outside, which is said, and its leftover cache locks are cleared. Ended in the finally below.
+        from . import job_watch as _job_watch
         from .run_marker import QuestStillRunning as _QuestStillRunning, RunMarker as _RunMarker
 
         self.fi_dir.mkdir(parents=True, exist_ok=True)
@@ -439,7 +440,11 @@ class Engine(IdeasStageMixin, PlanStageMixin, DataStageMixin, CodeStageMixin, Im
             staged_now = None
             if self._commissioned() and not _commission.staged_path(self.quest_root).is_file():
                 staged_now = await asyncio.to_thread(_commission.stage, Path(self.config.commission), self.quest_root)
-            self._audit("quest_started", resumed=self.audit.event_count() > 0, reopen=bool(reopen), title=self.config.title)
+            # How long no process ran the study before this start, for the commission's hours (_study_left_s). A study
+            # that waited for its own background job was running all the time.
+            waited_for_job = _job_watch.read_pending(self.fi_dir) is not None
+            self._audit("quest_started", resumed=self.audit.event_count() > 0, reopen=bool(reopen), title=self.config.title,
+                        stopped_s=0.0 if waited_for_job else round(_marker.stopped_s, 1))
             if staged_now is not None:
                 sha = staged_now[f"inputs/{_commission.STAGED_NAME}"]
                 self._audit("commission_recorded", sha256=sha, source=str(self.config.commission), files=staged_now)

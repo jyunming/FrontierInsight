@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import json
+import time
 from pathlib import Path
 from typing import Any
 
@@ -252,6 +255,8 @@ async def test_a_pause_is_a_pause_not_a_failure_and_the_resumed_run_continues_th
     assert requested and requested[-1]["pause"] == "plan"
     count = len(events)
 
+    gap = 0.3
+    await asyncio.sleep(gap)
     second = Engine(cfg, resume_quest_id=first.quest_id)
     await second.run()
     events = _events(second)
@@ -260,6 +265,31 @@ async def test_a_pause_is_a_pause_not_a_failure_and_the_resumed_run_continues_th
     restarted = next(e for e in events[count:] if e["kind"] == "node_started")
     assert restarted["node"] == paused[-1]["node"] and restarted["resumed"] is True
     assert events[count]["kind"] == "quest_started" and events[count]["resumed"] is True
+    assert events[0]["stopped_s"] == 0.0 and events[count]["stopped_s"] >= gap - 0.1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("job", [False, True])
+async def test_a_wait_for_the_study_s_own_background_job_is_not_a_stop(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, job: bool,
+) -> None:
+    from core import job_watch, run_marker
+
+    async def boom(self, state):  # noqa: ANN001
+        raise RuntimeError("stop here")
+
+    monkeypatch.setattr("core.engine.LLMClient.chat", _with_rationale(_fake([], second_design={})))
+    monkeypatch.setattr("core.engine.Engine._node_literature", boom)
+    engine = Engine(_cfg(tmp_path))
+    engine.fi_dir.mkdir(parents=True, exist_ok=True)
+    (engine.quest_root / run_marker.RECORD).write_text(json.dumps(
+        {"pid": 1, "started": time.time() - 9000, "seen_at": time.time() - 7200, "ended": "stopped"}), encoding="utf-8")
+    if job:
+        job_watch.write_pending(engine.fi_dir, {"id": "1"}, "code/experiment.py")
+    with contextlib.suppress(Exception):
+        await engine.run()
+    start = next(e for e in _events(engine) if e["kind"] == "quest_started")
+    assert start["stopped_s"] == (0.0 if job else pytest.approx(7200, abs=60))
 
 
 @pytest.mark.asyncio

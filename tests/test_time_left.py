@@ -300,6 +300,48 @@ def test_the_wait_between_two_steps_does_not_use_the_commission_s_hours(monkeypa
     assert left is not None and 12 * 3600.0 - 41501.0 - 5.0 <= left <= 12 * 3600.0 - 41500.0 + 1.01
 
 
+def test_the_time_no_process_ran_the_study_does_not_use_the_commission_s_hours(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A study stopped from outside and gone on with three hours later: its run had one second left, so its last script was
+    cut off and it ended with no result. Each start says how long no process ran it before."""
+    from datetime import datetime, timezone
+
+    from core import rerun_from
+
+    now = time.time()
+    unread: list[str] = []
+    monkeypatch.setattr(rerun_from, "unread_steps", lambda root, step: unread)
+    eng = _commissioned(90000.0, "compute", 100.0, hours=12, study_spent_s=None)
+    eng.config.step.after = ""
+
+    def event(kind: str, ago_s: float, **more: Any) -> dict[str, Any]:
+        return {"kind": kind, "ts": datetime.fromtimestamp(now - ago_s, timezone.utc).isoformat(), **more}
+
+    def used(*events: dict[str, Any]) -> float:
+        eng._chain_events = lambda: list(events)
+        left = RunChecksMixin._study_left_s(eng)  # type: ignore[arg-type]
+        assert left is not None
+        return 12 * 3600.0 - left
+
+    design = {"_trace": ".fi/earlier/design/audit.jsonl"}
+    # this step: 20000 s since its first start, stopped twice; a stop before the first start in the trace is not in them
+    own = [event("quest_started", 20000.0, stopped_s=7000.0), event("quest_started", 14000.0, stopped_s=1000.0),
+           event("quest_started", 100.0, stopped_s=10000.0)]
+    assert used(*own) == pytest.approx(9000.0, abs=5.0)
+    # the step before it was stopped too: 18000 s from its start to its receipt, 14400 of them stopped
+    earlier = [event("quest_started", 60000.0, stopped_s=0.0, **design),
+               event("quest_started", 43800.0, stopped_s=14400.0, **design), event("step_receipt", 42000.0, **design)]
+    assert used(*earlier, *own) == pytest.approx(3600.0 + 9000.0, abs=5.0)
+    # a start after the receipt (it failed at once) takes nothing off the time before the receipt
+    late = event("quest_started", 30000.0, stopped_s=12000.0, **design)
+    assert used(*earlier, late, *own) == pytest.approx(3600.0 + 9000.0, abs=5.0)
+    # a trace from before the starts said so counts all of the time, as before
+    assert used(*({k: v for k, v in e.items() if k != "stopped_s"} for e in own)) == pytest.approx(20000.0, abs=5.0)
+    # the step before cannot be read: all the time since the start in its folder's name, less this step's own stops
+    unread.append("design")
+    eng.config.step.after = f"D:/runs/{int(now - 41500.0)}-a-study-1a2b3c"
+    assert used(*own) == pytest.approx(41500.0 - 11000.0, abs=5.0)
+
+
 def test_without_a_commission_s_hours_or_a_recorded_start_the_limit_is_as_before() -> None:
     no_commission = _commissioned(1000.0, "compute", 300.0, hours=1, study_spent_s=3500.0, commission=None)
     assert 695.0 <= RunChecksMixin._time_left_s(no_commission) <= 700.0  # type: ignore[arg-type]

@@ -498,10 +498,10 @@ def repair_note(package: str, sources: dict[str, str]) -> str:
         return ""
     return (
         f"\nTHE MODEL'S PACKAGE: simulate.py computes with the package code/{package}/, which holds the model's equations. "
-        "Its files are below. If the fault is in an equation, fix it there: add to your JSON "
-        f"`\"package_files\": {{\"{package}/{MODEL_NAME}\": \"<the whole corrected file>\"}}` beside `code` (the whole "
-        "of simulate.py; when only the package needed a fix, leave `code` empty and simulate.py is kept as it is; never put a stand-in word in `code`). Keep the equations in the "
-        "package (do not copy them into simulate.py) and keep every equation label (`# E1`). Leave `package_files` out "
+        "Its files are below. If the fault is in an equation, fix it there: give one more ```python block whose first line is "
+        f"`# file: {package}/{MODEL_NAME}`, with the whole corrected file (when only the package needed a fix, leave the "
+        "blocks of simulate.py out and it is kept as it is). Keep the equations in the "
+        "package (do not copy them into simulate.py) and keep every equation label (`# E1`). Give no such block "
         "when the package is right.\n\n"
         + sources_block(sources) + "\n"
     )

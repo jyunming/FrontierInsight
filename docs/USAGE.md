@@ -231,7 +231,9 @@ out, not yours: you are never asked to compare numbers, set a tolerance or fix a
     it writes, so FI does not rely on this check*: a calculator can misread a correct derivation and one model can be
     wrong, and either alone may lower a result, never change a check.
   - **the simulation is most likely wrong:** FI repairs the script, up to `engine.oracle_repair_attempts` times (2 by
-    default). A check FI found to be wrong is never "fixed" by changing the simulation towards it.
+    default). A check FI found to be wrong is never "fixed" by changing the simulation towards it. When the repairs end
+    on a script that passes fewer of the checks than an earlier version, and none that the earlier one fails, FI goes on
+    with the earlier version.
   - **FI cannot tell, or its repairs and corrections run out:** the quest goes on with the check marked
     *unconfirmed*. The check stays failed, the result counts as exploratory (never as checked against a known answer,
     never publication-ready), the evidence record says so, and the paper's closing sentence points to the quality report that lists it, and the console says why in one line. The
@@ -392,8 +394,8 @@ FI runs the study as written and never changes it. It does not search the litera
 # below). Its question is the topic, so this config needs no `topic:` (one that says anything else is refused).
 # FI does not search the literature, and reads only the full texts the commission supplies, whatever this file sets for those
 # steps (run.log names a setting not used). The run's time limit is the smaller of execution.timeout_s and the
-# commission's limits.hours, which cover every step the study runs (not a wait between two steps): the run stops early
-# enough to leave about 10 minutes of them for the analysis and the paper (limits.model_calls is shown to the plan, not
+# commission's limits.hours, which cover every step the study runs (not a wait between two steps, nor the time the
+# study was stopped): the run stops early enough to leave about 10 minutes of them for the analysis and the paper (limits.model_calls is shown to the plan, not
 # counted). A config without `commission:`
 # is refused before anything runs, and so is a commission with a key missing or wrong, naming it; a study that
 # does not fit the time allowed is made smaller by the plan, told the time FI measured, and timed again; one that

@@ -178,20 +178,6 @@ def test_a_give_up_quoted_in_prose_never_beats_the_fence_that_fixes() -> None:
     assert _repair_reply_json(reply, node="t") == fix
 
 
-def test_the_prompts_own_format_echoed_back_is_not_a_fix() -> None:
-    import re
-
-    from core.engine import PROMPTS_DIR, _repair_reply_json
-
-    text = (PROMPTS_DIR / "execute_reflect.md").read_text(encoding="utf-8")
-    fn = re.search(r'^\s*"functions":\s*"(<.*>)",?\s*$', text, re.MULTILINE).group(1)
-    code = re.search(r'^\s*"code":\s*"(<.*>)",?\s*$', text, re.MULTILINE).group(1)
-    echo = json.dumps({"functions": fn, "code": code, "deps": [], "patch_summary": "<one sentence>", "give_up_reason": None})
-    assert _repair_reply_json("The format is:\n" + echo, node="t") == {}
-    real = {"functions": "def f():\n    return 1\n", "code": code}
-    assert _repair_reply_json("Done.\n" + json.dumps(real), node="t")["functions"].startswith("def f")
-
-
 FN = "def f():\n    return 1\n"
 
 
@@ -208,21 +194,6 @@ def test_a_give_up_that_is_not_text_is_absent() -> None:
     assert _repair_reply_json('I give up {"give_up_reason": ["cannot", 3]}', node="t") == {}
     assert _repair_reply_json('{"give_up_reason": [{"a": 1}]}', node="t").get("give_up_reason") is None
     assert _repair_reply_json('{"give_up_reason": 5}', node="t").get("give_up_reason") is None
-
-
-def test_the_format_object_itself_is_blanked_too() -> None:
-    import re
-
-    from core.engine import PROMPTS_DIR, _repair_reply_json
-
-    text = (PROMPTS_DIR / "execute_reflect.md").read_text(encoding="utf-8")
-    fn = re.search(r'^\s*"functions":\s*"(<.*>)",?\s*$', text, re.MULTILINE).group(1)
-    code = re.search(r'^\s*"code":\s*"(<.*>)",?\s*$', text, re.MULTILINE).group(1)
-    fence = "`" * 3
-    for echo in (json.dumps({"functions": fn, "code": code, "patch_summary": "x"}),
-                 fence + "json\n" + json.dumps({"functions": fn, "code": code}) + "\n" + fence):
-        got = _repair_reply_json(echo, node="t")
-        assert got.get("functions") == "" and got.get("code") == ""
 
 
 def test_an_empty_list_where_a_text_belongs_leaves_the_rest_of_the_fix_standing() -> None:

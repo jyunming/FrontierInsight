@@ -186,6 +186,21 @@ THREE_FIGURES = (
 )
 
 
+def test_a_figure_whose_every_line_has_no_value_at_any_x_is_empty(tmp_path: Path) -> None:
+    """A script that reads a result under a wrong name draws lines of missing values only: the axes, the legend and the
+    threshold are there, no point is. One such panel beside a panel with data can be a result with no value there."""
+    none = {**_line([], []), "missing_x": [1.0, 2.0, 3.0]}
+    ref = _line([0.0, 1.0], [1.5, 1.5], "hline")
+    _record(tmp_path, "nothing", [{"title": "Left", "xlabel": "x", "lines": [none, none, ref]},
+                                  {"title": "Right", "xlabel": "x", "lines": [none, ref]}])
+    _record(tmp_path, "one_of_two", [{"title": "Left", "xlabel": "x", "lines": [none, ref]},
+                                     {"title": "Right", "xlabel": "x", "lines": [_line([1.0, 2.0], [3.0, 4.0]), ref]}])
+    _record(tmp_path, "other_marks", [{"title": "Map", "xlabel": "x", "lines": [none], "draws_other": True}])
+    problems = dr.figure_problems(tmp_path, ["nothing.png", "one_of_two.png", "other_marks.png"])
+    assert [(p.figure, p.panel, p.kind) for p in problems] == [
+        ("nothing.png", "Left", "empty"), ("nothing.png", "Right", "empty")]
+
+
 def test_a_panel_with_only_a_reference_line_is_empty_and_a_normal_figure_raises_nothing(tmp_path: Path) -> None:
     records = _draw(tmp_path, THREE_FIGURES)
     names = ["reference_only.png", "none_values.png", "dropped_before.png", "normal.png"]

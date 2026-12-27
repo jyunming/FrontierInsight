@@ -291,7 +291,7 @@ def test_the_report_bullet_says_in_place_what_trial_does_with_a_missing_value() 
 
 def test_the_repair_request_of_a_body_has_no_rule_of_a_script_that_prints_its_results() -> None:
     on = skeleton.derive_prompt(DERIVE, _agent("execute_reflect"))
-    assert "patched function of derive.py" in on and "table.missing(" in on and "<leave empty: give the functions only>" in on
+    assert "patched function of derive.py" in on and "table.missing(" in on and "- `# functions`:" in on and "`# code`" not in on
     assert "$result_json_present" not in on and "$figures_count" not in on
 
 
@@ -431,7 +431,7 @@ def test_with_no_analysis_by_fi_the_methods_and_the_unpinned_texts_are_what_they
 MORE_PINS_AT_DF4FF1AD = {
     "protocols_search_inside": "b795653314f13dec", "template_implement": "42f14971c5747db6",
     "template_implement_body": "a9f9af47f725d2d0", "outline_template": "6b0e42e876b49cd8",
-    "repair_fi_frame": "2aca732a1c3b9c74", "reflect_prompt": "3bfc57c57de31df5"}
+    "repair_fi_frame": "2aca732a1c3b9c74", "reflect_prompt": "75f2e252f2d7d918"}
 
 
 # ---- what the request says of the table is what the table does ---------------------------------------------------------------------
