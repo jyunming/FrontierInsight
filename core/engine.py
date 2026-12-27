@@ -389,6 +389,7 @@ class Engine(IdeasStageMixin, PlanStageMixin, DataStageMixin, CodeStageMixin, Im
         # runs this quest: a quest another process is running now is not started a second time, nothing of it is touched
         # and no failure report is written for it. An earlier session that ended without recording an end was stopped
         # from outside, which is said, and its leftover cache locks are cleared. Ended in the finally below.
+        from . import job_watch as _job_watch
         from .run_marker import QuestStillRunning as _QuestStillRunning, RunMarker as _RunMarker
 
         self.fi_dir.mkdir(parents=True, exist_ok=True)
@@ -439,7 +440,11 @@ class Engine(IdeasStageMixin, PlanStageMixin, DataStageMixin, CodeStageMixin, Im
             staged_now = None
             if self._commissioned() and not _commission.staged_path(self.quest_root).is_file():
                 staged_now = await asyncio.to_thread(_commission.stage, Path(self.config.commission), self.quest_root)
-            self._audit("quest_started", resumed=self.audit.event_count() > 0, reopen=bool(reopen), title=self.config.title)
+            # How long no process ran the study before this start, for the commission's hours (_study_left_s). A study
+            # that waited for its own background job was running all the time.
+            waited_for_job = _job_watch.read_pending(self.fi_dir) is not None
+            self._audit("quest_started", resumed=self.audit.event_count() > 0, reopen=bool(reopen), title=self.config.title,
+                        stopped_s=0.0 if waited_for_job else round(_marker.stopped_s, 1))
             if staged_now is not None:
                 sha = staged_now[f"inputs/{_commission.STAGED_NAME}"]
                 self._audit("commission_recorded", sha256=sha, source=str(self.config.commission), files=staged_now)

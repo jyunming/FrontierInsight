@@ -45,28 +45,6 @@ def _clock(t: float | None) -> str:
     return time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(t)) if t else "unknown"
 
 
-def stopped_s(quest_root: Path | str) -> float:
-    """The seconds between the sessions of :data:`HISTORY`, when no process ran the quest: from the end one session
-    recorded (or, stopped from outside, its last sign of life) to the start of the next. 0 when the list cannot be read."""
-    try:
-        lines = (Path(quest_root) / HISTORY).read_text(encoding="utf-8").splitlines()
-    except OSError:
-        return 0.0
-    total, ended = 0.0, None
-    for text in lines:
-        try:
-            line = json.loads(text)
-            at = time.mktime(time.strptime(line["at"], "%Y-%m-%d %H:%M:%S"))
-            if line.get("event") == "started":
-                total += max(0.0, at - ended) if ended is not None else 0.0
-                ended = None
-            else:
-                ended = at if line.get("event") == "ended" else float(line["seen_at"])
-        except (ValueError, TypeError, KeyError, OverflowError):
-            ended = None  # an unreadable line: the time around it counts as run
-    return total
-
-
 def _started_at(pid: int) -> float | None:
     """When the process ``pid`` started, or ``None`` when no such process runs (or it cannot be told)."""
     try:
@@ -241,6 +219,7 @@ class RunMarker:
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self._record: dict[str, Any] = {}
+        self.stopped_s = 0.0  # how long no process ran the quest before this session (set by :meth:`start`)
 
     @property
     def path(self) -> Path:
@@ -275,6 +254,9 @@ class RunMarker:
                                    "seen_at": earlier.get("seen_at")})
                     self._clear_leftovers()
             now = time.time()
+            if isinstance(earlier, dict):  # its end, or, stopped from outside, its last sign of life
+                with contextlib.suppress(TypeError, ValueError):
+                    self.stopped_s = max(0.0, now - float(earlier.get("seen_at")))
             pid = os.getpid()
             self._record = {"pid": pid, "host": _host(), "started": _started_at(pid) or now, "seen_at": now, "ended": None}
             _write(self.path, self._record)

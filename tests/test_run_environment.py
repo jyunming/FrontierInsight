@@ -91,6 +91,25 @@ def test_a_session_that_was_stopped_from_outside_is_found_said_and_its_locks_rem
     assert json.loads((tmp_path / rm.RECORD).read_text(encoding="utf-8"))["ended"] == "finished"
 
 
+def test_a_session_says_how_long_no_process_ran_the_quest_before_it(tmp_path: Path) -> None:
+    pid, _ = _dead_pid()
+
+    def stopped_before(record: dict | None) -> float:
+        if record is not None:
+            _write_record(tmp_path, record)
+        marker = rm.RunMarker(tmp_path, beat_s=5)
+        marker.start()
+        marker.finish()
+        return marker.stopped_s
+
+    assert stopped_before(None) == 0.0  # the first session
+    now = time.time()
+    # stopped from outside: since its last sign of life; ended by itself: since its end
+    assert stopped_before({"pid": pid, "started": now - 9000, "seen_at": now - 7200, "ended": None}) == pytest.approx(7200, abs=5)
+    assert stopped_before({"pid": pid, "started": now - 9000, "seen_at": now - 3600, "ended": "finished"}) == pytest.approx(3600, abs=5)
+    assert stopped_before({"pid": pid, "started": now - 9000, "ended": "finished"}) == 0.0  # not known: counts as run
+
+
 def test_a_session_that_ended_cleanly_leaves_everything_as_it_was(tmp_path: Path) -> None:
     marker = rm.RunMarker(tmp_path, beat_s=0.05)
     assert marker.start() is None
