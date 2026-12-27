@@ -6521,9 +6521,10 @@ def _repair_code_blocks(text: str) -> tuple[str, dict[str, Any]]:
             given[key] = f"{given[key]}\n\n\n{body}" if key == "functions" and key in given else body
     rest = "\n".join(kept)
     code = [b for b in unnamed if re.search(r"^(?:async[ \t]+)?def[ \t]", b, re.MULTILINE)]
-    if not given and (len(code) != 1 or not _top_level_json_objects(rest)):
+    said = _top_level_json_objects(rest)
+    if not given and (len(code) != 1 or not said or any(o.get(k) for o in said for k in ("functions", "code", "package_files"))):
         return text, {}
-    if "functions" not in given and "code" not in given and len(code) == 1:
+    if not given:  # beside a named block, one that says nothing may be the old code quoted
         given["functions"] = code[0]
     return rest, given
 
@@ -6537,12 +6538,6 @@ def _repair_reply_json(text: str, *, node: str) -> dict[str, Any]:
     ``{}``, for the caller to read as code. The code of the fix stands in Python blocks beside the object
     (:func:`_repair_code_blocks`); inside it, as an earlier format asked, it is read too."""
     text, given = _repair_code_blocks(text)
-    if given:
-        said = [o for o in _top_level_json_objects(text) if any(k in o for k in (*_REPAIR_REPLY_KEYS, "deps", "values_stand"))]
-        parsed = {k: v for k, v in (said[-1] if said else {}).items() if k not in _REPAIR_TEXT_KEYS or isinstance(v, str)}
-        files = {**(parsed.get("package_files") if isinstance(parsed.get("package_files"), dict) else {}),
-                 **given.pop("package_files", {})}
-        return {**parsed, **given, **({"package_files": files} if files else {})}
 
     def blanked(o: dict[str, Any]) -> dict[str, Any]:
         # A field that must be text (`give_up_reason`, `patch_summary`) and is not text is absent; a list of strings in
@@ -6552,6 +6547,15 @@ def _repair_reply_json(text: str, *, node: str) -> dict[str, Any]:
         if isinstance(listed, list) and listed and all(isinstance(x, str) for x in listed) and any(x.strip() for x in listed):
             out["give_up_reason"] = "; ".join(x.strip() for x in listed if x.strip())
         return out
+
+    if given:
+        said = [blanked(o) for o in _top_level_json_objects(text)
+                if any(k in o for k in (*_REPAIR_REPLY_KEYS, "deps", "values_stand"))]
+        # a change to a check is never lost to an object that follows it (an example, a second summary)
+        parsed = ([o for o in said if o.get("oracle_change")] or said or [{}])[-1]
+        files = {**(parsed["package_files"] if isinstance(parsed.get("package_files"), dict) else {}),
+                 **given.pop("package_files", {})}
+        return {**parsed, **given, **({"package_files": files} if files else {})}
 
     def one_text(o: dict[str, Any]) -> dict[str, Any]:
         return {k: _source_given(v) if k in ("functions", "code") else v for k, v in o.items()}
@@ -6572,6 +6576,16 @@ def _repair_reply_json(text: str, *, node: str) -> dict[str, Any]:
     found = [o for o in found if carries_fix(o) or str(o.get("give_up_reason") or "").strip()]
     fixes = [o for o in found if carries_fix(o)]
     return (fixes or found or [{}])[-1]
+
+
+def _repair_script_given(text: str, parsed: dict[str, Any]) -> tuple[str, list[str]]:
+    """``(the whole script a repair's reply gives, its deps)`` from the reply and what :func:`_repair_reply_json` read of it. Only
+    a reply with nothing of the repair format in it is read as one code block that is the script: a block of functions, or a
+    file of the model's package, is not a script."""
+    code = parsed.get("code")
+    if (isinstance(code, str) and code.strip()) or any(parsed.get(k) for k in _REPAIR_REPLY_KEYS):
+        return code if isinstance(code, str) else "", _coerce_dep_list(parsed.get("deps"))
+    return _parse_implement_response(text)
 
 
 _REPAIR_TEXT_KEYS = ("give_up_reason", "patch_summary")

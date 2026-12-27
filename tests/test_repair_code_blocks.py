@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 
 from core import script_reply, skeleton
-from core.engine_base import PROMPTS_DIR, _repair_reply_json
+from core.engine_base import PROMPTS_DIR, _repair_reply_json, _repair_script_given
 
 OBJECT = '```json\n{"deps": ["numpy"], "patch_summary": "adds the missing step", "give_up_reason": null}\n```\n'
 FUNCTION = 'def area(r):\n    """\n    The area of a disc of radius "r".\n    """\n    return 3.0 * r ** 2'
@@ -48,10 +48,27 @@ def test_what_is_not_the_repair_s_code_is_not_taken() -> None:
     assert not _repair_reply_json(two, node="t").get("functions")  # two blocks that say nothing: which one is not known
     cut = f"{OBJECT}```python\n# functions\n{FUNCTION[:-6]}("
     assert not _repair_reply_json(cut, node="t").get("functions")
+    quoted = f"{OBJECT}```python\n# file: disc/model.py\nK = 1\n```\nThe old code:\n```python\n{OLD}```"
+    assert not _repair_reply_json(quoted, node="t").get("functions")
+    disputed = '{"oracle_change": [{"name": "a", "expected": 2}]}\n```python\n# functions\n' + FUNCTION + '\n```\n{"patch_summary": "e"}'
+    assert _repair_reply_json(disputed, node="t")["oracle_change"] == [{"name": "a", "expected": 2}]
+    inside = json.dumps({"functions": FUNCTION, "patch_summary": "x"}) + "\nIt was:\n```python\ndef area(r):\n    return r\n```"
+    assert _repair_reply_json(inside, node="t")["functions"] == FUNCTION
     give_up = '{"patch_summary": "", "give_up_reason": "no such library"}'
     assert _repair_reply_json(give_up, node="t")["give_up_reason"] == "no such library"
     change = '{"oracle_change": [{"name": "a", "expected": 1}], "patch_summary": "the check is wrong"}'
     assert _repair_reply_json(change, node="t")["oracle_change"][0]["name"] == "a"
+
+
+def test_only_a_reply_with_nothing_of_the_format_is_read_as_a_whole_script() -> None:
+    def script(reply: str) -> tuple[str, list[str]]:
+        return _repair_script_given(reply, _repair_reply_json(reply, node="t"))
+
+    assert script(f"```python\n{OLD}```\nDEPS: numpy") == (OLD.strip("\n"), ["numpy"])
+    # neither the functions nor a file of the package is the script, and the deps named in the object are kept
+    assert script(f"{OBJECT}```python\n# functions\n{FUNCTION}\n```") == ("", ["numpy"])
+    assert script(f"{OBJECT}```python\n# file: disc/model.py\n{FUNCTION}\n```") == ("", ["numpy"])
+    assert script(f"{OBJECT}```python\n# code\n{OLD}```") == (OLD.strip("\n"), ["numpy"])
 
 
 def test_the_request_shows_no_code_inside_the_object_and_a_derive_repair_asks_for_functions_only() -> None:

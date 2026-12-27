@@ -119,7 +119,7 @@ from .engine_base import (  # noqa: F401
     _readable_json_keys, _reading, _reads_replicate_env, _receipts, _record_anchor,
     _record_numbers, _redrawn_band_text, _ref_citation_text, _reference_entry, _reference_values,
     _refine, _refine_count, _refine_round, _rejudges_oracles_after, _rename_code_names, _render_auto_collected_md,
-    _render_data_readme, _renumber_citations, _reorder_literature, _repair_reply_json,
+    _render_data_readme, _renumber_citations, _reorder_literature, _repair_reply_json, _repair_script_given,
     _replicate_assertions, _replicate_env, _replicate_line_figure, _replicate_metric_kinds,
     _replicate_result_intervals, _replicate_seed_count, _replicate_seed_reaches_rng, _replicate_seeds, _rerun_check,
     _rerun_directive, _rerun_from, _resolve_selected_skills, _restore_primary_figures, _result_comparison_stats,

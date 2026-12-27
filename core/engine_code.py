@@ -21,7 +21,7 @@ from .engine_base import (  # noqa: F401
     _oracle_challenge, _oracle_triage, _outside_run, _pairs, _parse_implement_response,
     _parse_json_lenient, _parse_split_deps, _phased, _plan, _plot_scope, _precision_target_on, _protocol,
     _protocol_directive, _random_source_found, _read_figure_records, _read_json_or_none_path, _receipts,
-    _refine, _repair_reply_json, _replicate_assertions, _replicate_env, _replicate_metric_kinds,
+    _refine, _repair_reply_json, _repair_script_given, _replicate_assertions, _replicate_env, _replicate_metric_kinds,
     _rerun_directive, _result_comparison_stats, _review, _review_sends_the_experiment_back,
     _run_manifest, _second_impl, _skeleton, _split_run, _step_passages, _stop_power, _topic_req, _trial_code,
     _trial_runner, _trial_table, ast, asyncio, hashlib, json, math, node_provider_for, re, scrub_secrets, shutil,
@@ -1019,9 +1019,7 @@ class CodeStageMixin:
                               exc, path.name)
             return False
         parsed = _repair_reply_json(text, node="implement_figures")
-        new_code = parsed.get("code")
-        if not (isinstance(new_code, str) and new_code.strip()):
-            new_code, _deps = _parse_implement_response(text)
+        new_code, _deps = _repair_script_given(text, parsed)
         # The same script, redrawn: one that lost what FI reads from it (its result line, the oracle branch, the
         # seed, the simulation's entry points) is another script and is not used.
         self._keep_repair_answer("figures", text)
@@ -1794,9 +1792,7 @@ class CodeStageMixin:
             self._log.warning("[protocol] the repair call failed (%r); keeping %s as written", exc, path.name)
             return code, deps, True
         parsed = _repair_reply_json(text, node="implement_protocol")
-        new_code, new_deps = parsed.get("code"), _coerce_dep_list(parsed.get("deps"))
-        if not (isinstance(new_code, str) and new_code.strip()):
-            new_code, new_deps = _parse_implement_response(text)
+        new_code, new_deps = _repair_script_given(text, parsed)
         self._keep_repair_answer("protocol", text)
         new_code, split_why = self._script_from_reply("protocol", code, new_code, parsed, path.name, self._code_rel(path))
         broken = split_why or _trial_runner.repair_breaks_contract(code, new_code, path.name)

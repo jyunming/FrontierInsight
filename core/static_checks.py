@@ -56,12 +56,10 @@ def reply_script(host: Any, text: str, old: str, script: str) -> tuple[str, dict
     from . import engine as _e
 
     parsed = _e._repair_reply_json(text, node="execute_reflect")
-    new_code = parsed.get("code")
+    new_code, _deps = _e._repair_script_given(text, parsed)
     functions = parsed.get("functions")
     if isinstance(functions, str) and functions.strip():
         new_code, _why = host._script_from_reply("execute", old, new_code, parsed, script)
-    if not (isinstance(new_code, str) and new_code.strip()):
-        new_code, _deps = _e._parse_implement_response(text)
     return new_code, parsed
 
 
