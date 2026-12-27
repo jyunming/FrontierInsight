@@ -46,8 +46,9 @@ def _sha(text: str) -> str:
 #: request since says a capped value is recorded as one, not rejected (a cap is a warning, never a send-back).
 # The crash hash differs from the one dd7865ff made only by the setup block's placeholder line, now
 # "(none — no setup questions were asked)" (it said "clarify mode is off"), and since by the template's line that a finite
-# value outside the declared range is named under `values_stand`, never set to null, and the output format's field for it.
-PROMPTS_AT_DD7865FF: dict[str, Any] = {"finding": ["8ea57a1bb5da9895", "3ee0c3c6803ed282"], "crash": "4906229289f6fe33"}
+# value outside the declared range is named under `values_stand`, never set to null, and the output format's field for it, and
+# since by the output format: the code stands beside the JSON object, not inside it.
+PROMPTS_AT_DD7865FF: dict[str, Any] = {"finding": ["8ea57a1bb5da9895", "3ee0c3c6803ed282"], "crash": "9ab1230320c6e119"}
 
 #: The same simulation as a model wrote it before there was a frame (the default today).
 UNFRAMED = '''import random

@@ -1716,9 +1716,11 @@ _REFLECT_SWAPS = (
      "for it; never a stand-in number."),
     ("Setting a finite value the method genuinely gives to `null`, or leaving it out,",
      "Returning `table.missing(...)` for a finite value the method genuinely gives, or leaving it out,"),
-    ("REQUIRED (or `code`) unless", "REQUIRED unless"),
-    ("<leave empty. Only if the fix changes a module-level statement (an import, a constant) that no function can carry, give the "
-     "whole corrected script here, with every function it has now>", "<leave empty: give the functions only>"),
+    ("REQUIRED (or `# code`) unless", "REQUIRED unless"),
+    ("- `# code`: leave this block out. Only if the fix changes a module-level statement (an import, a constant) that no function "
+     "can carry, give the whole corrected script here, with every function it has now.\n", ""),
+    ("Where this prompt speaks of `functions` or `code`, it means these blocks; \"leave it empty\" means no such block.",
+     "Where this prompt speaks of `functions`, it means this block; \"leave it empty\" means no such block."),
     ("- RESULT_JSON parsed: $result_json_present\n", ""),
     ("- figures produced: $figures_count\n", ""),
 )
