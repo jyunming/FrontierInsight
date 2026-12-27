@@ -38,7 +38,7 @@ RECORD = Path(".fi") / "file_tables.json"
 #: What the finished run left, file by file (``{"data/results/x.csv": [size, time]}``).
 WRITTEN = Path(".fi") / "finished_files.json"
 FOLDER = "data/results/"
-MAX_TABLES, MAX_ROWS, MAX_COLUMNS = 6, _tables.MAX_ROWS, 9
+MAX_TABLES, MAX_ROWS, MAX_COLUMNS = 12, _tables.MAX_ROWS, 9
 #: How much of the listing a request holds, and of one sheet: the first rows, and the values of a column that takes few.
 _LISTING, _FIRST, _FEW, _SHEET_COLUMNS = 60_000, 3, 12, 60
 KINDS = ("number", "label", "flag")
@@ -240,11 +240,13 @@ AGAINST = "(a table only when a file holds the rows of this check, never a `not_
 
 
 def asked(commission: Any) -> list[str]:
-    """Every success item of the commission with how it is checked, and every failure item: which of them ask for a table is
-    the model's to say."""
+    """Every success item of the commission with how it is checked, what its scope says the study reports, and every failure
+    item: which of them ask for a table is the model's to say."""
     out = []
     for key, head in (("success", ""), ("failure", AGAINST)):
         items = commission.get(key) if isinstance(commission, dict) else None
+        if key == "failure" and isinstance(commission, dict) and (scope := " ".join(str(commission.get("scope") or "").split())):
+            out.append(SCOPE + scope)
         for item in items if isinstance(items, list) else []:
             said, how = (" ".join(str(item.get(k) or "").split()) for k in ("condition", "verify")) if isinstance(item, dict) else ("", "")
             if said or how:
@@ -252,6 +254,9 @@ def asked(commission: Any) -> list[str]:
     return out
 
 
+#: What the listed line of the scope says before the scope's own words.
+SCOPE = ("each number, comparison or check this description of the study says is reported, stated or shown, and no line above "
+         "names (the rest of it is only what the study is): ")
 _LABEL = re.compile(r"([TFNG])(\d+)")
 
 
