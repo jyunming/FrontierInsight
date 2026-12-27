@@ -331,6 +331,9 @@ def test_the_time_no_process_ran_the_study_does_not_use_the_commission_s_hours(m
     earlier = [event("quest_started", 60000.0, stopped_s=0.0, **design),
                event("quest_started", 43800.0, stopped_s=14400.0, **design), event("step_receipt", 42000.0, **design)]
     assert used(*earlier, *own) == pytest.approx(3600.0 + 9000.0, abs=5.0)
+    # a start after the receipt (it failed at once) takes nothing off the time before the receipt
+    late = event("quest_started", 30000.0, stopped_s=12000.0, **design)
+    assert used(*earlier, late, *own) == pytest.approx(3600.0 + 9000.0, abs=5.0)
     # a trace from before the starts said so counts all of the time, as before
     assert used(*({k: v for k, v in e.items() if k != "stopped_s"} for e in own)) == pytest.approx(20000.0, abs=5.0)
     # the step before cannot be read: all the time since the start in its folder's name, less this step's own stops

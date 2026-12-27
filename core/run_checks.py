@@ -2359,6 +2359,7 @@ class RunChecksMixin:
             ends: dict[str, float] = {}
             receipts: dict[str, float] = {}
             stopped: dict[str, float] = {}  # the time no process ran it, since its first start
+            stopped_by_receipt: dict[str, float] = {}  # the same up to its receipt: a stop after it is not in its time
             for event in self._chain_events():  # type: ignore[attr-defined]
                 try:
                     at = datetime.fromisoformat(str(event.get("ts") or "")).timestamp()
@@ -2368,10 +2369,12 @@ class RunChecksMixin:
                 ends[trace] = max(at, ends.get(trace, at))
                 if event.get("kind") == "step_receipt":  # a title changed later is an event of its trace too
                     receipts[trace] = at
+                    stopped_by_receipt[trace] = stopped.get(trace, 0.0)
                 if event.get("kind") == "quest_started":
                     if trace in starts:
                         stopped[trace] = stopped.get(trace, 0.0) + float(event.get("stopped_s") or 0.0)
                     starts[trace] = min(at, starts.get(trace, at))
+            stopped.update({trace: s for trace, s in stopped_by_receipt.items() if trace})
             step = getattr(getattr(self.config, "step", None), "name", None)  # type: ignore[attr-defined]
             unread = bool(step) and bool(_rerun_from.unread_steps(self.quest_root, step))  # type: ignore[attr-defined]
             if unread:
