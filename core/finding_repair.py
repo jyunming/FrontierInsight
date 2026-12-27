@@ -33,6 +33,8 @@ from __future__ import annotations
 import ast
 import asyncio
 import copy
+import difflib
+import hashlib
 import inspect
 import json
 import math
@@ -58,6 +60,9 @@ TEST_DIR = Path(".fi") / "finding_tests"
 TEST_CALLS = 3
 REPAIR_CALLS = 3
 OTHER_CALLS = 1
+#: Per issue: requests that ask which of two tests that disagree states the plan (:func:`_settle_dispute`), counted apart from the
+#: others so that the other model's repair try is never spent by one.
+DISPUTE_CALLS = 2
 #: The most functions one reply may replace in a file.
 MAX_FUNCTIONS = 3
 #: Issues that change no reported result are repaired only while the quest has used fewer requests than this.
@@ -65,6 +70,7 @@ MINOR_LIMIT = 30
 #: The openings of the two requests (``agents/code_finding_test.md``, ``agents/code_review_repair.md``).
 TEST_HEAD = "# A Test That Shows One Finding"
 REPAIR_HEAD = "# Code That Does Not Do What the Plan Requires"
+DISPUTE_HEAD = "# Two Tests That Disagree"
 MARK = "FINDING_TESTS:"
 _FENCE = re.compile(r"```(?:python|py)?[ \t]*\n(.*?)```", re.DOTALL | re.IGNORECASE)
 
@@ -159,6 +165,32 @@ def not_a_number(row, path, e):
              "detail": "the test's own line gives a value that is not a number (NaN), and no assertion on such a value can pass: "
                        + text[:120] + " (" + row["detail"][:120] + ")"}}
 
+def given_value(fn, *args, **kwargs):
+    # What the study's code gives for a case it may rightly refuse: its value, or None when it refuses the case with an error
+    # of its own (a `raise` in the study's code). Any other error is a crash, and stays one.
+    try:
+        return fn(*args, **kwargs)
+    except Exception as e:
+        frames = traceback.extract_tb(e.__traceback__)
+        last = os.path.abspath(frames[-1].filename) if frames else ""
+        if not last.startswith(code_dir + os.sep):
+            raise
+        with open(last, encoding="utf-8") as f:
+            tree = ast.parse(f.read())
+        for n in ast.walk(tree):
+            if isinstance(n, ast.Raise) and n.lineno <= frames[-1].lineno <= (n.end_lineno or n.lineno):
+                # an error met while the refusal was being written (a missing name in its message) is not that refusal
+                raised = None
+                if isinstance(n.exc, ast.Call):
+                    here = [f for f, _ in traceback.walk_tb(e.__traceback__)][-1]
+                    try:
+                        raised = eval(ast.unparse(n.exc.func), here.f_globals, here.f_locals)
+                    except Exception:
+                        raise e
+                if not isinstance(raised, type) or isinstance(e, raised):
+                    return None
+        raise
+
 HELD = {{}}
 
 def IMPORTING(on):
@@ -175,6 +207,7 @@ for given in {paths!r}:
     try:
         spec = importlib.util.spec_from_file_location("finding_test_" + str(len(out)), path)
         mod = importlib.util.module_from_spec(spec)
+        mod.given = given_value
         IMPORTING(True)
         try:
             spec.loader.exec_module(mod)
@@ -1739,6 +1772,89 @@ def file_blocks(reply: str) -> tuple[str, dict[str, str]]:
     return main, marked
 
 
+_DEF_LINE = re.compile(r"(?:async[ \t]+)?def[ \t]+(\w+)")
+
+
+def _lines_of(text: str) -> list[str]:
+    """The lines of ``text``, ends kept, as Python counts them (``str.splitlines`` also cuts at a form feed and at other
+    characters that end no line of code)."""
+    return re.findall(r"[^\r\n]*(?:\r\n|\r|\n)|[^\r\n]+", text)
+
+
+def unread_functions(source: str) -> dict[str, tuple[int, int]]:
+    """``{name: (first line, last line)}`` (from 0, the last one not in it) of the top-level functions of ``source`` that
+    Python cannot read on their own: from the ``def`` line to the next line that starts at the margin with anything but a
+    comment or a closing bracket."""
+    lines = _lines_of(source)
+    out: dict[str, tuple[int, int]] = {}
+    for first, line in enumerate(lines):
+        found = _DEF_LINE.match(line)
+        if not found:
+            continue
+        last = first + 1
+        while last < len(lines) and (not lines[last].strip() or lines[last][0] in " \t#)]}"):
+            last += 1
+        while not lines[last - 1].strip() or lines[last - 1].startswith("#"):
+            last -= 1
+        try:
+            ast.parse("".join(lines[first:last]))
+        except SyntaxError:
+            out[found.group(1)] = (first, last)
+    return out
+
+
+def mended(source: str, reply: str) -> tuple[str, str]:
+    """``(source, why it still cannot be read)``. A file Python cannot read has no function to replace and nothing to
+    compare a repair with, so every repair of it used to be refused, the ones that mend it included. Here each function of
+    ``source`` that cannot be read is the one ``reply`` (Python text) defines under that name, with the parameters it had;
+    the rest stays byte for byte. A file that can be read is returned as it is, and so is one the reply does not mend."""
+    try:
+        ast.parse(source)
+        return source, ""
+    except SyntaxError as e:
+        why = f"the file does not parse ({e.msg}, line {e.lineno})"
+    unread = unread_functions(source)
+    if not unread:
+        return source, why + ": give the whole file"
+    why += ": give " + ", ".join(f"`{n}`" for n in unread) + " whole as well"
+    try:
+        given = _top_functions(ast.parse(reply))
+    except SyntaxError:
+        return source, why
+    if not set(unread) <= set(given):
+        return source, why
+    lines, reply_lines = _lines_of(source), _lines_of(reply)
+    if reply_lines and not reply_lines[-1].endswith("\n"):
+        reply_lines[-1] += "\n"
+    for name, (first, last) in sorted(unread.items(), key=lambda kv: kv[1], reverse=True):
+        had = _head("".join(lines[first:last]))
+        if had is None:
+            return source, f"the parameters of `{name}` cannot be read: give the whole file"
+        moved = params_kept(had, given[name])
+        if moved:
+            return source, f"`{name}` {moved}"
+        node = given[name]
+        lines[first:last] = reply_lines[node.lineno - 1:node.end_lineno]
+    out = "".join(lines)
+    try:
+        ast.parse(out)
+    except SyntaxError:
+        return source, why
+    return out, ""
+
+
+def _head(text: str) -> ast.FunctionDef | ast.AsyncFunctionDef | None:
+    """The function whose text (from its ``def``) is ``text``, without its body: up to the first closing bracket that ends
+    its parameters. ``None`` when they cannot be read."""
+    for end in re.finditer(r"\)", text):
+        try:
+            node = ast.parse(text[:end.end()] + ": pass\n").body[0]
+        except SyntaxError:
+            continue
+        return node if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) else None
+    return None
+
+
 def splice(source: str, reply: str, scope: set[str] | None = None,
            ignored: list[str] | None = None, *, limit: int | None = MAX_FUNCTIONS,
            elsewhere: Iterable[str | tuple[str, str]] | None = None, module: str = "",
@@ -1753,7 +1869,8 @@ def splice(source: str, reply: str, scope: set[str] | None = None,
     a list means "these are ALL the other files that can use the function" (empty: no other file does) and only then may
     the parameters change; a definition of any other function the file already has is not spliced (its name is appended to
     ``ignored``); a function the file has not is added as a helper (above the script's ``if __name__`` block, else at the end); imports it brings are added; anything else
-    in the block is ignored. ``(None, [], why)`` when nothing can be used. With no ``scope`` every function the file has
+    in the block is ignored. A function of the file that Python cannot read is replaced whatever ``scope`` says
+    (:func:`mended`). ``(None, [], why)`` when nothing can be used. With no ``scope`` every function the file has
     may be replaced. ``limit`` is the most functions one reply may replace (``None``: no limit, for a repair of a script
     that is asked for functions, :mod:`core.script_reply`). ``unspliced`` gets each top-level statement of the block that
     is not put in and is not already in the file as it is (a module-level value, a class, an import that rebinds a name),
@@ -1774,10 +1891,10 @@ def splice(source: str, reply: str, scope: set[str] | None = None,
         new_tree = ast.parse(block)
     except SyntaxError as e:
         return unplaced(f"the reply is not valid Python ({e.msg}, line {e.lineno})")
-    try:
-        old_tree = ast.parse(source)
-    except SyntaxError as e:
-        return None, [], f"the file does not parse ({e.msg})"
+    source, unread = mended(source, block)
+    if unread:
+        return None, [], unread
+    old_tree = ast.parse(source)
     old_funcs, new_funcs = _top_functions(old_tree), _top_functions(new_tree)
     if not new_funcs:
         return unplaced("the reply held no function")
@@ -1791,8 +1908,8 @@ def splice(source: str, reply: str, scope: set[str] | None = None,
     altered = [n for n in replaced if ast.dump(old_funcs[n]) != ast.dump(new_funcs[n])]
     if limit is not None and len(altered) > limit:
         return None, [], f"the reply replaces {len(altered)} functions; change only the ones the finding is about"
-    lines = source.splitlines(keepends=True)
-    block_lines = block.splitlines(keepends=True)
+    lines = _lines_of(source)
+    block_lines = _lines_of(block)
     if block_lines and not block_lines[-1].endswith("\n"):
         block_lines[-1] += "\n"
     edits: list[tuple[int, int, str]] = []
@@ -2490,6 +2607,9 @@ class Env:
     #: (:func:`core.small_run.missing_outputs`); ``None`` when there is no small run or it did not run. This record, never a
     #: finding's words, says that a result is missing.
     small_missing: Callable[[], Awaitable[list[str] | None]] | None = None
+    #: The results of ``small_values`` read earlier that have no number any more on the code as it is, with no reason given
+    #: for it (:func:`core.small_run.lost_results`). A repair that leaves one is not kept.
+    small_lost: Callable[[dict[str, dict[str, list[Any]]]], Awaitable[list[str]]] | None = None
     #: The analysis gate on the code as it is (core/pipeline_gate.py): ``""`` when the analysis still runs from start to end on
     #: the recorded results, else why not (the repair is not kept); ``None`` when there is no gate.
     gate: Callable[[], Awaitable[str]] | None = None
@@ -2524,6 +2644,9 @@ class Env:
     form: str = ""
     #: What the last :func:`_attempt` put back as the file had it, because the finding does not cover it (``outside_scope``).
     outside: list[str] = field(default_factory=list)
+    #: The earlier tests the last :func:`_attempt` stopped keeping as guards because the model said the new test, not they,
+    #: states the plan (:func:`_settle_dispute`); each with the reason and the model.
+    dropped: list[dict[str, Any]] = field(default_factory=list)
 
 
 def keep_try(env: "Env", issue: dict[str, Any], rel: str, number: int, accepted: bool, why: str) -> None:
@@ -2563,7 +2686,8 @@ def spend(env: Env, issue: dict[str, Any], kind: str) -> bool:
     """Count one request on disk before it is made. ``False`` when the issue's bound for ``kind`` or the quest's is spent."""
     from . import code_review as _review
 
-    caps = {"test": TEST_CALLS, "repair": REPAIR_CALLS, "other": OTHER_CALLS, "other_test": OTHER_CALLS}
+    caps = {"test": TEST_CALLS, "repair": REPAIR_CALLS, "other": OTHER_CALLS, "other_test": OTHER_CALLS,
+            "dispute": DISPUTE_CALLS}
     calls = issue.setdefault("calls", {"test": 0, "repair": 0, "other": 0})
     if int(env.record.get("finding_calls") or 0) >= _review.MAX_FINDING_CALLS or int(calls.get(kind) or 0) >= caps[kind]:
         return False
@@ -3061,6 +3185,7 @@ def _place(env: Env, issue: dict[str, Any], rel: str, old: str, scope: str, repl
         # that can use it (an import under another name, a use as a value, a star import), not only those that call it by name
         others = project_files_using(env.code, rel, {scope, *reach, *mine_too})
         block = main or marked.get(rel, "")
+        old = mended(old, block)[0]
         new, names, why = splice(old, f"```python\n{block}\n```", {scope, *reach, *mine_too}, skipped,
                                  elsewhere=[(c, _read_or_none(env.code / c)) for c in others], module=Path(rel).stem,
                                  unspliced=left, form=form)
@@ -3107,6 +3232,7 @@ def _place(env: Env, issue: dict[str, Any], rel: str, old: str, scope: str, repl
                 return None, [], why, edits, (_form_of_whole(reply, rel) + f", and {form[0]}")
             return None, [], why, edits, ""
         new = spliced
+    old = mended(old, new)[0]
     env.tried = {rel: new}  # the model's file as it came (or with its functions put in), kept even when a check refuses it
     kept, outside = put_back_outside(old, new, issue)
     if kept is None:
@@ -3136,7 +3262,11 @@ async def _attempt(env: Env, issue: dict[str, Any], rel: str, who: str, detail: 
     call it directly, in any file of the code, to pass them on (:func:`params_kept`, :func:`direct_callers`); a repair of a
     whole file may move statements that run when the file is imported under an ``if __name__ == "__main__":`` block
     (:func:`without_main_guard`). It is accepted only when the finding's own test passes, every check that passed before
-    still passes, no static check finds more faults, and FI's small run of the simulation still runs when it ran before the repair (``env.small_run``)."""
+    still passes, no static check finds more faults, and FI's small run of the simulation still runs when it ran before the repair (``env.small_run``).
+
+    One earlier finding's test that fails on a repair that passes every other check is not a refusal by itself: it is held
+    back, and only when the repair has passed everything else is the model asked which of the two tests states the plan
+    (:func:`_settle_dispute`)."""
     path = env.code / rel
     old = _read(path)
     scope = scope_function(issue, old)
@@ -3223,7 +3353,8 @@ async def _attempt(env: Env, issue: dict[str, Any], rel: str, who: str, detail: 
             if unpassed:
                 return False, unpassed
     for target, (before, after_text) in edits.items():
-        problem = _skeleton.repair_problem(before, after_text, target) or env.keeps(before, after_text, target)
+        problem = (_skeleton.repair_problem(before, after_text, target)
+                   or env.keeps(mended(before, after_text)[0], after_text, target))
         if problem:
             return False, problem if target == rel else f"its change to {target}: {problem}"
 
@@ -3247,30 +3378,51 @@ async def _attempt(env: Env, issue: dict[str, Any], rel: str, who: str, detail: 
     if env.small_values is not None and env.small_missing is not None and issue.get("kind") == "quantity" and own:
         absent = [n for n in (await env.small_missing()) or [] if _issues.norm(n) in own]
     held = bool(absent)
-    values_before = (await env.small_values()) if held else None  # type: ignore[misc]
+    values_before = (await env.small_values()) if env.small_values is not None else None
     # The small run on the code as it is: a repair answers for the run only when the run was good before it. A run that
     # already failed stays the small run's own finding, whatever this repair does.
     ran_before = env.small_run is None or not await env.small_run()
     answers: dict[str, dict[str, Any]] | None = None
     response: dict[str, Any] | None = None
+    held_back = ""  # the one earlier finding's test the repair broke, while every other check is still to be passed
+    env.dropped = []
 
-    for target, (_b, after_text) in edits.items():
-        (env.code / target).write_text(after_text, encoding="utf-8")
+    # A static check finds nothing in a file Python cannot read: what the mended file shows was there before the repair.
+    static_before = env.baseline_static
+    was = {target: mended(before, after_text)[0] for target, (before, after_text) in edits.items()}
+    if any(was[target] != before for target, (before, _a) in edits.items()):
+        try:
+            for target, text in was.items():
+                (env.code / target).write_text(text, encoding="utf-8")
+            static_before = env.static()
+        finally:
+            put_back()
+
     try:
+        for target, (_b, after_text) in edits.items():
+            (env.code / target).write_text(after_text, encoding="utf-8")
         mine = (await env.run_tests([test])).get(test) or TestRun("error", "not run")
         if mine.status != "pass":
             raise _Rejected("the finding's own test still fails: " + (mine.detail or mine.status))
         after = await env.snapshot()
         broke = regressions(env.baseline, after)
         if broke:
-            raise _Rejected("it broke checks that passed before: " + ", ".join(broke[:4]))
-        more = worse_static(env.baseline_static, env.static())
+            if not (len(broke) == 1 and broke[0].startswith("finding:") and "code_finding_dispute" in env.prompts):
+                raise _Rejected("it broke checks that passed before: " + ", ".join(broke[:4]))
+            held_back = broke[0]
+        more = worse_static(static_before, env.static())
         if more:
             raise _Rejected("it added faults to the static checks: " + ", ".join(more))
         if env.small_run is not None and ran_before:
             stopped = await env.small_run()
             if stopped:
                 raise _Rejected("FI's small run of the simulation no longer runs: " + stopped)
+            # A repair may move any result, and may find that one does not exist; a result that is simply gone is lost to
+            # the study.
+            gone = await env.small_lost(values_before) if values_before and env.small_lost is not None else []
+            if gone:
+                raise _Rejected("after it FI's small run gives no number for " + ", ".join(f"`{n}`" for n in gone[:4])
+                                + ", which had one in the same setting before, and the code does not say why")
         kept = {key for key, names in (values_before or {}).items() if names}  # the settings that hold a value to keep
         if held and kept:
             values_after = (await env.small_values()) or {}  # type: ignore[misc]
@@ -3322,6 +3474,8 @@ async def _attempt(env: Env, issue: dict[str, Any], rel: str, who: str, detail: 
             raise _Rejected("it broke known-answer checks that passed before: " + "; ".join(lost[:3]))
         if blind:
             raise _Rejected(blind)
+        if held_back:
+            after = await _settle_dispute(env, issue, held_back, rel, edits, after)
     except _Rejected as e:
         put_back()
         if env.outside:  # the next ask is told what FI left out, in case the repair needed it
@@ -3347,6 +3501,186 @@ async def _attempt(env: Env, issue: dict[str, Any], rel: str, who: str, detail: 
 
 class _Rejected(Exception):
     pass
+
+
+#: The most characters of the plan a dispute question shows. The plan is shown whole or the question is not asked: nothing
+#: is cut, so the line that decides the case can never be dropped without a trace. Past the bound the repair stays refused.
+DISPUTE_PLAN_LIMIT = 80000
+#: The same rule for each of the two tests and for what the repair changed: an edit left out of the question cannot be judged.
+DISPUTE_PART_LIMIT = 24000
+
+
+def _plain(value: Any, indent: str = "") -> list[str]:
+    """``value`` (nested mappings and lists of text) as plain lines, each text as written (no quoting, no folding)."""
+    lines: list[str] = []
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if item in (None, "", [], {}):
+                continue
+            if isinstance(item, (dict, list)):
+                lines += [f"{indent}{key}:", *_plain(item, indent + "  ")]
+            else:
+                lines.append(f"{indent}{key}: {item}")
+    elif isinstance(value, list):
+        for item in value:
+            if isinstance(item, (dict, list)):
+                lines += [f"{indent}-", *_plain(item, indent + "  ")]
+            elif item not in (None, ""):
+                lines.append(f"{indent}- {item}")
+    return lines
+
+
+def _plan_text(env: Env) -> str | None:
+    """The plan the question is about, from FI's own records and nothing else: the design block of ``plan.md`` (the design as
+    approved and run: hypothesis, method, expected outcome ...) and the whole protocol (the frozen one, else the design's:
+    model and equations, definitions, simplifications, grid, settings, checks), of which the reader and the writer of the tests
+    were given the equations. The prose around the design block of ``plan.md`` (the review log, notes on earlier versions, the checks
+    made) is never read. A study with no plan record gets the equations the reader was given. An equation's worked
+    ``example`` is left out. The numbers stay: the question goes to the model that read the plan whole, and its reason is
+    scrubbed before the writer of the code sees it (:func:`_settle_dispute`).
+
+    ``None`` when the text is longer than :data:`DISPUTE_PLAN_LIMIT`: it is never cut."""
+    from . import frozen_protocol as _frozen
+    from . import plan as _plan
+
+    try:
+        design, _why = _plan.load_design(env.root)
+    except Exception:  # noqa: BLE001 -- a plan that cannot be read is no plan record
+        design = None
+    design = design if isinstance(design, dict) else {}
+    protocol = _frozen.protocol_of(env.root) or (design.get("protocol") if isinstance(design.get("protocol"), dict) else {})
+    protocol = copy.deepcopy(protocol)
+    model = protocol.get("model")
+    for equation in (model.get("equations") if isinstance(model, dict) and isinstance(model.get("equations"), list) else []):
+        if isinstance(equation, dict):
+            equation.pop("example", None)
+    parts = {k: v for k, v in design.items() if k != "protocol"}
+    parts["protocol"] = protocol
+    text = "\n".join(_plain(parts))
+    if not text.strip():
+        text = env.equations
+    return text if len(text) <= DISPUTE_PLAN_LIMIT else None
+
+
+def _dispute_verdict(reply: str) -> tuple[str, str, str | None]:
+    """``(states_the_plan, reason, breaks)`` from the last JSON object of a reply that has ``states_the_plan``; ``("", "", None)``
+    when there is none. ``breaks`` is the plan line the answer says the repair rules out (``""`` when it names none); ``None``
+    when the answer has no such field or it is not text: that is no answer to the second question."""
+    found: tuple[str, str, str | None] = ("", "", None)
+    decoder = json.JSONDecoder()
+    for m in re.finditer(r"\{", reply or ""):
+        try:
+            value, _end = decoder.raw_decode(reply[m.start():])
+        except ValueError:
+            continue
+        if isinstance(value, dict) and isinstance(value.get("states_the_plan"), str):
+            line = value.get("repair_breaks_plan", 0)  # 0: the field is absent
+            breaks = line.strip() if isinstance(line, str) else ("" if line is None or line is False else None)
+            found = (value["states_the_plan"].strip().lower(), str(value.get("reason") or "").strip(), breaks)
+    return found
+
+
+def _in_plan(line: str, plan: str) -> bool:
+    """Whether ``line`` is in ``plan`` word for word (whitespace aside)."""
+    words = " ".join(line.split())
+    return bool(words) and words in " ".join(plan.split())
+
+
+async def _settle_dispute(env: Env, issue: dict[str, Any], key: str, rel: str, edits: dict[str, tuple[str, str]],
+                          after: dict[str, str]) -> dict[str, str]:
+    """A repair that passed every check except one earlier finding's test: ask which of the two tests states the plan.
+
+    The question goes to the reading model (the one that found the faults; ``env.other``), not to the model that wrote the
+    repair; a study with one model asks that one. An answer that cannot be read is no answer: the repair is refused.
+
+    The same one question also asks whether the repair itself does something the plan rules out, with the plan's line quoted.
+    Only an answer that the NEW test states the plan AND names no such line lets the repair through (a quoted line is looked
+    up in the plan shown, :func:`_in_plan`; one that is not there is not accepted either; an answer with no such field is no
+    answer). The plan shown is :func:`_plan_text`; a plan too long to show whole is never cut: the question is not asked.
+    The earlier test is then no longer kept as a guard (it is
+    taken out of ``accepted_tests`` and the baseline; its file stays on disk), with the reason and the model recorded.
+    Everything else (another answer, no budget, a question that could not be asked, a test that is not a kept guard)
+    refuses the repair with the same reason as before. The request is counted on disk BEFORE it is made (:func:`spend`, the
+    kind ``dispute``, within the issue's and the quest's bounds) and the answer is kept under ``issue["disputes"]`` for that
+    test AND that repair (:func:`_dispute_key`: the question is about what the repair changed, so another repair is asked
+    about on its own, within the issue's bound). A resumed quest never asks twice about the same repair: an entry without an
+    answer (the request was made and not answered, also after a cancel) is a question already asked, and counts as "earlier".
+    Returns ``after`` without the dropped test; raises :class:`_Rejected` otherwise."""
+    test = key[len("finding:"):]
+    refused = _Rejected("it broke checks that passed before: " + key)
+    if test not in _accepted(env.record):
+        raise refused
+    plan = _plan_text(env)
+    question = _dispute_prompt(env, issue, test, edits, plan)
+    if plan is None or question is None:  # never cut: a part too long to show whole is a question that is not asked
+        env.log.info("[code_review] %s: %s too long to show whole; the question about two tests that disagree is not asked",
+                     issue.get("id"), "the plan is" if plan is None else "a test or the change is")
+        raise refused
+    memo = issue.setdefault("disputes", {})
+    memo_key = _dispute_key(test, edits)
+    entry = memo.get(memo_key)
+    # the reading model decides, not the one that wrote the repair and may favour it; a study with one model asks that one
+    who = "other" if env.other else "code"
+    if entry is None:
+        entry = memo[memo_key] = {"asked": True, "model": (env.other if who == "other" else env.code_model) or who}  # saved by ``spend``, before the request
+        if not spend(env, issue, "dispute"):
+            memo.pop(memo_key, None)
+            raise refused
+        try:
+            reply = await _ask(env, question, who, "dispute")
+        except NotAsked as e:  # given back by ``_ask``: never made, so not a question asked
+            memo.pop(memo_key, None)
+            env.save()
+            raise _Rejected(f"it broke checks that passed before: {key} (which test states the plan could not be asked: {str(e)[:120]})") from e
+        verdict, reason, breaks = _dispute_verdict(reply)
+        if breaks is None:  # no answer to the second question is no answer
+            verdict = ""
+        reason = env.scrub(reason)  # it may quote a check's value, and the refusal goes back to the writer of the code
+        entry.update(verdict=verdict or "none", reason=reason[:300])
+        if breaks:
+            entry.update(breaks=env.scrub(breaks)[:300], breaks_found=_in_plan(breaks, plan))
+        entry["let_through"] = verdict == "new" and breaks == ""
+        if entry["let_through"]:
+            record = {"test": test, "finding": issue.get("id"), "by": entry["model"], "reason": reason[:300],
+                      "try": len(issue.get("repairs") or []) + 1}
+            env.record.setdefault("dropped_tests", []).append(record)
+            env.dropped.append(record)
+            _accepted(env.record).remove(test)  # one save: the answer, the drop and its reason
+        env.save()
+        env.log.info("[code_review] %s: a repair breaks the earlier test %s; asked which of the two states the plan: %s%s",
+                     issue.get("id"), test, entry["verdict"], " (and it does something the plan rules out)" if breaks else "")
+    if not entry.get("let_through"):
+        if entry.get("verdict") == "new" and entry.get("breaks"):
+            said = (f"the repair does something the plan rules out: {entry['breaks'][:200]}" if entry.get("breaks_found")
+                    else "the answer named a line that is not in the plan")
+        else:
+            said = "the earlier one" if entry.get("verdict") in ("earlier", "both") else "not the new one"
+        raise _Rejected(f"it broke checks that passed before: {key} (asked which test states the plan: {said})")
+    env.baseline.pop(key, None)
+    return {k: v for k, v in after.items() if k != key}
+
+
+def _dispute_key(test: str, edits: dict[str, tuple[str, str]]) -> str:
+    """What one question is about: the earlier test and the files as this repair leaves them."""
+    digest = hashlib.sha1("\0".join(f"{t}\0{after}" for t, (_b, after) in sorted(edits.items())).encode("utf-8")).hexdigest()[:12]
+    return f"{test}#{digest}"
+
+
+def _dispute_prompt(env: Env, issue: dict[str, Any], test: str, edits: dict[str, tuple[str, str]],
+                    plan: str | None = None) -> str | None:
+    """The question; ``None`` when a test or the change is longer than :data:`DISPUTE_PART_LIMIT` (nothing is cut)."""
+    earlier_id = Path(test).name.rsplit("_", 1)[0]
+    earlier = _issues.issues_of(env.record).get(earlier_id) or {}
+    earlier_text = finding_block(earlier, str) if earlier else "(its finding is not in the record)"
+    plan = plan or _plan_text(env) or "(the plan is too long to show)"
+    change = "\n".join("".join(difflib.unified_diff(before.splitlines(True), after_text.splitlines(True), f"{t} before",
+                                                    f"{t} after", n=6)) for t, (before, after_text) in edits.items())
+    earlier_test, new_test = _read(env.root / test), _read(env.root / (issue.get("test") or ""))
+    if max(len(earlier_test), len(new_test), len(change)) > DISPUTE_PART_LIMIT:
+        return None
+    return env.prompts["code_finding_dispute"].substitute(
+        plan=plan, earlier_finding=earlier_text, earlier_test=earlier_test,
+        new_finding=finding_block(issue, str), new_test=new_test, change=change)
 
 
 async def repair_issue(env: Env, issue: dict[str, Any], rel: str) -> bool:
@@ -3377,7 +3711,8 @@ async def repair_issue(env: Env, issue: dict[str, Any], rel: str) -> bool:
                                  **({} if accepted else {"why": why[:300]}),
                                  **({"form": env.form[:300]} if env.form else {}),
                                  **({"outside_scope": [o[:300] for o in env.outside[:4]]} if env.outside else {}),
-                                 **({"measured": dict(env.measured)} if env.measured else {})})
+                                 **({"measured": dict(env.measured)} if env.measured else {}),
+                                 **({"dropped_tests": [d["test"] for d in env.dropped]} if env.dropped else {})})
         env.log.info("[code_review] %s: %s repair %s%s", issue["id"], who, "accepted" if accepted else "rejected",
                      "" if accepted else f" ({why[:140]})")
         if accepted:
@@ -3399,7 +3734,7 @@ async def repair_for_rerun(env: Env, issue: dict[str, Any], rel: str, detail: st
     unchecked). ``env.code`` is a COPY of the code: nothing of the quest is changed. Empty when the reply held no usable
     code. Not counted as a try of the finding: the caller counts the request."""
     env.tried = {}
-    await _attempt(env, issue, rel, "code", detail)
+    await _attempt(env, issue, rel, "code", detail)  # the scratch record keeps no earlier test as a guard: nothing to ask about
     return dict(env.tried)
 
 

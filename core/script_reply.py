@@ -11,8 +11,10 @@ that is a whole script (in `code`) is still taken whole. In both cases the one c
 from __future__ import annotations
 
 import ast
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from pathlib import Path
+from string import Template
 
 from . import finding_repair as _finding
 from .code_layout import insert_before_main_guard
@@ -72,6 +74,7 @@ def _both(old: str, code: str, functions: str, code_dir: Path | None = None, rel
     block = next((m.group(1) for m in _finding._FENCE.finditer(functions) if "def " in m.group(1)), functions)
     f_tree, f_defs = _parsed(block)
     c_tree, c_defs = _parsed(code)
+    old = _finding.mended(_finding.mended(old, block)[0], code)[0]
     o_tree, o_defs = _parsed(old)
     if f_tree is None or c_tree is None or o_tree is None:
         return Resolved(why="the reply's `functions` and `code` are not both valid Python")
@@ -143,3 +146,38 @@ def _carry_units(old: str, made: Resolved, sources: tuple) -> Resolved:
         return Resolved(why=f"the file would not be valid Python after the reply's classes and constants ({e.msg})")
     made.code = current
     return made
+
+
+#: How often a function Python cannot read is asked for before the study goes on with the script as it is.
+MEND_ASKS = 3
+
+
+async def mend(source: str, script: str, ask: Callable[[str], Awaitable[str]], template: Template) -> tuple[str, str]:
+    """``(the script, why Python still cannot read it)``. A script Python cannot read stops every step that comes after it
+    (the small run, the reader's tests, every repair, the run itself), so its unreadable functions are asked for before any
+    of them, without the rest of the script, and put in place by :func:`core.finding_repair.mended`: every other byte stays. A script that
+    can be read is returned as it is, with no request."""
+    why = _unread(source)
+    for _ in range(MEND_ASKS):
+        if not why:
+            break
+        broken = _finding.unread_functions(source)
+        if not broken:
+            return source, why + ", outside its functions"
+        lines = _finding._lines_of(source)
+        block = "\n\n".join("".join(f"{n + 1:5d}  {lines[n]}" for n in range(first, last)).rstrip()
+                            for first, last in broken.values()).replace("\r", "")
+        others = [m.group(1) for line in lines if (m := _finding._DEF_LINE.match(line)) and m.group(1) not in broken]
+        reply = await ask(template.substitute(script=script, problem=why, function_block=block,
+                                              others=", ".join(f"`{n}`" for n in others) or "(none)"))
+        source = _finding.mended(source, _finding.file_blocks(reply)[0] or reply)[0]
+        why = _unread(source)
+    return source, why
+
+
+def _unread(source: str) -> str:
+    try:
+        ast.parse(source)
+    except (SyntaxError, ValueError) as e:
+        return f"{getattr(e, 'msg', '') or e} (line {getattr(e, 'lineno', None) or '?'})"
+    return ""

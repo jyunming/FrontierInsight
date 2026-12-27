@@ -104,6 +104,7 @@ class Setting:
     timed_out: bool = False
     reasons: list[tuple[str, int]] = field(default_factory=list)
     values: dict[str, list[Any]] = field(default_factory=dict)
+    why_missing: dict[str, str] = field(default_factory=dict)  # why a result has no number, as the first such trial says
     traceback: str = ""
     rows: list[dict[str, Any]] = field(default_factory=list)  # the rows of the trials, for what the code asked of its cell
     cell: dict[str, Any] = field(default_factory=dict)  # the setting the trials ran at
@@ -209,7 +210,8 @@ class SmallRun:
                 "settings": [{"key": s.key, "planned": s.planned, "ok": s.ok, "failed": s.failed, "timed_out": s.timed_out,
                               "reasons": [[r, n] for r, n in s.reasons[:3]],
                               # what each trial that ran returned, name by name, for the checks of the plan's shapes
-                              "values": {n: v[:TRIALS] for n, v in s.values.items()}} for s in self.settings],
+                              "values": {n: v[:TRIALS] for n, v in s.values.items()},
+                              **({_in_run.WHY_MISSING: s.why_missing} if s.why_missing else {})} for s in self.settings],
                 **({"baseline": self.baseline} if self.baseline is not None else {}),
                 **({"design_reads": self.design} if self.design is not None else {})}
 
@@ -332,6 +334,8 @@ def _read_setting(quest_root: Path, task: dict[str, Any], setting: Setting, resu
             setting.ok += 1
             for name, value in (row.get("values") or {}).items():
                 setting.values.setdefault(str(name), []).append(value)
+            for name, why in (row.get(_in_run.WHY_MISSING) or {}).items():
+                setting.why_missing.setdefault(str(name), str(why))
         else:
             setting.failed += 1
             where = _trials.last_frame(str(row.get("traceback") or ""), quest_root)
@@ -538,6 +542,21 @@ def changed_results(before: dict[str, dict[str, list[Any]]], after: dict[str, di
     return sorted(out)
 
 
+def lost_results(before: dict[str, dict[str, list[Any]]], record: dict[str, Any]) -> list[str]:
+    """The names (sorted) of the results that had a number in a setting (``before``, :func:`values_of` the earlier code),
+    have none there in ``record``, the small run of the code now, and of which no trial there says why it has none
+    (``why_missing``): a value that does not exist is an answer, a value that is simply gone is not."""
+    def number(value: Any) -> bool:
+        if isinstance(value, (list, dict)):
+            return any(number(v) for v in (value.values() if isinstance(value, dict) else value))
+        return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+
+    after = values_of(record)
+    said = {str(s.get("key") or ""): s.get(_in_run.WHY_MISSING) or {} for s in _settings_of(record) if isinstance(s, dict)}
+    return sorted({name for key, names in before.items() if key in after for name, values in names.items()
+                   if number(values) and not number(after[key].get(name)) and name not in said.get(key, {})})
+
+
 # --- what the small run says about the frozen plan --------------------------------------------------------------------
 # Each check reads a fact FI holds (the plan's declarations, the names and shapes the small run returned, the search's own
 # judgement of its baseline design) and gives a :class:`Fault`. Only an exact contradiction is sent back to the code
@@ -559,11 +578,14 @@ class Fault:
     #: What is wrong, whichever check found it: ``"per_value"`` (one number per value where the plan declares one per run),
     #: ``"absent"`` (no trial returned it); ``""`` for any other fault (then the kind names it).
     fact: str = ""
+    #: For ANALYSIS: what the script stopped with. It stops at its first fault, so the next one shows only when that is
+    #: repaired, and is another fault, not the one already sent.
+    stopped: str = ""
 
     @property
     def key(self) -> str:
         """The fault in the ledger of send-backs: the same fact about the same quantity is one fault."""
-        return f"{self.fact or self.kind}:{self.quantity}"
+        return f"{self.fact or self.kind}:{self.quantity}" + (f":{self.stopped}" if self.stopped else "")
 
 
 def _settings_of(record: dict[str, Any]) -> list[dict[str, Any]]:
@@ -751,7 +773,7 @@ def analysis_split(gate: Any, *, docker: bool = False, script: str = "derive.py"
 
     ``script`` other than ``derive.py``: the analysis is the study's own script (the coding agent wrote
     ``experiment.py``), with no function of FI's frame to name and no record of its own to split the evidence by. A run
-    of it that stopped is sent back once, whatever the exception: the study's own run calls the same script on the same
+    of it that stopped is sent back once for each fault, whatever the exception: the study's own run calls the same script on the same
     kind of record, after the long part of the run (an index into an empty list stopped a search study's analysis after
     an hour of search; the same script stopped on its small run's trials). Measured on 34 stored studies whose analysis
     ran: none stopped on its small run's trials. Not finished in time, not run, or run to the end with the
@@ -782,11 +804,11 @@ def analysis_split(gate: Any, *, docker: bool = False, script: str = "derive.py"
         what = " ".join(str(getattr(gate, "detail", "") or "").split())[:300] or said
         return Fault(ANALYSIS, "analysis_run", f"FI's small run: FI ran {whose} on the small run's trials, as the study's "
                      f"own run will run it after its long part, and it stopped" + (f" at {where}" if where else "")
-                     + f": {what}.", script=script)
+                     + f": {what}.", script=script, stopped=what[:120])
     if kind == _gate.FAULT and getattr(gate, "exception", "") not in _gate._MAYBE_FAULTS:
         return Fault(ANALYSIS, body or str(getattr(gate, "where", "") or "derive.py"),
                      f"FI's small run: FI ran its analysis on the small run's trials, and {said}.", script="derive.py",
-                     body=body)
+                     body=body, stopped=" ".join(str(getattr(gate, "detail", "") or "").split())[:120])
     return Fault(ANALYSIS, body or str(getattr(gate, "stage", "") or "analysis"),
                  f"FI's small run: FI ran its analysis on the small run's trials, and {said}; the small run has at most {TRIALS} "
                  "trial(s) a setting, so the study's own record decides.", send=False, script="derive.py", body=body)

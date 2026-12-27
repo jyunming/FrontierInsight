@@ -481,6 +481,9 @@ def _top_functions(source: str) -> set[str]:
 def dropped_functions(old: str, new: str) -> list[str]:
     """The names ``old`` defines at its top level (functions, classes, constants, names it imports from a module) that
     ``new`` no longer does: a file given back with some of them missing is a part of the file, not the whole of it."""
+    from .finding_repair import mended
+
+    old = mended(old, new)[0]  # a function of the old file that Python cannot read hides no name the others define
     return sorted(_top_functions(old) - _top_functions(new))
 
 

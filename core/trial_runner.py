@@ -1948,6 +1948,14 @@ async def binds_callable(executor: Any, python: Path | str, quest_root: Path, mo
     return True, ""
 
 
+def _parses(text: str) -> bool:
+    try:
+        ast.parse(text)
+    except (SyntaxError, ValueError):
+        return False
+    return True
+
+
 def _called_but_dropped(old: str, new: str) -> list[str]:
     """The functions the old script defined at its top level that the new text uses where nothing binds the name: not at the
     module's top level, and not in a scope the use sits in. The scopes are Python's own (``symtable``: nested functions,
@@ -1955,8 +1963,14 @@ def _called_but_dropped(old: str, new: str) -> list[str]:
     left out of a reply that was meant to be the whole script."""
     import symtable
 
+    from .finding_repair import mended
+
+    old = mended(old or "", new or "")[0]
+
     try:
-        before = {n.name for n in ast.parse(old or "").body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
+        # an old script Python cannot read names its functions by their ``def`` lines
+        before = ({n.name for n in ast.parse(old).body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
+                  if _parses(old) else set(re.findall(r"^(?:async[ \t]+)?def[ \t]+(\w+)", old, re.M)))
         module = symtable.symtable(new or "", "<reply>", "exec")
     except (SyntaxError, ValueError):
         return []

@@ -232,6 +232,21 @@ async def test_one_answer_that_cannot_be_read_does_not_end_the_repairs(tmp_path:
     assert "COULD NOT BE USED" in chat_mock.await_args_list[1].args[0] or "COULD NOT BE USED" in str(chat_mock.await_args_list[1])
 
 
+@pytest.mark.asyncio
+async def test_an_answer_with_a_change_fi_cannot_use_is_a_spent_repair_not_the_end(tmp_path: Path) -> None:
+    eng = Engine(_mk_cfg(tmp_path))
+    eng.quest_root.mkdir(parents=True, exist_ok=True)
+    reply = json.dumps({"package_files": {"spring/model.py": "def f(:"}, "patch_summary": "f gives 2"})
+    eng._client = type("Stub", (), {"chat": AsyncMock(return_value=reply)})()
+    state = {"exec_result": {"returncode": 1, "stdout_tail": "", "stderr_tail": "boom"}, "result_json": None,
+             "code": "def f():\n    return 1\n\n\nprint(f())\n", "design": {}}
+    patch = await eng._node_execute_reflect(state)
+    assert "exec_give_up_reason" not in patch and "code" not in patch and patch["exec_reflect_iter"] == 1
+    assert "holds no change to the code that can be used" in patch["exec_reflect_history"][-1]["patch_summary"]
+    assert eng._route_after_execute_reflect({**state, **patch}) == "retry"
+    assert len(list((eng.fi_dir / "repair_answers").glob("execute_*.txt"))) == 1  # what the model wrote is kept
+
+
 # --- routing function -------------------------------------------------------
 
 

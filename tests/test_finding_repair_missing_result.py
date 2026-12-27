@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 
 from core import finding_repair as fr
+from core import small_run
 from tests.test_finding_repair import Run, _block
 
 AGENTS = Path(__file__).parent.parent / "agents"
@@ -293,3 +294,72 @@ def test_values_of_a_record_are_read_by_setting_and_name() -> None:
     record = {"settings": [{"key": "x=1", "values": {"a": [1.0, 2.0]}}, {"key": "x=2", "values": {}}, {"key": "x=3"}]}
     assert sr.values_of(record) == {"x=1": {"a": [1.0, 2.0]}, "x=2": {}, "x=3": {}}
     assert sr.values_of({}) == {}
+
+
+# --- a repair may not make a result disappear that its finding is not about ----------------------------------------------
+# The repair passes the finding's test and the small run still runs, but a result that had a number in it has none
+# afterwards. Whatever the finding is about, the study has lost a result it had.
+def _run_for_mean_x(tmp_path: Path, mean_y: str, *, reason: str = "") -> Run:
+    fixed = FUNCS.replace('sum(r["x"] for r in rows) / len(rows)', '2.0 * sum(r["x"] for r in rows) / len(rows)')
+    fixed = fixed.replace('sum(r["y"] for r in rows) / len(rows)', mean_y)
+    assert f'out["mean_y"] = {mean_y}\n' in fixed and "2.0 * sum" in fixed
+    issue = {"id": "F-1", "kind": "code", "file": "spring.py", "function": "results", "quantity": "mean_x",
+             "text": "the mean is half of what the equation gives", "wordings": ["mean_x = 2 E[x]"]}
+    test = "import spring\n\ndef test_mean_x():\n    assert spring.results([{'x': 1.0, 'y': 2.0}])['mean_x'] == 2.0\n"
+    run = _run_with_small(tmp_path, fixed, issue=issue, source=FUNCS, test=test, missing=())
+
+    async def runs() -> str:
+        return ""
+
+    async def lost(before: dict) -> list[str]:
+        (key, now), = (await run.env.small_values()).items()
+        said = {"mean_y": reason} if reason else {}
+        return small_run.lost_results(before, {"settings": [{"key": key, "values": now, "why_missing": said}]})
+
+    run.env.small_run = runs
+    run.env.small_lost = lost
+    return run
+
+
+@pytest.mark.parametrize("nothing", ["None", 'float("nan")'])
+def test_a_repair_after_which_another_result_has_no_number_is_refused(tmp_path: Path, nothing: str) -> None:
+    run = _run_for_mean_x(tmp_path, nothing)
+    run.go()
+    repairs = run.record["issues"]["F-1"]["repairs"]
+    assert repairs and all(r["outcome"] != "accepted" for r in repairs), repairs
+    assert "gives no number for `mean_y`" in " ".join(str(r) for r in repairs), repairs
+    assert (run.code / "spring.py").read_text(encoding="utf-8") == FUNCS, "the code is left as it was"
+
+
+@pytest.mark.parametrize("mean_y, reason", [("0.0", ""), ("None", "no crossing in the range")],
+                         ids=["another result moved", "the code says why it has none"])
+def test_a_repair_that_moves_a_result_or_says_why_it_has_none_is_accepted(tmp_path: Path, mean_y, reason) -> None:
+    run = _run_for_mean_x(tmp_path, mean_y, reason=reason)
+    assert run.go() == ["spring.py"]
+    assert [r["outcome"] for r in run.record["issues"]["F-1"]["repairs"]] == ["accepted"]
+
+
+def test_lost_results_names_a_number_gone_without_a_reason_from_a_setting_both_runs_ran() -> None:
+    def record(settings: dict, why: dict | None = None) -> dict:
+        return {"settings": [{"key": k, "values": v, **({"why_missing": why} if why else {})} for k, v in settings.items()]}
+
+    nan = float("nan")
+    before = {"a": {"p": [1.0, None], "q": [None], "r": [2], "s": [True], "t": [{"0.5": 1.0, "1": nan}], "u": [3.0]},
+              "b": {"p": [1.0]}}
+    after = {"a": {"p": [None, float("inf")], "q": [3.0], "r": [5], "t": [{"0.5": nan, "1": nan}], "u": [{"0.5": 3.0}]}}
+    assert small_run.lost_results(before, record(after)) == ["p", "t"]
+    assert small_run.lost_results(before, record(after, {"p": "no crossing"})) == ["t"]
+    assert small_run.lost_results(before, record(before)) == []
+
+
+def test_the_small_runs_record_keeps_why_a_result_has_no_number(tmp_path: Path) -> None:
+    import json
+
+    rows = [{"nonce": "n", "trial": i, "status": "ok", "values": {"p": None, "q": 1.0}, "why_missing": {"p": f"reason {i}"}}
+            for i in range(2)]
+    (tmp_path / "rows").write_text("\n".join(map(json.dumps, rows)), encoding="utf-8")
+    setting = small_run.Setting(key="x=1", planned=2)
+    small_run._read_setting(tmp_path, {"out": "rows", "nonce": "n"}, setting, None)
+    assert setting.why_missing == {"p": "reason 0"}
+    kept = small_run.SmallRun(settings=[setting]).record()["settings"][0]
+    assert kept["why_missing"] == {"p": "reason 0"}

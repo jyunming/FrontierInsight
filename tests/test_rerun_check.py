@@ -727,6 +727,16 @@ def test_a_failed_call_for_a_rerun_repair_gives_its_request_back_and_no_answer_i
     assert out["F-1"].mode == "not_asked" and "rerun" not in record["issues"]["F-1"]
 
 
+def test_the_gate_asks_no_repair_of_code_a_coding_agent_wrote(tmp_path: Path) -> None:
+    """The request was handed to the agent, whose rounds are over at the gate: nothing took it, and the study ended there."""
+    engine, _root, issue, record = _engine_with_code(tmp_path)
+    engine._repairs_go_to = "agent"  # type: ignore[attr-defined]
+    record["rerun_calls"] = 0
+    got = asyncio.run(engine._rerun_one(issue, record, {}, {}))
+    assert got.status == "could_not" and got.mode == "not_asked" and "coding agent" in got.why
+    assert record["rerun_calls"] == 0
+
+
 def test_a_rerun_repair_that_gave_no_usable_file_is_one_request(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     engine, root, issue, record = _engine_with_code(tmp_path)
     asked: list[str] = []
@@ -1476,3 +1486,24 @@ def test_the_code_a_rerun_ran_is_kept_in_the_quests_own_history(tmp_path: Path) 
     assert json.loads(git("show", "refs/fi/rerun/F-1:.fi_rerun/derived.json"))["derived"]["est"]["by_setting"]["a=1,b=1"] == 3.0
     # the branch, the index and the working folder are untouched
     assert git("rev-parse", "HEAD").strip() == head and git("status", "--porcelain").strip() == ""
+
+
+@pytest.mark.parametrize("broken", [
+    {"status": "refused", "why": "`derive_est` must return a number; it returned tuple"},
+    {"status": "failed", "why": "AttributeError: 'Table' object has no attribute 'value'"},
+    {"status": "blocked", "by": "formula", "cause": "derive_base"},
+])
+def test_a_repair_that_breaks_a_result_is_no_evidence_that_its_number_moves(tmp_path: Path, broken: dict[str, Any]) -> None:
+    """The repair made the result stop, or gave it in a form FI refuses: its delivered number was read as changed, and a right
+    result was left out of the paper."""
+    delivered = {"est": {"status": "ok", "value": 3.0}}
+    got = _grain_judge(tmp_path, delivered, {"est": broken, "base": {"status": "failed", "by": "derive_base", "why": "KeyError"}})
+    assert got.status == "could_not" and got.crashed and "est" in got.why, got
+    assert broken.get("why", "") in got.why
+
+
+@pytest.mark.parametrize("gone", [{"status": "missing", "why": "no crossing"}, {"status": "blocked", "by": "formula", "cause": "derive_base"}])
+def test_a_number_the_repair_says_does_not_exist_is_a_change(tmp_path: Path, gone: dict[str, Any]) -> None:
+    delivered = {"est": {"status": "ok", "value": 3.0}}
+    got = _grain_judge(tmp_path, delivered, {"est": gone, "base": {"status": "missing", "by": "derive_base", "why": "no crossing"}})
+    assert got.status == "changed" and got.metrics == ["est"], got

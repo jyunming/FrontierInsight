@@ -1112,10 +1112,13 @@ def findings_text(items: list[dict[str, Any]]) -> str:
 
 
 def equations_view(protocol: dict[str, Any] | None, values: list[float] | None = None) -> str:
-    """The plan's equations for a repair request as JSON text: id, formula, role and source; never an example or a value."""
+    """The plan's equations for a repair request as JSON text: id, formula, role and source, never an example. The formula
+    is whole, as the writer of the code was given it: with the numbers that equal a check's value taken out, ``1 - b^2``
+    lost its exponent and tests and repairs were written from a formula with a hole."""
     model = (protocol or {}).get("model") if isinstance(protocol, dict) else None
     items = (model.get("equations") if isinstance(model, dict) and isinstance(model.get("equations"), list) else [])
-    rows = [{k: _pairs.scrub(_text(e.get(k), 400), values) for k in ("id", "formula", "role", "source") if e.get(k)}
+    rows = [{k: _text(e.get(k), 400) if k == "formula" else _pairs.scrub(_text(e.get(k), 400), values)
+             for k in ("id", "formula", "role", "source") if e.get(k)}
             for e in items if isinstance(e, dict)]
     return json.dumps(rows, indent=1)
 
@@ -1229,7 +1232,7 @@ def repair_problem(old: str, new: str, rel: str, *, equations: list[str], packag
 
 #: What a record keeps from one code version to the next (the quest-wide counters and the history of the readings).
 CARRIED = ("reviews_total", "send_backs", "round_starts", "repair_calls", "finding_calls", "test_calls", "readings", "converged", "repaired",
-           "read_version", "issues", "same_model", "accepted_tests", "plan_conflicts", "read_problems", "round_fixed",
+           "read_version", "issues", "same_model", "accepted_tests", "dropped_tests", "plan_conflicts", "read_problems", "round_fixed",
            "reader_calls")
 
 
