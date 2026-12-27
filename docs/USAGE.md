@@ -231,7 +231,9 @@ out, not yours: you are never asked to compare numbers, set a tolerance or fix a
     it writes, so FI does not rely on this check*: a calculator can misread a correct derivation and one model can be
     wrong, and either alone may lower a result, never change a check.
   - **the simulation is most likely wrong:** FI repairs the script, up to `engine.oracle_repair_attempts` times (2 by
-    default). A check FI found to be wrong is never "fixed" by changing the simulation towards it.
+    default). A check FI found to be wrong is never "fixed" by changing the simulation towards it. When the repairs end
+    on a script that passes fewer of the checks than an earlier version, and none that the earlier one fails, FI goes on
+    with the earlier version.
   - **FI cannot tell, or its repairs and corrections run out:** the quest goes on with the check marked
     *unconfirmed*. The check stays failed, the result counts as exploratory (never as checked against a known answer,
     never publication-ready), the evidence record says so, and the paper's closing sentence points to the quality report that lists it, and the console says why in one line. The

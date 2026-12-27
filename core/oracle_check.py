@@ -1510,6 +1510,18 @@ def undisputed(found: list[str], disputed: Any) -> list[str]:
     return [f for f in found if not (heads and f.startswith(heads))]
 
 
+def version_to_put_back(versions: list[dict[str, Any]], last_attempt: int) -> dict[str, Any] | None:
+    """The version of the code the repairs should have ended on, when it is not the last: one that passes every check the
+    last one passes and at least one more, measured on the same checks (``checks``); the one passing the most, the latest
+    of equals. ``None`` when the last measurement (``last_attempt``) is not of ``versions[-1]``, or no version is plainly
+    better: one that passes another check in place of one the last passes is a trade FI does not judge."""
+    if not versions or versions[-1]["attempt"] != last_attempt:
+        return None
+    last = versions[-1]
+    better = [v for v in versions[:-1] if v["checks"] == last["checks"] and v["passing"] > last["passing"]]
+    return max(better, key=lambda v: (len(v["passing"]), v["attempt"])) if better else None
+
+
 def disputed_failing(judged_list: list[dict[str, Any]], disputed: Any) -> list[str]:
     """The disputed checks among ``judged_list`` whose measured value the engine judged outside the tolerance (a check
     not measured at all is not one: nothing was judged against the disputed expected value)."""

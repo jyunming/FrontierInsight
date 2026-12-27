@@ -692,6 +692,8 @@ def _tried(attempts: list[dict[str, Any]], *, kept: str | None, script: Path, by
         said = _REPAIR_SAID.get(str(outcome), str(outcome))
         summary = _short(a.get("patch_summary"), 200)
         files = ", ".join(sorted(a.get("package_files") or {}))
+        if a.get("undone"):
+            said += ", then undone: the version before it passed more of the checks"
         out.append(f"Repair {n}: {said}" + (f" ({Path(script).name}" + (f", {files}" if files else "") + ")"
                                              if outcome == "applied" else "")
                    + (f" — “{summary}”" if summary and outcome == "applied" else "") + ".")

@@ -6,6 +6,8 @@ through ``self``. The shared names come from ``core/engine_base.py``.
 
 from __future__ import annotations
 
+import copy
+
 from .engine_base import (  # noqa: F401
     Any, AsyncProcessTree, Callable, Path, QuestState, _BODIES_REPLY_REMINDER, _CI_BOOTSTRAP, _CI_WILSON,
     _CLUSTER_BODIES_REMINDER, _CLUSTER_REPLY_REMINDER, _FIGURE_SUFFIXES, _FILLED_AFTER_READ, _FIT_APPROVER,
@@ -4342,6 +4344,20 @@ class CodeStageMixin:
         except OSError as e:
             self._log.warning("[oracle] could not put the model's package back as it was: %r", e)
 
+    def _put_version_back(self, path: Path, version: dict[str, Any], now: dict[str, Any]) -> bool:
+        """Put the script ``path`` and the model's package back as ``version`` held them. ``False``, with ``now`` in place
+        again, when the files on disk are not that version afterwards: a measurement is never said of other code (with
+        neither version on disk, an error)."""
+        for wanted, done in ((version, True), (now, False)):
+            try:
+                path.write_text(wanted["code"], encoding="utf-8")
+                self._restore_package(wanted["package"])
+                if path.read_text(encoding="utf-8") == wanted["code"] and self._package_snapshot() == wanted["package"]:
+                    return done
+            except OSError as e:
+                self._log.warning("[oracle] could not put %s back: %r", path.name, e)
+        raise RuntimeError(f"{path.name} and the model's package could not be written back to a version FI measured")
+
     def _record_cannot_repair(self, text: str, tried: list[str], *, source: str, check: str) -> None:
         """Write down, before the study runs, that FI's repairs of the code ended with a problem that stands, what the
         problem rests on (``source``, :mod:`core.stop_power`) and which check found it (``check``). One FI measured, or that
@@ -5009,6 +5025,8 @@ class CodeStageMixin:
         guard: tuple[str, str | None, set[str], dict[str, str]] | None = None
         attempt = 0
         test_run_read = False  # the first measurement of the checks has been read as a test run of them
+        # Each version of the code the checks were measured on, with what it passed: a repair may break a check that passed.
+        versions: list[dict[str, Any]] = []
         went_on: list[dict[str, Any]] = []  # the failed checks the quest goes on with (automatic)
         not_computed: dict[str, str] = {}  # checks whose number FI cannot compute from the plan's measure: not run
         no_numbers: dict[str, str] = {}  # checks set aside because they fix no number to judge by: the rest are judged
@@ -5168,6 +5186,12 @@ class CodeStageMixin:
                         ", ".join(repr(n) for n in flipped),
                     )
                     continue
+            if oracles and not incomplete:
+                versions.append({
+                    "attempt": len(attempts) - 1, "code": seed_path.read_text(encoding="utf-8"), "new_code": new_code,
+                    "package": self._package_snapshot(), "stderr_tail": stderr_tail,
+                    "checks": json.dumps([run_oracles, protocol], sort_keys=True, default=str),
+                    "passing": {str(j["name"]) for j in judged_list if j.get("name") and j.get("passed_by_engine") is True}})
             if oracles and not incomplete and not test_run_read:
                 # The first measurement of the checks is a test run of them: a definition mismatch goes back to the plan
                 # once, before any repair of the script is spent on it; when the plan changed the checks they are
@@ -5286,6 +5310,7 @@ class CodeStageMixin:
             self._oracle_hand_over(seed_path, oracles, attempts, self._oracle_failing)
             code_before, new_code_before = seed_path.read_text(encoding="utf-8"), new_code
             package_before = self._package_snapshot()
+            versions[-1]["undecided"] = {n: self._oracle_set_aside.get(n, "") for n in self._oracle_undecided}
             hints = self._multiple_hints(oracles, measured_to_fix, attempts[-1], hinted)
             hints += [self._oracle_challenge_hints.pop(n) for n in list(self._oracle_challenge_hints)
                       if n in {str(j.get('name')) for j in measured_to_fix}]
@@ -5339,6 +5364,32 @@ class CodeStageMixin:
                     and n not in self._oracle_undecided}
             if outcome == "applied" and held:
                 guard = (code_before, new_code_before, held, package_before)
+        better = _oracle.version_to_put_back(versions, len(attempts) - 1) if found else None
+        if better is not None and self._put_version_back(seed_path, better, versions[-1]):
+            # The repairs ended on code that passes fewer of the checks than a version before it, and none that one fails:
+            # the study goes on with that version, and its measurement is the last one. (The repair's ``sent_back`` stays: a
+            # check of the source's construction had its one repair, and it did not help.)
+            kept = attempts[better["attempt"]]
+            for a in attempts[better["attempt"]:]:
+                if a.get("repair") == "applied":
+                    a["undone"] = True
+            lost = sorted(better["passing"] - versions[-1]["passing"])
+            # A check whose number is still to be computed after the run waits for it with this version too.
+            undecided = better.get("undecided") or {}
+            waiting = [t for t in attempts[-1].get("triage") or [] if isinstance(t, dict) and t.get("kind") == "referee"
+                       and t.get("outcome") == "not_asked" and str(t.get("check")) not in better["passing"] | set(undecided)]
+            attempts.append({**{k: copy.deepcopy(kept[k]) for k in ("oracles", "problems", "checks", "judged", "exception")
+                                if k in kept}, "attempt": attempt, "put_back": kept["attempt"],
+                             **({"triage": copy.deepcopy(waiting)} if waiting else {})})
+            # Which checks their trials had not decided is a fact of the version, unlike a finding about the check itself.
+            for n in self._oracle_undecided - set(undecided):
+                self._oracle_set_aside.pop(n, None)
+            self._oracle_set_aside.update(undecided)
+            self._oracle_noisy -= set(undecided)
+            self._oracle_undecided = set(undecided)
+            found, new_code, stderr_tail = list(kept["problems"]), better["new_code"], better["stderr_tail"]
+            self._log.warning("[oracle] put the code back as it was before the later repair(s): that version also passes %s, "
+                              "and the last one passes nothing it does not", ", ".join(repr(n) for n in lost))
         # The checks that were measured and failed, when every problem is one (core/accepted_checks.py::offer), bound to
         # the checks' conditions and to this version of the code.
         go_on_checks, _why_not = (_accepted.offer(found, run_oracles, attempts[-1].get("judged") or [])

@@ -924,6 +924,68 @@ async def test_a_dispute_about_a_check_that_passes_does_not_throw_away_the_fix(
     assert "disputed" not in record and record["proposed_changes"][0]["name"] == ORACLE["name"]
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("repaired, put_back", [
+    ((0.6, 0.3), True),   # still fails the first check, and breaks the second, which passed
+    ((1.0, 0.3), False),  # passes the first and breaks the second: a trade FI does not judge
+    ((0.6, 0.0), False),  # no better and no worse
+])
+async def test_a_repair_that_only_breaks_a_passing_check_is_not_what_the_study_goes_on_with(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, repaired: tuple[float, float], put_back: bool,
+) -> None:
+    original, worse = _two(0.5, 0.0), _two(*repaired)
+    calls: list[str] = []
+    replies = [{"code": worse, "patch_summary": "another try"}]
+    monkeypatch.setattr("core.engine.LLMClient.chat", _scripted_repairs(calls, [], original, replies))
+    engine = Engine(_cfg(tmp_path, oracle_repair_attempts=1))
+    artifacts = await engine.run()
+    assert artifacts.paper_md is not None and calls.count("OracleRepair") == 1
+    kept = (engine.quest_root / "code" / "experiment.py").read_text(encoding="utf-8")
+    assert kept == (original if put_back else worse)
+    record = _record(engine)
+    last = record["attempts"][-1]
+    assert record["status"] == "went_on_failing"
+    if not put_back:
+        assert len(record["attempts"]) == 2 and "put_back" not in last and "undone" not in record["attempts"][0]
+        return
+    # The record's last word is the measurement of the code the study goes on with, and only its failing check is said.
+    assert last["put_back"] == 0 and last["attempt"] == 2 and record["attempts"][0]["undone"] is True
+    assert [j["passed_by_engine"] for j in last["judged"]] == [False, True]
+    assert [e["name"] for e in record["went_on"]] == [ORACLE["name"]] and len(record["problems"]) == 1
+
+
+def test_a_version_that_cannot_be_written_back_leaves_the_last_one_or_stops(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    engine = Engine(_cfg(tmp_path))
+    code = engine.quest_root / "code"
+    code.mkdir(parents=True, exist_ok=True)
+    script = code / "experiment.py"
+    script.write_text("last", encoding="utf-8")
+    old, now = {"code": "old", "package": {}}, {"code": "last", "package": {}}
+    assert engine._put_version_back(script, old, now) is True and script.read_text(encoding="utf-8") == "old"
+    snapshots = [{"model.py": "half written"}, {}]
+    monkeypatch.setattr(engine, "_package_snapshot", lambda: snapshots.pop(0))
+    assert engine._put_version_back(script, old, now) is False and script.read_text(encoding="utf-8") == "last"
+    monkeypatch.setattr(engine, "_package_snapshot", lambda: {"model.py": "half written"})
+    with pytest.raises(RuntimeError, match="could not be written back"):
+        engine._put_version_back(script, old, now)
+
+
+def test_the_version_put_back_passes_all_the_last_one_passes_and_more() -> None:
+    def v(n: int, passing: str, checks: str = "same") -> dict[str, Any]:
+        return {"attempt": n, "checks": checks, "passing": set(passing)}
+
+    pick = oc.version_to_put_back
+    assert pick([], 0) is None and pick([v(0, "ab")], 0) is None
+    assert pick([v(0, "abc"), v(1, "ab"), v(2, "a")], 2)["attempt"] == 0
+    assert pick([v(0, "ab"), v(1, "ab"), v(2, "a")], 2)["attempt"] == 1  # of equals, the latest
+    assert pick([v(0, "ab"), v(1, "c")], 1) is None  # a trade
+    assert pick([v(0, "ab"), v(1, "ab")], 1) is None
+    assert pick([v(0, "ab", "before the plan changed"), v(1, "a")], 1) is None  # not measured on the same checks
+    assert pick([v(0, "ab"), v(1, "a")], 2) is None  # the last measurement judged no version
+
+
 def test_only_a_disputed_checks_value_outside_tolerance_is_set_aside() -> None:
     """A dispute is about the expected value: a disputed check that was not measured, or whose value is not a number,
     is still the script's to fix, and so is a crash that names no check."""

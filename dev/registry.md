@@ -67,6 +67,8 @@ same PR that adds, splits or renames one.
   protocol's own expected value and tolerance, not by the script's self-report. Also owns what a repair may propose
   about a check (`proposals`, never applied without a person; `undisputed` / `disputed_failing` split the problems a
   repair may still fix from the checks it called wrong, which `Engine._oracle_gate` never rewrites the script for;
+  `version_to_put_back`: the earlier version of the code that passes all the last repaired one passes and more, which the
+  gate then puts back with `_put_version_back` and goes on with);
   `unread_words`: a check whose case names a setting the code never asked for, from FI's harness record
   `trial_runner.unused_settings`, says so in its problem)
   and the note that carries the engine's verdicts to
