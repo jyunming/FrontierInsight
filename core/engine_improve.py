@@ -257,7 +257,7 @@ class ImproveStageMixin:
                 problems.append(f"the trials could not be run: {e!r}"[:300])
                 why_missing["trials"] = "the trials could not be run"
         # A criterion resting on a check FI cannot compute from the plan's measure is not measured at all (core.criteria.countable).
-        left = _oracle.computable(_oracle.declared(protocol))[1]
+        left = _oracle.computable(_oracle.declared(protocol), protocol)[1]
         rows = _criteria.evaluate([c for c in _criteria.declared(protocol) if c.get("oracle") not in left],
                                   judged=judged, series=series, why_missing=why_missing)
         return rows, problems
@@ -870,7 +870,7 @@ class ImproveStageMixin:
                 continue  # FI runs a case itself only under the trial contract, for a check it measured
             if (j.get("mc") or {}).get("read_as") == "mean":
                 continue  # already decided on many trials, with their Monte Carlo error: more seeds would add nothing
-            case, measure = own
+            case, measure = _oracle.measured_case(cases.get(name) or oracle, j), own[1]
             # Per check: which function FI calls depends on the check (a one-trial check, or a number of the setting).
             try:
                 random_trials = _trial_runner.oracle_entry_for(seed_path, oracle) == "run_trial" and (

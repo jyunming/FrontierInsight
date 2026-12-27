@@ -257,3 +257,56 @@ def test_the_answer_names_the_tables_of_the_paper_s_body(tmp_path):
     against = {**COMMISSION, "failure": [{"condition": "a finer mesh moves a gap", "verify": "the mesh check"}]}
     assert F.asked(against)[-1] == F.AGAINST + "a finer mesh moves a gap (checked by: the mesh check)"
     assert "- T1: **Table {n}.** Yield at every speed." in r["made_block"] and r["max_body"] == "5"
+
+
+def test_what_the_scope_says_is_reported_is_asked_for_too(tmp_path):
+    # A paper left out four results its commission's scope asked for, though the study had written each to a file.
+    scope = {**COMMISSION, "scope": "One pump at five speeds.\n The leak rate of the empty pump is reported.",
+             "failure": [{"condition": "a finer mesh moves a gap", "verify": "the mesh check"}]}
+    lines = F.asked(scope)
+    assert lines[-2] == F.SCOPE + "One pump at five speeds. The leak rate of the empty pump is reported."
+    assert lines[-1].startswith(F.AGAINST) and F.asked({**scope, "scope": " "}) == [x for x in lines if not x.startswith(F.SCOPE)]
+    # The answer has to go through that line like the others.
+    n = len(lines) - 1
+    said = [{"line": i, "result": "r", "where": "text"} for i in range(1, n)]
+    out, _ = F.uncovered({"lines": said}, scope, F.sheets(_quest(tmp_path)), 0, 0)
+    assert out == [f"`lines` has no entry for line {n}"]
+
+
+def test_ten_small_results_each_get_their_table_and_what_is_past_the_limit_is_named(tmp_path):
+    n = F.MAX_TABLES + 1
+    q = _quest(tmp_path, {f"check{i}.csv": f"mixer,leak\npaddle,{i}.5\nanchor,{i}.25\n" for i in range(n)})
+    choices = [{"sheet": f"check{i}.csv", "row": ["mixer"], "caption": f"Leak of the empty pump, check {'abcdefghijklmnopq'[i]}",
+                "columns": [{"column": "mixer", "name": "Mixer", "kind": "label"}, {"column": "leak", "name": "Leak", "kind": "number"}]}
+               for i in range(n)]
+    out, wrong = F.made(F.parse_reply({"tables": choices[:10]}), F.sheets(q), PROTOCOL, "")
+    assert len(out) == 10 and wrong == []
+    out, wrong = F.made(F.parse_reply({"tables": choices}), F.sheets(q), PROTOCOL, "")
+    assert len(out) == F.MAX_TABLES and len(wrong) == 1 and f"more than {F.MAX_TABLES} tables" in wrong[0]
+
+
+def test_one_entry_of_not_found_does_not_stand_for_every_result_of_its_line(tmp_path):
+    found = F.sheets(_quest(tmp_path))
+    said = [{"line": 1, "result": r, "where": "none"} for r in ("the energy", "the cost")]
+    one = {"lines": said, "not_found": [{"line": 1, "asked": "the energy", "why": "no file"}]}
+    out, nowhere = F.uncovered(one, COMMISSION, found, 0, 0)
+    assert "the cost" in nowhere and out
+    both = {**one, "not_found": [*one["not_found"], {"line": 1, "asked": "the cost", "why": "no file"}]}
+    assert F.uncovered(both, COMMISSION, found, 0, 0) == ([], [])
+
+
+def test_the_tables_are_chosen_again_when_the_commission_asks_for_something_else(tmp_path):
+    found = F.sheets(_quest(tmp_path))
+    assert F.sha(found, [], COMMISSION) == F.sha(found, [], dict(COMMISSION))
+    assert F.sha(found, [], COMMISSION) != F.sha(found, [], {**COMMISSION, "scope": "The leak rate is reported."})
+
+
+def test_a_table_of_the_supplement_is_given_to_the_claim_check_once(tmp_path):
+    from core import asked_results, results_by_setting
+
+    q = _quest(tmp_path)
+    a, b = (_t.replace("The gaps", name) for _t, name in ((F.build(_choice(), F.sheets(q), PROTOCOL, "")[0], n) for n in ("First gaps", "Second gaps")))
+    F.keep(q, "x", [a, b], [])
+    (q / asked_results.MORE_FILE).write_text(asked_results.for_supplement([b]), encoding="utf-8")
+    note = results_by_setting.claim_note(q, None)
+    assert note.count("First gaps of the yield curve") == 1 and note.count("Second gaps of the yield curve") == 1

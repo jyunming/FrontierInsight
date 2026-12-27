@@ -106,9 +106,8 @@ def sample_cells(grid: dict[str, list[Any]], oracles: list[dict[str, Any]] | Non
 
     cells = [dict(cell) for _axis, _index, cell in _estimate.probe_cells(grid)]
     for o in oracles or []:
-        case = _oracle.case_of(o)
-        if case and isinstance(case[0], dict):
-            cell = _optimise.complete_case(protocol, case[0])
+        for case in _oracle.settings_of(o, protocol):
+            cell = _optimise.complete_case(protocol, case)
             if cell not in cells:
                 cells.append(cell)
     return cells

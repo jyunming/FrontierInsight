@@ -675,7 +675,9 @@ def prompt_block(data: dict[str, Any], labels: dict[str, str]) -> str:
     if orders := ordered(data):
         lines.append("Ordered checks. A person ordered these checks of the code, and each must pass before any result is "
                      "reported. Give each one a check in `protocol.oracles` with this exact `name`, the study's `case` "
-                     "(at every setting named) and its `measure`; FI writes its kind, expected value, tolerance and "
+                     "and its `measure`; when an order names several settings, the `case` gives each parameter of "
+                     "`grid` that differs between them the list of its values, or \"every\" for all of them, never words such "
+                     "as \"all of them\". FI writes its kind, expected value, tolerance and "
                      "reason from the commission. Stronger checks may be added; none of these may be left out or loosened:")
         lines += [f"- name {kv['name']!r}: {_given(kv)}, for {kv['case']}; it follows from: {kv['passage']}" for kv in orders]
     of_known = {str(kv["source"]["file"]) for kv in known}

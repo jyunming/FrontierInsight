@@ -104,6 +104,16 @@ def _round(value: float, digits: int = 4) -> float:
     return float(f"{value:.{digits}g}")
 
 
+def _run_at(oracle: dict[str, Any], protocol: dict[str, Any] | None) -> list[dict[str, Any]]:
+    """The settings a check is run at (:func:`core.oracle_check.settings_of`), each with the grid's settings of one value,
+    which a case may leave out: two cases are the same run when these are equal, however they are written."""
+    if not isinstance(oracle.get("case"), dict):
+        return []
+    grid = _oracle.study_settings(protocol)[0]
+    fixed = {a: v[0] for a, v in grid.items() if isinstance(v, (list, tuple)) and len(v) == 1}
+    return [{**fixed, **at} for at in _oracle.settings_of(oracle, protocol) or [oracle["case"]]]
+
+
 def derive(oracle: dict[str, Any], protocol: dict[str, Any] | None,
            rng: random.Random) -> tuple[dict[str, Any] | None, str]:
     """``(the hidden case, what was changed)`` for one check (:func:`candidates`), or ``(None, why not)``. Never a case
@@ -118,12 +128,16 @@ def derive(oracle: dict[str, Any], protocol: dict[str, Any] | None,
     if own is None:
         return None, "it has no case FI can run"
     case = own[0]
-    shown = [o["case"] for o in _oracle.declared(protocol) if isinstance(o.get("case"), dict)]
+    shown = [at for o in _oracle.declared(protocol) for at in _run_at(o, protocol)]
+
+    def is_new(moved: dict[str, Any]) -> bool:
+        return not any(at in shown for at in _run_at({**oracle, "case": moved}, protocol))
+
     for key in _oracle._STEP_KEYS:
         step = case.get(key)
         if isinstance(step, float) and math.isfinite(step) and step > 0:
             value = _round(step / rng.uniform(1.7, 3.3))
-            if {**case, key: value} not in shown:
+            if is_new({**case, key: value}):
                 return {**case, key: value}, f"{key} = {_fmt(value)} instead of {_fmt(step)}"
     grid = protocol.get("grid") if isinstance(protocol, dict) else None
     between: list[tuple[str, float, float]] = []
@@ -137,13 +151,13 @@ def derive(oracle: dict[str, Any], protocol: dict[str, Any] | None,
             low, high = min(float(v) for v in numbers + [current]), max(float(v) for v in numbers + [current])
             if high > low:
                 between.append((key, low, high))
-        others += [(key, v) for v in numbers if _number(v) != _number(current) and {**case, key: v} not in shown]
+        others += [(key, v) for v in numbers if _number(v) != _number(current) and is_new({**case, key: v})]
     if between:
         key, low, high = rng.choice(between)
         taken = {_number(v) for v in grid.get(key) or []} | {_number(case[key])}
         for _ in range(20):
             value = _round(rng.uniform(low, high))
-            if low < value < high and value not in taken and {**case, key: value} not in shown:
+            if low < value < high and value not in taken and is_new({**case, key: value}):
                 return ({**case, key: value},
                         f"{key} = {_fmt(value)} (between the study's settings) instead of {_fmt(case[key])}")
     if others:

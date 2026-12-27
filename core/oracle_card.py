@@ -338,6 +338,7 @@ def build(
             "limit_text": _oracle.fmt_digits(limit) if limit is not None else "",
             "gap": gap(value, expected, limit) if status == "failed" else None,
             "case": own[0] if own else (oracle.get("case") if isinstance(oracle.get("case"), dict) else None),
+            **({"settings_text": said} if (said := _oracle.settings_words(j)) else {}),
             "measure": own[1] if own else str(oracle.get("measure") or ""),
             "where": locate(script, quest_root, oracle, trial=trial),
             "problems": problems,

@@ -832,14 +832,14 @@ def _seed(case):
     return int(hashlib.sha256(f"{{base}}|{{key}}|0".encode("utf-8")).hexdigest()[:8], 16)
 
 
-def _measure(check):
-    if check["case"] is None:
+def _measure(check, case):
+    if case is None:
         found = simulate.oracle()
         want = check["name"].strip().lower()
         value = next((v for k, v in found.items() if str(k).strip().lower() == want), None)
         assert value is not None, f"{{check['name']}}: simulate.oracle() does not return this check"
         return value
-    case = dict(check["case"])
+    case = dict(case)
     os.environ["FI_CELL_KIND"] = "check"  # as FI calls the function for a case of a check
     # With both functions the study runs only run_trial: a check that holds in every single trial runs on it, and so does any
     # other check unless run_cell really calls run_trial (its mean then comes from the study's own trials), as Frontier
@@ -879,9 +879,11 @@ def _check(index):
         f"{{check['name']}}: the value this check compares with is not here (Frontier Insight keeps it in the quest's "
         f".fi/checks/{{VALUES_NAME}}, outside code/); run the tests inside the quest folder")
     check = {{**check, "expected": values["expected"], "limit": values["limit"]}}
-    value = float(_measure(check))
-    assert math.isfinite(value) and abs(value - check["expected"]) <= check["limit"], (
-        f"{{check['name']}}: measured {{value}}, the plan expects {{check['expected']}} within {{check['limit']}}")
+    for case in check.get("settings") or [check["case"]]:  # a check at several settings holds at every one
+        value = float(_measure(check, case))
+        assert math.isfinite(value) and abs(value - check["expected"]) <= check["limit"], (
+            f"{{check['name']}}: measured {{value}}, the plan expects {{check['expected']}} within {{check['limit']}}"
+            + (f" (at {{case}})" if check.get("settings") else ""))
 '''
 
 
@@ -896,7 +898,9 @@ def _oracle_checks(protocol: dict[str, Any] | None) -> list[dict[str, Any]]:
         if expected is None or limit is None:
             continue
         own = _oracle.case_of(oracle)
+        settings = _oracle.settings_of(oracle, protocol) if _oracle.several_values(oracle, protocol) else []
         out.append({"name": str(oracle["name"]).strip(), "case": own[0] if own else None,
+                    **({"settings": settings} if settings else {}),
                     "measure": own[1] if own else None, "expected": expected, "limit": limit,
                     "per_trial": is_per_trial(oracle)})
     return out

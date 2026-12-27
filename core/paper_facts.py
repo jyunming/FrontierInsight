@@ -707,8 +707,8 @@ def known_answer_items(root: Path) -> list[tuple[str, str, str]]:
             said = (f"{lead} could not be judged: the simulation and the plan's own working of the known value disagree, and "
                     "neither is confirmed")
         elif e.get("undecided"):
-            kinds.append("could not be decided with the trials the study ran")
-            said = f"{lead} could not be decided with the trials the study ran ({gave})"
+            kinds.append("could not be decided with the runs the study made")
+            said = f"{lead} could not be decided with the runs the study made ({gave})"
         elif e.get("source_construction") and e.get("measured") is not None:
             # FI's check of its own computation of a commission's limit at the source's construction (known_values.py)
             kinds.append("did not pass")
@@ -1755,7 +1755,8 @@ def checks_sentences(quest_root: Path | str) -> list[str]:
         value, expected, limit = j.get("value"), j.get("expected"), j.get("limit")
         check = checks.get(str(j.get("name"))) or {}
         how = str(check.get("computed_as") or "").strip()
-        got = f"{how} = {_check_number(value)}" if how else _check_number(value)
+        got = (f"{how} = {_check_number(value)}" if how else _check_number(value)) + (
+            f" ({said})" if (said := _oracle.settings_words(j) or _oracle.own_value_words(j)) else "")
         against = f"{_check_number(expected)}" + (f" ± {_check_number(limit)}" if limit is not None else "")
         returned = check.get("returned") if isinstance(check.get("returned"), dict) else {}
         named = [k for k in returned if how and re.search(rf"(?<![\w.]){re.escape(str(k))}(?![\w(])", how)]
@@ -1836,6 +1837,7 @@ def _ordered_sentence(root: Path, orders: list[dict[str, Any]], judged: list[dic
     shown or not run (:func:`_ordered_verdict`), in the commission's order, with the number FI measured where it measured
     one; the table of the checks gives the met ones their numbers. ``[]`` without ordered checks. Written from FI's record alone; the paper's prose is never read for it."""
     from . import known_values as _known_values
+    from . import oracle_check as _oracle
 
     if not orders:
         return [], set()
@@ -1851,7 +1853,10 @@ def _ordered_sentence(root: Path, orders: list[dict[str, Any]], judged: list[dic
         verdict = _ordered_verdict(kv, j)
         counts[verdict] = counts.get(verdict, 0) + 1
         order = f"{_check_number(kv['value'])} ± {_check_number(kv['tolerance'])}"
-        one_number = f"required at {kv['settings']} settings, judged on one number" if kv.get("settings", 1) > 1 else ""
+        # At how many settings FI's record says it was judged, or that several were asked for and one was.
+        at = _oracle.settings_words(j)
+        one_number = (f"judged at {_plural(str(j['settings']['count']), 'setting')}" if at and verdict == "met" and j is not None else at) or (
+            f"required at {kv['settings']} settings, judged on one number" if kv.get("settings", 1) > 1 else "")
         if verdict == "met" and j is not None:
             # Met: its numbers are in the table of the checks; only what limits it is said here.
             limits = "; ".join(x for x in (one_number, _in_time_words(j).strip(" ,;()")) if x)
@@ -1934,7 +1939,13 @@ def checks_table(quest_root: Path | str) -> str:
         kv = by_order.get(_known_values._fold(j.get("name")))
         return _check_verdict(j) if kv is None else _ordered_verdict(kv, j)
 
-    lines = [f"| {cell(str(j['name']))} | {_table_number(j.get('value'))} | {_table_number(j.get('expected'))} | "
+    def at(j: dict[str, Any]) -> str:
+        s = j.get("settings") or {}
+        n, got = int(s.get("count") or 0), int(s.get("measured") or 0)
+        return (f" (at {_plural(str(n), 'setting')}, the farthest shown)" if n and got == n else
+                f" (at {got} of its {_plural(str(n), 'setting')})" if n else "")
+
+    lines = [f"| {cell(str(j['name']) + at(j))} | {_table_number(j.get('value'))} | {_table_number(j.get('expected'))} | "
              f"{_table_number(j['limit']) if j.get('limit') is not None else 'exact'} | {outcome(j)} |" for j in judged]
     have = {_known_values._fold(j.get("name")) for j in judged}
     lines += [f"| {cell(str(kv['name']))} | - | {_table_number(kv['value'])} | {_table_number(kv['tolerance'])} | not run |"

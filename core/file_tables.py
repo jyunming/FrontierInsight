@@ -26,6 +26,7 @@ import io
 import json
 import math
 import re
+from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -38,7 +39,7 @@ RECORD = Path(".fi") / "file_tables.json"
 #: What the finished run left, file by file (``{"data/results/x.csv": [size, time]}``).
 WRITTEN = Path(".fi") / "finished_files.json"
 FOLDER = "data/results/"
-MAX_TABLES, MAX_ROWS, MAX_COLUMNS = 6, _tables.MAX_ROWS, 9
+MAX_TABLES, MAX_ROWS, MAX_COLUMNS = 12, _tables.MAX_ROWS, 9
 #: How much of the listing a request holds, and of one sheet: the first rows, and the values of a column that takes few.
 _LISTING, _FIRST, _FEW, _SHEET_COLUMNS = 60_000, 3, 12, 60
 KINDS = ("number", "label", "flag")
@@ -240,11 +241,13 @@ AGAINST = "(a table only when a file holds the rows of this check, never a `not_
 
 
 def asked(commission: Any) -> list[str]:
-    """Every success item of the commission with how it is checked, and every failure item: which of them ask for a table is
-    the model's to say."""
+    """Every success item of the commission with how it is checked, what its scope says the study reports, and every failure
+    item: which of them ask for a table is the model's to say."""
     out = []
     for key, head in (("success", ""), ("failure", AGAINST)):
         items = commission.get(key) if isinstance(commission, dict) else None
+        if key == "failure" and isinstance(commission, dict) and (scope := " ".join(str(commission.get("scope") or "").split())):
+            out.append(SCOPE + scope)
         for item in items if isinstance(items, list) else []:
             said, how = (" ".join(str(item.get(k) or "").split()) for k in ("condition", "verify")) if isinstance(item, dict) else ("", "")
             if said or how:
@@ -252,6 +255,9 @@ def asked(commission: Any) -> list[str]:
     return out
 
 
+#: What the listed line of the scope says before the scope's own words.
+SCOPE = ("each number, comparison or check this description of the study says is reported, stated or shown, and no line above "
+         "names (the rest of it is only what the study is): ")
 _LABEL = re.compile(r"([TFNG])(\d+)")
 
 
@@ -269,7 +275,10 @@ def uncovered(answer: dict[str, Any], commission: Any, found: list[Sheet], have:
     out = [f"`lines` has no entry for line {n}" for n in range(1, lines + 1) if n not in {line(x) for x in said}]
     there = {"T": have, "F": drawn, "N": len(answer.get("tables") or []), "G": len(answer.get("figures") or [])}
     nowhere: list[str] = []
-    lost = {line(x) for x in answer.get("not_found") or []}
+    lacking = Counter(line(x) for x in answer.get("not_found") or [])
+    unseen = Counter(line(x) for x in said if str(x.get("where") or "").strip().lower() != "text"
+                     and not _LABEL.search(str(x.get("where") or "")))
+    lost = {n for n, k in unseen.items() if lacking[n] >= k}  # each result of the line shown nowhere has its own entry
     for x in said:
         what, where = " ".join(str(x.get("result") or "").split())[:120], str(x.get("where") or "").strip()
         labels = _LABEL.findall(where)
@@ -283,7 +292,7 @@ def uncovered(answer: dict[str, Any], commission: Any, found: list[Sheet], have:
                 nowhere.append(what)
         elif not labels and where.lower() != "text" and line(x) not in lost:
             out.append(f"line {x['line']}: {what} is shown nowhere: make a table or a figure of it from a sheet, or say in `not_found`, "
-                       "with this line's number, what the files lack")
+                       "with this line's number and an entry for each such result, what the files lack")
             nowhere.append(what)
     return out, list(dict.fromkeys(nowhere))
 
@@ -475,9 +484,10 @@ def made(answer: dict[str, Any], found: list[Sheet], protocol: dict[str, Any], w
     return out, wrong
 
 
-def sha(found: list[Sheet], have: list[str]) -> str:
-    """What the choices were made on: the files' content and the titles of the tables FI made already."""
-    of = ["tables and figures", [[s.name, s.rows] for s in found], [_asked.title_of(t) for t in have]]
+def sha(found: list[Sheet], have: list[str], commission: Any = None) -> str:
+    """What the choices were made on: what the commission asks for, the files' content and the titles of the tables FI made
+    already."""
+    of = ["tables and figures", MAX_TABLES, asked(commission), [[s.name, s.rows] for s in found], [_asked.title_of(t) for t in have]]
     return hashlib.sha256(json.dumps(of, sort_keys=True, default=str).encode("utf-8")).hexdigest()
 
 
@@ -523,9 +533,11 @@ def not_made(quest_root: Path | str) -> list[str]:
     return [str(w) for w in kept(quest_root).get("not_made") or []]
 
 
-def evidence(quest_root: Path | str) -> str:
-    """The tables for the check of the paper's claims, each whole; ``""`` when there is none."""
-    said = "\n\n".join(t.replace(f"**Table {_asked.NUMBER}.** ", "") for t in tables(quest_root))
+def evidence(quest_root: Path | str, given: str = "") -> str:
+    """The tables for the check of the paper's claims, each whole, but for those the check is ``given`` already (the
+    supplement's); ``""`` when there is none."""
+    whole = (t.replace(f"**Table {_asked.NUMBER}.** ", "").strip() for t in tables(quest_root))
+    said = "\n\n".join(t for t in whole if t not in given)
     return f"The tables FI printed from the files the study's code wrote:\n\n{said}\n\n" if said else ""
 
 

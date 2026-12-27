@@ -620,6 +620,46 @@ def _describe(kind: str | None) -> str:
     return _oracle.KINDS.get(kind or "", "check")
 
 
+def _in_words(oracle: dict[str, Any], protocol: Any) -> list[tuple[str, str]]:
+    """The entries of a check's case that seem to name several settings in words where FI needs values: ``[(entry, text)]``.
+    Only text that is no value of the study, beside a setting the study varies that the case gives no value (the entry's own
+    setting, or one the case leaves out): text that says all, every, each or both, or that writes two values of such a setting. Read from
+    words, so it only ever asks the plan a question; it decides no verdict."""
+    own = _oracle.case_of(oracle)
+    varied = _oracle.study_settings(protocol)[1] if own is not None else {}
+    out: list[tuple[str, str]] = []
+    for name, text in (own[0].items() if own is not None else ()):
+        if not isinstance(text, str) or _oracle.says_every(text) or any(text == v for vs in varied.values() for v in vs):
+            continue
+        open_ones = {name: varied[name]} if name in varied else {a: v for a, v in varied.items() if a not in own[0]}
+        if not open_ones:
+            continue
+        named = max(sum(1 for v in values if isinstance(v, str) and re.search(rf"(?<!\w){re.escape(v)}(?!\w)", text))
+                    for values in open_ones.values())
+        if named >= 2 or re.search(r"\b(?:all|every|each|both)\b", text, re.IGNORECASE):
+            out.append((name, text))
+    return out
+
+
+def _settings_requests(oracle: dict[str, Any], protocol: Any) -> list[str]:
+    """What the plan is asked about the settings a check is measured at: a case FI cannot read as settings of the study
+    (:func:`core.oracle_check.settings_problem`), one that lists a value the study does not run
+    (:func:`core.oracle_check.values_not_run`; it may be a slip), and one that seems to name several in words (:func:`_in_words`)."""
+    name = str(oracle["name"]).strip()
+    how = ("give each setting the study varies a value, a list of its values, or \"every\" (every value the study runs); "
+           "FI then measures the check at each of the study's own settings that match")
+    if (why := _oracle.settings_problem(oracle, protocol)) is not None:
+        return [f"FI cannot tell at which settings to measure the check {name!r}: {why}. In its `case`, {how}."]
+    varied = _oracle.study_settings(protocol)[1]
+    return [f"The check {name!r} lists {', '.join(map(repr, given))} for `{entry}` in its `case`, which the study does not run "
+            f"(it runs {', '.join(map(repr, varied[entry]))}). FI measures the check there as well. If the study's own values "
+            "are meant, write them as `grid` writes them, or \"every\"; if a setting outside the study is meant, leave the "
+            "check as it is." for entry, given in _oracle.values_not_run(oracle, protocol).items()] + [f"The check {name!r} has `{entry}: {text}` in its `case`. FI calls the simulation with that text as it is, so if "
+            f"the check must hold at several settings, only one would be measured. If it must, {how} (the study varies "
+            f"{', '.join(varied)}). If it is one setting, leave the check as it is."
+            for entry, text in _in_words(oracle, protocol)]
+
+
 def enforce(protocol: dict[str, Any] | None, *, fi_runs: bool = True,
             typed: dict[str, dict[str, str]] | None = None, fixed: dict[str, float] | None = None,
             precision_asks: bool = True) -> Enforced:
@@ -634,6 +674,8 @@ def enforce(protocol: dict[str, Any] | None, *, fi_runs: bool = True,
     ``precision_asks=False`` leaves the digits rule out altogether (after the plan was asked once)."""
     oracles = [dict(o) for o in _oracle.declared(protocol)]
     out = Enforced(oracles=oracles)
+    if fi_runs:
+        out.requests += [r for o in oracles for r in _settings_requests(o, protocol)]
     names_seen = [str(o["name"]).strip().lower() for o in oracles]
     for oracle in oracles:
         name = str(oracle["name"]).strip()
@@ -1238,8 +1280,10 @@ def formula_request(findings: list[dict[str, Any]], *, last: bool = True, fixed:
             lines.append(f"- {f['name']!r}: give `expected_formula`.")
         elif f["state"] == "unusable" and f.get("names"):
             lines.append(f"- {f['name']!r}: its `expected_formula` `{f['formula']}` uses {', '.join(f['names'])}, which "
-                         "are neither settings of this check's `case` nor fixed settings of the plan. Give the value of "
-                         "each of these names (add it to the check's `case`), or write the formula with numbers.")
+                         "are neither settings of this check's `case` with one number nor fixed settings of the plan. Give the "
+                         "value of each of these names (add it to the check's `case`), or write the formula with numbers. When "
+                         "the case gives one of them several values, the check expects another number at each: write "
+                         "one check for each value, or let `measure` give the difference from the formula, expecting 0.")
         elif f["state"] == "unusable":
             lines.append(f"- {f['name']!r}: its `expected_formula` `{f['formula']}` cannot be computed ({f['why']}); give "
                          "one that can.")

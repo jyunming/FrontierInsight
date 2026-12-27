@@ -533,7 +533,7 @@ def trials_entry(oracle: dict[str, Any], judged: dict[str, Any]) -> dict[str, An
     name = str(oracle.get("name") or "").strip()
     expected, limit, _mode = _oracle.limit_of(oracle)
     mc = _oracle.mc_of(judged) or {}
-    how = _mc.words(mc)
+    how = _oracle.how_measured(judged)
     why = _mc.undecided_words(mc, limit)
     # Points to neither side: an undecided check says nothing about whether the check or the simulation is wrong.
     return {"check": name, "kind": "trials", "verdict": "undecided", "points_to": "",

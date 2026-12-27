@@ -670,8 +670,8 @@ def assess(
         # Whatever else the record says (every check left out, or some passed): the plan's formula must change.
         one = len(unreadable) == 1
         valid_gaps.append(
-            f"FI cannot compute the number of {', '.join(repr(n) for n in unreadable)} from the plan's measure, so "
-            f"{'it was' if one else 'they were'} not run and check nothing (the plan's formula must be rewritten; "
+            f"FI cannot compute the number of {', '.join(repr(n) for n in unreadable)} as the plan writes {'it' if one else 'them'}, so "
+            f"{'it was' if one else 'they were'} not run and check nothing (the plan's check must be rewritten; "
             "after the freeze only an amendment can)"
         )
     if protocol is not None and (bare := [

@@ -5036,7 +5036,7 @@ class CodeStageMixin:
             # A check whose measure FI cannot read has no number whatever the code does: it is the plan's to fix, so it is
             # not run, never sent to a repair of the code, and said in the record (and so in the paper). Only
             # where FI computes the measures (the trial contract): a one-script study's oracle() reports each check itself.
-            oracles, left = (_oracle.computable(_oracle.declared(protocol)) if getattr(self, "_trial_mode", False)
+            oracles, left = (_oracle.computable(_oracle.declared(protocol), protocol) if getattr(self, "_trial_mode", False)
                              else (_oracle.declared(protocol), {}))
             for name, why in left.items():
                 if not_computed.get(name) != why:
@@ -5074,10 +5074,14 @@ class CodeStageMixin:
                     paired = _mc_error.paired(protocol, self.quest_root)
                     repeated = _mc_error.quest_repeats_trials(self.quest_root, protocol)
                     inputs, kept = None, None
+                    # A check measured at several settings is another measurement than one run on the case as written (an
+                    # earlier FI's): its settings are part of what is compared.
+                    several = {str(o["name"]): _oracle.settings_of(o, protocol) for o in run_oracles if _oracle.several_values(o, protocol)}
                     try:
                         inputs = _reuse_key.computed(
                             "known_answers", self.quest_root, protocol, seed=int(env.get("FI_REPLICATE_SEED") or 0),
-                            config={"checks": run_oracles, "reading": {"paired": paired, "repeated": repeated}, "limit_s": limit_s})
+                            config={"checks": run_oracles, "reading": {"paired": paired, "repeated": repeated}, "limit_s": limit_s,
+                                    **({"settings": several} if several else {})})
                         kept = _trial_runner.kept_known_answers(self.quest_root, inputs)
                     except Exception as e:  # noqa: BLE001 -- what cannot be compared is measured
                         self._log.warning("[oracle] FI could not look for an earlier run of the checks (%r); they are run", e)

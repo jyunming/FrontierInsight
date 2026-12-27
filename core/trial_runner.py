@@ -638,7 +638,8 @@ def read_facts(rows: Any, axes: Any) -> dict[str, Any]:
     """Which settings the code asked for, from the rows of trials that ran (the ``Cell`` record of FI's harness,
     :class:`core.in_run.Cell`): ``{"measurable", "read", "unknown", "never", "why"}``. ``never``: the ``axes`` no trial asked
     for. That is a fact only on positive evidence: at least one trial succeeded and asked for some setting, and none took
-    the cell as a whole (``dict(cell)``, ``**cell``, iterating it) or was cut short. A trial that asked for nothing at all
+    the cell as a whole (``dict(cell)``, ``**cell``, iterating it) or was cut short. A name the cell does not hold
+    (``unknown``: a misspelt setting with a default) is asked for by name like any other. A trial that asked for nothing at all
     may have read the cell where the record cannot see (a C extension): the record then makes no claim, ``never`` is empty
     and ``why`` says so. Rows without the record (an older run) make no claim either."""
     ok = [r for r in rows if isinstance(r, dict) and r.get("status") == "ok"]
@@ -650,7 +651,7 @@ def read_facts(rows: Any, axes: Any) -> dict[str, Any]:
         why = "no trial ran, or the trials carry no record of the settings they asked for"
     elif any(r.get("read_all") for r in seen):
         why = "the code takes the settings as a whole (a copy, a loop over them, `**cell`), so which one it uses cannot be told"
-    elif not read:
+    elif not read and not unknown:
         why = "no trial asked for any setting by name, so the code may read them where FI cannot see"
     never = [] if why else [str(a) for a in axes if str(a) not in read]
     return {"measurable": not why, "read": read, "unknown": unknown, "never": never, "why": why}
@@ -3831,7 +3832,9 @@ async def _measure_mean(executor: Any, python: Path | str, quest_root: Path, mod
     # A number is taken for a constant only when at least MIN_TRIALS trials agree: two or three equal draws of a random
     # number are not a constant (a starved first batch of a 0/1/2 count agreed so, and was judged on trial 0 alone). A
     # 0/1 outcome of a random simulation never is: it is judged on its binomial interval (mc_error.statistic).
-    if len(rows) >= _mc.MIN_TRIALS and not stat["varies"] and not stat.get("binary")             and not stat.get("across"):
+    # Nor is a run of nothing but 0 or nothing but 1 that misses the tolerance and does not show it yet (``unmoved``).
+    if (len(rows) >= _mc.MIN_TRIALS and not stat["varies"] and not stat.get("binary") and not stat.get("across")
+            and not (stat.get("unmoved") and expected is not None and _mc.mean_verdict(stat, expected, limit) is None)):
         # The check's own number did not move: judged at once on trial 0's number, as a deterministic check is.
         check, problem = _check_from(name, measure, first, case)
         verdict, why_failed = _mc.failed_share_verdict(len(failed) + int(stat.get("dropped") or 0), ran, None)
@@ -4127,6 +4130,81 @@ async def measure_oracles(executor: Any, python: Path | str, quest_root: Path, m
         task.cancel()
 
 
+def _one_of_settings(oracle: dict[str, Any], names: list[str],
+                     runs: list[tuple[dict[str, Any], list[dict[str, Any]], list[str], list[bool]]],
+                     ) -> tuple[list[dict[str, Any]], list[str], list[bool]]:
+    """One check from the settings it is measured at (``runs``: each setting's case, its checks, its problems, whether time
+    ran out), in the form one setting gives. ``names``: the settings its case gives several values.
+
+    The check is the setting that says most against it: one outside the tolerance, else one that gave no number (then the
+    check has none, whatever the others gave), else one the trials did not decide, else one judged on part of its trials;
+    among equals the one farthest from the expected value. So it is met only when every setting was measured and met. When
+    the settings without a number are only those there was no time for, the others are met or not decided and the check is
+    not decided for lack of time (``mc``), as one on trials is: that says nothing against the code. When FI's record says the
+    code never asked for some of ``names`` in any of these runs (``settings.unread``), or that it asked for nothing at all and
+    returned the same numbers at every setting, the settings that differ in nothing else
+    were one and the same run, so the check has no number either, unless one of them is outside the tolerance.
+    ``settings`` on the check: how many there are (``count``), how many gave a number (``measured``), how many are
+    inside the tolerance (``met``), and which one the number is of (``at``). A problem several settings share is said once."""
+    expected = _oracle.limit_of(oracle)[0]
+    name = str(oracle["name"]).strip()
+    given = [checks[0] if checks else None for _case, checks, _p, _t in runs]
+    judged = [_oracle.judged([oracle], {"checks": [c], "engine_measured": True})[0] if c is not None else {} for c in given]
+    have = [c for c in given if c is not None]
+    never = [n for n in names if have and all(n in (c.get("unread") or []) for c in have)]
+    silent = [c.pop("asked_nothing", False) for c in have]
+    if len(have) > 1 and all(silent) and all((c.get("value"), c.get("returned")) == (have[0].get("value"), have[0].get("returned"))
+                                             for c in have):
+        never = list(names)
+    told_apart = [n for n in names if n not in never]
+    late = [j.get("value") is None and t[0] for j, (*_x, t) in zip(judged, runs)]
+    open_on_time = any(late) and not never and any(j.get("value") is not None for j in judged) and all(
+        l or j.get("value") is not None for l, j in zip(late, judged))
+
+    def against(j: dict[str, Any]) -> tuple[int, float]:
+        value = j.get("value")
+        if value is None:
+            return -1 if open_on_time else 3, 0.0
+        rank = (4 if j.get("passed_by_engine") is False else 3 if never else 2 if j.get("passed_by_engine") is None
+                else 1 if j.get("partial") else 0)
+        return rank, abs(value - expected) if expected is not None else 0.0
+
+    ranked = [against(j) for j in judged]
+    at = ranked.index(max(ranked))  # the first of equals, in the study's order
+    check = dict(given[at] or {"name": name, "value": None, "measured_by": "engine"})
+    if ranked[at][0] == 3 and check.get("value") is not None:  # numbers of fewer settings than there are (``never``)
+        check["value"] = None
+        check.pop("mc", None)
+    for key in ("unread", "defaults"):
+        if found := list(dict.fromkeys(n for c in have for n in c.get(key) or [])):
+            check[key] = found
+
+    def told(kept: list[bool]) -> int:
+        """How many of the settings ``kept`` marks were different runs of the code."""
+        return len({_case_key({n: case[n] for n in told_apart}) for keep, (case, *_x) in zip(kept, runs) if keep})
+
+    measured = told([j.get("value") is not None for j in judged])
+    check["settings"] = {
+        "count": len(runs), "measured": measured, "met": told([j.get("passed_by_engine") is True for j in judged]),
+        "at": {k: runs[at][0][k] for k in names}, **({"unread": never} if never else {})}
+    if open_on_time and ranked[at][0] < 4:
+        check["mc"] = _mc.record({}, read_as="settings", verdict="undecided", why="time", failed=0, started=0,
+                                 settings=len(runs), measured=measured)
+    where: dict[str, list[str]] = {}
+    for (case, _checks, problems, _t), too_late in zip(runs, late):
+        for p in problems:
+            if too_late and "mc" in check and check["mc"].get("read_as") == "settings":
+                # Said as a check that is not decided, so no repair is asked for it (oracle_check.undisputed).
+                p = f"the oracle {name!r} was not decided: the checks ran out of time before it was measured everywhere"
+            where.setdefault(p, []).append(_oracle.case_words({k: case[k] for k in names}))
+    said = [f"{p} (at {len(places)} of its {len(runs)} settings: {'; '.join(places[:3])}{'; ...' if len(places) > 3 else ''})"
+            for p, places in where.items()]
+    if never:
+        said.append(f"the oracle {name!r} was measured at {measured} of its {len(runs)} settings only: "
+                    f"{_oracle.unread_words(never)}")
+    return [check], said, [any(t[0] for *_x, t in runs)]
+
+
 async def _measure_oracles(executor: Any, python: Path | str, quest_root: Path, module: Path | str,
                            oracles: list[dict[str, Any]], *, timeout_s: int, env: dict[str, str] | None = None,
                           thresholds: dict[str, Any] | None = None, case_env: dict[str, str] | None = None,
@@ -4161,16 +4239,38 @@ async def _measure_oracles(executor: Any, python: Path | str, quest_root: Path, 
     fewer extra trials side by side, as trials there are slower).
     ``among``: all the plan's checks in its order, when ``oracles`` are only those of them still to be measured: each has the
     share of the time, and a case's calls are told the names, they have when all the checks run (the processes the others
-    leave free may give an open check more trials in that time)."""
+    leave free may give an open check more trials in that time).
+
+    A check whose case gives settings several values (:func:`core.oracle_check.settings_of`, read with ``protocol``) is
+    measured at each of its settings and gives one check: the setting farthest from the expected value
+    (:func:`_one_of_settings`). Its settings share the time the check has: on trials each has an equal part of the check's
+    part; called once each, they have ``timeout_s`` of time in which any of them runs (side by side where ``at_once``
+    allows; the time other checks hold the processes is not theirs), and one there is no time left for is said to have run
+    out of time (the check is then not decided, unless another setting failed). When every number is inside the tolerance but the
+    code never asked for one of the settings, the settings are measured once more in whole runs, in which the code is not told
+    what the check reads: a code that skips what the check does not need asks for the setting there, and the check is
+    judged on those runs; one that does not ask for it there either never uses it."""
     checks: list[dict[str, Any]] = []
     problems: list[str] = []
     timed_out = False
+    declared = list(oracles)
+    of_check: list[int] = list(range(len(declared)))  # which declared check each run below belongs to
     if protocol is not None:
         from .optimise import complete_case  # a late import: core.optimise imports this module
-        oracles = [{**o, "case": complete_case(protocol, o["case"])} if isinstance(o.get("case"), dict) else o
-                   for o in oracles]
-        among = [{**o, "case": complete_case(protocol, o["case"])} if isinstance(o.get("case"), dict) else o
-                 for o in among or []]
+
+        def at_settings(items: list[dict[str, Any]]) -> list[tuple[int, dict[str, Any]]]:
+            return [(i, one) for i, o in enumerate(items) for one in (
+                [{**o, "case": complete_case(protocol, case)} for case in _oracle.settings_of(o, protocol)]
+                or [{**o, "case": complete_case(protocol, o["case"])} if isinstance(o.get("case"), dict) else o])]
+
+        placed = at_settings(declared)
+        of_check, oracles = [i for i, _ in placed], [o for _, o in placed]
+        checks_on_trials = among or declared
+        among = [o for _, o in at_settings(among)] if among else None
+    else:
+        checks_on_trials = among or declared
+    settings_n = Counter(of_check)  # how many settings each declared check is measured at
+    clocks: dict[int, list[float]] = {}  # of a check called once at each setting: [seconds used, runs now, since when]
     # Every case, every batch of trials and the script's oracle() run from a copy of code/ outside the quest folder
     # (core/outside_run.py), as the study's cells do.
     executor = _outside_executor(executor, quest_root, log)
@@ -4202,7 +4302,7 @@ async def _measure_oracles(executor: Any, python: Path | str, quest_root: Path, 
         except (OSError, ValueError):
             return ""
 
-    total = sum(1 for o in among or oracles if on_trials(o))  # the checks on trials, which share the limit equally
+    total = sum(1 for o in checks_on_trials if on_trials(o))  # the checks on trials, which share the limit equally
     began = time.monotonic()
     store: dict[str, Any] = {}  # the trials run in this one run of the checks, shared by the checks on one case
     per_run = _in_run.per_run_names(protocol) if protocol is not None else set()
@@ -4212,19 +4312,22 @@ async def _measure_oracles(executor: Any, python: Path | str, quest_root: Path, 
     cases = len({json.dumps(c[0], sort_keys=True, default=str) for c in map(_oracle.case_of, oracles) if c is not None})
     parts = max(1, int(at_once or 1) // max(1, min(int(at_once or 1), cases)))
 
-    async def measure_one(index: int, oracle: dict[str, Any]) -> None:
+    async def measure_one(index: int, oracle: dict[str, Any], whole: bool = False) -> None:
         """:func:`measure_inner`, and what FI's record says the code did not take from the check's case: kept on the
         check, and said beside each of its problems."""
         own = _oracle.case_of(oracle)
         if own is None:
             return
-        rows = read_rows.setdefault(_case_key(own[0]), [])
+        rows = read_rows.setdefault(_case_key(own[0]) + ("|whole" if whole else ""), [])
         token = _CASE_READS.set(rows)
         try:
-            await measure_inner(index, oracle)
+            await measure_inner(index, oracle, whole)
         finally:
             _CASE_READS.reset(token)
         unread, defaults = unused_settings(rows, own[0], protocol)
+        if settings_n[of_check[index]] > 1 and results[index][0] and rows and all(
+                r.get("status") == "ok" and r.get("read") == [] and not r.get("unknown_reads") and not r.get("read_all") for r in rows):
+            results[index][0][0]["asked_nothing"] = True  # (read and taken off by _one_of_settings)
         if unread:
             got_checks, got_problems, _ = results[index]
             for check in got_checks:
@@ -4234,7 +4337,7 @@ async def _measure_oracles(executor: Any, python: Path | str, quest_root: Path, 
             if not got_checks:  # (a check that was measured says it itself, beside its verdict: oracle_check.problems)
                 got_problems[:] = [f"{p} ({_oracle.unread_words(unread)})" for p in got_problems]
 
-    async def measure_inner(index: int, oracle: dict[str, Any]) -> None:
+    async def measure_inner(index: int, oracle: dict[str, Any], whole: bool) -> None:
         out: tuple[list[dict[str, Any]], list[str], list[bool]] = ([], [], [False])
         results[index] = out
         own = _oracle.case_of(oracle)
@@ -4243,7 +4346,7 @@ async def _measure_oracles(executor: Any, python: Path | str, quest_root: Path, 
         case, measure = own
         name = str(oracle["name"]).strip()
         how = on_trials(oracle)
-        told = {**cenv, _oracle.CHECK_READS_ENV: json.dumps(reads[_case_key(case)])}
+        told = dict(cenv) if whole else {**cenv, _oracle.CHECK_READS_ENV: json.dumps(reads[_case_key(case)])}
         # The numbers this check reads that may differ between the values compared inside each run: a plain number for
         # one of them is not read as the value the case names (core/in_run.py ``unplaced``).
         per_value = [n for n in dict.fromkeys(re.findall(r"[A-Za-z_]\w*", str(measure))) if n not in per_run]
@@ -4253,7 +4356,7 @@ async def _measure_oracles(executor: Any, python: Path | str, quest_root: Path, 
             # trials, so a share that grew with the time saved side by side (what is left over the checks still to
             # start) gave the last check to start nearly all of the limit, and a real study's checks took longer side by
             # side than one at a time. The time saved is the cases' overlap.
-            share = max(1.0, min(timeout_s / max(total, 1), timeout_s - (time.monotonic() - began)))
+            share = max(1.0, min(timeout_s / max(total, 1) / settings_n[of_check[index]], timeout_s - (time.monotonic() - began)))
             kw = dict(oracle=oracle, case=case, measure=measure, timeout_s=timeout_s, budget_s=share, env=told,
                       thresholds=thresholds, in_each_run=in_each_run, paired=paired, most_trials=most,
                       store=store, per_value=per_value, parts=parts)
@@ -4276,9 +4379,24 @@ async def _measure_oracles(executor: Any, python: Path | str, quest_root: Path, 
                     if problem:
                         out[1].append(problem)
                 return
-        values, why = await run_case(executor, python, quest_root, module, cell=case, timeout_s=timeout_s, env=told,
-                                     thresholds=thresholds, oracle=oracle, in_each_run=in_each_run, paired=paired, log=log,
-                                     per_value=per_value)
+        # The clock of a check called once at each of several settings goes on only while one of them runs.
+        clock = clocks.setdefault(of_check[index], [0.0, 0, 0.0]) if settings_n[of_check[index]] > 1 else [0.0, 0, 0.0]
+        now = time.monotonic()
+        left = timeout_s - clock[0] - (now - clock[2] if clock[1] else 0.0)
+        if left < timeout_s and left <= 1:
+            values, why = None, TimeLimit("this check ran out of time before this setting")
+        else:
+            if not clock[1]:
+                clock[2] = now
+            clock[1] += 1
+            try:
+                values, why = await run_case(executor, python, quest_root, module, cell=case, timeout_s=max(1, int(left)),
+                                             env=told, thresholds=thresholds, oracle=oracle, in_each_run=in_each_run,
+                                             paired=paired, log=log, per_value=per_value)
+            finally:
+                clock[1] -= 1
+                if not clock[1]:
+                    clock[0] += time.monotonic() - clock[2]
         if values is None:
             out[1].append(f"the oracle {name!r}: the simulation could not be run on its case "
                           f"({clip_keeping_place(why, 300)})")
@@ -4294,18 +4412,8 @@ async def _measure_oracles(executor: Any, python: Path | str, quest_root: Path, 
 
     # One group per case, in the oracles' order: the checks on one case run in turn (they share its trials in ``store``),
     # the cases side by side, at most ``at_once`` at a time.
-    groups: dict[str, list[tuple[int, dict[str, Any]]]] = {}
-    for index, oracle in enumerate(oracles):
-        own = _oracle.case_of(oracle)
-        if own is None:
-            continue
-        groups.setdefault(_case_key(own[0]), []).append((index, oracle))
-    slots = max(1, min(int(at_once or 1), len(groups)))
-    if slots == 1 and parts == 1:
-        # One at a time: in the oracles' own order, as before.
-        for index, oracle in enumerate(oracles):
-            await measure_one(index, oracle)
-    else:
+    slots = max(1, min(int(at_once or 1), cases))
+    if slots > 1 or parts > 1:
         # Each case beside the others gets its share of the cores, and fewer cases run at once when the memory would
         # not hold them, as the study's settings run side by side do (a case's checks run in one process at a time).
         # The same share as each of the study's own settings gets (``at_once`` of them side by side), whatever the number
@@ -4313,6 +4421,18 @@ async def _measure_oracles(executor: Any, python: Path | str, quest_root: Path, 
         # A case's trials run in ``parts`` processes: never more processes than ``at_once``, each with the share of the
         # cores one of the study's settings gets, and a case counted in memory as all of them.
         cenv = _execution.threads_beside(cenv, int(at_once), _execution.quest_cores(executor))
+
+    async def measure_all(todo: list[tuple[int, dict[str, Any]]], whole: bool = False) -> None:
+        groups: dict[str, list[tuple[int, dict[str, Any]]]] = {}
+        for index, oracle in todo:
+            own = _oracle.case_of(oracle)
+            if own is not None:
+                groups.setdefault(_case_key(own[0]), []).append((index, oracle))
+        if slots == 1 and parts == 1:
+            # One at a time: in the oracles' own order, as before.
+            for index, oracle in todo:
+                await measure_one(index, oracle, whole)
+            return
         gate = _execution.SettingsGate(slots, log=log)
         metered = executor.meter
 
@@ -4324,7 +4444,7 @@ async def _measure_oracles(executor: Any, python: Path | str, quest_root: Path, 
         async def measure_group(members: list[tuple[int, dict[str, Any]]]) -> None:
             async with gate.slot():
                 for index, oracle in members:
-                    await measure_one(index, oracle)
+                    await measure_one(index, oracle, whole)
 
         tasks: list[asyncio.Future[None]] = []
         try:
@@ -4340,8 +4460,28 @@ async def _measure_oracles(executor: Any, python: Path | str, quest_root: Path, 
             raise
         finally:
             executor.meter = metered
+
+    def of_settings(mine: int, runs: list[int]) -> tuple[list[dict[str, Any]], list[str], list[bool]]:
+        names = list(_oracle.several_values(declared[mine], protocol)) if protocol is not None else []
+        return _one_of_settings(declared[mine], names, [(oracles[i]["case"], *results[i]) for i in runs]) if names else results[runs[0]]
+
+    await measure_all(list(enumerate(oracles)))
+    by_check: dict[int, list[int]] = {}
     for index in sorted(results):
-        got_checks, got_problems, got_timed_out = results[index]
+        by_check.setdefault(of_check[index], []).append(index)
+    # A code told what a check reads may skip a setting that number does not need, which looks the same as ignoring it: when
+    # that alone leaves a check without a number, its settings are measured in whole runs, as the study's own.
+    whole_runs = [i for mine, runs in by_check.items()
+                  if (first := of_settings(mine, runs)[0]) and (first[0].get("settings") or {}).get("unread")
+                  and first[0].get("value") is None
+                  and all(results[i][0] and results[i][0][0].get("value") is not None for i in runs) for i in runs]
+    if whole_runs:
+        await measure_all([(i, oracles[i]) for i in whole_runs], whole=True)
+    for mine, runs in by_check.items():
+        got_checks, got_problems, got_timed_out = of_settings(mine, runs)
+        if unrun is not None and got_checks and got_checks[0].get("settings") and got_checks[0].get("value") is not None:
+            # It has a number: a setting outside the tolerance, or it is open for lack of time.
+            unrun.pop(str(declared[mine]["name"]).strip(), None)
         checks += got_checks
         problems += got_problems
         timed_out = timed_out or got_timed_out[0]

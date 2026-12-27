@@ -254,13 +254,13 @@ def script_version(files: dict[str, str]) -> str:
 
 
 def _mc_said(judged: dict[str, Any], limit: Any) -> dict[str, Any]:
-    """What a check's entry keeps about the trials it was judged on (core/mc_error.py): how its number was had
-    (``mc_words``) and, for a check those trials could not decide, ``undecided`` with why (``undecided_words``)."""
+    """What a check's entry keeps about the settings and the trials it was judged on (:func:`core.oracle_check.how_measured`):
+    how its number was had (``mc_words``) and, for a check those trials could not decide, ``undecided`` with why (``undecided_words``)."""
     from . import mc_error as _mc
     from . import oracle_check as _oracle
 
     mc = _oracle.mc_of(judged)
-    words = _mc.words(mc)
+    words = _oracle.how_measured(judged)
     out: dict[str, Any] = {"mc_words": words} if words else {}
     if judged.get("undecided"):
         out.update(undecided=True,

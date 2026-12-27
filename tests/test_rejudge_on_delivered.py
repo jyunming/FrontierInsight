@@ -398,3 +398,29 @@ def test_the_engine_keeps_a_reworded_check_not_decided(tmp_path: Any) -> None:
     assert stub._oracle_undecided == {"hit_close"} and list(stub._oracle_set_aside) == ["hit_close"]
     assert stub._oracle_set_aside["hit_close"] == written[0]["set_aside"]["hit_close"]
     assert str(N_DELIVERED) in stub._oracle_set_aside["hit_close"]
+
+
+def test_a_check_at_several_settings_is_judged_on_all_of_them() -> None:
+    """Its settings share the time of one check, so it is often left open; the delivered run holds each on its full trials."""
+    sizes = [10, 20, 40]
+    check = _oracle("hit_at_ten", case={"size": "every"})
+
+    def again(trials: dict[str, Any], oracle: dict[str, Any] = check, read_as: str = "mean") -> Any:
+        judged, entry = _undecided(oracle)
+        judged["settings"] = {"count": 3, "measured": 2, "met": 1, "at": {"size": 20}}
+        judged["mc"]["read_as"] = read_as
+        return oc.rejudge_on_delivered(_record((judged, entry)), trials, {**_protocol(oracle), "grid": {"size": sizes}}, VERSION)
+
+    for read_as in ("mean", "settings"):  # its trials did not decide it, or there was no time for some of its settings
+        new, names, _ = again(_trials(*sizes), read_as=read_as)
+        j = _judged(new, "hit_at_ten")
+        assert names == ["hit_at_ten"] and j["passed_by_engine"] is True and new["status"] == "ok"
+        assert j["settings"]["count"] == j["settings"]["measured"] == j["settings"]["met"] == 3
+        assert new["attempts"][-1]["checks"][0]["settings"] == j["settings"]
+    wrong = _trials(*sizes)
+    wrong["cells"][2]["metrics"]["hit"]["values"] = [v + 0.1 for v in wrong["cells"][2]["metrics"]["hit"]["values"]]
+    new, names, _ = again(wrong)
+    j = _judged(new, "hit_at_ten")
+    assert names == ["hit_at_ten"] and j["passed_by_engine"] is False and j["settings"]["at"] == {"size": 40}
+    assert j["settings"]["met"] == 2 and "the farthest of 3 settings, at size=40" in new["went_on"][0]["mc_words"]
+    assert again(_trials(10, 20)) == (None, [], [])  # the delivered run does not hold one of them

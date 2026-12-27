@@ -69,8 +69,9 @@ WRITER_NOTE = Path(".fi") / "writer_tables.md"
 #: A worked-out quantity with at most this many different values has each one counted in its caption (:func:`_tally`).
 TALLY_MAX = 6
 #: The most of that note the claim check is given. ``writer_note`` caps its rows, not their width; the largest of 35
-#: delivered papers' notes was about 26,000 characters, under this.
-CLAIM_NOTE_MAX_CHARS = 40_000
+#: delivered papers' notes was about 26,000 characters, and the tables made from a study's files, given before it, take about
+#: 1,000 each.
+CLAIM_NOTE_MAX_CHARS = 50_000
 #: The most characters every setting on one line may take in that note (:func:`one_line_each`): it leaves room for the
 #: note's own sentences under :data:`CLAIM_NOTE_MAX_CHARS`.
 ONE_LINE_MAX_CHARS = 32_000
@@ -1147,7 +1148,7 @@ def claim_note(quest_root: Path, protocol: dict[str, Any] | None, judged: list[d
 
     more = _supplement.more_tables(quest_root)  # the paper's text points to them: a sentence about one is read against it
     more = f"The tables of the paper's supplement:\n\n{more}\n\n" if more else ""
-    note = f"{more}{_file_tables.evidence(quest_root)}{note}"
+    note = f"{more}{_file_tables.evidence(quest_root, more)}{note}"
     if len(note) <= CLAIM_NOTE_MAX_CHARS:
         return note
     cut = note[:CLAIM_NOTE_MAX_CHARS].rsplit("\n", 1)[0]

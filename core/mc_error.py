@@ -36,7 +36,9 @@ judges with them. The first rule is that a check the trials cannot decide is nev
   stand for the case (a wrong mean whose largest draws crash would pass on the survivors).
 * **A number that does not move** in a first batch of at least :data:`MIN_TRIALS` trials is judged at once on trial
   0's number, as a deterministic check is, so a constant quantity never runs to the time limit (fewer trials that
-  agree show no constant, and leave it not decided).
+  agree show no constant, and leave it not decided). One exception: when every trial of a random simulation gave 0, or
+  every one gave 1, and that misses the tolerance, the miss is decided on the binomial interval below (``unmoved``),
+  declared a proportion or not: twenty ones do not show that a rate of 0.95 is missed.
 * **A 0/1 outcome of a random simulation** (every trial gives 0 or 1; the plan runs more than one trial per setting,
   :func:`repeats_trials`, or, when the plan does not say, some number the simulation returns varies; and the
   protocol declares the number a proportion, never guessed from its values, and the tolerance is not exactly 0) is judged on its binomial interval, never on its sample spread (:func:`wilson`, :func:`binomial_verdict`), at every
@@ -465,8 +467,8 @@ def pooled_summary(rows: list[dict[str, Any]], measure: str, expected: Any = Non
     # but only for a result the plan declares a proportion: a count or a mean that happens to be 0/1 is not one.
     random_study = not flat or (repeated if repeated is not None else returned_varies(rows))
     only = next(iter(form.aliases)) if len(form.aliases) == 1 else ""
-    if (only and form.aliases[only][0] == "mean" and _forms.is_name(form.aliases[only][1])
-            and form.aliases[only][1] in {str(x) for x in proportions or ()}
+    declared = bool(only) and form.aliases[only][1] in {str(x) for x in proportions or ()}
+    if (only and form.aliases[only][0] == "mean" and _forms.is_name(form.aliases[only][1]) and (declared or flat)
             and all(v in (0.0, 1.0) for v in columns[only]) and random_study
             and not (_number(limit) and float(limit) == 0.0)):
         lo, hi = wilson(int(sum(columns[only])), n)
@@ -477,7 +479,10 @@ def pooled_summary(rows: list[dict[str, Any]], measure: str, expected: Any = Non
             return (min(found), max(found)) if found else None
 
         whole, inside = reach(form.text), reach(inner_form)
-        if whole is not None and inside is not None:
+        if whole is not None and not declared:
+            if _outside(out, expected, limit):
+                out["unmoved"] = list(whole)  # all 0 or all 1, and not a declared proportion (:func:`mean_verdict`)
+        elif whole is not None and inside is not None:
             out.update(binary=True, successes=int(sum(columns[only])), interval=list(whole),
                        se=(inside[1] - inside[0]) / (2 * BAND_SE))
             return out
@@ -546,7 +551,14 @@ def statistic(rows: list[dict[str, Any]], measure: str, means: Any = (), expecte
             lo, hi = wilson(int(sum(outcomes)), len(outcomes))
             signed = sorted(at - p if side == "at_least" else p - at for p in (lo, hi))
             stat.update(binary=True, successes=int(sum(outcomes)), interval=signed, se=(signed[1] - signed[0]) / (2 * BAND_SE))
+    elif values and not both and values[0] in (0.0, 1.0) and random and not exact and _outside(stat, expected, limit):
+        stat["unmoved"] = list(wilson(int(sum(values)), len(values)))  # a miss is shown only by it (:func:`mean_verdict`)
     return stat
+
+
+def _outside(stat: dict[str, Any], expected: Any, limit: Any) -> bool:
+    """Whether the value of ``stat`` lies outside the tolerance."""
+    return all(_number(x) for x in (stat.get("value"), expected, limit)) and abs(stat["value"] - expected) > limit
 
 
 def shortfall_of(measure: str) -> tuple[str, float, str] | None:
@@ -669,7 +681,14 @@ def mean_verdict(stat: dict[str, Any], expected: float | None, limit: float | No
         return None
     if stat.get("binary"):
         return binomial_verdict(stat, float(expected), float(limit))
-    return decide(float(centre), float(expected), float(limit), float(se), shape=shape)
+    said = decide(float(centre), float(expected), float(limit), float(se), shape=shape)
+    if said == "fail" and stat.get("unmoved"):
+        # Every trial of a random simulation gave 0, or every one gave 1: such a number shows no spread of its own, and a
+        # right rate of 0.95 gives twenty ones in a row in a third of its first batches. The miss is shown once the range
+        # of rates that gives such a run of trials lies outside the tolerance too; until then more trials are run.
+        shown = binomial_verdict({**stat, "interval": stat["unmoved"]}, float(expected), float(limit))
+        return said if shown == "fail" else None
+    return said
 
 
 def missed_on_few(stat: dict[str, Any], expected: float | None, limit: float | None) -> bool:
@@ -746,7 +765,7 @@ def partial_words(mc: dict[str, Any] | None) -> str:
 def words(mc: dict[str, Any] | None) -> str:
     """How the check's number was had, in a few plain words for a record line: ``the mean over 310 trials, Monte Carlo
     error ±0.0024 (one standard error)``, ``the worst of 20 trials``; ``""`` for a check judged on one number."""
-    if not isinstance(mc, dict):
+    if not isinstance(mc, dict) or mc.get("read_as") == "settings":  # (which settings: oracle_check.settings_words)
         return ""
     n, se = int(mc.get("trials") or 0), mc.get("se")
     read_as = mc.get("read_as")
@@ -783,6 +802,9 @@ def undecided_words(mc: dict[str, Any] | None, limit: float | None) -> str:
     if mc.get("why") == "failed_trials":
         return (f"{mc.get('failed_trials')} of {mc.get('started')} trials on its case failed, so the trials that "
                 "finished cannot stand for the case and the check was not decided (it is not a pass)")
+    if mc.get("read_as") == "settings":
+        return (f"FI had time for {int(mc.get('measured') or 0)} of the {int(mc.get('settings') or 0)} settings it must hold "
+                "at, and none of those is outside the tolerance, so it is not shown to hold at all of them")
     if mc.get("read_as") == "every_trial":
         return (f"a rule of every trial held in the {int(mc.get('trials') or 0)} trials FI could run in the time it had, "
                 f"fewer than the {int(mc.get('trials_asked') or 0)} it needs, so it is not shown to hold in all of them")
@@ -843,7 +865,8 @@ def record(stat: dict[str, Any] | None, *, read_as: str, verdict: str | None, wh
         "inner": stat.get("inner"), "inner_mean": stat.get("inner_mean"), "shape": stat.get("shape") or "",
         "verdict": verdict or "undecided", "why": why if (verdict or "undecided") == "undecided" or why == "failed_trials"
         else "",
-        **({"binomial_interval": stat["interval"]} if stat.get("binary") else {}),
+        **({"binomial_interval": stat["interval"]} if stat.get("binary") else
+           {"binomial_interval": stat["unmoved"]} if stat.get("unmoved") and (verdict or "undecided") == "undecided" else {}),
         **({"across": True} if stat.get("across") else {}), **({"sd_small": True} if stat.get("sd_small") else {}), **extra,
     }
     if failed_example:

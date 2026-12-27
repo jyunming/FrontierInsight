@@ -2194,7 +2194,7 @@ class SecondImpl:
     def _known_checks(self) -> list[tuple[str, dict[str, Any], str, float, float]]:
         """The plan's known-answer checks that can be read on one run: ``(name, case, measure, expected, limit)`` of each
         oracle that names a run FI makes itself, has a numeric expected value and tolerance, is not itself a second
-        implementation, and whose measure is not a mean or spread over trials."""
+        implementation, and whose measure is not a mean or spread over trials. One for each setting of a check at several."""
         from . import oracle_check as _oc
 
         out: list[tuple[str, dict[str, Any], str, float, float]] = []
@@ -2206,7 +2206,7 @@ class SecondImpl:
             if (own is None or expected is None or limit is None or _forms.across_calls(own[1])
                     or _forms.unreadable_measure(oracle)):
                 continue
-            out.append((str(oracle["name"]).strip(), own[0], own[1], expected, limit))
+            out += [(str(oracle["name"]).strip(), case, own[1], expected, limit) for case in _oc.settings_of(oracle, self.protocol)]
         return out
 
     async def _known_value(self, spec: _fs.Spec, entry: dict[str, Any]) -> dict[str, str] | None:
@@ -2309,17 +2309,18 @@ class SecondImpl:
         for i, (name, case, measure, expected, limit) in enumerate(checks):
             state, first = await number(name, case, measure, False)
             if state == "cut":
-                left_out = len(checks) - i
+                left_out = len({c[0] for c in checks[i:]})
                 break
             if state == "abort":
                 return None
             if state == "none":
                 # The first version gives no number there: when the second meets the check, the check goes the second's
                 # way, and the judge decides; otherwise it says nothing either way (and a keep says it).
-                entry.setdefault("known_value_first_none", []).append(name)
+                if name not in entry.setdefault("known_value_first_none", []):
+                    entry["known_value_first_none"].append(name)
                 state, second = await number(name, case, measure, True)
                 if state == "cut":
-                    left_out = len(checks) - i
+                    left_out = len({c[0] for c in checks[i:]})
                     break
                 if state == "ok" and abs(second - expected) <= limit:
                     cover(name, False, True)
@@ -2329,7 +2330,7 @@ class SecondImpl:
                 continue
             state, second = await number(name, case, measure, True)
             if state == "cut":
-                left_out = len(checks) - i
+                left_out = len({c[0] for c in checks[i:]})
                 break
             if state != "ok":  # the second version failed, or no run could be made: the judge decides
                 return None
@@ -2338,13 +2339,13 @@ class SecondImpl:
             cover(name, abs(first - expected) <= limit, abs(second - expected) <= limit)
         if left_out:
             entry["known_value_left_out"] = left_out
-        kept = [n for n, a, b in covering if a and not b]
+        kept = list(dict.fromkeys(n for n, a, b in covering if a and not b))
         if not kept or any(b and not a for _n, a, b in covering):
             return None
         plural = "s" if len(kept) > 1 else ""
         # What the comparison could not show, first (QUALITY.md's table cuts a long sentence): the checks not compared, a
         # check the study's own version did not finish or gave no number for.
-        notes = [f"{left_out} of {len(checks)} known-answer checks were not compared in the time given"] if left_out else []
+        notes = [f"{left_out} of {len({c[0] for c in checks})} known-answer checks were not compared in the time given"] if left_out else []
         cut = entry.get("known_value_cut") or {}
         if cut.get("version") == "first":
             notes.append(f"the study's version did not finish `{cut.get('check')}` in the time given")
