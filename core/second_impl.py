@@ -1413,8 +1413,13 @@ def _code_lines(source: str) -> list[str]:
     except (SyntaxError, ValueError, StopIteration):
         return [ln.strip() for ln in source.splitlines()]
     body = node.body[1:] if ast.get_docstring(node, clean=False) is not None else node.body
-    lines = [ln.strip() for part in body for ln in (ast.get_source_segment(source, part) or "").splitlines()]
-    return [ln for ln in lines if not ln.startswith("#")]
+    if not body:
+        return []
+    first = min([body[0], *getattr(body[0], "decorator_list", [])], key=lambda n: n.lineno)
+    lines = source.split("\n")[first.lineno - 1:node.end_lineno]
+    if first is body[0]:  # it may stand on the line of ``def``, whose signature is not code
+        lines[0] = lines[0].encode("utf-8")[first.col_offset:].decode("utf-8")
+    return [ln for ln in (x.strip() for x in lines) if not ln.startswith("#")]
 
 
 def write_prompt(spec: _fs.Spec, *, template: string.Template, protocol: dict[str, Any] | None, specs: list[_fs.Spec],
@@ -1439,7 +1444,7 @@ def write_prompt(spec: _fs.Spec, *, template: string.Template, protocol: dict[st
                                  return_block=return_block,
                                  signature=spec.signature.strip(), related_block=related, literature_block=literature,
                                  example_block=example_block, rewrite_block=rewrite_block)
-    own = {ln.strip() for ln in own_source.splitlines()}
+    own = {ln.strip() for ln in own_source.splitlines()} | set(_code_lines(own_source))
     for line in _code_lines(main_source):
         if len(line) >= 30 and line not in own and line in prompt:
             raise ValueError("a line of the main implementation is in the second writer's request")
