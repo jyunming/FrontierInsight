@@ -305,6 +305,27 @@ def test_a_rewrite_that_shows_the_writer_its_own_line_the_main_version_shares_is
                         own_source=own)
 
 
+def test_a_signature_over_several_lines_and_a_docstring_are_not_a_leak():
+    """The second writer is given the signature. A main version that wrote it over two lines was refused as a leak, and so
+    was a docstring line that repeats the description; a line of the code itself is still refused, also on the line of
+    ``def``."""
+    sig = "def activation_energy(slope: float, reference_temperature: float, pressure: float) -> float"
+    spec = si._fs.Spec(name="activation_energy", signature=sig, purpose="The energy from the slope of the Arrhenius plot",
+                       equation=spec_for(protocol()).equation)
+    main = ("def activation_energy(slope: float,\n                      reference_temperature: float, pressure: float) -> float:\n"
+            '    """Energy.\n\n    The energy from the slope of the Arrhenius plot\n    """\n'
+            "    return the_secret_main_implementation_line(slope)\n")
+
+    def ask(source, passages=""):
+        return si.write_prompt(spec, template=PROMPTS["write"], protocol=protocol(), specs=[spec], passages=passages,
+                               example=None, main_source=source)
+
+    assert "reference_temperature: float, pressure: float) -> float" in ask(main)
+    for source in (main, sig + ": return the_secret_main_implementation_line(slope)\n"):
+        with pytest.raises(ValueError):
+            ask(source, "return the_secret_main_implementation_line(slope)")
+
+
 def test_reference_lives_in_fi_not_code(tmp_path):
     fake = Fake(write=[fenced(GOOD_REF)])
     root, _s, _rec = run_it(tmp_path, fake)
