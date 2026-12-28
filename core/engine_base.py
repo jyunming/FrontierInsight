@@ -1778,7 +1778,7 @@ def _unsupported_still_in(paper_text: str, earlier: list[Any], claims: list[dict
             continue
         if any(_same_statement(text, str(n.get("claim") or "")) for n in [*claims, *out] if isinstance(n, dict)):
             continue
-        out.append({**c, "claim": text,
+        out.append({**c, "claim": text,  "said": str(c.get("said") or "").strip(),
                     "evidence": f"{str(c.get('evidence') or '').strip()} (an earlier check found it unsupported; the "
                                 "sentence is unchanged and this check did not judge it again)".strip()})
     return out
@@ -1834,6 +1834,10 @@ def _same_statement(a: str, b: str) -> bool:
     return shared >= _SAME_STATEMENT_WORDS and shared / min(len(wa), len(wb)) >= _SAME_STATEMENT_SHARE
 
 
+#: The reason a reader is given for a sentence that rests on a source the study had no text of.
+_TITLE_ONLY = "Only the title of the source it cites was available to this study."
+
+
 def _apply_title_only_rule(
     paper_md: str,
     sources: dict[str, tuple[dict[str, Any], str]],
@@ -1876,7 +1880,7 @@ def _apply_title_only_rule(
         cited = [c for c in same if c["basis"] == "citation" and str(c.get("citation_index")) in labels]
         if cited:
             for claim in cited:
-                claim.update(basis="unsupported", fault="no_source", quote="", evidence=why)
+                claim.update(basis="unsupported", fault="no_source", quote="", evidence=why, said=_TITLE_ONLY)
                 if not claim.get("where"):
                     claim["where"] = [{"passage": " ".join(_paper_facts.to_placeholders(sentence).split())}]
         elif not same:
@@ -1888,6 +1892,7 @@ def _apply_title_only_rule(
                 "citation_index": int(first) if first.isdigit() else first,
                 "quote": "",
                 "evidence": why,
+                "said": _TITLE_ONLY,
             })
         else:
             continue

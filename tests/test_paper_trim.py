@@ -590,3 +590,15 @@ def test_the_engine_block_of_open_code_findings_is_never_offered() -> None:
     assert "A third sentence says that the reader can be wrong" not in joined
     assert not any(t.lstrip().startswith("<") for t in texts), "no piece of a marker is offered"
     assert "A further limitation of the study" in joined, "the writer's own sentences are still offered"
+
+
+def test_a_number_only_the_closing_list_repeats_is_still_stated_once() -> None:
+    """The list that ends the body quotes the paper's sentences: the quote goes with its sentence, so it keeps no number."""
+    body = ("# T\n\n## Discussion\n\nThe pump was run at every speed of the plan. The noise of the older pump type was "
+            "about 37 at the highest of the speeds that were tried. More was seen.\n\n")
+    quote = ('<!-- fi:fact-quality_pointer -->One statement:\n\n- "The noise of the older pump type was about 37 at the highest of '
+             'the speeds that were tried." No table shows it.<!-- /fi:fact-quality_pointer -->\n')
+    assert not any("37" in s.text for s in paper_trim.candidates(body, len(body)))
+    assert not any("37" in s.text for s in paper_trim.candidates(body + quote, len(body + quote)))
+    twice = body + "The noise was about 37 there too.\n"
+    assert any("37" in s.text for s in paper_trim.candidates(twice, len(twice))), "a number stated twice may go once"

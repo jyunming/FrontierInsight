@@ -47,7 +47,7 @@ Respond with a single JSON object, no prose, no markdown fence:
       "keys": ["<the {{v:...}} key(s) the fault is about, copied from the marker>"],
       "citation_index": <the source: its References number (e.g. 3), its Further reading label as a string (e.g. "W2"), or null>,
       "quote": "<for a citation claim whose sentence has no citation marker: the supporting words copied exactly from that source's text; otherwise null>",
-      "evidence": "<for experiment: which number/finding; for citation: what the source supports; for unsupported: why nothing backs it>",
+      "evidence": "<for experiment: which number/finding; for citation: what the source supports; for unsupported: why nothing backs it, in one plain sentence that a reader of the paper alone can follow, as it is printed in the paper beside the claim: name the paper's own table, figure or value, or the source; a source by its authors or title, not its number; never this request, an evidence block, a file, or the id of a sentence>",
       "where": ["<the id(s) FI printed before the sentence(s) of the paper that the claim is about, such as \"3.7\">"]
     },
     ...

@@ -75,13 +75,13 @@ def test_the_key_that_the_line_no_longer_names_is_told_in_the_quality_report(tmp
     assert "result_use" not in " ".join(s["text"] for s in qr.build(root)["suggestions"])
 
 
-def test_the_pointer_to_the_quality_report_says_how_many_statements_it_points_to(tmp_path: Path) -> None:
+def test_the_paper_itself_names_the_statements_nothing_supports(tmp_path: Path) -> None:
     (tmp_path / ".fi").mkdir()
-    pf.write_unsupported_record(tmp_path, [{"claim": "A claim.", "evidence": "x"}, {"claim": "Another claim.", "evidence": "y"}])
-    assert qp.unsupported_count(tmp_path) == 2
-    assert qp.text(tmp_path).startswith("Two statements of this paper that the study's results and the cited sources do not support")
+    pf.write_unsupported_record(tmp_path, [{"claim": "A claim.", "sentences": ["A claim."], "said": "x"},
+                                           {"claim": "Another claim.", "sentences": ["Another claim."], "said": "y"}])
+    assert qp.has_unsupported(tmp_path) and '- "A claim." X.\n- "Another claim." Y.' in qp.text(tmp_path)
     pf.write_unsupported_record(tmp_path, [])
-    assert qp.text(tmp_path) == "" and qp.unsupported_count(tmp_path) == 0, "no such statement: no such sentence"
+    assert qp.text(tmp_path) == "" and not qp.has_unsupported(tmp_path), "no such statement: no such list"
 
 
 def _mixers(**over: object) -> tuple[dict, object]:
@@ -113,7 +113,7 @@ def test_a_short_term_a_paper_uses_itself_is_not_replaced_by_its_definition() ->
 
 def test_the_closing_pointer_is_found_by_its_block_not_by_its_words() -> None:
     draft = "# T\n\n## Results\n\nR.\n\n## References\n\n1. A.\n"
-    line = qp.sentence(False, 3)
+    line = qp.sentence(True)
     marked = draft.replace("R.", "<!-- fi:fact-quality_pointer -->" + line + "<!-- /fi:fact-quality_pointer -->")
-    assert qp.in_paper(marked) == line and line.startswith("Three statements of this paper")
+    assert qp.in_paper(marked) == line
     assert json.dumps(line)

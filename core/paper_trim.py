@@ -60,6 +60,9 @@ _MIN_WORDS = 6  # a shorter sentence is not worth a place in the list
 # (A paper of an earlier version may still carry the blocks of core/disclosure.py; the write step takes them out.)
 _ENGINE_NOTE_RE = re.compile(
     r"<!-- fi:v \{\{v:.*?\}\} -->.*?<!-- /fi:v -->|<!-- fi:v-span .*? -->.*?<!-- /fi:v-span -->|<!-- fi:([\w-]+)(?::[0-9a-f]+)? -->.*?<!-- /fi:\1 -->", re.S)
+# FI's block that ends the body (core/quality_pointer.py): it quotes sentences of the paper, so what it holds is neither the
+# writer's text nor a second place that states a number.
+_CLOSING_RE = re.compile(r"<!-- fi:fact-quality_pointer -->.*?<!-- /fi:fact-quality_pointer -->", re.S)
 _CITE_BRACKET_RE = re.compile(r"\[((?:W?\d+(?:\s*[–-]\s*\d+)?)(?:\s*[,;]\s*W?\d+(?:\s*[–-]\s*\d+)?)*)\]")
 _FIGURE_OR_TABLE_RE = re.compile(r"\b(?:figures?|figs?\.?|tables?)\b", re.IGNORECASE)
 # A sentence that introduces a term, a symbol or an abbreviation the text may use
@@ -178,7 +181,7 @@ def candidates(paper: str, end: int) -> list[Sentence]:
     the order they stand. See the module docstring for what is never offered."""
     region = paper[:end]
     headings = [(m.start(), len(m.group(1)), m.group(2)) for m in _HEADING_LINE_RE.finditer(region)]
-    stated = Counter(_numbers(region))
+    stated = Counter(_numbers(_CLOSING_RE.sub(" ", region)))
     seen_blocks: set[int] = set()
     out: list[Sentence] = []
     notes = [(m.start(), m.end()) for m in _ENGINE_NOTE_RE.finditer(region)]
@@ -265,7 +268,8 @@ def choose(
     if words > MAX_WORDS:
         return None
     by_number = {s.n: s for s in sentences}
-    left = _uses(_labels(paper[:end]), _numbers(paper[:end]))
+    body = _CLOSING_RE.sub(" ", paper[:end])
+    left = _uses(_labels(body), _numbers(body))
     taken: list[Sentence] = []
     gone = 0
     for n in ranking:

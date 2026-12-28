@@ -1866,8 +1866,9 @@ class WriteStageMixin:
                 if 1 <= number <= n_refs:
                     cite_idx = number
             quote = " ".join(str(c.get("quote") or "").split())
-            evidence = str(c.get("evidence") or "").strip()
+            evidence = said = str(c.get("evidence") or "").strip()  # ``said``: the reason a reader of the paper is given
             if unread:
+                said = "the check of this statement could not be completed"
                 evidence = (f"{evidence} (FI could not read the check's verdict on this claim after asking once: {unread}; "
                             "it counts as unsupported)").strip()
             places = _paper_scope.read_places(c.get("where"), id_table)
@@ -1885,6 +1886,7 @@ class WriteStageMixin:
             # false, only that FI could not confirm it.
             if basis == "citation" and cite_idx is None:
                 basis, fault = "unsupported", "wording"
+                said = "the source it rests on is not one the paper lists"
             elif basis == "citation" and not read_later and not _quote_in_source(quote, sources[str(cite_idx)][1]):
                 # The model had the source's text; a citation it cannot quote
                 # from that text is not one the source supports.
@@ -1894,6 +1896,8 @@ class WriteStageMixin:
                     why = (f"the quote is a model's reading of a figure of [{cite_idx}], not the source's text: an "
                            "unverified model observation")
                 evidence = f"{evidence} ({why})".strip()
+                said = ("the passage given for it was not found in the text of its source" if quote else
+                        "no passage of its source was given that shows it")
             claims.append({
                 "claim": str(c["claim"]).strip(),
                 "basis": basis,
@@ -1903,6 +1907,7 @@ class WriteStageMixin:
                 "citation_index": cite_idx,
                 "quote": quote,
                 "evidence": evidence,
+                "said": said,
                 "where": _places_as_placeholders(places),
             })
         # The rules below add claims of their own; an empty answer from the check is judged before them.
@@ -4408,6 +4413,7 @@ class WriteStageMixin:
                     left = [c for c in standing if str(c.get("claim")) not in gone]
                 else:
                     left = standing
+                left = self._with_paper_sentences(left, text if removed else before)
                 if not _paper_facts.write_unsupported_record(self.quest_root, left, removed=removed):
                     raise OSError("the record of unsupported claims could not be written")
                 standing = left
@@ -4432,11 +4438,21 @@ class WriteStageMixin:
         # The paper's closing sentence says what the records say now (a sentence still unsupported, or the last one gone).
         try:
             delivered = Path(paper_path).read_text(encoding="utf-8")
-            if _quality_pointer.in_paper(delivered) != _quality_pointer.text(self.quest_root, delivered):
+            if _quality_pointer.in_paper(delivered) != " ".join(_quality_pointer.text(self.quest_root, delivered).split()):
                 self._rewrite_fi_blocks(state, "FI wrote its closing sentence again and added no claim", path=Path(paper_path))
         except (OSError, UnicodeDecodeError) as e:
             self._log.warning("[claim_check] the closing sentence of the paper could not be brought up to date (%s)", e)
         return len(standing)
+
+    def _with_paper_sentences(self, claims: list[dict[str, Any]], paper: str) -> list[dict[str, Any]]:
+        """``claims`` with the writer's sentences each is about (``sentences``, as a reader sees them): those the check
+        named, else the first that states the claim. The claim itself may be the check's own words for it."""
+        units = _record_claims._prose_units(paper, self._reader_sentence, self._keyed_sentence)
+        out = []
+        for c in claims:
+            found = _record_claims._units_of_claim(c, units) or [u for u in units if _same_statement(str(c["claim"]), u[2])][:1]
+            out.append({**c, "sentences": list(dict.fromkeys(u[2] for u in found))} if found else c)
+        return out
 
     def _snapshot_files(self, paper_path: Path | str) -> dict[Path, bytes | None]:
         """The bytes of every file the take-out of unsupported sentences can change (``None``: it did not exist)."""

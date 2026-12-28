@@ -548,7 +548,8 @@ def apply_to_claims(
         label = str(claim.get("citation_index"))
         if claim.get("basis") != "citation" or label not in retracted:
             continue
-        claim.update(basis="unsupported", quote="", evidence=why(label) + "; it cannot support a claim")
+        claim.update(basis="unsupported", quote="", evidence=why(label) + "; it cannot support a claim",
+                     said="The source it cites has been retracted.")
         changed += 1
     if citing and same:
         def bare(text: str) -> str:
@@ -565,7 +566,8 @@ def apply_to_claims(
                 added.add(bare(sentence))
                 out.append({"claim": sentence, "basis": "unsupported",
                             "citation_index": int(label) if label.isdigit() else label, "quote": "",
-                            "evidence": why(label) + "; remove the citation"})
+                            "evidence": why(label) + "; remove the citation",
+                            "said": "The source it cites has been retracted."})
                 changed += 1
     return out, changed
 

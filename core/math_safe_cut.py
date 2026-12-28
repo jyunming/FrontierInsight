@@ -6,6 +6,8 @@ ending ("...") and their own word-boundary rule on top of it.
 """
 from __future__ import annotations
 
+from collections.abc import Callable
+
 
 def _spans(text: str) -> list[tuple[int, int | None]]:
     r"""The math spans of ``text`` as ``(start, end)``; ``end`` is None for a span never closed. ``\$`` is not a delimiter."""
@@ -28,6 +30,22 @@ def _spans(text: str) -> list[tuple[int, int | None]]:
         else:
             i += 1
     return out
+
+
+def outside_math(text: str, change: Callable[[str], str]) -> str:
+    r"""``text`` with ``change`` applied to each part that is in no math span. A ``$`` or ``\(`` that is never closed opens
+    no formula: it is text, and the formulas after it are still found."""
+    out: list[str] = []
+    done = start = 0  # what is before ``done`` is in ``out``; the text from there on is read from ``start``
+    while True:
+        span = next(((a + start, b if b is None else b + start) for a, b in _spans(text[start:])), None)
+        if span is None:
+            return "".join([*out, change(text[done:])])
+        if span[1] is None:
+            start = span[0] + 1
+            continue
+        out += [change(text[done:span[0]]), text[span[0]:span[1]]]
+        done = start = span[1]
 
 
 def head_before_math(text: str, end: int) -> str:
