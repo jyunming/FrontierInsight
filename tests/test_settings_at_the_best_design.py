@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from core import optimise
+from core import engine_base, optimise
 from core import optimise_search as osearch
 from core import results_by_setting
 from tests.test_optimise_runner import LocalExecutor, _block, _quest
@@ -58,6 +58,11 @@ async def test_the_settings_are_run_again_at_a_named_design_the_check_reports(tm
     best = json.loads((root / "results" / "best_design.json").read_text(encoding="utf-8"))
     assert best["check"].get("reference") is True and best["check"]["design"] == {"x": 2.0, "y": -1.0}
     assert best["best"]["design"] != {"x": 2.0, "y": -1.0}
+    # What the code's writer is told of the record is where FI writes it: a figure of the best design looked for the check
+    # under the pick, and for a held setting in the design, found neither and typed its own.
+    told = engine_base._SEARCH_PROTOCOL
+    assert 'record["check"]["design"]' in told and '"fixed": {...}, "search_settings": {...}' in told and 'best["check"]' not in told
+    assert "check" not in best["best"] and isinstance(best["fixed"], dict) and isinstance(best["search_settings"], dict) and not set(best["fixed"]) & set(best["best"]["design"])
     assert rec["done"] is True and all(r.get("named") for r in rec["rows"])
     assert all(c["cell"]["x"] == 2.0 and c["cell"]["y"] == -1.0 for c in _top(root / "raw" / "trials.json"))
     assert "one the plan names" in results_by_setting.design_note(root)
