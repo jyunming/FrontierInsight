@@ -116,6 +116,27 @@ def test_the_audit_asks_about_precision_the_estimand_thresholds_streams_converge
 
 
 @pytest.mark.asyncio
+async def test_the_audit_first_lists_what_the_draft_gives_when_a_run_ends_before_its_answer(tmp_path: Path) -> None:
+    """A plan that gave such a run a number had it read as a measurement; asked only as one item of the list, the audit saw it
+    in some calls and not in others. Its list is kept, and its changes reach every part they name."""
+    text = (AGENTS / "design_self_critique.md").read_text(encoding="utf-8")
+    assert text.index('"ends_first"') < text.index('"objections_addressed": [') and "a part left as it was" in text
+    assert "plan.risks" not in text  # the audit is not shown the plan's risks
+    ends = [{"quantity": "opening time", "given_then": "record 90 minutes", "is_a_number": True}]
+    draft = {**DRAFT, "method": "Record the opening time; if it never opens, record 90 minutes.", "expected_outcome": "At the coldest setting the opening time is 90 minutes.",
+             "result_assertions": [{"path": "t", "max": 90}]}
+    reply = {"ends_first": ends, "objections_addressed": [{
+        "check": "failed_runs", "where": "method, expected_outcome", "objection": "90 is the end of the run", "why": "w", "fix": "f",
+        "severity": "high", "changes": [{"path": "method", "value": "Record the opening time, or none when it never opens."},
+                                        {"path": "expected_outcome", "value": "At the coldest setting it never opens."}]}], "checked_no_problem": []}
+    eng = _engine(tmp_path, [json.dumps(reply)])
+    design, _ = await eng._audit_design({"topic": "t", "iteration": 0}, draft)
+    assert "90" not in json.dumps([design["method"], design["expected_outcome"]])
+    kept = json.loads((eng.quest_root / "needs" / "DESIGN_CRITIQUE.json").read_text(encoding="utf-8"))[-1]
+    assert kept["ends_first"] == ends
+
+
+@pytest.mark.asyncio
 async def test_each_audit_leaves_a_receipt_and_a_research_quest_stops_once_when_it_could_not_judge(tmp_path: Path) -> None:
     eng = _engine(tmp_path, [json.dumps({"objections_addressed": [], "amended_design": DRAFT})])
     await eng._audit_design({"topic": "OPC", "iteration": 0}, dict(DRAFT))

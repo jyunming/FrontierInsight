@@ -1,7 +1,7 @@
 """The sentences of the delivered paper that FI's last claim check found supported by neither the run's results nor a
 cited source are kept in FI's own record, which QUALITY.md lists (core/paper_facts.py ``UNSUPPORTED_CLAIMS``,
-``Engine._state_unsupported_claims``); the paper carries no mark beside them, and while one stands it ends its body with one
-plain sentence that points to the quality report (core/quality_pointer.py). No model is called."""
+``Engine._state_unsupported_claims``); the paper carries no mark beside them, and while one stands it ends its body with a
+short list of them, each with its reason (core/quality_pointer.py). No model is called."""
 
 from __future__ import annotations
 
@@ -17,18 +17,21 @@ PAPER = (f"# T\n\n## Results\n{FIRST}. The settle time was 4.2 s. {SECOND}.\n\n"
 
 
 def _grounding(*unsupported: str, status: str = "ok") -> dict:
-    claims = [{"claim": c, "basis": "unsupported", "citation_index": None, "quote": "", "evidence": "no result shows it"}
+    claims = [{"claim": c, "basis": "unsupported", "citation_index": None, "quote": "", "evidence": "no result shows it (FI's note)", "said": "no result shows it"}
               for c in unsupported]
     claims.append({"claim": "The settle time was 4.2 s", "basis": "experiment", "citation_index": None, "quote": "",
                    "evidence": "result_json"})
     return {"claims": claims, "total": len(claims), "unsupported": list(unsupported), "status": status}
 
 
-POINTER = "Two statements of this paper that the study's results and the cited sources do not support are listed in the accompanying quality report."
+POINTER = f"""These statements of this paper are not supported by the study's results or the cited sources:
+
+- "{FIRST}." No result shows it.
+- "Every tested design settles faster than the baseline." No result shows it."""
 
 
 def _pointers(text: str) -> int:
-    return " ".join(paper_facts.without_marks(text).split()).count("listed in the accompanying quality report")
+    return " ".join(paper_facts.without_marks(text).split()).count("supported by the study's results or the cited sources:")
 
 
 def _listed(eng) -> str:
@@ -69,25 +72,34 @@ def test_a_long_list_is_cut_to_a_few_and_says_how_many_more(tmp_path: Path) -> N
     assert "and 3 more" in item.sentence
 
 
-def test_two_unsupported_claims_are_listed_and_the_paper_ends_its_body_with_one_sentence_that_points_there(tmp_path: Path) -> None:
+def test_two_unsupported_claims_are_listed_with_their_reasons_at_the_end_of_the_paper_s_body(tmp_path: Path) -> None:
     eng, path = _paper(tmp_path)
     n = eng._state_unsupported_claims({"paper_md": str(path), "claim_grounding": _grounding(FIRST, SECOND)})  # type: ignore[arg-type]
     assert n == 2
     text = paper_facts.without_marks(path.read_text(encoding="utf-8"))
-    assert " ".join(text.replace(POINTER, "").split()) == " ".join(PAPER.split()), "only the one sentence is added; no mark"
+    assert " ".join(text.replace(POINTER, "").split()) == " ".join(PAPER.split()), "only the list is added; no mark"
     assert _pointers(text) == 1 and text.index(POINTER) < text.index("## References"), "once, before the reference list"
-    assert "unconfirmed" not in text and "quality report" in text and "QUALITY.md" not in text
+    assert "unconfirmed" not in text and "quality report" not in text and "QUALITY.md" not in text
     said = _listed(eng)
     assert f'"{FIRST}"' in said and "Every tested design settles faster than the baseline" in said
-    # Listed again, not added again: the sentence is there once after every round.
+    # Listed again, not added again: the list is there once after every round, and a round with nothing new writes nothing.
+    stamp = path.read_bytes()
     eng._state_unsupported_claims({"paper_md": str(path), "claim_grounding": _grounding(FIRST, SECOND)})  # type: ignore[arg-type]
-    assert _listed(eng) == said and _pointers(path.read_text(encoding="utf-8")) == 1
+    assert _listed(eng) == said and path.read_bytes() == stamp
 
 
 def test_a_paper_with_no_unsupported_claim_gets_no_such_sentence(tmp_path: Path) -> None:
     eng, path = _paper(tmp_path)
     assert eng._state_unsupported_claims({"paper_md": str(path), "claim_grounding": _grounding()}) == 0  # type: ignore[arg-type]
     assert "not found supported" not in _listed(eng) and path.read_text(encoding="utf-8") == PAPER
+
+
+def test_the_list_quotes_the_paper_s_sentence_not_the_check_s_words_for_it(tmp_path: Path) -> None:
+    eng, path = _paper(tmp_path)
+    g = _grounding_with_passage(_REWORDED, f"{_PASSAGE}.")
+    eng._state_unsupported_claims({"paper_md": str(path), "claim_grounding": g})  # type: ignore[arg-type]
+    text = path.read_text(encoding="utf-8")
+    assert f'- "{_PASSAGE}." No result shows it.' in text and _REWORDED not in text and "FI's note" not in text
 
 
 def test_a_claim_the_paper_no_longer_holds_is_not_stated(tmp_path: Path) -> None:
@@ -128,7 +140,7 @@ async def test_the_last_step_before_delivery_lists_the_claims_whatever_route_bro
     eng._check_citations = no_citations  # type: ignore[method-assign]
     out = await eng._node_citation_check({"paper_md": str(path)})  # type: ignore[arg-type]
     assert out["citation_next"] == "done"
-    assert f'"{FIRST}"' in _listed(eng) and f'"{FIRST}"' not in path.read_text(encoding="utf-8")
+    assert f'"{FIRST}"' in _listed(eng) and f'- "{FIRST}." No result shows it.' in path.read_text(encoding="utf-8")
 
 
 # A claim kept by the exact passage the check stored for it, not by its wording (backlog -434, G32).

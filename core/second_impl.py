@@ -1405,11 +1405,29 @@ def _spec_block_of(spec: _fs.Spec, protocol: dict[str, Any] | None) -> str:
     return "\n".join(lines)
 
 
+def _code_lines(source: str) -> list[str]:
+    """The lines of a function that compute: its body without the docstring and the comment lines. The signature is not
+    among them, however many lines it takes: the second writer is given it, and the call must match it."""
+    try:
+        node = next(n for n in ast.parse(source).body if isinstance(n, ast.FunctionDef | ast.AsyncFunctionDef))
+    except (SyntaxError, ValueError, StopIteration):
+        return [ln.strip() for ln in source.splitlines()]
+    body = node.body[1:] if ast.get_docstring(node, clean=False) is not None else node.body
+    if not body:
+        return []
+    first = min([body[0], *getattr(body[0], "decorator_list", [])], key=lambda n: n.lineno)
+    lines = source.split("\n")[first.lineno - 1:node.end_lineno]
+    if first is body[0]:  # it may stand on the line of ``def``, whose signature is not code
+        lines[0] = lines[0].encode("utf-8")[first.col_offset:].decode("utf-8")
+    return [ln for ln in (x.strip() for x in lines) if not ln.startswith("#")]
+
+
 def write_prompt(spec: _fs.Spec, *, template: string.Template, protocol: dict[str, Any] | None, specs: list[_fs.Spec],
                  passages: str, example: dict[str, Any] | None, topic_block: str = "", rewrite: str = "",
                  main_source: str = "", return_keys: list[str] | None = None, own_source: str = "") -> str:
     """The request that writes the second version. It holds the description, the signature, the passages, the signatures of
-    the functions it calls and the example INPUTS. Raises ``ValueError`` if a line of the main implementation ended up in it.
+    the functions it calls and the example INPUTS. Raises ``ValueError`` if a line of the main implementation's code
+    (:func:`_code_lines`) ended up in it.
     ``own_source``: the second writer's own earlier version, which a rewrite shows it; a line of it that the main
     implementation happens to share (two writers of one description both wrote ``n = int(round(T / dt))``) tells the
     writer nothing it did not write itself, so it is not counted."""
@@ -1426,10 +1444,9 @@ def write_prompt(spec: _fs.Spec, *, template: string.Template, protocol: dict[st
                                  return_block=return_block,
                                  signature=spec.signature.strip(), related_block=related, literature_block=literature,
                                  example_block=example_block, rewrite_block=rewrite_block)
-    sig = spec.signature.strip()
-    own = {ln.strip() for ln in own_source.splitlines()}
-    for line in (ln.strip() for ln in main_source.splitlines()):
-        if len(line) >= 30 and line != sig and line not in own and not line.startswith(("def ", "#", '"""', "'''"))                 and line in prompt:
+    own = {ln.strip() for ln in own_source.splitlines()} | set(_code_lines(own_source))
+    for line in _code_lines(main_source):
+        if len(line) >= 30 and line not in own and line in prompt:
             raise ValueError("a line of the main implementation is in the second writer's request")
     return prompt
 

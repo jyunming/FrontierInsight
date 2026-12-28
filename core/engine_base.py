@@ -1778,7 +1778,7 @@ def _unsupported_still_in(paper_text: str, earlier: list[Any], claims: list[dict
             continue
         if any(_same_statement(text, str(n.get("claim") or "")) for n in [*claims, *out] if isinstance(n, dict)):
             continue
-        out.append({**c, "claim": text,
+        out.append({**c, "claim": text,  "said": str(c.get("said") or "").strip(),
                     "evidence": f"{str(c.get('evidence') or '').strip()} (an earlier check found it unsupported; the "
                                 "sentence is unchanged and this check did not judge it again)".strip()})
     return out
@@ -1834,6 +1834,10 @@ def _same_statement(a: str, b: str) -> bool:
     return shared >= _SAME_STATEMENT_WORDS and shared / min(len(wa), len(wb)) >= _SAME_STATEMENT_SHARE
 
 
+#: The reason a reader is given for a sentence that rests on a source the study had no text of.
+_TITLE_ONLY = "Only the title of the source it cites was available to this study."
+
+
 def _apply_title_only_rule(
     paper_md: str,
     sources: dict[str, tuple[dict[str, Any], str]],
@@ -1876,7 +1880,7 @@ def _apply_title_only_rule(
         cited = [c for c in same if c["basis"] == "citation" and str(c.get("citation_index")) in labels]
         if cited:
             for claim in cited:
-                claim.update(basis="unsupported", fault="no_source", quote="", evidence=why)
+                claim.update(basis="unsupported", fault="no_source", quote="", evidence=why, said=_TITLE_ONLY)
                 if not claim.get("where"):
                     claim["where"] = [{"passage": " ".join(_paper_facts.to_placeholders(sentence).split())}]
         elif not same:
@@ -1888,6 +1892,7 @@ def _apply_title_only_rule(
                 "citation_index": int(first) if first.isdigit() else first,
                 "quote": "",
                 "evidence": why,
+                "said": _TITLE_ONLY,
             })
         else:
             continue
@@ -2095,9 +2100,13 @@ the record. The rules above still hold, with these differences:
 - simulate.py never searches, optimises or loops over designs itself (no `scipy.optimize`, no Optuna, no grid of
   designs): one call computes one design.
 - experiment.py does not read `FI_TRIALS` for the search. It reads FI's record: `json.load(open(os.environ["FI_BEST_DESIGN"]))`
-  gives `{"best": {"design": {...}, "objective": ..., "constraints": {...}} or null, "baseline": {"design": {...},
-  "objective": ..., "feasible": ...}, "improvement": {"value": ..., "relative": ...} or null, "evaluations": {"search":
-  n, "budget": m, "stopped_because": "..."}, "method": {"used": "..."}, ...}`, and the file `os.environ["FI_OPTIMISATION"]`
+  gives the record `{"best": {"design": {...}, "objective": ..., "constraints": {...}} or null, "baseline": {"design":
+  {...}, "objective": ..., "feasible": ...}, "fixed": {...}, "search_settings": {...}, "improvement": {"value": ..., "relative": ...} or null,
+  "evaluations": {"search": n, "budget": m, "stopped_because": "..."}, "method": {"used": "..."}, "check": {...}, ...}`. A
+  `design` holds the design variables only; the record's `fixed` holds the conditions the best design was found at (the
+  compared alternative's too) and its `search_settings` the numerical settings (a setting every run computes all values of
+  is in neither). Draw or work out a design, the baseline beside it too, at these, never at a value typed in for a
+  setting the design does not hold. The file `os.environ["FI_OPTIMISATION"]`
   names holds one JSON object per line; those with `"event": "evaluation"` are the evaluations in order (`n`, `stage`,
   `start`, `design`, `objective`, `constraints`, `feasible`, `status`). Draw the best objective found so far against
   the evaluation number (one line per starting point, `start`; leave out the evaluations whose `stage` is `reference`, a
@@ -2111,17 +2120,18 @@ the record. The rules above still hold, with these differences:
   label when it is not empty. Each `"event": "evaluation"` line of the ledger carries `level`: the compared
   alternative that evaluation searched. Draw the per-setting results as a map (a condition held fixed that the scan compares is one of its axes: report the study across it). Its `RESULT_JSON` reports the best design, its objective, the baseline's and the improvement,
   read from that file; a best of null means no design met every limit, and it says so. It never writes either file.
-- Before the analysis runs, FI checks the best design at finer numerical settings: `best["check"]` holds `"says"`
+- Before the analysis runs, FI checks the best design at finer numerical settings: the record's own `record["check"]` holds `"says"`
   (one plain sentence: report THIS, in its words, never the internal `"verdict"` code, which is only for branching),
   `"design"`, `"objective"` and `"baseline_objective"` at the finest settings, `"improvement"`,
   `"improvement_numerical_error"` (the numerical error of the two designs added) and `"best_numerical_error"` (the
   best design's own); the whole record is the file `os.environ["FI_OPTIMUM_CHECK"]` names. Report those checked numbers
   beside the search's: an improvement that disappears at finer settings is the result, not something to hide.
-  When `best["check"]["replaces_search_best"]` is true, the check reported another design than the search's pick
-  (`"reference"` true: one the plan names): the design reported is `best["check"]["design"]`, and `"objective_search"`
+  `"replaces_search_best"` is there only when it is true, and a search FI could not check has no `check`: read both with
+  `.get`. When it is true, the check reported another design than the search's pick
+  (`"reference"` true: one the plan names): the design reported is `record["check"]["design"]`, and `"objective_search"`
   and `"improvement_search"`, when given, are its value and its improvement over the baseline at the search's
   settings. The table of the baseline against the best design then shows the design reported with those numbers, and
-  names `best["best"]` as the search's own pick.
+  names `record["best"]` as the search's own pick.
 """
 
 # How an oracle's expected value may be sourced, for a request to rewrite the plan (core/oracle_check.py reads it).

@@ -782,7 +782,8 @@ def _quoted_claim(text: Any) -> str:
     """One claim as FI's record quotes it: on one line, without the reference numbers it carried (they point at
     the paper's list, not at a source of this sentence), without double braces (no placeholder), cut after a whole word
     when long."""
-    one = _one(_CITE_MARK.sub("", str(text or ""))).replace("{{", "").replace("}}", "").replace('"', "'")
+    # an index in a formula is no reference number
+    one = _one(_math_safe.outside_math(str(text or ""), lambda part: _CITE_MARK.sub("", part))).replace("{{", "").replace("}}", "").replace('"', "'")
     if len(one) > _MAX_UNSUPPORTED_CHARS:
         word = one[:_MAX_UNSUPPORTED_CHARS].rsplit(" ", 1)[0].rstrip(" ,;:")
         one = _math_safe.head_before_math(one, len(word)).rstrip(" ,;:") + " ..."
@@ -828,7 +829,9 @@ def write_unsupported_record(quest_root: Path | str, claims: list[dict[str, Any]
     the claim check's ``fault`` and the ``keys`` of FI's values it is about, when given), added to those an earlier pass
     took out of this draft, never replaced. Returns whether the record could be written."""
     path = Path(quest_root) / UNSUPPORTED_RECORD
-    rows = [{"claim": _one(c.get("claim")), "evidence": _one(c.get("evidence"))} for c in claims if _one(c.get("claim"))]
+    rows = [{"claim": _one(c.get("claim")), "evidence": _one(c.get("evidence")),
+             **({"said": _one(c["said"])} if "said" in c else {}),
+             **({"sentences": [_one(x) for x in c["sentences"]]} if c.get("sentences") else {})} for c in claims if _one(c.get("claim"))]
     record: dict[str, Any] = {"claims": rows}
     try:
         earlier = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}

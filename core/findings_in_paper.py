@@ -150,13 +150,15 @@ def read(reply: dict[str, Any], places: dict[str, Any], titles: dict[str, str], 
                         f"{why} The sentence has to say it too: {instead}" if ordered
                         else f"The code shows that what this sentence gives as a limit of the results is not true: {why}" if is_limit
                         else f"{why} What the results still support: {'nothing' if nothing else instead}")
+            # what a reader of the paper is told, when the sentence stays as it is
+            told = f"{why} The paper should also say: {instead}" if ordered else f"This is not true as a limit of the results: {why}" if is_limit else why
             says = _plain(s.get("says"))
             found.append(f"{says}: {evidence}" if says and not is_limit else evidence)
             if prose:
                 claims.append({
                     "claim": _plain(prose[0]["passage"]) if is_limit or not says else says,
                     "basis": "unsupported", "fault": "wording", "about": "study", "keys": [], "citation_index": None,
-                    "quote": "", "evidence": evidence, "where": prose, "finding": str(s["finding"]).strip()})
+                    "quote": "", "evidence": evidence, "said": told, "where": prose, "finding": str(s["finding"]).strip()})
             if instead := (f"Not shown by the results: {says}" if says else "") if nothing else instead:
                 for title in dict.fromkeys(titles[p["id"]] for p in where if p["id"] in titles):
                     if title and instead not in notes.setdefault(title, []):

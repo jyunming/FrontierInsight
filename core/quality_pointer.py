@@ -1,16 +1,17 @@
-"""The one plain sentence that ends the paper's body when something the reader could not otherwise see stands in it.
+"""What ends the paper's body when something the reader could not otherwise see stands in it.
 
 The paper carries no mark beside a value and no note about how FI got it. Six cases still matter to a reader: a printed value
 outside the range the plan expected (FI kept it, :func:`core.result_checks.kept_bound_breaks`), a result whose check against a known answer did not pass and the study went on
 (:func:`has_failed_check`) or a control of the plan that failed on the full run (:func:`has_failed_control`), a result that rests on an
 equation not confirmed before the run (:func:`core.equation_tests.unconfirmed_marks`), a result from fewer runs than the plan
 asked for (:func:`core.result_checks.fewer_runs_marks`), a curve or map FI left out of a figure the paper places because the
-drawn values were not its record (:func:`has_left_out_figure`) and a sentence the final claim check found unsupported that
-stays in the paper (``claims`` of :data:`core.paper_facts.UNSUPPORTED_RECORD`). Only then the
-paper ends its body with a single sentence that points to the quality report, and it names only the kinds that occur: no
-count, no identifier, no file name. The sentence is FI's block ``{{quality_pointer}}`` (core/paper_facts.py ``BLOCK_NAMES``):
-put in after every write round and replaced, never repeated, and gone when the last case is gone. QUALITY.md lists every
-value and sentence it stands for.
+drawn values were not its record (:func:`has_left_out_figure`) and a statement the final claim check found unsupported that
+stays in the paper (``claims`` of :data:`core.paper_facts.UNSUPPORTED_RECORD`). The first five are named, only the kinds that
+occur, in a single sentence that points to the quality report. The statements are listed in the paper itself, each with its
+reason (:func:`unsupported_list`): a reader who has only the paper could otherwise not know which they are, and took their
+count for an admission of faults left in it. Both stand in FI's block ``{{quality_pointer}}`` (core/paper_facts.py
+``BLOCK_NAMES``): put in after every write round and replaced, never repeated, and gone when the last case is gone.
+QUALITY.md lists every value and statement it stands for.
 
 This module builds the text and finds the place; the engine writes the file (``Engine._place_blocks``).
 """
@@ -21,6 +22,8 @@ import json
 import re
 from pathlib import Path
 
+from . import math_safe_cut as _math_safe
+
 #: Where the engine keeps the sentence (the block's file, core/paper_facts.py ``_BLOCK_FILES``). Absent: no case.
 FILE = Path(".fi") / "quality_pointer.md"
 
@@ -30,21 +33,71 @@ _BLOCK = re.compile(r"<!-- fi:fact-quality_pointer -->.*?<!-- /fi:fact-quality_p
 _AFTER_BODY = re.compile(r"^(?:\d+(?:\.\d+)*[.)]?\s+)?(?:references?|bibliography|works cited|further reading|acknowledg)", re.I)
 
 
-def unsupported_count(quest_root: Path | str) -> int:
-    """How many sentences the last claim check left in the paper that it found unsupported (``claims`` of the record)."""
+def _unsupported(quest_root: Path | str) -> list[dict[str, str]]:
+    """The statements the last claim check left in the paper that it found unsupported (``claims`` of the record), each once."""
     from . import paper_facts as _facts
 
     try:
         record = json.loads((Path(quest_root) / _facts.UNSUPPORTED_RECORD).read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        return 0
-    claims = record.get("claims") if isinstance(record, dict) else None
-    return sum(1 for c in claims or [] if isinstance(c, dict) and str(c.get("claim") or "").strip())
+        return []
+    rows: dict[str, dict[str, str]] = {}
+    for c in (record.get("claims") if isinstance(record, dict) else None) or []:
+        if not isinstance(c, dict):
+            continue
+        # The paper's own sentences are quoted; the check's words for a claim FI placed in none are not.
+        quoted = [q if q[-1] in ".!?" else q + "." for x in c.get("sentences") or [] if (q := _facts._quoted_claim(x))]
+        shown = " ".join(f'"{q}"' for q in dict.fromkeys(quoted)) or _facts._quoted_claim(c.get("claim"))
+        if not shown:
+            continue
+        # ``said`` alone is written for a reader: ``evidence`` holds FI's own notes, and an older FI wrote no ``said``
+        why = str(c.get("said") or "").strip()
+        row = rows.setdefault(shown, {"shown": shown if shown[-1] in '".!?' else shown + ".", "why": why})
+        if why and why not in row["why"]:  # one sentence that two claims are about
+            row["why"] = f"{row['why'].rstrip('.')}. {why}"
+    return list(rows.values())
 
 
 def has_unsupported(quest_root: Path | str) -> bool:
-    """Whether the last claim check left a sentence in the paper it found unsupported (``claims`` of the record)."""
-    return unsupported_count(quest_root) > 0
+    """Whether the last claim check left a statement in the paper it found unsupported (``claims`` of the record)."""
+    return bool(_unsupported(quest_root))
+
+
+#: A reason longer than this is cut after a whole sentence, or a whole word.
+_WHY_CHARS = 300
+#: What markdown would read as markup in a reason that is plain text, outside its formulas.
+_MARKUP = re.compile(r"([\\*_~^`<>|#$\[\]])")
+#: A source named by its number in the reference list, which a later change of the list can give to another source.
+_BY_NUMBER = re.compile(r"(?:\b[Ss]ources?\s+)?(?<![\w\]])\[W?\d+(?:\s*[,;\u2013-]\s*W?\d+)*\]")
+
+
+def _reason(why: str) -> str:
+    """A reason as the paper prints it: on one line, cut when long, no source by its number, and no markup or placeholder
+    outside its formulas."""
+    why = " ".join(why.replace("{{", "").replace("}}", "").split())
+    why = _math_safe.outside_math(why, lambda part: _BY_NUMBER.sub("the cited source", part))
+    if len(why) > _WHY_CHARS:
+        head = why[:_WHY_CHARS]
+        stop = max((m.end() for m in re.finditer(r"[.;](?= )", head)), default=0)
+        stop = stop if stop > _WHY_CHARS // 3 else head.rfind(" ")
+        why = _math_safe.head_before_math(why, stop).rstrip(" ,;:")
+        why += "" if why.endswith(".") else " ..."
+    return _math_safe.outside_math(why, lambda part: _MARKUP.sub(r"\\\1", part))
+
+
+def unsupported_list(quest_root: Path | str) -> str:
+    """The statements of the paper that its results and sources do not support, as a short list with the reason of each;
+    ``""`` when there is none."""
+    rows = _unsupported(quest_root)
+    if not rows:
+        return ""
+    head = ("One statement of this paper is not supported by the study's results or the cited sources:" if len(rows) == 1 else
+            "These statements of this paper are not supported by the study's results or the cited sources:")
+    items = []
+    for r in rows:
+        why = _reason(r["why"])
+        items.append(f"- {r['shown']}" + (f" {why[0].upper()}{why[1:]}{'' if why[-1] in '.!?' else '.'}" if why else ""))
+    return head + "\n\n" + "\n".join(items)
 
 
 def has_outside_range(quest_root: Path | str) -> bool:
@@ -129,46 +182,35 @@ _LEFT_OUT = {"curves": "curves left out of a figure because their values did not
                                 "study's results"}
 
 
-_NUMBER_WORDS = ("zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten")
-
-
-def sentence(outside_range: bool, unsupported: bool | int, equation: bool = False, fewer_runs: bool = False,
-             failed_check: bool = False, left_out: str = "") -> str:
-    """The closing sentence for the kinds that occur, in this order: values outside the expected range, results whose check against a known answer did not pass, results resting on an
+def sentence(outside_range: bool, equation: bool = False, fewer_runs: bool = False, failed_check: bool = False,
+             left_out: str = "") -> str:
+    """The sentence that points to the quality report, for the kinds that occur, in this order: values outside the expected range, results whose check against a known answer did not pass, results resting on an
     equation not confirmed before the run, results from fewer runs than planned, curves or maps left out of a figure
-    (``left_out``: what :func:`has_left_out_figure` gives), statements not supported. One kind is named plainly; several are a
-    short list joined with commas and "and". ``""`` when none occurs. ``unsupported``: a count of the statements (the
-    sentence then says how many there are), or ``True`` for some, uncounted."""
-    count = unsupported if isinstance(unsupported, int) and not isinstance(unsupported, bool) else 0
-    said_unsupported = ("statements that the study's results and the cited sources do not support" if count < 1 else
-                        f"{_NUMBER_WORDS[count] if count < len(_NUMBER_WORDS) else count} "
-                        f"{'statement' if count == 1 else 'statements'} of this paper that the study's results and the cited "
-                        "sources do not support")
+    (``left_out``: what :func:`has_left_out_figure` gives). One kind is named plainly; several are a
+    short list joined with commas and "and". ``""`` when none occurs."""
     kinds = [text for on, text in (
         (outside_range, "values that fell outside the range the study expected"),
         (failed_check, "results whose check against a known answer did not pass"),
         (equation, "results that rest on an equation not confirmed before the run"),
         (fewer_runs, "results from fewer runs than planned"),
-        (bool(left_out), _LEFT_OUT.get(left_out, _LEFT_OUT["curves"])),
-        (bool(unsupported), said_unsupported)) if on]
+        (bool(left_out), _LEFT_OUT.get(left_out, _LEFT_OUT["curves"]))) if on]
     if not kinds:
         return ""
     what = kinds[0] if len(kinds) == 1 else ", ".join(kinds[:-1]) + ", and " + kinds[-1] + ","
-    singular = len(kinds) == 1 and count == 1 and bool(unsupported)
-    return what[0].upper() + what[1:] + (" is" if singular else " are") + " listed in the accompanying quality report."
+    return what[0].upper() + what[1:] + " are listed in the accompanying quality report."
 
 
 def text(quest_root: Path | str, paper_md: str | None = None) -> str:
-    """The sentence FI's records call for now, ``""`` with no case. ``paper_md``: the paper as it is being written, whose
-    figures decide whether a figure FI left something out of is in it (else the saved paper)."""
-    return sentence(has_outside_range(quest_root), unsupported_count(quest_root),
-                    has_unconfirmed_equation(quest_root), has_fewer_runs(quest_root),
-                    has_failed_check(quest_root) or has_failed_control(quest_root),
-                    has_left_out_figure(quest_root, paper_md))
+    """What FI's records call for now: the sentence, the list of unsupported statements, both, or ``""`` with no case.
+    ``paper_md``: the paper as it is being written, whose figures decide whether a figure FI left something out of is in it
+    (else the saved paper)."""
+    said = sentence(has_outside_range(quest_root), has_unconfirmed_equation(quest_root), has_fewer_runs(quest_root),
+                    has_failed_check(quest_root) or has_failed_control(quest_root), has_left_out_figure(quest_root, paper_md))
+    return "\n\n".join(t for t in (said, unsupported_list(quest_root)) if t)
 
 
 def in_paper(markdown: str) -> str:
-    """The sentence the paper carries now (the text of the filled block), ``""`` when it carries none."""
+    """What the paper carries now (the text of the filled block, on one line), ``""`` when it carries none."""
     m = re.search(r"<!-- fi:fact-quality_pointer -->(.*?)<!-- /fi:fact-quality_pointer -->", markdown, re.S)
     return " ".join(m.group(1).split()) if m else ""
 

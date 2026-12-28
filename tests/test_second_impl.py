@@ -305,6 +305,45 @@ def test_a_rewrite_that_shows_the_writer_its_own_line_the_main_version_shares_is
                         own_source=own)
 
 
+def test_the_code_lines_of_a_function_are_whole_lines_with_its_decorators_and_without_its_signature():
+    source = ("def f(x: float,\n      y: float) -> float:\n    \"\"\"Doc.\"\"\"\n    @cached(size=4)\n    def inner(z):\n"
+              "        # a note\n        return z\n\n    a = first(x); b = second(a)\n    return inner(b)\n")
+    assert [ln for ln in si._code_lines(source) if ln] == [
+        "@cached(size=4)", "def inner(z):", "return z", "a = first(x); b = second(a)", "return inner(b)"]
+    assert si._code_lines("def f(x): return first(x)\n") == ["return first(x)"]
+    assert si._code_lines('def f(x):\n    """Doc."""\n') == []
+
+
+def test_a_rewrite_shows_the_writer_its_own_code_on_the_line_of_def():
+    spec = spec_for(protocol())
+    one = "def activation_energy(slope): return elaborate_calculation_from_the_slope(slope)\n"
+    prompt = si.write_prompt(spec, template=PROMPTS["write"], protocol=protocol(), specs=[spec], passages="", example=None,
+                             rewrite=one, main_source=one, own_source=one)
+    assert "elaborate_calculation_from_the_slope" in prompt
+
+
+def test_a_signature_over_several_lines_and_a_docstring_are_not_a_leak():
+    """The second writer is given the signature. A main version that wrote it over two lines was refused as a leak, and so
+    was a docstring line that repeats the description; a line of the code itself is still refused, also on the line of
+    ``def``."""
+    sig = "def activation_energy(slope: float, reference_temperature: float, pressure: float) -> float"
+    spec = si._fs.Spec(name="activation_energy", signature=sig, purpose="The energy from the slope of the Arrhenius plot",
+                       equation=spec_for(protocol()).equation)
+    main = ("def activation_energy(slope: float,\n                      reference_temperature: float, pressure: float) -> float:\n"
+            '    """Energy.\n\n    The energy from the slope of the Arrhenius plot\n    """\n'
+            "    return the_secret_main_implementation_line(slope)\n")
+
+    def ask(source, passages=""):
+        return si.write_prompt(spec, template=PROMPTS["write"], protocol=protocol(), specs=[spec], passages=passages,
+                               example=None, main_source=source)
+
+    assert "reference_temperature: float, pressure: float) -> float" in ask(main)
+    assert ask(main.replace("    The energy from the slope of the Arrhenius plot\n", ""))  # the signature alone
+    for source in (main, sig + ": return the_secret_main_implementation_line(slope)\n"):
+        with pytest.raises(ValueError):
+            ask(source, "return the_secret_main_implementation_line(slope)")
+
+
 def test_reference_lives_in_fi_not_code(tmp_path):
     fake = Fake(write=[fenced(GOOD_REF)])
     root, _s, _rec = run_it(tmp_path, fake)

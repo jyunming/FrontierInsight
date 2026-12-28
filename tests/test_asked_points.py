@@ -173,6 +173,7 @@ async def test_the_supplements_tables_are_told_and_no_table_goes_past_what_a_pap
         text = await eng._add_what_was_asked(dict(STATE), DRAFT)
         assert ("| flat | 52 |" in text) is put
         assert put or "as many tables" in str(A.left_out(eng.quest_root))
+        assert ("The paper has room for one more table:" if room else "The paper has room for no more table:") in asked[-1][1]
         assert all("- **Table S1.** Yield at each speed. Columns: speed | yield. 1 rows, for 1" in p for _n, p in asked)
 
 
