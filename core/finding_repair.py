@@ -43,7 +43,7 @@ import string
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Awaitable, Callable, Iterable
+from typing import Any, Awaitable, Callable, Iterable, Iterator
 
 from . import code_findings as _issues
 from . import extremes as _extremes
@@ -63,6 +63,8 @@ OTHER_CALLS = 1
 #: Per issue: requests that ask which of two tests that disagree states the plan (:func:`_settle_dispute`), counted apart from the
 #: others so that the other model's repair try is never spent by one.
 DISPUTE_CALLS = 2
+#: Per issue: the one request that asks whether a finding is a fault at all (:func:`_refuted`).
+REFUTE_CALLS = 1
 #: The most functions one reply may replace in a file.
 MAX_FUNCTIONS = 3
 #: Issues that change no reported result are repaired only while the quest has used fewer requests than this.
@@ -2635,6 +2637,11 @@ class Env:
     #: What went wrong while measuring (a measure that could not be made, a copy that could not be made or deleted): filled by
     #: the measures (the engine passes the same list to both), cleared at the start of each try, kept in ``measured``.
     notes: list[str] = field(default_factory=list)
+    #: The known-answer checks the last :func:`_attempt` broke: met on the code as it is, and missed with a number after a
+    #: repair that passes the finding's own test (:func:`_refuted`): ``{check: [value before, value after]}``.
+    broken_answers: dict[str, list[Any]] = field(default_factory=dict)
+    #: The files of that repair as FI measured it (path -> text), without what FI had put back of the model's reply.
+    broken_edits: dict[str, str] = field(default_factory=dict)
     #: The files the last :func:`_attempt` took from the model's reply (path -> text; empty: it gave none), for
     #: :func:`keep_try`.
     tried: dict[str, str] = field(default_factory=dict)
@@ -2687,7 +2694,7 @@ def spend(env: Env, issue: dict[str, Any], kind: str) -> bool:
     from . import code_review as _review
 
     caps = {"test": TEST_CALLS, "repair": REPAIR_CALLS, "other": OTHER_CALLS, "other_test": OTHER_CALLS,
-            "dispute": DISPUTE_CALLS}
+            "dispute": DISPUTE_CALLS, "refute": REFUTE_CALLS}
     calls = issue.setdefault("calls", {"test": 0, "repair": 0, "other": 0})
     if int(env.record.get("finding_calls") or 0) >= _review.MAX_FINDING_CALLS or int(calls.get(kind) or 0) >= caps[kind]:
         return False
@@ -3000,6 +3007,8 @@ async def demonstrate(env: Env, issue: dict[str, Any], rel: str) -> bool:
     code model); a small model's test that passes, errors or is refused is not proof that the finding is false."""
     from . import code_review as _review
 
+    if issue.get("refuted_by"):  # judged not to be a fault (:func:`_refuted`)
+        return False
     tries = _Tries()
     version = _review.version(env.code)
     # a resume goes on with the other model when the code model's tries on this version of the code are over: asked again
@@ -3471,6 +3480,11 @@ async def _attempt(env: Env, issue: dict[str, Any], rel: str, who: str, detail: 
             env.log.info("[code_review] the study's entry returns the same numbers on two different designs in the code as it "
                          "is (a property of the code, not of this repair): a search over the design finds nothing")
         if lost:
+            # A check with no number after the repair, or cut off by the clock, says nothing about the finding.
+            env.broken_answers = {n: [was.get("value"), answers[n]["value"]] for n, was in (env.baseline_answers or {}).items()
+                                  if was.get("passed") is True and (answers or {}).get(n, {}).get("passed") is False
+                                  and answers[n].get("value") is not None}
+            env.broken_edits = {target: after_text for target, (_b, after_text) in edits.items()}
             raise _Rejected("it broke known-answer checks that passed before: " + "; ".join(lost[:3]))
         if blind:
             raise _Rejected(blind)
@@ -3530,6 +3544,20 @@ def _plain(value: Any, indent: str = "") -> list[str]:
     return lines
 
 
+def _plan_record(env: Env) -> tuple[dict[str, Any], dict[str, Any]]:
+    """``(the design block of plan.md, the protocol)``: the frozen protocol, else the design's; each ``{}`` when there is none."""
+    from . import frozen_protocol as _frozen
+    from . import plan as _plan
+
+    try:
+        design, _why = _plan.load_design(env.root)
+    except Exception:  # noqa: BLE001 -- a plan that cannot be read is no plan record
+        design = None
+    design = design if isinstance(design, dict) else {}
+    own = design.get("protocol")
+    return design, _frozen.protocol_of(env.root) or (own if isinstance(own, dict) else {})
+
+
 def _plan_text(env: Env) -> str | None:
     """The plan the question is about, from FI's own records and nothing else: the design block of ``plan.md`` (the design as
     approved and run: hypothesis, method, expected outcome ...) and the whole protocol (the frozen one, else the design's:
@@ -3540,15 +3568,7 @@ def _plan_text(env: Env) -> str | None:
     scrubbed before the writer of the code sees it (:func:`_settle_dispute`).
 
     ``None`` when the text is longer than :data:`DISPUTE_PLAN_LIMIT`: it is never cut."""
-    from . import frozen_protocol as _frozen
-    from . import plan as _plan
-
-    try:
-        design, _why = _plan.load_design(env.root)
-    except Exception:  # noqa: BLE001 -- a plan that cannot be read is no plan record
-        design = None
-    design = design if isinstance(design, dict) else {}
-    protocol = _frozen.protocol_of(env.root) or (design.get("protocol") if isinstance(design.get("protocol"), dict) else {})
+    design, protocol = _plan_record(env)
     protocol = copy.deepcopy(protocol)
     model = protocol.get("model")
     for equation in (model.get("equations") if isinstance(model, dict) and isinstance(model.get("equations"), list) else []):
@@ -3562,18 +3582,26 @@ def _plan_text(env: Env) -> str | None:
     return text if len(text) <= DISPUTE_PLAN_LIMIT else None
 
 
+def _objects(reply: str) -> Iterator[dict[str, Any]]:
+    """Each JSON object of a reply, in order; one inside another is part of it and does not come by itself."""
+    decoder, at = json.JSONDecoder(), 0
+    while (at := (reply or "").find("{", at)) >= 0:
+        try:
+            value, at = decoder.raw_decode(reply, at)
+        except ValueError:
+            at += 1
+            continue
+        if isinstance(value, dict):
+            yield value
+
+
 def _dispute_verdict(reply: str) -> tuple[str, str, str | None]:
     """``(states_the_plan, reason, breaks)`` from the last JSON object of a reply that has ``states_the_plan``; ``("", "", None)``
     when there is none. ``breaks`` is the plan line the answer says the repair rules out (``""`` when it names none); ``None``
     when the answer has no such field or it is not text: that is no answer to the second question."""
     found: tuple[str, str, str | None] = ("", "", None)
-    decoder = json.JSONDecoder()
-    for m in re.finditer(r"\{", reply or ""):
-        try:
-            value, _end = decoder.raw_decode(reply[m.start():])
-        except ValueError:
-            continue
-        if isinstance(value, dict) and isinstance(value.get("states_the_plan"), str):
+    for value in _objects(reply):
+        if isinstance(value.get("states_the_plan"), str):
             line = value.get("repair_breaks_plan", 0)  # 0: the field is absent
             breaks = line.strip() if isinstance(line, str) else ("" if line is None or line is False else None)
             found = (value["states_the_plan"].strip().lower(), str(value.get("reason") or "").strip(), breaks)
@@ -3683,9 +3711,156 @@ def _dispute_prompt(env: Env, issue: dict[str, Any], test: str, edits: dict[str,
         new_finding=finding_block(issue, str), new_test=new_test, change=change)
 
 
+def _refute_prompt(env: Env, issue: dict[str, Any], rel: str) -> str | None:
+    """The question of :func:`_refuted`; ``None`` when a part is too long to show whole (nothing is cut) or the plan does
+    not hold the check."""
+    from . import oracle_check as _oracle
+
+    plan, code, test = _plan_text(env), _read(env.code / rel), _read(env.root / (issue.get("test") or ""))
+    change = "\n".join("".join(difflib.unified_diff(_read(env.code / t).splitlines(True), text.splitlines(True), f"{t} before",
+                                                    f"{t} after", n=6)) for t, text in env.broken_edits.items())
+    checks = []
+    for check in _oracle.declared(_plan_record(env)[1]):
+        if check.get("name") in env.broken_answers:
+            before, after = env.broken_answers[check["name"]]
+            checks.append("\n".join([*_plain({k: v for k, v in check.items() if k != "example"}),
+                                     f"measured on the code as it is: {before}", f"measured after the repair: {after}"]))
+    if not checks or not plan or max(len(test), len(change)) > DISPUTE_PART_LIMIT or len(code) > DISPUTE_PLAN_LIMIT:
+        return None
+    return env.prompts["code_finding_refuted"].substitute(
+        plan=plan, finding=finding_block(issue, str), test=test, checks="\n\n".join(checks), change=change, code=code)
+
+
+def _judged_code(code: Path, issue: dict[str, Any], rel: str) -> str:
+    """What the answer of :func:`_refuted` is about, as a hash: the function the finding names (without one, its whole
+    file), every function and class of the study's code its text names, through others and in any file, and what the files
+    of those hold outside functions. A name is followed wherever the study defines it, so one that stands for something
+    else only adds code. A file that cannot be parsed counts whole."""
+    from . import code_reach as _reach
+
+    trees: dict[str, ast.Module] = {}
+    whole: dict[str, str] = {}
+    for path in {code / rel, *_reach._python_files(code)}:
+        name = path.relative_to(code).as_posix()
+        try:
+            source = path.read_bytes().decode("utf-8", errors="replace")
+        except OSError:
+            source = ""
+        try:
+            trees[name] = ast.parse(source)
+        except (SyntaxError, ValueError):
+            whole[name] = source
+    kinds = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+    defined: dict[str, list[tuple[str, ast.AST | None]]] = {}
+    for name, tree in trees.items():
+        for node in tree.body:
+            if isinstance(node, kinds):
+                defined.setdefault(node.name, []).append((name, node))
+            elif not _reach._is_main_guard(node):
+                for n in ast.walk(node):
+                    if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store):
+                        defined.setdefault(n.id, []).append((name, None))
+    # what a file calls a name it imports under another one (``from model import compute as run``)
+    renamed = {name: {a.asname: a.name for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) for a in n.names if a.asname}
+               for name, tree in trees.items()}
+    here = (code / rel).relative_to(code).as_posix()
+    names = [n.name for n in trees[here].body if isinstance(n, kinds)] if here in trees else []
+    scope = next((n for n in names if n == str(issue.get("function") or "")), "")
+    held: dict[str, list[ast.AST]] = {}  # the functions and classes reached, by file
+    queue: list[tuple[str, ast.AST]] = []
+
+    def take(name: str, node: ast.AST | None) -> None:
+        if name not in held:  # what the file holds outside functions, read once; a script's own start is not followed
+            outside = [n for n in trees[name].body if not isinstance(n, kinds)]
+            held[name] = list(outside)
+            every = name == here and not scope
+            queue.extend((name, n) for n in outside if every or isinstance(n, (ast.Assign, ast.AnnAssign, ast.AugAssign)))
+        if node is not None and not any(node is n for n in held[name]):
+            held[name].append(node)
+            queue.append((name, node))
+
+    if here in trees:
+        take(here, None)
+        for node in trees[here].body:
+            if isinstance(node, kinds) and (not scope or node.name == scope):
+                take(here, node)
+    while queue:
+        at, inside = queue.pop()
+        for n in ast.walk(inside):
+            # (a text too: ``getattr(model, "compute")`` names the function only so)
+            word = (n.id if isinstance(n, ast.Name) else n.attr if isinstance(n, ast.Attribute)
+                    else n.value if isinstance(n, ast.Constant) and isinstance(n.value, str) else "")
+            for name, node in defined.get(renamed[at].get(word, word), ()):
+                take(name, node)
+    parts = [f"{name}\n{text}" for name, text in whole.items()] + [
+        f"{name}\n" + "\n".join(ast.unparse(n) for n in trees[name].body if any(n is x for x in nodes)) for name, nodes in held.items()]
+    return hashlib.sha1("\0".join(sorted(parts)).encode("utf-8")).hexdigest()[:12]
+
+
+def reopen_changed(record: dict[str, Any], code: Path) -> None:
+    """A finding a known answer refuted is a new question once the code it is about was changed and a reading still flags
+    it. Called for each reading (:func:`core.code_review.note_reading`)."""
+    for issue in _issues.open_issues(record):
+        rel = target_file(issue, code) if issue.get("refuted_by") else ""
+        if rel and issue.get("refute", {}).get("of") != _judged_code(code, issue, rel):
+            for key in ("refuted_by", "refute", "reason"):
+                issue.pop(key, None)
+            issue.setdefault("calls", {})["refute"] = 0
+            issue.update(outcome=_issues.REOPENED, demonstrated=None)
+
+
+async def _refuted(env: Env, issue: dict[str, Any], rel: str) -> bool:
+    """Whether the reading model judges a finding to be no fault, asked because of a known-answer check. A repair that does what the finding's test wants makes a
+    check miss its value which the code as it is meets: either the repair is poor, or the finding takes for a fault what is
+    not one (another convention, an inner step undone elsewhere). The reading model is asked once per finding which it is,
+    with the plan, the code and the numbers. Only the answer that the finding is
+    wrong ends it: it is then not shown, with the reason and the checks kept (``refuted_by``), its test is no guard, and it
+    takes no result out of the paper and stops nothing. Every other answer, and none, leaves the repairs to go on."""
+    if not env.broken_answers or "code_finding_refuted" not in env.prompts or "refute" in issue:
+        return False
+    question = _refute_prompt(env, issue, rel)
+    if question is None:
+        return False
+    who = "other" if env.other else "code"  # the model that read the code, not the one that writes the repairs
+    model = (env.other if env.other else env.code_model) or who
+    issue["refute"] = {"asked": True, "model": model}  # saved by ``spend``, before the request
+    if not spend(env, issue, "refute"):
+        issue.pop("refute")
+        return False
+    try:
+        reply = await _ask(env, question, who, "dispute")
+    except (NotAsked, ProviderUnusable) as e:  # given back by ``_ask``: never answered, so not a question asked
+        issue.pop("refute")
+        env.save()
+        if isinstance(e, ProviderUnusable):
+            raise
+        return False
+    wrong, reason = _last_answer(reply, "wrong")
+    reason = env.scrub(reason)[:300]  # it may quote a check's value
+    issue["refute"].update(wrong=wrong or "none", reason=reason, checks=env.broken_answers, of=_judged_code(env.code, issue, rel))
+    if wrong == "finding":
+        names = ", ".join(f"`{n}`" for n in env.broken_answers)
+        issue.update(demonstrated=False, outcome=_issues.NOT_DEMONSTRATED, refuted_by=sorted(env.broken_answers),
+                     reason=f"judged not to be a fault by the model that reads the code: the code meets the known-answer check {names}, "
+                            f"and a repair that did what the finding asks broke it. {reason}")
+    env.save()
+    env.log.info("[code_review] %s: a repair that does what it asks breaks a known answer the code meets; asked what is wrong: %s",
+                 issue.get("id"), issue["refute"]["wrong"])
+    return wrong == "finding"
+
+
+def _last_answer(reply: str, key: str) -> tuple[str, str]:
+    """``(value of key, reason)`` from the last JSON object of a reply that holds ``key`` as text; ``("", "")`` when none does."""
+    found = ("", "")
+    for value in _objects(reply):
+        if isinstance(value.get(key), str):
+            found = (value[key].strip().lower(), str(value.get("reason") or "").strip())
+    return found
+
+
 async def repair_issue(env: Env, issue: dict[str, Any], rel: str) -> bool:
     """Repairs of a demonstrated issue: the code model, up to its bound; then, once, the other model. ``True`` when one
-    was accepted."""
+    was accepted. They end when a repair broke a known answer and the reading model judges the finding wrong (:func:`_refuted`)."""
     detail = ""
     plan: list[str] = ["code"] * REPAIR_CALLS + (["other"] if env.other else [])
     for who in plan:
@@ -3693,7 +3868,7 @@ async def repair_issue(env: Env, issue: dict[str, Any], rel: str) -> bool:
         if not spend(env, issue, kind):
             continue
         number = len(issue.setdefault("repairs", [])) + 1
-        env.tried, env.last_reply, env.form, env.outside = {}, "", "", []
+        env.tried, env.last_reply, env.form, env.outside, env.broken_answers = {}, "", "", [], {}
         by = env.other if who == "other" else env.code_model
         try:
             accepted, why = await _attempt(env, issue, rel, who, detail)
@@ -3721,6 +3896,8 @@ async def repair_issue(env: Env, issue: dict[str, Any], rel: str) -> bool:
             return True
         detail = why
         env.save()
+        if await _refuted(env, issue, rel):
+            return False
     issue["outcome"] = _issues.GAVE_UP
     issue["reason"] = f"no repair passed its test and kept the earlier checks passing ({detail[:160]})" if detail else "no repair was made"
     env.save()

@@ -107,6 +107,9 @@ class Found:
 
 #: ``Found.kind`` of a declared result that equals an earlier declared one in every trial.
 COPY_KIND = "copy_of_result"
+#: ``Found.kind`` of a result worked out from one FI left out (:meth:`ResultChecksMixin._leave_out_what_rests`).
+RESTS_KIND = "rests_on_left_out"
+RESTS_FIGURE_WHY = "it draws a result FI left out"
 
 
 def _read_json(path: Path) -> dict[str, Any]:
@@ -171,18 +174,28 @@ def takes_out(record: dict[str, Any], check: dict[str, Any]) -> bool:
     return any(str(k) in gone for k in check.get("keys") or [])
 
 
-def left_out_by_record(quest_root: Path | str) -> dict[str, str]:
+def _only_resting(checks: list[dict[str, Any]]) -> set[str]:
+    """The keys that only a :data:`RESTS_KIND` check takes out."""
+    of = {kind: {str(k) for c in checks if (c.get("kind") == RESTS_KIND) is kind for k in c.get("keys") or []} for kind in (True, False)}
+    return of[True] - of[False]
+
+
+def left_out_by_record(quest_root: Path | str, resting: bool = True) -> dict[str, str]:
     """The quantities FI left out of the results, each with the check's own note: what the results check
     (``needs/RESULT_CHECK.json``) and the typed-number check (``needs/TYPED_RESULTS_CHECK.json``) wrote as
     ``removed_quantities``, the results the pilot left out as never a number (``.fi/pilot_check.json`` ``left_out``), and
-    an estimate that only serves to check the code (``.fi/trial_checks.json`` ``set_aside``). The one place that names them; the analysis (core/run_checks.py) and the paper's values
+    an estimate that only serves to check the code (``.fi/trial_checks.json`` ``set_aside``). ``resting=False``: without
+    what is left out only because it is worked out from another (:data:`RESTS_KIND`). The one place that names them; the analysis (core/run_checks.py) and the paper's values
     (core/paper_values.py) both read it."""
     out: dict[str, str] = {}
     for name in (RECORD, TYPED_RECORD):
         record = _read_json(Path(quest_root) / "needs" / name)
         note = str(record.get("note") or "")
         checks = [c for c in record.get("checks") or [] if isinstance(c, dict) and c.get("note")]
+        rests = set() if resting else _only_resting(checks)
         for k in record.get("removed_quantities") or []:
+            if str(k) in rests:
+                continue
             # the notes of the checks that name this key; the record's whole note only when none does
             own = [str(c["note"]) for c in checks if str(k) in {str(x) for x in c.get("keys") or []} or c.get("quantity") == k]
             out.setdefault(str(k), "; ".join(dict.fromkeys(own)) or note)
@@ -302,6 +315,30 @@ def bound_breaks(violations: Any, design: Any) -> list[BoundBreak]:
         setting = path[: -len(quantity) - 1] if path.endswith("." + quantity) else ("" if path == quantity else path)
         out.append(BoundBreak(quantity, bool(broken), lo, hi, unit, float(worst.value), setting[:300], len(rows)))
     return out
+
+
+def figures_of_values(quest_root: Path | str, keys: set[str] | list[str], result_json: Any, derived: Any = None,
+                      protocol: Any = None) -> list[str]:
+    """The saved figures (file names in ``figures/``) with a line whose drawn numbers are those of a left-out result of
+    ``keys``, by FI's record of what each figure draws (``.fi/figure_records/<stem>.seed0.json``): every number of the line
+    is one of that result's, and at least one is held by no result that stays and is no number of the plan (``protocol``: a
+    setting along an axis, a limit). This needs no declaration of what the figure shows, so it also reads a figure the
+    study's own code drew. A line that repeats one number is not read: one equal number is no evidence."""
+    root = Path(quest_root)
+    folder, records = root / "figures", root / ".fi" / "figure_records"
+    if not keys or not records.is_dir() or not folder.is_dir():
+        return []
+    held, kept = _numbers_by_key(result_json, {str(k) for k in keys}, derived)
+    kept |= _numbers_by_key(protocol, set())[1]
+    stems: set[str] = set()
+    for path in records.glob("*.seed0.json"):
+        panels = _read_json(path).get("axes")
+        for line in (x for p in (panels if isinstance(panels, list) else []) if isinstance(p, dict) for x in p.get("lines") or []):
+            for side in ("x", "y"):
+                drawn = {float(v) for v in (line.get(side) or []) if isinstance(v, (int, float)) and not isinstance(v, bool)}
+                if len(drawn) > 1 and any(drawn <= set(vals) and drawn - kept for vals in held.values()):
+                    stems.add(path.name[: -len(".seed0.json")])
+    return sorted(f.name for f in folder.iterdir() if f.is_file() and f.stem in stems and f.suffix.lower() != ".json")
 
 
 def figures_on_axis(quest_root: Path | str, quantities: set[str] | list[str]) -> list[str]:
@@ -438,6 +475,13 @@ def _values_left_out(result_json: Any, keys: set[str], derived: Any = None) -> d
     ``derived``: FI's record of its analysis; a left-out quantity that only that record holds (worked out by
     ``derive_<id>``, never printed) has its numbers listed from it too, or the check of the paper would have nothing to
     look for."""
+    out, kept = _numbers_by_key(result_json, keys, derived)
+    return {k: sorted({v for v in vals if v not in kept}) for k, vals in out.items() if any(v not in kept for v in vals)}
+
+
+def _numbers_by_key(result_json: Any, keys: set[str], derived: Any = None) -> tuple[dict[str, list[float]], set[float]]:
+    """``({key: every number it holds} for each of keys, the numbers held under any other name)`` of ``result_json`` (at any
+    depth) and of FI's record of its analysis (``derived``)."""
     out: dict[str, list[float]] = {}
     kept: set[float] = set()
     for ident, vals in _derived_numbers(derived).items():
@@ -460,7 +504,7 @@ def _values_left_out(result_json: Any, keys: set[str], derived: Any = None) -> d
                 kept.add(float(node))
 
     walk(result_json, None)
-    return {k: sorted({v for v in vals if v not in kept}) for k, vals in out.items() if any(v not in kept for v in vals)}
+    return out, kept
 
 
 class ResultChecksMixin:
@@ -950,6 +994,78 @@ class ResultChecksMixin:
             path.write_text(json.dumps(record, indent=1), encoding="utf-8")
         except OSError as exc:
             self._log.warning("[evidence_gate] could not write needs/%s (%r)", RECORD, exc)  # type: ignore[attr-defined]
+
+    def _figures_that_show(self, reach: Any, ids: list[str] | set[str], keys: list[str] | set[str], result_json: Any) -> list[str]:
+        """The files of the figures that draw a result FI leaves out (``ids``: results; ``keys``: printed names), by everything FI
+        records of a figure: what it declares it shows (``reach``, :mod:`core.shown_reach`, when the records could be read),
+        what each drawing call drew (:func:`figures_on_axis`), and the numbers of its lines (:func:`figures_of_values`)."""
+        from . import frozen_protocol as _frozen
+
+        names = {str(k) for k in [*ids, *keys]}
+        root = self.quest_root  # type: ignore[attr-defined]
+        return sorted({*(reach.figures_drawing(sorted(ids), sorted(keys)) if reach is not None else []),
+                       *figures_on_axis(root, names),
+                       *figures_of_values(root, names, result_json, self._derived_record(), _frozen.protocol_of(root))})
+
+    def _leave_out_what_rests(self, reach: Any, result_json: Any) -> None:
+        """Last at the evidence gate, whatever left a result out: what is worked out from it goes with it. The results FI's record
+        of the analysis works out from one (``reach``: the inputs each result read, directly or through others), and the
+        figures that draw any of them, are added to ``needs/RESULT_CHECK.json`` under :data:`RESTS_KIND`, each naming what it
+        rests on. A result a rerun of the study compared is judged by that rerun: nothing is left out for resting on one it
+        showed changed, only what the rerun itself moved. An equal copy of a result that stays, and an estimate that only
+        checks the code, have no doubted value, so nothing rests on them. A pass of the gate again decides this again."""
+        path = self.quest_root / "needs" / RECORD  # type: ignore[attr-defined]
+        record = _read_json(path)
+        checks = [c for c in record.get("checks") or [] if isinstance(c, dict)]
+        rested = [c for c in checks if c.get("kind") == RESTS_KIND]
+        checks = [c for c in checks if c.get("kind") != RESTS_KIND]
+        before = _only_resting([*checks, *rested])
+        told = {str(c.get("say")) for c in rested}
+        paragraphs = [p for p in str(record.get("say") or "").split("\n\n") if p.strip() and p not in told]
+        keys = [str(k) for k in record.get("removed_quantities") or [] if str(k) not in before]
+        from . import trial_checks as _trial_checks
+
+        aside = set(_trial_checks.set_aside(self.quest_root))  # type: ignore[attr-defined]
+        gone = set(left_out_by_record(self.quest_root, resting=False)) - aside  # type: ignore[attr-defined]
+        # by its last check: a copy's value stands, and what rests on a value a rerun moved is what that rerun moved too
+        copies = {str(k) for c in checks if c.get("kind") == COPY_KIND for k in c.get("keys") or []}
+        why = record.get("removed_why") if isinstance(record.get("removed_why"), dict) else {}
+        compared = {str(k) for c in checks if (c.get("measured") or {}).get("status") == "changed" for k in c.get("keys") or []} | {
+            k for k in gone if why.get(k) == SHOWN_FAULT_CHANGED_WHY}
+        new: list[dict[str, Any]] = []
+        for i, on in (reach.resting_on(gone - copies - compared, result_json) if reach is not None else {}).items():
+            taken = [k for k in reach.printed_keys([i], result_json) if k not in gone]
+            if not taken or i in gone:
+                continue
+            named = ", ".join(f"`{o}`" for o in on[:6])
+            say = (f"`{i}` is worked out from {named}, which FI left out of the results, so FI took `{i}` out too. Do NOT report, "
+                   f"describe or quote any value for `{i}`, and do not call another number by its name. Say plainly, in the "
+                   f"discussion, that `{i}` is left out of this paper because it is worked out from a result that is left out.")
+            new.append({"kind": RESTS_KIND, "quantity": i, "keys": taken, "rests_on": on, "say": say,
+                        "note": f"it is worked out from {', '.join(on[:6])}, which FI left out of the results"})
+        keys = sorted({*keys, *(k for c in new for k in c["keys"])})
+        names = (gone - copies) | {k for c in new for k in c["keys"]}
+        drawn = [f for f in self._figures_that_show(reach, [c["quantity"] for c in new], sorted(names), result_json)
+                 if f not in (record.get("removed_figures") or [])]
+        if not (new or drawn or rested):
+            return
+        if drawn:
+            self._drop_figures(drawn, {f: RESTS_FIGURE_WHY for f in drawn})
+            listed = ", ".join(f"`{f}`" for f in drawn)
+            paragraphs.append(f"FI took {listed} out of the figures: it draws a result FI left out. Do not include, cite or describe it."
+                              if len(drawn) == 1 else
+                              f"FI took {listed} out of the figures: each draws a result FI left out. Do not include, cite or describe them.")
+        record.update({"removed_quantities": keys, "removed_figures": sorted({*(record.get("removed_figures") or []), *drawn}),
+                       "removed_values": {k: v for k, v in {**(record.get("removed_values") or {}), **_values_left_out(
+                           result_json, gone | set(keys), self._derived_record())}.items() if k in keys},
+                       "removed_why": {k: v for k, v in why.items() if str(k) in keys} | {k: c["note"] for c in new for k in c["keys"]},
+                       "checks": [*checks, *new], "say": "\n\n".join([*paragraphs, *(c["say"] for c in new)])})
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(record, indent=1), encoding="utf-8")
+        for c in new:
+            self._log.warning("[evidence_gate] `%s` is left out of the results too: %s", c["quantity"], c["note"])  # type: ignore[attr-defined]
+        if drawn:
+            self._log.warning("[evidence_gate] %s left out of the paper's figures: %s", ", ".join(drawn), RESTS_FIGURE_WHY)  # type: ignore[attr-defined]
 
     def _record_bound_breaks(self, breaks: list[BoundBreak], result_json: Any, figures: list[str] | None = None) -> None:
         """When the repairs have run out with values still beyond a declared bound (``breaks``, :func:`bound_breaks`): a

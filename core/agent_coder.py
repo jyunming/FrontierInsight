@@ -1079,8 +1079,11 @@ class AgentCoder:
         rounds = [r for r in self.load().get("rounds") or [] if isinstance(r, dict)]
         return int(rounds[-1].get("n") or 0) if rounds else 0
 
+    def fixes_made(self) -> int:
+        return int(self.load().get("fixes") or 0)
+
     def fixes_left(self) -> int:
-        return max(0, self.max_fixes - int(self.load().get("fixes") or 0))
+        return max(0, self.max_fixes - self.fixes_made())
 
     # -- the rest of the quest folder --
 

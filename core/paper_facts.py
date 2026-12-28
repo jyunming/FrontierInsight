@@ -56,6 +56,7 @@ import functools
 import json
 import logging
 import re
+import statistics
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -450,6 +451,11 @@ def required_items(quest_root: Path | str) -> list[Item]:
             note = _whole(c.get("note"), 400).rstrip(".")
             if c.get("kind") == "copy_of_result":  # not a wrong value: the same numbers as an earlier result, reported once
                 add(LEFT_OUT, q, _sentence(f"{_said(root, q)} is not reported separately: {note or 'it was the same number as an earlier result in every trial'}"))
+                continue
+            if c.get("kind") == _result_checks.RESTS_KIND:
+                on = [_said(root, _one(x)) for x in c.get("rests_on") or []][:4]
+                add(LEFT_OUT, q, _sentence(f"{_said(root, q)} is not reported: it is worked out from {', '.join(on)}, which "
+                                           f"{'is' if len(on) == 1 else 'are'} not reported"))
                 continue
             if c.get("kind") == "code_reader":  # a second model's word, not a check of the results: never "the value is wrong"
                 what_fi_knows = {"twice": "; the plan's text gives it two different formulas, and FI holds no check of the value "
@@ -1628,6 +1634,51 @@ def _run_time_sentences(root: Path, wall: float | None, least: float | None,
     return out
 
 
+def _setting_seconds(root: Path) -> tuple[list[float], int]:
+    """``(what each setting's own trials took together, shortest first; how many settings the ledger names)``. A setting counts
+    when every trial of its last run ended with a time; one with a failed trial does not."""
+    times: dict[str, list[Any]] = {}
+    planned: dict[str, Any] = {}
+    try:
+        with (root / "raw" / "ledger.jsonl").open(encoding="utf-8") as fh:
+            for line in fh:
+                try:
+                    row = json.loads(line)
+                except ValueError:
+                    continue
+                if not isinstance(row, dict) or not isinstance(row.get("cell"), str):
+                    continue
+                if row.get("event") == "planned":  # run again: what an earlier run of it took is not its time
+                    times[row["cell"]], planned[row["cell"]] = [], row.get("trials")
+                elif row.get("event") == "trial":
+                    times.setdefault(row["cell"], []).append(row.get("duration_s") if row.get("status") == "ok" else None)
+    except (OSError, UnicodeDecodeError):
+        return [], 0
+
+    def timed(d: Any) -> bool:
+        return isinstance(d, (int, float)) and not isinstance(d, bool) and 0 <= d < 1e12  # neither inf, nan nor a broken row
+
+    return sorted(sum(ds) for cell, ds in times.items()
+                  if ds and planned.get(cell) in (None, len(ds)) and all(map(timed, ds))), len(times)
+
+
+def _setting_time_sentence(root: Path) -> str:
+    """How long one setting's own computation took, for a study of several: a commission may ask for the time per setting,
+    and a run's total says nothing of it. ``""`` when FI timed fewer than two."""
+    took, settings = _setting_seconds(root)
+    if len(took) < 2:
+        return ""
+
+    def said(seconds: float) -> str:
+        return _disclosure._plain_seconds(seconds) if seconds >= 0.05 else "under 0.1 s"
+
+    middle, least, most = said(statistics.median(took)), said(took[0]), said(took[-1])
+    of = f" of the {len(took):,} settings without a failed trial" if len(took) < settings else ""
+    if least == most:
+        return f"The computation of one setting took {middle}{f' (the median{of})' if of else ''}."
+    return f"The computation of one setting took {middle} (the median{of}; the shortest {least}, the longest {most})."
+
+
 def _unit_words(conflict: dict[str, Any]) -> list[str]:
     """``[the result's unit, the unit asked]`` in words (a pure number is said so)."""
     return [("a pure number (no unit)" if str(conflict.get(k) or "").strip() in ("", "1") else str(conflict.get(k)).strip())
@@ -1755,12 +1806,13 @@ def checks_sentences(quest_root: Path | str) -> list[str]:
         value, expected, limit = j.get("value"), j.get("expected"), j.get("limit")
         check = checks.get(str(j.get("name"))) or {}
         how = str(check.get("computed_as") or "").strip()
-        got = (f"{how} = {_check_number(value)}" if how else _check_number(value)) + (
+        # a formula is code: outside a code span its `*` and `_` are read as italics and lost
+        got = (f"`{how.replace('`', '')}` = {_check_number(value)}" if how else _check_number(value)) + (
             f" ({said})" if (said := _oracle.settings_words(j) or _oracle.own_value_words(j)) else "")
         against = f"{_check_number(expected)}" + (f" ± {_check_number(limit)}" if limit is not None else "")
         returned = check.get("returned") if isinstance(check.get("returned"), dict) else {}
         named = [k for k in returned if how and re.search(rf"(?<![\w.]){re.escape(str(k))}(?![\w(])", how)]
-        inputs = ", ".join(f"{k} = {_check_number(returned[k])}" for k in named)
+        inputs = ", ".join(f"`{k}` = {_check_number(returned[k])}" for k in named)
         verdict = _check_verdict(j)
         if j.get("flagged_by_reader"):
             shown_not += 1
@@ -1791,13 +1843,18 @@ def checks_sentences(quest_root: Path | str) -> list[str]:
     rest = [item for name, item in zip(names, items) if name not in grouped]
     out = head + [lead, "The check has its own runs, separate from the study's results. Against the "
            f"{'published value' if len(rows) == 1 else f'{len(rows)} published values'}: " + "; ".join(rows) + "."]
-    if rest and all(item.endswith(", met") for item in rest):
+    told = [item for item in rest if not item.endswith(", met")]  # said in full; the table gives the number of each
+    table = checks_table(root)
+    where = (f"; the table of the checks{_asked.IN_SUPPLEMENT if _asked.title_of(table) in _supplement.more_tables(root) else ''}"
+             " gives the number of each." if table else ".")
+    if rest and not told:
         out.append("The other check of the code was met as well." if len(rest) == 1
-                   else f"The other {len(rest)} checks of the code were met as well"
-                        + (f"; the table of the checks{_asked.IN_SUPPLEMENT if (table := checks_table(root)) and _asked.title_of(table) in _supplement.more_tables(root) else ''}"
-                           " gives the number of each." if checks_table(root) else "."))
+                   else f"The other {len(rest)} checks of the code were met as well" + where)
     elif rest:
-        out.append(f"The other {_plural(str(len(rest)), 'check')}: " + "; ".join(rest) + ".")
+        well = len(rest) - len(told)
+        out.append(f"The other {_plural(str(len(rest)), 'check')}: " + "; ".join(told)
+                   + (f"; the remaining {'one was' if well == 1 else f'{well} were'} met" if well else "")
+                   + (where if len(rest) > 1 else "."))
     return out + _set_aside_sentence(root, grouped | ordered_names) + [
         "The study was given no published value for its other results: they are its own, not reproductions of a source."]
 
@@ -1907,7 +1964,7 @@ def _table_number(value: Any) -> str:
 def checks_table(quest_root: Path | str) -> str:
     """The table of the known-answer checks FI judged before the main run, for a commissioned study: each check with the number
     FI measured, the one expected, the tolerance and the outcome; ``""`` when :func:`checks_sentences` names every number
-    already (no commission known value, one other check, or one not met). The sentence said only how many were met, and a
+    already (no commission known value, or one other check). The sentence said only how many were met, and a
     reader who asked which properties of the code were checked, and how closely, found no answer in the paper."""
     from . import code_review as _code_review
     from . import oracle_check as _oracle
@@ -1927,7 +1984,7 @@ def checks_table(quest_root: Path | str) -> str:
             flagged = {}
         judged = _oracle.with_reader_flags(judged, flagged)
     rest = [j for j in judged if published is None or str(j.get("name")) not in published[1]]
-    if not orders and (len(rest) < 2 or any(_check_verdict(j) != "met" for j in rest)):
+    if not orders and len(rest) < 2:
         return ""
 
     def cell(text: str) -> str:
@@ -1945,7 +2002,14 @@ def checks_table(quest_root: Path | str) -> str:
         return (f" (at {_plural(str(n), 'setting')}, the farthest shown)" if n and got == n else
                 f" (at {got} of its {_plural(str(n), 'setting')})" if n else "")
 
-    lines = [f"| {cell(str(j['name']) + at(j))} | {_table_number(j.get('value'))} | {_table_number(j.get('expected'))} | "
+    def numbers(j: dict[str, Any]) -> str:
+        """Measured and expected; two that differ by more than the tolerance never read as the same number."""
+        shown = [_table_number(j.get(k)) for k in ("value", "expected")]
+        if shown[0] == shown[1] and j.get("passed_by_engine") is False:
+            shown = [_check_number(j.get(k)) for k in ("value", "expected")]
+        return " | ".join(shown)
+
+    lines = [f"| {cell(str(j['name']) + at(j))} | {numbers(j)} | "
              f"{_table_number(j['limit']) if j.get('limit') is not None else 'exact'} | {outcome(j)} |" for j in judged]
     have = {_known_values._fold(j.get("name")) for j in judged}
     lines += [f"| {cell(str(kv['name']))} | - | {_table_number(kv['value'])} | {_table_number(kv['tolerance'])} | not run |"
@@ -2148,8 +2212,8 @@ def _published_rows(root: Path, judged: list[dict[str, Any]]) -> tuple[list[str]
 
 
 def run_facts_text(quest_root: Path | str, *, fallback_s: Any = None) -> str:
-    """The paragraph ``{{run_facts}}`` stands for, composed from FI's records: how many settings and trials, and the
-    measured run time, each only when FI holds it, the known-answer checks FI judged before the main run
+    """The paragraph ``{{run_facts}}`` stands for, composed from FI's records: how many settings and trials, the
+    measured run time and what one setting took, each only when FI holds it, the known-answer checks FI judged before the main run
     (:func:`checks_sentences`), and FI's check of the study's results at finer numerical settings for the frozen plan
     (core/refinement_check.py ``run_sentence``). ``""`` when it holds none."""
     from . import refinement_check as _refine  # it reads modules that read this one
@@ -2167,6 +2231,8 @@ def run_facts_text(quest_root: Path | str, *, fallback_s: Any = None) -> str:
     wall, least = measured_run_time(root, fallback_s)
     _each, settings, _failed = _trial_counts(root)
     parts += _run_time_sentences(root, wall, least, _run_facts.reader_run(root), settings)
+    if per_setting := _setting_time_sentence(root):
+        parts.append(per_setting)
     if parts:
         # A search for the best design: its account is in FI's section of the paper (core/best_design_report.py), named
         # here once, never written twice; nothing when the section carries no account.

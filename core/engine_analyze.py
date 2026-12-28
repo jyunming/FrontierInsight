@@ -801,7 +801,7 @@ class AnalyzeStageMixin:
                 retrieval_on=self.config.knowledge.enabled,
             ))
             if ruled is None and gate_off:
-                return {}
+                return self._what_rests_taken_out(state)
             if ruled is not None:
                 parsed, decided_by = ruled, "rule"
             else:
@@ -945,7 +945,7 @@ class AnalyzeStageMixin:
             "evidence_assessment": assessment,
             "research_protocol": protocol.model_dump(),
         }
-        patch.update(self._figures_after_taken_out(state))
+        patch.update(self._what_rests_taken_out(state))
         if rewrite_code:
             # The design stays as it is (no design iteration is spent); the new code gets its own repairs.
             patch.update(_FRESH_SCRIPT)
@@ -969,6 +969,18 @@ class AnalyzeStageMixin:
             patch["iteration"] = int(state.get("iteration", 0) or 0) + 1
             patch["evidence_no_result_retries"] = int(state.get("evidence_no_result_retries") or 0) + 1
         return patch
+
+    def _what_rests_taken_out(self, state: QuestState) -> QuestState:
+        """The gate's last step, on every way out of it: what is worked out from a result FI left out is left out with it
+        (:meth:`core.result_checks.ResultChecksMixin._leave_out_what_rests`), and the state loses the figures taken out."""
+        from . import result_checks as _result_checks
+
+        try:
+            if _result_checks.left_out_by_record(self.quest_root):
+                self._leave_out_what_rests(self._shown_fault_reach([], state), state.get("result_json"))
+        except Exception as exc:  # noqa: BLE001 - what the checks left out themselves stands in the record
+            self._log.warning("[evidence_gate] FI could not work out what rests on the results it left out (%r)", exc)
+        return self._figures_after_taken_out(state)
 
     def _figures_after_taken_out(self, state: QuestState) -> QuestState:
         """The state's ``figures`` and ``figure_records`` without the figures FI took out at the gate (the record is
@@ -1929,11 +1941,6 @@ class AnalyzeStageMixin:
             rc["removed_quantities"] = sorted({*(str(k) for k in rc.get("removed_quantities") or []), *out_keys})
             rc["removed_values"] = {**(rc.get("removed_values") or {}),
                                     **_result_checks._values_left_out(result, out_keys, self._derived_record())}
-            drawn = [f for f in (reach.figures_drawing([], sorted(out_keys)) if reach is not None else [])
-                     if f not in (rc.get("removed_figures") or [])]
-            if drawn:
-                self._drop_figures(drawn, {f: _result_checks.SHOWN_FAULT_FIGURE_WHY for f in drawn})
-                rc["removed_figures"] = sorted({*(rc.get("removed_figures") or []), *drawn})
             paragraphs = [p for p in str(rc.get("say") or "").split("\n\n") if p.strip()]
             for c in unmeasured:
                 if not ({str(k) for k in c.get("keys") or []} & out_keys):
@@ -1983,16 +1990,6 @@ class AnalyzeStageMixin:
                     f"Say plainly, in the discussion, that `{c['quantity']}` is left out of this paper because FI could not decide "
                     "whether the code computes it as the plan defines it.")
             rc["say"] = "\n\n".join(paragraphs)
-            try:
-                names = _code_review.headline_names(state.get("design") if isinstance(state, dict) else None, self._protocol_block(state))
-                reach = self._shown_fault_reach(names, state)
-                drawn = [f for f in (reach.figures_drawing([], sorted(keys)) if reach is not None else [])
-                         if f not in (rc.get("removed_figures") or [])]
-                if drawn:
-                    self._drop_figures(drawn, {f: _result_checks.SHOWN_FAULT_FIGURE_WHY for f in drawn})
-                    rc["removed_figures"] = sorted({*(rc.get("removed_figures") or []), *drawn})
-            except Exception:  # noqa: BLE001 - the figures are an extra source
-                pass
             path.write_text(json.dumps(rc, indent=1), encoding="utf-8")
             return None
         except Exception as exc:  # noqa: BLE001

@@ -97,6 +97,7 @@ def test_a_figure_drawn_from_a_quantity_a_rerun_moved_is_taken_out(tmp_path, mon
 def test_a_figure_drawn_from_a_quantity_no_rerun_could_measure_is_taken_out(tmp_path, monkeypatch) -> None:
     engine, record = _claimed(tmp_path, monkeypatch, shown=True, verdict=Verdict("could_not", why="docker"), figure=True)
     _measure(engine, record, ["est_a"])
+    engine._what_rests_taken_out({"result_json": RESULT})  # the gate's last step
     rc = _rc(engine.quest_root)
     assert rc["removed_quantities"] == ["cover"] and rc["removed_figures"] == ["fig1_made_up.png"]
     assert not (engine.quest_root / "figures" / "fig1_made_up.png").exists()

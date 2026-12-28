@@ -7,7 +7,7 @@ through ``self``. The shared names come from ``core/engine_base.py``.
 from __future__ import annotations
 
 from .engine_base import (  # noqa: F401
-    Any, AsyncProcessTree, AsyncSqliteSaver, Awaitable, Callable, LLMClient, Path, ProviderUnusable, QuestArtifacts,
+    ASKED_FOR, Any, AsyncProcessTree, AsyncSqliteSaver, Awaitable, Callable, LLMClient, Path, ProviderUnusable, QuestArtifacts,
     QuestState, RepairForAgent, _CALL_ATTEMPTS, _CLUSTER_PROTOCOL, _FIGURE_SUFFIXES, _FI_MEMORY_KINDS,
     _FI_PROVIDER_NAMES, _FRESH_SCRIPT, _IN_EACH_RUN_PROTOCOL, _JOB_NO_SEED_PROTOCOL, _JOB_PROTOCOL,
     _JOB_SEED_PROTOCOL, _LAST_CALL, _ModelAnswerProblem, _NOT_GIVEN, _OUTSIDE_WORK_STEPS, _PIP_FREEZE_TIMEOUT_S,
@@ -868,6 +868,7 @@ class ReviewStageMixin:
         attempt that failed before it answered or gave up (a retry, a provider the fallback chain passed over), then
         the answer or the final failure. Returns the answer and who answered it (this task's LAST_CALL). ``tolerated``:
         a call whose failure the caller leaves out by design (an ensemble member), so a usage limit does not stop the step."""
+        ASKED_FOR.set(self.fi_dir)  # a reply that cannot be read is kept there whole (_keep_unread_reply)
         attempts: list[dict[str, Any]] = []
         token = _CALL_ATTEMPTS.set(attempts)
         _LAST_CALL.set(None)
@@ -1266,6 +1267,7 @@ class ReviewStageMixin:
             )
             return text
 
+        ASKED_FOR.set(self.fi_dir)  # the members run in tasks of their own; their merged answer is read in this one
         messages = [{"role": "user", "content": prompt}]
         unusable: list[str] = []
         unusable_signin: list[str] = []

@@ -1637,6 +1637,7 @@ def _issue_rows(cr: dict[str, Any], root: Path | None = None) -> list[dict[str, 
             "reported_as": [str(k) for k in _list(issue.get("reported_as"))],
             "at_gate": issue.get("at_gate") if isinstance(issue.get("at_gate"), dict) else {},
             "about_plan_text": bool(issue.get("about_plan_text")),
+            "refuted_by": [str(n) for n in _list(issue.get("refuted_by"))],
             "untied_plan_item": [str(n) for n in _list(issue.get("untied_plan_item"))],
             "rerun_unchanged": bool(issue.get("rerun_unchanged")),
             "rerun_moved_checks": bool(issue.get("rerun_moved_checks")),
@@ -1824,7 +1825,9 @@ def _issue_lines(code: dict[str, Any]) -> list[str]:
     lines += ["| id | where | what | changes a result | shown by a failing test | repaired | still open |",
               "| --- | --- | --- | --- | --- | --- | --- |"]
     for row in code["issues"][:40]:
-        if row["demonstrated"] is False:
+        if row.get("refuted_by"):
+            shown = "no: a repair of it broke a known-answer check the code meets, and the model that reads the code judged it not to be a fault"
+        elif row["demonstrated"] is False:
             shown = ("no: the test passed on the code, so it was not repaired" if "passes on the current code" in row["reason"]
                      else "no usable test could be written, so it was not repaired")
         else:
@@ -1838,6 +1841,8 @@ def _issue_lines(code: dict[str, Any]) -> list[str]:
             still = "plan problem: the plan contradicts itself, asked of the plan's model"
             if row.get("not_repaired_shown"):
                 still += "; it was shown by a failing test and is not repaired"
+        elif row["open"] and row.get("refuted_by"):
+            still = "no: judged not to be a fault"
         elif row["open"] and row.get("never_run"):
             still = "yes, but the run never calls this code, so it changes nothing reported; it is kept here, not in the paper"
         elif row["open"] and row.get("at_gate", {}).get("outcome") == "left_out":

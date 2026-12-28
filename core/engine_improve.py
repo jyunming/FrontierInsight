@@ -1447,7 +1447,14 @@ class ImproveStageMixin:
             parts=("oracles", "criteria"), inside={"model": ("equations",)} if equations else {})
         self._direction_refused = []
         try:
-            await self.revise_plan(request, by="engine", scope=scope, note="the plan's checks changed on FI's request")
+            # The writer of the change is told which checks a person ordered, and at which case: a reader's advice to use a
+            # better case moved them, and the paper then said they were met at a case the person never named.
+            if ordered := self._ordered_given():
+                request += ordered + (
+                    "\nThis holds over anything asked above: where a finding asks to replace one of these checks or to change "
+                    "its case, leave the check at its ordered case and write the better one as a further check.")
+            await self.revise_plan(request, by="engine", scope=scope,
+                                   note="the plan's checks changed on FI's request")
         except _ModelAnswerProblem:
             raise
         except Exception as e:  # noqa: BLE001 -- a request that got no usable answer leaves the plan as it was

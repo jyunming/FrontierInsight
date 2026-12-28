@@ -7,6 +7,7 @@ No model is called; the study is made up here (a cup of tea cooling in a room)."
 
 from __future__ import annotations
 
+import asyncio
 import copy
 import json
 from pathlib import Path
@@ -15,8 +16,10 @@ from typing import Any
 
 from string import Template
 
-from core import asked_points, commission, known_values, oracle_review
+from core import asked_points, commission, design_parts, known_values, oracle_review, plan
 from core import paper_facts as pf
+from core.config import Config, ExecutionConfig, KnowledgeConfig, OutputConfig, ProviderConfig
+from core.engine import Engine
 from core.engine_ideas import IdeasStageMixin
 
 SLOPE = {"name": "log slope is minus the rate", "case": "a cup at 90 C in a 20 C room, rate 0.05 per minute",
@@ -187,7 +190,7 @@ def test_the_code_writer_is_told_the_settings_and_never_the_number() -> None:
 def test_the_reviewers_are_shown_the_orders_and_that_a_person_gave_them() -> None:
     engine = SimpleNamespace(_commissioned=lambda: True, _commission_data=lambda: commission_with(SLOPE))
     said = IdeasStageMixin._ordered_given(engine)  # type: ignore[arg-type]
-    assert "A person ordered these checks" in said and "Stronger checks may be added" in said and SLOPE["name"] in said
+    assert "A person ordered these checks" in said and "each stays at that case" in said and SLOPE["name"] in said
     none = SimpleNamespace(_commissioned=lambda: True, _commission_data=lambda: commission_with())
     assert IdeasStageMixin._ordered_given(none) == ""  # type: ignore[arg-type]
     plain = SimpleNamespace(_commissioned=lambda: False)
@@ -196,6 +199,59 @@ def test_the_reviewers_are_shown_the_orders_and_that_a_person_gave_them() -> Non
     shown = prompt.substitute(topic="t", model="{}", oracles="[]", ordered=said.strip())
     assert "A person ordered these checks" in shown
     assert oracle_review is not None
+
+
+def test_the_plans_model_is_told_the_ordered_cases_when_it_rewrites_its_checks(tmp_path: Path) -> None:
+    """A reader advised a better case for a check, the plan's model moved an ordered check there, and the paper said the
+    ordered check was met: the request named no check a person had ordered, nor its case."""
+    engine = Engine(Config(
+        topic="tea", title="tea", provider=ProviderConfig(name="openai"), knowledge=KnowledgeConfig(enabled=False),
+        execution=ExecutionConfig(sandbox="venv", timeout_s=60), output=OutputConfig(output_dir=tmp_path / "out")))
+    path = plan.plan_path(engine.quest_root)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("# Plan: t\n", encoding="utf-8")
+    sent: list[str] = []
+
+    async def revise(request: str, **_kw: object) -> None:
+        sent.append(request)
+
+    engine.revise_plan = revise  # type: ignore[method-assign]
+    engine._commissioned = lambda: True  # type: ignore[method-assign]
+    engine._commission_data = lambda: commission_with(ROOM)  # type: ignore[method-assign]
+    asyncio.run(engine._revise_checks_only("Use a clearer case."))
+    assert sent[0].startswith("Use a clearer case.") and "the same cup after 20 hours" in sent[0] and "one more check" in sent[0]
+    assert sent[0].index("Use a clearer case.") < sent[0].index("This holds over anything asked above")
+    engine._commission_data = lambda: commission_with()  # type: ignore[method-assign]
+    asyncio.run(engine._revise_checks_only("Use a clearer case."))
+    assert sent[1] == "Use a clearer case.", "known positive: with no ordered check the request is as it was"
+
+
+def test_the_plans_audit_is_shown_each_point_the_study_must_show() -> None:
+    """The audit read the question and the scope alone, so a number a point asked for and the plan never ran was found
+    missing only in the finished paper."""
+    data = commission_with(success=[{"condition": "the cooling time at 5 and 25 degrees", "verify": "a table"}])
+    said = IdeasStageMixin._points_given(SimpleNamespace(_commissioned=lambda: True, _commission_data=lambda: data))  # type: ignore[arg-type]
+    assert "What the study must show, point by point:\n1. the cooling time at 5 and 25 degrees (checked by: a table)" in said
+    assert IdeasStageMixin._points_given(SimpleNamespace(_commissioned=lambda: False)) == ""  # type: ignore[arg-type]
+    prompt = (Path(__file__).resolve().parent.parent / "agents" / "design_self_critique.md").read_text(encoding="utf-8")
+    assert "**17. A number the study is asked for and the design does not produce**" in prompt and "| asked_number |" in prompt
+    assert Template(prompt).substitute(topic="t", study=said, clarify_block="", draft_design="{}")
+
+
+def test_the_audits_part_for_an_asked_number_leaves_the_plans_own_parts_as_they_were() -> None:
+    """What item 17 of the audit asks for, as the audit writes it: a factor on a numerical setting, in a part of its own."""
+    old = {"grid": {"room": [5, 15, 25], "cup": ["thin", "thick"]}, "metrics": [{"id": "time_min"}]}
+    new_grid = {**old["grid"], "part": ["main", "steps"], "step_factor": [1, 0.5], "check_room": [5, 25]}
+    parts = [{"name": "main", "vary": ["room", "cup"], "hold": {"part": "main", "step_factor": 1}, "not_set": {"check_room": "not used"}},
+             {"name": "half step", "vary": ["check_room", "cup", "step_factor"], "hold": {"part": "steps"}, "not_set": {"room": "check_room"}}]
+    objections = [{"check": "asked_number", "where": "protocol.grid", "changes": [
+        {"path": "protocol.grid", "value": new_grid}, {"path": "protocol.sub_studies", "value": parts}]}]
+    amended, refused, _ = design_parts.amended_from_audit({"protocol": old}, objections)
+    assert not refused and amended["protocol"]["metrics"] == old["metrics"]
+    kept, why, left = plan.audit_scan_division(old, amended["protocol"], "protocol")
+    assert why is None and not left
+    subs, problem = plan._sub_studies(kept["sub_studies"], kept["grid"], {})
+    assert problem is None and [s["vary"] for s in subs] == [["room", "cup"], ["check_room", "cup", "step_factor"]]
 
 
 # ---- 4. the paper ----------------------------------------------------------------------------------------------------

@@ -19,6 +19,7 @@ from .engine_base import (  # noqa: F401
     _source_text,
     _topic_req, asyncio, functools, hashlib, json,
 )
+from . import asked_points as _asked_points
 from . import commission as _commission
 from . import named_works as _named_works
 from . import quest_title as _quest_title
@@ -203,16 +204,29 @@ class IdeasStageMixin:
         return json.dumps(chosen, indent=2) if isinstance(chosen, dict) and chosen else "(none)"
 
     def _ordered_given(self) -> str:
-        """The checks a person ordered, for the reader of the design: a line saying a person ordered them (stronger checks may
-        be added, these stay), then each with its number and case. Empty without a commission or ordered checks."""
+        """The checks a person ordered, for a reader of the design and for the plan's own rewrite of its checks: a line saying
+        a person ordered them (stronger checks may be added, these stay at their case), then each with its number and case.
+        Empty without a commission or ordered checks."""
         if not self._commissioned():  # type: ignore[attr-defined]
             return ""
         orders = _commission.ordered(self._commission_data())  # type: ignore[attr-defined]
         if not orders:
             return ""
-        return ("\n\nA person ordered these checks of the code, and each must pass before any result is reported. Stronger "
-                "checks may be added; these stay, none removed or loosened:\n"
+        return ("\n\nA person ordered these checks of the code, and each must pass before any result is reported. The study "
+                "reports each by its name as judged at the case given here, so each stays at that case, none removed, loosened "
+                "or moved to another one; what the person left open in it may be chosen. A better case, or a stronger check, is "
+                "one more check under a name of its own. Where the study's model as it stands cannot be run at an ordered case, "
+                "the check's `case` also sets what the model needs there (more terms, a finer step):\n"
                 + "\n".join(f"- {kv['name']}: {_commission._given(kv)}, for {kv['case']}" for kv in orders))
+
+    def _points_given(self) -> str:
+        """What the commission says the study must show, point by point, for the reader of the design: it looks for each
+        number a point asks for in the design. It was given the question and the scope alone, and a number the plan's
+        writer had left out was found missing only in the finished paper. Empty without a commission."""
+        if not self._commissioned():  # type: ignore[attr-defined]
+            return ""
+        points = _asked_points.points(self._commission_data())  # type: ignore[attr-defined]
+        return "\n\nWhat the study must show, point by point:\n" + _asked_points.numbered(points) if points else ""
 
     def _commission_block(self, state: QuestState) -> str:
         """What the commission fixes, for the plan's model, with each known value's source by its label ([n])."""
@@ -466,7 +480,8 @@ class IdeasStageMixin:
         review_node = self._review_node("design_review")
         critique_prompt = self._prompts["design_self_critique"].substitute(
             topic=state["topic"],
-            study=self._study_given(state) + self._ordered_given(),
+            study=self._study_given(state) + self._ordered_given()
+            + (self._points_given() if self._runs_code(state) else ""),
             clarify_block=_format_clarify(state),
             draft_design=json.dumps(design, indent=2),
         )

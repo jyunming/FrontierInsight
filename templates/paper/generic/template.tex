@@ -143,7 +143,8 @@ $highlighting-macros$
 % passed by generation/paper.py as pandoc metadata (escaped for LaTeX).
 % No author set keeps the Frontier Insight byline.
 \author{$if(fi-author)$$fi-author$$else$Frontier Insight$endif$$if(fi-affiliation)$\\{\small $fi-affiliation$}$endif$$if(fi-email)$\\{\small $fi-email$}$endif$$if(fi-url)$\\{\small $fi-url$}$endif$}
-\date{$date$}
+% A paper without a date keeps no empty line for one between its authors and its abstract.
+$if(date)$\date{$date$}$else$\predate{\vskip-1em}\postdate{}\date{}$endif$
 
 % PDF metadata: feed the pandoc title variable directly into
 % hyperref so the rendered PDF carries a proper Title field

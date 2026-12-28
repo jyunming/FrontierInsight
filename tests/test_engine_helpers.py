@@ -2587,3 +2587,77 @@ def test_clear_stale_figures_noop_without_figures_dir(tmp_path: Path) -> None:
     eng = _min_engine_for_figs(tmp_path)
     assert not (eng.quest_root / "figures").exists()
     assert eng._clear_stale_figures() == 0
+
+
+def test_a_reply_that_cannot_be_read_is_kept_whole_in_the_study_that_asked(tmp_path, caplog) -> None:
+    """The log holds its first characters only, so the cause of an unread repair could not be found afterwards."""
+    import asyncio
+    import logging
+
+    from tests.test_plan_optimisation import _engine
+
+    bad = '```json\n{"deps": [], "patch_summary": "labels moved"\n' + "x = 1\n" * 400 + "```\n"
+    eng = _engine(tmp_path, [])
+
+    class Client:
+        async def chat(self, messages, **_kw):
+            return bad
+
+    async def client_for(node):
+        return Client(), True
+
+    eng._client, eng._client_for = Client(), client_for
+
+    async def ask() -> None:
+        assert _parse_json_lenient(await eng._chat("fix it", node="execute_reflect"), node="execute_reflect") is None
+
+    with caplog.at_level(logging.WARNING, logger="frontier_insight.engine"):
+        asyncio.run(ask())
+    (kept,) = (eng.fi_dir / "unread_replies").iterdir()
+    assert kept.read_text(encoding="utf-8") == bad
+    assert any(kept.name in r.getMessage() for r in caplog.records)
+
+
+def test_an_unread_reply_goes_to_the_study_of_the_last_call_whichever_way_it_asked(tmp_path) -> None:
+    """Two studies asked in one task, the second by its own message list and by several models at once."""
+    import asyncio
+    from types import SimpleNamespace
+
+    from tests.test_plan_optimisation import _engine
+
+    class Client:
+        last_model, last_usage = "m", None
+
+        async def chat(self, messages, **_kw):
+            return "{not json from " + messages[0]["content"]
+
+    def study(name):
+        (tmp_path / name).mkdir()
+        eng = _engine(tmp_path / name, [])
+
+        async def client_for(node):
+            return Client(), True
+
+        eng._client, eng._client_for = Client(), client_for
+        return eng
+
+    first, second = study("first"), study("second")
+    several = SimpleNamespace(models=["m1", "m2"], merge="synthesize", judge_model="m1", max_concurrent=2, timeout_s=30)
+
+    def kept(eng):
+        folder = eng.fi_dir / "unread_replies"
+        return sorted(p.name.rsplit("_", 1)[0] for p in folder.iterdir()) if folder.exists() else []
+
+    async def ask() -> None:
+        _parse_json_lenient(await first._chat("first", node="a"), node="a")
+        _parse_json_lenient(await second._chat_messages([{"role": "user", "content": "second"}], node="b"), node="b")
+        _parse_json_lenient(await first._chat("first again", node="a2"), node="a2")
+
+        async def merged(*_a):
+            return "{not json merged"
+
+        second._merged_ensemble = merged
+        _parse_json_lenient(await second._ensemble_chat("second", node="c", ensemble_cfg=several), node="c")
+
+    asyncio.run(ask())
+    assert kept(first) == ["a", "a2"] and kept(second) == ["b", "c"]

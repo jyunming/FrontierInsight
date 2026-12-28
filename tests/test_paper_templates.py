@@ -355,6 +355,30 @@ def test_nature_mi_paper_compiles_with_pdflatex(tmp_path: Path, monkeypatch) -> 
     assert pdf is not None and pdf.exists()
 
 
+@pytest.mark.parametrize("fmt", ["article", "generic", "iclr", "ieee_access", "nature_mi"])
+def test_a_paper_without_a_date_keeps_no_room_for_one(tmp_path: Path, fmt: str) -> None:
+    """The empty line for the date left about 2.5 cm between the authors and the abstract."""
+    import shutil
+
+    from core.config import Config
+    from generation._pandoc import find_pandoc
+    from generation.paper import PaperGenerator
+
+    fitz = pytest.importorskip("fitz")
+    if find_pandoc(REPO_ROOT) is None or not (shutil.which("xelatex") or shutil.which("pdflatex")):
+        pytest.skip("needs pandoc and LaTeX")
+    (tmp_path / "paper.md").write_text("# Cooling Probe\n\n## Abstract\n\nA heat sink cools a chip.\n\n## Introduction\n\nText.\n",
+                                       encoding="utf-8")
+    (tmp_path / "out").mkdir()
+    config = Config.model_validate({"topic": "t", "title": "t", "output": {
+        "kinds": ["paper_md", "paper_pdf"], "output_dir": str(tmp_path / "o"), "paper_format": fmt, "html_pdf_fallback": False}})
+    pdf, skip = PaperGenerator(config)._compile_pdf(tmp_path / "paper.md", tmp_path / "out")
+    assert pdf is not None, skip
+    with fitz.open(pdf) as doc:
+        at = {b[4].strip(): b for b in doc[0].get_text("blocks")}
+    assert 5 < at["Abstract"][1] - at["Frontier Insight"][3] < 45
+
+
 def test_no_template_narrates_the_engine() -> None:
     """A rendered paper/poster must read as a standalone document, never as
     a report on the tool that produced it. Templates have hardcoded engine
