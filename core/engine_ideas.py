@@ -567,7 +567,7 @@ class IdeasStageMixin:
                        "reviewer": reviewer, "writer": writer_model, "same_model": same, "reported": named,
                        "step": review_node}
         self._record_design_critique(iteration, before, design, objections, failure, node=review_node, review=review_info,
-                                     not_applied=not_applied)
+                                     not_applied=not_applied, ends_first=critique.get("ends_first"))
         if not failure and isinstance(objections, list):
             self._keep_audit_open_items(
                 objections, design, reasons=self._audit_reasons(not_applied),
@@ -1005,10 +1005,10 @@ class IdeasStageMixin:
     def _record_design_critique(
         self, iteration: int, before: dict[str, Any], after: dict[str, Any], objections: Any, failure: str,
         *, node: str = "design_self_critique", review: dict[str, Any] | None = None,
-        not_applied: list[dict[str, str]] | None = None,
+        not_applied: list[dict[str, str]] | None = None, ends_first: Any = None,
     ) -> None:
-        """Keep what the methodology audit said and did in ``needs/DESIGN_CRITIQUE.json``, one entry per pass: the
-        objections in full, the design before and after and the keys that changed, and whether the audit ran at all. Until
+        """Keep what the methodology audit said and did in ``needs/DESIGN_CRITIQUE.json``, one entry per pass: what the
+        draft gave for a run that ends before its answer (``ends_first``), the objections in full, the design before and after and the keys that changed, and whether the audit ran at all. Until
         this existed only the number of objections reached the run log, so nobody could tell afterwards what the audit had
         found or changed, and an audit that failed (it is advisory, and fails open) looked the same as one that found
         nothing."""
@@ -1019,6 +1019,7 @@ class IdeasStageMixin:
                 "iteration": iteration,
                 "status": "failed" if failure else "ok",
                 "failure": failure,
+                **({"ends_first": ends_first} if isinstance(ends_first, list) and ends_first else {}),
                 "objections": objections if isinstance(objections, list) else [],
                 **({"review": review} if review else {}),
                 **({"not_applied": not_applied} if not_applied else {}),
