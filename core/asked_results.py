@@ -297,7 +297,7 @@ def pointer(more: str) -> str:
     if not named:
         return ""
     listed = "; ".join(f"{title} (Table{'s' if len(n) > 1 else ''} {', '.join(n)})" for title, n in named.items())
-    return f"The supplement (`{_supplement.SHOWN}`) holds, with every value: {listed}."
+    return f"The supplement (`{_supplement.SHOWN}`) holds {listed}."
 
 
 def number_at(markdown: str, at: int, tables: int = 1) -> int:

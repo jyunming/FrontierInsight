@@ -310,3 +310,38 @@ def test_a_table_of_the_supplement_is_given_to_the_claim_check_once(tmp_path):
     (q / asked_results.MORE_FILE).write_text(asked_results.for_supplement([b]), encoding="utf-8")
     note = results_by_setting.claim_note(q, None)
     assert note.count("First gaps of the yield curve") == 1 and note.count("Second gaps of the yield curve") == 1
+
+
+def test_a_table_at_some_of_the_settings_its_file_has_columns_for_says_which_it_leaves_out(tmp_path):
+    row = {"mixer": "M1", "loss_change_at_20_rpm": "0", "loss_change_at_25_rpm": "10", "loss_change_at_30_rpm": "20",
+           "loss_change_at_35_rpm": "not mixed", "speed_rpm": "7", "loss_at_v1": "3", "loss_at_v2": "4"}
+    sheet = F.Sheet("c.csv", list(row), [row, {**row, "mixer": "M2", "loss_change_at_30_rpm": "5"}])
+    column = lambda c, name: {"column": c, "name": name, "kind": "number"}  # noqa: E731
+    choice = {"sheet": "c.csv", "row": ["mixer"], "caption": "The change of the loss",
+              "columns": [{"column": "mixer", "name": "Mixer", "kind": "label"}, column("loss_change_at_20_rpm", "Loss change at 20 rpm"),
+                          column("loss_at_v1", "Loss at the first place")]}
+    text, why = F.build(choice, [sheet], {}, "")
+    assert not why
+    head = text.splitlines()[0]
+    assert ("The file also has the column Loss change at 20 rpm with 25, 30 and 35 in place of 20, not printed here; "
+            "the numbers there are from 5 to 20 (2 of 6 cells hold none).") in head
+    assert head.count("not printed") == 1  # v1 and v2 are names
+    choice["columns"] += [column(f"loss_change_at_{n}_rpm", f"Loss change at {n} rpm") for n in (25, 30)]
+    choice["columns"].append({"column": "loss_change_at_35_rpm", "name": "Loss change at 35 rpm", "kind": "label"})
+    assert "not printed" not in F.build(choice, [sheet], {}, "")[0]
+
+
+@pytest.mark.parametrize("columns,ids,rows,said", [
+    (["loss_at_-10_C", "loss_at_-20_C"], ["loss_at_-10_C"], [{"loss_at_-20_C": 3}], ["the column A (-10 in the file) with -20 in place of -10", "are all 3"]),
+    (["at_\u221210_C", "at_\u221220_C"], ["at_\u221210_C"], [{}], ["with \u221220 in place of \u221210"]),
+    (["a_1", "a_2", "a_3"], ["a_1"], [{"a_2": 10, "a_3": "missing"}], ["with 2 and 3 in", "are all 10 (1 of 2 cells hold none)"]),
+    (["day 5-10", "day 5-20"], ["day 5-10"], [{}], ["with 20 in place of 10, not printed here"]),
+    (["a_1", "a_2"], ["a_1"], [{"a_2": 1.00001}, {"a_2": 1.00002}], ["from 1.00001 to 1.00002"]),
+    (["a_1", "a_2"], ["a_1"], [{"a_2": 10 ** 400}], ["with 2 in place of 1, not printed here"]),
+    (["at_10_t_20", "at_20_t_20", "at_20_t_30"], ["at_10_t_20", "at_20_t_20"], [{}], ["the column B (20 in the file) with 30 in place of 20"]),
+])
+def test_only_what_the_names_and_the_cells_show_is_said_of_a_column_left_out(columns, ids, rows, said):
+    notes = F.not_printed(F.Sheet("c.csv", columns, rows), rows, ids, ["A", "B"][:len(ids)])
+    assert len(notes) == 1 and all(x in notes[0] for x in said)
+    many = [f"a_{n}" for n in range(1, 30)]
+    assert "28 other numbers, from 2 to 29, in place of 1" in F.not_printed(F.Sheet("c.csv", many, [{}]), [{}], ["a_1"], ["A"])[0]

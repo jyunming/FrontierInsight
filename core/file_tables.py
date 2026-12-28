@@ -45,6 +45,10 @@ _LISTING, _FIRST, _FEW, _SHEET_COLUMNS = 60_000, 3, 12, 60
 KINDS = ("number", "label", "flag")
 _UNITS = {"pct": "%", "percent": "%", "deg": "°"}
 _DIGITS = re.compile(r"(?<![A-Za-z_\d.])\d+(?:\.\d+)?")
+#: A number inside a column's name; a letter before it makes it part of a name (``v2``, ``M1``).
+_IN_NAME = re.compile(r"((?:(?<![^\s_(=])[-\u2212])?(?<![A-Za-z\d.])\d+(?:\.\d+)?)")
+#: The columns a table leaves out are named up to this many.
+_LEFT_NAMED = 12
 _EMPTY = ("", "nan", "none", "null", "n/a", "na")
 
 
@@ -174,7 +178,7 @@ def _text(value: Any) -> str:
 def _number(value: Any) -> float | None:
     try:
         got = float(value) if not isinstance(value, bool) else math.nan
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
     return got if math.isfinite(got) else None
 
@@ -445,12 +449,58 @@ def build(choice: dict[str, Any], found: list[Sheet], protocol: dict[str, Any], 
                 notes.append(f"A second computation of {head} differs by more than 1% in {len(apart)} of {len(pairs)} rows")
     if held:
         notes.append("Only the rows with " + _asked._cell(held_said(rows, held, protocol)))
+    notes += not_printed(sheet, rows, ids, heads)
     if any(_tables.NO_VALUE in column for column in cells):
         notes.append(f"{_tables.NO_VALUE}: the study's files give no value")
     head = f"**Table {_asked.NUMBER}.** {_asked._cell(caption)}." + "".join(f" {n}." for n in notes)
     aligned = "".join("---:|" if c.get("kind") == "number" else "---|" for c in columns)
     return "\n".join([head, "", "| " + " | ".join(heads) + " |", "|" + aligned,
                       *("| " + " | ".join(line) + " |" for line in zip(*cells))]), ""
+
+
+def _one_number_apart(column: str, other: str) -> tuple[str, str] | None:
+    """The one number the names of two columns differ in (``loss_at_20_nm``, ``loss_at_25_nm``); None when they differ in
+    anything else."""
+    a, b = _IN_NAME.split(column), _IN_NAME.split(other)
+    apart = [(x, y) for x, y in zip(a, b) if x != y]
+    if len(a) != len(b) or len(apart) != 1 or not all(_IN_NAME.fullmatch(x) for x in apart[0]):
+        return None
+    return apart[0]
+
+
+def not_printed(sheet: Sheet, rows: list[dict[str, Any]], ids: list[str], heads: list[str]) -> list[str]:
+    """Said under a table that prints some of the columns of its file that are named alike but for one number (one quantity at
+    several settings, mostly): the others and the numbers there, so the printed ones do not read as all of them. Only what
+    the names and the cells show is said, never what the number stands for."""
+    left: dict[tuple[int, str], list[tuple[str, str]]] = {}
+    for other in sheet.columns:
+        if other in ids:
+            continue
+        for n, column in enumerate(ids):
+            if apart := _one_number_apart(column, other):
+                left.setdefault((n, apart[0]), []).append((other, apart[1]))
+                break
+    out: list[str] = []
+    for (n, printed), others in left.items():
+        named = [at for _other, at in others]
+        where = named[0] if len(named) == 1 else ", ".join(named[:-1]) + " and " + named[-1]
+        if len(named) > _LEFT_NAMED:
+            order = sorted(named, key=lambda at: float(at.replace("\u2212", "-")))
+            where = f"{len(named)} other numbers, from {order[0]} to {order[-1]},"
+        cells = [_number(r.get(other)) for other, _at in others for r in rows]
+        values = [v for v in cells if v is not None]
+        span = ""
+        if values:
+            low, high = min(values), max(values)
+            ends = [f"{v:.4g}" for v in (low, high)]
+            if low != high and ends[0] == ends[1]:
+                ends = [repr(low), repr(high)]
+            span = f"; the numbers there are {'all ' + ends[0] if low == high else f'from {ends[0]} to {ends[1]}'}"
+            span += f" ({len(cells) - len(values)} of {len(cells)} cells hold none)" if len(values) < len(cells) else ""
+        # A heading without the number says which one it stands for.
+        head = heads[n] if printed in _IN_NAME.findall(heads[n]) else f"{heads[n]} ({printed} in the file)"
+        out.append(f"The file also has the column {head} with {where} in place of {printed}, not printed here{span}")
+    return out
 
 
 def body(answer: dict[str, Any], have: list[str], found: list[Sheet], protocol: dict[str, Any], words: str) -> list[str]:

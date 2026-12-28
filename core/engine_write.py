@@ -1560,7 +1560,9 @@ class WriteStageMixin:
                 self._log.warning("[write] FI's tables of every setting could not be read for the additions (%s: %s)",
                                   type(e).__name__, str(e)[:200])
                 tables = ""
+            room = max(0, _asked_results.MAX_BODY - _asked_points.tables_in(seen))
             reply = await self._chat(self._prompts["write_add"].substitute(
+                tables_left=("no more table" if not room else "one more table" if room == 1 else f"{room} more tables"),
                 points=listed, missing="\n".join(f"- point {n}: {part}" for n, part in missing),
                 literature_block=_format_lit_from_state(
                     state, audience=self.config.output.audience, mark_thin=True, **self._lit_kwargs(state)),
@@ -1572,8 +1574,7 @@ class WriteStageMixin:
                 none_added("the writer's answer could not be read")
                 return markdown
             start = _SOURCE_LIST_HEADING_RE.search(markdown)
-            text, used, refused = _asked_points.put_in(markdown, start.start() if start else len(markdown), answer[0],
-                                                       max(0, _asked_results.MAX_BODY - _asked_points.tables_in(seen)))
+            text, used, refused = _asked_points.put_in(markdown, start.start() if start else len(markdown), answer[0], room)
             keep(used, answer[1] + [
                 {"point": e.get("point"), "part": "; ".join(p for n, p in missing if str(n) == str(e.get("point"))) or e["add"],
                  "why": f"an addition for it was not put in: {e['why']}"} for e in refused])
