@@ -66,10 +66,41 @@ def test_settings_run_one_after_another_and_the_counts(tmp_path: Path) -> None:
     root = _quest(tmp_path, {"wall_s": 42.0, "trials": 12, "cells": 4, "trial_sum_s": 41.0, "at_once": 1},
                   settings=4, per=3, failed=2)
     text = pf.run_facts_text(root)
-    assert text == "**Run.** The study ran 4 settings, 3 trials in each. 2 trials failed. The run took 42 s."
+    assert text == ("**Run.** The study ran 4 settings, 3 trials in each. 2 trials failed. The run took 42 s. "
+                    "The computation of one setting took 0.3 s (the median of the 3 settings without a failed trial).")
     clean = _quest(tmp_path / "c", {"wall_s": 42.0, "trials": 12, "cells": 4, "trial_sum_s": 41.0, "at_once": 1},
                    settings=4, per=3)
     assert "No trial failed." in pf.run_facts_text(clean)
+
+
+def test_the_paragraph_says_what_one_setting_took(tmp_path: Path) -> None:
+    """A commission asked for the time per setting, FI's ledger held it, and every paper said it was not recorded."""
+    root = _quest(tmp_path, AT_ONCE, settings=5, per=2)
+    rows = []
+    for cell, times in (("gain=0", [0.01, 0.02]), ("gain=1", [1.0, 1.5]), ("gain=2", [4.0, 5.0]), ("gain=3", [9.0, None])):
+        rows.append({"event": "planned", "cell": cell, "trials": 2})
+        rows += [{"event": "trial", "cell": cell, "trial": i, "status": "ok" if t else "failed", "duration_s": t}
+                 for i, t in enumerate(times)]
+    ledger = root / "raw" / "ledger.jsonl"
+
+    def said() -> str:
+        ledger.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
+        return pf.run_facts_text(root)
+
+    # the setting with a failed trial is left out
+    assert said().endswith("The computation of one setting took 2.5 s (the median of the 3 settings without a failed "
+                           "trial; the shortest under 0.1 s, the longest 9 s).")
+    # a setting that was run again counts with its last run, and one whose rows stop short does not count
+    rows += [{"event": "planned", "cell": "gain=2", "trials": 2}]
+    rows += [{"event": "trial", "cell": "gain=2", "trial": i, "status": "ok", "duration_s": 3.0} for i in range(2)]
+    assert "the longest 6 s)." in said()
+    rows.append({"event": "planned", "cell": "gain=1", "trials": 2})
+    assert "of the 2 settings without a failed trial; the shortest under 0.1 s, the longest 6 s)." in said()
+    rows += [{"event": "trial", "cell": "gain=1", "trial": 0, "status": "ok", "duration_s": 1.0},
+             {"event": "trial", "cell": "gain=1", "trial": 1, "status": "ok", "duration_s": -1.0}]
+    assert "of the 2 settings without a failed trial" in said(), "a time that cannot be one is left out"
+    del rows[3:]  # one setting alone: the run's own time says it
+    assert "one setting" not in said()
 
 
 def test_no_record_gives_no_block(tmp_path: Path) -> None:
@@ -275,7 +306,7 @@ def test_the_run_paragraph_states_each_known_answer_check_with_its_measured_numb
     assert "the code was checked against 3 known answers given in the study's plan: 2 met (1 of them on part of their planned " \
            "trials), 1 not met." in text
     assert "filter gain at rest: 0.5 against 0.5 ± 0.001, met" in text
-    assert ("settling time stays under its limit: max(settle_s - 2.5, 0) = 0 against 0 ± 1e-06 (settle_s = 2.41), met on "
+    assert ("settling time stays under its limit: `max(settle_s - 2.5, 0)` = 0 against 0 ± 1e-06 (`settle_s` = 2.41), met on "
             "12 of 40 trials") in text
     assert "noise floor: 0.031 against 0.02 ± 0.005, not met" in text
     assert "gain = 0.5" not in text, "a returned value the measure does not name is not listed"

@@ -1921,6 +1921,7 @@ class CodeStageMixin:
         self._log.info("[design] the design that will run is not the one the methodology audit saw; FI rewrote it "
                        "itself and nothing has run, so the audit may change it once")
         self._mark_design_audit_acted(key)
+        audited = design  # as the audit saw it: what each of its changes is compared with
         amended, objections = await self._audit_design(state, design, adopt=True, writer=writer)
         kept_checks = False
         written: dict[str, Any] | None = None
@@ -1943,7 +1944,7 @@ class CodeStageMixin:
                     "[design] before the experiment ran, a second look at the design found a problem and FI changed "
                     "the design to fix it: %s", str(first)[:160] or "see needs/DESIGN_CRITIQUE.json")
                 design = written
-        self._reconcile_audit_changes(design, amended, objections, written, iteration=int(state.get("iteration", 0) or 0))
+        self._reconcile_audit_changes(audited, amended, objections, written, iteration=int(state.get("iteration", 0) or 0))
         if kept_checks:
             self._log.info("[design] the audit also suggested changing the checks the results are judged by; FI kept "
                            "them as they were")
@@ -1976,6 +1977,13 @@ class CodeStageMixin:
             if p["path"] == "protocol.optimisation" and not isinstance(p["value"], dict):
                 _block, why = _optim.normalize(p["value"])
                 reasons[p["path"]] = (f"the proposal is not a valid search block ({why}); the whole block was kept as it was")
+            part = str(p["path"]).removeprefix("protocol.")
+            if part in ("metrics", "derived"):  # taken in part: the results it adds, not what it changes in the others
+                had, has = ({str(m.get("id")) for m in (now if isinstance(now, list) else []) if isinstance(m, dict)}
+                            for now in (_design_parts.get_part(d, f"protocol.{part}")[1] for d in (before, meant)))
+                if has - had:
+                    reasons[p["path"]] = (f"FI added the results it names that the plan did not have ({', '.join(sorted(has - had))}); "
+                                          "the rest of it is not applied: the results the plan had stay as they were")
         reasons = {k: v for k, v in reasons.items() if v}
         lost: list[dict[str, Any]] = []
         if written is not None and isinstance(amended, dict):
@@ -2003,7 +2011,9 @@ class CodeStageMixin:
     def _keep_what_the_results_are_judged_by(self, before: dict[str, Any], amended: dict[str, Any]) -> tuple[dict[str, Any], bool]:
         """``(design, changed)``: ``amended`` with every protocol key but those in ``_AUDIT_MAY_CHANGE`` put back as it was
         in ``before`` (the checks and their tolerances, thresholds, acceptance rules, metrics, precision target, criteria,
-        model and the rest), and whether the audit tried to change one. The method, the variables and the grid may change."""
+        model and the rest), and whether the audit tried to change one. The method, the variables and the grid may change,
+        and a result the plan does not have (a metric or a derived result with an id of its own) is added: it records one
+        more number, and nothing the study is judged by moves."""
         old = before.get("protocol") if isinstance(before.get("protocol"), dict) else None
         new = amended.get("protocol") if isinstance(amended.get("protocol"), dict) else None
         if old is None and new is None:
@@ -2012,9 +2022,11 @@ class CodeStageMixin:
         merged = {k: v for k, v in old.items() if k not in self._AUDIT_MAY_CHANGE}
         merged.update({k: new[k] for k in new if k in self._AUDIT_MAY_CHANGE})
         merged.update({k: old[k] for k in old if k in self._AUDIT_MAY_CHANGE and k not in new})
+        merged = self._with_added_results(merged, new)
         searched = isinstance(old.get("optimisation"), dict) and isinstance(new.get("optimisation"), dict)
-        changed = any(new.get(k) != old.get(k) for k in {*old, *new}
-                      if k not in self._AUDIT_MAY_CHANGE and not (searched and k == "optimisation"))
+        changed = any(new.get(k) != merged.get(k) for k in {*old, *new}
+                      if k not in self._AUDIT_MAY_CHANGE and not (searched and k == "optimisation")
+                      and not (k == "precision" and new.get(k) == old.get(k)))
         if searched:
             # A search for the best design: the design to beat, the variables and their ranges, the search and the
             # settings it runs at may change; what a design is judged by (the objective's quantity, unit and direction,
@@ -2023,6 +2035,32 @@ class CodeStageMixin:
             merged["optimisation"] = block
             changed = changed or judged_changed
         return {**amended, "protocol": merged}, changed
+
+    @staticmethod
+    def _with_added_results(plan: dict[str, Any], new: dict[str, Any]) -> dict[str, Any]:
+        """``plan`` (a protocol) with each result of ``new`` whose id it has neither as a metric nor as a derived result. A
+        result is added only when the plan reads as well with it as without, so one that clashes with a part of the plan
+        costs itself and not the audit's other changes, and only when the precision target holds what it held: a target
+        that named none, in a plan with one metric, is written with that metric's name, and a target every probability of
+        the plan is held to takes no new one."""
+        for part in ("metrics", "derived"):
+            for m in new.get(part) if isinstance(new.get(part), list) else []:
+                results = [plan.get(key) or [] for key in ("metrics", "derived")]
+                if not isinstance(m, dict) or not m.get("id") or not all(isinstance(r, list) for r in results):
+                    continue
+                if str(m["id"]) in {str(x.get("id")) for r in results for x in r if isinstance(x, dict)}:
+                    continue
+                grown = {**plan, part: [*(plan.get(part) or []), m]}
+                precision, target_on = plan.get("precision"), _precision_target_on(plan)
+                if isinstance(precision, dict):
+                    if target_on and not precision.get("metric"):
+                        grown["precision"] = {**precision, "metric": target_on}
+                    if _precision_target_on(grown) != target_on or (
+                            part == "metrics" and not target_on and m.get("kind") == "proportion"):
+                        continue
+                if _plan.protocol_fault(grown)[1] is None or _plan.protocol_fault(plan)[1] is not None:
+                    plan = grown
+        return plan
 
     def _audit_may_not_change(self, path: str) -> bool:
         """Whether ``path`` names what the results are judged by, which the audit may not change (see ``_AUDIT_MAY_CHANGE``)."""

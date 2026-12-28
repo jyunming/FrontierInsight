@@ -144,10 +144,10 @@ def problem(original: str, new: str) -> str:
     return ""
 
 
-def parse_reply(reply: str) -> dict[str, str]:
+def parse_reply(reply: str, originals: dict[str, str] | None = None) -> dict[str, str]:
     """``{id: repaired sentence}`` from the reply: a JSON array of ``{"id", "replace"}`` (or an object holding it as
-    ``edits``). A sentence the reply leaves out stays as it is. Raises :class:`paper_patch.PatchError` for a reply that is
-    not that."""
+    ``edits``). A sentence the reply leaves out stays as it is. ``originals`` are the sentences it repairs, by id. Raises
+    :class:`paper_patch.PatchError` for a reply that is not that."""
     text = (reply or "").strip()
     if not text:
         raise paper_patch.PatchError("the reply is empty")
@@ -164,5 +164,6 @@ def parse_reply(reply: str) -> dict[str, str]:
             raise paper_patch.PatchError("a repaired sentence has no id")
         replace = item.get("replace")
         if isinstance(replace, str):
-            out[str(item["id"]).strip()] = _refuted._with_latex(replace).strip()
+            ident = str(item["id"]).strip()
+            out[ident] = _refuted._with_latex(replace, (originals or {}).get(ident)).strip()
     return out

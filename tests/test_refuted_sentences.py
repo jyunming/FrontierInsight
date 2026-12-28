@@ -608,3 +608,14 @@ def test_neighbours_are_only_the_prose_of_the_same_paragraph() -> None:
     near = R.neighbours(keyed, end, [place], 2)
     assert [n.text for n in near] == [PARA_UNRELATED, PARA_BEFORE] and [n.id for n in near] == [2, 3]
     assert all(n.beside == [1] and n.claims == [0] for n in near)
+
+
+def test_a_formula_escaped_twice_in_the_reply_is_the_same_formula() -> None:
+    once = r"The rate $\log(K)$ grows over $\Delta t$ at 90 deg."
+    was = {1: "The rate $\\log(K)$ falls."}
+    read = lambda text, originals=was: R.parse_reply(json.dumps([{"id": 1, "replace": text}]), originals)[1]  # noqa: E731
+    assert read(once.replace("\\", "\\\\")) == once and read(once) == once
+    # two backslashes the passage itself has (a line break of a formula, a folder on a server) are its own
+    for own in (r"The value is $a\\b$ now.", r"The files are in \\server\data now."):
+        assert read(own, {1: own.replace(" now", "")}) == own
+    assert read(r"The value is $a\\b$.", None) == r"The value is $a\\b$."  # the passage is not known: left as it came

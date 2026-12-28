@@ -126,6 +126,28 @@ async def test_a_change_held_back_after_the_audit_reported_it_is_kept_open(tmp_p
     assert [x["path"] for x in _items(eng)["applied"]] == ["method"]
 
 
+@pytest.mark.asyncio
+async def test_results_taken_from_a_proposal_that_also_changes_one_are_said_in_the_open_item(tmp_path: Path) -> None:
+    """The proposal was recorded as not applied at all, though the plan that runs had the result it added."""
+    def result(name: str, unit: str = "s") -> dict:
+        return {"id": name, "kind": "mean", "unit": unit, "estimand": f"the mean {name} over the runs"}
+
+    eng = _engine(tmp_path)
+    design, why = plan.normalize_design({**DRAFT, "protocol": {**DRAFT["protocol"], "metrics": [result("period")]}})
+    assert design is not None, why
+    path = plan.plan_path(eng.quest_root)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(plan.render("pendulum period", {}, design, []), encoding="utf-8")
+    plan.record_version(eng.quest_root, path.read_text(encoding="utf-8"), by="engine", note="test")
+    design = plan.parse(path.read_text(encoding="utf-8")).design
+    change = _objection(("protocol.metrics", [result("period", "ms"), result("drift")]))
+    eng._client.chat.side_effect = [json.dumps({"objections_addressed": [change]}), json.dumps({"objections_addressed": []})]
+    runs = await eng._audit_the_design_that_runs({"topic": "t", "iteration": 0}, design)
+    assert [(m["id"], m["unit"]) for m in runs["protocol"]["metrics"]] == [("period", "s"), ("drift", "s")]
+    (item,) = _items(eng)["open"]
+    assert "added the results it names that the plan did not have (drift)" in item["reason"]
+
+
 def test_quality_lists_what_the_audit_proposed_and_the_plan_lacks() -> None:
     q = SimpleNamespace(critique=[], calls=[], receipts={}, drafted_asked={}, design_acted=[],
                         audit_open=[{"path": "protocol.anchor_rule", "origins": [{"objection": "different anchors"}],

@@ -317,3 +317,79 @@ async def test_a_correction_of_the_settings_may_give_the_parts_that_hold_them(tm
     design, not_applied = await eng._ask_the_audit_to_correct_parts(before, amended, design, not_applied, "design_self_critique")
     assert len(asked) == 1 and "give both when one needs the other changed" in asked[0]
     assert not not_applied and design["protocol"]["grid"] == grid and design["protocol"]["sub_studies"] == subs
+
+
+def test_the_second_audit_may_add_a_result_and_may_not_touch_the_ones_there_are(tmp_path: Path) -> None:
+    """A number a point asked for, named by the audit after FI had completed the plan, was refused with "the audit may
+    change how the study is run, not what its results are judged by", though it changed nothing the plan had."""
+    eng = _critique_engine(tmp_path, [])
+    own = [{"id": "flow", "kind": "value"}, {"id": "loss", "kind": "value"}]
+    before = {"method": "m", "protocol": {"grid": {"gap": [1, 2]}, "metrics": own, "oracles": [{"name": "mass"}]}}
+    first = {"id": "fails_first", "kind": "value"}
+    added = {**before, "protocol": {**before["protocol"], "metrics": [*own, first], "derived": [{"id": "worst_gap", "how": "argmax"}]}}
+    got, changed = eng._keep_what_the_results_are_judged_by(before, added)
+    assert got["protocol"] == added["protocol"] and not changed
+    moved = {**before, "protocol": {**before["protocol"], "metrics": [{"id": "flow", "kind": "ratio"}, first], "oracles": []}}
+    got, changed = eng._keep_what_the_results_are_judged_by(before, moved)
+    assert got["protocol"]["metrics"] == [*own, first] and got["protocol"]["oracles"] == [{"name": "mass"}] and changed
+
+
+def _share(name: str) -> dict[str, str]:
+    return {"id": name, "kind": "proportion", "unit": "1", "estimand": f"the share of runs counted as {name}"}
+
+
+def test_a_result_the_audit_adds_leaves_the_precision_target_on_the_metric_it_was_on(tmp_path: Path) -> None:
+    from core.run_estimate import precision_metric
+
+    eng = _critique_engine(tmp_path, [])
+    own, other = _share("share"), _share("late_share")
+    before = {"method": "m", "protocol": {"grid": {"gap": [1, 2]}, "metrics": [own], "precision": {"target_half_width": 0.03}}}
+    got, changed = eng._keep_what_the_results_are_judged_by(
+        before, {**before, "protocol": {**before["protocol"], "metrics": [own, other]}})
+    assert got["protocol"]["metrics"] == [own, other] and not changed
+    assert precision_metric(got["protocol"]) == precision_metric(before["protocol"]) == ("share", "proportion")
+    # a target that names no metric of several holds every share: a new share would be judged by it, a mean would not
+    two = {**before, "protocol": {**before["protocol"], "metrics": [own, _share("early_share")]}}
+    mean = {**_share("delay"), "kind": "mean"}
+    got, _changed = eng._keep_what_the_results_are_judged_by(
+        two, {**two, "protocol": {**two["protocol"], "metrics": [*two["protocol"]["metrics"], other, mean]}})
+    assert [m["id"] for m in got["protocol"]["metrics"]] == ["share", "early_share", "delay"]
+    assert got["protocol"]["precision"] == {"target_half_width": 0.03}
+    # nothing added: the target is written as the plan wrote it
+    same, _changed = eng._keep_what_the_results_are_judged_by(before, before)
+    assert same["protocol"] == before["protocol"]
+
+
+def test_an_added_result_that_clashes_with_the_plan_costs_only_itself(tmp_path: Path) -> None:
+    from core import plan as _plan
+
+    eng = _critique_engine(tmp_path, [])
+    own = _share("share")
+    good = _share("late_share")
+    before = {"method": "m", "protocol": {"grid": {"mode": ["fast", "slow"]}, "metrics": [own]}}
+    assert _plan.protocol_fault(before["protocol"])[1] is None
+    clash = _share("fast")
+    assert _plan.protocol_fault({**before["protocol"], "metrics": [own, clash]})[1] is not None  # the clash is a real one
+    asked = {"grid": {"mode": ["fast", "slow", "idle"]}, "metrics": [own, clash, good],
+             "derived": [{"id": "late_share", "how": "the largest"}]}
+    got, changed = eng._keep_what_the_results_are_judged_by(before, {**before, "protocol": asked})
+    assert got["protocol"]["grid"] == asked["grid"] and got["protocol"]["metrics"] == [own, good] and changed
+    assert "derived" not in got["protocol"] and _plan.protocol_fault(got["protocol"])[1] is None
+
+
+def test_a_proposal_taken_in_part_is_recorded_as_taken_in_part(tmp_path: Path) -> None:
+    from core import audit_open_items as items
+
+    eng = _critique_engine(tmp_path, [])
+    own, new = _share("share"), _share("late_share")
+    before = {"hypothesis": "h", "method": "m", "protocol": {"grid": {"gap": [1, 2]}, "metrics": [own]}}
+    asked = [{**own, "kind": "value"}, new]
+    said = [{"objection": "o", "changes": [{"path": "protocol.metrics", "value": asked}]}]
+    amended, _changed = eng._keep_what_the_results_are_judged_by(before, {**before, "protocol": {**before["protocol"], "metrics": asked}})
+    eng._reconcile_audit_changes(before, amended, said, amended, iteration=0)
+    (item,) = items.read(eng.quest_root)["open"]
+    assert "added the results it names that the plan did not have (late_share)" in item["reason"]
+    # known positive: a proposal that adds nothing is recorded as before
+    only = [{"objection": "o", "changes": [{"path": "protocol.metrics", "value": [{**own, "kind": "value"}]}]}]
+    eng._reconcile_audit_changes(before, before, only, before, iteration=0)
+    assert any("not what its results are judged by" in x["reason"] for x in items.read(eng.quest_root)["open"])

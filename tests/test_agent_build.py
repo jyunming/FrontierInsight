@@ -1067,6 +1067,23 @@ def test_a_failed_run_with_no_error_text_still_says_what_failed(tmp_path: Path, 
     assert "Running the code failed (exit code 3): it printed no error message." in said
 
 
+def test_repairs_before_the_freeze_do_not_take_the_round_of_the_studys_own_run(tmp_path: Path, monkeypatch) -> None:  # noqa: ANN001
+    """Two live studies: a failure before the freeze took round 5 of 5, and the study's own run, an hour or four later,
+    failed with no round left."""
+    agent = _Agent([_write(v) for v in range(1, 9)])
+    eng = _engine(tmp_path, agent=agent)
+    _first_write(eng, agent)
+    failed = {"returncode": 1, "stderr_tail": "ZeroDivisionError", "stdout_tail": ""}
+    reflect = lambda: asyncio.run(eng._reflect_by_agent({"exec_reflect_history": []}, 0, 1, "1", "", failed, {}))  # noqa: E731
+    before = ab.FIX_ROUNDS + ab.AFTER_FREEZE_ROUNDS
+    assert all(reflect().get("exec_patch_pending") for _ in range(before))
+    assert "rounds are used" in reflect()["exec_give_up_reason"], "before the freeze the count stands"
+    monkeypatch.setattr(ab._frozen, "load", lambda _root: {"frozen": True})
+    assert reflect().get("exec_patch_pending") is True
+    assert "round after the freeze is used" in reflect()["exec_give_up_reason"]
+    assert len(agent.prompts) == 1 + before + 1 and ab.after_freeze_rounds(eng.quest_root) == 1
+
+
 def test_a_round_given_to_the_runs_failure_does_not_use_up_a_round_of_fixes_before_the_run(tmp_path: Path,
                                                                                           monkeypatch) -> None:  # noqa: ANN001
     """A live quest stopped saying its 3 rounds of fixes before the run were used, at round 4 of 5: two had been fixes

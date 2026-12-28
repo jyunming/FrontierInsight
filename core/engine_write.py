@@ -8,14 +8,14 @@ from __future__ import annotations
 
 from . import commission as _commission
 from .engine_base import (  # noqa: F401
-    _ANY_HEADING_RE, _REFERENCES_HEADING_LINE_RE, _STATE_TEXT_CHARS,
+    _ANY_HEADING_RE, _REFERENCES_HEADING_LINE_RE, _STATE_TEXT_CHARS, _keep_unread_reply,
     Any, Callable, DEFAULT_PAPER_FORMAT, NON_SCIENTIFIC_PAPER_FORMATS, Path, QuestState,
     paper_format_with_old_venue,
     SCIENTIFIC_PAPER_FORMATS, _CITATION_SOURCE_CHARS, _CLAIM_EVIDENCE_CHARS, _CLAIM_FAULTS_TAKEN_OUT,
     _CODE_REEXECUTES, _ModelAnswerProblem, _NO_SIM_WRITE_NOTE, _PAGE_LIMIT_HIT, _PAPER_PROMPT_CHARS, _REFINE_POINT_RE,
     _REFINE_WHY_RE, _SKILLS_IN_CODE, _SKILL_MOUNTS_FILE, _SOURCE_LIST_HEADING_RE, _SURVEY_WRITE_NOTE, _TEXT_ONLY_HITS,
     _TRIM_ROUNDS, _UNANSWERED_NOTE_HIT, _accepted, _analysis_frame, _apply_title_only_rule, _attempts, _audit_log,
-    _audit_open, _best_report, _cite_labels, _citing_sentences, _claim_choice, _claim_choice_problem,
+    _audit_open, _best_report, _cite_labels, _citing_sentences, _claim_choice, _claim_choice_problem, _claim_code_block,
     _claim_faults_from_sources, _claim_keys, _claim_method_block, _claim_results_block, _claim_source_block,
     _code_project, _code_review, _cs, _disclosure, _discover_skill_names, _equation_tests, _experiment_deps,
     _extension_values, _figure_caption_text, _figure_claims, _figure_facts, _figure_label_findings, _figure_list_for_prompt, _figure_plan, _figures_drawn,
@@ -48,6 +48,7 @@ from . import file_figures as _file_figures
 from . import file_tables as _file_tables
 from . import named_works as _named_works
 from . import quality_pointer as _quality_pointer
+from . import findings_in_paper as _findings_in_paper
 from . import refuted_sentences as _refuted
 from . import quest_title as _quest_title
 from . import supplement as _supplement
@@ -664,8 +665,12 @@ class WriteStageMixin:
                 [*((1 if _asked_results.title_of(t) in answers else 3, t) for t in made), (0, pooled),
                  *((2, t) for t in _file_tables.tables(self.quest_root)), (4, _paper_facts.checks_table(self.quest_root))],
                 _file_tables.for_body(self.quest_root))
+            # what a reader of the code said a table's reader has to know (core/findings_in_paper.py), in its caption
+            notes = _findings_in_paper.load(self.quest_root, state.get("result_json")).get("notes") or {}
             moved = _asked_results.for_supplement(others)
-            text = "\n\n".join(t for t in (_asked_results.joined(body), _asked_results.pointer(moved)) if t)
+            text = _findings_in_paper.with_notes(
+                "\n\n".join(t for t in (_asked_results.joined(body), _asked_results.pointer(moved)) if t), notes)
+            moved = _findings_in_paper.with_notes(moved, notes)
             if others:
                 more.parent.mkdir(parents=True, exist_ok=True)
                 more.write_text(moved + "\n", encoding="utf-8")
@@ -2046,6 +2051,10 @@ class WriteStageMixin:
         before_step = Path(paper_now).read_text(encoding="utf-8") if paper_now and Path(paper_now).is_file() else None
         if out.get("citation_next") == "done":
             await self._repair_named_wording({**state, **out})  # type: ignore[arg-type]
+            if before_step is not None:
+                # the reading below sees the supplement as it goes out, also after a stop between a move and its write
+                self._supplement_always({**state, **out}, Path(paper_now), resolve_page_limit(self.config))  # type: ignore[arg-type]
+            out.update(await self._read_findings_in_paper({**state, **out}))  # type: ignore[arg-type]
         out.update(await self._correct_refuted_sentences({**state, **out}))  # type: ignore[arg-type]
         # The reading of the corrected paper finds sentences the reading before it passed over: those are corrected once
         # too, with those whose first correction could not stand. Two rounds, no more.
@@ -2092,6 +2101,136 @@ class WriteStageMixin:
         if checked is not None:
             self._citation_record_follows(checked, Path(paper_path))
         return out
+
+    # ---- what an open finding about the code means for the paper (core/findings_in_paper.py) ----------------------------
+
+    async def _read_paper_against(self, node: str, prompt: str, what: str, *lists: str) -> dict[str, Any] | None:
+        """The answer of one reading of the finished paper (``what``: against what, for the log; ``lists``: the lists it has to
+        hold); ``None`` when there is none: the paper is already written, and this step only improves it."""
+        def whole(p: dict[str, Any]) -> bool:
+            return all(isinstance(p.get(k), list) for k in lists)
+
+        try:
+            _reply, parsed = await self._chat_json(prompt, node=node, want=lists, usable=whole)
+        except _ModelAnswerProblem:
+            raise
+        except Exception as e:  # noqa: BLE001
+            self._log.warning("[claim_check] the paper could not be read against %s (%s: %s); it stays as it is",
+                              what, type(e).__name__, str(e)[:200])
+            return None
+        return parsed if isinstance(parsed, dict) and whole(parsed) else None
+
+    async def _read_findings_in_paper(self, state: QuestState) -> QuestState:
+        """The finished paper read once against the findings about the study's code that nothing settled: one model call, by
+        the claim check's model, is given the findings, the code and the paper, and says which statements cannot stand and
+        what the results still support. Those in the writer's sentences join the claim check's claims (fault ``wording``,
+        about the study), so the correction that follows corrects them; those in FI's own tables get a sentence in the
+        table's caption. The paper of a commissioned study is read once more, in a call of its own, for the results it gives
+        without what the commission orders to be said with them. No call without such a finding or a commission, or for a
+        paper already read. Best-effort: a call that fails leaves the paper as it is. Returns the claim grounding with the claims added (empty when there are none)."""
+        grounding = state.get("claim_grounding") or {}
+        paper_path = _rerun_from.in_quest(state.get("paper_md"), self.quest_root)
+        if not self.config.engine.claim_grounding or not isinstance(grounding, dict) or grounding.get("status") != "ok" \
+                or not paper_path or not Path(paper_path).is_file():
+            return {}
+        path = Path(paper_path)
+        old = self.fi_dir / _findings_in_paper.RECORD
+        if old.exists() and not _findings_in_paper.load(self.quest_root, state.get("result_json")):
+            # an answer about other results, or about a finding settled since: its notes leave the captions with it
+            old.unlink(missing_ok=True)
+            self._rewrite_fi_blocks(state, "FI wrote the captions of its own tables again", path=path)
+        try:
+            issues = _findings_in_paper.open_ones(self.quest_root)
+            code = _claim_code_block(self.quest_root / "code") if issues else ""
+            raw = path.read_bytes()
+            text = raw.decode("utf-8").replace("\r\n", "\n")
+            words = _commission.words_of(self._commission_data()) if self._commissioned() else ""  # type: ignore[attr-defined]
+            record = _findings_in_paper.load(self.quest_root, state.get("result_json"))
+        except Exception as e:  # noqa: BLE001 -- a record FI cannot read adds nothing; the paper is already written
+            self._log.warning("[claim_check] the open findings about the code or the commission could not be read (%s: %s)",
+                              type(e).__name__, str(e)[:200])
+            return {}
+        issues = issues if code else []
+        if not issues and not words:
+            return {}
+        sha = _cs.paper_hash(_paper_facts.without_unconfirmed(text))
+        # the supplement is read with the paper, so another one is not read yet (``*_after``: with FI's notes in it)
+        seen = _findings_in_paper.supplement_key(self.quest_root) in (record.get("supplement"), record.get("supplement_after"))
+        same = seen and sha in (record.get("paper"), record.get("paper_after"))
+        # ... or as the correction left it: its sentences were corrected already
+        corrected = seen and not same and bool(record) and sha in (self._refuted_record().get("sha_in"), self._refuted_record().get("sha_out"))
+        # the readings of this paper that were made; one that failed, or that an older FI did not make, is made now
+        answers = _findings_in_paper.readings_made(record) if same or corrected else {}
+        claims = [c for c in record.get("claims") or [] if isinstance(c, dict)] if same else []
+        todo = [name for name, wanted in (("findings", issues), ("orders", words)) if wanted and name not in answers]
+        if corrected and not todo:
+            return {}
+        if todo:
+            heading = _SOURCE_LIST_HEADING_RE.search(text)
+            marked, places = _paper_scope.mark(_findings_in_paper.with_supplement(
+                text[:heading.start()] if heading else text, self.quest_root))
+            shown = _paper_values.without_marks(marked)
+            supplement = _findings_in_paper.supplement_key(self.quest_root)
+            noted = record.get("notes") or {}  # an earlier reading's (of another draft, on the same results): its notes stay
+            titles = _findings_in_paper.table_titles(shown, noted)
+        for name in todo:
+            if name == "findings":
+                self._log.info("[claim_check] reading the paper against %d open finding(s) about the code", len(issues))
+                parsed = await self._read_paper_against("claim_check.findings", self._prompts["findings_in_paper"].substitute(
+                    findings=_findings_in_paper.findings_block(issues), code=code, paper=shown), "the open findings about the code", "statements")
+            else:
+                self._log.info("[claim_check] reading the paper for what the commission orders to be said with a result")
+                parsed = await self._read_paper_against("claim_check.orders", self._prompts["orders_in_paper"].substitute(
+                    words=words, paper=shown), "what the commission orders to be said with a result", "orders", "statements")
+            if parsed is None:
+                continue
+            ordered = _findings_in_paper.orders(parsed, words) if name == "orders" else None
+            more, notes, found = _findings_in_paper.read(
+                parsed, places, titles, {str(i["id"]) for i in issues} if ordered is None else set(ordered), ordered)
+            notes = _findings_in_paper.usable_notes(notes, self._untraced_numbers(state), shown)
+            held = record.get("notes") or {}
+            answers, claims = {**answers, name: parsed}, [*claims, *more]
+            told = "found" if ordered is None else "ordered"
+            # kept after each reading, so that the next one's failure or a pause does not lose it
+            record = {**{k: record.get(k) or [] for k in ("found", "ordered")}, told: list(dict.fromkeys([*(record.get(told) or []), *found])),
+                      "paper": sha, "supplement": supplement, "results": _findings_in_paper.results_key(self.quest_root, state.get("result_json")),
+                      "claims": claims, "answer": answers,
+                      "notes": {t: list(dict.fromkeys([*(held.get(t) or []), *(notes.get(t) or [])])) for t in {**held, **notes}}}
+            try:
+                (self.fi_dir / _findings_in_paper.RECORD).write_text(
+                    json.dumps(record, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+            except OSError as e:
+                self._log.warning("[claim_check] what the open findings mean for the paper could not be recorded (%r)", e)
+                return {}
+            self._log.info("[claim_check] %d statement(s) of the paper cannot stand as written (an open finding about the code, "
+                           "or something ordered to be said with the result); %d table(s) or sentence(s) of the supplement carry a note",
+                           len(claims), len(record["notes"]))
+        if not answers:
+            return {}
+        if record.get("notes") and not record.get("paper_after"):
+            changed = self._rewrite_fi_blocks(state, "FI added what a reader has to know to the caption of its own table", path=path)
+            after = _findings_in_paper.supplement_key(self.quest_root)
+            try:
+                if changed or after != record.get("supplement"):
+                    record["supplement_after"] = after
+                    record["paper_after"] = _cs.paper_hash(_paper_facts.without_unconfirmed(path.read_text(encoding="utf-8")))
+                    (self.fi_dir / _findings_in_paper.RECORD).write_text(
+                        json.dumps(record, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+            except OSError as e:
+                self._log.warning("[claim_check] what the open findings mean for the paper could not be recorded (%r)", e)
+        if not claims:
+            return {}
+        # an earlier pass over this same paper may have put some of them in already
+        mine = {(c["finding"], c["evidence"]) for c in claims}
+        every = [*(c for c in grounding.get("claims") or [] if not (isinstance(c, dict) and (c.get("finding"), c.get("evidence")) in mine)), *({**c, "where": _places_as_placeholders(c["where"])} for c in claims)]
+        unsupported = [str(c.get("claim")) for c in every if isinstance(c, dict) and c.get("basis") == "unsupported"]
+        grounding = {**grounding, "claims": every, "total": len(every), "grounded": len(every) - len(unsupported),
+                     "unsupported": unsupported}
+        self._write_claims_ledger(grounding)
+        self._write_receipt("claim_check", "fail", started_at=_receipts.now(), inputs={"paper": path.read_bytes()},
+                            output=grounding, detail=f"{len(unsupported)} of {len(every)} claim(s) in the final draft are "
+                                                     "unsupported")
+        return {"claim_grounding": grounding, "claim_check_failed": ""}  # type: ignore[return-value]
 
     # ---- the sentences the study's own results contradict (core/refuted_sentences.py) ---------------------------------
 
@@ -2212,12 +2351,13 @@ class WriteStageMixin:
                 evidence_block=(tables.strip()[:20000] or "(none)"))
             self._log.info("[claim_check] correcting %d sentence(s) the study's results contradict, in %d place(s)",
                            len(claims), len(places))
+            reply = ""
             try:
                 reply = await self._chat(prompt, node="write.correct")
-                given = _refuted.parse_reply(reply)
+                given = _refuted.parse_reply(reply, {p.id: p.text for p in [*places, *near, *heads]})
             except paper_patch.PatchError as e:
                 self._log.warning("[claim_check] the corrections could not be used (%s); the paper is delivered as it "
-                                  "was", e)
+                                  "was. The reply: %s", e, _keep_unread_reply(reply, "write.correct") or "not kept")
                 return {}
             except Exception as e:  # noqa: BLE001 -- the paper is already written; this step only improves it
                 self._log.warning("[claim_check] the call that corrects the sentences the results contradict failed "
@@ -2383,10 +2523,13 @@ class WriteStageMixin:
             passages_block=_wording.passages_block(
                 [(i, f, keyed[s:e], para) for i, (s, e, para, f) in found.items()]))
         self._log.info("[review] writing again %d sentence(s) the last review named as unreadable", len(found))
+        reply = ""
         try:
-            given = _wording.parse_reply(await self._chat(prompt, node="write.wording"))
+            reply = await self._chat(prompt, node="write.wording")
+            given = _wording.parse_reply(reply, {i: keyed[s:e] for i, (s, e, _para, _fault) in found.items()})
         except paper_patch.PatchError as e:
-            self._log.warning("[review] the repaired sentences could not be used (%s); the paper is delivered as it was", e)
+            self._log.warning("[review] the repaired sentences could not be used (%s); the paper is delivered as it was. "
+                              "The reply: %s", e, _keep_unread_reply(reply, "write.wording") or "not kept")
             return
         except Exception as e:  # noqa: BLE001 -- the paper is already written; this step only improves it
             self._log.warning("[review] the call that writes the unreadable sentences again failed (%s: %s); the paper "
@@ -3850,7 +3993,9 @@ class WriteStageMixin:
         if _supplement.sentences(root):
             parts[_supplement.SENTENCES] = _supplement.sentences_text(root)
         try:
-            _supplement.write(root, limit, {k: _paper_facts.without_marks(v) for k, v in parts.items()})
+            # with what a reader has to know of a table in its caption, and behind a moved sentence that cannot stand
+            notes = _findings_in_paper.load(root, state.get("result_json")).get("notes") or {}
+            _supplement.write(root, limit, {k: _findings_in_paper.with_notes(_paper_facts.without_marks(v), notes) for k, v in parts.items()})
             return True
         except OSError as e:
             self._log.warning("[page_limit] the supplement could not be written (%s)", e)

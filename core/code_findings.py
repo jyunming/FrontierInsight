@@ -523,6 +523,7 @@ def summary(record: dict[str, Any]) -> dict[str, Any]:
         "about_fi": sum(1 for i in issues_of(record).values() if isinstance(i, dict) and i.get("fi_own")),
         "open_result_changing_demonstrated": sum(1 for i in every if shown_not_repaired(i)),
         "open_result_changing_not_shown": sum(1 for i in opened if i.get("changes_result") and not shown_not_repaired(i)
+                                              and not i.get("refuted_by")
                                               and i.get("outcome") not in (FIXED, GONE)),
     }
 

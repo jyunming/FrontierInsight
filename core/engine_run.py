@@ -1813,10 +1813,8 @@ class RunStageMixin:
         gone = sorted({b.quantity for b in breaks if b.leave_out} - set(_result_checks.left_out_by_record(self.quest_root)))
         figures: list[str] = []
         if gone:
-            # the figures that draw it: by FI's record of the analysis, and by its record of each drawing call (an axis too)
             reach = self._shown_fault_reach([], state)
-            figures = sorted({*(reach.figures_drawing(gone, gone) if reach is not None else []),
-                              *_result_checks.figures_on_axis(self.quest_root, gone)})
+            figures = self._figures_that_show(reach, gone, gone, state.get("result_json"))
         self._record_bound_breaks(breaks, state.get("result_json"), figures)
         if not gone:
             return {}

@@ -22,7 +22,7 @@ model again. In agent mode the code is the agent's (:mod:`core.agent_coder`, the
   checks pass it, and a stop says which check did not. A round that changes how the code is laid out (one script or
   two, the function simulate.py gives) goes back to the run step, which sets up again for it (:data:`LAYOUT_CHANGED`);
   the round after the freeze is not taken from the :data:`FIX_ROUNDS` (:func:`fixes_before_the_run`);
-* after the freeze the run's own failure gets :data:`AFTER_FREEZE_ROUNDS` agent round
+* after the freeze the run's own failure gets :data:`AFTER_FREEZE_ROUNDS` agent round, whatever the repairs before it used
   (:meth:`AgentBuildMixin._reflect_by_agent`), then the stop the chat path has; the improve loop does not run.
 
 Report mode is one switch read in one place: ``Engine._chat`` refuses a request that would write or repair code
@@ -1084,6 +1084,10 @@ class AgentBuildMixin:
             self._log.warning("[execute_reflect] %s", why)  # type: ignore[attr-defined]
             return {**spent, "exec_give_up_reason": why}
         coder = await self._code_agent()
+        if frozen and coder.fixes_left() <= 0:
+            # A failure before the freeze (FI timing the scan, the small run) may take the last round of the count. The
+            # study's own run still has its round: without it hours of runs ended on a fault nobody was asked to repair.
+            coder.max_fixes = coder.fixes_made() + AFTER_FREEZE_ROUNDS - after_freeze_rounds(self.quest_root)  # type: ignore[attr-defined]
         feedback = (f"FI ran the code and the run did not give a usable result (exit code {returncode}).\n\n"
                     f"What it printed (end):\n{stdout[-2000:]}\n\nErrors (end):\n"
                     f"{str(exec_result.get('stderr_tail') or '')[-2000:]}")

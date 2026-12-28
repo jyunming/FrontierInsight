@@ -87,8 +87,10 @@ def test_the_checks_a_sentence_only_counts_are_listed_in_a_table_with_their_numb
     assert table[0].startswith("**Table {n}.** Checks of the code") and len(table) == 4 + 4
     assert f"| {DEFLECTION} | 3.62 | 3.6 | 0.1 | met |" in table
     assert r"| mesh symmetry | $4.7\times 10^{-16}$ | 0 | $1\times 10^{-9}$ | met |" in table
-    # every number is in the sentences already: no table
-    assert pf.checks_table(_quest(tmp_path / "b", _replace(_judged(), "mesh symmetry", value=0.4, passed_by_engine=False))) == ""
+    unmet = pf.checks_table(_quest(tmp_path / "b", _replace(_judged(), "mesh symmetry", value=0.4, passed_by_engine=False)))
+    assert "| 0.4 | 0 |" in unmet and "| not met |" in unmet, "one not met does not take the others' numbers out of the paper"
+    near = pf.checks_table(_quest(tmp_path / "n", _replace(_judged(), "mesh symmetry", value=1.00004, expected=1.00003, limit=1e-6, passed_by_engine=False)))
+    assert "| 1.00004 | 1.00003 |" in near, "a miss never reads as the same number twice"
     assert pf.checks_table(_quest(tmp_path / "c", commissioned=False)) == ""
     assert pf.checks_table(tmp_path / "nothing") == ""
 
@@ -126,11 +128,11 @@ def test_a_value_met_on_part_of_its_trials_says_how_many_were_judged_in_time(tmp
     assert "met on 7 of 50" not in out[1]
 
 
-def test_one_other_check_not_met_keeps_every_one_of_them_listed(tmp_path: Path) -> None:
+def test_one_other_check_not_met_is_said_in_full_and_the_met_ones_are_counted(tmp_path: Path) -> None:
     judged = _replace(_judged(), "mesh symmetry", value=0.4, passed_by_engine=False)
     out = pf.checks_sentences(_quest(tmp_path, judged))
     assert out[2].startswith("The other 2 checks: mesh symmetry: 0.4 against 0 ± 1e-09, ") and "not met" in out[2]
-    assert "load-free deflection: 0 against 0 ± 1e-06, met" in out[2]
+    assert out[2].endswith("; the remaining one was met; the table of the checks gives the number of each.")
 
 
 # ---- 5: FI's check against its own computation of the source's construction ------------------------------------------

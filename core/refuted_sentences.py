@@ -29,6 +29,8 @@ MAX_PLACES = 24
 MAX_HEADINGS = 24
 _PLACEHOLDER_RE = re.compile(r"\{\{.*?\}\}")
 _NOT_PROSE = ("|", "#", "![", "```", "~~~", "<!--")
+_TWICE_RE = re.compile(r"(?<!\\)\\{2}[A-Za-z(\[]")
+_ONCE_RE = re.compile(r"(?<!\\)\\[A-Za-z(\[]")
 _BLOCK_ONLY_RE = re.compile(r"\{\{[^{}\s]+\}\}")
 
 
@@ -81,16 +83,17 @@ def plan(keyed: str, end: int, claims: list[dict[str, Any]], same_statement: Cal
     """The places to correct: for each claim, every passage the check stored for it that stands exactly once in ``keyed``
     (the paper in the writer's placeholder form, before ``end`` where the source lists begin), and every other sentence
     that states the same thing (``same_statement``, so the Abstract, Results, Discussion and Conclusion are corrected
-    together). A passage with a citation marker is left out (the citation check reads it); so is anything that is not
+    together). A passage with a citation marker is taken only where the check itself placed the claim (the claim is what the
+    sentence says about this study; its citations stay as they are, :func:`replacement_problem`); left out is anything that is not
     the writer's prose (a heading, a table row, a figure, one of FI's blocks). Places never overlap. ``tried``: passages an
     earlier round was given or wrote; a claim with one of them is left out whole, never asked about twice, unless it also has
     a passage of ``again`` (:func:`failed`: one whose first correction could not stand)."""
     units = [(s, e) for s, e, _b in paper_patch.sentence_units(keyed[:end]) if _prose(keyed[s:e])]
     places: list[Place] = []
 
-    def add(index: int, start: int, stop: int) -> None:
+    def add(index: int, start: int, stop: int, placed: bool = False) -> None:
         text = keyed[start:stop]
-        if not _prose(text) or paper_patch._CITE_RE.search(text):
+        if not _prose(text) or (not placed and paper_patch._CITE_RE.search(text)):
             return
         for p in places:
             if start < p.end and p.start < stop:
@@ -103,7 +106,7 @@ def plan(keyed: str, end: int, claims: list[dict[str, Any]], same_statement: Cal
         for w in claim.get("where") or []:
             passage = " ".join(str(w.get("passage") or "").split()) if isinstance(w, dict) else ""
             if span := _find_once(keyed, end, passage):
-                add(index, *span)
+                add(index, *span, placed=True)
         said = str(claim.get("claim") or "")
         for s, e in units:
             if same_statement(said, keyed[s:e]):
@@ -233,10 +236,10 @@ def passages_block(places: list[Place]) -> str:
     return "\n".join(f"{p.id}. ({whose(p)}) {json.dumps(p.text, ensure_ascii=False)}" for p in places)
 
 
-def parse_reply(reply: str) -> dict[int, str]:
+def parse_reply(reply: str, originals: dict[int, str] | None = None) -> dict[int, str]:
     """``{place id: corrected text}`` from the reply: a JSON array of ``{"id", "replace"}`` (or an object holding it as
-    ``edits``). A passage the reply leaves out stays as it is. Raises :class:`paper_patch.PatchError` for a reply that is
-    not that (a whole paper, prose, JSON of another shape)."""
+    ``edits``). A passage the reply leaves out stays as it is. ``originals`` are the passages it corrects, by id. Raises
+    :class:`paper_patch.PatchError` for a reply that is not that (a whole paper, prose, JSON of another shape)."""
     text = (reply or "").strip()
     if not text:
         raise paper_patch.PatchError("the reply is empty")
@@ -257,14 +260,18 @@ def parse_reply(reply: str) -> dict[int, str]:
             raise paper_patch.PatchError("a correction has no id") from None
         replace = item.get("replace")
         if isinstance(replace, str):
-            out[ident] = _with_latex(replace).strip()
+            out[ident] = _with_latex(replace, (originals or {}).get(ident)).strip()
     return out
 
 
-def _with_latex(text: str) -> str:
+def _with_latex(text: str, original: str | None = None) -> str:
     """``text`` with the LaTeX commands a JSON reply broke by writing one backslash put back: ``\\times`` reads as a tab and
-    ``imes``. A line break inside inline math is one too (``\\nu``): a formula in a sentence never holds a real one."""
+    ``imes``. A line break inside inline math is one too (``\\nu``): a formula in a sentence never holds a real one. When
+    ``original`` (the passage ``text`` stands for) has no doubled backslash and every command of ``text`` came with one, the
+    reply was escaped twice, and each is one again."""
     text = paper_patch._latex_from_json_escapes(text.replace("\r\n", "\n"))
+    if original is not None and "\\\\" not in original and _TWICE_RE.search(text) and not _ONCE_RE.search(text):
+        text = text.replace("\\\\", "\\")
     parts = re.split(r"(?<!\\)(\$)", text)
     inside = False
     for i, part in enumerate(parts):
@@ -277,7 +284,7 @@ def _with_latex(text: str) -> str:
 
 def replacement_problem(original: str, new: str, untraced: Callable[[str], set[str]]) -> str:
     """``""`` when ``new`` may stand for ``original``, else why not, in plain words. A corrected sentence is one passage of
-    words: it keeps FI's keys it had and adds none, cites nothing, types no number FI cannot trace that the original did not
+    words: it keeps FI's keys it had and adds none, cites exactly what the original cites, types no number FI cannot trace that the original did not
     already hold (``untraced``: the numbers of a text FI cannot trace to the plan, the topic or its records), and stays
     one paragraph of about the same length."""
     if not new.strip():
@@ -287,9 +294,13 @@ def replacement_problem(original: str, new: str, untraced: Callable[[str], set[s
     if not set(_PLACEHOLDER_RE.findall(new)) <= set(_PLACEHOLDER_RE.findall(original)):
         return "it adds a value key or placeholder the passage did not have"
     # a list that repeats a number ("block sizes [48, 1, 1]") is data: a citation names each source once
-    marks = [re.findall(r"W?\d+", m.group()) for m in paper_patch._CITE_RE.finditer(new)]
-    if any(len(set(m)) == len(m) for m in marks):
-        return "it adds a citation"
+    def cited(text: str) -> list[str]:
+        marks = [re.findall(r"W?\d+", m.group()) for m in paper_patch._CITE_RE.finditer(text)]
+        return [label for m in marks if len(set(m)) == len(m) for label in m]
+
+    if (now := cited(new)) != (was := cited(original)):
+        return ("it adds a citation" if set(now) - set(was) or len(now) > len(was)
+                else "it drops a citation" if len(now) < len(was) else "it moves a citation")
     if "fi:" in new and "<!--" in new:
         return "it holds one of FI's markers"
     if typed := untraced(new) - untraced(original):

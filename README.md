@@ -39,6 +39,8 @@ The first run asks once to install its own packages into `.venv/` (usually 30-90
 | A signed-in CLI (`claude auth login`, `codex login`) | `claude_cli` / `codex_cli` |
 | Nothing, offline | `ollama` (local, free) |
 
+**A small or local model?** It does not find its own mistakes, so let a stronger one read its plan and code and write the paper. In one measured study the paper graded 76 out of 100 when the stronger model only read, 85 when it also wrote. How to name one for those steps: [docs/PROVIDERS.md](docs/PROVIDERS.md).
+
 If something is missing (a key, a sign-in, a local model), `demo` says what and how to fix it before anything is spent. If a run stops with `paused`, FI is asking for you: read `outputs/<quest_id>/NEXT_STEP.md`, then `python launch.py --resume <quest_id>`. The whole walk-through, step by step: **[docs/first-quest.md](docs/first-quest.md)**. Setup and cost of each provider: [docs/PROVIDERS.md](docs/PROVIDERS.md).
 
 **Your own study.** `fi new` writes two files: `commission.yaml` (what to study: your question, what it covers, the hours and model calls you allow, the values you already know, what counts as success and as failure) and `study.yaml` (the model and where results go). Fill in the commission, check it with `fi check commission.yaml` (no model call; one plain sentence per problem), then run `fi --config study.yaml`. The commission file is described in [docs/USAGE.md](docs/USAGE.md#the-commission-file). `fi` with nothing after it offers the next steps: run the small example, write a commission, open the web app, or check your setup. **Web UI:** `python launch.py --serve`, then open http://127.0.0.1:8765. **VSCode:** install the `vscode-frontier-insight` extension and type `@fi /help`.

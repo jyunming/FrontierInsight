@@ -7,6 +7,7 @@ methods are in ``core/engine_<stage>.py`` and import the names they use from her
 from __future__ import annotations
 
 import ast
+import contextvars
 import copy
 import asyncio
 import fnmatch
@@ -107,6 +108,7 @@ from . import trial_runner as _trial_runner
 from . import goal_coverage
 from . import citation_support as _cs
 from . import figure_facts as _figure_facts
+from . import findings_in_paper as _findings_in_paper
 from . import plot_style as _plot_style
 from . import paper_patch
 from . import paper_sections as _paper_sections
@@ -930,6 +932,7 @@ def _load_prompts() -> dict[str, string.Template]:
         "code_review_repair",               # the code has not crashed: a second model's finding, to be fixed
         "code_finding_test",                # a small test that fails on the current code because of one finding
         "code_finding_dispute",             # a repair breaks an earlier finding's test: which of the two tests states the plan
+        "code_finding_refuted",             # a repair breaks a known answer the code meets: is the finding a fault at all
         "execute_reflect", "analyze",
         "improve",              # one change to the simulation against its checks of correctness
         "improve_speed",        # one change that makes a long study's simulation faster, same numbers
@@ -946,6 +949,8 @@ def _load_prompts() -> dict[str, string.Template]:
         "write_patch",      # a revise for flagged passages: edits, not a new paper
         "write_asked",      # which of the points the commission asks for the first draft leaves out
         "write_add",        # ... and those added to it from the study's record
+        "findings_in_paper",  # which statements of the paper an open finding about the code leaves without support
+        "orders_in_paper",  # which statements of the paper give a result without what the commission orders to be said with it
         "write_correct",    # the sentences the last claim check found contradicted by the results: corrected, once
         "write_wording",    # the sentences the last review named as unreadable: written again, same numbers and citations
         "file_tables",      # the tables the commission asks for whose rows the study's own code wrote to its files
@@ -3362,6 +3367,8 @@ def _claim_method_block(quest_root: Path, state: QuestState) -> str:
     if code:
         parts.append(code)
     parts.extend(_claim_findings_parts(quest_root))
+    if read_in := _findings_in_paper.evidence_part(_findings_in_paper.load(quest_root, state.get("result_json"))):
+        parts.append(read_in)
     try:
         record = json.loads((quest_root / "needs" / "ORACLE_CHECK.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -8305,7 +8312,7 @@ def _parse_json_lenient(
             return found[-1]
         candidate = _strip_outer_fence(text or "").strip()
         if parsed is None and candidate:
-            _log_parse_failure(candidate, node, _log_truncate_chars)
+            _log_parse_failure(candidate, node, _log_truncate_chars, whole=text)
         return parsed
     return _parse_json_lenient_once(text, node=node, _log_truncate_chars=_log_truncate_chars)
 
@@ -8623,17 +8630,44 @@ def _parse_json_lenient_once(
             if chosen is not None:
                 return chosen
             if not _quiet:
-                _log_parse_failure(candidate, node, _log_truncate_chars)
+                _log_parse_failure(candidate, node, _log_truncate_chars, whole=text)
             return None
     # No braces found at all — the model didn't return JSON-ish output.
     # That's just as much a parse failure as the slice-attempt-failed
     # case above, and worth logging at the same WARNING level.
     if not _quiet:
-        _log_parse_failure(candidate, node, _log_truncate_chars)
+        _log_parse_failure(candidate, node, _log_truncate_chars, whole=text)
     return None
 
 
-def _log_parse_failure(text: str, node: str, max_chars: int) -> None:
+#: Where the study that asked the last model call of this task keeps its records (``Engine._recorded_call`` sets it): a reply no
+#: parser can read is kept there whole, since a study's cause for it cannot be found from the first characters alone.
+ASKED_FOR: contextvars.ContextVar[Path | None] = contextvars.ContextVar("fi_asked_for", default=None)
+UNREAD_REPLIES = "unread_replies"
+_MAX_UNREAD = 50  # files of one study
+
+
+def _keep_unread_reply(text: str, node: str) -> str:
+    """Save a reply that could not be read, whole; returns where, or ``""`` when it was not saved. Never raises."""
+    fi_dir = ASKED_FOR.get()
+    if fi_dir is None:
+        return ""
+    try:
+        folder = fi_dir / UNREAD_REPLIES
+        folder.mkdir(parents=True, exist_ok=True)
+        name = re.sub(r"[^A-Za-z0-9._-]+", "_", node or "reply")[:60]
+        digest = hashlib.sha256(text.encode("utf-8", errors="replace")).hexdigest()[:10]
+        path = folder / f"{name}_{digest}.txt"
+        if not path.exists():
+            if sum(1 for _ in folder.iterdir()) >= _MAX_UNREAD:
+                return ""
+            path.write_text(text, encoding="utf-8", errors="replace")
+        return f".fi/{UNREAD_REPLIES}/{path.name}"
+    except OSError:
+        return ""
+
+
+def _log_parse_failure(text: str, node: str, max_chars: int, *, whole: str = "") -> None:
     """Emit one WARNING line when JSON parsing of an LLM response
     definitively fails. Truncated raw text helps a developer compare
     the model's output against the prompt schema without scrolling
@@ -8652,8 +8686,8 @@ def _log_parse_failure(text: str, node: str, max_chars: int) -> None:
     node_tag = f" node={node}" if node else ""
     logging.getLogger("frontier_insight.engine").warning(
         "JSON parse failed in _parse_json_lenient%s; falling back to "
-        "the caller's default. Raw LLM output (%d chars): %r",
-        node_tag, len(text), snippet,
+        "the caller's default. %sRaw LLM output (%d chars): %r",
+        node_tag, f"The whole reply is in {kept}. " if (kept := _keep_unread_reply(whole or text, node)) else "", len(text), snippet,
     )
 
 

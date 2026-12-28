@@ -362,6 +362,13 @@ def _number(rec: Any, metric: str, where: dict[str, Any]) -> tuple[float | None,
     return mean, (high - low) / 2 if low is not None and high is not None else None, ""
 
 
+def _has_number(rec: Any, metric: str) -> bool:
+    """Whether the paper may use a number of ``metric`` at some setting: the record holds one and FI did not leave it out."""
+    from . import paper_values as _values
+
+    return metric in rec.metrics() and metric not in rec.left_out and any(_values._trials([c], metric) for c in rec.at_all([], metric))
+
+
 def _side(rec: Any, metric: str, where: dict[str, Any]) -> str:
     """``at_least`` / ``at_most`` when a trial of ``metric`` at the setting gave the limit the study's code returns for a value
     beyond it (core/capped_values.py): that cell is a bound and is written as one. ``""`` otherwise."""
@@ -782,6 +789,16 @@ def _made(rec: Any, protocol: Any) -> tuple[list[tuple[dict[str, Any], str]], li
     out: list[tuple[dict[str, Any], str]] = []
     seen: set[str] = set()
     for table in declared:
+        # A set of limits is judged only on results the record holds numbers for. One FI left out, or one no trial ever gave,
+        # is not a limit that fails: "none" would then be a verdict on nothing.
+        for rules in table["conditions"]:
+            if lost := [r[0] for r in rules if not _has_number(rec, r[0])]:
+                wrong.append(f"where along {table['columns']} the limits on {', '.join(r[0] for r in rules)} hold: the study's record "
+                             f"holds no number for {', '.join(dict.fromkeys(lost))}, so these limits are not judged")
+        judged = [rules for rules in table["conditions"] if all(_has_number(rec, r[0]) for r in rules)]
+        if table["conditions"] and not judged:
+            continue
+        table = {**table, "conditions": judged}
         if table["from"]:
             of = (f"the table of the {table['from']} {', '.join(table['shows'])} along {table['columns']}" if table["shows"] else
                   f"the table of where along {table['columns']} limits hold" if table["from"] == "ranges" else

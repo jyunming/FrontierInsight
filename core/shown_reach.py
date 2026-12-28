@@ -574,6 +574,9 @@ class Reach:
         self.inputs: dict[str, set[str]] = {str(k): {str(x) for x in (v.get("inputs") or [])} for k, v in items.items()
                                             if isinstance(v, dict)}
         self.raw_inputs = {k: {_norm(x) for x in v} for k, v in self.inputs.items()}  # as the analysis record lists them
+        #: Every name each result's function asked the record for as it ran; absent for a record made before FI kept it.
+        self.asked = {str(k): {_norm(x) for x in v["asked"]} for k, v in items.items()
+                      if isinstance(v, dict) and isinstance(v.get("asked"), list)}
         self.derived_ok = {str(k) for k, v in items.items() if isinstance(v, dict) and (v.get("status") == "ok" or v.get("by_setting"))}
         #: The declared results FI's record of the analysis lists as not worked out (``not_computed``), whatever their status.
         self.not_computed = {str(x.get("id")) for x in derived.get("not_computed") or [] if isinstance(x, dict) and x.get("id")}
@@ -890,6 +893,25 @@ class Reach:
             if any(_norm(d) in gone or (self.raw_inputs.get(d, set()) & gone) for d in drawn):
                 out.append(file)
         return sorted(out)
+
+    def resting_on(self, keys: set[str], result: Any) -> dict[str, list[str]]:
+        """``{result: those of keys it is worked out from}``, directly or through others, for each declared result the run holds a
+        value for and that is not one of ``keys`` (results or printed names). Read from what FI's analysis recorded each
+        result asked for as it ran; from what its function names only for an older record without it."""
+        self.result = result
+        inputs = {_norm(k): self.asked[k] | self.raw_inputs.get(k, set()) if k in self.asked else {_norm(x) for x in v}
+                  for k, v in self.inputs.items()}
+        out: dict[str, list[str]] = {}
+        for key in sorted(keys):
+            reached, grew = {_norm(key)}, True
+            while grew:
+                more = {k for k, ins in inputs.items() if ins & reached} - reached
+                reached |= more
+                grew = bool(more)
+            for i in self.ids:
+                if _norm(i) in reached and _norm(i) not in {_norm(k) for k in keys} and self._valued(i):
+                    out.setdefault(i, []).append(key)
+        return out
 
     def unmoved(self, metrics: list[str], analysis_only: bool = False) -> list[str]:
         """The declared results a rerun that changed ``metrics`` (its own record of the numbers that moved) did not show moved.

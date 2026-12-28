@@ -1304,12 +1304,14 @@ def note_reading(record: dict[str, Any], version_now: str, problems: list[dict[s
     problem again under a new id (a real quest stopped its repairs when the second reading reworded three findings). A
     record without that count compares the open issues that change a result with the reading before."""
     from . import code_findings as _issues
+    from . import finding_repair as _repair
 
     readings = [r for r in record.get("readings") or [] if isinstance(r, dict)]
     n = len(readings) + 1
     if code_dir is not None:
         _issues.index_problems(problems, Path(code_dir))
         _issues.update_issues(record, problems, n, version_now)
+        _repair.reopen_changed(record, Path(code_dir))
         _issues.set_aside_own(record, Path(code_dir), version_now)
         problems[:] = [v for v in problems if not (record.get("issues", {}).get(v.get("fid")) or {}).get("fi_own")]
         total = len(_issues.open_issues(record))
@@ -1403,7 +1405,10 @@ def not_computed(quest_root: Path, code_dir: Path) -> list[dict[str, Any]]:
     record = load(quest_root)
     if not record.get("final") or record.get("version") != version(code_dir):
         return []
-    return [v for v in record.get("problems") or [] if isinstance(v, dict)]
+    from . import code_findings as _issues
+
+    refuted = {fid for fid, i in _issues.issues_of(record).items() if isinstance(i, dict) and i.get("refuted_by")}
+    return [v for v in record.get("problems") or [] if isinstance(v, dict) and v.get("fid") not in refuted]
 
 
 def headline_missing(quest_root: Path, code_dir: Path) -> list[str]:
@@ -2120,7 +2125,8 @@ def still_open(record: dict[str, Any]) -> list[dict[str, Any]]:
     found = record["problems"] if "problems" in record else record.get("read_problems")
     issues = record.get("issues") if isinstance(record.get("issues"), dict) else {}
     return [v for v in (found if isinstance(found, list) else []) if isinstance(v, dict)
-            and (issues.get(v.get("fid")) or {}).get("outcome") not in (_issues.FIXED, _issues.GONE)]
+            and (issues.get(v.get("fid")) or {}).get("outcome") not in (_issues.FIXED, _issues.GONE)
+            and not (issues.get(v.get("fid")) or {}).get("refuted_by")]  # judged not to be a fault (core/finding_repair.py ``_refuted``)
 
 
 def flagged_checks(quest_root: Path, code_dir: Path, names: list[str]) -> dict[str, str]:
