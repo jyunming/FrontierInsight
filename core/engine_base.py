@@ -2122,7 +2122,10 @@ the record. The rules above still hold, with these differences:
   "evaluations": {"search": n, "budget": m, "stopped_because": "..."}, "method": {"used": "..."}, "check": {...}, ...}`. A
   `design` holds the design variables only; the record's `fixed` holds the conditions the best design was found at (the
   compared alternative's too) and its `search_settings` the numerical settings (a setting every run computes all values of
-  is in neither). Draw or work out a design, the baseline beside it too, at these, never at a value typed in for a
+  is in neither). When the plan compares alternatives, `record["compared"]["levels"]` lists one entry for each, and an
+  entry is not shaped like the whole record: `{"level": {<the alternative's settings>}, "best": {...} or null,
+  "baseline": {...}, "evaluations": <a count>, "budget": m, "stopped_because": "..."}`, with no `improvement` and no
+  `check`. Draw or work out a design, the baseline beside it too, at these, never at a value typed in for a
   setting the design does not hold. The file `os.environ["FI_OPTIMISATION"]`
   names holds one JSON object per line; those with `"event": "evaluation"` are the evaluations in order (`n`, `stage`,
   `start`, `design`, `objective`, `constraints`, `feasible`, `status`). FI itself draws the best objective found so far

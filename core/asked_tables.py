@@ -44,8 +44,9 @@ MAX_TABLES, MAX_ROWS, MAX_COLUMNS = 12, 20, 16
 RESULTS = "results"  # the columns are the results
 #: How a condition compares a result with its limit: the sign a table prints, and the comparison itself.
 SIDES = {"at_least": ("≥", operator.ge), "at_most": ("≤", operator.le), "above": (">", operator.gt), "below": ("<", operator.lt)}
-NO_VALUE, NOT_RUN, EMPTY = "n/a", "n/r", "–"
-_NOTES = {NO_VALUE: "the run gave no number", NOT_RUN: "not run"}
+NO_VALUE, NOT_RUN, NO_ERROR, EMPTY = "n/a", "n/r", "n/e", "–"
+_NOTES = {NO_VALUE: "the run gave no number", NOT_RUN: "not run",
+          NO_ERROR: "no run recorded the error of its value, so which one is the largest or smallest is not known"}
 #: How many characters a line of a table holds in the paper's smallest table size, and what each column adds to its text.
 _LINE, _GAP = 130.0, 2.4
 
@@ -407,6 +408,66 @@ def _cells_at(rec: Any, metric: str, where: dict[str, Any]) -> list[dict[str, An
     return found[:1]
 
 
+def _judged(rec: Any, metric: str, where: dict[str, Any]) -> dict[str, Any] | None:
+    """FI's own value of a result the plan declares the largest or smallest of several candidates (core/extremes.py), at one
+    setting; ``None`` for any other result. A mean over the runs of such a result is the value of no candidate, and the table
+    then disagreed with FI's figure of the same result."""
+    from . import paper_values as _values
+
+    cells = _cells_at(rec, metric, where) if metric in rec.extremes() else []
+    return _values.extreme_at(rec, metric, cells[0]["cell"]) if cells else None
+
+
+def _past(entry: dict[str, Any] | None) -> float | None:
+    """The best value confirmed for a candidate other than the picked one, past the picked one's interval."""
+    return next((c["value"] for c in (entry or {}).get("beyond") or []), None)
+
+
+def _beside(entry: dict[str, Any], shown: str, write: Any) -> str:
+    """What stands in brackets after such a value (printed as ``shown``): in how many runs a counted result was so, and the
+    higher (lower) value of another candidate, with the figures it takes to show that it is higher."""
+    from . import paper_values as _values
+
+    said = [f"{entry['n_at_value']} of {entry['n_runs']} runs"] if entry.get("how") == "count" else []
+    if (better := _past(entry)) is not None:
+        def number(text: str) -> float:
+            return float(text.split(" ")[0].replace("−", "-"))
+
+        texts = [write(better), *(_values.sig(better, d).replace("-", "−") for d in range(3, 16))]
+        ahead = [t for t in texts if (number(t) > number(shown) if better > entry["value"] else number(t) < number(shown))]
+        said.append((ahead or texts[-1:])[0])
+    return f" ({'; '.join(said)})" if said else ""
+
+
+def _after_the_sign(entries: list[tuple[str, dict[str, Any]]], shows: list[str], title: Any) -> str:
+    """What a caption says stands after ±: an interval, or for a result without random numbers how far a value can be off.
+    A table that shows results of both kinds (``shows``) names those of the second."""
+    from . import paper_facts as _facts
+
+    interval = f"the half-width of the {_facts.interval_level_percent()}% confidence interval"
+    exact = [m for m in shows if any(e.get("numerical") for name, e in entries if name == m)]
+    if not exact:
+        return f"after ± is {interval}"
+    if len(exact) == len(set(shows)):
+        return "after ± is the numerical error, how far the value can be off"
+    return f"after ± is {interval}, and for {' and '.join(title(m) for m in exact)} the numerical error, how far the value can be off"
+
+
+def _judged_notes(rec: Any, entries: list[tuple[str, dict[str, Any]]]) -> list[str]:
+    """What a caption says of the cells that hold such values: how each was picked, what a bound is, what stands in brackets."""
+    from . import extremes as _rule
+    from . import paper_values as _values
+
+    kinds = " or ".join(sorted({str(e.get("kind") or "largest") for _m, e in entries}))
+    bounds = {b for _m, e in entries if (b := _values.bound_only(rec, e))}
+    past = {str(e.get("kind") or "largest") for _m, e in entries if _past(e) is not None}
+    return ([f"a value is that of the candidate picked as the {kinds} on a separate sample, not a mean over the runs"]
+            if any(_rule.pick_words(e) for _m, e in entries) else []) + [
+        f"{_capped.SIGN[b]} marks a one-sided {round(_rule.LEVEL * 100)}% bound on the {'largest' if b == _capped.AT_LEAST else 'smallest'} "
+        "of several candidates" for b in sorted(bounds)] + [
+        f"in brackets, a {'higher' if k == 'largest' else 'lower'} value measured for another candidate" for k in sorted(past)]
+
+
 def _number(rec: Any, metric: str, where: dict[str, Any]) -> tuple[float | None, float | None, str]:
     """``(the value, the half-width of its interval when it varies between trials, why there is none)`` of a result at one
     setting."""
@@ -416,6 +477,13 @@ def _number(rec: Any, metric: str, where: dict[str, Any]) -> tuple[float | None,
     if not cells:
         ran = rec.at_all([(a, v) for a, v in where.items() if a in rec.axes() and a not in rec.in_run_axes()])
         return None, None, NO_VALUE if ran else NOT_RUN
+    if (own := _judged(rec, metric, where)) is not None:
+        if own.get("how") is None:
+            return None, None, NO_ERROR if own.get("unrecorded") else NO_VALUE
+        if own["how"] != "split":
+            return own["bound"] if _values.bound_only(rec, own) else own["value"], None, ""
+        half = max(own["high"] - own["value"], own["value"] - own["low"])
+        return own["value"], half if half > 1e-12 * abs(own["value"]) else None, ""  # below it, rounding and no spread
     values = _values._trials(cells, metric)
     if not values:
         return None, None, NO_VALUE
@@ -437,7 +505,8 @@ def _has_number(rec: Any, metric: str) -> bool:
 
 def _side(rec: Any, metric: str, where: dict[str, Any]) -> str:
     """``at_least`` / ``at_most`` when a trial of ``metric`` at the setting gave the limit the study's code returns for a value
-    beyond it (core/capped_values.py): that cell is a bound and is written as one. ``""`` otherwise."""
+    beyond it (core/capped_values.py), or FI's own value of a largest or smallest is a bound (:func:`_judged`): that cell is a
+    bound and is written as one. ``""`` otherwise."""
     from . import capped_values as _capped
     from . import paper_values as _values
 
@@ -445,6 +514,8 @@ def _side(rec: Any, metric: str, where: dict[str, Any]) -> str:
         cells = _cells_at(rec, metric, where)
     except _Several:
         return ""
+    if (own := _judged(rec, metric, where)) is not None:  # the value shown is one candidate's: another at the limit says nothing of it
+        return _values.bound_only(rec, own) or (_capped.of_values(rec.protocol, metric, [own["value"]]) if own.get("how") else "")
     return _capped.of_values(rec.protocol, metric, _values._trials(cells, metric)) if cells else ""
 
 
@@ -533,7 +604,7 @@ _COLUMNS = "; the columns are "  # what follows the title of a table of one resu
 def _built(rec: Any, table: dict[str, Any], shows: list[str], protocol: dict[str, Any]) -> str:
     """One table's markdown, its number ``{n}``; ``""`` when the record holds no number for it."""
     from . import asked_results as _asked
-    from . import paper_facts as _facts
+    from . import paper_values as _values
 
     axes, rows, columns = table["axes"], table["rows"], table["columns"]
     combos: list[dict[str, Any]] = [{}]
@@ -542,6 +613,8 @@ def _built(rec: Any, table: dict[str, Any], shows: list[str], protocol: dict[str
     across = shows if columns == RESULTS else axes[columns]
     got: list[tuple[dict[str, Any], list[tuple[float | None, float | None, str, str]]]] = []
     limited: set[tuple[str, str]] = set()  # (result, side) of each cell held at the study's limit
+    own: list[tuple[str, dict[str, Any]]] = []  # the cells of a declared largest or smallest
+    judged: dict[tuple[int, int], dict[str, Any]] = {}  # (row, column) -> the same, for what stands beside the value
     for combo in combos:
         cells = []
         for column in across:
@@ -549,11 +622,15 @@ def _built(rec: Any, table: dict[str, Any], shows: list[str], protocol: dict[str
             of = column if columns == RESULTS else shows[0]
             value, half, why = _number(rec, of, where)
             side = _side(rec, of, where) if value is not None else ""  # a value at the study's own limit is a bound
-            if side:
+            entry = _judged(rec, of, where) if value is not None else None
+            if entry is not None:
+                own.append((of, entry))
+                judged[len(got), len(cells)] = entry
+            if side and not _values.bound_only(rec, entry):
                 limited.add((of, side))
             cells.append((value, None if side else half, EMPTY if why == NO_VALUE and _explained(rec, table["empty"], where) else why, side))
         if any(why != NOT_RUN for _v, _h, why, _s in cells):  # a row the plan's settings cross and the study never ran is none
-            got.append((combo, cells))
+            got.append((combo, cells))  # (a row not kept has no value, so none in `judged`)
     if not any(value is not None for _c, cells in got for value, _h, _w, _s in cells):
         return ""
     groups = [[k] for k in range(len(across))] if columns == RESULTS else [list(range(len(across)))]
@@ -562,8 +639,9 @@ def _built(rec: Any, table: dict[str, Any], shows: list[str], protocol: dict[str
                                                    [c[k][0] for _r, c in got for k in g if c[k][0] is not None and not c[k][1]])]
              for k in g}
     lines = [[*(_asked._cell(_word(protocol, a, combo[a])) for a in rows),
-              *(why if value is None else _capped.table_text(_cell_text(write[k], value, half), side)
-                for k, (value, half, why, side) in enumerate(cells))] for combo, cells in got]
+              *(why if value is None else _capped.table_text(text := _cell_text(write[k], value, half), side)
+                + (_beside(judged[r, k], text, write[k]) if (r, k) in judged else "")
+                for k, (value, half, why, side) in enumerate(cells))] for r, (combo, cells) in enumerate(got)]
     used = {why for _r, cells in got for _v, _h, why, _s in cells if why}
     varied = set(rec.varied())
     held, where_used = _held(rec, table, protocol, [a for a in table["at"] if a in varied
@@ -579,12 +657,13 @@ def _built(rec: Any, table: dict[str, Any], shows: list[str], protocol: dict[str
                           if EMPTY in used else [])
     notes += [f"{mark}: {words}" for mark, words in _NOTES.items() if mark in used]
     if any(half is not None for _r, cells in got for _v, half, _w, _s in cells):
-        notes.append(f"after ± is the half-width of the {_facts.interval_level_percent()}% confidence interval")
+        notes.append(_after_the_sign(own, shows, lambda m: _title(protocol, rec, m)))
         if any(value is not None and half is None and not side for _r, cells in got for value, half, _w, side in cells):
             notes.append(NO_SPREAD)
     limit_note = _capped.caption(protocol, limited, lambda m: _title(protocol, rec, m))
     if limit_note:
         notes.append(limit_note.rstrip("."))
+    notes += _judged_notes(rec, own)
     caption = (f"**Table {_asked.NUMBER}.** {_asked._cell(said)}{f', at {_asked._cell(held)}' if held else ''}."
                + "".join(f" {n[:1].upper()}{n[1:]}." for n in notes))
     left = [_asked._cell(_title(protocol, rec, a)) for a in rows]
@@ -643,6 +722,7 @@ def _extremes(rec: Any, table: dict[str, Any], protocol: dict[str, Any]) -> str:
     ran_at: list[list[Any]] = []
     gaps = False
     limited: set[tuple[str, str]] = set()  # (result, side) of each cell held at the study's limit
+    own: list[tuple[str, dict[str, Any]]] = []  # the values shown of a declared largest or smallest
     for combo in _rows_of(table):
         cells = []
         for metric in shows:
@@ -657,7 +737,9 @@ def _extremes(rec: Any, table: dict[str, Any], protocol: dict[str, Any]) -> str:
             best = pick(f[1] for f in held)
             ties = [f for f in held if _values.sig(f[1], 6) == _values.sig(best, 6)]
             side = next((s for f in ties if (s := _side(rec, metric, {**table["at"], **combo, axis: f[0]}))), "")
-            if side:
+            entries = [e for f in ties if (e := _judged(rec, metric, {**table["at"], **combo, axis: f[0]})) is not None]
+            own += [(metric, {**e, "beyond": []}) for e in entries]
+            if side and not any(_values.bound_only(rec, e) for e in entries):
                 limited.add((metric, side))
             cells.append((best, None if side else max((f[2] for f in ties if f[2]), default=None),
                           _ranges([f[0] for f in ties], ran_at[-1]), side))
@@ -676,15 +758,14 @@ def _extremes(rec: Any, table: dict[str, Any], protocol: dict[str, Any]) -> str:
     notes += (['"p to q": every value sampled from p to q'] if any(isinstance(c, tuple) and " to " in c[2] for _r, cells in got for c in cells) else [])
     notes += _sampled(ran_at, len(table["axes"][axis])) + (["values with no number are left out"] if gaps else [])
     if any(isinstance(c, tuple) and c[1] for _r, cells in got for c in cells):
-        from . import paper_facts as _facts
-
-        notes.append(f"after ± is the half-width of the {_facts.interval_level_percent()}% confidence interval")
+        notes.append(_after_the_sign(own, shows, lambda m: _title(protocol, rec, m)))
         if any(isinstance(c, tuple) and not c[1] and not c[3] for _r, cells in got for c in cells):
             notes.append(NO_SPREAD)
     notes += [f"{mark}: {words}" for mark, words in _NOTES.items() if any(mark == c for _r, cells in got for c in cells)]
     limit_note = _capped.caption(protocol, limited, lambda m: _title(protocol, rec, m))
     if limit_note:
         notes.append(limit_note.rstrip("."))
+    notes += _judged_notes(rec, own)
     name = _asked._cell(_title(protocol, rec, axis))
     caption = (f"**Table {_asked.NUMBER}.** The {table['from']} value along {name}, and every sampled value it is taken at"
                f"{f', at {_asked._cell(held_at)}' if held_at else ''}." + "".join(f" {n[:1].upper()}{n[1:]}." for n in map(_asked._cell, notes)))
@@ -808,7 +889,7 @@ def _from_which(rec: Any, table: dict[str, Any], protocol: dict[str, Any], worse
     if blank:
         notes.append("where a result has no number its limit counts as not met")
     if unsure:
-        notes.append("a value the study held at its own limit (" + ", ".join(_title(protocol, rec, m) for m in sorted(unsure))
+        notes.append("a value known only as a bound (" + ", ".join(_title(protocol, rec, m) for m in sorted(unsure))
                      + ") counts as not meeting a limit the true value could be beyond")
     if names:
         notes.append("in brackets, what fails there: " + ", ".join(f"({k}) {_title(protocol, rec, m)}" for m, k in names.items()))

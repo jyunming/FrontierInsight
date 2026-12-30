@@ -56,6 +56,17 @@ def without_bodiless_abstract(markdown: str) -> str:
     return _join(text, markdown[at:])
 
 
+_FENCED_OR_NOTE = re.compile(r"^[ \t]*(?P<fence>```|~~~).*?^[ \t]*(?P=fence)[^\n]*$|^[ \t]*(?P<note>(?:<!--(?:(?!-->).)*-->[ \t]*)+)(?:\n+|\Z)",
+                             re.MULTILINE | re.DOTALL)
+
+
+def without_notes(markdown: str) -> str:
+    """``markdown`` without the comments a writer left to itself, each on lines of its own ("<!-- placeholder removed -->"):
+    who opens the paper's file reads them. The keywords' hidden form and FI's own markers stay, and code is left as it is."""
+    return _FENCED_OR_NOTE.sub(
+        lambda m: "" if m.group("note") and not _KEPT_COMMENT_RE.search(m.group("note")) else m.group(0), markdown)
+
+
 def _join(head: str, tail: str) -> str:
     """``head`` and ``tail`` with one blank line between them (none at the top of the paper)."""
     head, tail = head.rstrip("\n"), tail.lstrip("\n")

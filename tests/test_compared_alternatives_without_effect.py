@@ -99,7 +99,7 @@ def test_the_record_says_in_plain_words_which_alternatives_were_not_searched() -
             "searched on their own: shape = mug, shape = bowl (their other results at those designs are their own)") in record["says"]
     assert "shape = bowl: not searched on its own" not in record["says"], "named once, not one line each"
     assert "each searched on its own" not in record["says"] and "the winner is" not in record["says"]
-    assert "FI names no best alternative" in record["says"]
+    assert "no best alternative is named" in record["says"]
     assert record["compared"]["levels"][1]["same_as"] == CUP
     lines = osearch.ledger_lines(outcome, block)
     assert json.loads(lines[0])["compared"] == [{"shape": s} for s in SHAPES]

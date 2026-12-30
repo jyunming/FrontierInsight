@@ -591,3 +591,24 @@ def test_guard_the_quality_report_says_nothing_of_runs_that_contradict_nothing(t
         root = _quest_with(tmp_path, check)
         quality_report.write(root)
         assert "contradicted by FI's runs" not in (root / "QUALITY.md").read_text(encoding="utf-8")
+
+
+def test_the_paper_gives_the_best_design_measured_again_and_not_the_value_it_was_picked_on(monkeypatch) -> None:
+    """A referee read the largest of many noisy evaluations, printed in the paper's section, as a result that contradicted the
+    ones measured afresh. The full record keeps it, with how it was picked."""
+    def paper(best: dict, check: dict | None) -> str:
+        monkeypatch.setattr(report, "records", lambda _root: {"best_design": best, "optimum_check": check})
+        return report.section(Path("."), short=True)
+
+    text = paper(_alone(), _checked())
+    assert "at the finest settings | 10 | 10.41 | 0.41 kg" in text and "10.5" not in text, text
+    assert "is not given as a result" in text and "mesh" not in text
+    assert "| at the search's settings | 10 | 10.5 |" in _section(monkeypatch, _alone(), _checked()).replace(" (mesh = 0.5)", "")
+    # Known negatives: with nothing measured again the value stays, with how it was picked; so does one that is no pick.
+    assert "| 10.5 |" in paper(_alone(), None) and "which can sit above its design's own value" in paper(_alone(), None)
+    plain = _plain()
+    del plain["compared"]
+    assert "| 10.5 | 0.5 kg |" in paper(plain, _checked())
+    failed = _checked()
+    failed["baseline"]["objective"]["check"] = [None, None]
+    assert "| at the search's settings | 10 | 10.5 |" in paper(_alone(), failed)  # the baseline's only value stays

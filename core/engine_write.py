@@ -1149,6 +1149,7 @@ class WriteStageMixin:
         markdown = await self._check_figure_sentences(markdown, state)
         markdown = (_mark_preliminary(markdown) if self.config.effective_result_use == "explore"
                     else _without_preliminary(markdown))
+        markdown = _paper_sections.without_notes(markdown)
         markdown = _paper_facts.without_marks_note(markdown)  # the note an older FI put under the title
         if _phased.enabled(self.config):
             markdown = _phased.mark_paper(markdown, _phased.load(self.quest_root))
@@ -4220,6 +4221,11 @@ class WriteStageMixin:
         root = self.quest_root
         moved = _supplement.moved(root)
         parts: dict[str, str] = {_supplement.MORE: _supplement.more_tables(root)}
+        try:
+            parts[_supplement.SEARCH] = _best_report.supplement_text(root, self._search_block(state))
+        except Exception as e:  # noqa: BLE001 -- the same text is in results/best_design.md
+            self._log.warning("[write] the record of the search is left out of the supplement (%s: %s)",
+                              type(e).__name__, str(e)[:200])
         if _supplement.TABLES in moved:
             parts[_supplement.TABLES] = _paper_facts.block_text(root, _supplement.TABLES, full=True)
         if paper is None:

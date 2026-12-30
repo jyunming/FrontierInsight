@@ -748,7 +748,7 @@ def test_the_section_of_a_search_gives_the_number_of_its_table_in_the_supplement
     more = (root / asked_results.MORE_FILE).read_text(encoding="utf-8")
     assert "**Table S1.** The best value found for each alternative that was searched. " in more
     assert "The table of the best value found for each alternative that was searched is Table S1 of the supplement (`paper/supplement.md`)." in paper
-    assert "| widget_yield (kg) | Baseline |" in paper and "| Design variable |" in paper and "| L0 |" not in paper
+    assert "| widget yield (kg) | Baseline |" in paper and "| Design variable |" in paper and "| L0 |" not in paper
     assert "| Decay rate" in _table(paper) and "Design variable" not in _table(paper)
     note = report.write_note(root)
     assert "in its supplement: the best value found for each alternative that was searched." in note and "design variables, with" not in note

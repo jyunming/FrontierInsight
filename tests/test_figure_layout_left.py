@@ -3,6 +3,7 @@ slivers) is measured on the drawn figure, and a finding the run left as drawn go
 from __future__ import annotations
 
 import asyncio
+import json
 from pathlib import Path
 from typing import Any
 
@@ -102,3 +103,44 @@ def test_a_layout_note_the_redraw_could_not_carry_out_is_not_a_readers_request(t
     out, _ = _replot(eng, "raise SystemExit(3)", [note])
     assert out["layout_missed"] == [] and out["layout_not_redrawn"] == []
 
+
+# Two panels with long legends that name different things, too tall to go inside: each goes under its own panel in the paper copy.
+OWN_LEGENDS = (
+    "import os\n"
+    "import matplotlib.pyplot as plt\n"
+    "plt.rcParams['font.sans-serif'] = ['DejaVu Sans']\n"
+    "fig, axes = plt.subplots(1, 2, figsize=(10.4, 4.2), layout='constrained')\n"
+    "for ax, colour in zip(axes, ('C1', 'C5')):\n"
+    "    ax.plot([], [], marker='o', mfc='none', ls='none', color=colour, label='higher, among the runs')\n"
+    "    for k in range(6):\n"
+    "        ax.plot([0.01, 0.05, 0.1], [0.46 + k / 1000, 0.58, 0.66], marker='o', label='Colonies in a dish, K = %d' % k)\n"
+    "    ax.axhline(0.28, ls='--', color='0.3', label='Expected limit for a small dose')\n"
+    "    ax.set(title='form ' + colour, xlabel='Dose level q', ylabel='Growth / (q ln(1/q)) (ratio)', xscale='log')\n"
+    "    ax.legend()\n"
+    "fig.suptitle('Largest growth found, against the dose')\n"
+    # the boxes of the labels and the legends of the paper copy, measured on the very figure FI saves
+    "import functools, json\n"
+    "from matplotlib.backends.backend_agg import FigureCanvasAgg\n"
+    "boxes, show = {}, FigureCanvasAgg.print_png\n"
+    "@functools.wraps(show)\n"
+    "def measured(self, *a, **k):\n"
+    "    out = show(self, *a, **k); f = self.figure; r = self.get_renderer()\n"
+    "    if f.get_size_inches()[0] < 8:\n"
+    "        boxes['b'] = [[ax.xaxis.label.get_text(), ax.yaxis.label.get_text(), ax.xaxis.label.get_window_extent(r).y0,\n"
+    "                       ax.get_legend().get_window_extent(r).y1] for ax in f.axes if ax.get_legend() is not None]\n"
+    "    return out\n"
+    "FigureCanvasAgg.print_png = measured\n"
+    "os.makedirs('figures'); fig.savefig('figures/two.png')\n"
+    "json.dump(boxes['b'], open('boxes.json', 'w'))\n"
+)
+
+
+def test_a_legend_set_under_its_panel_stays_clear_of_the_axis_label_in_the_paper_copy(tmp_path) -> None:
+    """The legend's place was kept as a share of the panel's height: once the canvas was made shorter it was drawn over the
+    axis label, and the label, cut at the foot of the canvas, was set on two lines, which only made it taller."""
+    _layout_records(tmp_path, OWN_LEGENDS)
+    boxes = json.loads((tmp_path / "boxes.json").read_text(encoding="utf-8"))
+    assert len(boxes) == 2, "each legend under its own panel"
+    for xlabel, ylabel, foot, top in boxes:
+        assert xlabel == "Dose level q" and "\n" not in ylabel
+        assert top <= foot, "the legend starts under the axis label"

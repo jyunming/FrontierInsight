@@ -2922,6 +2922,8 @@ class OptimisationRunner:
         self.analysis = Path(analysis)
         self.log = log
         self.failed_script: str | None = None
+        #: The seconds the analysis alone took in the last run (``None``: it did not run): what running it again takes.
+        self.analysis_s: float | None = None
         #: Why the last run was sent back as a simulation that does not use its inputs (core/flat_output.py), or ``None``.
         self.flat: str | None = None
         #: What FI measured of a search that stopped because its objective did not move (the search's fact, with the
@@ -3020,6 +3022,7 @@ class OptimisationRunner:
                                  "put back", Path(cmd[-1]).name if cmd else "a script")
             return result
         started = time.monotonic()
+        self.analysis_s = None
         self.flat = None
         self.flat_objective = None
         self.plain_stop = None
@@ -3207,6 +3210,7 @@ class OptimisationRunner:
             analysis_env.pop(_extremes.ENV, None)
         self._steps.mark(_step_writes.SIMULATION)
         result = await self.executor.execute(cmd, cwd=cwd, timeout_s=timeout_s, env=analysis_env)
+        self.analysis_s = result.duration_s
         self._steps.mark(_step_writes.ANALYSIS)
         # FI's own copy, from memory: a script that also rewrote FI's record of the files cannot make its version stand.
         put_back = self._put_back_rounds()

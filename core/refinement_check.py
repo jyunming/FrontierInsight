@@ -1143,7 +1143,7 @@ def _opening(ran: dict[str, dict[str, Any]]) -> str:
     if len(by) == 1:
         only = next(iter(by))[0]
         return f"Of the study's settings, {only} {'was' if only == 1 else 'were'} run again with finer values of {which}{paired}."
-    each = [f"{c} {'settings ' if i == 0 else ''}for {_names(ns)}" for i, ((c, _part), ns) in enumerate(by.items())]
+    each = [f"{c} {('setting ' if c == 1 else 'settings ') if i == 0 else ''}for {_names(ns)}" for i, ((c, _part), ns) in enumerate(by.items())]
     return "The study's settings were run again with finer values of one numerical setting at a time (" + ", ".join(each) + ")" + paired + "."
 
 

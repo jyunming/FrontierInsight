@@ -1210,6 +1210,12 @@ def _settings_unlike_check(data: dict[str, Any]) -> dict[str, Any]:
             if name in check and (check[name] if isinstance(check[name], list) else [check[name]]) != [value]}
 
 
+def _one_or_count(names: list[str]) -> str:
+    """The one alternative by its settings, several by their number: a caption with the settings of each was half a page long, and
+    the record of the search in the paper's supplement names every one."""
+    return names[0] if len(names) == 1 else "%d of the alternatives" % len(names)
+
+
 def progress_spec(data: dict[str, Any], words: tuple[str, str] | None = None) -> tuple[dict[str, Any], str, str]:
     """``(what to draw of the search's progress, "ok", "")``, or ``({}, status, why)``: the best objective so far of each
     compared alternative against the evaluations of its own search, never one line over several alternatives (its steps would be
@@ -1257,18 +1263,21 @@ def progress_spec(data: dict[str, Any], words: tuple[str, str] | None = None) ->
         notes.append("A thin line is the best so far of one starting point.")
     none = [a["label"] for a in alternatives if not a["line"] and not a["same_as"]]
     if none:
-        notes.append("No design met every limit for: %s." % "; ".join(none))
+        notes.append("No design met every limit for %s." % _one_or_count(none))
     failed = [level_says(json.loads(key)) for key in data["evaluated"] if key and key not in {a["key"] for a in alternatives}]
     if failed:  # every evaluation failed: whether a design meets the limits is not known
-        notes.append("No evaluation gave a result for: %s." % "; ".join(failed))
-    notes += ["%s was not searched on its own (it gave the objective and limits of %s at the designs tried at both), so it is not drawn."
-              % (a["label"], a["same_as"]) for a in alternatives if a["same_as"]]
+        notes.append("No evaluation gave a result for %s." % _one_or_count(failed))
+    same = [a for a in alternatives if a["same_as"]]
+    if len(same) == 1:
+        notes.append("%s is not drawn: it gave the same as %s at the designs tried at both, so it was not searched on its own."
+                     % (same[0]["label"], same[0]["same_as"]))
+    elif same:
+        notes.append("%d alternatives that gave the same as another at the designs tried at both were not searched on their own and are "
+                     "not drawn." % len(same))
     ylabel = "%s, best so far%s" % (label, " (%s)" % unit if unit and not label.endswith(")") else "")
-    unlike = _settings_unlike_check(data)
-    if unlike:  # the plan's label may name another sample or accuracy than a search call uses: the axis says whose values these are
+    if _settings_unlike_check(data):  # the plan's label may name another sample or accuracy than a search call uses: the axis says whose values these are
         ylabel += ", at the search's settings"
-        notes.append("The values are the search's own, measured at %s; the values FI checked at other settings are in the results tables."
-                     % ", ".join("%s = %s" % item for item in unlike.items()))
+        notes.append("The values are the search's own, not those measured again at finer numerical settings.")
     return {"xlabel": "evaluation number" if len(data["evaluated"]) == 1 else "evaluation number of the alternative's search",
             "ylabel": ylabel,
             "panels": [{"title": title, "lines": lines} for title, lines in panels.items()], "note": " ".join(notes)}, "ok", ""

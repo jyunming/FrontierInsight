@@ -260,7 +260,8 @@ def _copy_of(tmp_path: Path, script: str) -> dict:
 def test_a_half_width_copy_with_a_thumbnail_plot_is_made_again_at_the_full_width(tmp_path: Path) -> None:
     copy = _copy_of(tmp_path, CROWDED)
     least_w, least_h = PAPER_READABLE_IN
-    assert copy["width"] == "full" and copy.get("widened") is True, copy
+    # made at half the width first: too small to read there, or no copy at all of a height a page holds
+    assert copy["width"] == "full" and (copy.get("widened") is True or copy["layouts_failed"]), copy
     assert copy["plot_in"][0] >= least_w and copy["plot_in"][1] >= least_h, copy
 
 

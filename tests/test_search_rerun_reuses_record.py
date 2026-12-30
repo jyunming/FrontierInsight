@@ -147,6 +147,35 @@ async def test_a_longer_time_limit_is_sized_again(tmp_path: Path, monkeypatch: p
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("left_s", [300.0, 20.0])
+async def test_a_search_stands_when_the_steps_clock_has_run_on(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, left_s: float) -> None:
+    """In a commission's compute step the limit is the time left of it, so less is left after the search than before it.
+    The record of the search and of its cut stay: sized again to the minutes left, the paper said the whole study was
+    allowed those minutes."""
+    eng, runner, block = await _engine(tmp_path)
+    calls = _count_timings(monkeypatch)
+    left = {"s": 3000.0}
+    monkeypatch.setattr(type(eng), "_time_left_s", lambda self: left["s"])
+    assert await eng._size_the_run({"iteration": 0}, runner, sys.executable, None) is None
+    first = len(calls)
+    cut = run_estimate.read_record(eng.quest_root)["truncated"]
+    assert cut["limit_s"] == 3000.0 < eng.config.execution.timeout_s
+    ran = _search_ran(eng, runner, block)
+    _fresh_runner_fields(runner)
+    left["s"] = left_s
+    assert await eng._size_the_run({"iteration": 1}, runner, sys.executable, None) is None
+    assert len(calls) == first, "the scan was timed again"
+    assert "already ran on this simulation" in _log(eng)
+    assert run_estimate.read_record(eng.quest_root)["truncated"] == ran["cut"] == cut
+    # more time than the search was given (a new step's clock): sized again
+    left["s"] = 3500.0
+    _fresh_runner_fields(runner)
+    assert await eng._size_the_run({"iteration": 1}, runner, sys.executable, None) is None
+    assert len(calls) > first
+
+
+@pytest.mark.asyncio
 async def test_a_first_run_with_no_record_is_sized_as_before(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     eng, runner, block = await _engine(tmp_path)
     calls = _count_timings(monkeypatch)

@@ -5251,19 +5251,24 @@ class RunChecksMixin:
         code and inputs, plan, seed and stops), under the same time limit. Then the run uses that record and only the
         analysis runs again (a repair of the analysis after an eight-hour search ran the whole search again): the scan is
         not timed and the simulation not sped up again (a kept speed-up changes the simulation, so the record would no
-        longer be its search), and the time that search was given (the cut FI recorded for it) is given again. ``False``,
+        longer be its search), and the time that search was given (the cut FI recorded for it) is given again. The cut on
+        record stays the one the search ran under: the paper says the time allowed from it. ``False``,
         and the study is sized as before, on a first run (no record), after any change to the simulation, for a longer
         time limit, or when the cut on record is not that search's."""
         kept_search = getattr(runner, "kept_search", None)
         best = kept_search(env if isinstance(env, dict) else None) if callable(kept_search) else None
         if not isinstance(best, dict):
             return False
-        limit_s = float(self.config.execution.timeout_s)  # type: ignore[attr-defined]
+        # The limit the cut was recorded with is the time that was left then (:meth:`_time_left_s`): where a commission's
+        # clock counts, less is left now, and the search still stands for what it was given. More left than it had is
+        # another limit, and so is a lowered ``execution.timeout_s``.
+        full_s = float(self.config.execution.timeout_s)  # type: ignore[attr-defined]
+        limit_s = self._time_left_s()
         cut = _estimate.read_record(self.quest_root).get("truncated")  # type: ignore[attr-defined]
         cut = cut if isinstance(cut, dict) and cut.get("kind") == "search" else None
         if str((cut or {}).get("run_id") or "") != str(best.get("run_id") or ""):
             return False  # the cut on record is not the one that search ran under
-        if cut is not None and float(cut.get("limit_s") or 0.0) != limit_s:
+        if cut is not None and not limit_s <= float(cut.get("limit_s") or 0.0) <= full_s:
             return False
         reserve = min(max(0.0, float((cut or {}).get("check_reserve_s") or 0.0)), limit_s / 2.0)
         deadline = (cut or {}).get("search_deadline_s")

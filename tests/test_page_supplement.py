@@ -603,3 +603,12 @@ def test_a_reset_that_cannot_write_fis_blocks_keeps_what_they_point_to(tmp_path:
     monkeypatch.setattr(Path, "write_text", real)
     assert sup.table_pointer() in paper.read_text(encoding="utf-8")
     assert sup.read(tmp_path) == held and (tmp_path / sup.FILE).is_file(), "the pointer still has its supplement"
+
+
+def test_a_supplement_is_written_when_the_record_of_a_search_is_all_it_holds(tmp_path):
+    from core import supplement
+
+    assert not supplement.anything(tmp_path)
+    (tmp_path / "results").mkdir()
+    (tmp_path / "results" / "best_design.json").write_text("{}", encoding="utf-8")
+    assert supplement.anything(tmp_path)

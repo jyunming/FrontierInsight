@@ -341,3 +341,37 @@ def test_what_the_paper_copy_changed_stays_out_of_the_records_the_checks_read(tm
     read = _read_figure_records(tmp_path, ["a.png"])
     assert "paper" not in read["a.png"] and read["a.png"]["tick_pt"] == 15.0
     assert "paper" in json.loads((tmp_path / "a.json").read_text(encoding="utf-8"))
+
+
+def test_a_long_legend_above_the_panels_does_not_take_their_height(tmp_path: Path) -> None:
+    """Six panels in two rows, one long legend above and one x label below. The copy kept panels 0.42 in high under the legend;
+    set below instead, the legend lay over the x label, and its old room above stayed empty."""
+    root = _run(tmp_path, (
+        "fig, axes = plt.subplots(2, 3, figsize=(11.1, 6.8), layout='constrained')\n"
+        "for k, ax in enumerate(axes.flat):\n"
+        "    lines = [ax.plot([0, 6000, 12000], [1, 1 + j / 10, 1 + j / 7])[0] for j in range(9)]\n"
+        "    ax.set_title(f'load = {k}')\n"
+        "fig.supxlabel('evaluation number'); fig.supylabel('largest yield found so far')\n"
+        "fig.legend(lines, [f'mixer = M{j}, speed = {j}, step = 0.0{j},\\nguard = on' for j in range(9)],\n"
+        "           loc='outside upper center', ncols=2, frameon=False)\n"
+        "fig.savefig('figures/shared.png')\n"
+    ))
+    paper = _record(root, "shared")["paper"]
+    assert paper["layout"] == [] and paper["plot_in"][1] >= 1.0, paper
+    page = _pdf_text(root / "figures" / "paper" / "shared.pdf")
+    label = next(line for line in page.lines if "evaluation number" in line.text)
+    names = [line for line in page.lines if "speed = " in line.text]
+    titles = [line for line in page.lines if line.text.startswith("load = ")]
+    assert names and titles and min(n.box[1] for n in names) > max(t.box[3] for t in titles) > label.box[3]
+    assert page.height - max(n.box[3] for n in names) < 20  # no room is kept for the legend that was replaced
+
+
+def test_a_map_has_no_grid_lines_over_it_unless_the_script_asks(tmp_path: Path) -> None:
+    root = _run(tmp_path, (
+        "import json\n"
+        "fig, axes = plt.subplots(1, 5)\n"
+        "axes[0].imshow([[1, 2], [3, 4]]); axes[1].pcolormesh([[1, 2], [3, 4]]); axes[2].plot([1, 2])\n"
+        "axes[3].imshow([[1, 2], [3, 4]]); axes[3].grid(True); axes[4].grid(True); axes[4].imshow([[1, 2], [3, 4]])\n"
+        "json.dump([any(line.get_visible() for line in ax.get_ygridlines()) for ax in axes], open('grid.json', 'w'))\n"
+    ))
+    assert json.loads((root / "grid.json").read_text()) == [False, False, True, True, True]
