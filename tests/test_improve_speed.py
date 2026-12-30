@@ -167,7 +167,7 @@ def test_a_number_that_differs_only_at_rounding_level_is_the_same_number_and_a_l
 
 
 @pytest.mark.asyncio
-async def test_a_faster_edit_whose_numbers_differ_only_by_rounding_is_kept_and_says_so(tmp_path: Path) -> None:
+async def test_a_faster_edit_whose_numbers_differ_only_by_rounding_is_kept_and_says_so(tmp_path: Path, fake_clock: None) -> None:
     engine = _engine(tmp_path, rounds=1)
     rounded = "    total = float(np.sum(x * x)) * (1.0 + 1e-8)\n"  # what a reordered sum does to a result, made certain
     out = await _speed(engine, _Model([_edit(LOOP, rounded)]), seconds=10_000.0)
@@ -199,7 +199,7 @@ def test_a_study_is_sped_up_when_fi_expects_it_to_take_ten_minutes_or_more_wheth
 
 
 @pytest.mark.asyncio
-async def test_a_change_that_alters_a_number_is_not_kept_and_one_that_keeps_them_and_is_faster_is_kept(tmp_path: Path) -> None:
+async def test_a_change_that_alters_a_number_is_not_kept_and_one_that_keeps_them_and_is_faster_is_kept(tmp_path: Path, fake_clock: None) -> None:
     engine = _engine(tmp_path)
     model = _Model([_edit(LOOP, CHEAT), _edit(LOOP, FAST)])
     out = await _speed(engine, model, seconds=10_000.0)
@@ -223,7 +223,7 @@ def test_numbers_left_out_are_exactly_the_ones_named_and_another_change_still_co
 
 
 @pytest.mark.asyncio
-async def test_a_number_that_changes_between_two_runs_of_the_same_code_does_not_stop_a_faster_edit_being_kept(tmp_path: Path) -> None:
+async def test_a_number_that_changes_between_two_runs_of_the_same_code_does_not_stop_a_faster_edit_being_kept(tmp_path: Path, fake_clock: None) -> None:
     engine = _engine(tmp_path, source=NOISY)
     out = await _speed(engine, _Model([_edit(LOOP, FAST)]))
     assert out["rounds"][0]["outcome"] == "kept" and out["kept"] is True
@@ -232,7 +232,7 @@ async def test_a_number_that_changes_between_two_runs_of_the_same_code_does_not_
 
 
 @pytest.mark.asyncio
-async def test_an_edit_that_changes_a_real_result_is_not_kept_though_a_varying_number_is_left_out(tmp_path: Path) -> None:
+async def test_an_edit_that_changes_a_real_result_is_not_kept_though_a_varying_number_is_left_out(tmp_path: Path, fake_clock: None) -> None:
     engine = _engine(tmp_path, rounds=1, source=NOISY)
     out = await _speed(engine, _Model([_edit(LOOP, CHEAT)]))
     assert out["kept"] is False and out["rounds"][0]["outcome"] == "not kept"
@@ -615,7 +615,7 @@ async def test_an_answer_that_cannot_be_read_is_kept_with_its_refusal(tmp_path: 
 
 
 @pytest.mark.asyncio
-async def test_an_answer_with_a_first_try_and_a_correction_is_read_as_the_correction(tmp_path: Path) -> None:
+async def test_an_answer_with_a_first_try_and_a_correction_is_read_as_the_correction(tmp_path: Path, fake_clock: None) -> None:
     """A live answer wrote one edit with a placeholder, then "Correction, the exact-text version:" and the edit it meant;
     the two objects were read as one and the answer was refused as "not the JSON object asked for"."""
     engine = _engine(tmp_path)
@@ -721,7 +721,7 @@ async def test_the_rounds_stop_when_a_round_costs_more_time_than_it_saves_on_the
 
 
 @pytest.mark.asyncio
-async def test_a_refused_first_change_is_followed_by_a_second_ask_and_a_kept_second_change_is_kept(tmp_path: Path) -> None:
+async def test_a_refused_first_change_is_followed_by_a_second_ask_and_a_kept_second_change_is_kept(tmp_path: Path, fake_clock: None) -> None:
     """A round that is not kept (here a change whose text is not in the file) does not end the step: FI asks again with the
     reason, and a second change that keeps every number and is faster is kept."""
     engine = _engine(tmp_path, rounds=3)
@@ -907,7 +907,7 @@ async def test_settings_no_sample_could_hold_are_not_timed_at_full_size_first(
 
 
 @pytest.mark.asyncio
-async def test_the_timing_terms_from_before_any_change_are_kept_in_the_speed_record(tmp_path: Path) -> None:
+async def test_the_timing_terms_from_before_any_change_are_kept_in_the_speed_record(tmp_path: Path, fake_clock: None) -> None:
     """The sizing after a kept change writes the cost record again: the speed record keeps the terms as they stood before,
     so what a change saved on each term (a search's designs, the scan) can be told afterwards."""
     engine = _engine(tmp_path, rounds=1)
@@ -992,7 +992,7 @@ def test_a_part_that_changed_within_the_noise_is_counted_as_unchanged():
 
 @pytest.mark.asyncio
 async def test_the_study_after_a_kept_change_is_counted_as_the_sizing_counts_it(
-        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_clock: None) -> None:
     """The record said a scan would now take about 3 h 11 min (one setting after another) while the sizing, 16 at a time
     and as much slower as measured, said half an hour: the time after a kept change is counted the sizing's way."""
     from core import cost_model
