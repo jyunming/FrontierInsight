@@ -870,6 +870,7 @@ def make_app(
     max_concurrent: int = 4,
     vscode_bridge_port: int = 0,
     vscode_bridge_socket: str = "",
+    host: str | None = None,
 ) -> FastAPI:
     """Build the FastAPI app. Pass the on-disk root where quest dirs
     will live; the server scans this for status and writes new quests
@@ -881,8 +882,12 @@ def make_app(
     through the same bridge the dashboard inherits from its parent.
     The socket path is the preferred transport (per-user IPC, no port
     conflict on shared hosts); the port is kept for backward compat
-    with users still passing ``--vscode-bridge-port``."""
+    with users still passing ``--vscode-bridge-port``. ``host`` is the
+    address the server is started on; a request to another name is
+    then refused (web/same_origin.py)."""
     app = FastAPI(title="Frontier Insight", version="1.0")
+    from web.same_origin import SameOriginOnly, own_names
+    app.add_middleware(SameOriginOnly, names=own_names(host) if host is not None else None)
     registry = _QuestRegistry()
     app.state.registry = registry
     app.state.output_root = output_root
@@ -3223,6 +3228,7 @@ async def serve_async(
         max_concurrent=max_concurrent,
         vscode_bridge_port=vscode_bridge_port,
         vscode_bridge_socket=vscode_bridge_socket,
+        host=host,
     )
     config = uvicorn.Config(app, host=host, port=port, log_level="info")
     server = uvicorn.Server(config)
@@ -3247,6 +3253,7 @@ def serve(
         max_concurrent=max_concurrent,
         vscode_bridge_port=vscode_bridge_port,
         vscode_bridge_socket=vscode_bridge_socket,
+        host=host,
     )
     uvicorn.run(app, host=host, port=port, log_level="info")
 

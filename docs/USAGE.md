@@ -320,7 +320,7 @@ This changes the title line of the paper, the `title` in the quest's `config.yam
 | `--critique-provider <name>` | critique | LLM provider; set DIFFERENT from quest's original for max adversarial effect |
 | `--axon-config <yaml>` | ingest, summarize, digest, critique | optional AxonConfig path |
 | `--output-root <dir>` | serve, summarize, digest, critique | quest output dir / scan root |
-| `--host`, `--port` | serve | bind elsewhere than 127.0.0.1:8765 |
+| `--host`, `--port` | serve | bind elsewhere than 127.0.0.1:8765; the page then answers to that name, this machine's own name, `localhost` and any number |
 
 ## The commission file
 
