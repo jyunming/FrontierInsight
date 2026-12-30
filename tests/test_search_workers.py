@@ -376,11 +376,19 @@ def test_a_newer_price_of_a_process_for_each_design_replaces_the_shared_one(tmp_
     assert cm.read(tmp_path).seconds("wall_per_evaluation") is None and cm.read(tmp_path).seconds("search_start") is None
 
 
+@pytest.mark.parametrize("coarse", [False, True])
 @pytest.mark.asyncio
-async def test_the_study_is_priced_at_what_a_design_costs_in_a_process_that_stays_open(tmp_path: Path) -> None:
+async def test_the_study_is_priced_at_what_a_design_costs_in_a_process_that_stays_open(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, coarse: bool) -> None:
+    import time
+    from types import SimpleNamespace
+
     from core import cost_model as cm
     from tests.test_cost_wiring import _engine
 
+    if coarse:  # a clock that moves in steps longer than a design takes (Windows: 16 ms) must not price a design at nothing
+        monkeypatch.setattr(search_workers, "time", SimpleNamespace(
+            monotonic=lambda: float(time.monotonic() // 5 * 5), perf_counter=time.perf_counter, time=time.time, sleep=time.sleep))
     eng, runner, block = await _engine(tmp_path, per_start=200)
     await eng._size_the_run({"iteration": 0}, runner, sys.executable, None)
     kept, model = search_workers.found(eng.quest_root, search_workers.key_of(block, runner.simulate, {})), cm.read(eng.quest_root)

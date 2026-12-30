@@ -446,14 +446,14 @@ class SearchWorkers:
         job = job_of(cell, entry=self.entry, runs=self.runs, base_seed=self.base_seed, seed_key=seed_key,
                      in_each_run=self.in_each_run)
         rows: list[dict[str, Any]] = []
-        began = time.monotonic()
+        began = time.perf_counter()  # not monotonic: on Windows that moves in steps of about 16 ms, and a quick design cost 0
         path = worker.inbox / f"job{worker.given}.json"
         part = path.with_suffix(".part")
         part.write_text(json.dumps(job, default=str), encoding="utf-8")
         os.replace(part, path)
         worker.given += 1
         done = await self._rows(worker, job, rows, until)
-        elapsed = round(time.monotonic() - began, 4)
+        elapsed = round(time.perf_counter() - began, 4)
         if not done:
             self._spawn(self._let_finish(worker, job, rows), self._work)
             return {"stop": "time", "elapsed_s": elapsed}, "", ""
