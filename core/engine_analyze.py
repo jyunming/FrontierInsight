@@ -23,6 +23,7 @@ from . import commission as _commission
 from . import same_option as _same_option
 from . import cut_off as _cut_off
 from . import paper_values as _paper_values
+from . import program_notes as _program_notes
 from . import value_steps as _value_steps
 
 
@@ -305,7 +306,7 @@ class AnalyzeStageMixin:
             fi_record_block=fi_record_block,
             stdout_tail=stdout_for_analyze,
             stderr_tail=_function_steps.traceback_end(exec_result.get("stderr_tail", ""), 1000),
-            result_json=result_json_block,
+            result_json=_program_notes.for_analysis(state.get("result_json")) + result_json_block,
             user_data_block=user_data_block,
             figure_list=_figure_list_for_prompt(state, root=self.quest_root),
             # The literature is analyze's ONLY evidence in survey / no-sim

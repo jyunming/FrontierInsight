@@ -149,9 +149,34 @@ async def test_a_design_that_ends_its_process_fails_alone(tmp_path: Path) -> Non
     assert "no such length" in got[2]["failed"] and not workers.stopped
 
 
+def _replaced_after(monkeypatch: pytest.MonkeyPatch, designs: int) -> None:
+    """A process is replaced after ``designs`` designs, however long its start took."""
+    monkeypatch.setattr(search_workers, "DESIGNS_PER_PROCESS", designs)
+    monkeypatch.setattr(search_workers, "STARTS_WORTH", 0.0)
+
+
+@pytest.mark.asyncio
+async def test_a_process_is_kept_until_its_designs_took_many_times_its_start(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Of designs done in milliseconds, a fixed number is over long before the next process has started: the search
+    waited for starts most of its time."""
+    monkeypatch.setattr(search_workers, "DESIGNS_PER_PROCESS", 2)
+    workers = _workers(_quest(tmp_path, PLAIN), at_once=1, unsteady={"pid"})
+    try:
+        got = [(await workers.evaluate({"x": float(k), "y": 0.0}, left_s=60))[0] for k in range(6)]
+        assert len({a["values"]["pid"] for a in got}) == 1, "six quick designs are not worth a second start"
+        (worker,) = workers._live
+        assert 0 < worker.busy_s < search_workers.STARTS_WORTH * worker.start_s
+        worker.busy_s = search_workers.STARTS_WORTH * worker.start_s
+        later = [(await workers.evaluate({"x": float(k), "y": 0.0}, left_s=60))[0] for k in range(2)]
+    finally:
+        await workers.close()
+    assert later[0]["values"]["pid"] == got[0]["values"]["pid"] != later[1]["values"]["pid"] and not workers.wrong
+
+
 @pytest.mark.asyncio
 async def test_a_leftover_seen_late_ends_the_sharing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(search_workers, "DESIGNS_PER_PROCESS", 3)
+    _replaced_after(monkeypatch, 3)
     root = _quest(tmp_path, COUNTS)
     workers = _workers(root, at_once=1)
     try:
@@ -176,7 +201,7 @@ async def test_the_last_design_of_a_process_is_evaluated_again_when_the_search_e
 @pytest.mark.asyncio
 async def test_designs_that_wait_get_the_process_that_takes_the_place_of_one_that_ended(
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(search_workers, "DESIGNS_PER_PROCESS", 2)
+    _replaced_after(monkeypatch, 2)
     workers = _workers(_quest(tmp_path, PLAIN), at_once=1, unsteady={"pid"})
     try:
         got = [a for a, _e, _l in await asyncio.gather(*(workers.evaluate({"x": float(k), "y": 0.0}, left_s=60) for k in range(6)))]
@@ -235,7 +260,7 @@ async def test_a_search_gives_the_same_record_with_and_without_shared_processes(
 @pytest.mark.asyncio
 async def test_a_search_whose_processes_carried_something_over_is_made_again(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """What the first comparison of a few designs did not show (here: a counter that matters from the 9th call on)."""
-    monkeypatch.setattr(search_workers, "DESIGNS_PER_PROCESS", 12)
+    _replaced_after(monkeypatch, 12)
     simulate = ("CALLS = [0]\n\n\ndef run_cell(cell):\n    CALLS[0] += 1\n"
                 "    return {'f': (cell['x'] - 1.0) ** 2 + (cell['y'] + 1) ** 2 + (5.0 if CALLS[0] > 8 else 0.0)}\n")
     block = _block(evaluation_budget={"starts": 2, "per_start": 60})
@@ -329,7 +354,7 @@ async def test_a_process_whose_check_gave_no_answer_is_said(tmp_path: Path, monk
 
 @pytest.mark.asyncio
 async def test_a_check_cut_off_by_the_end_of_the_search_is_still_to_be_made(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(search_workers, "DESIGNS_PER_PROCESS", 2)
+    _replaced_after(monkeypatch, 2)
     workers = _workers(_quest(tmp_path, "import time\n\n\ndef run_cell(cell):\n    time.sleep(cell['x'])\n    return {'f': cell['x']}\n"), at_once=1)
     for x in (0.0, 3.0):
         await workers.evaluate({"x": x}, left_s=60)
@@ -359,7 +384,9 @@ async def test_a_design_does_not_wait_for_memory_when_another_process_gets_free(
 
 def test_what_a_search_in_shared_processes_takes_and_how_many_designs_fit() -> None:
     cost = {"alone_s": 0.5, "together_s": 2.0, "start_s": 30.0}
-    assert search_workers.search_seconds(cost, 101, 50) == pytest.approx(50.5 + 100.0 + 3 * 30.0)
+    # 150.5 s of designs are not worth a second start of 30 s; of a start of 1 s they are, after each hundred designs
+    assert search_workers.search_seconds(cost, 101, 50) == pytest.approx(50.5 + 100.0 + 2 * 30.0)
+    assert search_workers.search_seconds({**cost, "start_s": 1.0}, 101, 50) == pytest.approx(50.5 + 100.0 + 3 * 1.0)
     from core import cost_model as cm
 
     model = cm.CostModel(terms={"wall_per_evaluation": cm.Term(0.5, cm.MEASURED), "search_start": cm.Term(30.0, cm.MEASURED),

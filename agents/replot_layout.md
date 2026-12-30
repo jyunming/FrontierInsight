@@ -11,7 +11,8 @@ Each file with what is inside it: the array keys of a `.npz`, the columns of a t
 $data_block
 $failure_block
 
-## The script that drew them (`code/experiment.py`), for reference
+## The script that drew them (`code/experiment.py`)
+Your script is saved beside it, in `code/`. When everything it does when run stands under `if __name__ == "__main__":`, start from it: `import experiment`, read the saved files with its functions, call the function that draws the figure, and change only what is asked on the figure it makes, before it is saved (put a function of your own in the place of the one that saves or closes it). Every curve, marker, bar, reference line and number then stays as it was. Write drawing code of your own only for what this cannot reach, and then copy how the script draws the rest.
 ```python
 $experiment_code
 ```

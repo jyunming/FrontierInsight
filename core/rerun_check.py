@@ -984,20 +984,23 @@ async def run_copy(executor: Any, python: Path | str, quest_root: Path | str, co
     return _ended(ran, out, names, timeout_s, mode, time.monotonic() - began, info)
 
 
-def _plan_progress(root: Path, seen: list[Any], elapsed_s: float) -> str:
+def _plan_progress(root: Path, seen: list[Any], elapsed_s: float, at_once: int = 1) -> str:
     """Where a rerun through FI's trial runner is (the plan it was told, ``seen``), in the words of the main run's line."""
     if not seen:
         return ""
     from . import run_estimate as _estimate
     from .trial_runner import RowLines
 
-    plan, rows = seen[-1], RowLines(root)
+    plan, rows = seen[-1], RowLines(root, running=True)
     done_trials = done_cells = 0
+    settings: list[tuple[int, float | None, float | None]] = []
     for task in plan:
         got = rows.trials(task)
+        settings.append((max(0, len(task["trials"]) - got), rows.trial_seconds(task), None))
         done_trials += got
         done_cells += got >= len(task["trials"])
-    return _estimate.progress_line(done_cells, len(plan), done_trials, sum(len(t["trials"]) for t in plan), elapsed_s)
+    return _estimate.progress_line(done_cells, len(plan), done_trials, sum(len(t["trials"]) for t in plan), elapsed_s,
+                                   _estimate.time_left(settings, at_once))
 
 
 #: The record a search for the best design keeps of the designs it evaluated (written by ``code/fi_search.py``).
@@ -1145,7 +1148,7 @@ async def _run_designs(executor: Any, python: Path | str, quest_root: Path, base
             executor, python, root, f"code/{SIMULATE_NAME}", {}, runs_per_setting=1 if deterministic else trials_each,
             base_seed=base, deterministic=deterministic, timeout_s=max(1, int(left)), env=env, thresholds=thresholds,
             paired=paired, on_plan=seen.append, at_once=at_once, cell_list=[cells[k]["cell"] for k in keys], kind="search"))
-        run = await (_say_while(task, lambda elapsed: _plan_progress(root, seen, elapsed), say, finding)
+        run = await (_say_while(task, lambda elapsed: _plan_progress(root, seen, elapsed, at_once), say, finding)
                      if say is not None else task)
         ran_cells.extend(run.cells)
     secs = time.monotonic() - began
@@ -1286,7 +1289,7 @@ async def _run_like_main(executor: Any, python: Path | str, quest_root: Path, ba
         # in the order the delivered run queued them (``cells`` was filled in that order: the spread-out one of a cut)
         group_allowance_s=allowance, cell_list=[cells[k] for k in run_keys], subset=_metric_spec.subset_means(protocol)))
     if say is not None:
-        run = await _say_while(task, lambda elapsed: _plan_progress(root, seen, elapsed), say, finding)
+        run = await _say_while(task, lambda elapsed: _plan_progress(root, seen, elapsed, at_once), say, finding)
     else:
         run = await task
     secs = time.monotonic() - began

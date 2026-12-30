@@ -1373,6 +1373,9 @@ class RunStageMixin:
             done["figure_records"] = records
         return done
 
+    #: The most of the script that drew the figures the redraw is shown.
+    _DRAWING_SCRIPT_CHARS = 100_000
+
     async def _replot_by_model(
         self, notes: list[str], env: dict[str, str], *, recorded: bool, records_dir: Path,
         old_records: dict[str, Any], means: set[str], renamed: set[str],
@@ -1413,7 +1416,10 @@ class RunStageMixin:
         # What is inside each saved file (array keys, columns, JSON keys), so the script uses the real names and does
         # not guess them; a guessed key was what failed a real redraw.
         data_block = await asyncio.to_thread(describe_data_files, self.quest_root, data[:200])
-        experiment_code = experiment.read_text(encoding="utf-8")[:12000] if experiment.is_file() else "(not saved)"
+        # Whole: the drawing functions stand at the end of the script, and cut at 12,000 characters the model was asked
+        # to draw figures again whose drawing it had not seen.
+        experiment_code = (experiment.read_text(encoding="utf-8")[:self._DRAWING_SCRIPT_CHARS] if experiment.is_file()
+                           else "(not saved)")
         script = self.quest_root / "code" / "replot_layout.py"
         # The script is model-written and can write anywhere: the figures, their records and the saved numbers are put
         # back whenever it fails, and any saved number it changed is put back even when it does not.

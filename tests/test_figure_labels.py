@@ -262,6 +262,29 @@ def test_the_redraw_renames_them_without_running_the_experiment(tmp_path: Path) 
     assert out["layout_missed"] == [] and eng._route_after_replot({**STATE, **out}) == "check"  # type: ignore[arg-type]
 
 
+def test_the_redraw_is_shown_the_whole_script_and_can_draw_with_its_functions(tmp_path: Path) -> None:
+    """The drawing functions stand at the end of a script: cut at 12,000 characters, the model drew figures again whose
+    drawing it had not seen, and every try was refused for other lines."""
+    eng = _engine(tmp_path)
+    figure = next((eng.quest_root / "figures").iterdir())
+    (eng.quest_root / "code" / "experiment.py").write_text(
+        "def work():\n    return 0\n" + "# a line of the analysis\n" * 1200
+        + f"def draw(words):\n    open('figures/{figure.name}', 'wb').write(words)\n\n\n"
+          "if __name__ == '__main__':\n    raise SystemExit('the analysis ran again')\n", encoding="utf-8")
+    asked: list[str] = []
+    answer = f"import experiment\nexperiment.draw(b'renamed')\nprint('REPLOTTED: {figure.name}')"
+    _replot(eng, answer, [])  # sets the fake executor
+
+    async def chat(prompt: str, *, node: str = "") -> str:
+        asked.append(prompt)
+        return f"```python\n{answer}\n```"
+
+    eng._chat = chat  # type: ignore[method-assign]
+    asyncio.run(eng._node_replot_layout({**STATE, "refine_layout": _figure_label_findings(STATE)}))  # type: ignore[arg-type]
+    assert "def draw(words):" in asked[0] and len(asked) == 1
+    assert figure.read_bytes() == b"renamed"
+
+
 def test_a_rename_the_redraw_could_not_make_is_not_told_to_the_writer_as_a_readers_request(tmp_path: Path) -> None:
     eng = _engine(tmp_path)
     notes = _figure_label_findings(STATE)  # type: ignore[arg-type]

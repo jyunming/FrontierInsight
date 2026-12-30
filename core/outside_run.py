@@ -43,7 +43,9 @@ import re
 import shutil
 import tempfile
 import threading
+import time
 import uuid
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
@@ -81,11 +83,48 @@ def scratch_base(base: Path | str | None = None) -> Path:
     return (Path(base) if base is not None else Path(tempfile.gettempdir()) / SCRATCH_DIR).resolve()
 
 
+#: The folders of copies this process has already cleared of what stopped processes left (:func:`_clear_left_over`).
+_cleared: set[str] = set()
+
+
 def new_scratch(base: Path | str | None = None) -> Path:
-    """A new, empty folder for one run: ``<temp>/fi_run/<random id>``."""
-    root = scratch_base(base) / uuid.uuid4().hex
+    """A new, empty folder for one run: ``<temp>/fi_run/<this process's number>-<random id>``. The first one a process makes
+    also removes what processes that no longer run left there (FI was stopped or killed before it could remove its copy)."""
+    folder = scratch_base(base)
+    if str(folder) not in _cleared:
+        _cleared.add(str(folder))
+        _clear_left_over(folder)
+    root = folder / f"{os.getpid()}-{uuid.uuid4().hex}"
     root.mkdir(parents=True, exist_ok=False)
     return root
+
+
+#: How old (seconds) a copy of an ended process is before it is removed: the study's own program can outlive a killed FI
+#: and still work in it.
+LEFT_OVER_AGE_S = 2 * 86_400
+
+
+def _clear_left_over(folder: Path) -> None:
+    """Remove the copies whose process has ended and that are older than :data:`LEFT_OVER_AGE_S`. A folder that does not
+    name its process, or whose process still runs (or cannot be told), stays."""
+    from .axon_sidecar import _pid_is_running
+
+    with contextlib.suppress(OSError):
+        for left in list(folder.iterdir()):
+            pid = re.fullmatch(r"(\d+)-[0-9a-f]{32}", left.name)
+            if (pid and left.is_dir() and time.time() - left.stat().st_mtime > LEFT_OVER_AGE_S
+                    and not _pid_is_running(int(pid.group(1)))):
+                _remove_copy(left, (SHARED_CACHE,))
+
+
+def _remove_copy(root: Path, linked: Iterable[str]) -> None:
+    from .execution import _is_link
+
+    for rel in linked:  # the link first: the quest's own folder behind it is never touched
+        with contextlib.suppress(OSError):
+            if _is_link(os.lstat(root / rel), str(root / rel)):
+                _unlink_folder(root / rel)
+    shutil.rmtree(root, ignore_errors=True)
 
 
 #: Folders a trial killed for its time is not checked in: FI's own records (written by FI, never by the trial) and the
@@ -199,6 +238,29 @@ def _ancestors(token: int | None) -> set[int]:
         out.add(token)
         token = _parent.get(token)
     return out
+
+
+#: The copies runs work in now, by quest and by a path FI named for the run: a file a run is still writing is in its copy
+#: and reaches the quest only when the run ends (:func:`running_file`).
+_copies: dict[tuple[str, str], "OutsideCopy"] = {}
+
+
+@contextlib.contextmanager
+def running_file(quest: str, rel: str) -> Any:
+    """Where the quest's file ``rel`` is now, for reading it while the code runs: in the copy of the run FI named it for,
+    else in the quest (``quest``: its resolved folder). ``None`` while that copy is being brought back or removed. The copy
+    stays until the caller has closed the file (an open file would keep it from being removed)."""
+    with _record_lock:
+        box = _copies.get((quest, rel))
+    if box is None or box.root is None:
+        yield Path(quest) / rel
+    elif not box._lock.acquire(blocking=False):
+        yield None
+    else:
+        try:
+            yield (Path(quest) if box._removed else box.root) / rel
+        finally:
+            box._lock.release()
 
 
 def begin_run(quest_root: Path | str, *, scope: bool = False) -> int:
@@ -680,6 +742,12 @@ class OutsideCopy:
         return any(rel == n or rel.startswith(n + "/") for n in self.named)
 
     def make(self) -> Path:
+        with self._lock:  # a run cancelled now removes the copy only once it is whole (:meth:`remove` waits)
+            return self._make()
+
+    def _make(self) -> Path:
+        if self._removed:
+            raise RuntimeError("the run was stopped before its copy was made")
         root = self.root = new_scratch(self._base)
         copy_code(self.quest_root / CODE, root / CODE)
         inputs = self.inputs
@@ -798,9 +866,7 @@ class OutsideCopy:
         with self._lock:  # waits for a copy-back that is still going (see ``_lock``)
             self._removed = True
             if self.root is not None:
-                for rel in self.linked:  # the link first: the quest's own folder behind it is never touched
-                    _unlink_folder(self.root / rel)
-                shutil.rmtree(self.root, ignore_errors=True)
+                _remove_copy(self.root, self.linked)
 
 
 def _exists(path: Path) -> bool:
@@ -878,7 +944,8 @@ class OutsideExecutor:
     def _map(self, value: str, root: Path) -> str:
         venv = self.quest_root / ".venv"
         for a, b in ((str(self.quest_root), str(root)), (self.quest_root.as_posix(), root.as_posix())):
-            if value.startswith(a) and not value.startswith(str(venv)) and not value.startswith(venv.as_posix()):
+            # (a neighbour whose name only begins with the quest's is not inside it)
+            if value.startswith(a) and value[len(a):len(a) + 1] in ("", "/", "\\", os.pathsep) and not value.startswith(str(venv)) and not value.startswith(venv.as_posix()):
                 return b + value[len(a):]
         return value
 
@@ -892,23 +959,31 @@ class OutsideExecutor:
             shares = await asyncio.to_thread(prepare_shared_cache, self.quest_root, self._log) is not None
         box = OutsideCopy(self.quest_root, named=named, base=self._base, inputs=self._inputs, skip=self._skip,
                           share=shares, only_named=self._only_named, replace=self._replace)
-        root = await asyncio.to_thread(box.make)
-        self.last = box
-        if box.not_shared and self._share and not self._said_not_shared:
-            self._said_not_shared = True
-            self._log.warning("[run] the settings cannot share %s/ (FI could not link it into the copy the code runs "
-                              "from), so each setting works out what is kept there again", SHARED_CACHE)
-        token = id(box)
-        for other in self._running:
-            self._running[other] = True
-        self._running[token] = bool(self._running)
-        shared_states = await asyncio.to_thread(working_states, self.quest_root, _shared_names(self.quest_root)) if box.linked else {}
-        shared_before = set(shared_states)
-        start_states = await asyncio.to_thread(working_states, self.quest_root)
-        run_token = begin_run(self.quest_root)
-        if box.linked and self._shared_start is None:
-            self._shared_start = set(shared_before)
         try:
+            root = await asyncio.to_thread(box.make)
+            self.last = box
+            places = [(str(self.quest_root), rel) for rel in box.named]
+            if box.not_shared and self._share and not self._said_not_shared:
+                self._said_not_shared = True
+                self._log.warning("[run] the settings cannot share %s/ (FI could not link it into the copy the code runs "
+                                  "from), so each setting works out what is kept there again", SHARED_CACHE)
+            token = id(box)
+            for other in self._running:
+                self._running[other] = True
+            self._running[token] = bool(self._running)
+            shared_states = await asyncio.to_thread(working_states, self.quest_root, _shared_names(self.quest_root)) if box.linked else {}
+            shared_before = set(shared_states)
+            start_states = await asyncio.to_thread(working_states, self.quest_root)
+            run_token = begin_run(self.quest_root)
+            if box.linked and self._shared_start is None:
+                self._shared_start = set(shared_before)
+        except BaseException:  # cancelled, or it failed, before the run began: its copy goes too
+            self._running.pop(id(box), None)
+            await asyncio.to_thread(box.remove)
+            raise
+        try:
+            with _record_lock:
+                _copies.update(dict.fromkeys(places, box))
             argv = [cmd[0], *(self._map(a, root) for a in cmd[1:])]
             run_env = {k: self._map(v, root) for k, v in env.items()} if env is not None else None
             result = await self.inner.execute(argv, cwd=root, timeout_s=timeout_s, env=run_env)
@@ -936,6 +1011,10 @@ class OutsideExecutor:
         finally:
             end_run(self.quest_root, run_token)
             self._running.pop(token, None)
+            with _record_lock:
+                for place in places:
+                    if _copies.get(place) is box:
+                        del _copies[place]
             await asyncio.to_thread(box.remove)
 
     async def _clean_shared(self, before: set[str], *, beside: bool, states: dict[str, list[int]] | None = None) -> None:

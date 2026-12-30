@@ -50,6 +50,7 @@ from . import file_figures as _file_figures
 from . import figure_sentences as _figure_sentences
 from . import file_tables as _file_tables
 from . import named_works as _named_works
+from . import program_notes as _program_notes
 from . import quality_pointer as _quality_pointer
 from . import findings_in_paper as _findings_in_paper
 from . import refuted_sentences as _refuted
@@ -267,6 +268,9 @@ class WriteStageMixin:
             self._log.warning("[write] FI could not keep the tables the writer was given (%s)", e)
         if table_note:
             evidence_note = f"{evidence_note}\n\n{table_note}".strip()
+        said_by_program = _program_notes.for_writer(state.get("result_json"))
+        if said_by_program:
+            evidence_note = f"{evidence_note}\n\n{said_by_program}".strip()
         record_note = self._paper_record_section(state)
         if record_note:
             evidence_note = f"{evidence_note}\n\n{record_note}".strip()
@@ -1827,6 +1831,9 @@ class WriteStageMixin:
             evidence_block += ("\n\nFI'S TABLES OF EVERY SETTING (FI's own record of the trials, the tables the writer "
                                "was given; a number the paper states for a setting is in the evidence when its row "
                                "here shows it):\n" + tables.strip())
+        said_by_program = _program_notes.for_checker(state.get("result_json"))
+        if said_by_program:
+            evidence_block += "\n\n" + said_by_program
         intervals = _replicate_result_intervals(state)
         if intervals:
             n_seeds = len(state.get("result_json_replicates") or [])
@@ -2280,7 +2287,8 @@ class WriteStageMixin:
         what the results still support. Those in the writer's sentences join the claim check's claims (fault ``wording``,
         about the study), so the correction that follows corrects them; those in FI's own tables get a sentence in the
         table's caption. The paper of a commissioned study is read once more, in a call of its own, for the results it gives
-        without what the commission orders to be said with them. No call without such a finding or a commission, or for a
+        without what the commission orders to be said with them, and the paper of a program that says in words how it was run
+        once more for what of that the paper leaves out. No call without such a finding, a commission or such words, or for a
         paper already read. Best-effort: a call that fails leaves the paper as it is. Returns the claim grounding with the claims added (empty when there are none)."""
         grounding = state.get("claim_grounding") or {}
         paper_path = _rerun_from.in_quest(state.get("paper_md"), self.quest_root)
@@ -2299,13 +2307,14 @@ class WriteStageMixin:
             raw = path.read_bytes()
             text = raw.decode("utf-8").replace("\r\n", "\n")
             words = _commission.words_of(self._commission_data()) if self._commissioned() else ""  # type: ignore[attr-defined]
+            run_as = _program_notes.by_id(state.get("result_json"))
             record = _findings_in_paper.load(self.quest_root, state.get("result_json"))
         except Exception as e:  # noqa: BLE001 -- a record FI cannot read adds nothing; the paper is already written
             self._log.warning("[claim_check] the open findings about the code or the commission could not be read (%s: %s)",
                               type(e).__name__, str(e)[:200])
             return {}
         issues = issues if code else []
-        if not issues and not words:
+        if not issues and not words and not run_as:
             return {}
         sha = _cs.paper_hash(_paper_facts.without_unconfirmed(text))
         # the supplement is read with the paper, so another one is not read yet (``*_after``: with FI's notes in it)
@@ -2316,7 +2325,7 @@ class WriteStageMixin:
         # the readings of this paper that were made; one that failed, or that an older FI did not make, is made now
         answers = _findings_in_paper.readings_made(record) if same or corrected else {}
         claims = [c for c in record.get("claims") or [] if isinstance(c, dict)] if same else []
-        todo = [name for name, wanted in (("findings", issues), ("orders", words)) if wanted and name not in answers]
+        todo = [name for name, wanted in (("findings", issues), ("orders", words), ("notes", run_as)) if wanted and name not in answers]
         if corrected and not todo:
             return {}
         if todo:
@@ -2332,21 +2341,26 @@ class WriteStageMixin:
                 self._log.info("[claim_check] reading the paper against %d open finding(s) about the code", len(issues))
                 parsed = await self._read_paper_against("claim_check.findings", self._prompts["findings_in_paper"].substitute(
                     findings=_findings_in_paper.findings_block(issues), code=code, paper=shown), "the open findings about the code", "statements")
+            elif name == "notes":
+                self._log.info("[claim_check] reading the paper for how the program says the study was run (%d sentence(s))", len(run_as))
+                parsed = await self._read_paper_against("claim_check.notes", self._prompts["notes_in_paper"].substitute(
+                    notes="\n".join(f"- {n}: {line}" for n, line in run_as.items()), paper=shown),
+                    "what the program says of how the study was run", "notes", "statements")
             else:
                 self._log.info("[claim_check] reading the paper for what the commission orders to be said with a result")
                 parsed = await self._read_paper_against("claim_check.orders", self._prompts["orders_in_paper"].substitute(
                     words=words, paper=shown), "what the commission orders to be said with a result", "orders", "statements")
             if parsed is None:
                 continue
-            ordered = _findings_in_paper.orders(parsed, words) if name == "orders" else None
+            ordered = _findings_in_paper.orders(parsed, words) if name == "orders" else run_as if name == "notes" else None
             more, notes, found = _findings_in_paper.read(
-                parsed, places, titles, {str(i["id"]) for i in issues} if ordered is None else set(ordered), ordered)
+                parsed, places, titles, {str(i["id"]) for i in issues} if ordered is None else set(ordered), ordered, name)
             notes = _findings_in_paper.usable_notes(notes, self._untraced_numbers(state), shown)
             held = record.get("notes") or {}
             answers, claims = {**answers, name: parsed}, [*claims, *more]
-            told = "found" if ordered is None else "ordered"
+            told = _findings_in_paper.READINGS[name]
             # kept after each reading, so that the next one's failure or a pause does not lose it
-            record = {**{k: record.get(k) or [] for k in ("found", "ordered")}, told: list(dict.fromkeys([*(record.get(told) or []), *found])),
+            record = {**{k: record.get(k) or [] for k in _findings_in_paper.READINGS.values()}, told: list(dict.fromkeys([*(record.get(told) or []), *found])),
                       "paper": sha, "supplement": supplement, "results": _findings_in_paper.results_key(self.quest_root, state.get("result_json")),
                       "claims": claims, "answer": answers,
                       "notes": {t: list(dict.fromkeys([*(held.get(t) or []), *(notes.get(t) or [])])) for t in {**held, **notes}}}
@@ -2357,7 +2371,7 @@ class WriteStageMixin:
                 self._log.warning("[claim_check] what the open findings mean for the paper could not be recorded (%r)", e)
                 return {}
             self._log.info("[claim_check] %d statement(s) of the paper cannot stand as written (an open finding about the code, "
-                           "or something ordered to be said with the result); %d table(s) or sentence(s) of the supplement carry a note",
+                           "or something to be said with it: ordered, or of how the study was run); %d table(s) or sentence(s) of the supplement carry a note",
                            len(claims), len(record["notes"]))
         if not answers:
             return {}
@@ -4208,15 +4222,20 @@ class WriteStageMixin:
         parts: dict[str, str] = {_supplement.MORE: _supplement.more_tables(root)}
         if _supplement.TABLES in moved:
             parts[_supplement.TABLES] = _paper_facts.block_text(root, _supplement.TABLES, full=True)
+        if paper is None:
+            path = _rerun_from.in_quest(state.get("paper_md"), root)
+            try:
+                paper = Path(path).read_text(encoding="utf-8") if path and Path(path).is_file() else ""
+            except (OSError, UnicodeDecodeError):
+                paper = ""
+        try:
+            parts[_supplement.BOUNDS] = _paper_values.bounds_list(paper, self._paper_records(state))
+        except Exception as e:  # noqa: BLE001 -- the list is an account of values FI's records hold too
+            self._log.warning("[write] how the paper's bounds were judged is left out of the supplement (%s: %s)",
+                              type(e).__name__, str(e)[:200])
         if _supplement.LIMITATIONS in moved:
             # the paper's own paragraphs of its Limitations section, as they stood there (a record an older FI wrote),
             # until the paper holds them again
-            if paper is None:
-                path = _rerun_from.in_quest(state.get("paper_md"), root)
-                try:
-                    paper = Path(path).read_text(encoding="utf-8") if path and Path(path).is_file() else ""
-                except (OSError, UnicodeDecodeError):
-                    paper = ""
             parts[_supplement.LIMITATIONS] = _supplement.writer_text_shown(root, paper)
         if _supplement.FURTHER_READING in moved:
             parts[_supplement.FURTHER_READING] = _supplement.further_text(root)

@@ -5,9 +5,11 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import re
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 from typing import Any
 
@@ -49,7 +51,7 @@ def test_the_copy_holds_code_and_inputs_only_and_is_named_by_a_random_id(tmp_pat
     box = OutsideCopy(root, named=[".fi/trials/spec.json", "needs/FROZEN_PROTOCOL.json"], base=tmp_path / "s")
     copy = box.make()
     try:
-        assert root.name not in str(copy) and len(copy.name) == 32
+        assert root.name not in str(copy) and re.fullmatch(rf"{os.getpid()}-[0-9a-f]{{32}}", copy.name)
         files = {p.relative_to(copy).as_posix() for p in copy.rglob("*") if p.is_file()}
         # A cell, a check case or an equation measurement: code/, inputs/ and data/ (not the results written there).
         assert files == {"code/simulate.py", "inputs/a.csv", "data/collected.csv"}, files
@@ -237,6 +239,58 @@ async def test_a_run_cancelled_while_its_files_come_back_never_removes_the_quest
     assert job.cancelled()
     assert [p.is_file() for p in given] == [True] * 4
     assert not list((tmp_path / "s").rglob("source_*.txt")), "the copy is removed all the same"
+
+
+async def test_a_run_cancelled_while_its_copy_is_made_leaves_no_copy(tmp_path: Path, monkeypatch: Any) -> None:
+    from core import outside_run
+
+    quest = tmp_path / "quest"
+    (quest / "code").mkdir(parents=True)
+    (quest / "code" / "simulate.py").write_text("x = 1\n", encoding="utf-8")
+    copying, go = threading.Event(), threading.Event()
+    real = outside_run.copy_code
+
+    def slow(*a: Any) -> None:
+        copying.set()
+        assert go.wait(20)
+        real(*a)
+
+    monkeypatch.setattr(outside_run, "copy_code", slow)
+    box = OutsideExecutor(None, quest, base=tmp_path / "copies")
+    run = asyncio.ensure_future(box.execute([sys.executable, "code/simulate.py"], cwd=quest, timeout_s=20))
+    assert await asyncio.to_thread(copying.wait, 20)
+    run.cancel()
+    await asyncio.sleep(0)
+    go.set()
+    try:
+        await run
+        raise AssertionError("the run was not cancelled")
+    except asyncio.CancelledError:
+        pass
+    assert not list((tmp_path / "copies").iterdir()) and not box._running
+
+
+def test_what_a_stopped_process_left_is_removed_and_nothing_else(tmp_path: Path) -> None:
+    """A killed FI cannot remove its copies: the next one does, never a running one's, and never what a link leads to."""
+    from core import outside_run
+
+    gone = subprocess.Popen([sys.executable, "-c", "pass"])
+    gone.wait()
+    copies, shared = tmp_path / "copies", tmp_path / "quest" / "data" / "results" / "cache"
+    shared.mkdir(parents=True)
+    (shared / "kept.json").write_text("{}", encoding="utf-8")
+    left, running, other = copies / f"{gone.pid}-{'a' * 32}", copies / f"{os.getpid()}-{'b' * 32}", copies / ("c" * 32)
+    fresh = copies / f"{gone.pid}-{'d' * 32}"  # the study's own program may still work in it
+    for folder in (left, running, other, fresh):
+        (folder / "data" / "results").mkdir(parents=True)
+        (folder / "simulate.py").write_text("x = 1\n", encoding="utf-8")
+    assert outside_run._link_folder(left / outside_run.SHARED_CACHE, shared)
+    old = time.time() - outside_run.LEFT_OVER_AGE_S - 60
+    for folder in (left, running, other):
+        os.utime(folder, (old, old))
+    new = outside_run.new_scratch(copies)
+    assert sorted(p.name for p in copies.iterdir()) == sorted([running.name, other.name, fresh.name, new.name])
+    assert (shared / "kept.json").read_text(encoding="utf-8") == "{}"
 
 
 def test_only_a_file_a_finished_run_really_removed_is_removed_from_the_quest(tmp_path: Path, monkeypatch: Any) -> None:

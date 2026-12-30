@@ -287,6 +287,12 @@ class Measured:
     #: An at-least value whose words say the design the candidate it comes from ran at (:func:`_point_words`): the words
     #: after the value then speak of the other candidates (:func:`_design_tail`), never of that one.
     own_design: bool = False
+    #: A bound over two or more candidates judged together: its note says how, and the paper's text leaves that to the
+    #: supplement (:attr:`Value.brief`).
+    judged: bool = False
+    #: Of a value picked among two or more candidates: its note without how it was picked, which the paper says once
+    #: (:func:`bounds_sentence`) and the supplement for each; ``None`` for any other value.
+    brief_note: str | None = None
     #: Of a range over a declared extreme's settings: the ``how`` of the setting each end of ``parts`` comes from, so an
     #: end that is an "at least" ("at most") is rounded outward (:func:`core.extremes.outward`), a point to the nearest.
     sides: list[str] = field(default_factory=list)
@@ -358,15 +364,16 @@ def fmt(m: Measured, form: str = "mean", percent: bool = False, bare: bool = Fal
             return f"{v}{tail} ± {interval_places(0.0, -(m.upper - m.value) * scale, (m.upper - m.value) * scale)[2]}{tail}"
         if form == "pm":
             return f"{lo}{tail} to {hi}{tail}"
+        # what "shared draws" are, and that an interval takes in the gap its value was found in, is said once
+        # (:func:`intervals_sentence`): beside every number the words were longer than the results
         trials = (f"; {m.n} trial{'' if m.n == 1 else 's'}" if m.n else
-                  f"; {m.draws} random draws shared by the settings" if m.draws else "")
+                  f"; {m.draws} shared draws" if m.draws else "")
         if m.gave:
             trials = f"; {gave_words(m.gave, m.gave_by)}" if m.n in (None, 0, m.gave[0]) else f"{trials}; {gave_words(m.gave, m.gave_by)}"
         over = f"mean over {m.settings} settings; " if m.settings > 1 and not bare else ""
         if m.method == NUMERICAL_ERROR:
             return f"{v}{tail} ({over}{lo}{tail} to {hi}{tail} with its {NUMERICAL_ERROR}{trials})"
-        step = ", including the gap it lies in" if _tt.TO_SIDES in m.method else ""  # the gap each trial found the value in
-        return f"{v}{tail} ({over}{ci_name(m.method)} {lo}{tail} to {hi}{tail}{step}{trials})"
+        return f"{v}{tail} ({over}{ci_name(m.method)} {lo}{tail} to {hi}{tail}{trials})"
     digits = 3 if m.kind == "ratio" else 4
     text = sig(m.value * scale, digits) + tail
     if bare or m.kind not in ("plain", "exact", "whole"):
@@ -438,6 +445,20 @@ class Value:
     #: The words that qualify the value, which FI writes after the math span the bare value stands in (never inside it):
     #: what a declared largest's value says beside it, its interval, its "at least" or the higher designs found.
     after: str = ""
+    #: What the paper's text prints when that is shorter than :attr:`text`: an "at least" ("at most") over several
+    #: candidates as the bound alone, a picked value without how it was picked, and no word that some of the settings read
+    #: ran at the starting design (the Run paragraph counts those once). Forty words after each number made an abstract
+    #: nobody could read.
+    brief: str = ""
+    #: :attr:`brief` leaves out how the value was judged or picked: the supplement says it (:func:`bounds_list`).
+    aside: bool = field(default=False, compare=False, repr=False)
+
+    def in_text(self) -> "Value":
+        """The value as the paper's text prints it (:attr:`brief`), else as it is."""
+        if not self.brief:
+            return self
+        return replace(self, text=self.brief, brief="", after=self.brief[len(self.bare):] if self.aside else self.after,
+                       words_end=bool(self.bare) and (self.brief.endswith(")") or (self.aside and not self.brief.endswith(self.bare))))
 
     @property
     def filled(self) -> bool:
@@ -1396,8 +1417,9 @@ def _one_run_each(cells: list[dict[str, Any]], metric: str) -> int:
 
 def _interval(rec: Records, cells: list[dict[str, Any]], metric: str) -> tuple[float, float | None, float | None, str, int | None, bool, float | None, int | None]:
     """``(mean, lower, upper, method, n, symmetric, standard error, shared draws)`` of ``metric`` over ``cells``, from
-    :func:`_observations`. With shared draws it is a t interval over the different draws (also for a 0/1 value: the
-    draws' proportions); with fewer than two draws there is no interval."""
+    :func:`_observations`. With shared draws it is a t interval over the different draws, and for a proportion a Wilson
+    interval at the number of independent trials the draws' proportions are worth (their spread; a t interval of a share of
+    0.99 went to 1.01); with fewer than two draws there is no interval."""
     if ran := _one_run_each(cells, metric):
         raise _Unfilled(f"each of the {ran} settings ran once, so their values are not repeated draws and there is no interval")
     obs, shared = _observations(rec, cells, metric)
@@ -1410,9 +1432,13 @@ def _interval(rec: Records, cells: list[dict[str, Any]], metric: str) -> tuple[f
                             "so there is no interval")
         se = summary["sd"] / math.sqrt(len(obs))
         half = _stats._t95(len(obs) - 1) * se
-        lo, hi, how = _tt.widened(summary["mean"], summary["mean"] - half, summary["mean"] + half,
-                                  f"95% t interval over {len(obs)} different random draws, which the settings share", summary)
-        return summary["mean"], lo, hi, how, None, even, se, len(obs)
+        p, kind, ends = summary["mean"], "t", (summary["mean"] - half, summary["mean"] + half)
+        if rec.is_proportion(metric) and se > 0 and 0.0 < p < 1.0:
+            worth = p * (1.0 - p) / se ** 2
+            kind, ends = "Wilson", _stats.wilson_interval(p * worth, worth) or ends
+        lo, hi, how = _tt.widened(p, *ends, f"95% {kind} interval over {len(obs)} different random draws, which the settings share",
+                                  summary)
+        return p, lo, hi, how, None, even and kind == "t", se, len(obs)
     lo, hi, how = _tt.interval(summary)
     se = summary["sd"] / math.sqrt(summary["n"]) if summary["n"] >= 2 else None
     return (summary["mean"], lo, hi, "95% Wilson interval" if how == "Wilson" else f"95% {how}", summary["n"],
@@ -2179,7 +2205,8 @@ def _extreme_measured(entry: dict[str, Any], kind: str, many: bool, percent: boo
         note = " (" + "; ".join(said) + ")" if said else ""
         return Measured(entry["value"], "interval", entry["low"], entry["high"],
                         NUMERICAL_ERROR if rec is not None and rec.drew is False else
-                        "95% interval of the candidate picked on a separate sample", note=note)
+                        "95% interval of the candidate picked on a separate sample", note=note,
+                        brief_note=(" (" + "; ".join(said[1:]) + ")" if said[1:] else "") if _extremes.pick_words(entry) else None)
     shown = _extremes.bound_text(entry["how"], entry["bound"], lambda x, d: sig(x, d) + ("%" if percent else ""),
                                  4, 100.0 if percent else 1.0)
     if _measured_leads(entry, rec):
@@ -2194,7 +2221,7 @@ def _extreme_measured(entry: dict[str, Any], kind: str, many: bool, percent: boo
     point, own = _point_words(entry, percent, rec, metric)
     if not point and entry.get("m") == 1:  # the bound alone hides what was measured: a measured 5.0 met a limit of 5, its bound 4.8 does not
         point = f"measured {sig(entry['value'] * (100.0 if percent else 1.0), 4)}" + ("%" if percent else "")
-    return Measured(entry["bound"], "words", words=shown,
+    return Measured(entry["bound"], "words", words=shown, judged=int(entry.get("m") or 0) > 1,
                     note=f" ({_extreme_how(entry, kind, many)}" + (f"; {point}" if point else "") + ")", own_design=own)
 
 
@@ -2351,17 +2378,70 @@ def _printed_values(rec: Records) -> tuple[list[tuple[str, dict[str, Any], Measu
 
 
 def intervals_sentence(rec: Records | None) -> str:
-    """The sentence that says by which method the paper's intervals are made, read from the intervals the paper prints
-    (:func:`_printed_values`), so it names no method the study only planned; ``""`` when no result has one."""
+    """What the paper says once of its intervals: by which method they are made, read from the intervals the paper prints
+    (:func:`_printed_values`), so it names no method the study only planned; that the interval of a value found between two
+    steps takes in the gap between them; and what "shared draws" are. ``""`` when there is nothing to say."""
     if rec is None:
         return ""
     methods = [m.method for _name, _setting, m in _printed_values(rec)[0] if m.kind == "interval" and not m.same]
     said = [f"that {of} is {what}" for kind, of, what in _INTERVALS_SAID
-            if any(kind in m and not (kind == "t interval" and "different random draws" in m) for m in methods)]
+            if any(kind in m and ("different random draws" in m and "t interval" in m) == (kind == "different random draws")
+                   for m in methods)]
+    made = [f"Of the {round(float(INTERVAL_LEVEL) * 100)}% intervals, " + (
+        said[0] if len(said) == 1 else ", ".join(said[:-1]) + " and " + said[-1]) + "."] if said else []
+    if any(any(_tt.sides(m)) for c in rec.cells for m in c["metrics"].values()):
+        made.append("The interval of a value a run finds between two steps includes the gap between them.")
+    if rec.share_draws(rec.cells):
+        made.append('"Shared draws": the settings averaged ran on the same sets of random numbers, and each set counts once.')
+    return " ".join(made)
+
+
+def _picks_sentence(rec: Records) -> str:
+    """How a value picked among several candidates was found, said once, when FI prints such a value; ``""`` else."""
+    kinds = {str(entry.get("kind") or "largest") for entry in rec.extremes().values() if isinstance(entry, dict)
+             for g in (entry.get("groups") or {}).values() if g.get("how") == "split" and int(g.get("m") or 0) > 1}
+    if not kinds:
+        return ""
+    return (f"Where a value is the {' or '.join(k for k in ('largest', 'smallest') if k in kinds)} of several candidates, the "
+            "candidate was picked on one sample and its value measured on another; the supplement says for each how many there were.")
+
+
+def bounds_sentence(rec: Records | None) -> str:
+    """How a picked value was found and what "at least" and "at most" mean in the paper, each said once, when FI prints such
+    a value for a result; ``""`` else."""
+    if rec is None:
+        return ""
+    return " ".join(s for s in (_picks_sentence(rec), _bound_words_sentence(rec)) if s)
+
+
+def _bound_words_sentence(rec: Records) -> str:
+    """What "at least" and "at most" mean in the paper, when FI prints such a value for a result; ``""`` else."""
+    # (each setting's value, and the one over all of them, which is a bound when no setting's own is)
+    judged = [(entry.get("kind"), g) for entry in rec.extremes().values() if isinstance(entry, dict) and entry.get("groups")
+              for g in (*entry["groups"].values(),
+                        *([_extremes.union(entry, list(entry["groups"]))] if len(entry["groups"]) > 1 else []))
+              if g.get("how") in ("at_least", "at_most") and int(g.get("m") or 0) > 1 and not _measured_leads(g, rec)]
+    said = [f'"{word}"' for word, how in (("at least", "at_least"), ("at most", "at_most"))
+            if any(g.get("how") == how for _k, g in judged)]
     if not said:
         return ""
-    return f"Of the {round(float(INTERVAL_LEVEL) * 100)}% intervals, " + (
-        said[0] if len(said) == 1 else ", ".join(said[:-1]) + " and " + said[-1]) + "."
+    kinds = [k for k in ("largest", "smallest") if any((kind or "largest") == k for kind, _g in judged)]
+    return (f"A value given as {' or '.join(said)} is a one-sided {round(_extremes.LEVEL * 100)}% bound on the "
+            f"{' or '.join(kinds)} of several candidates judged together; the supplement says for each how many there were and which one gave it.")
+
+
+def bounds_list(markdown: str, rec: Records | None) -> str:
+    """For the supplement: how each picked value and each "at least" or "at most" of the paper ``markdown`` was found, one
+    line each, with the words its text leaves out (:attr:`Value.aside`); ``""`` when the paper prints none."""
+    lines: list[str] = []
+    for shown in keys_in(markdown) if rec is not None else []:
+        value = resolve(shown, rec)
+        if not value.aside:
+            continue
+        key = _in_axis_names(rec, parse(shown))
+        at = _paper_setting_words({a: p.value for a, p in key.where.items() if p.kind == "value"}, rec)
+        lines.append(f"- {begins(rec.in_sentence(key.metric))}{f' at {at}' if at else ''}: {value.text}.")
+    return "\n".join(dict.fromkeys(lines))
 
 
 def analysis_intervals(rec: Records | None) -> str:
@@ -2745,10 +2825,12 @@ def _series_value(shown: str, rec: Records | None, prose: bool = False, typed_st
             text, numbers, inputs = _trend.comparison_text(rec, body, prose)
         tail = _series_design_tail(rec, shown, body)
         if tail:  # which design the rows ran at, before the sentence's own stop
+            alone = text
             text = text[:-1] + tail + "." if text.endswith(".") else text + tail
+        brief = alone if tail and not _text_tail(tail) else ""
         if prose or inside:
-            text = stopped(text, typed_stop)
-        return Value(shown, text, numbers=numbers, inputs=inputs)
+            text, brief = stopped(text, typed_stop), stopped(brief, typed_stop) if brief else ""
+        return Value(shown, text, numbers=numbers, inputs=inputs, brief=brief)
     except _Unfilled as why:
         return Value(shown, NOT_RECORDED, Hit(shown, str(why)))
     except Exception as why:  # noqa: BLE001 -- a statistic that cannot be worked out is a value FI does not hold, never a broken write
@@ -2791,6 +2873,16 @@ def _design_tail(rec: Records, key: Key, own_design: bool = False) -> str:
     if own_design and {"start", "best"} <= at:
         return ", some candidates at the starting design"
     return _optimise_search.design_tail(entries)
+
+
+#: The words of :func:`_design_tail` that say only some of the rows ran at the starting design. The paper counts those
+#: settings once and the supplement names them, so its text does not say it again beside each number.
+_SOME_AT_START = (", at the starting design at some settings", ", some candidates at the starting design")
+
+
+def _text_tail(tail: str) -> str:
+    """The words of ``tail`` (:func:`_design_tail`) the paper's text keeps beside the number."""
+    return "" if tail in _SOME_AT_START else tail
 
 
 def _series_design_tail(rec: Records, shown: str, body: str) -> str:
@@ -2898,17 +2990,26 @@ def _resolve(text: str, rec: Records | None, prose: bool = False, typed_stop: bo
             # inside math the number stands alone and what qualifies it (its interval, "at least", the higher designs
             # found) follows the math: a declared largest never reads as the largest found without its words
             tail = _design_tail(rec, key, extreme.own_design)
-            return Value(shown, out + tail, numbers=numbers, bare=bare, words_end=_words_end(out + tail, tail),
+            aside = out.startswith(bare) and (extreme.judged or extreme.brief_note is not None)
+            if extreme.judged and aside:
+                brief = bare + ("" if extreme.own_design else _text_tail(tail))
+            elif aside:
+                brief = out.removesuffix(extreme.note) + (extreme.brief_note or "") + _text_tail(tail)
+            else:
+                brief = out if tail and not _text_tail(tail) else ""
+            return Value(shown, out + tail, numbers=numbers, bare=bare, words_end=_words_end(out + tail, tail), brief=brief, aside=aside,
                          inputs=_inputs(rec, key) | ({"note": extreme.note.strip()} if extreme.note else {}),
                          after=out[len(bare):] if out.startswith(bare) else extreme.note)
         if key.op == VS:
             words, nums = _versus(rec, key)
-            words += _design_tail(rec, key)
+            tail = _design_tail(rec, key)
+            brief = words if tail and not _text_tail(tail) else ""
+            words += tail
             if prose:
-                words = f"{_versus_subject(rec, key)} is {words}"
+                words, brief = (f"{_versus_subject(rec, key)} is {w}" if w else "" for w in (words, brief))
             if prose or inside:
-                words = stopped(words, typed_stop)
-            return Value(shown, words, numbers=nums, inputs=_inputs(rec, key))
+                words, brief = (stopped(w, typed_stop) if w else "" for w in (words, brief))
+            return Value(shown, words, numbers=nums, inputs=_inputs(rec, key), brief=brief)
         if key.reducer:
             measured, how = _reduce(rec, key)
             tail = "%" if key.percent else ""
@@ -2927,8 +3028,9 @@ def _resolve(text: str, rec: Records | None, prose: bool = False, typed_stop: bo
             # the bare form (inside math) is the number alone: the design words go after it in the text only
             bare = out if how == "range" and measured.parts else fmt(measured, key.form, key.percent and measured.kind != "words", bare=True)
             tail = _design_tail(rec, key)
+            brief = out if tail and not _text_tail(tail) else ""
             out += tail
-            return Value(shown, out, numbers=measured.parts or [measured.value], inputs=_inputs(rec, key), bare=bare,
+            return Value(shown, out, numbers=measured.parts or [measured.value], inputs=_inputs(rec, key), bare=bare, brief=brief,
                          words_end=_words_end(out, tail),
                          after="" if how == "range" and measured.parts else bound_after(measured))
         measured = _one(rec, key, key.where)
@@ -2936,7 +3038,8 @@ def _resolve(text: str, rec: Records | None, prose: bool = False, typed_stop: bo
             measured = _measure(rec, key.metric, "sd_ci", key.form_arg, key.where)
         tail = _design_tail(rec, key)
         out = fmt(measured, key.form, key.percent) + measured.note + tail
-        return Value(shown, out, words_end=_words_end(out, tail), numbers=[measured.value] + ([measured.lower, measured.upper] if measured.lower is not None else []),
+        brief = out.removesuffix(tail) if tail and not _text_tail(tail) else ""
+        return Value(shown, out, brief=brief, words_end=_words_end(out, tail), numbers=[measured.value] + ([measured.lower, measured.upper] if measured.lower is not None else []),
                      inputs=_inputs(rec, key), bare=fmt(measured, key.form, key.percent, bare=True), after=bound_after(measured))
     except _Unfilled as why:
         return Value(shown, NOT_RECORDED, Hit(shown, str(why), why.fact, why.pools))
@@ -3096,7 +3199,7 @@ def fill_values(markdown: str, rec: Records | None, plain: Any = None, span_of: 
     values: list[Value] = []
 
     def filled(key: str, *place: bool) -> Value:
-        value = resolve(key, rec, *place)
+        value = resolve(key, rec, *place).in_text()
         return replace(value, hit=_instead(rec, value.hit)) if rec is not None and value.hit and value.hit.pools else value
 
     def bare(m: re.Match[str]) -> str:
@@ -3845,7 +3948,7 @@ def verify_marks(markdown: str, rec: Records | None) -> MarkCheck:
     def fix(m: re.Match[str]) -> str:
         key, shown = m.group(1), m.group(2)
         out.checked += 1
-        value = closed(text, m.start(), m.end(), _said_once(text, m.start(), resolve(placeholder(key), rec, *stands(text, m.start(), m.end()))), rec)
+        value = closed(text, m.start(), m.end(), _said_once(text, m.start(), resolve(placeholder(key), rec, *stands(text, m.start(), m.end())).in_text()), rec)
         if value.hit is not None:
             if shown.strip() != NOT_RECORDED:
                 out.unverified.append({"key": key, "text": shown, "why": value.hit.reason})
@@ -3858,7 +3961,7 @@ def verify_marks(markdown: str, rec: Records | None) -> MarkCheck:
     def fix_span(m: re.Match[str]) -> str:
         original, shown = m.group(1), m.group(2)
         out.checked += 1
-        values = [resolve(k.group(0), rec) for k in _PLACEHOLDER.finditer(keyed_calcs(original))]
+        values = [resolve(k.group(0), rec).in_text() for k in _PLACEHOLDER.finditer(keyed_calcs(original))]
         bad = next((v for v in values if v.hit is not None), None)
         if bad is not None:
             if shown != _PLACEHOLDER.sub(lambda k: NOT_RECORDED, original):

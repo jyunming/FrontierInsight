@@ -399,9 +399,11 @@ def test_the_code_request_carries_the_rule_of_a_declared_largest_only_when_the_p
 #: it implement was 42f14971c5747db6, protocols_plain d7eaf316b52b4ced, protocols_search fc44e1c16001741c).
 #: protocols_search since says FI draws the best objective found so far itself, one line for each compared alternative, and
 #: that a figure names the design its points ran at only when all of a panel ran at one (it was f83fb2a695364729).
+#: implement and implement_body since ask the program to say under `notes` what a reader of the numbers would not guess
+#: (without that line they are f58a301eb0a70bb1, 7426fbb0e44098cd; 283fd18810492317, ec317a8695818bd7 on a cluster).
 PINS_AT_DF4FF1AD = {
-    "implement": "f58a301eb0a70bb1", "implement_cluster": "283fd18810492317", "implement_body": "7426fbb0e44098cd",
-    "implement_body_cluster": "ec317a8695818bd7", "outline": "6b0e42e876b49cd8", "reply": "71cdb845e7baa014",
+    "implement": "feba6f32483f2774", "implement_cluster": "fd74f9fdc089fc09", "implement_body": "5763de4599320005",
+    "implement_body_cluster": "c284f228575d513f", "outline": "6b0e42e876b49cd8", "reply": "71cdb845e7baa014",
     "reply_cluster": "f1e703776014745e", "protocols_plain": "cdc6a6fe21c1a3cd", "protocols_search": "1b8b12f38e714197",
     "protocols_inside": "3937d45c4e9feb59", "note": "a7fc2a321c13e0f6", "protocols_cluster": "765bb530006ced98",
     "layout_prompt": "a8e42eea942bd234", "layout_prefilled": "3222bc6d76f04d56", "repair_problem": "75789d950a008886"}
@@ -436,8 +438,8 @@ def test_with_no_analysis_by_fi_the_methods_and_the_unpinned_texts_are_what_they
 #: was b795653314f13dec), and again since FI draws the best-so-far line itself and a figure names one design only when all
 #: of a panel ran at it (it was c79c032d4ac0c87e).
 MORE_PINS_AT_DF4FF1AD = {
-    "protocols_search_inside": "fb92506463b656b2", "template_implement": "f58a301eb0a70bb1",
-    "template_implement_body": "7426fbb0e44098cd", "outline_template": "6b0e42e876b49cd8",
+    "protocols_search_inside": "fb92506463b656b2", "template_implement": "feba6f32483f2774",
+    "template_implement_body": "5763de4599320005", "outline_template": "6b0e42e876b49cd8",
     "repair_fi_frame": "2aca732a1c3b9c74", "reflect_prompt": "75f2e252f2d7d918"}
 
 

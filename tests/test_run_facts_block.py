@@ -385,6 +385,17 @@ def test_a_check_the_run_went_on_without_deciding_is_said_not_confirmed(tmp_path
     assert "not judged" not in text
 
 
+def test_a_check_that_gave_no_number_is_said_so_not_as_none(tmp_path: Path) -> None:
+    q = _quest(tmp_path, None, settings=2, per=3)
+    (q / "needs").mkdir()
+    attempt = {**ORACLE["attempts"][0], "judged": ORACLE["attempts"][0]["judged"][:1] + [
+        {"name": "noise floor", "value": None, "expected": 0.02, "limit": 0.005, "passed_by_engine": None}]}
+    (q / "needs" / "ORACLE_CHECK.json").write_text(
+        json.dumps({**ORACLE, "status": "went_on_failing", "attempts": [attempt]}), encoding="utf-8")
+    text = pf.run_facts_text(q)
+    assert "None" not in text and "Noise floor: not judged (it gave no number; 0.02 ± 0.005 expected)" in text, text
+
+
 def test_no_judged_checks_adds_nothing(tmp_path: Path) -> None:
     q = _quest(tmp_path, None, settings=2, per=3)
     assert pf.checks_sentences(q) == []

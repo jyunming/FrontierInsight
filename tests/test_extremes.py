@@ -526,6 +526,33 @@ def test_draw_marks_the_higher_designs_found_beside_the_split_pick(tmp_path):
             assert [[m[1], [pytest.approx(y) for y in m[2]]] for m in marks] == [marked]
 
 
+def test_panels_that_share_an_axis_take_the_name_once_on_the_one_that_shows_its_numbers(tmp_path):
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    raw = tmp_path / "raw"
+    raw.mkdir()
+    (raw / "trials.json").write_text(json.dumps({"cells": _split_cells(5.60)}), encoding="utf-8")
+    path = extremes.write(raw / "trials.json", _protocol(select_by="pick_value"))
+    for shared, names in ((True, ["peak_yield", ""]), (False, ["peak_yield", "peak_yield"])):
+        fig, axes = plt.subplots(1, 2, sharey=shared)
+        try:
+            for ax in axes:
+                extremes.draw(ax, "peak_yield", x="temperature", path=str(path))
+            assert [ax.get_ylabel() for ax in axes] == names
+        finally:
+            plt.close(fig)
+    # the neighbour that shows the numbers holds something else: nothing there names this panel's values
+    fig, axes = plt.subplots(1, 2, sharey=True)
+    try:
+        axes[0].set_ylabel("pressure")
+        extremes.draw(axes[1], "peak_yield", x="temperature", path=str(path))
+        assert axes[1].get_ylabel() == "peak_yield"
+    finally:
+        plt.close(fig)
+
+
 def test_draw_gives_each_higher_mark_its_series_colour_and_leaves_the_next_series_colour_alone(tmp_path):
     import matplotlib
     matplotlib.use("Agg")
@@ -545,9 +572,10 @@ def test_draw_gives_each_higher_mark_its_series_colour_and_leaves_the_next_serie
     fig, ax = plt.subplots()
     try:
         drawn = extremes.draw(ax, "peak_yield", x="temperature", path=str(path))
-        series = [d for d in drawn if not str(d.get_label()).startswith("higher")]
-        marks = [d for d in drawn if str(d.get_label()).startswith("higher")]
+        series, marks = drawn[::2], drawn[1::2]
         assert len(series) == 2 and len(marks) == 2
+        # the marks are named once in the legend: with a name for each line the legend grew past the panels
+        assert [t for t in ax.get_legend_handles_labels()[1] if t.startswith("higher")] == [extremes.HIGHER_LABEL]
         cycle = plt.rcParams["axes.prop_cycle"].by_key()["color"]
         # the second series keeps the second colour of the cycle: a mark takes no colour from it
         assert [s.get_color() for s in series] == cycle[:2]

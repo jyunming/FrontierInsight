@@ -38,7 +38,7 @@ from core.engine import (
     web_pages_listed,
 )
 from core.proc_tree import run_tree
-from generation._pandoc import BLANK_LINE_RE, MARKDOWN_READER, MATH_SPAN_RE, find_pandoc, formulas_before_digits
+from generation._pandoc import BLANK_LINE_RE, MARKDOWN_READER, MATH_SPAN_RE, find_pandoc, formulas_before_digits, literal_angle_brackets
 from generation import _cjk
 from generation._figure_captions import (
     blank_lines_around_figures,
@@ -1745,7 +1745,7 @@ class PaperGenerator:
             if md_text is None:
                 raise OSError("paper.md could not be read")
             prepared = _prepare_unicode(
-                formulas_before_digits(md_text),
+                formulas_before_digits(literal_angle_brackets(md_text)),
                 fonts=find_fonts(engine_path) if unicode_engine is not None else None,
                 cjk=cjk_font is not None,
             )

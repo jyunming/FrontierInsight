@@ -1613,21 +1613,44 @@ def says(est: Estimate, limit_s: float, *, topic: bool = False) -> str:
     return line
 
 
-def progress_line(done_cells: int, cells: int, done_trials: int, trials: int, elapsed_s: float) -> str:
-    """``"3 of 96 settings done, about 6 h left"``: where the study is, for the "still running" line. The time left is what the
-    trials done so far took, for the trials still to do; with none done yet it is not guessed."""
+def time_left(settings: Sequence[tuple[int, float | None, float | None]], at_once: int) -> float | None:
+    """The seconds a running study still needs, from what its own trials took. ``settings``: for each one ``(trials still to
+    do, seconds a trial of it takes now or None, seconds FI expected of a trial before the run or None)``. A setting
+    with no trial done yet counts at the expected cost, corrected by what the others really took against theirs, else at the
+    mean of the others. The trials of one setting run one after another, so the study needs at least as long as its longest
+    setting still does; and at least all the work left shared between the ``at_once`` settings that run at the same time.
+    ``None`` when no trial has been timed."""
+    seen = [s for _n, s, _c in settings if s is not None]
+    if not seen:
+        return None
+    both = [(s, c) for _n, s, c in settings if s is not None and c]
+    expected = sum(c for _s, c in both)
+    ratio = sum(s for s, _c in both) / expected if expected > 0 else None
+    mean = sum(seen) / len(seen)
+    left = [n * (s if s is not None else c * ratio if c and ratio is not None else mean) for n, s, c in settings if n > 0]
+    return max(max(left), sum(left) / max(1, int(at_once))) if left else 0.0
+
+
+def progress_line(done_cells: int, cells: int, done_trials: int, trials: int, elapsed_s: float,
+                  left_s: float | None = None) -> str:
+    """``"3 of 96 settings done, about 6 h left"``: where the study is, for the "still running" line. The time left is
+    ``left_s`` (:func:`time_left`), or, when the trials were not timed one by one, what the trials done so far took for the
+    trials still to do; with none done yet it is not guessed."""
     if cells <= 0:
         return ""
     head = f"{done_cells} of {cells} setting{'s' if cells != 1 else ''} done"
-    if done_trials <= 0 or trials <= done_trials or elapsed_s <= 0:
+    if done_trials <= 0 or trials <= done_trials or (left_s is None and elapsed_s <= 0):
         return head
-    return f"{head}, about {plain_duration(elapsed_s / done_trials * (trials - done_trials))} left"
+    if left_s is None:
+        left_s = elapsed_s / done_trials * (trials - done_trials)
+    return f"{head}, about {plain_duration(left_s)} left"
 
 
 def left_the_range(done_trials: int, trials: int, elapsed_s: float, range_s: Sequence[float] | None,
-                   said_s: float | None) -> str:
+                   said_s: float | None, left_s: float | None = None) -> str:
     """The one sentence that tells a running study's projected total is outside the range kept at the start (``range_s``), once at
-    least :data:`ALARM_FROM` of the trials are done; ``""`` otherwise. ``said_s`` is the estimate first said."""
+    least :data:`ALARM_FROM` of the trials are done; ``""`` otherwise. ``said_s`` is the estimate first said;
+    ``left_s`` the time still needed (:func:`time_left`), else every trial counts the same."""
     try:
         low, high = (float(x) for x in range_s) if isinstance(range_s, (list, tuple)) and len(range_s) == 2 else (None, None)
     except (TypeError, ValueError):
@@ -1638,7 +1661,7 @@ def left_the_range(done_trials: int, trials: int, elapsed_s: float, range_s: Seq
         said_s = None  # the estimate first said is not a number: the sentence leaves it out
     if low is None or trials <= 0 or done_trials <= 0 or elapsed_s <= 0 or done_trials / trials < ALARM_FROM:
         return ""
-    total = elapsed_s / done_trials * trials
+    total = elapsed_s + left_s if left_s is not None else elapsed_s / done_trials * trials
     if low <= total <= high:
         return ""
     first = f", not about {plain_duration(said_s)} as first said" if said_s else ""
