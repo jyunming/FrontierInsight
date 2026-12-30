@@ -620,6 +620,22 @@ def test_the_record_carries_the_range(tmp_path: Path) -> None:
     assert "range_s" not in est.read_record(tmp_path)
 
 
+def test_the_time_left_is_what_the_longest_setting_still_needs() -> None:
+    # 30 quick settings done, one slow one with 40 trials of 6 minutes to go: 4 h, not the mean of the trials so far
+    quick = [(0, 2.0, None)] * 30
+    assert est.time_left([*quick, (40, 360.0, None)], 16) == 40 * 360.0
+    # many settings left share the processes
+    assert est.time_left([(10, 5.0, None)] * 32, 16) == 32 * 50.0 / 16
+    # a setting not started yet: what FI expected of it, corrected by what the others took against theirs
+    assert est.time_left([(0, 4.0, 2.0), (10, None, 30.0)], 4) == 10 * 60.0
+    assert est.time_left([(0, 4.0, None), (10, None, None)], 4) == 40.0  # nothing expected: the mean of the others
+    assert est.time_left([(10, None, 3.0)], 4) is None  # no trial timed yet: not guessed
+    assert est.time_left([(0, 3.0, 1.0)], 4) == 0.0
+    assert est.progress_line(30, 31, 310, 350, 7200.0, 40 * 360.0) == "30 of 31 settings done, about 4 h left"
+    assert est.left_the_range(310, 350, 7200.0, [3600.0, 10800.0], 7200.0, 14400.0) == (
+        "FI now expects the study to take about 6 h in all, not about 2 h as first said.")
+
+
 def test_the_sentence_for_a_study_that_left_the_range() -> None:
     rng = [1800.0, 20000.0]
     assert est.left_the_range(30, 100, 3600.0, rng, 14400.0) == ""          # projects 3 h 20 min: inside
@@ -671,6 +687,65 @@ def _task(root: Path, name: str, done: int, total: int = 4) -> dict:
 
 def _kept_range(root: Path) -> None:
     assert est.write_record(root, {"estimate_s": 4 * 3600.0, "timed": 1, "cells": 100})
+
+
+def test_the_running_study_says_the_time_its_slowest_setting_still_needs(tmp_path: Path) -> None:
+    """Quick settings done and a slow one still running: each setting's own trials say what it still needs."""
+    def task(name: str, took: float, done: int, total: int) -> dict:
+        # the simulation returned a value named like FI's own: FI's stands last in the line
+        line = '{"nonce": "%s", "status": "ok", "values": {"duration_s": 9999.0}, "duration_s": %s}\n' % (name, took)
+        (tmp_path / f"{name}.jsonl").write_text(line * done, encoding="utf-8")
+        return {"out": f"{name}.jsonl", "nonce": name, "trials": list(range(total)), "cell": {}, "index": 0}
+
+    runner = _runner(tmp_path, at_once=4)
+    runner._note_plan([task("quick", 0.5, 0, 100), task("slow", 360.0, 0, 50)])
+    task("quick", 0.5, 100, 100)
+    slow = task("slow", 360.0, 10, 50)
+    assert runner.progress_text() == "1 of 2 settings done, about 4 h left"
+    # the file grows: only its new lines are read, and none counts twice
+    with open(tmp_path / slow["out"], "a", encoding="utf-8") as fh:
+        fh.write((tmp_path / slow["out"]).read_text(encoding="utf-8"))
+    assert runner.progress_text() == "1 of 2 settings done, about 3 h left"
+
+
+def test_a_setting_still_running_is_read_in_the_copy_it_runs_in(tmp_path: Path) -> None:
+    """A setting's file reaches the quest only when the setting ends: until then its trials are counted in its copy."""
+    import sys
+    import time
+
+    from core import outside_run
+
+    (tmp_path / "code").mkdir()
+    (tmp_path / ".fi" / "trials").mkdir(parents=True)
+    (tmp_path / "code" / "slow.py").write_text(
+        "import sys, time, pathlib\n"
+        "out = open(sys.argv[1], 'w', encoding='utf-8')\n"
+        "line = '{\"nonce\": \"n\", \"status\": \"ok\", \"duration_s\": 360.0}\\n'\n"
+        "out.write(line * 10); out.flush()\n"
+        "stop = pathlib.Path(sys.argv[2])\n"
+        "while not stop.exists():\n    time.sleep(0.05)\n"
+        "out.write(line * 40); out.close()\n", encoding="utf-8")
+    task = {"out": ".fi/trials/cell0.out.jsonl", "nonce": "n", "trials": list(range(50)), "cell": {}, "index": 0}
+    stop = tmp_path.parent / f"{tmp_path.name}_stop"
+    said: list[str] = []
+
+    async def study() -> None:
+        runner = _runner(tmp_path, at_once=4)
+        runner._note_plan([task])
+        box = outside_run.OutsideExecutor(SharedInterpreterExecutor(python_version="3.11"), tmp_path, base=tmp_path / "copies")
+        run = asyncio.ensure_future(box.execute([sys.executable, "code/slow.py", task["out"], str(stop)], cwd=tmp_path, timeout_s=60))
+        until = time.monotonic() + 40
+        while time.monotonic() < until and not run.done() and "left" not in runner.progress_text():
+            await asyncio.sleep(0.05)
+        said.append(runner.progress_text())
+        assert not (tmp_path / task["out"]).exists()
+        stop.write_text("", encoding="utf-8")
+        await run
+        said.append(runner.progress_text())
+
+    asyncio.run(study())
+    assert said == ["0 of 1 setting done, about 4 h left", "1 of 1 setting done"]
+    assert not outside_run._copies and not list((tmp_path / "copies").iterdir())
 
 
 def test_a_batch_planned_later_does_not_restart_the_clock(tmp_path: Path) -> None:

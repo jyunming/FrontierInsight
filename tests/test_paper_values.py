@@ -1348,6 +1348,8 @@ def test_undeclared_keys_keep_their_values_beside_a_declared_largest() -> None:
 
 _SPLIT_NOTE = ("(the candidate picked on a separate sample, one of 2 candidates; higher, among the designs found: 5.600 at "
                "temperature = 300, run 1)")
+#: The same in the paper's text: how it was picked is said once, and the supplement says it of each value.
+_SPLIT_BRIEF = "(higher, among the designs found: 5.600 at temperature = 300, run 1)"
 
 
 def _split_settings(n: int) -> pv.Records:
@@ -1382,16 +1384,41 @@ def _math_checks(tmp_path: Path, md: str, rec: pv.Records) -> str:
 def test_a_split_pick_inside_math_keeps_the_number_typeset_and_its_words_follow_the_math(tmp_path: Path) -> None:
     text = _math_checks(tmp_path, "The largest yield is $y_{max} = {{v:peak_yield @ temperature=300}}$ here.",
                         _split_records(5.60))
-    assert text == ("The largest yield is $y_{max} = 5.000$ (95% CI 4.902 to 5.098) " + _SPLIT_NOTE + " here."), text
+    assert text == ("The largest yield is $y_{max} = 5.000$ (95% CI 4.902 to 5.098) " + _SPLIT_BRIEF + " here."), text
     # display math: the words follow the closing delimiters, never inside them
     shown = _math_checks(tmp_path, "The largest yield is\n\n$$y_{max} = {{v:peak_yield @ temperature=300}}$$\n",
                          _split_records(5.60))
-    assert "$$y_{max} = 5.000$$ (95% CI 4.902 to 5.098) " + _SPLIT_NOTE in shown, shown
+    assert "$$y_{max} = 5.000$$ (95% CI 4.902 to 5.098) " + _SPLIT_BRIEF in shown, shown
 
 
-def test_an_at_least_value_inside_math_keeps_how_it_was_found_after_the_math(tmp_path: Path) -> None:
-    text = _math_checks(tmp_path, "So $y = {{v:peak_yield @ temperature=300}}$.", _top_records())
-    assert text.startswith("So $y = at least 1.98") and text.endswith("$ (the largest of 2 candidates judged together)."), text
+def test_an_at_least_value_is_printed_alone_and_how_it_was_judged_goes_to_the_supplement(tmp_path: Path) -> None:
+    """The words after it, forty of them in an abstract, made the text unreadable: the paper says once what "at least"
+    means, and the supplement says of each value how it was judged."""
+    rec = _top_records()
+    text = _math_checks(tmp_path, "So $y = {{v:peak_yield @ temperature=300}}$.", rec)
+    assert text.startswith("So $y = at least 1.98") and text.endswith("$."), text
+    paper = "The yield is {{v:peak_yield @ temperature=300}} here, and {{v:peak_yield @ temperature=300}} again."
+    text = _math_checks(tmp_path, paper, rec)
+    assert "candidates" not in text and text.count("at least 1.98") == 2, text
+    listed = pv.bounds_list(pv.fill_values(paper, rec)[0], rec)
+    assert listed.count("\n") == 0 and listed.startswith("- ") and "at temperature = 300: at least 1.98" in listed, listed
+    assert listed.endswith("(the largest of 2 candidates judged together)."), listed
+    assert pv.bounds_sentence(rec) == ('A value given as "at least" is a one-sided 95% bound on the largest of several '
+                                       "candidates judged together; the supplement says for each how many there were and "
+                                       "which one gave it.")
+
+
+def test_how_a_value_was_picked_is_said_once_and_for_each_in_the_supplement() -> None:
+    rec = _split_records(5.60)
+    text = pv.fill_values("The yield is {{v:peak_yield @ temperature=300}}.", rec)[0]
+    assert _SPLIT_BRIEF in text and "picked" not in text, "a higher design found is a result: it stays beside the value"
+    assert _SPLIT_NOTE in pv.bounds_list(text, rec)
+    assert pv.bounds_sentence(rec) == (
+        "Where a value is the largest of several candidates, the candidate was picked on one sample and its value measured "
+        "on another; the supplement says for each how many there were.")
+    one = _picked(designs=(3.0, 3.0, 3.0, 3.0))  # known negative: one candidate, nothing picked, no bound
+    text = pv.fill_values("The yield is {{v:peak_yield @ temperature=300}}.", one)[0]
+    assert pv.bounds_list(text, one) == "" and pv.bounds_sentence(one) == "" and pv.bounds_sentence(None) == ""
 
 
 def test_two_declared_largest_keys_in_one_math_span_each_say_their_words_by_their_value(tmp_path: Path) -> None:
@@ -1476,7 +1503,7 @@ def test_a_split_pick_inside_math_keeps_its_words_after_the_math(tmp_path: Path)
     assert got.bare == "1.0011" and got.after == f" (95% CI 0.9999 to 1.0023) ({_PICKED})", (got.bare, got.after)
     # the count in FI's words is no typed number, and the next render keeps the paper as it is
     text = _math_checks(tmp_path, "The peak is $y = {{v:peak_yield @ temperature=300}}$ here.", _picked())
-    assert text == f"The peak is $y = 1.0011$ (95% CI 0.9999 to 1.0023) ({_PICKED}) here.", text
+    assert text == f"The peak is $y = 1.0011$ (95% CI 0.9999 to 1.0023) here.", text
 
 
 def test_a_split_of_one_candidate_is_unchanged() -> None:
@@ -2116,7 +2143,7 @@ def test_a_bound_the_writer_already_words_is_not_worded_twice():
     assert pv.resolve(key, rec).text.startswith("at most 0.4090")
     filled, _values = pv.fill_values(f"The yield is at most {key} here, and {key} there; it is at least {key}.", rec)
     shown = re.sub(r"<!--.*?-->", "", filled)
-    assert shown.startswith("The yield is at most 0.4090 (") and "and at most 0.4090 (" in shown
+    assert shown.startswith("The yield is at most 0.4090 here, and at most 0.4090 there")
     assert "at least at most 0.4090" in shown, "words that say another thing are left for the review to see"
     check = pv.verify_marks(filled, rec)
     assert check.checked == 3 and not check.repaired, "a later check reads the same text"

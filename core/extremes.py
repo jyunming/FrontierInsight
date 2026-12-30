@@ -1025,6 +1025,20 @@ def _told_apart(ax, metric, name, full, call):
     return (full if alike else name), lambda artist, end="": before.append((full, artist, end, call))
 
 
+def _named_beside(ax, metric, flat):
+    """Whether another panel that shares the axis a value is drawn along (``sharey=True``) shows its numbers and holds
+    ``metric`` too: that panel names it, and a name here stood over the neighbour's data. A panel of another result, or the
+    only one drawn, keeps its name."""
+    def numbers(a):
+        return (a.xaxis if flat else a.yaxis).get_tick_params().get("labelbottom" if flat else "labelleft", True)
+    try:
+        shared = (ax.get_shared_x_axes() if flat else ax.get_shared_y_axes()).get_siblings(ax)
+        return not numbers(ax) and any(
+            numbers(a) and set(a.__dict__.get("_fi_extreme_names", {})) == {metric} for a in shared if a is not ax)
+    except Exception:  # noqa: BLE001 -- an axes of another kind, or an older matplotlib: it takes its name
+        return False
+
+
 def _said_by_axis(ax, metric, words, flat):
     """Whether the lines of ``metric`` drawn now on ``ax`` need no word of the result itself: they are the first lines with a
     name there, so the axis says what they show (its label is set when it has none yet) and each line only what tells it from
@@ -1041,7 +1055,7 @@ def _said_by_axis(ax, metric, words, flat):
         if label() and label() == ax.__dict__.get("_fi_axis_name") != name:
             set_label("")  # the name set here was the first result's alone
         return False
-    if not label():
+    if not label() and not _named_beside(ax, metric, flat):
         ax.__dict__["_fi_axis_name"] = name
         set_label(name)
     return True
@@ -1072,6 +1086,7 @@ def draw(ax, metric, x, path=None, where=None, value_on=None, **style):
     flat = value_on == "x"
     drawn = []
     given = style.pop("label", None)
+    marked = False  # the marks past the picks are named once for the call, not once for each line
     lines = series(entry, x, where)
     short = _said_by_axis(ax, metric, entry.get("labels") or {}, flat) and len(lines) > 1 and not given
     for label, points in lines.items():
@@ -1111,7 +1126,8 @@ def draw(ax, metric, x, path=None, where=None, value_on=None, **style):
             # in its series' colour, given outright: a mark takes no colour from the cycle, so the next series keeps its own
             mark = ax.plot(*_axes([p[0] for p in marks], [p[1] for p in marks], flat), marker="o", linestyle="none",
                            markerfacecolor="none", color=line.get_color(),
-                           label=word + (f" ({label})" if label else ""))[0]
+                           label="_nolegend_" if marked else word)[0]
+            marked = True
             mark.set_gid(GID_PREFIX + metric)
             drawn.append(mark)
     return drawn

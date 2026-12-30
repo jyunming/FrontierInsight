@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import collections
 import contextlib
 import hashlib
 import itertools
@@ -937,6 +938,7 @@ def _collect(quest_root: Path, plan: list[dict[str, Any]], results: dict[int, An
 
 
 _NONCE_IN_LINE = re.compile(rb'"nonce":\s*"([^"]*)"')
+_DURATION_IN_LINE = re.compile(rb'"duration_s":\s*([0-9.eE+-]+)')
 
 
 class RowLines:
@@ -944,9 +946,17 @@ class RowLines:
     for all of them, and read on from where it stopped while it grows: read again for each setting, the results of a study
     of hundreds of thousands of settings in shared processes, computed in minutes, took days to take in."""
 
-    def __init__(self, root: Path | str) -> None:
+    #: How many of a setting's latest trials say what its next ones take: a setting that ran beside many others goes faster
+    #: once they are done, and the mean over all its trials would not follow.
+    LATEST = 5
+
+    def __init__(self, root: Path | str, *, running: bool = False) -> None:
+        """``running``: the settings are being run now, each in its own copy of the quest, and its file is read there."""
         self._root = Path(root)
+        self._quest = str(self._root.resolve()) if running else ""
+        self._read_at: dict[str, Path] = {}  # where each file was read last
         self._files: dict[str, tuple[int, bytes, dict[str, list[tuple[int, int, bool]]]]] = {}
+        self._seconds: dict[str, dict[str, collections.deque[float]]] = {}  # per file and setting: its latest trials' seconds
         self._now: set[str] = set()  # the files brought up to date since the last sweep()
 
     def sweep(self) -> "RowLines":
@@ -956,17 +966,32 @@ class RowLines:
 
     def _of(self, out: str) -> dict[str, list[tuple[int, int, bool]]]:
         """``{nonce: [(start, end, whether the line has a status)]}`` of one results file."""
+        if not self._quest or out in self._now:
+            return self._read(out, self._root / out)
+        with _outside.running_file(self._quest, out) as path:
+            if path is None:  # on its way from the copy to the quest: what was read last
+                return self._files.get(out, (0, b"", {}))[2]
+            if self._read_at.get(out) != path:
+                self._read_at[out] = path
+                self._files.pop(out, None)
+                self._seconds.pop(out, None)
+            return self._read(out, path)
+
+    def _read(self, out: str, path: Path) -> dict[str, list[tuple[int, int, bool]]]:
         upto, head, index = self._files.get(out, (0, b"", {}))
+        seconds = self._seconds.setdefault(out, {})
         if out in self._now:
             return index
         self._now.add(out)
         try:
-            with open(self._root / out, "rb") as fh:
+            with open(path, "rb") as fh:
                 if fh.read(len(head)) != head:  # another file under the same name: read from its start
                     upto, head, index = 0, b"", {}
+                    seconds.clear()
                 fh.seek(0, 2)
                 if fh.tell() < upto:
                     upto, head, index = 0, b"", {}
+                    seconds.clear()
                 fh.seek(upto)
                 at = upto
                 for line in fh:
@@ -978,11 +1003,17 @@ class RowLines:
                         except ValueError:
                             break  # still being written: read again from its start next time
                     if found:
-                        index.setdefault(found.group(1).decode("utf-8", "replace"), []).append((at, end, b'"status"' in line))
+                        nonce, status = found.group(1).decode("utf-8", "replace"), b'"status"' in line
+                        index.setdefault(nonce, []).append((at, end, status))
+                        took = _DURATION_IN_LINE.findall(line) if status else []
+                        if took:  # the last one: FI writes its own after the values the simulation returned
+                            with contextlib.suppress(ValueError):
+                                seconds.setdefault(nonce, collections.deque(maxlen=self.LATEST)).append(float(took[-1]))
                     head = head or line[:200]
                     at = end
         except OSError:  # not there yet, or held by another program: the next setting asks again
             self._files.pop(out, None)
+            self._seconds.pop(out, None)
             self._now.discard(out)
             return {}
         self._files[out] = (at, head, index)
@@ -991,6 +1022,12 @@ class RowLines:
     def trials(self, task: dict[str, Any]) -> int:
         """How many trials of a setting its results file holds."""
         return sum(1 for _start, _end, status in self._of(task["out"]).get(task["nonce"], ()) if status)
+
+    def trial_seconds(self, task: dict[str, Any]) -> float | None:
+        """What a trial of a setting takes now: the mean of its :data:`LATEST` latest; ``None`` when none was timed."""
+        self._of(task["out"])
+        took = self._seconds.get(task["out"], {}).get(task["nonce"])
+        return sum(took) / len(took) if took else None
 
     def lines(self, task: dict[str, Any]) -> list[str]:
         """A setting's own lines of its results file, in the order written."""
@@ -1778,20 +1815,21 @@ def settings_at_once(value: Any, *, cores: int | None = None, fleet: int = 1) ->
     return max(1, cores // max(1, int(fleet or 1)))
 
 
+def _cost_of(task: dict[str, Any], cost: Any) -> float:
+    """What ``cost(cell)`` expects of a setting, in seconds; 0 when it cannot tell."""
+    if cost is None:
+        return 0.0
+    try:
+        value = float(cost(task["cell"]))
+    except Exception:  # noqa: BLE001 -- a cost that cannot be worked out puts the cell where the plan has it
+        return 0.0
+    return value if math.isfinite(value) else 0.0
+
+
 def _costliest_first(plan: list[dict[str, Any]], cost: Any) -> list[dict[str, Any]]:
     """The plan's cells in the order they start: the costliest first when ``cost(cell)`` can tell (a tie keeps the plan's
     order), else the plan's order."""
-    if cost is None:
-        return list(plan)
-
-    def of(task: dict[str, Any]) -> float:
-        try:
-            value = float(cost(task["cell"]))
-        except Exception:  # noqa: BLE001 -- a cost that cannot be worked out puts the cell where the plan has it
-            return 0.0
-        return value if math.isfinite(value) else 0.0
-
-    return sorted(plan, key=lambda t: (-of(t), t["index"]))
+    return list(plan) if cost is None else sorted(plan, key=lambda t: (-_cost_of(t, cost), t["index"]))
 
 
 def prepare_cluster(quest_root: Path, module: Path | str, grid: dict[str, list[Any]], *, runs_per_setting: int,
@@ -2438,11 +2476,12 @@ class TrialsRunner:
         #: The settings whose numbers the analysis is not given (most of their trials failed, the repairs were spent).
         self.left_out_settings: list[str] = []
         self._plan_seen: list[dict[str, Any]] | None = None
-        self._rows = RowLines(quest_root)  # the results files as far as they were read
+        self._rows = RowLines(quest_root, running=True)  # the results files as far as they were read
         self._plan_started = 0.0
         self._baseline: dict[str, int] = {}  # per setting: trials already in its results when it was planned (reused, not run now)
         self._outs: dict[str, str] = {}  # per setting: its results file as planned (a setting run again alone gets another)
         self._alarm_off = False  # a study partly done before this run, or a setting run again alone: no range sentence
+        self._left_s: float | None = None  # the seconds the study still needs, as progress_text last worked them out
         self._counts: tuple[int, int] | None = None  # (trials done in this run, trials of the study) as progress_text last read
         self._alarm_ref: tuple[Any, Any, bool] | None = None  # the range kept at the start, the estimate said, and whether told
 
@@ -2477,6 +2516,7 @@ class TrialsRunner:
         from . import run_estimate as _estimate
 
         done_trials = done_cells = new_trials = 0
+        settings: list[tuple[int, float | None, float | None]] = []
         self._rows.sweep()
         for task in plan:
             if self._outs.get(task["nonce"], task["out"]) != task["out"]:
@@ -2486,8 +2526,12 @@ class TrialsRunner:
             done_trials += seen - base
             new_trials += len(task["trials"]) - base
             done_cells += seen >= len(task["trials"])
+            settings.append((max(0, len(task["trials"]) - seen), self._rows.trial_seconds(task),
+                             (_cost_of(task, self.cost) or 0.0) / max(1, len(task["trials"])) or None))
         self._counts = (done_trials, new_trials)
-        return _estimate.progress_line(done_cells, len(plan), done_trials, new_trials, time.monotonic() - self._plan_started)
+        self._left_s = _estimate.time_left(settings, self.at_once)
+        return _estimate.progress_line(done_cells, len(plan), done_trials, new_trials, time.monotonic() - self._plan_started,
+                                       self._left_s)
 
     def progress_alarm(self) -> str:
         """The sentence saying the study left the time range FI kept at the start, once (kept in the estimate record, so a
@@ -2500,7 +2544,8 @@ class TrialsRunner:
             return ""
         from . import run_estimate as _estimate
 
-        text = _estimate.left_the_range(self._counts[0], self._counts[1], time.monotonic() - self._plan_started, range_s, said_s)
+        text = _estimate.left_the_range(self._counts[0], self._counts[1], time.monotonic() - self._plan_started, range_s, said_s,
+                                        self._left_s)
         if text:
             record = _estimate.read_record(self.quest_root)
             if record.get("estimate_s") != said_s or not _estimate.write_record(self.quest_root, {**record, "range_said": True}):

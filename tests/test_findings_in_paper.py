@@ -260,6 +260,61 @@ def test_both_readings_count_and_one_that_fails_does_not_lose_the_other(tmp_path
     assert len(calls) == 1
 
 
+# ---- how the study's program says it was run (agents/notes_in_paper.md) ----
+
+RUN_AS = {"loss": 5.1, "notes": ["Where the flow never settled, the loss was read from a second start at rest."]}
+
+
+def _notes(**change: Any) -> dict[str, Any]:
+    return {"notes": [{"id": "N1", "kind": "done", "told": "no", "where": ""}], "statements": [
+        {"ids": _ids("We ran two flow rates"), "finding": "N1", "says": "two flow rates were run", "why": "some losses are of another start",
+         "should_say": "Where the flow never settled, the loss is that of a second start at rest", "sure": True, **change}]}
+
+
+def test_how_the_program_says_the_study_was_run_and_the_paper_does_not_tell(tmp_path: Path) -> None:
+    """The writer was given the program's sentence and left it out: the paper read as if every run had started one way."""
+    eng, path, g1, calls = _engine_with(tmp_path, [], [_notes()])
+    asked: list[str] = []
+    chat = eng._chat
+
+    async def seen(prompt: str, **kw: Any) -> str:
+        asked.append(prompt)
+        return await chat(prompt, **kw)
+
+    eng._chat = seen  # type: ignore[method-assign]
+    state = {**_state(path, g1), "result_json": RUN_AS}
+    (claim,) = asyncio.run(eng._read_findings_in_paper(state))["claim_grounding"]["claims"]
+    assert calls == ["claim_check.notes"] and f"- N1: {RUN_AS['notes'][0]}" in asked[0]
+    assert R.is_candidate(claim) and [p["passage"] for p in claim["where"]] == ["We ran two flow rates."]
+    assert RUN_AS["notes"][0] in claim["evidence"] and "second start at rest" in claim["said"]
+    assert "ordered the study" not in claim["evidence"]
+    record = F.load(eng.quest_root, RUN_AS)
+    assert record["run_as"] and not record["ordered"] and "HOW THE STUDY WAS RUN" in F.evidence_part(record)
+    asyncio.run(eng._read_findings_in_paper(state))
+    assert len(calls) == 1
+
+
+def test_what_the_paper_does_not_tell_is_said_once_when_the_reader_is_sure_of_no_place(tmp_path: Path) -> None:
+    """The reader answered that the paper nowhere said it, was unsure of each place it named, and nothing was added."""
+    answer = _notes(sure=False)
+    answer["statements"] *= 2
+    eng, path, g1, _calls = _engine_with(tmp_path, [], [answer])
+    (claim,) = asyncio.run(eng._read_findings_in_paper({**_state(path, g1), "result_json": RUN_AS}))["claim_grounding"]["claims"]
+    assert [p["passage"] for p in claim["where"]] == ["We ran two flow rates."]
+
+
+def _told(answer: dict[str, Any], **change: Any) -> dict[str, Any]:
+    return {**answer, "notes": [{**answer["notes"][0], **change}]}
+
+
+@pytest.mark.parametrize("answer", [_told(_notes(sure=False), told="yes"), _told(_notes(sure=False), told="no matter"),
+                                    _told(_notes(sure=False), kind="reading"), _notes(should_say=""), _notes(finding="N2"), _notes(ids=["N1"]), {"notes": [], "statements": []}])
+def test_a_paper_that_tells_how_it_was_run_is_left_as_it_is(tmp_path: Path, answer: dict[str, Any]) -> None:
+    eng, path, g1, _calls = _engine_with(tmp_path, [], [answer])
+    assert asyncio.run(eng._read_findings_in_paper({**_state(path, g1), "result_json": RUN_AS})) == {}
+    assert path.read_text(encoding="utf-8") == PAPER
+
+
 def test_a_record_of_an_older_fi_holds_the_first_reading_only() -> None:
     assert F.readings_made({"answer": _answer()}) == {"findings": _answer()}
     assert F.readings_made({"answer": {"findings": _answer(), "orders": _orders()}}).keys() == {"findings", "orders"}
@@ -283,6 +338,18 @@ def test_a_sentence_of_the_supplement_is_about_none_of_its_tables(tmp_path: Path
     titles = F.table_titles(marked, {})
     of = lambda words: titles.get(next(k for k, p in table.items() if words in p.passage))  # noqa: E731
     assert of("| bare") == "Losses." and of("reliable") == "The bare pipe is reliable." and of("Text.") is None
+
+
+def test_the_list_of_how_the_bounds_were_judged_does_not_make_the_supplement_another_one(tmp_path: Path) -> None:
+    from core import supplement
+
+    (tmp_path / "paper").mkdir()
+    keys = []
+    for line in ("- The yield: at least 1.98.", "- The loss: at most 0.2."):
+        (tmp_path / supplement.FILE).write_text(supplement.text(None, {"results_table": "| a |", "bounds": line}), encoding="utf-8")
+        keys.append(F.supplement_key(tmp_path))
+    (tmp_path / supplement.FILE).write_text(supplement.text(None, {"results_table": "| b |", "bounds": line}), encoding="utf-8")
+    assert keys[0] == keys[1] != F.supplement_key(tmp_path)
 
 
 def test_a_value_of_fis_inside_a_sentence_makes_the_sentences_after_it_no_block() -> None:

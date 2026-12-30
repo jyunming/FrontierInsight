@@ -41,9 +41,12 @@ RECORD = Path(".fi") / "optimisation" / "workers.json"
 SHARE_FROM = 100
 #: The designs evaluated both ways before processes are shared.
 COMPARED = 4
-#: The designs one process evaluates before a new one takes its place (what a simulation keeps in memory ends with it, and
-#: its last design is evaluated again).
+#: The designs one process evaluates, at least, before a new one takes its place (what a simulation keeps in memory ends
+#: with it, and its last design is evaluated again).
 DESIGNS_PER_PROCESS = 100
+#: And the time it evaluates them, at least, in times of what its start took: of a design that takes 0.02 s, a hundred are
+#: done in half the time the next process needs to start, and the search would wait for starts most of its time.
+STARTS_WORTH = 20.0
 #: Seconds a process may still use for a design whose time is over, before FI ends it (and with it what it wrote).
 GRACE_S = 10.0
 #: Seconds a process with nothing to do waits for its next design (it ends by itself when FI is gone).
@@ -141,12 +144,18 @@ class _Worker:
         self.task: asyncio.Task[Any] | None = None
         self.started = time.monotonic()
         self.start_s = 0.0
+        self.busy_s = 0.0  # the time its designs took
         self.last: Last | None = None  # its last design with results
         self._at, self._part = 0, b""
 
     @property
     def ended(self) -> bool:
         return self.task is None or self.task.done()
+
+    @property
+    def replaced(self) -> bool:
+        """Whether a new process is to take its place: it has done its designs, and enough of them to be worth its start."""
+        return self.given >= DESIGNS_PER_PROCESS and self.busy_s >= STARTS_WORTH * self.start_s
 
     def new_rows(self) -> list[dict[str, Any]]:
         """The whole lines written since the last call."""
@@ -344,7 +353,7 @@ class SearchWorkers:
         worker.last = None
 
     def _give_back(self, worker: _Worker) -> None:
-        if worker.ended or self.stopped or worker.given >= DESIGNS_PER_PROCESS:
+        if worker.ended or self.stopped or worker.replaced:
             self._spawn(self._end(worker), self._ending)
         else:
             self._idle.append(worker)
@@ -454,6 +463,7 @@ class SearchWorkers:
         worker.given += 1
         done = await self._rows(worker, job, rows, until)
         elapsed = round(time.perf_counter() - began, 4)
+        worker.busy_s += elapsed
         if not done:
             self._spawn(self._let_finish(worker, job, rows), self._work)
             return {"stop": "time", "elapsed_s": elapsed}, "", ""
@@ -677,7 +687,11 @@ async def measure(executor: Any, python: Any, quest_root: Path, module: str, ent
 
 def search_seconds(cost: dict[str, Any], alone: int, batches: int) -> float:
     """Seconds of a search that asks for ``alone`` designs one at a time and for ``batches`` rounds of designs side by
-    side, at what :func:`measure` found: every process starts again after :data:`DESIGNS_PER_PROCESS` designs, those side
-    by side at about the same time, and at the end the last design of each is evaluated again on its own."""
-    return (float(cost["alone_s"]) * alone + float(cost["together_s"]) * batches
-            + float(cost["start_s"]) * (math.ceil((alone + batches) / DESIGNS_PER_PROCESS) + 1))
+    side, at what :func:`measure` found: every process starts again after :data:`DESIGNS_PER_PROCESS` designs and
+    :data:`STARTS_WORTH` times its start, those side by side at about the same time, and at the end the last design of each
+    is evaluated again on its own."""
+    busy, start = float(cost["alone_s"]) * alone + float(cost["together_s"]) * batches, float(cost["start_s"])
+    lives = (alone + batches) / DESIGNS_PER_PROCESS
+    if STARTS_WORTH * start > 0:
+        lives = min(lives, busy / (STARTS_WORTH * start))
+    return busy + start * (math.ceil(lives) + 1)

@@ -282,11 +282,24 @@ def test_what_one_run_compares_inside_it_is_no_setting_of_its_own() -> None:
     assert "not a setting the study varies" in str(oracle_check.settings_problem(_check({"load": "every"}), protocol))
 
 
-def test_a_search_is_unchanged() -> None:
-    protocol = {"grid": GRID, "optimisation": {"design_variables": [{"name": "load", "low": 1, "high": 5}]}}
+def test_a_check_of_a_search_is_measured_at_each_setting_the_search_compares(tmp_path: Path) -> None:
+    """A search has its grid in its own block. Its checks were not read against it: the code was handed the word "every" as a
+    value, seven checks of eleven stopped on it, and the study went on with none of them."""
+    protocol = {"optimisation": {"grid": GRID, "fixed": {"mixer": "paddle", "load": 1}, "design_variables": [{"name": "speed", "low": 1, "high": 5}],
+                                 "baseline": {"values": {"speed": 2}},
+                                 "sub_studies": [{"name": "light", "vary": ["mixer"], "hold": {"load": 1}},
+                                                 {"name": "heavy", "vary": ["mixer"], "hold": {"load": 5}}]}}
     check = _check({"mixer": "every", "load": [1, 5]})
-    assert oracle_check.settings_of(check, protocol) == [check["case"]]
-    assert oracle_check.settings_problem(check, protocol) is None
+    assert len(oracle_check.settings_of(check, protocol)) == 6 and oracle_check.settings_problem(check, protocol) is None
+    got, _problems, judged = _measure(tmp_path, [_check({"mixer": "every", "load": [1, 5], "dt": 0.1})], protocol)
+    assert got[0].get("value") == 0.25 and judged[0]["passed_by_engine"] is False
+    # a setting the search does not compare has no "every": the plan is asked, and the code is never handed the word
+    said = oracle_check.settings_problem(_check({"speed": "every"}), protocol)
+    assert "not a setting the study varies" in str(said) and "it varies mixer, load" in str(said)
+    alone = {"optimisation": {"fixed": {"mixer": "paddle"}, "design_variables": [{"name": "load", "low": 1, "high": 5}]}}
+    assert "not a setting the study varies" in str(oracle_check.settings_problem(_check({"mixer": "every"}), alone))
+    assert oracle_check.settings_problem(_check({"mixer": "drum"}), alone) is None
+    assert order_match.settings_of(protocol, [])["mixer"] == json.dumps(GRID["mixer"])
 
 
 def test_only_the_combinations_the_study_runs_are_measured() -> None:

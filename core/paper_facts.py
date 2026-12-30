@@ -1843,7 +1843,9 @@ def checks_sentences(quest_root: Path | str) -> list[str]:
         # Which side a direct computation agrees with: a check the plan worked out wrongly is not read as a fault of the code.
         computed = (_accepted.computed_words(went_on.get(str(j.get("name"))) or {})
                     if j.get("passed_by_engine") is False else "")
-        items.append(f"{_check_name(name)}: {got} against {against}, {verdict}" + (f" ({computed})" if computed else ""))
+        # a check that gave no number is said so: the paper printed "None against 1 ± 0.001"
+        items.append((f"{_check_name(name)}: {got} against {against}, {verdict}" if value is not None else
+                      f"{_check_name(name)}: {verdict} (it gave no number; {against} expected)") + (f" ({computed})" if computed else ""))
         plainly_met.append(verdict.startswith("met") and not own and not _oracle.main_run_words(j))
         names.append(str(j.get("name")))
     if not items:
@@ -2244,7 +2246,8 @@ def _published_rows(root: Path, judged: list[dict[str, Any]]) -> tuple[list[str]
 
 
 def intervals_said(quest_root: Path | str) -> str:
-    """By which method the paper's intervals are made (:func:`core.paper_values.intervals_sentence`), from the quest's own
+    """By which method the paper's intervals are made (:func:`core.paper_values.intervals_sentence`) and what its "at least"
+    means (:func:`core.paper_values.bounds_sentence`), from the quest's own
     records; ``""`` without a trial record, or when none of its results has an interval. The plan's ``ci_method`` is what
     was planned: a paper whose Methods took its method from there named a bootstrap beside t intervals."""
     root = Path(quest_root)
@@ -2261,7 +2264,8 @@ def _intervals_said(root: Path, _written: tuple[int, int], plan: str) -> str:
     from . import paper_values as _values
 
     try:
-        return _values.intervals_sentence(_values.records_of(root, json.loads(plan)))
+        rec = _values.records_of(root, json.loads(plan))
+        return " ".join(s for s in (_values.intervals_sentence(rec), _values.bounds_sentence(rec)) if s)
     except Exception as e:  # noqa: BLE001 -- a record FI cannot read never stops the paper: the sentence is left out
         _LOG.warning("[paper] the method of the intervals left out of the Run paragraph: %r", e)
         return ""

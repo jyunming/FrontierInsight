@@ -125,7 +125,9 @@ def test_a_value_the_same_in_every_trial_reaches_to_the_two_sides_it_lies_betwee
     assert {"y_low", "y_high"} <= {r["metric"] for r in trial_table.rows(root)}  # the paper names the two sides
     assert (row["ci_lower"], row["ci_upper"]) == (3.0, 4.0) and trial_table.TO_SIDES in row["method"]
     text = paper_values.fill("{{v:y:mean_ci @ a=1}}", paper_values.load(root))[0]
-    assert "4.0 (95% CI 3.0 to 4.0, including the gap it lies in; 5 trials)" in text
+    assert "4.0 (95% CI 3.0 to 4.0; 5 trials)" in text
+    # said once for the paper, not beside every number
+    assert "between two steps includes the gap between them." in paper_values.intervals_sentence(paper_values.load(root))
 
 
 def test_the_sides_widen_an_interval_the_trials_spread_already_gives(tmp_path: Path) -> None:

@@ -959,6 +959,7 @@ def _load_prompts() -> dict[str, string.Template]:
         "write_add",        # ... and those added to it from the study's record
         "findings_in_paper",  # which statements of the paper an open finding about the code leaves without support
         "orders_in_paper",  # which statements of the paper give a result without what the commission orders to be said with it
+        "notes_in_paper",  # which statements of the paper leave out how the program says the study was run
         "write_correct",    # the sentences the last claim check found contradicted by the results: corrected, once
         "write_wording",    # the sentences the last review named as unreadable: written again, same numbers and citations
         "file_tables",      # the tables the commission asks for whose rows the study's own code wrote to its files

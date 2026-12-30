@@ -810,3 +810,18 @@ def test_a_missing_trial_record_is_no_warning(tmp_path: Path, caplog) -> None:
     with caplog.at_level(logging.WARNING):
         assert optimise.stamp_stored(root, protocol, None, logging.getLogger("missing")) is False
     assert not caplog.records
+
+
+@pytest.mark.parametrize("key", ["f:mean @ scale=each | max", "f:mean @ scale=each | range",
+                                 "f:mean @ scale=each | vs ref", "trend:f over scale @ ", "comparison:f mean vs g mean @ scale=each"])
+def test_that_some_settings_ran_at_the_starting_design_is_not_said_beside_each_number_of_the_text(key: str) -> None:
+    """Printed after every value of a paragraph it hid the results; the Run paragraph counts those settings once, and FI's
+    tables still say it. Values all at the starting design keep the words beside them."""
+    protocol = {"grid": {"scale": [1, 2, 3]}, "metrics": [{**METRICS[0], "reference": {"formula": "1.0", "kind": "value"}},
+                                                          METRICS[1]]}
+    mixed, start = (pv.resolve(key, pv.from_cells(_repeated(at), protocol)) for at in (["start", "best", "best"], ["start"] * 3))
+    assert "at the starting design at some settings" in mixed.text, mixed.text
+    alone = mixed.in_text()
+    assert alone.filled and "design" not in alone.text and alone.numbers == mixed.numbers, alone.text
+    assert alone.text == mixed.text.replace(", at the starting design at some settings", ""), alone.text
+    assert "at the starting design" in start.in_text().text, start.in_text().text

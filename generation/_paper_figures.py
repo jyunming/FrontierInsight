@@ -40,7 +40,8 @@ def _size_in(pdf: Path) -> tuple[float, float] | None:
 def recorded_panel_state(root: Path, stem: str) -> tuple[str, float | None]:
     """What the bootstrap recorded of the paper copy of ``figures/<stem>`` (``.fi/figure_records/<stem>.json``):
     ``("ok", share)`` when it measured every axes (``share`` is the smallest panel's share of its drawn size, ``None``
-    when the figure has no axes with a size); ``("failed", None)`` when it tried to measure and could not, or only in
+    when the figure has no axes with a size, or the bootstrap kept the copy at the full width because its panels can be read
+    whatever their share); ``("failed", None)`` when it tried to measure and could not, or only in
     part; ``("old", None)`` when the record says nothing of a measurement (a copy from before it was made)."""
     try:
         record = json.loads((Path(root) / ".fi" / RECORDS_DIRNAME / f"{stem}.json").read_text(encoding="utf-8"))
@@ -53,6 +54,8 @@ def recorded_panel_state(root: Path, stem: str) -> tuple[str, float | None]:
         return ("old", None) if share is None else ("ok", float(share) if isinstance(share, (int, float)) else None)
     if status != "ok":
         return "failed", None
+    if paper.get("readable_at_full_width") is True:
+        return "ok", None
     return "ok", float(share) if isinstance(share, (int, float)) and not isinstance(share, bool) else None
 
 

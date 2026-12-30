@@ -111,7 +111,7 @@ def settings_of(protocol: Any, own: list[dict[str, Any]]) -> dict[str, str]:
         if isinstance(o.get("case"), dict):
             known.update({str(k): "" for k in o["case"] if str(k) not in known})
     varied = _oracle.study_settings(protocol)[1]
-    return {k: json.dumps(varied[k], default=str, ensure_ascii=False) if k in varied else "" for k in sorted(known)}
+    return {k: json.dumps(varied[k], default=str, ensure_ascii=False) if k in varied else "" for k in sorted({*known, *varied})}
 
 
 def _measure_problem(case: dict[str, Any], measure: Any) -> str:

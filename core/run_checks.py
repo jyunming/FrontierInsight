@@ -459,7 +459,8 @@ _FRAME_DROP_BULLETS = ("- Single Python file.", "- **Honour `FI_PILOT`", "- **Ho
 #: saves the figures and prints the results, so the model is not told how.
 _ANALYSIS_DROP_BULLETS = ("- Save figures to", "- Save the tables and arrays", "- **A figure holds at most 3 panels",
                           "- Write a one-line JSON", "- **Report the trials behind a probability", "- **Stratify when",
-                          "- The last line of stdout MUST", "- **Keep `RESULT_JSON`")
+                          "- The last line of stdout MUST", "- **Keep `RESULT_JSON`",
+                          "- **Say what a reader of the numbers")
 
 
 _ANALYSIS_SWAPS = (

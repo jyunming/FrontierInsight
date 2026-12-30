@@ -18,7 +18,8 @@ import pytest
 
 matplotlib = pytest.importorskip("matplotlib")
 
-from core.plot_style import PAPER_PANEL_MIN_SHARE, PAPER_READABLE_IN, write_boot  # noqa: E402
+from core.plot_style import (  # noqa: E402
+    PAPER_PANEL_MIN_SHARE, PAPER_PLAIN_MAX_HEIGHT_IN, PAPER_READABLE_IN, write_boot)
 from generation._paper_figures import copy_is_unusable, placed_copies, prefer_paper_figures, recorded_panel_state  # noqa: E402
 from generation._pdf_measure import Document, Line, Page, paper_report, squeezed_copy_findings  # noqa: E402
 
@@ -43,7 +44,7 @@ for i, ax in enumerate(axes):
         ax.text(0.03, 0.05, "reference level for the dashed line = %d" % i, transform=ax.get_yaxis_transform(), fontsize=7)
     ax.set_xscale("log")
     ax.set_xlabel("Number of tests $m$")
-    ax.set_ylabel("Measured response of the system")
+    ax.set_ylabel("Measured response of system %d" % i)
     ax.set_title("panel %d" % i)
     if variant == "twin":
         ax.twinx().plot(xs, [3, 2, 1], color="k")
@@ -294,3 +295,173 @@ def test_a_half_width_copy_whose_cell_words_run_into_each_other_is_made_at_the_f
     plain = _copy_of(tmp_path / "letters", MAP.replace("WORD", "p").replace("range(8), [", "range(0, 8, 3), [").replace(
         "for j in range(8)])", "for j in range(0, 8, 3)])"))
     assert plain["width"] == "half" and plain["crowded"] == 0, plain
+
+
+BOXED = r'''
+import os
+import matplotlib
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+import numpy as np
+fig, axes = plt.subplots(1, 3, figsize=(13.8, 4.4), layout="constrained")
+for ax in axes:
+    im = ax.pcolormesh(np.arange(6), np.arange(5), np.arange(30.0).reshape(5, 6), shading="nearest")
+    ax.errorbar([1, 2], [1, 2], yerr=0.3, fmt="none", ecolor="white", label="Lower edge of layer, range")
+    ax.set(xlabel="Load", ylabel="Depth")
+axes[0].legend(fontsize=7, facecolor="0.4", labelcolor="white")
+axes[1].legend(fontsize=7)
+axes[2].legend(fontsize=7, facecolor="0.4", frameon=False)
+fig.colorbar(im, ax=list(axes), label="Response")
+if os.environ["WHERE"] == "outside":
+    for ax in axes:
+        ax.plot(np.linspace(0, 5, 400), 2 + 2 * np.sin(np.linspace(0, 60, 400)), color="C1")
+fig.savefig("figures/fig1_x.png", dpi=150)
+'''
+
+READ_COPY = r'''
+import json
+import matplotlib.figure as mf
+kept = []
+real = mf.Figure.savefig
+def look(self, *args, **kwargs):
+    self.draw_without_rendering()
+    renderer = self.canvas.get_renderer()
+    legends = [(ax.get_legend(), ax) for ax in self.axes if ax.get_legend() is not None]
+    legends += [(leg, None) for leg in self.legends]
+    kept.append([[leg.get_frame_on(), leg.get_visible(), list(leg.get_frame().get_facecolor()),
+                  [t.get_text() for t in leg.get_texts()],
+                  bool(leg.get_window_extent(renderer).width <= ax.get_window_extent(renderer).width + 1) if ax else None]
+                 for leg, ax in legends])
+    json.dump(kept, open("seen.json", "w"))
+    return real(self, *args, **kwargs)
+mf.Figure.savefig = look
+'''
+
+
+def _legends_drawn(tmp_path: Path, where: str) -> list:
+    """Each save of the figure and of its paper copy: [box drawn, visible, box colour, texts, inside its panel] per legend."""
+    boot = write_boot(tmp_path / "fi")
+    (tmp_path / "figures").mkdir()
+    # set before FI's style is loaded, so that every save of FI's own goes through it too
+    own = boot / "sitecustomize.py"
+    own.write_text(READ_COPY + own.read_text(encoding="utf-8"), encoding="utf-8")
+    script = tmp_path / "make.py"
+    script.write_text(BOXED, encoding="utf-8")
+    done = subprocess.run([sys.executable, str(script)], cwd=tmp_path, capture_output=True, text=True, timeout=300,
+                          env={**os.environ, "PYTHONPATH": str(boot), "WHERE": where})
+    assert done.returncode == 0, done.stderr[-800:]
+    return json.loads((tmp_path / "seen.json").read_text(encoding="utf-8"))
+
+
+def test_a_legend_whose_box_the_script_coloured_keeps_it_and_no_other_gets_one(tmp_path: Path) -> None:
+    saves = _legends_drawn(tmp_path, "inside")
+    assert len(saves) >= 2, "the figure and its paper copy"
+    for legends in saves:
+        assert [leg[0] for leg in legends] == [True, False, False]
+        assert legends[0][2][:3] == pytest.approx([0.4, 0.4, 0.4])
+
+
+def test_a_legend_beside_a_colour_bar_is_as_wide_as_its_panel_at_most(tmp_path: Path) -> None:
+    """The room of a legend was its panel's share of the figure, the colour bar's part included: the names ran out of the
+    panel over the axis label."""
+    copy = _legends_drawn(tmp_path, "inside")[-1]
+    assert all(leg[4] for leg in copy), copy
+    assert all(" ".join(leg[3][0].split()) == "Lower edge of layer, range" for leg in copy)
+
+
+def test_a_coloured_box_goes_with_the_legend_that_is_set_under_the_plot(tmp_path: Path) -> None:
+    copy = [leg for leg in _legends_drawn(tmp_path, "outside")[-1] if leg[1]]
+    boxed = [leg for leg in copy if leg[0]]
+    assert boxed and all(leg[2][:3] == pytest.approx([0.4, 0.4, 0.4]) for leg in boxed), copy
+
+
+# Two panels that share their y axis, each with a legend of long entries drawn inside it: no copy could be made (the
+# legends alone are taller than a paper figure), and the figure as drawn, its legend over the data, went into the paper.
+LONG_LEGENDS = r'''
+import matplotlib
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+fig, axes = plt.subplots(1, 2, figsize=(9.0, 4.4), sharey=True, layout="constrained")
+for i, ax in enumerate(axes):
+    for k in range(16):
+        ax.plot([1, 2, 3], [k, k + 1, k], ls=("-", "--")[k // 8],
+                label="response with coating number %d of the study and the second of the two supports" % k)
+    ax.set(xlabel="Load (N)", ylabel="Deflection (mm)" if SAME or i == 0 else "Strain (%)", title="run %d" % i)
+    ax.legend(fontsize="x-small")
+fig.suptitle("Deflection against load")
+fig.savefig("figures/fig1_x.png", dpi=150)
+'''
+
+
+def test_a_figure_no_copy_could_be_made_of_gets_a_plain_one_with_its_legends_under_the_plots(tmp_path: Path) -> None:
+    copy = _copy_of(tmp_path, "SAME = True\n" + LONG_LEGENDS)
+    assert copy.get("plain") is True and copy["width"] == "full" and copy["layouts_failed"], copy
+    assert not copy["layout"] and copy["crowded"] == 0, copy
+    least_w, least_h = PAPER_READABLE_IN
+    assert copy["plot_in"][0] >= least_w and copy["plot_in"][1] >= least_h, copy
+    assert copy["height_in"] <= PAPER_PLAIN_MAX_HEIGHT_IN + 0.05 and copy["titles_kept"] == ["run 0", "run 1"], copy
+
+
+@pytest.mark.parametrize("second, kept", [("Deflection (mm)", 1), ("Strain (%)", 2)])
+def test_a_y_label_said_again_by_the_panel_beside_is_kept_once_and_another_one_stays(tmp_path: Path, second: str, kept: int) -> None:
+    script = r'''
+import matplotlib
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+fig, axes = plt.subplots(1, 2, figsize=(9.0, 4.0))
+for ax, words in zip(axes, ["Deflection (mm)", SECOND]):
+    ax.plot([1, 2, 3], [1, 2, 3])
+    ax.set(xlabel="Load (N)", ylabel=words)
+fig.savefig("figures/fig1_x.png", dpi=150)
+labels = [ax.get_ylabel() for ax in axes]
+assert labels == ["Deflection (mm)", SECOND], "the script's own figure is never changed"
+'''
+    copy = _copy_of(tmp_path, f"SECOND = {second!r}\n" + script)
+    assert "error" not in copy, copy
+    record = json.loads((tmp_path / "rec" / "fig1_x.json").read_text(encoding="utf-8"))
+    assert [ax["ylabel"] for ax in record["axes"]] == ["Deflection (mm)", second]
+    assert copy["y_labels_shared"] == 2 - kept, copy
+
+
+def test_a_list_under_an_axis_name_is_left_out_of_the_plain_copy_and_said(tmp_path: Path) -> None:
+    lines = "\\n".join("point %d ran with the coating number %d" % (k, k) for k in range(24))
+    script = LONG_LEGENDS.replace('xlabel="Load (N)"', f'xlabel="Load (N)\\n{lines}"')
+    copy = _copy_of(tmp_path, "SAME = True\n" + script)
+    assert copy.get("plain") is True, copy
+    record = json.loads((tmp_path / "rec" / "fig1_x.json").read_text(encoding="utf-8"))
+    assert any("point 23 ran with" in text for text in record["paper_dropped"]), record["paper_dropped"]
+
+
+def test_a_copy_kept_at_the_full_width_because_it_can_be_read_is_the_one_the_paper_shows(tmp_path: Path) -> None:
+    _paper_with(tmp_path, {"fig_a": {**OK, "panel_share": 0.46, "readable_at_full_width": True},
+                           "fig_b": {**OK, "panel_share": 0.46}})
+    assert [copy_is_unusable(tmp_path, s) for s in ("fig_a", "fig_b")] == [False, True]
+
+
+NAMES = r'''
+import matplotlib
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+fig, axes = plt.subplots(1, 3, figsize=(16.0, 4.6))
+for ax in axes:
+    ax.plot([1, 2, 3], [1, 2, 3])
+    ax.set(xlabel=r"Relative stiffness factor $s_1$ = half-width x EA / length (dimensionless)", ylabel="Deflection (mm)")
+fig.savefig("figures/fig1_x.png", dpi=150)
+'''
+
+
+def test_the_names_under_panels_side_by_side_do_not_run_into_each_other(tmp_path: Path) -> None:
+    """A formula is written longer than it is drawn: lines of about equal length by their letters left the last one twice
+    as wide as its panel, over the next panel's name."""
+    pdfplumber = pytest.importorskip("pdfplumber")
+    copy = _copy_of(tmp_path, NAMES)
+    assert "error" not in copy, copy
+    with pdfplumber.open(tmp_path / "figures" / "paper" / "fig1_x.pdf") as pdf:
+        chars = [c for c in pdf.pages[0].chars if c["text"].strip()]
+    rows: dict[int, list[dict]] = {}
+    for c in chars:
+        rows.setdefault(round(c["bottom"]), []).append(c)
+    for row in rows.values():
+        row.sort(key=lambda c: c["x0"])
+        assert all(b["x0"] > a["x0"] + 0.2 * a["width"] for a, b in zip(row, row[1:])), "".join(c["text"] for c in row)
+    assert "".join(c["text"] for c in chars).count("dimensionless") == 3

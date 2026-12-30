@@ -128,6 +128,45 @@ def formulas_before_digits(markdown: str) -> str:
         lambda m: f"${m.group('formula')}$<!-- -->" if m.group("formula") else m.group(0), markdown)
 
 
+#: The HTML tags a paper may use. Any other word between angle brackets is text (``<k> = 100``, a mean).
+_HTML_TAGS = frozenset(
+    "a article aside b blockquote br center code dd del details div dl dt em figcaption figure font footer h1 h2 h3 h4 h5 h6 header hr i img ins kbd li main mark "
+    "nav ol p pre s section small span strong sub summary sup table tbody td tfoot th thead tr tt u ul var".split())
+_VOID_TAGS = frozenset(("br", "hr", "img"))
+_TAG = r"<(?P<close>/?)(?P<name>[A-Za-z][A-Za-z0-9]*)(?:\s+[A-Za-z_:][-\w:.]*\s*=\s*(?:\"[^\"]*\"|'[^']*'|[^\s\"'=<>`]+))*\s*/?>"
+_ANGLE_RE = re.compile(
+    r"^ {0,3}(?P<fence>~{3,}|`{3,})[^\n]*\n.*?^ {0,3}(?P=fence)[~`]*[ \t]*$|"
+    r"``[^`\n]*?``|`[^`\n]+?`|<!--.*?-->|<[A-Za-z][A-Za-z0-9+.-]*:[^\s<>]*>|<[^\s<>@]+@[^\s<>@]+>"
+    r"|\\begin\{[^}]*\}.*?\\end\{[^}]*\}|(?P<tag>" + _TAG + r")|(?<!\\)(?P<angle><)(?=[A-Za-z/!?])"
+    r"|" + MATH_SPAN_RE.pattern,
+    re.DOTALL | re.MULTILINE,
+)
+
+
+def literal_angle_brackets(markdown: str) -> str:
+    """``<`` typed as text, escaped. Pandoc takes what follows a ``<`` for an HTML tag and leaves it out of the PDF without a
+    word: ``graph with <k2> = 100`` was printed as "graph with = 100", ``a<b and b>c`` as "ac". A real tag stays: one a
+    paper may use that stands alone (``<br>``) or has its other half in the text; so do code, formulas, comments and
+    addresses."""
+    found = [m for m in _ANGLE_RE.finditer(markdown) if m.group("tag")]
+    halves: dict[str, list[int]] = {}
+    paired: set[int] = set()
+    for m in found:
+        name = m.group("name").lower()
+        if name in _VOID_TAGS:
+            paired.add(m.start())
+        elif name in _HTML_TAGS and not m.group("close"):
+            halves.setdefault(name, []).append(m.start())
+        elif halves.get(name):
+            paired.update((halves[name].pop(), m.start()))
+
+    def text(m: re.Match[str]) -> str:
+        literal = m.group("angle") or (m.group("tag") and m.start() not in paired and markdown[m.start() - 1:m.start()] != "\\")
+        return "\\" + m.group(0) if literal else m.group(0)
+
+    return _ANGLE_RE.sub(text, markdown)
+
+
 def _pypandoc_pandoc() -> str | None:
     """Absolute path to the pandoc binary bundled by ``pypandoc_binary``.
 

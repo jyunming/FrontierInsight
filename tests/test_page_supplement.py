@@ -275,6 +275,9 @@ def test_the_supplement_says_why_each_part_is_there() -> None:
     limited = sup.text(4, {sup.TABLES: "| a |", sup.LIMITATIONS: "- One thing."})
     assert "The paper keeps its tables of every setting here, out of its main text." in limited
     assert "The Limitations in full moved here to keep the paper within its page limit of 4 pages." in limited
+    judged = sup.text(None, {sup.TABLES: "| a |", sup.BOUNDS: "- The yield: at least 1.98 (the largest of 2 candidates)."})
+    assert judged.index("## How each") > judged.index("| a |"), "the last part: it follows the text of the paper"
+    assert "how each largest or smallest value of its text was found" in judged.split("\n## ")[0], judged
     assert sup.further_pointer(1) == ("Further reading: 1 web page the text does not cite is listed in the supplement "
                                       "(`paper/supplement.md`).")
     assert sup.FURTHER_POINTER.fullmatch(sup.further_pointer(12)) and sup.further_pointer(0) == ""

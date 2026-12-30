@@ -12,6 +12,10 @@ same way. What the reader is not sure of is kept in the record and changes nothi
 The finished paper of a commissioned study is read the same way for what the commission orders to be said with a result (a mark, a
 qualification, the form of a value; ``agents/orders_in_paper.md``): the study worked it out and one table held it, while the
 abstract gave the result as sure. An order counts only with words that stand in the commission (:func:`orders`).
+
+It is read once more for what the study's program says of how it was run (core/program_notes.py;
+``agents/notes_in_paper.md``): the writer is given those sentences and says them in one draft and leaves them out in the
+next, so whether the paper tells them is asked of the finished paper.
 """
 
 from __future__ import annotations
@@ -33,6 +37,11 @@ from . import supplement as _supplement
 
 #: The reader's answer about one paper, under ``.fi/``.
 RECORD = "findings_in_paper.json"
+#: The readings of the finished paper, and the list of the record each one's finds are kept in.
+READINGS = {"findings": "found", "orders": "ordered", "notes": "run_as"}
+#: What stands before the words a sentence has to say too, by reading.
+_BY = {"orders": "The person who ordered the study orders this to be said with such a result",
+       "notes": "The program that ran the study says of how it was run"}
 _NUMBER = re.compile(r"\d+(?:\.\d+)?")
 _BLOCK = re.compile(r"<!--\s*(/?)fi:fact-([\w-]+)")
 _ID = re.compile(r"<<(\d+\.\d+)>>")
@@ -81,11 +90,11 @@ def with_supplement(paper: str, quest_root: Path) -> str:
 
 
 def readings_made(record: dict[str, Any]) -> dict[str, Any]:
-    """The answers a kept record holds, by reading (``findings``, ``orders``); a record an older FI wrote holds the first's only."""
+    """The answers a kept record holds, by reading (:data:`READINGS`); a record an older FI wrote holds the first's only."""
     answer = record.get("answer")
     if not isinstance(answer, dict):
         return {}
-    return {"findings": answer} if "statements" in answer else {k: v for k, v in answer.items() if k in ("findings", "orders")}
+    return {"findings": answer} if "statements" in answer else {k: v for k, v in answer.items() if k in READINGS}
 
 
 def _plain(text: Any) -> str:
@@ -126,18 +135,24 @@ def table_titles(marked: str, noted: dict[str, list[str]]) -> dict[str, str]:
 
 
 def read(reply: dict[str, Any], places: dict[str, Any], titles: dict[str, str], known: set[str],
-         ordered: dict[str, str] | None = None) -> tuple[list[dict[str, Any]], dict[str, list[str]], list[str]]:
+         ordered: dict[str, str] | None = None, reading: str = "orders") -> tuple[list[dict[str, Any]], dict[str, list[str]], list[str]]:
     """``(claims, notes, found)`` of the reader's answer: the statements it is sure cannot stand as claims of the claim check (fault
     ``wording``, about the study), placed by FI's ids, for each of FI's tables (by title) and each sentence of the
     supplement (by its text) the sentences it needs, and what was found of every such statement, in the prose or in a table. A statement with no id FI issued, or about a finding FI did not give, is dropped. ``ordered``: the finding is one
-    of the orders of the commission (:func:`orders`), its words by its id."""
+    of the orders of the commission (:func:`orders`), or with ``reading`` ``notes`` one of the program's sentences
+    (:func:`core.program_notes.by_id`), its words by its id. What the program says of how the study was run is a fact: one of
+    its sentences the reader finds nowhere in the paper is said at the first place it names, sure of that place or not."""
+    untold = {str(n.get("id") or "").strip() for n in reply.get("notes") or [] if isinstance(n, dict)
+              and n.get("told") == "no" and n.get("kind") in ("done", "limit")} if reading == "notes" else set()
     claims: list[dict[str, Any]] = []
     notes: dict[str, list[str]] = {}
     found: list[str] = []
     for name, is_limit in (("statements", False), ("false_limits", True)):
         given = reply.get(name)
         for s in given if isinstance(given, list) else []:
-            if not isinstance(s, dict) or s.get("sure") is not True or str(s.get("finding") or "").strip() not in known:
+            if not isinstance(s, dict) or (of := str(s.get("finding") or "").strip()) not in known:
+                continue
+            if s.get("sure") is not True and of not in untold:
                 continue
             why = " ".join(str(s.get("why") or "").split())
             where = [p for p in _paper_scope.read_places(s.get("ids"), places) if p["passage"]]
@@ -146,7 +161,8 @@ def read(reply: dict[str, Any], places: dict[str, Any], titles: dict[str, str], 
             nothing = instead.strip(" .").lower() in ("", "nothing")
             if not why or not where or (ordered and nothing):
                 continue
-            evidence = (f"The person who ordered the study orders this to be said with such a result: \"{ordered[str(s['finding']).strip()]}\". "
+            untold.discard(of)
+            evidence = (f"{_BY[reading]}: \"{ordered[str(s['finding']).strip()]}\". "
                         f"{why} The sentence has to say it too: {instead}" if ordered
                         else f"The code shows that what this sentence gives as a limit of the results is not true: {why}" if is_limit
                         else f"{why} What the results still support: {'nothing' if nothing else instead}")
@@ -187,11 +203,13 @@ def with_notes(text: str, notes: dict[str, list[str]]) -> str:
 
 def supplement_key(quest_root: Path) -> str:
     """What the supplement's parts hold now, as a hash (``""`` without one): a reading saw them with the paper. FI's lines
-    above the first part, which say why each part is there, are not part of it."""
+    above the first part, which say why each part is there, are not part of it, nor is the list of how the bounds of the
+    text were judged: it follows the text, so a corrected sentence would make the supplement one that was not read."""
     try:
         text = (quest_root / _supplement.FILE).read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError):
         return ""
+    text = text.split(f"\n## {_supplement._TITLES[_supplement.BOUNDS]}\n")[0]
     return hashlib.sha256(text[max(text.find("\n## "), 0):].encode("utf-8")).hexdigest()
 
 
@@ -223,8 +241,13 @@ def evidence_part(record: dict[str, Any]) -> str:
     """For the claim check's second reading: what the reader found, so that a sentence corrected to it is not called wrong."""
     asked = [f"- {line}" for line in record.get("ordered") or []]
     lines = [f"- {line}" for line in record.get("found") or []]
+    run_as = [f"- {line}" for line in record.get("run_as") or []]
     said = ("WHAT WAS ORDERED TO BE SAID WITH SOME RESULTS (a reader of the order and the paper; a sentence that says it with the "
             "result is `experiment`, and one that gives such a result without it is `unsupported`, fault `wording`):\n" + "\n".join(asked)) if asked else ""
+    if run_as:
+        said += ("\n\n" if said else "") + (
+            "HOW THE STUDY WAS RUN, WHERE THE PAPER DID NOT TELL IT (a reader of what the program says and the paper; a sentence "
+            "that tells it is `experiment`, and one that tells the step in another way is `unsupported`, fault `wording`):\n" + "\n".join(run_as))
     if not lines:
         return said
     return (said + "\n\n" if said else "") + ("WHAT THE CODE MAKES OF SOME RESULTS (a reader of the code and the paper; it decides over the numbers of the "

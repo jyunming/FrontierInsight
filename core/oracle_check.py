@@ -183,15 +183,16 @@ def _is_value(given: Any, value: Any) -> bool:
 
 
 def study_settings(protocol: Any) -> tuple[Any, dict[str, list[Any]]]:
-    """``(the study's grid, the settings it varies between its runs with their values)``; ``({}, {})`` for a search, which
-    has no such settings."""
+    """``(the study's grid, the settings it varies between its runs with their values)``. A search for the best design has
+    its grid in its own block: the settings whose best designs it compares. ``({}, {})`` for a search that compares none."""
     from . import in_run as _in_run
     from . import optimise as _optimise  # late imports: both import this module
     from . import optimise_search as _search
 
-    if not isinstance(protocol, dict) or _optimise.block_of(protocol) is not None:
+    if not isinstance(protocol, dict):
         return {}, {}
-    grid = _search.study_grid(protocol)
+    block = _optimise.block_of(protocol)
+    grid = _search.study_grid(protocol if block is None else block)
     inside = _in_run.of_study(protocol) or {}
     return grid, {str(a): list(v) for a, v in grid.items() if isinstance(v, (list, tuple)) and len(v) > 1 and a not in inside}
 
@@ -285,10 +286,10 @@ def settings_of(oracle: dict[str, Any], protocol: Any) -> list[dict[str, Any]]:
 def settings_problem(oracle: dict[str, Any], protocol: Any) -> str | None:
     """Why FI cannot tell at which settings to measure a check, or ``None``: its case says :data:`EVERY` for something the
     study does not vary between its runs, or no run of the study has the values it names together. Decided from the plan
-    alone, so it is the plan's to fix and never counted against the code. A search (no grid) is left as it is."""
+    alone, so it is the plan's to fix and never counted against the code."""
     own = case_of(oracle)
     grid, varied = study_settings(protocol)
-    if own is None or not isinstance(protocol, dict) or (not grid and isinstance(protocol.get("optimisation"), dict)):
+    if own is None or not isinstance(protocol, dict):
         return None
     for name, given in own[0].items():
         if says_every(given) and name not in varied and not any(_is_value(given, v) for v in _listed(grid.get(name))):
