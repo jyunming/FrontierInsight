@@ -122,6 +122,7 @@ def test_a_caption_asks_for_room_with_its_table_and_nothing_else_does() -> None:
     table = "| a | b |\n|---|---|\n| 1 | 2 |"
     out = caption_with_its_table(f"Text.\n\n**Table 1.** What.\n\n{table}\n\n**Table 2.** No table here.\n\nText.\n")
     assert out.count("pagegoal") == 1 and out.index("pagegoal") < out.index("**Table 1.**")
+    assert "\\par\\penalty0" in out  # the lines before it go to the page they belong on before the room is measured
     fenced = f"```\n**Table 1.** What.\n\n{table}\n```"
     assert caption_with_its_table(fenced) == fenced
 
@@ -528,3 +529,58 @@ def test_only_what_the_plan_ties_to_a_result_as_its_uncertainty_never_stands_in_
     assert [ar.title_of(t).split(";")[0] for t in ar.split(at.ranked(rec, linked), named[1:])[0]] == ["Best", "Drift"]
     # By the plan's word alone: the same name, tied to nothing and declared as a result, is a result.
     assert [rank for rank, _t in at.ranked(rec, protocol)] == [3, ar.ASIDE, ar.ASIDE, 3]
+
+
+def _picked(values: list[tuple], over: dict | None = None) -> str:
+    """A table of a result declared the largest over runs; ``values``: (value, its error, the value it was picked on) of each run."""
+    declared = {"id": "yield", "label": "Yield (%)", "kind": "largest", "over": ["run", "design"], "select_by": "trial_yield", **(over or {})}
+    cells = [{"key": f"M{k}", "cell": {"mixer": f"M{k}", "speed": 1, "step": 0.05}, "metrics": {
+        "yield": {"values": [v[0] for v in values]},
+        "yield_error": {"values": [v[1] for v in values]},
+        "trial_yield": {"values": [v[2] for v in values]}}} for k in (1, 2)]
+    protocol = {**PROTOCOL, "metrics": [declared, {"id": "trial_yield"}]}
+    table = {"shows": ["yield"], "rows": ["mixer"], "columns": "speed", "at": {"step": 0.05}}
+    made, wrong, _shown = at.tables(pv.from_cells(cells, protocol), {**protocol, "tables": [table]})
+    assert not wrong
+    return made[0]
+
+
+def test_a_largest_over_runs_is_the_picked_candidate_and_not_the_mean_of_the_runs() -> None:
+    text = _picked([(50.0, 0.5, 51.0), (40.0, 0.5, 60.0), (45.0, 0.5, 52.0)])  # the run picked on its trial gave 40 when measured again
+    assert "| M1 | 40.0 ± 1.0 (50.0) |" in text, text  # the mean of the three, 45, is no run's
+    assert "not a mean over the runs" in text and "In brackets, a higher value measured for another candidate." in text
+
+
+def test_a_largest_picked_on_its_own_data_is_a_bound_in_its_table() -> None:
+    text = _picked([(50.0, 0.5, 51.0), (40.0, 0.5, 60.0)], {"select_by": None})
+    assert "| M1 | ≥ 49.0 |" in text or "| M1 | ≥ 49 |" in text, text
+    assert "≥ marks a one-sided 95% bound on the largest of several candidates." in text and "held at its limit" not in text
+
+
+def test_a_largest_with_no_recorded_error_has_no_value_in_its_table() -> None:
+    text = _picked([(50.0, 0.5, 51.0), (40.0, 0.5, 60.0)])
+    assert "n/e" not in text
+    cell = {"cell": {"mixer": "M1", "speed": 1, "step": 0.05}, "metrics": {"yield": {"values": [50.0, 40.0]}}}
+    rec = pv.from_cells([cell], {**PROTOCOL, "metrics": [{"id": "yield", "kind": "largest", "over": ["run"]}]})
+    assert at._number(rec, "yield", cell["cell"]) == (None, None, at.NO_ERROR)
+
+
+def test_what_stands_beside_a_picked_value() -> None:
+    capped = {"capped_at": {"max": 100}}
+    text = _picked([(100.0, 0.5, 51.0), (40.0, 0.5, 60.0)], capped)
+    assert "| M1 | 40.0 ± 1.0 (100.0) |" in text, text  # another candidate at the limit makes no bound of this one
+    text = _picked([(1.001, 0.00001, 0.5), (1.0, 0.00001, 0.9)])
+    assert "(1.001)" in text, text  # not (1.00): the caption says it is higher
+    counted = {"range": {"min": 0, "max": 1, "physical": True}}
+    text = _picked([(0, 0.1, 0.2), (0, 0.1, 0.3), (1, 0.1, 0.9), (0, 0.1, 0.1)], counted)
+    assert "(1 of 4 runs)" in text, text
+    entry = {"value": 1.0, "beyond": [{"value": 1.000000001}], "how": "split"}
+    assert at._beside(entry, "1.0000000000", lambda x: f"{x:.2f}") == " (1.000000001)"  # nine digits show it is higher
+
+
+def test_a_table_of_both_kinds_of_error_names_the_results_with_a_numerical_one() -> None:
+    both = [("best", {"numerical": True}), ("yield", {})]
+    said = at._after_the_sign(both, ["yield", "best"], str.capitalize)
+    assert "95% confidence interval, and for Best the numerical error" in said, said
+    assert "confidence" not in at._after_the_sign(both[:1], ["best"], str)
+    assert "numerical" not in at._after_the_sign(both[1:], ["yield"], str)

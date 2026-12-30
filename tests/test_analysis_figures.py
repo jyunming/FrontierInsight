@@ -452,6 +452,19 @@ def test_many_alternatives_are_spread_over_the_fewest_panels_a_reader_can_tell_a
     assert status == "skipped" and "13 alternatives" in why
 
 
+def test_a_caption_counts_the_alternatives_it_cannot_draw(tmp_path):
+    """The settings of each, one after another, made the caption half a page long."""
+    rows, record = _many([{"mixer": m} for m in "abc"])
+    for row in rows:
+        if row["level"]["mixer"] != "c":
+            row.update(status="failed", objective=None)
+    for level in record["compared"]["levels"][:2]:
+        level["best"] = None
+    _write(tmp_path / "q", rows, record)
+    spec, status, _ = af.progress_spec(af._read_record(str(tmp_path / "q")))
+    assert status == "ok" and "No evaluation gave a result for 2 of the alternatives." in spec["note"] and "mixer = a" not in spec["note"]
+
+
 def test_an_evaluation_that_failed_or_met_no_limit_still_counts(tmp_path):
     rows, record = _many([{"mixer": "a"}, {"mixer": "b"}])
     rows[1].update(status="failed", objective=None)  # the second evaluation of the first mixer
@@ -465,13 +478,13 @@ def test_an_evaluation_that_failed_or_met_no_limit_still_counts(tmp_path):
     _write(tmp_path / "q", rows, record)
     spec, status, _ = af.progress_spec(af._read_record(str(tmp_path / "q")))
     assert status == "ok" and spec["panels"][0]["lines"][0]["line"] == [(1.0, 2.0), (2.0, 3.0), (3.0, 3.0)]
-    assert "No evaluation gave a result for: mixer = a." in spec["note"] and "alternative's search" in spec["xlabel"]
+    assert "No evaluation gave a result for mixer = a." in spec["note"] and "alternative's search" in spec["xlabel"]
     assert "No design met" not in spec["note"]  # whether one does is not known: none gave a value
     # one of them ran and broke a limit: that is what is said
     rows[1].update(status="ok", objective=2.0, feasible=False)
     _write(tmp_path / "q", rows, record)
     spec, _, _ = af.progress_spec(af._read_record(str(tmp_path / "q")))
-    assert "No design met every limit for: mixer = a." in spec["note"] and "No evaluation" not in spec["note"]
+    assert "No design met every limit for mixer = a." in spec["note"] and "No evaluation" not in spec["note"]
     for row in rows:
         row.update(status="failed", objective=None)
     _write(tmp_path / "q", rows, record)
@@ -515,7 +528,7 @@ def test_an_alternative_that_was_not_searched_gives_no_false_fault_and_is_said(t
     _write(tmp_path / "q", rows, record)
     out = af.search_figures(str(tmp_path / "q"), str(tmp_path / "f"))
     assert out[0]["status"] == "ok" and af.fi_faults(out) == []
-    assert "family = b was not searched on its own (it gave the objective and limits of family = a" in out[0]["note"]
+    assert "family = b is not drawn: it gave the same as family = a" in out[0]["note"]
 
 
 @pytest.mark.parametrize("where", ["handle", "folder"])
@@ -2351,13 +2364,13 @@ def _settled(tmp_path, search, check):
 def test_the_axis_says_so_when_a_search_call_runs_at_other_settings_than_the_check(tmp_path):
     spec = _settled(tmp_path, {"grid": 100, "steps": 50}, {"grid": [200, 400], "steps": [50]})
     assert spec["ylabel"] == "Yield, best so far (%), at the search's settings"
-    assert "measured at grid = 100;" in spec["note"] and "steps" not in spec["note"] and "results tables" in spec["note"]
+    assert "the search's own, not those measured again at finer" in spec["note"] and "grid" not in spec["note"]
 
 
 def test_the_axis_is_unchanged_when_the_search_runs_at_the_settings_of_the_check_or_none_are_recorded(tmp_path):
     for search, check in (({"grid": 100}, {"grid": [100]}), ({"grid": 100}, {}), ({}, {"grid": [200]})):
         spec = _settled(tmp_path, search, check)
-        assert spec["ylabel"] == "Yield, best so far (%)" and "measured at" not in spec["note"]
+        assert spec["ylabel"] == "Yield, best so far (%)" and "the search's own" not in spec["note"]
     assert _spec(tmp_path, [{"mixer": "a"}, {"mixer": "b"}])[0]["ylabel"] == "Yield, best so far (%)"
 
 

@@ -166,7 +166,7 @@ async def draw_search(quest_root: Path, fi_dir: Path, protocol: dict[str, Any], 
     if not spec:
         return [], why
     return await draw_named(quest_root, fi_dir, {_figs.PROGRESS_FILE: {"search": spec, "note": (
-        "Drawn by FI from its record of every evaluation. " + spec["note"]).strip()}}, paper_style)
+        "Drawn from the record of every evaluation. " + spec["note"]).strip()}}, paper_style)
 
 
 async def draw_named(quest_root: Path, fi_dir: Path, wanted: dict[str, dict[str, Any]], paper_style: str) -> tuple[list[str], str]:

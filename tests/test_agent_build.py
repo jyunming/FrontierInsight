@@ -1477,6 +1477,28 @@ def test_a_repair_after_the_freeze_stopped_at_its_limit_gets_the_next_round(tmp_
     assert "ZeroDivisionError" in agent.prompts[2]
 
 
+def test_the_repair_of_an_analysis_alone_ends_while_there_is_time_to_run_it_again(tmp_path: Path, monkeypatch) -> None:  # noqa: ANN001
+    seen: list[float] = []
+
+    class Timed(_Agent):
+        async def run(self, prompt: str, *, timeout_s: float, **kw: Any) -> Any:
+            seen.append(timeout_s)
+            return await super().run(prompt, timeout_s=timeout_s, **kw)
+
+    agent = Timed([_write(1), _write(2), _write(3)])
+    eng = _engine(tmp_path, agent=agent)
+    _first_write(eng, agent)
+    monkeypatch.setattr(eng, "_time_room_s", lambda: 540.0)
+    failed = {"returncode": 1, "stderr_tail": "AttributeError", "stdout_tail": "", "failed_script": "experiment.py",
+              "analysis_s": 17.0, "duration_s": 7000.0}
+    patch = asyncio.run(eng._reflect_by_agent({"exec_reflect_history": []}, 0, 1, "1", "", failed, {}))
+    assert patch["exec_patch_pending"] is True and seen[-1] == 523.0
+    assert "stopped after 8 minutes" in agent.prompts[-1]
+    # the simulation failed: the round is the usual one
+    asyncio.run(eng._reflect_by_agent({"exec_reflect_history": []}, 0, 1, "1", "", {**failed, "failed_script": "simulate.py"}, {}))
+    assert seen[-1] == ab.ROUND_S and "little time left" not in agent.prompts[-1]
+
+
 def test_a_quest_saved_before_the_round_limit_was_stated_keeps_its_agent_record_on_resume(tmp_path: Path,
                                                                                            monkeypatch) -> None:  # noqa: ANN001
     agent = _Agent([_write(9)])

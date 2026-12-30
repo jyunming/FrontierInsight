@@ -172,6 +172,19 @@ def test_each_part_is_counted_where_it_follows(tmp_path: Path, monkeypatch: pyte
     assert eng._repair_would_not_fit(RAN_S)[1] == RAN_S + 190.0 + 400.0 + 200.0
 
 
+def test_an_analysis_that_failed_after_a_long_run_is_counted_by_its_own_time(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Two hours of a search were thrown away for a fault in the script that reads them: its repair was counted as the
+    whole run again and the round that had written all the code (2 h 12 min), with 9 minutes left."""
+    eng = _setup(tmp_path, monkeypatch, 540.0, REPAIR_ROUNDS[:1])
+    failed = {"finished": False, "analysis_only": True}
+    assert eng._repair_would_not_fit(7000.0, **failed, analysis_s=17.0) == (False, 17.0, 540.0)
+    assert eng._repair_would_not_fit(7000.0, **failed)[0] is True  # not known how long it takes: the whole run counts
+    assert eng._repair_would_not_fit(7000.0, finished=False, analysis_s=17.0)[0] is True  # the simulation failed
+    assert eng._repair_would_not_fit(7000.0, **failed, analysis_s=600.0)[0] is True  # the analysis alone does not fit
+    _record(eng, REPAIR_ROUNDS)  # a repair was made: its time is known
+    assert eng._repair_would_not_fit(7000.0, **failed, analysis_s=17.0)[1] == 207.0
+
+
 def test_the_stored_trials_run_again_as_long_as_they_took(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from core import run_facts
 

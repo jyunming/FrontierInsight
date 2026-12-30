@@ -82,3 +82,13 @@ def test_the_abstract_step_leaves_one_abstract_without_asking_when_the_draft_has
     only_note = "## Abstract\n\n<!-- a note -->\n\n# A Title\n\n## Introduction\n\nBody.\n"
     out = asyncio.run(_engine(ABSTRACT)._ensure_abstract({}, only_note))
     assert out.startswith("# A Title\n\n## Abstract\n\n" + ABSTRACT.split(".")[0]) and out.count("## Abstract") == 1
+
+
+def test_a_writers_note_to_itself_is_not_in_the_paper() -> None:
+    from core.paper_sections import without_notes
+
+    note = "# Title\n\n<!-- placeholder removed -->\n\n## Results\n\n"
+    kept = "<!-- fi:v {{v:x}} -->3<!-- /fi:v --> kg.\n\n<!-- keywords: a, b -->\n\n```html\n<!-- code -->\n```\n"
+    assert without_notes(note + kept) == "# Title\n\n## Results\n\n" + kept
+    held = "<!-- note --> A result.\n\nMore.\n\n"
+    assert without_notes(held + "<!-- another --><!-- third -->\n\nEnd.\n") == held + "End.\n"

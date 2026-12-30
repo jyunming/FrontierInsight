@@ -95,7 +95,7 @@ def test_a_writer_section_of_fis_heading_keeps_one_heading_with_fis_record_at_it
     assert _headings_named(out, report.HEADING) == 1, out
     # The writer's text stays under its heading, outside the markers; FI's record ends the section, before the discussion.
     assert (out.index("## Best design found") < out.index("The writer's reading") < out.index(report.BEGIN)
-            < out.index("The numbers from here to the end of this section are FI's own record") < out.index(report.END)
+            < out.index("The numbers from here to the end of this section are read from the record of the search") < out.index(report.END)
             < out.index("## Discussion"))
     # Every later draft: FI's record goes in again, once, and the writer's section is kept as it is.
     assert report.mark_paper(out, report.for_paper(Path("."), None, out)) == out
@@ -107,7 +107,7 @@ def test_a_writer_section_of_fis_heading_keeps_one_heading_with_fis_record_at_it
     again = report.mark_paper(gone, report.for_paper(Path("."), None, gone))
     assert _headings_named(again, report.HEADING) == 1
     assert again.index(report.BEGIN) < again.index("## Best design found") < again.index("## Discussion")
-    assert "The numbers in this section are FI's own record" in again
+    assert "The numbers in this section are read from the record of the search" in again
 
 
 @pytest.mark.parametrize("heading", ["## 4. Best design found", "### Best design found", "## Best Design Found"])
@@ -124,10 +124,10 @@ def test_a_heading_in_a_code_block_or_in_other_words_is_not_the_writers_section(
     fenced = _PAPER.replace("## Best design found\n\nThe writer's reading of the best design.\n\n",
                             "```\n## Best design found\n```\n\n")
     out = report.mark_paper(fenced, report.for_paper(Path("."), None, fenced))
-    assert "The numbers in this section are FI's own record" in out and out.count("## Best design found") == 2
+    assert "The numbers in this section are read from the record of the search" in out and out.count("## Best design found") == 2
     other = _PAPER.replace("## Best design found", "## The best design found by the search")
     out = report.mark_paper(other, report.for_paper(Path("."), None, other))
-    assert "The numbers in this section are FI's own record" in out
+    assert "The numbers in this section are read from the record of the search" in out
     assert out.index("## The best design found by the search") < out.index(report.BEGIN) < out.index("## Discussion")
 
 

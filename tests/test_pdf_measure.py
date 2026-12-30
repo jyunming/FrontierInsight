@@ -587,3 +587,20 @@ def test_a_vector_figure_on_the_last_page_counts_as_a_figure(tmp_path):
         page2 = [("text", caption, 10, 72, 400, False), *tail, *_footer(2)]
         report = paper_report(measure_pdf(_pdf(tmp_path, [(*A4, page1), (*A4, page2)])))
         assert bool([f for f in report["findings"] if f["check"] == "last_page_nearly_empty"]) is reported, caption
+
+
+def test_an_image_inside_a_figure_placed_as_a_pdf_is_measured_where_it_is_on_the_page(tmp_path):
+    """A map in a vector figure at the top of the page: read in the figure's own coordinates it lay over the text below."""
+    if int(str(pdfium.PYPDFIUM_INFO).split(".")[0]) < 5:
+        pytest.skip("pypdfium2 before 5 does not say which embedding holds an object")
+    figure = pdfium.PdfDocument(_pdf(tmp_path, [(200, 100, [("image", 10, 10, 190, 90)])], name="figure.pdf"))
+    pdf = pdfium.PdfDocument(_pdf(tmp_path, [(612, 792, [("text", BODY_50, 10, 72, 60, False)])], name="page.pdf"))
+    page = pdf[0]
+    placed = figure.page_as_xobject(0, pdf).as_pageobject()
+    placed.set_matrix(pdfium.PdfMatrix().scale(2, 2).translate(72, 500))
+    page.insert_obj(placed)
+    page.gen_content()
+    out = tmp_path / "placed.pdf"
+    pdf.save(out)
+    box = measure_pdf(out).pages[0].images[0]
+    assert [round(x) for x in box] == [92, 520, 452, 680]

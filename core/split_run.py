@@ -269,6 +269,8 @@ class SplitRunner:
         self.analysis = analysis
         self._log = log
         self.failed_script: str | None = None
+        #: The seconds the analysis alone took in the last run (``None``: it did not run): what running it again takes.
+        self.analysis_s: float | None = None
         self.simulated = 0
         self.reused = 0
 
@@ -334,6 +336,7 @@ class SplitRunner:
         analysis = await self.inner.execute(cmd, cwd=cwd, timeout_s=timeout_s, env=env)
         self._steps.mark(_step_writes.ANALYSIS)
         self.failed_script = ANALYSIS_NAME if analysis.returncode != 0 else None
+        self.analysis_s = analysis.duration_s
         return ExecutionResult(
             analysis.returncode, analysis.stdout, analysis.stderr,
             analysis.duration_s + (sim.duration_s if sim else 0.0), analysis.timed_out,

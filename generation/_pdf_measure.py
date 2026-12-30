@@ -188,12 +188,14 @@ def _measure_page(page, number: int, raw) -> Page:
         textpage.close()
     images, image_px = [], []
     for obj in page.get_objects(filter=[raw.FPDF_PAGEOBJ_IMAGE], max_depth=5):
-        images.append(_object_box(obj, raw))
-        image_px.append(_image_pixels(obj))
+        box = _object_box(obj, raw)
+        if box is not None:
+            images.append(box)
+            image_px.append(_image_pixels(obj))
     rules = []
     for obj in page.get_objects(filter=[raw.FPDF_PAGEOBJ_PATH], max_depth=5):
         box = _object_box(obj, raw)
-        if box[2] - box[0] >= 0.8 * width and box[3] - box[1] <= _RULE_MAX_HEIGHT:
+        if box is not None and box[2] - box[0] >= 0.8 * width and box[3] - box[1] <= _RULE_MAX_HEIGHT:
             rules.append(box)
     return Page(number, width, height, lines, images, rules, image_px)
 
@@ -292,13 +294,26 @@ def _box(bounds) -> Box:
     return (left, bottom, right, top)
 
 
-def _object_box(obj, raw) -> Box:
+def _object_box(obj, raw) -> Box | None:
+    """Where an object is on its page. An object inside an embedded PDF (a figure placed as vectors) gives its place in that
+    PDF: each embedding's own matrix moves it to the page. Read as it is, a map's image in a figure lay at the foot of the
+    page, "over" the text there. ``None`` when the embedding is not known (pypdfium2 before 5)."""
     # The raw call: ``PdfObject.get_bounds`` only exists from pypdfium2 5.
     left, bottom, right, top = (ctypes.c_float() for _ in range(4))
     raw.FPDFPageObj_GetBounds(
         obj.raw, ctypes.byref(left), ctypes.byref(bottom), ctypes.byref(right), ctypes.byref(top),
     )
-    return (left.value, bottom.value, right.value, top.value)
+    box = (left.value, bottom.value, right.value, top.value)
+    holder = getattr(obj, "container", None)
+    if holder is None and getattr(obj, "level", 0):
+        return None
+    while holder is not None:
+        a, b, c, d, e, f = holder.get_matrix().get()
+        corners = [(a * x + c * y + e, b * x + d * y + f) for x in (box[0], box[2]) for y in (box[1], box[3])]
+        xs, ys = [x for x, _y in corners], [y for _x, y in corners]
+        box = (min(xs), min(ys), max(xs), max(ys))
+        holder = getattr(holder, "container", None)
+    return box
 
 
 # ---------------------------------------------------------------------------

@@ -2456,6 +2456,8 @@ class TrialsRunner:
         self.analysis = Path(analysis)
         self.log = log
         self.failed_script: str | None = None
+        #: The seconds the analysis alone took in the last run (``None``: it did not run): what running it again takes.
+        self.analysis_s: float | None = None
         #: Why the last run was sent back as a simulation that does not use its inputs (core/flat_output.py), or ``None``.
         self.flat: str | None = None
         #: Every setting gave the same numbers but nothing in the code ignores the settings (core/flat_output.py): the plain
@@ -2796,6 +2798,7 @@ class TrialsRunner:
         analysis_box = _outside.OutsideExecutor(self.executor, self.quest_root, inputs=_outside.ANALYSIS_INPUTS, skip=(),
                                                 log=self.log, replace=swap)
         result = await analysis_box.execute(cmd, cwd=cwd, timeout_s=timeout_s, env=analysis_env)
+        self.analysis_s = result.duration_s
         self._steps.mark(_step_writes.ANALYSIS)
         if result.returncode == 0:
             dropped = list(getattr(getattr(analysis_box, "last", None), "left_out", None) or [])

@@ -3239,13 +3239,14 @@ def build_comparison(outcomes, per, block):
     if skipped:
         out["says_1"] = (f"{len(skipped)} of the {len(alts)} alternatives ("
                          + ", ".join(level_says(a["level"]) for a in skipped[:4]) + (", ..." if len(skipped) > 4 else "")
-                         + ") were not searched on their own, so FI names no best alternative.")
+                         + (") was not searched on its own" if len(skipped) == 1 else ") were not searched on their own")
+                         + ", so no best alternative is named.")
     elif cut:
         out["says_1"] = (f"The search of {level_says(cut[0]['level'])} did not run to its own end ("
-                         f"{cut[0]['stopped_because']}), so FI names no best alternative.")
+                         f"{cut[0]['stopped_because']}), so no best alternative is named.")
     elif not same_setup:
-        out["says_1"] = ("The alternatives were not searched from the same starting designs with the same budget, so FI "
-                         "names no best alternative.")
+        out["says_1"] = ("The alternatives were not searched from the same starting designs with the same budget, so no best "
+                         "alternative is named.")
     elif not ranked:
         out["says_1"] = "No alternative has a design that meets every limit."
     else:
@@ -3253,9 +3254,9 @@ def build_comparison(outcomes, per, block):
         close = [a for a in rest if sign * (a["best"] - leader["best"]) <= (_tolerance(block, a["best"]) or 0.0)]
         if len(ranked) < len(alts):
             out["says_1"] = ("Only " + ", ".join(level_says(a["level"]) for a in ranked) + " reached a design that meets "
-                             "every limit; FI names no best alternative.")
+                             "every limit; no best alternative is named.")
         elif not rest:
-            out["says_1"] = "FI names no best alternative."
+            out["says_1"] = "No best alternative is named."
         elif close:
             near = close[0]
             tol = _tolerance(block, near["best"])

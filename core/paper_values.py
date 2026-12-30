@@ -2225,6 +2225,25 @@ def _extreme_measured(entry: dict[str, Any], kind: str, many: bool, percent: boo
                     note=f" ({_extreme_how(entry, kind, many)}" + (f"; {point}" if point else "") + ")", own_design=own)
 
 
+def extreme_at(rec: Records, metric: str, cell: dict[str, Any]) -> dict[str, Any] | None:
+    """FI's value (one entry of :func:`core.extremes.judge`) of a declared largest or smallest at the one setting ``cell`` (the
+    settings of a record), for a table that has a number for each setting; ``None`` when the plan does not declare ``metric`` so."""
+    whole = rec.extremes().get(metric)
+    if not whole:
+        return None
+    over = set(whole.get("over") or []) & set(whole.get("axes") or [])
+    keys, fixed = _extremes.matching(whole, cell), {a: v for a, v in cell.items() if a in over}
+    if fixed or not keys:
+        return _extremes.within(whole, keys, fixed)
+    return whole["groups"][keys[0]] if len(keys) == 1 else _extremes.union(whole, keys)
+
+
+def bound_only(rec: Records, entry: dict[str, Any] | None) -> str:
+    """``at_least`` / ``at_most`` when such a value is printed as a bound (:func:`_measured_leads`), else ``""``."""
+    how = str((entry or {}).get("how") or "")
+    return how if entry and how in ("at_least", "at_most") and not _measured_leads(entry, rec) else ""
+
+
 def _extreme_value(rec: Records, key: Key) -> Measured | None:
     """A key on a result the plan declares largest or smallest, from FI's own value (core/extremes.py): a plain key reads
     the group its settings name (several groups: one value over all their candidates, always "at least" / "at most");

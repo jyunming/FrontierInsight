@@ -124,6 +124,20 @@ def test_the_record_names_the_alternatives_the_winner_and_the_conditions_it_won_
     assert head["compared"] == [{"shape": "cup"}, {"shape": "mug"}, {"shape": "bowl"}]
 
 
+def test_the_code_writer_is_told_the_shape_an_alternatives_entry_has() -> None:
+    """An analysis read an entry as if it were the whole record (its count of evaluations as a mapping) and stopped after
+    two hours of search: the request described the record's top only."""
+    from core.engine_base import _SEARCH_PROTOCOL
+
+    block = _block()
+    record = osearch.best_design(_drive(block, None), block, seed=0)
+    entry = record["compared"]["levels"][0]
+    assert isinstance(entry["evaluations"], int) and isinstance(record["evaluations"], dict)
+    assert not {"improvement", "check"} & set(entry)
+    said = _SEARCH_PROTOCOL.split('`record["compared"]["levels"]`')[1].split("Draw or work out")[0]
+    assert all(f'"{key}"' in said for key in entry), sorted(entry)
+
+
 def test_a_search_over_no_named_alternative_is_exactly_the_search_it_was() -> None:
     block = _block(grid={"x": [-4.0, 0.0, 4.0]}, fixed={"shape": "mug"})
     outcome = _drive(block, None)

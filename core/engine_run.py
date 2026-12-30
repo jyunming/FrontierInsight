@@ -609,6 +609,7 @@ class RunStageMixin:
         # Which of the two scripts failed, for the repair; read now, before a replicate
         # runs through the same runner.
         failed_script = runner.failed_script if split else None
+        analysis_s = getattr(runner, "analysis_s", None) if split else None
         # Whether the results were produced, decided once from this run (rc 0, or only a figure failed: FI's record of it).
         produced = self._run_produced(result)
         result_after_run = result  # the fact is not true of a result a check below replaces (sent back)
@@ -1073,6 +1074,8 @@ class RunStageMixin:
                 # The script a two-script quest's failure is in ("simulate.py" or
                 # "experiment.py"): the repair rewrites that one. None for one script.
                 "failed_script": failed_script,
+                # The seconds of the analysis alone (None: it did not run): a repair of it runs nothing else again.
+                "analysis_s": analysis_s,
                 # Set when the run was sent back because the simulation's numbers did not depend on what it was given
                 # (core/flat_output.py): the honest stop after the repairs says so in those words.
                 "flat_output": (str(getattr(runner, "flat", None) or "") if result.returncode != 0 else ""),
@@ -1895,7 +1898,8 @@ class RunStageMixin:
             patch["exec_reflect_history"] = history  # the repair's own reason for giving up, kept
         return patch
 
-    def _repair_would_not_fit(self, ran_s: float, *, analysis_only: bool = False, finished: bool = True) -> tuple[bool, float, float]:
+    def _repair_would_not_fit(self, ran_s: float, *, analysis_only: bool = False, finished: bool = True,
+                              analysis_s: float | None = None) -> tuple[bool, float, float]:
         """Whether sending a finished run back for a repair would not fit in the time left. What follows a repair is counted,
         each part as long as it last took in this study: the repair and FI's checks of the repaired code
         (:func:`core.kept_run.round_s`; a coding agent's own record of a repair round,
@@ -1903,7 +1907,10 @@ class RunStageMixin:
         stored trials took when that was longer) and FI's checks after the run (the finer numerical settings). A part never
         measured counts as nothing. ``analysis_only``: the simulation is not repaired, so its trials and their finer check
         stand. ``finished`` false: a run that failed, with no finished run to lose; only the repair and the run are
-        counted, so it is not left unrepaired on an estimate that is too long. With no deadline (no commission clock, no
+        counted, so it is not left unrepaired on an estimate that is too long. ``analysis_s``: the seconds the analysis
+        alone took. When only it failed, FI holds the finished simulation (or search), so nothing else runs again and
+        nothing is lost by trying: the analysis's own time is counted and a repair already measured, never the round that
+        wrote the whole code. With no deadline (no commission clock, no
         compute step: :meth:`_time_room_s` is ``None``) the repair is not counted either, only the run against
         ``execution.timeout_s``. ``(would not fit, seconds it would take, seconds left)``."""
         left = self._time_left_s()
@@ -1911,7 +1918,10 @@ class RunStageMixin:
         if room is None:
             return left < ran_s, float(ran_s), left
         agent_s = _agent_build_mod.repair_cycle_s(self.quest_root)
-        if not finished:
+        if not finished and analysis_only and analysis_s is not None:
+            ran_s = float(analysis_s)  # what runs again
+            need = ran_s + _agent_build_mod.repair_cycle_s(self.quest_root, repairs_only=True)
+        elif not finished:
             need = float(ran_s) + agent_s
         else:
             trials_s = _run_facts.run_seconds(self.quest_root) or 0.0
@@ -2247,7 +2257,8 @@ class RunStageMixin:
         ran_s = float(exec_result.get("duration_s") or 0.0)
         # What a repair takes is counted in full only when a finished run of this design is there to go on with instead.
         counted = {"finished": rc != 0 and self._kept_run(state) is not None,
-                   "analysis_only": exec_result.get("failed_script") in (_split_run.ANALYSIS_NAME, _analysis_frame.DERIVE_FILE)}
+                   "analysis_only": exec_result.get("failed_script") in (_split_run.ANALYSIS_NAME, _analysis_frame.DERIVE_FILE),
+                   "analysis_s": exec_result.get("analysis_s")}
         if (rc != 0 and not manifest_turn and not numeric_turn and not gate_turn
                 and self._time_room_s() is not None and self._repair_would_not_fit(ran_s, **counted)[0]):
             from . import run_estimate as _estimate

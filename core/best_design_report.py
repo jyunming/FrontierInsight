@@ -45,6 +45,11 @@ _OPENING = ("The numbers in this section are FI's own record of the search, ever
 # The same, when the section goes under a heading of the writer's own (:func:`mark_paper`): FI's record ends the section.
 _OPENING_UNDER = ("The numbers from here to the end of this section are FI's own record of the search, every evaluation of "
                   "it included, and of its check at finer numerical settings.")
+# The same in the paper, whose section is the short one: the record itself is in the supplement (:func:`supplement_text`).
+_FULL_RECORD = f"The full record of the search is in the supplement (`{_SUPPLEMENT}`)."
+_OPENING_SHORT = "The numbers in this section are read from the record of the search, not typed by the writer. " + _FULL_RECORD
+_OPENING_SHORT_UNDER = ("The numbers from here to the end of this section are read from the record of the search, not typed by "
+                        "the writer. " + _FULL_RECORD)
 READABLE_PATH = Path("results") / "best_design.md"
 PROGRESS_FIGURE = Path("figures") / "search_progress.png"
 
@@ -669,11 +674,14 @@ def _variables_table(block: dict[str, Any] | None, baseline: dict[str, Any], cho
     return rows
 
 
-def _objective_rows(best: dict[str, Any], check: dict[str, Any] | None, quantity: str, unit: str, *, pick: bool = False) -> list[str]:
+def _objective_rows(best: dict[str, Any], check: dict[str, Any] | None, quantity: str, unit: str, *, pick: bool = False,
+                    short: bool = False) -> list[str]:
     """Baseline against best design at the search's settings and at each finer level; the improvement at the search's
     and at the finest settings (with its numerical error, or its 95% interval with randomness). ``pick``: the best's value
     at the search's settings is the largest or smallest of several evaluations with an error, so its difference from one
-    evaluation of the baseline is not an improvement and its cell is left empty."""
+    evaluation of the baseline is not an improvement and its cell is left empty. ``short``: the table of the paper's body,
+    which names no numerical setting by its name in the code and, when the check evaluated both designs again, leaves out a
+    value that is a pick: it is no measurement of its design."""
     u = f" {unit}" if unit else ""
     search_best = best.get("best") or {}
     search_base = best.get("baseline") or {}
@@ -686,10 +694,13 @@ def _objective_rows(best: dict[str, Any], check: dict[str, Any] | None, quantity
     search_settings = best.get("search_settings") or {}
     rows = [f"| {quantity}{f' ({unit})' if unit else ''} | Baseline | Best design | Improvement over the baseline |",
             "|---|---|---|---|"]
-    where = f" ({_settings(search_settings)})" if search_settings else ""
-    rows.append(f"| at the search's settings{where} | {_fmt(search_base.get('objective', ''))} | "
-                f"{_fmt(search_best.get('objective', ''))} | "
-                f"{_fmt(imp['value']) + u if _num(imp.get('value')) and not pick else ''} |")
+    where = f" ({_settings(search_settings)})" if search_settings and not short else ""
+    measured = [((check or {}).get(k) or {}).get("objective") or {} for k in ("baseline", "best")]
+    again = any(_num(b) and _num(c) for b, c in zip(*(m.get("check") or [] for m in measured)))  # both designs, side by side
+    if not (short and pick and again):
+        rows.append(f"| at the search's settings{where} | {_fmt(search_base.get('objective', ''))} | "
+                    f"{_fmt(search_best.get('objective', ''))} | "
+                    f"{_fmt(imp['value']) + u if _num(imp.get('value')) and not pick else ''} |")
     if not check or not isinstance(check.get("best"), dict):
         return rows
     levels = (check.get("settings") or {}).get("levels") or []
@@ -699,11 +710,14 @@ def _objective_rows(best: dict[str, Any], check: dict[str, Any] | None, quantity
     cimp = check.get("improvement") or {}
     for i in range(max(len(b_vals), len(c_vals))):
         finest = i == max(len(b_vals), len(c_vals)) - 1
-        label = ("at the same settings again" if not named else
-                 f"at {'the finest' if finest else 'finer'} settings ({_settings(levels[i] if i < len(levels) else {})})")
+        step = "the finest" if finest else f"the {_ORDINAL[i]} finer" if short and i < len(_ORDINAL) else "finer"
+        label = ("at the same settings again" if not named else f"at {step} settings" + (
+            "" if short else f" ({_settings(levels[i] if i < len(levels) else {})})"))
         improvement = ""
         if finest and _num(cimp.get("value")):
-            improvement = f"{_fmt(cimp['value'])}{u}"
+            sizes = [abs(v[i]) for v in (b_vals, c_vals) if i < len(v) and _num(v[i])]
+            nothing = abs(cimp["value"]) <= 1e-12 * max(sizes, default=0.0)  # the rounding of the two values, not a difference
+            improvement = f"{_fmt(0.0 if nothing else cimp['value'])}{u}"
             interval = cimp.get("interval") or {}
             if _num(interval.get("ci_lower")) and _num(interval.get("ci_upper")):
                 improvement += f" (95% interval {_fmt(interval['ci_lower'])} to {_fmt(interval['ci_upper'])}{u})"
@@ -766,9 +780,9 @@ def _named_rows(best: dict[str, Any], check: dict[str, Any] | None, quantity: st
 # ---- FI's own account of its search ------------------------------------------------------------------------------
 
 #: The Run paragraph's one sentence about the search (core/paper_facts.py ``run_facts_text``, :func:`run_pointer`) when
-#: the section states both the conditions the search held and the design each setting ran at.
-RUN_POINTER = ("How FI's search ran, the conditions it held and the design each setting ran at are in the section "
-               f"\"{HEADING}\".")
+#: the full record states both the conditions the search held and the design each setting ran at.
+RUN_POINTER = ("How the search ran, the conditions it held and the design each setting ran at are in the supplement "
+               f"(`{_SUPPLEMENT}`).")
 _PLAN_TEXT = ("The plan's text about how designs are searched (its method, model steps, metrics and definitions) was "
               "written before FI's search was adopted; it is not FI's record of what ran.")
 #: Said to the analysis, the writer, the claim check and the review after FI's account (:func:`account_note`) when FI
@@ -958,10 +972,10 @@ def run_pointer(quest_root: Path) -> str:
         held = held_conditions(best, block)
     except Exception:  # noqa: BLE001 -- no account in the section: nothing to point to (account_parts logs why)
         return ""
-    parts = ["How FI's search ran", *(["the conditions it held"] if held else []),
+    parts = ["How the search ran", *(["the conditions it held"] if held else []),
              *(["the design each setting ran at"] if (root / _search.AT_BEST_RECORD).is_file() else [])]
     what = parts[0] if len(parts) == 1 else ", ".join(parts[:-1]) + " and " + parts[-1]
-    return f"{what} {'is' if len(parts) == 1 else 'are'} in the section \"{HEADING}\"."
+    return f"{what} {'is' if len(parts) == 1 else 'are'} in the supplement (`{_SUPPLEMENT}`)."
 
 
 #: The most alternatives the paper lists in words, one line each with its design; more of them are one table.
@@ -1051,13 +1065,58 @@ def tables(quest_root: Path, block: dict[str, Any] | None = None) -> list[tuple[
     return out
 
 
+def _label(quest_root: Path, name: str) -> str:
+    """What the paper calls the result the search was for: the plan's label of it, else its name in words."""
+    from . import frozen_protocol as _frozen
+
+    try:
+        return _asked._title(_frozen.protocol_of(Path(quest_root)), name)
+    except Exception:  # noqa: BLE001 -- a protocol FI cannot read labels nothing
+        return name
+
+
+def _search_short(ev: dict[str, Any], method: dict[str, Any], alternatives: int) -> str:
+    """How the search ran, in the paper: the method, the evaluations and why it stopped, with what went wrong with its
+    objective. The budgets, the starting points and what each run was given are in the supplement."""
+    said = f"**How the search ran.** {_capitalised(method_name(method.get('used')))}; {ev.get('search')} "
+    said += (f"evaluations in all over {alternatives} alternatives, each searched with a budget of its own." if alternatives > 1 else
+             f"of {ev.get('budget')} evaluations allowed were used; it stopped because {_STOPPED.get(str(ev.get('stopped_because')), ev.get('stopped_because'))}.")
+    return " ".join([said, *(f"{_capitalised(x)}." for x in (flat_went_on(ev), stepped_went_on(ev)) if x)])
+
+
+def _check_short(check: dict[str, Any]) -> str:
+    """The check at finer settings, in the paper: what it found, and which of its parts passed; why is in the supplement."""
+    by: dict[str, list[str]] = {}
+    for name, label in _CHECK_LABELS.items():
+        c = (check.get("checks") or {}).get(name)
+        if isinstance(c, dict):
+            by.setdefault(_STATUS.get(str(c.get("status")), str(c.get("status"))), []).append(label.lower())
+    verdict = str(check.get("verdict") or "unverified")
+    said = (f"the best design was {_PARTLY}" if _partly(check) else
+            _check.verdict_phrase(verdict, check.get("improvement")) if verdict in _check.VERDICTS else verdict)
+    return f"**Check at finer numerical settings.** {_capitalised(said)}." + "".join(
+        f" {_capitalised(status)}: {_listed(labels)}." for status, labels in by.items())
+
+
+def _capitalised(text: str) -> str:
+    return text[:1].upper() + text[1:]
+
+
+def supplement_text(quest_root: Path, block: dict[str, Any] | None) -> str:
+    """The full record of the search for the paper's supplement: the section with everything in it, without its heading and
+    opening line (a table that is in the supplement already is named by its number); ``""`` for a study with none."""
+    text = section(quest_root, block) if block is not None else ""
+    return text.split(_OPENING, 1)[1].strip() if text else ""
+
+
 def section(quest_root: Path, block: dict[str, Any] | None = None, *, heading_level: int = 2, full: bool = False,
-            tables: list[tuple[int, str]] | None = None) -> str:
+            tables: list[tuple[int, str]] | None = None, short: bool = False) -> str:
     """The *Best design found* section (without its markers), or ``""`` when the quest has no record of a search.
     ``block`` (the plan's optimisation block) gives each design variable's range and unit. ``full``: every alternative with
     its design in words, however many there are (the file of the section; the paper has one table of many). In the
     paper a sentence stands for a table that is in the supplement (:func:`core.asked_results.split` says which).
-    ``tables`` takes them all (:func:`tables`)."""
+    ``tables`` takes them all (:func:`tables`). ``short``: the section as the paper has it (:func:`for_paper`): what the search
+    found, how it ran in one sentence, which checks passed, and the limits; the full text is in the supplement."""
     rec = records(quest_root)
     best, check = rec["best_design"], rec["optimum_check"]
     if not isinstance(best, dict):
@@ -1068,7 +1127,11 @@ def section(quest_root: Path, block: dict[str, Any] | None = None, *, heading_le
     u = f" {unit}" if unit else ""
     sign = _sign(best)
     hashes = "#" * max(1, min(6, heading_level))
-    lines = [f"{hashes} {HEADING}", "", _OPENING, ""]
+    if short:
+        quantity = _label(quest_root, quantity)
+        if unit and quantity.endswith(f"({unit})"):
+            quantity = quantity[:-len(f"({unit})")].rstrip()
+    lines = [f"{hashes} {HEADING}", "", _OPENING_SHORT if short else _OPENING, ""]
     entry = best.get("entry")
     won_fact, level_facts, exact = picked_facts(quest_root, best)
 
@@ -1084,7 +1147,7 @@ def section(quest_root: Path, block: dict[str, Any] | None = None, *, heading_le
         lines += [f"**What the search found.** {said}", ""]
     what = f"**What was optimised.** {quantity}"
     if objective.get("meaning"):
-        what += f" ({objective['meaning']})"
+        what += f" ({str(objective['meaning']).strip().rstrip('.')})"
     what += f", made as {'low' if sign > 0 else 'high'} as possible"
     limits = [c for c in ((block or {}).get("constraints") or []) if isinstance(c, dict) and c.get("quantity")]
     if limits:
@@ -1119,7 +1182,8 @@ def section(quest_root: Path, block: dict[str, Any] | None = None, *, heading_le
         replaced = bool(chosen_check and chosen_check.get("replaces_search_best"))
         # The row at the search's settings is the pick (not a design the check reported in its place) and it is the largest
         # or smallest of several evaluations: no improvement is printed for it.
-        rows = _objective_rows(best, check, quantity, unit, pick=bool(said) and not replaced)
+        rows = _objective_rows(best, check, quantity, unit, pick=bool(said) and not replaced, short=short)
+        unmeasured = short and rows[2:3] and "at the search's settings" not in rows[2]  # the pick is not in this table
         lines += [*placed(_BASELINE, rows), ""]
         # The best design's value at the search's settings is a pick: said under the table whenever the table's row at the
         # search's settings is that pick. The check's rows beside it are other runs; they do not say how the value printed
@@ -1127,7 +1191,11 @@ def section(quest_root: Path, block: dict[str, Any] | None = None, *, heading_le
         again = _again(check, top.get("design"), winner=True, unit=unit)
         listed = isinstance(best.get("compared"), dict) and bool(best["compared"].get("levels"))
         # Said when the check holds no value of the best design, or holds one that no line of a list says (one search).
-        if (said and not (chosen_check and (chosen_check.get("replaces_search_best") or chosen_check.get("reference")))
+        if unmeasured:
+            lines += [f"The {'smallest' if sign > 0 else 'largest'} value the search itself saw is the "
+                      f"{'smallest' if sign > 0 else 'largest'} of many evaluations with an error each, so it is not given as a "
+                      "result: the table has the values of the best design evaluated again.", ""]
+        elif (said and not (chosen_check and (chosen_check.get("replaces_search_best") or chosen_check.get("reference")))
                 and (again == NOT_AGAIN or not listed)):
             lines += [f"{quantity} of the best design at the search's settings (and so the improvement there): {said}; "
                       f"{again}.", ""]
@@ -1135,7 +1203,7 @@ def section(quest_root: Path, block: dict[str, Any] | None = None, *, heading_le
             lines += [f"The improvement at the search's settings is not printed: {quantity} of the best design there is {said}, "
                       "so it is not one evaluation set against the baseline's.", ""]
         if not (chosen_check and (chosen_check.get("replaces_search_best") or chosen_check.get("reference"))):
-            if again_on_new := fresh_sentences(check, top, unit):
+            if (again_on_new := fresh_sentences(check, top, unit)) and not unmeasured:
                 lines += [" ".join(again_on_new), ""]
         limit_rows = _limit_rows(check, best)
         if limit_rows:
@@ -1146,6 +1214,9 @@ def section(quest_root: Path, block: dict[str, Any] | None = None, *, heading_le
                            "it is better at the finest settings than every design the search found")
             lines += [f"The design reported is one the plan names (the table below), not one the search found: {because} "
                       f"(the search chose {_design((best.get('best') or {}).get('design'))}).", ""]
+        elif chosen_check and chosen_check.get("replaces_search_best") and short:
+            lines += [f"The design reported is another of the search's best designs, not its first choice: {_check_who(check)} "
+                      "chose it.".replace("FI's check", "the check"), ""]
         elif chosen_check and chosen_check.get("replaces_search_best"):
             lines += [f"The design reported is not the one the search chose ({_design((best.get('best') or {}).get('design'))}"
                       f"): {_check_who(check)} reported another of the search's best designs (see the check below).", ""]
@@ -1189,6 +1260,8 @@ def section(quest_root: Path, block: dict[str, Any] | None = None, *, heading_le
         account = []
     if account:
         search += " " + " ".join(account)
+    if short:
+        search = _search_short(ev, method, len(alts))
     lines += [search, ""]
     known, left_out = _better.said(quest_root, block, _fmt) if block else ("", [])
     if known:
@@ -1206,9 +1279,16 @@ def section(quest_root: Path, block: dict[str, Any] | None = None, *, heading_le
         comparison = (best.get("compared") or {}).get("comparison")
         by_level = {_search.level_key(a.get("level")): a for a in (comparison or {}).get("alternatives") or []
                     if isinstance(a, dict)}
-        lines += [f"**Alternatives compared.** {len(compared)} alternatives were compared. The comparison is made between "
-                  "the best designs of the alternatives that were searched on their own, with the plan's own variables "
-                  "and budget:", ""]
+        many = short and len(compared) > LISTED_IN_WORDS
+        none = sum(1 for p in compared if p.get("status") != "not_searched" and not isinstance(p.get("best"), dict)
+                   and not p.get("same_as"))
+        lines += [f"**Alternatives compared.** {len(compared)} alternatives were compared"
+                  + (f"; for {none} of them no design that meets every limit was found" if many and none else "")
+                  + (f"; the best design found is at {_search.level_says(best['best']['level'])}" if many
+                     and isinstance(best.get("best"), dict) and best["best"].get("level") else "")
+                  + ("." if many else ". The comparison is made between "
+                     "the best designs of the alternatives that were searched on their own, with the plan's own variables "
+                     "and budget:"), ""]
         same_done = False
         # The alternatives not searched for the same reason, two or more of them, when the note that opens FI's tables of
         # every setting names each of them (FI's own names in FI's own note): one line that counts them and says where
@@ -1239,6 +1319,8 @@ def section(quest_root: Path, block: dict[str, Any] | None = None, *, heading_le
                                   and not (p.get("level") == won and (reported is not None or only_start is not None))]
         if len(tabled) <= LISTED_IN_WORDS:
             tabled = []
+        if many:  # their lines are in the supplement
+            compared = [p for p in compared if any(p is t for t in tabled)]
         bare = False  # a line prints a value at the search's settings with no words of its own (core/optimise_search.py)
         for p in [p for p in compared if not any(p is t for t in tabled)]:
             name = ", ".join(f"{k} = {v}" for k, v in (p.get("level") or {}).items())
@@ -1312,17 +1394,17 @@ def section(quest_root: Path, block: dict[str, Any] | None = None, *, heading_le
             said = [str(comparison["says_1"])]
             if comparison.get("statement_1"):
                 said.append(_search.second_statement(comparison, (check or {}).get("alternatives")))
-            elif any(a.get("kind") == "searched" for a in comparison.get("alternatives") or []):
+            elif not short and any(a.get("kind") == "searched" for a in comparison.get("alternatives") or []):
                 said.append("Neither statement is made, so FI names no best alternative.")
             same = ("The searched alternatives started from the same designs, with the same budget and method."
                     if comparison.get("same_setup") else
                     "The searched alternatives did not start from the same designs with the same budget and method.")
-            lines += [" ".join(x for x in [*said, same] if x), ""]
-        if best.get("first_round"):
+            lines += [" ".join(x for x in [*said, "" if short else same] if x), ""]
+        if best.get("first_round") and not short:
             lines += ["**What the search's first round showed.** " + " ".join(best["first_round"]), ""]
-    elif best.get("first_round"):
+    elif best.get("first_round") and not short:
         lines += ["**What the search's first round showed.** " + " ".join(best["first_round"]), ""]
-    if best.get("notes"):
+    if best.get("notes") and not short:
         lines += ["**Notes on the search.** " + "; ".join(_plain(n) for n in best["notes"]) + ".", ""]
     for r in _optimise.continued_rounds(best):
         toward = f", toward {quantity} = {_fmt(r['target'])}{u}" if _num(r.get("target")) else ""
@@ -1330,7 +1412,9 @@ def section(quest_root: Path, block: dict[str, Any] | None = None, *, heading_le
         lines += [f"*Continued {who} (round {r.get('round')}):* {r.get('evaluations')} of "
                   f"{r.get('added')} more evaluations{toward}, from {_design(r.get('from'))}; stopped because "
                   f"{_STOPPED.get(str(r.get('stopped_because')), r.get('stopped_because'))}.", ""]
-    if check:
+    if check and short:
+        lines += [_check_short(check), ""]
+    elif check:
         lines += [f"**Check at finer numerical settings.** {_plain(_check.says_of(check))}", ""]
         for name, label in _CHECK_LABELS.items():
             c = (check.get("checks") or {}).get(name)
@@ -1358,7 +1442,7 @@ def section(quest_root: Path, block: dict[str, Any] | None = None, *, heading_le
                        "confirmed at finer settings")
         lines += [f"**Target.** {asked[0].upper() + asked[1:]}: {quantity} {relation} {_fmt(target['value'])}{u}; "
                   f"{outcome}.", ""]
-    limits_text = [*(check or {}).get("blind_spots", _check.BLIND_SPOTS)]
+    limits_text = [*(check or {}).get("blind_spots", _check.BLIND_SPOTS)][:1 if short else None]
     if not (check or {}).get("passed"):
         limits_text.insert(0, "Not every check passed (see above), so this is the best design the search found, not "
                               "one shown to be the best there is." if only_start is None else
@@ -1366,7 +1450,7 @@ def section(quest_root: Path, block: dict[str, Any] | None = None, *, heading_le
                            "so this is the starting design, not one shown to be the best there is.")
     limits_text += left_out
     lines += ["**Limits of this result.** " + " ".join(limits_text), ""]
-    return "\n".join(lines).rstrip() + "\n"
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).rstrip() + "\n"
 
 
 # ---- the paper ---------------------------------------------------------------------------------------------------
@@ -1441,7 +1525,7 @@ def _under_heading(text: str) -> str:
         lines = lines[1:]
     while lines and not lines[0].strip():
         lines.pop(0)
-    return "\n".join(lines).replace(_OPENING, _OPENING_UNDER, 1)
+    return "\n".join(lines).replace(_OPENING, _OPENING_UNDER, 1).replace(_OPENING_SHORT, _OPENING_SHORT_UNDER, 1)
 
 
 def mark_paper(markdown: str, text: str) -> str:
@@ -1522,7 +1606,7 @@ def for_paper(quest_root: Path, block: dict[str, Any] | None, markdown: str) -> 
     """The section as it goes into ``markdown`` (at the level of the paper's own sections; without its heading when the
     writer gave a section of that heading, which it then ends: :func:`mark_paper`)."""
     paper = without_block(markdown)
-    text = section(quest_root, block, heading_level=heading_level(paper))
+    text = section(quest_root, block, heading_level=heading_level(paper), short=True)
     return _under_heading(text) if text and _writer_section(paper.split("\n")) is not None else text
 
 

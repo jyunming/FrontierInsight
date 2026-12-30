@@ -57,6 +57,8 @@ FIX_ROUNDS = 3
 #: cap was not shown to help, so it is one constant.
 #: A round it stops is not judged as the agent's finished attempt (:func:`round_was_capped`).
 ROUND_S = 20 * 60
+#: The least a repair round after a failed run is given, however little time the study has left.
+MIN_ROUND_S = 120
 #: The time the coding agent may take before the run, its first write included.
 TOTAL_S = 45 * 60
 #: Rounds of the agent after the protocol is frozen (a failure of the study's own run).
@@ -381,15 +383,16 @@ def seconds_used(quest_root: Path) -> float:
     return sum(float(r.get("duration_s") or 0.0) for r in _record(quest_root).get("rounds") or [] if isinstance(r, dict))
 
 
-def repair_cycle_s(quest_root: Path) -> float:
+def repair_cycle_s(quest_root: Path, *, repairs_only: bool = False) -> float:
     """How long one repair of the code takes in this quest, from the coding agent's record: a repair round's seconds plus
     the seconds FI's checks took after it (``checks_s``), taken from the most recent repair round that has both. With no
     repair judged yet, the most recent repair round's seconds alone; with no repair at all, the first round (the one that
     wrote the code), its checks time too when it has one. ``0.0`` when no round is recorded (a chat-written study):
-    nothing is known, so only the run itself is counted."""
+    nothing is known, so only the run itself is counted. ``repairs_only``: the first round is no measure of a repair, so
+    ``0.0`` until one was made."""
     rounds = [r for r in _record(quest_root).get("rounds") or [] if isinstance(r, dict) and float(r.get("duration_s") or 0.0) > 0]
     fixes = [r for r in rounds if r.get("kind") == "fix"]
-    pool = fixes or rounds[:1]
+    pool = fixes or ([] if repairs_only else rounds[:1])
     if not pool:
         return 0.0
     chosen = ([r for r in pool if float(r.get("checks_s") or 0.0) > 0] or pool)[-1]
@@ -1093,25 +1096,42 @@ class AgentBuildMixin:
                     f"{str(exec_result.get('stderr_tail') or '')[-2000:]}")
         feedback = own_failure + feedback  # the failed function's own failure from FI's record (worded by its template)
         scope = _agent_scope.scope_from_traceback(feedback, self.quest_root)  # type: ignore[attr-defined]
-        result = await _agent_scope.scoped_continue(coder, feedback, scope, self._log,  # type: ignore[attr-defined]
-                                                    marks={"after_freeze": True} if frozen else None)
+        whole, last = coder.timeout_s, [coder.timeout_s]  # the limit of a round, and of the last one
+
+        async def one_round(text: str) -> Any:
+            """When only the analysis failed, a round that ends while the study still has time to run it again."""
+            again = exec_result.get("analysis_s") if exec_result.get("failed_script") == _ANALYSIS_NAME else None
+            room = self._time_room_s() if again is not None else None  # type: ignore[attr-defined]
+            if room is not None:
+                last[0] = min(whole, max(MIN_ROUND_S, room - float(again)))
+                if last[0] < whole:
+                    text += (f"\n\nThe study has little time left: this round is stopped after "
+                             f"{round_limit_words(int(last[0] // 60) * 60)}. Correct what failed and nothing else.")
+            coder.timeout_s = last[0]
+            try:
+                return await _agent_scope.scoped_continue(coder, text, scope, self._log,  # type: ignore[attr-defined]
+                                                          marks={"after_freeze": True} if frozen else None)
+            finally:
+                coder.timeout_s = whole
+
+        result = await one_round(feedback)
         # A round stopped at its limit did not end: while a round is left it gets the next one, told to continue from
         # what it left (as before the run, AgentBuildMixin._agent_build).
         def time_left() -> bool:
-            return seconds_used(self.quest_root) < TOTAL_S  # type: ignore[attr-defined]
+            return seconds_used(self.quest_root) < TOTAL_S and last[0] >= whole  # type: ignore[attr-defined]
 
         while result.timed_out and not result.cheats and not result.not_kept and coder.fixes_left() > 0 and time_left():
             self._log.info("[execute_reflect] the coding agent's round was stopped at its limit; it continues in the "  # type: ignore[attr-defined]
                            "next round")
-            result = await _agent_scope.scoped_continue(coder, stopped_note(coder.timeout_s) + "\n\n" + feedback,  # type: ignore[attr-defined]
-                                                        scope, self._log, marks={"after_freeze": True} if frozen else None)
+            result = await one_round(stopped_note(last[0]) + "\n\n" + feedback)
         if result.timed_out and not result.cheats and not result.not_kept and not time_left():
             # the same bound as before the run (AgentBuildMixin._agent_build): no round starts once the time is used
             kept = self._result_check_gave_up(state)  # type: ignore[attr-defined]
             if kept is not None:  # a run the results check sent back keeps its results
                 return {**spent, **kept}
-            why = (f"its {TOTAL_S // 60} minutes for the code are used (its last round was stopped at its limit of "
-                   f"{round_limit_words(coder.timeout_s)}); the run's failure stands")
+            why = (f"{'the study has' if last[0] < whole else f'its {TOTAL_S // 60} minutes for the code are used and it has'} "
+                   f"no time for another round (its last round was stopped at its limit of {round_limit_words(int(last[0] // 60) * 60)}); "
+                   "the run's failure stands")
             self._log.warning("[execute_reflect] %s", why)  # type: ignore[attr-defined]
             return {**spent, "exec_give_up_reason": why}
         if result.exhausted:

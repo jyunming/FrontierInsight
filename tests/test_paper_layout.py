@@ -363,3 +363,13 @@ def test_the_article_template_takes_extra_lines_from_the_top_margin_and_keeps_th
     assert bottom0 - bottom3 == pytest.approx(line, abs=1.5), "one from the footer's slack"
     assert foot3 == pytest.approx(foot0, abs=1.0), "the footer stays where it is"
     assert bottom3 - foot3 > line, "and the last line keeps clear of it"
+
+
+def test_a_number_and_its_error_stay_on_one_line_of_their_column() -> None:
+    """A heading wraps before a value does: the last column was given its text's width and the error went to a second line."""
+    head = "| Mixer guarding | Number of stirrer blades. | 0.01 | 0.05 | 0.1 |\n|---|---|---:|---:|---:|\n"
+    rows = "| off | 3 | 0.993 \\ensuremath{\\pm} 0.007 (1.00) | 0.998 \\ensuremath{\\pm} 0.001 (1.00) | 1.0004 \\ensuremath{\\pm} 0.0009 |\n" * 3
+    out = fit_tables_to_column(head + rows, two_column=False)
+    rule = next(line for line in out.split("\n") if line.startswith("|--"))
+    dashes = [cell.count("-") for cell in rule.strip("|").split("|")]
+    assert dashes[4] / sum(dashes) >= 0.165, rule  # 15 characters, five of them wider than a letter, of the 100 a line holds

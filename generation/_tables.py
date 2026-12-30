@@ -47,7 +47,9 @@ def blank_line_before_tables(markdown: str) -> str:
 _BOLD_CAPTION_RE = re.compile(r"^\s*\*\*Table\s+\d+\.?\*\*")
 # The lines a caption, a table's header and its first rows take: with less room left, the page ends above the caption.
 _ROOM_LINES = 9
-_ROOM = ("```{=latex}\n\\par\\begingroup\\dimen0=\\pagegoal\\advance\\dimen0 by-\\pagetotal"
+# The penalty first: TeX has not yet moved the last lines before the table to the next page when they do not fit on this one, and
+# the page measured is then the full one. Ended there, the next page held those lines and nothing else.
+_ROOM = ("```{=latex}\n\\par\\penalty0\\begingroup\\dimen0=\\pagegoal\\advance\\dimen0 by-\\pagetotal"
          f"\\ifdim\\dimen0<{_ROOM_LINES}\\baselineskip\\vfil\\break\\fi\\endgroup\n```\n")
 
 
@@ -110,7 +112,14 @@ def _cells(row: str) -> list[str]:
 
 def _shown(cell: str) -> str:
     """The cell as it prints, roughly: markdown and TeX marks are not characters."""
-    return re.sub(r"\s+", " ", re.sub(r"\\[A-Za-z]+|[*`$\\{}]", "", cell.replace("\\|", "|"))).strip()
+    text = re.sub(r"\\pm(?![A-Za-z])", "±", cell.replace("\\|", "|"))
+    return re.sub(r"\s+", " ", re.sub(r"\\[A-Za-z]+|[*`$\\{}]", "", text)).strip()
+
+
+def _words(text: str) -> list[int]:
+    """The length of each part of a cell that stays on one line: its words, and a number with its error (``1.02 ± 0.01``), which
+    a column gives room to before the words of a heading. The sign takes the room of two letters."""
+    return [len(w) + w.count("±") for w in text.replace(" ± ", "_±_").split()]
 
 
 def _plan_widths(table: list[list[str]], usable: float) -> list[int]:
@@ -123,9 +132,10 @@ def _plan_widths(table: list[list[str]], usable: float) -> list[int]:
         for i in range(count):
             text = _shown(row[i]) if i < len(row) else ""
             widest[i] = max(widest[i], len(text))
-            for word in text.split():
-                longest_word[i] = max(longest_word[i], len(word))
-    share = [float(w) for w in longest_word]
+            longest_word[i] = max([longest_word[i], *_words(text)])
+    share = [w * _WORD_ROOM for w in longest_word]
+    if sum(share) > usable:
+        share = [float(w) for w in longest_word]
     spare = usable - sum(share)
     extra = [max(0.0, min(widest[i], _MAX_WEIGHT) - longest_word[i]) for i in range(count)]
     if spare > 0 and sum(extra) > 0:
@@ -140,7 +150,7 @@ def _size_and_line(rows: list[list[str]], *, two_column: bool, smaller: bool = F
     """The size a table is set in, the first at which its longest words fit side by side, and how many characters its
     cells hold on one line at that size."""
     count = len(rows[0])
-    words = [max([len(w) for r in rows for w in _shown(r[c]).split()] or [1]) for c in range(count)]
+    words = [max([n for r in rows for n in _words(_shown(r[c]))] or [1]) for c in range(count)]
     line = _COLUMN_CHARS[two_column] - _CELL_PAD_CHARS * count
     size, scale = "", 1.0
     for name, factor in _SMALLER[1 if smaller else 0:]:
@@ -161,11 +171,11 @@ _ANY_CAPTION_RE = re.compile(r"^\s*\*\*Table\b")
 def _wrapped(text: str, width: float) -> int:
     """The lines ``text`` takes in a column ``width`` characters wide."""
     lines, used = 1, 0
-    for word in text.split():
-        if used and used + 1 + len(word) > width:
-            lines, used = lines + 1, len(word)
+    for word in _words(text):
+        if used and used + 1 + word > width:
+            lines, used = lines + 1, word
         else:
-            used += len(word) + (1 if used else 0)
+            used += word + (1 if used else 0)
     return lines
 
 

@@ -126,7 +126,7 @@ def test_an_alternative_that_differs_only_in_a_result_the_search_does_not_read_i
     assert record["says"].count("were not searched on their own:") == 1, "named in one sentence, not one line each"
     assert "the plan allowed" in record["says"]
     assert outcome["comparison"]["statement_1"] is False
-    assert "FI names no best alternative" in record["says"]
+    assert "no best alternative is named" in record["says"]
 
 
 def test_the_probe_includes_the_spread_designs_so_the_run_searches_what_the_estimate_counted() -> None:

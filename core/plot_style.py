@@ -1472,6 +1472,23 @@ try:
     _FiAxes.errorbar = _fi_errorbar_of_lengths
 except Exception:
     pass
+try:
+    # The house style draws grid lines behind the data, and matplotlib draws them over an image or a map: white lines
+    # across a matrix read as part of it. Axes given a map lose the style's grid (y lines only); a script that asks for a
+    # grid, before or after, has it.
+    def _fi_map_without_grid(draw):
+        @_fi_functools.wraps(draw)
+        def drawn(self, *args, **kwargs):
+            out = draw(self, *args, **kwargs)
+            if not any(line.get_visible() for line in self.get_xgridlines()):
+                self.grid(False)
+            return out
+        return drawn
+
+    for _fi_name in ("imshow", "pcolormesh", "pcolor"):
+        setattr(_FiAxes, _fi_name, _fi_map_without_grid(getattr(_FiAxes, _fi_name)))
+except Exception:
+    pass
 '''
 
 
@@ -1775,16 +1792,18 @@ _PAPER_SOURCE = '''\
             except AttributeError:
                 leg._loc = {"best": 0, "upper center": 9}[loc]
 
-        def _fi_below(fig, ax, renderer):
-            # Where, in axes coordinates, a legend set under the axes starts: under its
-            # x tick labels and x label, 3 pt down.
+        def _fi_hang(fig, ax, leg, renderer):
+            # Sets the legend under the axes: under its x tick labels and x label, 3 pt down. The distance is kept in
+            # inches, not as a share of the axes' height: the labels keep their size when the canvas is made shorter
+            # or taller after this, and a legend held by a share of the height was then drawn over them.
             box = ax.get_window_extent(renderer)
             bottom = box.y0
             try:
                 bottom = min(bottom, ax.xaxis.get_tightbbox(renderer).y0)
             except Exception:
                 pass
-            return (bottom - 3 * fig.dpi / 72 - box.y0) / max(box.height, 1.0)
+            down = _fi_mpl.transforms.ScaledTranslation(0, (bottom - box.y0) / fig.dpi - 3 / 72, fig.dpi_scale_trans)
+            leg.set_bbox_to_anchor((0.5, 0), transform=ax.transAxes + down)
 
         def _fi_legend_entries(leg):
             # (label, artist) of each entry the legend shows, in its order, a label shown twice twice: the artists
@@ -1892,9 +1911,24 @@ _PAPER_SOURCE = '''\
                 new.get_title().set_fontsize(_FI_PAPER["legend_pt"])
             return new
 
+        def _fi_put_away(fig, leg):
+            # A legend another one replaces. The constrained layout keeps room for every legend in the figure's list, a
+            # hidden one too, so it leaves the list.
+            leg.set_visible(False)
+            fig.legends[:] = [one for one in fig.legends if one is not leg]
+
+        def _fi_side(leg):
+            # Where the figure's one legend went, in words.
+            return ("above" if getattr(leg, "_outside_loc", None) == "upper" else "below") + " the panels"
+
         def _fi_figure_legend(fig, legends, loc, renderer, merge):
             # One legend for the figure at `loc` ("outside lower center", ...), in place of `legends`; a constrained
             # layout makes room for it. Merged, a name the legends share is listed once (they draw it alike).
+            # The layout sets an x label of the whole figure at the same edge as a legend below the panels and keeps room for
+            # the larger of the two, not for both: the legend then goes above the panels (the copy has no title there).
+            shared = getattr(fig, "_supxlabel", None)
+            if loc == "outside lower center" and shared is not None and shared.get_visible() and shared.get_text().strip():
+                loc = "outside upper center"
             entries, seen = [], set()
             for leg in legends:
                 for label, handle in _fi_legend_entries(leg):
@@ -1914,7 +1948,7 @@ _PAPER_SOURCE = '''\
                                              fontsize=_FI_PAPER["legend_pt"], title=title or None, **kw), title)
             new = _fi_fitted_legend(make, len(labels), fig.bbox.width * 0.98, renderer, columns)
             for leg in legends:
-                leg.set_visible(False)
+                _fi_put_away(fig, leg)
             return new
 
         def _fi_flatten_figure_legends(fig, renderer):
@@ -1938,7 +1972,7 @@ _PAPER_SOURCE = '''\
                     return fig.legend(handles, labels, loc=loc, bbox_to_anchor=anchor, ncol=ncol,
                                       fontsize=_FI_PAPER["legend_pt"], **kw)
                 _fi_fitted_legend(make, len(labels), fig.bbox.width * 0.98, renderer, columns)
-                leg.set_visible(False)
+                _fi_put_away(fig, leg)
 
         def _fi_outside_figure_legends(fig, renderer):
             # A figure legend placed off the canvas (bbox_to_anchor below it, kept by a
@@ -2006,7 +2040,7 @@ _PAPER_SOURCE = '''\
                         for leg in shown:
                             if leg is not None and {label for label, _ in _fi_legend_entries(leg)} <= named:
                                 leg.set_visible(False)
-                        moved += [{"panel": index, "to": "below the panels"} for index, _, _ in still]
+                        moved += [{"panel": index, "to": _fi_side(new)} for index, _, _ in still]
                         below.append(new)
                         return moved, below, renderer
             for index, ax, leg in still:
@@ -2021,7 +2055,7 @@ _PAPER_SOURCE = '''\
                     return _fi_titled(ax.legend(handles, labels, loc="upper center", ncol=ncol,
                                                 fontsize=_FI_PAPER["legend_pt"], title=title or None, **kw), title)
                 new = _fi_fitted_legend(make, len(labels), ax.get_window_extent(renderer).width, renderer, 6)
-                new.set_bbox_to_anchor((0.5, _fi_below(fig, ax, renderer)), transform=ax.transAxes)
+                _fi_hang(fig, ax, new, renderer)
                 moved.append({"panel": index, "to": "below the axes"})
                 below.append(new)
             return moved, below, renderer
@@ -2049,7 +2083,7 @@ _PAPER_SOURCE = '''\
             if constrained and _fi_mergeable([_fi_legend_entries(leg) for leg in shown]):
                 new = _fi_figure_legend(fig, [leg for _, _, leg in under], "outside lower center", renderer, True)
                 if new is not None:  # its columns and its room are settled with the figure's other legends
-                    return [{"panel": index, "to": "below the panels"} for index, _, _ in under], []
+                    return [{"panel": index, "to": _fi_side(new)} for index, _, _ in under], []
             made = []
             for _, ax, leg in under:
                 entries, title, kw = _fi_legend_entries(leg), leg.get_title().get_text(), _fi_legend_kwargs(leg)
@@ -2059,7 +2093,7 @@ _PAPER_SOURCE = '''\
                     return _fi_titled(ax.legend(handles, labels, loc="upper center", ncol=ncol,
                                                 fontsize=_FI_PAPER["legend_pt"], title=title or None, **kw), title)
                 new = _fi_fitted_legend(make, len(labels), 0.95 * width * fig.dpi / columns, renderer, 6)
-                new.set_bbox_to_anchor((0.5, _fi_below(fig, ax, renderer)), transform=ax.transAxes)
+                _fi_hang(fig, ax, new, renderer)
                 made.append(new)
             return [{"panel": index, "to": "below the axes"} for index, _, _ in under], made
 
@@ -2157,7 +2191,9 @@ _PAPER_SOURCE = '''\
                         continue
                     ext = label.get_window_extent(renderer)
                     length, room = (ext.width, box.width) if along_x else (ext.height, box.height)
-                    cut = ext.x0 < fb.x0 - 0.5 or ext.x1 > fb.x1 + 0.5 or ext.y0 < fb.y0 - 0.5 or ext.y1 > fb.y1 + 0.5
+                    # Cut along its own length only: more lines make a label shorter and take more room the other way.
+                    cut = ((ext.x0 < fb.x0 - 0.5 or ext.x1 > fb.x1 + 0.5) if along_x
+                           else (ext.y0 < fb.y0 - 0.5 or ext.y1 > fb.y1 + 0.5))
                     if length <= 1.1 * room and not cut:
                         continue
                     new = _fi_wrap(text, 2 if length <= 2 * room else 3)
@@ -2253,7 +2289,7 @@ _PAPER_SOURCE = '''\
                 new = _fi_figure_legend(fig, shown, "outside lower center", renderer, True)
                 if new is not None:
                     tall = new.get_window_extent(renderer).height / fig.dpi + 0.05
-                    return [{"panel": index, "to": "below the panels"} for index in where], [], tall
+                    return [{"panel": index, "to": _fi_side(new)} for index in where], [], tall
             made = []
             columns = len({round(float(ax.get_position().x0), 2) for ax in panels}) or 1
             for ax in panels:
@@ -2269,7 +2305,7 @@ _PAPER_SOURCE = '''\
                     return _fi_titled(ax.legend(handles, labels, loc="upper center", ncol=ncol,
                                                 fontsize=_FI_PAPER["legend_pt"], title=title or None, **kw), title)
                 new = _fi_fitted_legend(make, len(labels), 0.95 * width * fig.dpi / columns, renderer, 6)
-                new.set_bbox_to_anchor((0.5, _fi_below(fig, ax, renderer)), transform=ax.transAxes)
+                _fi_hang(fig, ax, new, renderer)
                 made.append(new)
             return [{"panel": index, "to": "below the axes"} for index in where], made, 0.0
 
@@ -2394,16 +2430,28 @@ _PAPER_SOURCE = '''\
                 height = min(height + extra, cap)
                 fig.set_size_inches(width, height)
                 renderer = _fi_draw(fig)
-                for _ in range(2):
+
+            def under_the_labels(renderer):
+                # Each legend set under its own axes, below the labels as they are drawn now.
+                for _ in range(2 if below else 0):
                     for leg in below:
                         if leg.axes is not None:
-                            leg.set_bbox_to_anchor((0.5, _fi_below(fig, leg.axes, renderer)),
-                                                   transform=leg.axes.transAxes)
+                            _fi_hang(fig, leg.axes, leg, renderer)
                     renderer = _fi_draw(fig)
+                return renderer
+            renderer = under_the_labels(renderer)
+            if below:
+                # The y labels were set to the height the panels had before the canvas made room for the legends.
+                try:
+                    rooms = {ax: ax.get_window_extent(renderer).height for ax in panels}
+                    if _fi_reflow_ylabels(fig, panels, renderer, rooms)[1]:
+                        renderer = under_the_labels(_fi_draw(fig))
+                except Exception:
+                    pass
             more_wrapped = _fi_wrap_labels(fig, panels, renderer)
             if more_wrapped:
                 wrapped += more_wrapped
-                renderer = _fi_draw(fig)
+                renderer = under_the_labels(_fi_draw(fig))
             # Anything still off the canvas (text placed outside the axes by hand) is kept by a tight crop, as is
             # everything when the layout is not a constrained one; the canvas is then narrowed (and shortened) by
             # what the crop adds, so the saved copy is no wider than the paper width and no taller than the cap.
@@ -2436,6 +2484,11 @@ _PAPER_SOURCE = '''\
                         layout.append({"check": "legend_over_data", "panel": index,
                                        "legend": [t.get_text() for t in leg.get_texts()],
                                        "line_px": round(line_px, 1), "points": points})
+            try:
+                # A title over the tick labels of the panel above it, a legend over a label of the whole figure.
+                layout += [f for f in _fi_cross_findings(fig, renderer, True) if f["check"] != "panel_too_small"]
+            except Exception:
+                pass
             # How much of its drawn size each panel kept in the copy (both sizes taken from the drawn panels).
             panels_in, panel_share = [], None
             scale = width / drawn[0] if drawn[0] > 0 else 1.0
@@ -2520,15 +2573,17 @@ _PAPER_SOURCE = '''\
             except Exception as exc:
                 return {"error": "the figure could not be copied: " + repr(exc)[:240]}
             info = _fi_paper_fitted(make, stem, outputs)
-            if "error" in info or info.get("plain") or not info.get("layout"):
+            if "error" in info or info.get("plain") or not info.get("layout") and _fi_readable(info) >= 1.0:
                 return info
-            # A legend still over the data: the plain copy replaces this one when no legend is over the data there.
+            # A legend still over the data, texts and legends of two panels over each other, or panels too low to read (a long
+            # legend took their height): the plain copy, which grows by its legend, replaces this one when it has none of them.
             kept = []
             for path in outputs:
                 with open(path, "rb") as handle:
                     kept.append(handle.read())
             plain = _fi_paper_layouts(make, stem, outputs, True, True)
-            if "error" not in plain and not plain.get("layout") and _fi_readable(plain) >= min(1.0, _fi_readable(info)):
+            if ("error" not in plain and not plain.get("layout") and _fi_readable(plain) >= min(1.0, _fi_readable(info))
+                    and (info.get("layout") or _fi_readable(plain) > _fi_readable(info))):
                 plain["plain"] = True
                 return plain
             for path, data in zip(outputs, kept):

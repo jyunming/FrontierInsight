@@ -114,7 +114,12 @@ async def test_the_papers_section_prints_fis_numbers_and_the_typed_number_check_
     assert f"{best['evaluations']['search']} of {best['evaluations']['budget']} evaluations" in text
     assert fmt(check["best"]["design"]["x"]) in text and "0 to 6" in text
     # The check's verdict and each check, in plain words; the limits of the result.
-    assert check["says"] in text and "- Finer settings:" in text and "**Limits of this result.**" in text
+    whole = report.supplement_text(root, block)
+    assert check["says"] in whole and "- Finer settings:" in whole and "**Limits of this result.**" in text
+    # The paper says which parts of the check passed; the settings' names in the code, the notes of the search and each part's
+    # reason are in the supplement, which has all of it.
+    assert "Passed: finer settings" in text and "- Finer settings:" not in text and "mesh = " not in text and "mesh = " in whole
+    assert len(text.split()) < 0.75 * len(whole.split()) and report._FULL_RECORD in text and report.HEADING not in whole
     # A second pass puts it in once, whatever the writer left between the markers.
     again = report.mark_paper(paper.replace("| 0 to 6 |", "| 0 to 60 |"), text)
     assert again.count(report.BEGIN) == 1 and "0 to 60" not in again

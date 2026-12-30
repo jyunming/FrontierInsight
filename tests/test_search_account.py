@@ -378,12 +378,12 @@ def test_the_run_paragraph_points_to_the_section_once(tmp_path: Path) -> None:
     assert "airflow = 2 only" not in text, "the account itself is in the section, not written twice"
 
 
-def test_the_run_pointer_names_only_what_the_section_says(tmp_path: Path) -> None:
+def test_the_run_pointer_names_only_what_the_record_in_the_supplement_says(tmp_path: Path) -> None:
     root = _study(tmp_path, conditions=("coating", "airflow"), at_best="none")  # nothing held, no pass
-    assert report.run_pointer(root) == "How FI's search ran is in the section \"Best design found\"."
+    assert report.run_pointer(root) == "How the search ran is in the supplement (`paper/supplement.md`)."
     root = _study(tmp_path / "pass", conditions=("coating", "airflow"))
-    assert report.run_pointer(root) == ("How FI's search ran and the design each setting ran at are in the section "
-                                        "\"Best design found\".")
+    assert report.run_pointer(root) == ("How the search ran and the design each setting ran at are in the supplement "
+                                        "(`paper/supplement.md`).")
     assert report.run_pointer(_study(tmp_path / "held")) == report.RUN_POINTER
 
 
@@ -732,6 +732,18 @@ def test_many_searched_alternatives_are_one_table_in_the_paper_and_in_words_in_t
     assert path is not None
     words = [line for line in _comparison(path.read_text(encoding="utf-8")).split("\n") if line.startswith("- widget_line")]
     assert len(words) == count and all(f"alpha = {i}" in line for i, line in enumerate(words)), words
+
+
+def test_the_paper_counts_many_alternatives_and_leaves_their_lines_to_the_supplement(tmp_path: Path) -> None:
+    root = _all_searched(tmp_path, report.LISTED_IN_WORDS + 1)
+    path = root / "results" / "best_design.json"
+    record = json.loads(path.read_text(encoding="utf-8"))
+    record["compared"]["levels"] += [{"level": {"widget_line": f"N{i}", "shift": "day"}, "best": None, "evaluations": 3} for i in (1, 2)]
+    path.write_text(json.dumps(record), encoding="utf-8")
+    paper, whole = _comparison(report.section(root, None, short=True)), _comparison(report.section(root, None))
+    assert paper.startswith(f" {report.LISTED_IN_WORDS + 3} alternatives were compared; for 2 of them no design that meets every limit "
+                            "was found; the best design found is at widget_line = L5, shift = day."), paper
+    assert "- widget_line = N1" in whole and "- widget_line" not in paper and "| L0 |" in paper
 
 
 def test_a_table_of_the_section_that_is_in_the_supplement_is_a_sentence_with_its_number(tmp_path: Path) -> None:

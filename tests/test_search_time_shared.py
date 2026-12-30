@@ -134,7 +134,7 @@ def test_a_comparison_whose_time_fits_one_search_searches_the_first_and_says_the
     record = osearch.best_design(outcome, block, seed=0)
     assert record["compared"]["searches_that_fit"] == 1
     assert "was not searched: the time allowed fits 1 search" in record["says"]
-    assert "names no best alternative" in record["says"]
+    assert "no best alternative is named" in record["says"]
 
 
 def test_a_search_smaller_than_a_search_needs_is_said_to_be_so_in_the_record() -> None:
