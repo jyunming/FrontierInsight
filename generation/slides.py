@@ -48,7 +48,7 @@ import string
 from pathlib import Path
 
 from core import paper_facts as _paper_facts
-from generation._figure_captions import without_number
+from generation._figure_captions import PAPER_FIGURE_RE, without_number
 from core.config import Config
 from core.proc_tree import AsyncProcessTree
 from core.engine import (
@@ -66,9 +66,11 @@ from core.provider import (
     resolve_endpoint_async,
 )
 from generation._marp import find_marp
-from generation._paper_context import note_prompt_fit, paper_and_claims
+from generation._pandoc import MATH_SPAN_RE
+from generation._paper_context import asked, note_prompt_fit, paper_and_claims
 from generation._paper_figures import log_taken, paper_figure_set, take_out_unchecked
 from generation._pptx_slides import render_marp_to_pptx
+from generation._reply_text import without_unopened_end_tags
 from generation._skip_md import render_skip_md
 
 _log = logging.getLogger("frontier_insight.slides")
@@ -78,6 +80,9 @@ REDO_PROMPT_PATH = Path(__file__).resolve().parent.parent / "agents" / "slides_r
 # Custom Marp theme (a polished look layered on the default). Passed to the
 # Marp CLI with --theme; the deck's `theme: fi` front-matter selects it.
 THEME_PATH = Path(__file__).resolve().parent.parent / "templates" / "slides" / "fi.css"
+# Marp's own setting is to draw every sign on the emoji list as a picture it loads from the internet: a two-way arrow
+# in a sentence came out as a picture of its own, and ":100:" inside a ratio as another. Here a sign is a letter.
+MARP_SETTINGS_PATH = THEME_PATH.with_name("marp.json")
 
 # Marp's stderr signature when its bundled chromium dependency is
 # missing on a fresh install (puppeteer downloads chromium on first
@@ -116,13 +121,10 @@ def _figure_list(figures: list[str], paper_numbers: dict[str, int], paper_md: st
 
 def _paper_caption(paper_md: str, name: str) -> str:
     """The caption the paper gives the figure file ``name``, without "Figure N."; empty when it has none."""
-    for m in _PAPER_FIGURE_RE.finditer(paper_md):
+    for m in PAPER_FIGURE_RE.finditer(paper_md):
         if m.group("name") == name:
             return " ".join(without_number(m.group("alt")).replace("**", "").split())
     return ""
-
-
-_PAPER_FIGURE_RE = re.compile(r"!\[(?P<alt>[^\]]*)\]\((?:\./)?figures/(?P<name>[^)\s]+)")
 
 
 _IMAGE_LINE_RE = re.compile(r"^(?P<lead>[ 	]*)!\[(?P<alt>[^\]]*)\]\((?:\./)?figures/(?P<name>[^)\s]+)\)[ 	]*$")
@@ -267,7 +269,7 @@ class SlideGenerator:
                     # block), leaving every figure slide blank. The inputs are
                     # our own generated figures, so it's safe to allow.
                     [marp_exe, str(slides_md), "--allow-local-files",
-                     *theme_args, "-o", str(out_path)],
+                     "--config-file", str(MARP_SETTINGS_PATH), *theme_args, "-o", str(out_path)],
                     cwd=out_dir, label=f"marp {ext}",
                 )
                 if ok:
@@ -359,10 +361,11 @@ class SlideGenerator:
             slide_numbers=numbers, count=str(len(pages)), deck=deck,
             figure_list=_figure_list(figures, paper_numbers, redo_paper),
             feedback=str(feedback).strip(), claims_rule=ctx.claims_rule, claims=ctx.claims,
+            question=asked(art.raw_state),
         )
         text = await self._ask(art, prompt, supervisor=supervisor)
-        reply = _math_as_dollars(_figures_as_own_paragraphs(_fences_as_slide_breaks(_strip_outer_fence(text))))
-        reply = self._take_out_unchecked(reply, art, paper_numbers, redo_paper)
+        reply = _math_as_dollars(_figures_as_own_paragraphs(_fences_as_slide_breaks(_reply_deck(text))))
+        reply = _stars_as_meant(self._take_out_unchecked(reply, art, paper_numbers, redo_paper))
         pieces = [p for p in _split_slides(reply)[0] if p.strip()]
         if len(pieces) != len(pages):
             _log.warning("slides: asked for %d replacement slide(s) and got %d; the deck is unchanged",
@@ -433,6 +436,7 @@ class SlideGenerator:
         prompt = string.Template(PROMPT_PATH.read_text(encoding="utf-8")).substitute(
             paper_md=ctx.paper,
             claims_rule=ctx.claims_rule,
+            question=asked(art.raw_state),
             claims=ctx.claims,
             figure_list=_figure_list(figures, paper_numbers, paper_md),
         )
@@ -462,7 +466,7 @@ class SlideGenerator:
         # Math last among the repairs that look at fences: a deck a model separated
         # with bare ``` lines is only unfenced once _fences_as_slide_breaks has run.
         content = _math_as_dollars(
-            _figures_as_own_paragraphs(_fences_as_slide_breaks(_strip_outer_fence(text))))
+            _figures_as_own_paragraphs(_fences_as_slide_breaks(_reply_deck(text))))
         content = self._take_out_unchecked(content, art, paper_numbers, paper_md)
         # Append one References slide built from the quest's actual papers,
         # guaranteed rather than left to the LLM: the deck author only saw the
@@ -476,6 +480,7 @@ class SlideGenerator:
             paper_md=paper_md)
         if ref_slide and "## References" not in content:
             content = content.rstrip() + "\n\n" + ref_slide + "\n"
+        content = _stars_as_meant(content)
         content = _with_author_line(content, self.config.output)
 
         slides_md = out_dir / "slides.md"
@@ -736,6 +741,12 @@ async def _run_cli(
     return True, None
 
 
+def _reply_deck(text: str) -> str:
+    """The deck in the model's reply: without an outer code fence and without end tags that close nothing, inside the
+    fence or after it."""
+    return without_unopened_end_tags(_strip_outer_fence(without_unopened_end_tags(text)))
+
+
 def _strip_outer_fence(text: str) -> str:
     s = text.strip()
     if s.startswith("```") and s.endswith("```"):
@@ -831,7 +842,7 @@ _FIGURE_LINE_RE = re.compile(r"^\s*!\[(?P<alt>[^\]]*)\]\([^)]*\)\s*$")
 
 # Math the way a deck's renderers read it: ``$x$`` and ``$$x$$``. Models also write
 # ``\(x\)`` and ``\[x\]``. Marp reads ``\(`` as an escaped parenthesis and prints
-# "((R_0=1.5))" with the underscore raw, and the pptx builder shows the LaTeX source
+# "((T_0=1.5))" with the underscore raw, and the pptx builder shows the LaTeX source
 # as text. The paper already reads both spellings (``generation/_pandoc.py``).
 _PAREN_MATH_RE = re.compile(r"(?<!\\)\\\((.+?)(?<!\\)\\\)")
 _BRACKET_MATH_RE = re.compile(r"(?<!\\)\\\[(.+?)(?<!\\)\\\]", re.DOTALL)
@@ -851,22 +862,96 @@ def _math_as_dollars(content: str) -> str:
         text = _BRACKET_MATH_RE.sub(lambda m: "$$" + m.group(1).strip() + "$$", text)
         return _PAREN_MATH_RE.sub(lambda m: "$" + m.group(1).strip() + "$", text)
 
+    return _outside_fences(content, lambda part: "".join(
+        piece if position % 2 else convert(piece)
+        for position, piece in enumerate(_CODE_SPAN_SPLIT_RE.split(part))
+    ))
+
+
+def _outside_fences(content: str, convert) -> str:
+    """``content`` with ``convert`` applied to each stretch of it that is not in a fenced code block."""
     parts: list[tuple[bool, str]] = []          # (is fenced code, text), in order
     for _offset, line, in_code in _scan_lines(content):
         if parts and parts[-1][0] == in_code:
             parts[-1] = (in_code, parts[-1][1] + line)
         else:
             parts.append((in_code, line))
-    out: list[str] = []
-    for in_code, part in parts:
-        if in_code:
-            out.append(part)
+    return "".join(part if in_code else convert(part) for in_code, part in parts)
+
+
+# What holds a star that is no mark: an escaped character, code, math, a comment or a tag, a link's or a picture's
+# address. Then the marks themselves: a run of stars.
+_STAR_SCAN_RE = re.compile(
+    r"(?P<tick>`+)(?!`).*?(?<!`)(?P=tick)(?!`)|" + MATH_SPAN_RE.pattern
+    + r"|\\[^\w\s]|<!--.*?-->|</?[A-Za-z][^<>\n]*>|(?<=\])\([^()\n]*\)|https?://[^\s*]+|(?P<stars>\*+)", re.DOTALL)
+_BLOCK_START_RE = re.compile(r"[ \t]*(?:[-*+][ \t]|\d+[.)][ \t]|#{1,6}[ \t]|>|\|)")
+
+
+def _stars_as_meant(content: str) -> str:
+    """``content`` with every star that marks no emphasis written ``\\*``, so that every renderer prints it as a star.
+
+    Markdown pairs a star with any star before it: in ``**a final size of z*.**`` the star of ``z*`` ended the bold, and
+    in ``k*q and m*q`` the two stars went missing and the text between them turned italic. A star is a mark here only
+    when it has a partner of the same strength in its paragraph, list item or table cell, and a single one opens nothing
+    straight after a letter, a digit or a closing bracket."""
+
+    def convert(part: str) -> str:
+        blocks: list[str] = []
+        alone = True  # the next line starts a block of its own
+        for line in part.splitlines(keepends=True):
+            if alone or not line.strip() or _BLOCK_START_RE.match(line):
+                blocks.append(line)
+            else:
+                blocks[-1] += line
+            alone = not line.strip() or line.lstrip().startswith("#")
+        return "".join(
+            "".join(_stars_in_block(cell) for cell in re.split(r"((?<!\\)\|)", block))
+            if block.lstrip().startswith("|") else _stars_in_block(block)
+            for block in blocks
+        )
+
+    return _outside_fences(content, convert)
+
+
+def _stars_in_block(text: str) -> str:
+    """One block of inline text with the star runs that find no partner escaped (:func:`_stars_as_meant`)."""
+    if "*" not in text:
+        return text
+    runs = [m.span() for m in _STAR_SCAN_RE.finditer(text) if m.group("stars")]
+    left_over = [end - start for start, end in runs]  # how many stars of each run have no partner yet
+    openers: list[int] = []
+    for i, (start, end) in enumerate(runs):
+        before, after = text[start - 1: start] or " ", text[end: end + 1] or " "
+        word_before, word_after = before.isalnum(), after.isalnum()
+        # CommonMark's two conditions for a run that may open and one that may close.
+        opens = not after.isspace() and (word_after or not word_before)
+        closes = not before.isspace() and (word_before or not word_after)
+        if not opens and not closes:
+            left_over[i] = 0  # a list marker, a rule, a star between spaces: read as it stands
             continue
-        out.append("".join(
-            piece if position % 2 else convert(piece)
-            for position, piece in enumerate(_CODE_SPAN_SPLIT_RE.split(part))
-        ))
-    return "".join(out)
+        if left_over[i] == 1 and (before in ")]}$`" or (word_before and ord(before) < 0x2E80)):
+            opens = False
+        while closes and left_over[i]:
+            same = [k for k, o in enumerate(openers) if left_over[o] == left_over[i]]
+            # A run of three or more is a bold and an italic mark in one; a run of two is never cut into two italics.
+            longer = [k for k, o in enumerate(openers) if left_over[o] >= 3] if left_over[i] < 3 else []
+            within = [len(openers) - 1] if openers and left_over[i] >= 3 else []
+            found = same or longer or within
+            if not found:
+                break
+            del openers[found[-1] + 1:]
+            taken = min(left_over[i], left_over[openers[-1]])
+            left_over[i] -= taken
+            left_over[openers[-1]] -= taken
+            if not left_over[openers[-1]]:
+                openers.pop()
+        if opens and left_over[i]:
+            openers.append(i)
+    out, at = [], 0
+    for (start, end), left in zip(runs, left_over):
+        out += [text[at:start], "\\*" * (end - start) if left == end - start else text[start:end]]
+        at = end
+    return "".join(out) + text[at:]
 
 
 def _figures_as_own_paragraphs(content: str) -> str:

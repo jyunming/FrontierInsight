@@ -591,6 +591,8 @@ def test_a_reference_line_and_a_family_of_runs_are_not_called_flat(tmp_path) -> 
         "ax.plot([0, 1, 2], [0.0, 0.3, 0.2], color='C0')\n"
         "ax.axhline(0.5, color='k', linestyle='--', label='threshold')\n"
         "ax.plot([0, 2], [0.8, 0.8], color='r', linestyle=':', label='known value')\n"
+        "ax.plot([0, 1, 2], [0.7, 0.6, 0.5], color='g', linewidth=2.2, label='best so far')\n"
+        "ax.plot([0, 1, 2], [0.95, 0.9, 0.9], color='g', linewidth=0.9, alpha=0.4)\n"
         "ax.legend()\nfig.savefig('fig.png')\n",
         encoding="utf-8",
     )
@@ -598,6 +600,7 @@ def test_a_reference_line_and_a_family_of_runs_are_not_called_flat(tmp_path) -> 
     assert out.returncode == 0, out.stderr
     record = json.loads((records / "fig.json").read_text(encoding="utf-8"))
     series = {s["label"]: s for ax in record["axes"] for s in ax["series"]}
+    assert (series["best so far"]["min"], series["best so far"]["max"]) == (0.5, 0.7)  # not the pale start behind it
     assert series["R0=1.5 runs"]["shows"] == "yes" and series["R0=1.5 runs"]["min"] == 0.0, series
     assert series["threshold"]["shows"] == "reference line"
     assert series["known value"]["shows"] == "reference line"

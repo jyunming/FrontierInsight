@@ -851,6 +851,6 @@ def test_a_check_the_reader_flagged_is_counted_not_shown_in_the_paper_facts(tmp_
     (root / "needs" / "ORACLE_CHECK.json").write_text(json.dumps({"status": "ok", "attempts": [{"judged": judged}]}), encoding="utf-8")
     lead, items = paper_facts.checks_sentences(root)[:2]
     assert "2 known answers" in lead and "1 met, 1 not shown" in lead
-    assert "not shown (a second model flagged the code that computes it)" in items
+    assert "not shown (a reading of the code found a possible fault in the part that computes it)" in items
     assert TYPED[:20] not in items, "the reader's own words are not printed in the paper"
-    assert items.count(", met") == 1
+    assert ", met" not in items, "the met one is counted, and in the table of the checks"

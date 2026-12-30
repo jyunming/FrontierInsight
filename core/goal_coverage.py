@@ -1,6 +1,6 @@
 """Does the experiment use the numbers the topic asks for?
 
-A run graded on a topic that named its parameters ("for R0 in {0.9, 1.5, 3.0} and N in {100, 1000, 5000}") changed
+A run graded on a topic that named its parameters ("for load in {0.9, 1.5, 3.0} and N in {100, 1000, 5000}") changed
 them on its own: one drew its grid at {0.8, 1.2, 2.0, 3.0}, and another drew five figures for a topic that asked for
 three. No later step compares the experiment with the topic, so the paper described a study nobody asked for and the
 goals were met on paper only.
@@ -175,14 +175,14 @@ def code_numbers(source: str) -> set[float]:
 
 
 def result_key_numbers(result: Any) -> set[float]:
-    """The numbers a results dictionary holds, at any depth: the numbers in its keys (``R0_1.5_N_1000``) and the numeric
+    """The numbers a results dictionary holds, at any depth: the numbers in its keys (``load_1.5_N_1000``) and the numeric
     values it stores (a run that records ``"m": 2000`` used m = 2000)."""
     values: set[float] = set()
 
     def walk(node: Any) -> None:
         if isinstance(node, dict):
             for key, child in node.items():
-                # An underscore is a word character to the number pattern, and a key is written R0_1.5_N_1000.
+                # An underscore is a word character to the number pattern, and a key is written load_1.5_N_1000.
                 values.update(v for t in _NUMBER_RE.findall(str(key).replace("_", " ")) if (v := _value(t)) is not None)
                 walk(child)
         elif isinstance(node, list):

@@ -1,0 +1,35 @@
+% fi_shared.sty -- how FI's neutral papers set the abstract, a note set apart and the tables.
+% Copyright 2026 Frontier Insight contributors. Licensed under the Apache License, Version 2.0.
+%
+% One file for the generic and the article template, so what is mended here is mended in both.
+% Load it after longtable. generation/paper.py copies it next to the paper source.
+\NeedsTeXFormat{LaTeX2e}
+\ProvidesPackage{fi_shared}[2026/12/29 shared by the neutral papers]
+
+% The abstract is as wide as the text and in its size (the article class sets it narrower and smaller).
+\renewenvironment{abstract}%
+  {\par\begin{center}\bfseries\abstractname\end{center}\noindent\ignorespaces}%
+  {\par\medskip}
+% So is a note set apart from the text (the note under the keywords that says how far a result goes).
+\renewenvironment{quote}{\par\medskip\noindent\ignorespaces}{\par\medskip}
+
+\makeatletter
+% longtable sets the room left on the page back to a whole page, so after a table below a figure at
+% the top of a page the text ran on over the page number; the room the page has is put back.
+\let\FI@endlongtable\endlongtable
+\def\endlongtable{\FI@endlongtable\ifdim\vsize<\@colroom\global\@colroom=\vsize\fi}
+% Start a new page when less than #1 is left, so a table does not begin on the last line of
+% a page and continue on the next. Room already below zero means the page is full and TeX is
+% about to move the paragraph just ended to the next page (it cannot be split): a forced break
+% then would close that next page right after the paragraph and leave it mostly empty, so
+% nothing is forced and the table follows the paragraph.
+\newcommand{\FIneedspace}[1]{\par\begingroup\dimen@=\pagegoal\advance\dimen@-\pagetotal
+  \ifdim\dimen@<#1\relax\ifdim\dimen@<\z@\else\vfil\penalty-10000\fi\fi\endgroup}
+\let\FI@longtable\longtable
+% A table is in \small, unless generation/_tables.py has chosen a smaller size for it so that it fits.
+\def\longtable{\FIneedspace{7\baselineskip}\ifx\@currsize\normalsize\small\fi\FI@longtable}
+\makeatother
+\setlength{\LTpre}{6pt}
+\setlength{\LTpost}{6pt}
+
+\endinput

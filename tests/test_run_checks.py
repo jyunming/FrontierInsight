@@ -28,6 +28,8 @@ from tests import exact_timing
 from tests.exact_timing import VIRTUAL_CLOCK
 from tests.test_plan_optimisation import EXTRA, HEAT_SINK, _NO_OBJECTIONS, _engine as _plan_engine
 
+pytestmark = pytest.mark.usefixtures("a_process_for_each_design")
+
 # ---- an exact clock for the timing (tests/exact_timing.py) ------------------------------------------------------------
 
 

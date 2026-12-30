@@ -12,10 +12,10 @@ from .engine_base import (  # noqa: F401
     _STOPPED_BEFORE_THE_STUDY, _analysis_frame, _assertion_violations, _assertion_warnings, _attempts, _stand_quantity,
     _stand_key, _stood, _bounded_seen_after, _changelog, _code_names_replicate_seed, _code_project,
     _deps_to_warmup_modules,
-    _experiment_deps, _extract_result_json, _figdata, _figure_label_found, _figure_overlap_directive,
+    _experiment_deps, _extract_result_json, _figdata, _figure_facts, _figure_label_found, _figure_overlap_directive,
     _figure_overlap_findings, _format_clarify, _format_reflect_history, _gate_receipt, _in_run, _is_degenerate_result,
     _manifest_repair_budget, _numeric, _one_line, _optim, _optimise, _optimise_search, _outside_run,
-    _own_modules, _parse_implement_response, _phased, _put_back_paper_copies, _read_figure_records,
+    _own_figure_note, _own_modules, _parse_implement_response, _phased, _put_back_paper_copies, _read_figure_records,
     _read_json_or_none_path, _read_primary_figures, _record_numbers, _rejudges_oracles_after, _rename_code_names,
     _REPAIR_REPLY_KEYS, _UNREAD_REPAIR_NOTE, _repair_reply_json, _replicate_assertions, _replicate_env, _replicate_line_figure, _replicate_seed_reaches_rng,
     _restore_primary_figures, _run_manifest, _same_record_numbers, _script_has_random_source,
@@ -24,6 +24,9 @@ from .engine_base import (  # noqa: F401
     asyncio, hashlib, json, os, re, scrub_secrets, shutil, time,
 )
 from . import agent_build as _agent_build_mod
+from . import frozen_protocol as _frozen
+from . import kept_run as _kept_run
+from . import run_facts as _run_facts
 
 
 def _said_on_bounds(warned: list[Any]) -> list[Any]:
@@ -387,6 +390,7 @@ class RunStageMixin:
         # stops here, with what is missing): the script's own numbers are not evidence that they are right.
         # A plan edited while the quest was stopped is checked before the oracle run spends anything on it.
         await self._settle_plan_sources(state, protocol=self._draft_protocol(state))
+        checks_from, calls_before = time.monotonic(), float(getattr(self, "_code_calls_took", 0.0))
         # A number the simulation returns must be computed, never typed into its code (core/typed_results.py): sent back
         # to be computed, a bounded number of times, before any check tests the code; what is still typed in is left out.
         if self._agent_mode():
@@ -399,6 +403,7 @@ class RunStageMixin:
                 self._log.info("[execute] the coding agent's last round changed how the code is laid out (%s); setting "
                                "up the run again for it", _agent_build_mod.layout_words(self._script_layout(state)))
                 return await self._node_execute_steps(state)
+            checks_from = time.monotonic()  # the agent's rounds and their checks are in its own record
         else:
             stop, oracle_code, gate_repaired = await self._gate_pass(state, py, exec_env, seed_path)
         if stop is not None:
@@ -433,9 +438,12 @@ class RunStageMixin:
         # The run's own environment (its seed and replicate index, the phased stage's seed) is worked out once, before the
         # check that runs the study in shared processes: that check is given exactly this, so its first run can stand for the
         # run. Nothing is recorded for the phased stage until the run starts.
+        sizing_from, sized_before = time.monotonic(), bool(_frozen.load(self.quest_root))
         too_long = await self._size_the_run(state, runner, py, self._first_run_env(exec_env, record=False))
         if too_long is not None:
             return too_long
+        if not sized_before:
+            checks_from += time.monotonic() - sizing_from  # made once: it does not follow a repair
         # From here on the protocol is what the record says (core/frozen_protocol.py).
         self._freeze_protocol_if_due(state)
         # What `code/study.json` (the project's own `run.py`) will run is what the protocol says, before any trial runs.
@@ -544,6 +552,8 @@ class RunStageMixin:
             self._log.info("[phased] %s", "exploration stage: this run may be changed after its results are seen"
                            if _phased.stage(self.quest_root) == _phased.EXPLORE else
                            "confirm stage: running the frozen design on data or seeds exploration never saw")
+        self._note_checks_took(time.monotonic() - checks_from, float(getattr(self, "_code_calls_took", 0.0)) - calls_before,
+                               repaired=gate_repaired or figure_rewrote)
         run_started = time.time()
         run_mark = _outside_run.write_mark(self.quest_root)  # FI's own count of what the run writes (core/outside_run.py)
         # An earlier pass's results check is not this run's: the analysis this run makes must not read what that pass left out.
@@ -595,6 +605,7 @@ class RunStageMixin:
                 timeout_s=self._run_stop_s(),
                 env=primary_env,
             )
+        run_ended = time.monotonic()
         # Which of the two scripts failed, for the repair; read now, before a replicate
         # runs through the same runner.
         failed_script = runner.failed_script if split else None
@@ -725,6 +736,7 @@ class RunStageMixin:
                 await self._refinement_check(state, py, primary_env)  # the headline results at finer numerical settings
             # Are the headline results computed with the model's functions FI tested? On the code as it ran.
             await self._dependence_check(state, primary_env)
+            _kept_run.note_time(self.quest_root, _kept_run.AFTER_RUN, time.monotonic() - run_ended)
         if manifest_status == "stopped":
             try:
                 plain_stop = (_run_manifest.plain_difference(self._manifest_differences)
@@ -740,9 +752,22 @@ class RunStageMixin:
         # What the run reports is compared with what ran; a fault is sent back like a failed run, and what stays is left out
         # (core/result_checks.py).
         ran_with_results = produced
-        result_before_check = result
-        result, failed_script = await self._results_match_run(state, result, failed_script, split)
+        result_before_check, script_before_check = result, failed_script
+        self._sent_back = None
+        result, failed_script = await self._results_match_run(state, result, failed_script, split, finish_first=True)
         result_check_sent_back = ran_with_results and result is not result_before_check
+        sent_back: tuple[Any, str | None] | None = None
+        derived_before: bytes | None = None
+        if result_check_sent_back and self._sent_back is not None:
+            # The step is finished for the run as it finished, with what the check found left out, so that this run can be kept
+            # whole and stand if the repaired one gives no results (core/kept_run.py); only then is it sent back.
+            sent_back, result, failed_script, result_check_sent_back = (
+                (result, failed_script), result_before_check, script_before_check, False)
+            derived_path = self.quest_root / _analysis_frame.DERIVED_PATH
+            derived_before = derived_path.read_bytes() if derived_path.is_file() else None
+            self._leave_out_results(*self._sent_back, quiet=True)
+        if searching and produced and not self._analysis_on():  # the analysis FI writes has drawn it
+            await self._draw_the_search(state)
         from . import setup_flow as _setup_flow
 
         figures = _setup_flow.without(self.quest_root, sorted(  # the run's own figures: FI's set-up figure is not one
@@ -753,7 +778,7 @@ class RunStageMixin:
         primary_record = self._primary_figure_record = _analysis_frame.read_record(self.quest_root)
         raw_result_json = _extract_result_json(_printed_result(result))
         self._note_typed_values(raw_result_json)
-        result_json = self._without_typed_results(raw_result_json)
+        result_json = self._with_recorded_values(self._without_typed_results(raw_result_json), state)
         self._log.info(
             "[execute] rc=%d duration=%.1fs figures=%d result_json=%s",
             result.returncode, result.duration_s, len(figures), bool(result_json),
@@ -1211,7 +1236,65 @@ class RunStageMixin:
             # ``_replicate_seed_count`` returns None for it.
             patch["result_json_replicates"] = []
             patch["result_json_deterministic"] = False
+        if patch["exec_result"]["results_produced"] and patch["result_json"]:
+            await self._keep_finished_run(state, patch)
+        if sent_back is not None:
+            patch = self._as_sent_back(state, patch, *sent_back, derived_before=derived_before)
         return patch
+
+    def _note_checks_took(self, took_s: float, repairs_s: float, *, repaired: bool) -> None:
+        """How long FI's checks of the code before this run took, for the estimate of what a repair takes
+        (:meth:`_repair_would_not_fit`): of code that had not been checked before (unchanged code is not checked again in
+        full), and of a pass in which a check asked for a repair only while no other pass was measured, without the time of
+        the repairs themselves."""
+        try:
+            code = self._scripts_sha(2)
+            if code == getattr(self, "_checks_timed_for", None):
+                return
+            if not repaired or not _kept_run.times(self.quest_root).get(_kept_run.CHECKS):
+                self._checks_timed_for = code
+                _kept_run.note_time(self.quest_root, _kept_run.CHECKS, max(0.0, took_s - repairs_s))
+        except Exception as exc:  # noqa: BLE001 -- a time for an estimate never stops a study
+            self._log.debug("[execute] the time of the checks was not kept (%r)", exc)
+
+    def _as_sent_back(self, state: QuestState, patch: dict[str, Any], result: ExecutionResult, failed_script: str | None, *,
+                      derived_before: bytes | None) -> dict[str, Any]:
+        """The run step's state for a run the results check sends back (``result``: the failed form of it), made from the state
+        of the finished run once that run was kept: a failed run with no results and no figures, and none of the records
+        that say what the finished run's results were."""
+        needs, record = self.quest_root / "needs", self.quest_root / _analysis_frame.DERIVED_PATH
+        from . import not_a_number as _missing
+        from . import result_checks as _result_checks
+
+        for path in (needs / _result_checks.RECORD, needs / _missing.RECORD_NAME, self.fi_dir / "edge_everywhere.json"):
+            path.unlink(missing_ok=True)
+        if derived_before is not None:
+            record.write_bytes(derived_before)  # the figures the check would leave out are this record's again
+        self._record_no_difference(None)
+        self._clear_stale_figures()
+        self._keep_raw_stdout(result.stdout)
+        self._keep_analysis_answers(None, state, None, 1)
+        if _phased.enabled(self.config):
+            _phased.note_confirm_result(self.quest_root, {})
+        body = getattr(self, "_analysis_sendback_body", "")
+        out = {k: v for k, v in patch.items() if k != "bounded_seen"}
+        out.update(
+            exec_result={
+                **{k: v for k, v in patch["exec_result"].items() if k not in ("analysis_step", "failed_body")},
+                "returncode": result.returncode,
+                "stdout_tail": self._stdout_for_models(result.stdout)[-2000:],
+                "stderr_tail": self._stderr_for_models(result.stderr)[-2000:],
+                "failed_script": failed_script,
+                "numeric_warnings": self._scan_numeric_warnings(state, result.stderr, None, []),
+                "result_check_sent_back": True, "results_produced": False,
+                **({"analysis_step": _analysis_frame.running_step(result.stderr or "", self.quest_root)}
+                   if self._analysis_on() else {}),
+                **({"failed_body": body} if body else {}),
+            },
+            figures=[], figure_records={}, result_json={}, result_json_replicates=[], result_json_trials=False,
+            result_json_deterministic=False, result_json_no_random_source=False, result_json_replicate_seed_ignored=False,
+        )
+        return out
 
     async def _node_replot_layout(self, state: QuestState) -> QuestState:
         """A person's refine that only asks for the figures to be arranged or drawn differently: the named figures are
@@ -1222,8 +1305,9 @@ class RunStageMixin:
 
         The redraw is recorded and checked as the run's own figures are: the plot-style recorder writes each figure's
         record again, a script that draws numbers typed into it fails its try, and so does one that draws other
-        numbers than a figure's record held for a figure FI asked to rename; the figures, their paper copies and their
-        records are then put back. A figure drawn as the mean of the seeds is never sent to the model, which cannot see
+        numbers or other lines than the figure held for a figure FI asked to rename or to lay out again; the figures, their
+        paper copies and their records are then put back. The lines of a redraw that is kept take the place of the figure's
+        (``<stem>.seed0.json``), so the writer is never told what an earlier picture drew. A figure drawn as the mean of the seeds is never sent to the model, which cannot see
         each seed's numbers: FI renames its text itself (:meth:`_rename_mean_figures`). ``figure_records`` comes back
         read again, so every later check reads what the figures now show, and ``code/replot_layout.py`` is removed, so
         the next run's typed-number scan never reads it."""
@@ -1237,7 +1321,6 @@ class RunStageMixin:
         notes = [str(p).strip() for p in state.get("refine_layout") or [] if str(p).strip()]
         done: QuestState = {"refine_layout": [], "layout_missed": [], "layout_not_redrawn": []}
         self._restore_layout_backup()
-        from .figure_labels import MARK as _LABEL_MARK
         from .plot_style import RECORDS_DIRNAME, write_boot
 
         records_dir = self.fi_dir / RECORDS_DIRNAME
@@ -1249,7 +1332,7 @@ class RunStageMixin:
 
         def about(note: str) -> str | None:
             # The figure one of FI's own notes is about (``figures/<name>: ...``); None for a person's note.
-            if _LABEL_MARK not in note or not note.startswith("figures/"):
+            if not _own_figure_note(note) or not note.startswith("figures/"):
                 return None
             return note[len("figures/"):].split(":", 1)[0].strip()
 
@@ -1271,7 +1354,7 @@ class RunStageMixin:
             self._log.warning("[replot_layout] plot-style bootstrap skipped: %s", exc)
         if notes:
             done = {**done, **await self._replot_by_model(
-                notes, env, recorded=recorded, records_dir=records_dir, old_records=old_records, means=means,
+                notes, {**env, "FI_REPLOT": "lines"}, recorded=recorded, records_dir=records_dir, old_records=old_records, means=means,
                 renamed={f for f in (about(n) for n in notes) if f})}
         if mean_notes:
             await self._rename_mean_figures(state, sorted({str(about(n)) for n in mean_notes}), env)
@@ -1312,12 +1395,11 @@ class RunStageMixin:
             and "literature" not in f.parts
         )
         data = list(dict.fromkeys(data))
-        from .figure_labels import MARK as _LABEL_MARK
 
         def persons(found: list[str]) -> list[str]:
-            # FI's own requests (figure text that shows a code name, ``_node_write``) are not a reader's: one the
-            # redraw could not carry out is said in run.log, and the paper is not written again for it.
-            return [n for n in found if _LABEL_MARK not in n]
+            # FI's own requests (figure text that shows a code name, a layout finding, ``_node_write``) are not a reader's:
+            # one the redraw could not carry out is said in run.log, and the paper is not written again for it.
+            return [n for n in found if not _own_figure_note(n)]
 
         if not figures or not data:
             self._log.warning(
@@ -1376,8 +1458,14 @@ class RunStageMixin:
                 else:
                     (records_dir / f"{stem}.json").unlink(missing_ok=True)
 
+        def lines_file(name: str, kind: str) -> Path:
+            return records_dir / f"{Path(name).stem}.{kind}.json"
+
         def other_numbers(name: str) -> bool:
-            # A figure FI asked to rename must draw what its record held: only its text was to change.
+            # A figure FI asked to rename or lay out again must draw what it held: every line, and its record's numbers.
+            if recorded and not _figure_facts.same_content(_figure_facts._read(lines_file(name, "seed0")),
+                                                           _figure_facts._read(lines_file(name, "redrawn"))):
+                return True
             old = _record_numbers(old_records.get(name) or _read_json_or_none_path(
                 backup / "records" / f"{Path(name).stem}.json"))
             if not old or not recorded:
@@ -1416,6 +1504,8 @@ class RunStageMixin:
                 failure_block = ("\n## Your previous reply had no script\nReply with exactly one fenced Python block.\n")
                 continue
             script.write_text(code.rstrip() + "\n", encoding="utf-8")
+            for stem in stems:
+                lines_file(stem, "redrawn").unlink(missing_ok=True)
             try:
                 result = await self.executor.execute(
                     [str(self.executor.python_path(self.quest_root)), str(script)],
@@ -1449,7 +1539,7 @@ class RunStageMixin:
                 if typed:
                     failed, what = True, "drew numbers typed into the script instead of reading them from the saved files"
                 elif other:
-                    failed, what = True, "drew other numbers than the run saved in " + ", ".join(other)
+                    failed, what = True, "did not draw every line and number the figure had, and only those, in " + ", ".join(other)
                 if failed:
                     self._log.warning("[replot_layout] the redraw %s (try %d of 2); the figures are put back: %s", what,
                                       attempt, "; ".join(t.says() for t in typed[:4]) or ", ".join(other))
@@ -1510,8 +1600,9 @@ class RunStageMixin:
                 + ("These plotting calls draw lists of numbers typed into the script:\n"
                    + "\n".join(f"- {t.says()}" for t in typed[:12])
                    + "\nRead every number a figure draws from the saved files listed above.\n" if typed else "")
-                + ("Only the text of these figures was to change: draw each from the saved file that holds its "
-                   "numbers, as they are.\n" if other else "")
+                + ("Only the text or the layout of these figures was to change: draw every curve, marker and bar the study's "
+                   "script draws in each, in every panel, from the saved file that holds its numbers, as they are. Leave a "
+                   "figure alone when the saved files do not hold all of it.\n" if other else "")
                 + "Write the script again. Use only the file names and the keys, columns and field names listed above; "
                   "do not guess a name.\n"
             )
@@ -1533,6 +1624,17 @@ class RunStageMixin:
             done["layout_missed"] = list(dict.fromkeys(told)) if asked else []
             self._log.info("[replot_layout] redrew %d figure(s) from the saved numbers, the experiment was not run again: %s",
                            len(drawn), ", ".join(drawn) or "-")
+        for f in figures:  # the lines a kept redraw draws are the figure's now; those of one put back go
+            now = lines_file(f, "redrawn")
+            if now.is_file() and f not in means and digest(fig_dir / f) != before_fig[f]:
+                if f not in renamed and not _figure_facts.same_content(_figure_facts._read(lines_file(f, "seed0")),
+                                                                       _figure_facts._read(now)):
+                    # A person may have asked for just that, so the redraw stays; it is never left unsaid.
+                    self._log.warning("[replot_layout] %s was drawn again and no longer shows exactly the "
+                                      "lines, bars and marks it had: look at it, and ask again if something is missing", f)
+                now.replace(lines_file(f, "seed0"))
+        for stem in stems:
+            lines_file(stem, "redrawn").unlink(missing_ok=True)
         shutil.rmtree(backup, ignore_errors=True)
         return done
 
@@ -1608,6 +1710,21 @@ class RunStageMixin:
         self._log.info("[replot_layout] renamed %s as the plan names it, drawn again as the mean of the seeds",
                        ", ".join(f for f in drawn if f in renames) or "nothing")
         return [f for f in drawn if f in renames]
+
+    async def _draw_the_search(self, state: QuestState) -> None:
+        """How the search for the best design went, drawn by FI from its own record (core/file_figures.py ``draw_search``), for
+        a study whose own code wrote the analysis. Never raises: the paper then has no such figure."""
+        from . import file_figures as _file_figures
+
+        try:
+            names, why = await _file_figures.draw_search(self.quest_root, self.fi_dir, self._protocol_block(state) or {},
+                                                         self.config.output.paper_style)
+        except Exception as e:  # noqa: BLE001 -- a figure is never a reason to stop
+            names, why = [], f"{type(e).__name__}: {str(e)[:200]}"
+        if names:
+            self._log.info("[execute] FI drew how the search went (figures/%s)", names[0])
+        else:
+            self._log.info("[execute] how the search went is not drawn: %s", why)
 
     def _files_added_since(self, figures: list[str], data: list[str], fig_dir: Path) -> list[str]:
         """Figure and saved-number files now on disk that were not there when the list was taken (relative to the quest)."""
@@ -1754,6 +1871,9 @@ class RunStageMixin:
         # trials never produced.
         if self.config.engine.run_manifest_check == "off" or not int(state.get("run_manifest_failures") or 0):
             return None
+        ended = self._repairs_end_here(state, "no repair of the difference from the frozen protocol", history)
+        if ended is not None:
+            return ended  # an earlier run of this design followed the protocol and finished: it stands
         self._log.warning(
             "[execute_reflect] no repair of the run-manifest difference (it gave up, or none is left); the run is "
             "checked once more and stops with it"
@@ -1769,29 +1889,40 @@ class RunStageMixin:
             patch["exec_reflect_history"] = history  # the repair's own reason for giving up, kept
         return patch
 
-    def _repair_would_not_fit(self, ran_s: float) -> tuple[bool, float, float]:
-        """Whether sending a finished run back for a repair would not fit in the time left: the repair round, FI's checks
-        after it and the run again (``ran_s``, the finished run's seconds). The repair's and the checks' seconds are the
-        coding agent's own record of this quest (:func:`core.agent_build.repair_cycle_s`); a quest that has none (code not
-        written by the agent) counts the run alone. With no deadline (no commission clock, no compute step:
-        :meth:`_time_room_s` is ``None``) the repair is not counted either, only the run against ``execution.timeout_s``.
-        ``(would not fit, seconds it would take, seconds left)``."""
+    def _repair_would_not_fit(self, ran_s: float, *, analysis_only: bool = False, finished: bool = True) -> tuple[bool, float, float]:
+        """Whether sending a finished run back for a repair would not fit in the time left. What follows a repair is counted,
+        each part as long as it last took in this study: the repair and FI's checks of the repaired code
+        (:func:`core.kept_run.round_s`; a coding agent's own record of a repair round,
+        :func:`core.agent_build.repair_cycle_s`), the run again (``ran_s``, the finished run's seconds, or the time its
+        stored trials took when that was longer) and FI's checks after the run (the finer numerical settings). A part never
+        measured counts as nothing. ``analysis_only``: the simulation is not repaired, so its trials and their finer check
+        stand. ``finished`` false: a run that failed, with no finished run to lose; only the repair and the run are
+        counted, so it is not left unrepaired on an estimate that is too long. With no deadline (no commission clock, no
+        compute step: :meth:`_time_room_s` is ``None``) the repair is not counted either, only the run against
+        ``execution.timeout_s``. ``(would not fit, seconds it would take, seconds left)``."""
         left = self._time_left_s()
         room = self._time_room_s()
         if room is None:
             return left < ran_s, float(ran_s), left
-        need = float(ran_s) + _agent_build_mod.repair_cycle_s(self.quest_root)
+        agent_s = _agent_build_mod.repair_cycle_s(self.quest_root)
+        if not finished:
+            need = float(ran_s) + agent_s
+        else:
+            trials_s = _run_facts.run_seconds(self.quest_root) or 0.0
+            again = (ran_s - trials_s if ran_s > trials_s else ran_s) if analysis_only else max(ran_s, trials_s)
+            need = (float(again) + _kept_run.round_s(self.quest_root, agent_s)
+                    + (0.0 if analysis_only else _kept_run.after_run_s(self.quest_root)))
         return room < need or left < ran_s, need, min(left, room)
 
-    def _no_time_to_run_again(self, state: QuestState) -> bool:
+    def _no_time_to_run_again(self, state: QuestState, *, redraw: bool = False) -> bool:
         """Whether a run that finished (exit 0, with results) could not be sent back for a repair in the time left (the
         rest of a compute step, or of a commission's hours): the repair, FI's checks after it and the run again
-        (:meth:`_repair_would_not_fit`). Its values beyond a declared bound are then not sent back for one (the reflect
+        (:meth:`_repair_would_not_fit`). ``redraw``: only the figures are drawn again, on the trials FI holds. Its values beyond a declared bound are then not sent back for one (the reflect
         node and the router after it both ask this)."""
         exec_result = state.get("exec_result") or {}
         ran_s = float(exec_result.get("duration_s") or 0.0)
         return (exec_result.get("returncode", 0) == 0 and bool(state.get("result_json")) and ran_s > 0
-                and self._repair_would_not_fit(ran_s)[0])
+                and self._repair_would_not_fit(ran_s, analysis_only=redraw and self._script_layout(state)[0])[0])
 
     def _bounds_after_repairs(self, state: QuestState, implausible: list[Any]) -> QuestState:
         """The repairs have run out (or gave up) and the run goes on to the analysis with values still beyond a declared
@@ -1978,6 +2109,16 @@ class RunStageMixin:
         return {"stop": stop}
 
     async def _node_execute_reflect(self, state: QuestState) -> QuestState:
+        """The repair step (:meth:`_execute_reflect_steps`); when it ends with no results and a finished run of the same
+        design was kept, that run is put back and the study goes on with it (core/kept_run.py)."""
+        started = time.monotonic()
+        patch = await self._execute_reflect_steps(state)
+        if patch.get("exec_patch_pending") and len(patch.get("exec_reflect_history") or []) > len(
+                state.get("exec_reflect_history") or []):
+            _kept_run.note_time(self.quest_root, _kept_run.REPAIR, time.monotonic() - started)
+        return await self._stand_on_the_finished_run(state, patch)
+
+    async def _execute_reflect_steps(self, state: QuestState) -> QuestState:
         """Post-execute repair node.
 
         If the experiment ran cleanly (rc==0 AND RESULT_JSON parsed),
@@ -2033,7 +2174,7 @@ class RunStageMixin:
                 self._log.warning(
                     "[execute_reflect] figure_overlap left as drawn (%s): %s",
                     "the one redraw has been made" if state.get("figure_overlap_repaired")
-                    else "no time to run the study again" if self._no_time_to_run_again(state)
+                    else "no time to run the study again" if self._no_time_to_run_again(state, redraw=True)
                     else "no repair attempt to spare", "; ".join(left[:3]),
                 )
             self._log.info("[execute_reflect] script succeeded; skipping repair")
@@ -2098,14 +2239,17 @@ class RunStageMixin:
         # a compute step, or of a commission's hours): the failure stands now, while the study still has time to end on
         # its own and say why, not be cut off in the middle of the repair.
         ran_s = float(exec_result.get("duration_s") or 0.0)
+        # What a repair takes is counted in full only when a finished run of this design is there to go on with instead.
+        counted = {"finished": rc != 0 and self._kept_run(state) is not None,
+                   "analysis_only": exec_result.get("failed_script") in (_split_run.ANALYSIS_NAME, _analysis_frame.DERIVE_FILE)}
         if (rc != 0 and not manifest_turn and not numeric_turn and not gate_turn
-                and self._time_room_s() is not None and self._repair_would_not_fit(ran_s)[0]):
+                and self._time_room_s() is not None and self._repair_would_not_fit(ran_s, **counted)[0]):
             from . import run_estimate as _estimate
 
             stop = self._manifest_repair_gave_up(state) or self._result_check_gave_up(state)
             if stop is not None:
                 return stop
-            _, need_s, left_s = self._repair_would_not_fit(ran_s)
+            _, need_s, left_s = self._repair_would_not_fit(ran_s, **counted)
             why = (f"no repair: a repair and a run again would take about {_estimate.plain_duration(need_s)} and "
                    f"{_estimate.plain_duration(left_s)} is left, so a repaired run could not finish; the run's failure "
                    f"stands (exit code {rc})")
@@ -2430,7 +2574,7 @@ class RunStageMixin:
                 **(drawn := await self._figures_after_give_up(state)),
                 **self._bounds_after_repairs({**state, **drawn}, implausible),  # type: ignore[arg-type]
             }
-        if overlaps and self._no_time_to_run_again(state):
+        if overlaps and self._no_time_to_run_again(state, redraw=True):
             # The time left ran out while the redraw was written: running the study again would not finish, and the
             # finished run would be lost for a figure. The script and the figures are kept as they are.
             self._log.warning("[execute_reflect] figure_overlap left as drawn (no time to run the study again): the "

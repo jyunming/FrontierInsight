@@ -177,7 +177,8 @@ def cell_count(grid: dict[str, list[Any]]) -> int:
 
 
 def trial_count(grid: dict[str, list[Any]], runs: int, deterministic: bool) -> int:
-    return cell_count(grid) * (1 if deterministic else max(1, int(runs)))
+    each = 1 if deterministic else max(1, int(runs))
+    return _search.count_trials(grid, each) if _search.part_runs(grid) else cell_count(grid) * each
 
 
 @dataclass
@@ -265,9 +266,10 @@ class Estimate:
     once_axes: list[str] = field(default_factory=list)
 
 
-def probe_key(cell: dict[str, Any], runs: int) -> str:
-    """What a timing of one setting depends on: the setting and the runs per setting (the cost of the whole setting)."""
-    return f"{int(runs)}|{_tr.cell_key(cell)}"
+def probe_key(cell: dict[str, Any], runs: int, grid: Any = None) -> str:
+    """What a timing of one setting depends on: the setting and its runs (the cost of the whole setting): the study's
+    ``runs``, or those its part of ``grid`` gives it."""
+    return f"{int(_search.runs_of(grid, cell, runs))}|{_tr.cell_key(cell)}"
 
 
 def _timed_inputs(quest_root: Path, *, deterministic: bool, thresholds: dict[str, Any] | None,
@@ -677,6 +679,22 @@ def spreads_of(probes: list[Probe]) -> dict[str, float]:
     return out
 
 
+def room(est: Estimate, limit_s: float) -> tuple[float, float]:
+    """What the time allowed leaves, with FI's margin, in seconds of a setting run on its own: for all the settings together,
+    and for one setting. The settings share the time between those running at once, but the runs of one setting are made one
+    after another, so a study with room for all its work still does not fit when one setting is longer than the run
+    (:func:`estimate` takes the larger of the two)."""
+    one = limit_s / SAFETY / max(1.0, est.slowdown)
+    return max(0.0, (one - est.once_s) * est.at_once) + est.once_s, one
+
+
+def one_setting_decides(est: Estimate) -> bool:
+    """Whether the study takes as long as it does because of its longest setting alone (:func:`room`): fewer settings would
+    then not make it shorter."""
+    shared = (est.work_seconds - est.once_s) * est.slowdown / max(1, est.at_once) + est.once_s * est.slowdown
+    return est.at_once > 1 and est.seconds > shared * (1 + 1e-9)
+
+
 def fits(est: Estimate, limit_s: float) -> bool:
     return est.seconds * SAFETY <= limit_s
 
@@ -737,12 +755,19 @@ async def measure(
     # new value pays once and what each setting pays. ``None`` until the base was timed.
     shares: list[bool | None] = [None]
 
+    def runs_at(cell: dict[str, Any]) -> int:
+        """The runs the study gives this setting (a part of it can give its settings fewer)."""
+        return _search.runs_of(grid, cell, runs)
+
+    def key_of(cell: dict[str, Any]) -> str:
+        return probe_key(cell, runs, grid)
+
     async def time_cell(axis: str | None, index: int | None, cell: dict[str, Any], *,
                         longer_now: bool = True) -> tuple[bool, str]:
         """Time one setting into ``probes``; ``(False, why)`` when the simulation could not be timed."""
-        key = probe_key(cell, runs)
+        key = key_of(cell)
         # a setting two parts share, or the base again, is timed once
-        hit = next((p for p in probes if probe_key(p.cell, runs) == key), None) or (cached or {}).get(key) or beside.get(key)
+        hit = next((p for p in probes if key_of(p.cell) == key), None) or (cached or {}).get(key) or beside.get(key)
         if hit is not None:
             probes.append(Probe(axis, index, cell, hit.seconds, hit.at_least, dict(hit.spread), [dict(t) for t in hit.trials],
                                 hit.fixed_s, hit.per_trial_s, hit.timed_trials, hit.call_s, hit.first_s, given_s=hit.given_s))
@@ -753,7 +778,7 @@ async def measure(
         if probes and left < 5:
             return True, "budget"
         timeout = int(max(5, min(allowance, max(left, 60.0) if not probes else left)))
-        probe, why = await _time_one(executor, python, quest_root, module, cell, runs=runs, deterministic=deterministic,
+        probe, why = await _time_one(executor, python, quest_root, module, cell, runs=runs_at(cell), deterministic=deterministic,
                                      timeout_s=timeout, env=env, thresholds=thresholds, in_each_run=in_each_run)
         if probe is None:
             return False, f"at {_tr.cell_key(cell) or 'its only setting'}: {why}"
@@ -763,7 +788,7 @@ async def measure(
             # A setting ran past its share of the time allowed: a lower bound says nothing of what it costs, and its first
             # run may pay what later settings reuse, so it is given up to a twentieth of the time allowed (within the time
             # for timing) before the study is sized on a lower bound.
-            again, why = await _time_one(executor, python, quest_root, module, cell, runs=runs, deterministic=deterministic,
+            again, why = await _time_one(executor, python, quest_root, module, cell, runs=runs_at(cell), deterministic=deterministic,
                                          timeout_s=longer, env=env, thresholds=thresholds, in_each_run=in_each_run)
             if again is None:
                 return False, f"at {_tr.cell_key(cell) or 'its only setting'}: {why}"
@@ -772,7 +797,7 @@ async def measure(
             left = budget_s - (time.monotonic() - started)
             again = None
             if left >= 5:
-                again, _why = await _time_one(executor, python, quest_root, module, cell, runs=runs,
+                again, _why = await _time_one(executor, python, quest_root, module, cell, runs=runs_at(cell),
                                               deterministic=deterministic, timeout_s=int(max(5, min(timeout, left))),
                                               env=env, thresholds=thresholds, in_each_run=in_each_run)
             if again is not None and not again.at_least and _reused(probe, again):
@@ -809,8 +834,8 @@ async def measure(
         base = probes[0]
         n = _execution.at_once_for_memory(min(int(at_once), TIMED_BESIDE), base.peak_mb)
         finished = not base.at_least
-        left_cells = [c for k, c in dict((probe_key(c, runs), c) for c in todo).items()
-                      if k != probe_key(base.cell, runs) and k not in (cached or {})]
+        left_cells = [c for k, c in dict((key_of(c), c) for c in todo).items()
+                      if k != key_of(base.cell) and k not in (cached or {})]
         if n < 2 or len(left_cells) < 2 or shares[0]:
             return  # (settings that reuse what the first computed are timed one by one: each is run twice to split its cost)
         room = n - 1 if finished else n
@@ -823,13 +848,13 @@ async def measure(
             run = ([base.cell] if finished else []) + now
             env_n = _execution.threads_beside(env, len(run), _execution.quest_cores(executor))
             got = await asyncio.gather(*(
-                _time_one(executor, python, quest_root, module, c, runs=runs, deterministic=deterministic, timeout_s=timeout,
+                _time_one(executor, python, quest_root, module, c, runs=runs_at(c), deterministic=deterministic, timeout_s=timeout,
                           env=env_n, thresholds=thresholds, in_each_run=in_each_run, name=f"beside{i}") for i, c in enumerate(run)))
             first = got[0][0] if finished else None
             for p, _why in got[1:] if finished else got:
                 if p is None:
                     continue  # it failed beside the others: timed alone below, which says whether the simulation fails at it
-                beside[probe_key(p.cell, runs)] = p = _alone(p, base, first)
+                beside[key_of(p.cell)] = p = _alone(p, base, first)
                 if keep is not None:
                     keep(p)
 
@@ -850,11 +875,11 @@ async def measure(
     slow = sorted((k for k, p in enumerate(probes) if p.axis == PART and p.at_least), key=lambda k: -sizes[probes[k].index or 0])
     for n, k in enumerate(slow):
         p = probes[k]
-        share = math.ceil(limit_s / max(1, sizes[p.index or 0] * each)) + 1  # past it, the part alone is over the limit
+        share = math.ceil(limit_s / max(1, sizes[p.index or 0] * min(each, runs_at(p.cell)))) + 1  # past it, the part alone is over the limit
         longer = int(min(max(share, limit_s / 20.0), (budget_s - (time.monotonic() - started)) / (len(slow) - n)))
         if longer <= allowance or ((p.given_s or 0.0) > allowance and longer <= 1.1 * (p.given_s or 0.0)):
             continue  # (the second: it was given its longer time before the study was stopped and went on)
-        again, why = await _time_one(executor, python, quest_root, module, p.cell, runs=runs, deterministic=deterministic,
+        again, why = await _time_one(executor, python, quest_root, module, p.cell, runs=runs_at(p.cell), deterministic=deterministic,
                                      timeout_s=longer, env=env, thresholds=thresholds, in_each_run=in_each_run)
         if again is None:
             return None, f"at {_tr.cell_key(p.cell) or 'its only setting'}: {why}"
@@ -892,14 +917,15 @@ async def _time_one(
     executor: Any, python: Path | str, quest_root: Path, module: Path | str, cell: dict[str, Any], *, runs: int,
     deterministic: bool, timeout_s: int, env: dict[str, str] | None, thresholds: dict[str, Any] | None,
     in_each_run: dict[str, list[Any]] | None = None, name: str = "pilot", kind: str = "scan", only_run: int | None = None,
-    seed_key: str | None = None, fixed_trials: int | None = None,
+    seed_key: str | None = None, fixed_trials: int | None = None, first_trial: int = 0,
 ) -> tuple[Probe | None, str]:
     """Time one setting as FI calls it (``kind``: what the call is told it is, ``FI_CELL_KIND``: ``"scan"`` for a row of
     the study, ``"search"`` for a design a search evaluates; a code that does more for one than for the other is timed
     at what the run will ask of it). ``only_run``: time that one run of the setting alone (its number, from 0).
     ``seed_key``: the trials' seeds come from this key instead of the setting's own, so two settings given the same one run
     trial ``t`` on the same seed. ``fixed_trials`` (a stochastic setting): run exactly that many trials, all of which must
-    finish, and keep every one's values in the probe (the timing's own rule stops early and keeps two)."""
+    finish, and keep every one's values in the probe (the timing's own rule stops early and keeps two); from trial number
+    ``first_trial`` on, for more trials of a setting that ran some."""
     work = quest_root / ".fi" / "trials"
     work.mkdir(parents=True, exist_ok=True)
     harness = quest_root / _tr.HARNESS_PATH
@@ -920,7 +946,7 @@ async def _time_one(
          else min(max(1, int(runs)), TIMING_TRIALS))
     seeds_from = key if seed_key is None else seed_key
     trials = [{"trial": t, "seed": None if deterministic else _tr.trial_seed(0, seeds_from, t)}
-              for t in (range(n) if only_run is None else [int(only_run)])]
+              for t in (range(first_trial, first_trial + n) if only_run is None else [int(only_run)])]
     nonce = f"pilot{time.time_ns()}"
     inside = {str(k): list(v) for k, v in (in_each_run or {}).items()}
     spec.write_text(json.dumps({"module": str(module).replace("\\", "/"), "entry": "run_cell" if deterministic else "run_trial",
@@ -1024,7 +1050,7 @@ def runs_alone_too_long(grid: dict[str, list[Any]], runs: int, deterministic: bo
     for p in probes:
         if p.per_trial_s is None or p.fixed_s is None:
             return False
-        seconds = max(max(1, int(runs)) * p.per_trial_s, 1e-6)
+        seconds = max(max(1, int(_search.runs_of(grid, p.cell, runs))) * p.per_trial_s, 1e-6)
         bare.append(Probe(p.axis, p.index, dict(p.cell), seconds, p.at_least, fixed_s=0.0, per_trial_s=p.per_trial_s))
     est = estimate(grid, runs, deterministic, bare, at_once=at_once, slowdown=slowdown)
     return est is not None and est.seconds > limit_s * SAFETY
@@ -1033,7 +1059,7 @@ def runs_alone_too_long(grid: dict[str, list[Any]], runs: int, deterministic: bo
 async def later_runs(
     executor: Any, python: Path | str, quest_root: Path, module: Path | str, probes: list[Probe], *, runs: int,
     budget_s: float, env: dict[str, str] | None = None, thresholds: dict[str, Any] | None = None,
-    in_each_run: dict[str, list[Any]] | None = None,
+    in_each_run: dict[str, list[Any]] | None = None, grid: Any = None,
 ) -> tuple[list[Probe], int | None]:
     """``(the timings with what every run of a setting costs, how many of the first runs are the dear ones)``.
 
@@ -1043,7 +1069,8 @@ async def later_runs(
     less than :data:`LATE_SHARE` of the first ones, FI finds how many runs are dear by timing runs in between (one that has
     not finished in a few times the last run's time is a dear one), once for the study. Fewer than :data:`DEAR_RUNS` dear ones
     say nothing of a rule (a run's time can differ by its random numbers, and the first pays what later ones reuse): a run is
-    then costed at the mean of all the runs timed. ``None``: every run costs the same, the few dear ones may be chance, or it
+    then costed at the mean of all the runs timed. A setting of a part of ``grid`` with fewer runs of its own is costed for
+    those. ``None``: every run costs the same, the few dear ones may be chance, or it
     could not be measured in ``budget_s``."""
     started = time.monotonic()
     out = list(probes)
@@ -1059,8 +1086,10 @@ async def later_runs(
         return got
 
     done: dict[str, Probe] = {}
+    most = int(runs)
     for k in sorted(range(len(out)), key=lambda k: -out[k].seconds):
         p = out[k]
+        runs = int(_search.runs_of(grid, p.cell, most))
         first = p.per_trial_s if p.per_trial_s is not None else p.seconds / max(1, int(runs))
         key = _tr.cell_key(p.cell)
         if key in done:
@@ -1076,7 +1105,7 @@ async def later_runs(
         allowed = min(left(), enough)
         last = await one(p.cell, int(runs) - 1, allowed)
         if last is None or last.at_least or last.call_s is None or last.call_s >= LATE_SHARE * first:
-            if dear is None and last is not None and (not last.at_least or allowed >= enough):
+            if dear is None and runs == most and last is not None and (not last.at_least or allowed >= enough):
                 return out, None  # the dearest setting's runs all cost the same: so do the others'
             continue
         cheap = [last.call_s]  # this setting's own: another setting's runs say nothing of what its runs cost
@@ -1096,8 +1125,9 @@ async def later_runs(
                     cheap.append(mid.call_s or 0.0)
             dear = high  # when the time ran out in between, every run not shown cheap counts as dear
         start = max(0.0, last.seconds - last.call_s)
-        if dear < DEAR_RUNS:
-            mean = (dear * first + sum(cheap)) / (dear + len(cheap))
+        if dear < DEAR_RUNS or dear >= runs:  # (the second: found at a setting with more runs than this one has)
+            some = min(dear, runs - len(cheap))
+            mean = (some * first + sum(cheap)) / (some + len(cheap))
             done[key] = out[k] = Probe(p.axis, p.index, p.cell, start + int(runs) * mean, p.at_least, dict(p.spread),
                                        [dict(t) for t in p.trials], start, mean, p.timed_trials, p.call_s, p.first_s, p.peak_mb)
             continue
@@ -1297,20 +1327,26 @@ def pilot_problems(obs: list[tuple[dict[str, Any], dict[str, float]]], kinds: di
                    exempt: set[str] | frozenset[str] = frozenset(), tried_all: str = "",
                    unsure: set[str] | frozenset[str] = frozenset(), axes: set[str] | frozenset[str] = frozenset(),
                    source: str | None = None, inside: Iterable[str] = (), stochastic: bool = False,
-                   quest_root: Path | str | None = None) -> Pilot:
+                   quest_root: Path | str | None = None, protocol: dict[str, Any] | None = None) -> Pilot:
     """What the pilot trials show. ``inside``: the names of what each run compares inside it (``protocol.in_each_run``), whose
     values are not settings. ``kinds``: the protocol's metrics (``{id: kind}``); only those the trials returned are read.
     ``tried_all``: a clause saying that every combination of the small settings was tried (when it was); ``unsure``: metrics
     that looked undefined but whose subsets were not all tried (nothing is claimed about them). ``exempt``: names the plan
-    expects to stay put. ``source``: the text of the simulation, for the evidence a value that never changed needs (see the
-    module's notes); without it only an undefined metric is a finding. Nothing here is a judgement about the science: a metric
-    undefined everywhere, and, when the code shows it is built from no setting, one that never moves while others do and an
-    output that is the same everywhere. ``stochastic``: the study runs ``run_trial`` once per trial (not ``run_cell``); then a
+    expects to stay put; with the ``protocol``, a result the trials show to be the value of the plan's own formula for it
+    (:func:`core.reference_values.formula_values`) may stay put as well. ``source``: the text of the simulation, for the
+    evidence a value that never changed needs (see the module's notes); without it only an undefined metric is a finding.
+    Nothing here is a judgement about the science: a metric undefined everywhere, and, when the code shows it is built from no
+    setting, one that never moves while others do and an output that is the same everywhere. ``stochastic``: the study runs ``run_trial`` once per trial (not ``run_cell``); then a
     ``run_trial`` that runs ``run_cell`` (FI's record of a call of it, :func:`core.trial_runner.trial_aggregates`) is a
     finding: every trial of the study would be the setting's whole mean, as long as a cell and with the statistics of a
     mean, whatever the pilot's few trials returned."""
     from . import flat_output as _flat
+    from . import reference_values as _reference_values
 
+    # As flat as its formula. Not for the whole output (``flat`` below): a simulation that returns only what the plan expects
+    # and reads no setting measured nothing.
+    still = set(exempt) | _reference_values.formula_values(
+        protocol, [{"cell": c, "metrics": {n: [x] for n, x in v.items()}} for c, v in obs])
     pilot = Pilot(trials=len(obs), settings=_setting_count(obs, inside))
     if stochastic and source is not None and (why := _tr.trial_aggregates(source, quest_root)):
         pilot.problems.append(PilotProblem("", "aggregate", why))
@@ -1330,7 +1366,7 @@ def pilot_problems(obs: list[tuple[dict[str, Any], dict[str, float]]], kinds: di
     varied_cells = {_tr.cell_key(c) for c, _v in obs}
     if len(obs) >= MIN_CONSTANT_TRIALS and len(varied_cells) >= MIN_CONSTANT_SETTINGS and moved:
         for name in pilot.checked:
-            if (kinds.get(name) not in ("mean", "largest", "smallest") or name in exempt or name in axes or name in moved
+            if (kinds.get(name) not in ("mean", "largest", "smallest") or name in still or name in axes or name in moved
                     or name not in ignoring):
                 continue
             own = [v[name] for _c, v in obs if name in v]
@@ -1343,7 +1379,7 @@ def pilot_problems(obs: list[tuple[dict[str, Any], dict[str, float]]], kinds: di
     stuck: list[tuple[str, float, list[tuple[dict[str, Any], dict[str, float]]]]] = []
     if len(varied_cells) >= 2:
         for name in pilot.checked:
-            if kinds.get(name) != "proportion" or name in exempt or name in axes or name not in ignoring:
+            if kinds.get(name) != "proportion" or name in still or name in axes or name not in ignoring:
                 continue
             own_obs = [(c, v) for c, v in obs if name in v]
             own = [v[name] for _c, v in own_obs]
@@ -1452,6 +1488,7 @@ async def pilot(
     probes: list[Probe], kinds: dict[str, str], *, deterministic: bool, budget_s: float, allowance_s: float,
     env: dict[str, str] | None = None, thresholds: dict[str, Any] | None = None,
     exempt: set[str] | frozenset[str] = frozenset(), in_each_run: dict[str, list[Any]] | None = None,
+    protocol: dict[str, Any] | None = None,
 ) -> Pilot:
     """Read what the timed trials returned (:func:`pilot_problems`). When a metric looks undefined everywhere, the settings with
     few values are first tried in every combination, one trial each, within ``budget_s``: a metric that applies to only some
@@ -1489,7 +1526,7 @@ async def pilot(
         else:
             unsure = set(suspects)
     return pilot_problems(obs, kinds, exempt=exempt, tried_all=tried_all, unsure=unsure, axes=axes, source=source,
-                          inside=tuple(in_each_run or ()), stochastic=not deterministic, quest_root=quest_root)
+                          inside=tuple(in_each_run or ()), stochastic=not deterministic, quest_root=quest_root, protocol=protocol)
 
 
 # ---- the record: so a resume neither times nor asks again -------------------------------------------------------------
@@ -1696,6 +1733,56 @@ def fewest_for_topic(protocol: dict[str, Any] | None, grid: dict[str, list[Any]]
     return min(int(runs), max(MIN_RUNS_FOR_LIMIT, runs_checks_need(protocol, grid)))
 
 
+def fewest_runs_by_part(protocol: dict[str, Any] | None, probes: list[Probe]) -> list[int]:
+    """The fewest runs per setting each part (``sub_studies`` entry) of a commissioned study may be cut to; ``[]`` for a
+    study without parts or with no minimum stated.
+
+    The plan states one minimum for the study, and its precision target is on one number. A part that measures that number
+    keeps the minimum. A part that does not (none of its timed runs returned the number, while another part's did) may go
+    down to :func:`fewest_for_topic`, as for a time limit the topic states: its own numbers are then known less well than the
+    plan says, which the plan's model is told and the paper has to say, where the study would else be handed back.
+    When the timed runs do not tell (no target, a number no run returned, a part whose runs gave nothing yet), the part
+    keeps the minimum. A part the plan gave fewer runs than that already is not asked for more."""
+    grid = _search.study_grid(protocol if isinstance(protocol, dict) else {})
+    least, runs = _stated_min(protocol), (protocol or {}).get("runs_per_setting")
+    subs = getattr(grid, "sub_studies", None) or []
+    if not subs or least is None or isinstance(runs, bool) or not isinstance(runs, int):
+        return []
+    target, _kind = precision_metric(protocol)
+    returned: list[set[str]] = [set() for _ in subs]
+    for p in probes:
+        try:
+            at = _search.index_of(grid, p.cell)
+        except (KeyError, ValueError, TypeError):
+            continue
+        for k in _search.parts_with(grid, at):
+            for t in p.trials:
+                per_run, per_level = _in_run.split(t)
+                returned[k].update(m for named in (per_run, *per_level.values()) for m, v in named.items() if _finite(v))
+    known = any(target in names for names in returned)
+    out = []
+    for sub, names in zip(subs, returned):
+        own = min(runs, sub.get("runs") or runs)
+        fewest = min(own, least)
+        out.append(min(fewest, fewest_for_topic(protocol, grid, own)) if known and names and target not in names else fewest)
+    return out
+
+
+def at_fewest_runs(protocol: dict[str, Any] | None, probes: list[Probe], est: Estimate) -> Estimate | None:
+    """The study of ``est`` with every value kept and each setting at the fewest runs it may be cut to
+    (:func:`fewest_runs_by_part`, or the plan's minimum in a study without parts), from the settings timed: what fewer runs
+    alone can do. ``None`` when the plan states no minimum."""
+    least, runs = _stated_min(protocol), (protocol or {}).get("runs_per_setting")
+    if least is None or isinstance(runs, bool) or not isinstance(runs, int) or not probes:
+        return None
+    grid, fewest = _search.study_grid(protocol), fewest_runs_by_part(protocol, probes)
+    cut = {**(protocol or {}), "sub_studies": [{**s, "runs": n} for s, n in zip((protocol or {})["sub_studies"], fewest)]
+           } if fewest else protocol
+    small, n = _search.study_grid(cut), max(fewest) if fewest else min(runs, least)
+    timed = [p.at(_search.runs_of(small, p.cell, n), _search.runs_of(grid, p.cell, runs)) for p in probes]
+    return with_once(estimate(small, n, False, timed, at_once=est.at_once, slowdown=est.slowdown), est)
+
+
 def floor_is_stated(protocol: dict[str, Any] | None) -> bool:
     """Whether the plan itself states how few runs per setting it may have (`protocol.min_runs_per_setting`, or a precision
     target): only then may FI lower the runs to fit its own limit (``execution.timeout_s``). The topic's own time limit is
@@ -1715,7 +1802,8 @@ def seconds_at(grid: dict[str, list[Any]], runs: int, runs_now: int, determinist
                at_once: int = 1, slowdown: float = 1.0) -> float | None:
     """The estimate (without the margin) of the same study with ``runs`` runs per setting, from the settings timed for
     ``runs_now``: each setting's process and first call are paid once whatever the runs, the rest scales with them."""
-    est = estimate(grid, runs, deterministic, [p.at(runs, runs_now) for p in probes], at_once=at_once, slowdown=slowdown)
+    at = [p.at(_search.runs_of(grid, p.cell, runs), _search.runs_of(grid, p.cell, runs_now)) for p in probes]
+    est = estimate(grid, runs, deterministic, at, at_once=at_once, slowdown=slowdown)
     return None if est is None else est.seconds
 
 

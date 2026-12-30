@@ -152,6 +152,32 @@ def test_the_conditions_the_cases_and_the_numerical_settings_are_judged_by_and_p
     assert kept["numerical_settings"] == old["numerical_settings"] and kept["baseline"] == NEW_BASELINE
 
 
+@pytest.mark.parametrize("how", [{}, None, "left out"])
+def test_the_cases_a_design_is_judged_across_are_not_dropped_without_a_word(how) -> None:
+    eng = _engine(Path("."))
+    cases = {"load_case": ["low", "nominal", "high"]}
+    before = _with({"in_each_run": cases})["protocol"]
+    after = copy.deepcopy(before)
+    after["optimisation"]["baseline"] = NEW_BASELINE
+    if how == "left out":
+        del after["optimisation"]["in_each_run"]
+    else:
+        after["optimisation"]["in_each_run"] = how
+    kept, items = eng._read_the_audits_protocol(before, after)
+    assert kept["optimisation"]["in_each_run"] == cases and kept["optimisation"]["baseline"] == NEW_BASELINE
+    assert [i["key"] for i in items] == ["protocol.optimisation.in_each_run"]
+
+
+def test_cases_the_audit_moved_to_another_part_of_the_search_are_not_put_back_beside_it() -> None:
+    eng = _engine(Path("."))
+    before = _with({"in_each_run": {"load_case": [1, 2]}})["protocol"]
+    after = copy.deepcopy(before)
+    del after["optimisation"]["in_each_run"]
+    after["optimisation"]["fixed"] = {**(after["optimisation"].get("fixed") or {}), "load_case": 2}
+    kept, items = eng._read_the_audits_protocol(before, after)
+    assert "in_each_run" not in kept["optimisation"] and kept["optimisation"]["fixed"]["load_case"] == 2 and items == []
+
+
 def test_runs_of_the_check_are_compared_as_they_are_read_not_as_written() -> None:
     """No `check_runs` is written: the check makes `runs_per_evaluation` runs. Cutting that to 1 cuts the check's runs."""
     eng = _engine(Path("."))

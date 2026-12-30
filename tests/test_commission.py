@@ -560,7 +560,7 @@ async def test_a_commissioned_grid_that_does_not_fit_is_made_smaller_by_its_plan
     assert len(asked) == 1 and not shared, "asked once, before the shared-process check"
     ask = asked[0]
     assert "60 settings" in ask and "fewer than one in ten" in ask
-    assert "to start a setting" in ask and "for each run of it" in ask, "FI's cost per setting start and per run"
+    assert " to start and " in ask and " for each run" in ask, "FI's cost per setting start and per run"
     assert "keeps both its ends and at least 5" in ask and "What the commission fixes" in ask
     protocol = plan.load_design(eng.quest_root)[0]["protocol"]
     assert protocol["grid"] == FITS and protocol["runs_per_setting"] == 2
@@ -578,6 +578,33 @@ async def test_a_commissioned_grid_that_does_not_fit_is_made_smaller_by_its_plan
     again = plan.edit_design_block(text, lambda d: {**d, "protocol": {**d["protocol"], "runs_per_setting": 1}})
     plan.plan_path(eng.quest_root).write_text(again, encoding="utf-8")
     assert not [i for i in paper_facts.required_items(eng.quest_root) if i.name == paper_facts.SMALLER_STUDY_NAME]
+
+
+@pytest.mark.asyncio
+async def test_the_smaller_study_is_held_to_the_fewest_runs_of_each_part(tmp_path: Path, _timing: None) -> None:
+    """The plan's minimum of 50 is for the share its quick runs measure: an answer that takes that share below 50 is refused
+    and asked once more, and one that gives the long sweeps 20 runs is used."""
+    from core import plan
+    from tests.test_runs_per_part import MIXER, _estimated, _timed
+
+    eng, _runner = await _too_long(tmp_path)
+    eng.config.commission = _commission(tmp_path / "order")
+    path = plan.plan_path(eng.quest_root)
+    path.write_text(plan.edit_design_block(path.read_text(encoding="utf-8"), lambda d: {
+        **d, "protocol": {"simplifications": [], **MIXER}}), encoding="utf-8")
+
+    def parts(quick: int, sweep: int) -> dict[str, Any]:
+        answer = _smaller(MIXER["grid"])
+        return {"protocol": {**answer["protocol"], "sub_studies": [
+            {**part, "runs": n} for part, n in zip(MIXER["sub_studies"], (quick, sweep))]}}
+
+    asked = _resize_answers(eng, [parts(40, 20), parts(50, 20)])
+    probes = _timed()
+    assert await eng._resize_commissioned({"iteration": 0}, _estimated(probes), 9000.0, probes) is True
+    assert len(asked) == 2 and "`quick runs` has 40 `runs`, where the plan allows 50 to 100" in asked[1]
+    kept = plan.load_design(eng.quest_root)[0]["protocol"]
+    assert [part["runs"] for part in kept["sub_studies"]] == [50, 20] and kept["grid"] == MIXER["grid"]
+    assert "100 runs each -> 20 in `long sweeps`" in kept["simplifications"][-1]["because"]
 
 
 @pytest.mark.asyncio
@@ -1631,11 +1658,40 @@ def test_a_file_two_known_values_name_is_cited_as_the_last_of_them_says(tmp_path
     assert commission.given_sources([entry], data)[0]["metadata"]["title"] == "The note's second title"
 
 
+RECORD = {"title": "A rule of thumb for outlets", "authors": ["B. Moore", "C. Reed"], "year": 1987, "doi": "10.1000/rule"}
+
+
+@pytest.mark.asyncio
+async def test_a_work_given_without_a_text_joins_the_literature_by_its_record(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from core import named_works, retractions
+
+    async def answer(doi: str, *, transport: Any = None) -> tuple[dict[str, Any], str]:
+        if doi != "10.1000/rule":
+            return {}, "not asked here"
+        return {"title": "A rule of thumb for outlets", "author": [{"given": "Bo", "family": "Moore"}],
+                "issued": {"date-parts": [[1987]]}, "container-title": "Tank Letters"}, ""
+
+    monkeypatch.setattr(retractions, "reference_of", answer)
+    order = _commission(tmp_path / "order", sources=[RECORD])
+    assert commission.problems(order) == [] and list(commission.staged_names(commission.read(order))) == ["tank_note.md"]
+    eng = _engine(tmp_path, order)
+    commission.stage(order, eng.quest_root)
+    out = await eng._node_literature({"topic": eng.config.topic})
+    assert [e["metadata"]["title"] for e in out["literature"]] == ["A made-up tank note", RECORD["title"]]
+    work = out["literature"][1]["metadata"]
+    assert work["source"] == named_works.RECORD and work["authors"] == ["Bo Moore"] and work["venue"] == "Tank Letters"
+    again = await eng._node_literature({**out, "topic": eng.config.topic})
+    assert len(again["literature"]) == 2, "a second pass does not add it again"
+
+
 @pytest.mark.parametrize("sources, said", [
     ("survey.md", "`sources` is not a list"), (["survey.md"], "source 1 is not a set of named keys"),
     ([{"file": "survey.md"}], "source 1 has no `title`"), ([{"title": "T"}], "source 1 has no `file`"),
     ([{**OTHER, "year": "soon"}], "`year` of source 1"), ([{**OTHER, "authors": "A"}], "`authors` of source 1"),
-    ([{**OTHER, "file": "nowhere.md"}], "'nowhere.md'")])
+    ([{**OTHER, "file": "nowhere.md"}], "'nowhere.md'"), ([{k: v for k, v in RECORD.items() if k != "year"}], "also needs `year`"),
+    ([{k: v for k, v in RECORD.items() if k not in ("authors", "year")}], "also needs `authors`, `year`"),
+    ([RECORD | {"doi": "a shelf mark"}], "is not a DOI or an arXiv id")])
 def test_a_source_that_cannot_be_used_is_refused_by_name(tmp_path: Path, sources: Any, said: str) -> None:
     path = _with_other_source(tmp_path)
     data = commission.read(path)

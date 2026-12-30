@@ -729,10 +729,10 @@ def construction_name(name: Any) -> str:
     return f"{str(name).strip()}{SOURCE_CONSTRUCTION}"
 
 
-def _quantity(measure: Any, value: float, bound: str) -> str | None:
+def _quantity(measure: Any, value: float, bound: str, tolerance: float = 0.0) -> str | None:
     """The quantity a limit's check measures (its measure without FI's wrap or a shortfall the plan wrote itself)."""
     inner = unwrap(measure, value, bound)
-    if inner is None or not already_beyond(inner, value, bound):
+    if inner is None or not already_beyond(inner, value, bound, tolerance):
         return inner
     names = {n.id for n in ast.walk(ast.parse(inner, mode="eval")) if isinstance(n, ast.Name) and n.id not in _SAFE_CALLS}
     return names.pop() if len(names) == 1 else None
@@ -742,7 +742,7 @@ def _construction_check(kv: dict[str, Any], plan_check: dict[str, Any], found: d
     """FI's check of the plan's check of the limit ``kv`` against FI's own value ``found`` (:func:`construction_value`):
     the plan's case and quantity, FI's number and tolerance; ``None`` when the plan's check has no case or no measure."""
     case = plan_check.get("case")
-    quantity = _quantity(plan_check.get("measure"), float(kv["value"]), _commission.bound_of(kv))
+    quantity = _quantity(plan_check.get("measure"), float(kv["value"]), _commission.bound_of(kv), float(kv["tolerance"]))
     if not isinstance(case, dict) or not case or not quantity:
         return None
     from .oracle_check import _KIND_KEYS, _REFERENCE_KEYS
@@ -897,10 +897,11 @@ def unwrap(measure: Any, value: float, bound: str) -> str | None:
 _SAFE_CALLS = {"abs": abs, "max": max, "min": min}
 
 
-def already_beyond(measure: str, value: float, bound: str) -> bool:
+def already_beyond(measure: str, value: float, bound: str, tolerance: float = 0.0) -> bool:
     """Whether ``measure`` already gives how far its one quantity falls beyond the limit ``value`` (0 on the right side,
     more on the wrong one), however the plan wrote it (``max(0.25 - k, 0)``, ``(abs(0.25 - k) + (0.25 - k)) / 2``): FI
-    evaluates it on both sides of the limit instead of reading its form. A measure of more than one name, or with
+    evaluates it on both sides of the limit instead of reading its form, near it (``tolerance``, the limit's own: a plan may
+    write the limit with more digits than the commission rounds it to) and far from it. A measure of more than one name, or with
     anything but arithmetic, ``abs``, ``max`` and ``min`` in it, is not judged so (``False``: it is wrapped)."""
     try:
         tree = ast.parse(measure, mode="eval")
@@ -920,7 +921,8 @@ def already_beyond(measure: str, value: float, bound: str) -> bool:
     if len(names) != 1:
         return False
     name = names.pop()
-    step = max(abs(value) * 0.5, 1e-6)
+    near = max(abs(tolerance), 1e-9 * max(1.0, abs(value)))
+    far = max(abs(value) * 0.5, 2 * near, 1e-6)
     code = compile(tree, "<measure>", "eval")
 
     def at(x: float) -> float | None:
@@ -930,10 +932,10 @@ def already_beyond(measure: str, value: float, bound: str) -> bool:
             return None
         return float(out) if isinstance(out, (int, float)) and math.isfinite(float(out)) else None
 
-    right, wrong = (value + step, value - step) if bound == "at_least" else (value - step, value + step)
-    on_right, on_wrong = at(right), at(wrong)
-    return (on_right is not None and on_wrong is not None and abs(on_right) <= 1e-12 * max(1.0, abs(value))
-            and math.isclose(on_wrong, step, rel_tol=1e-6))
+    side = 1.0 if bound == "at_least" else -1.0
+    right, wrong = [at(value + side * d) for d in (near, far)], [at(value - side * d) for d in (near, far)]
+    return (all(x is not None and abs(x) <= 1e-12 * max(1.0, abs(value)) for x in right)
+            and all(x is not None and x > 0 for x in wrong))
 
 
 def _same(node: ast.AST, value: float) -> bool:
@@ -1015,15 +1017,14 @@ def fill_checks(design: dict[str, Any], data: dict[str, Any], source_labels: dic
             return part
         # A limit is checked as how far the quantity falls on its wrong side, expecting 0 (the form a violation takes,
         # core/oracle_forms.py): every check of a number then judges it one-sided, and the shortfall stays the number.
-        inner = unwrap(measure, float(kv["value"]), bound)
+        # A plan that wrote the shortfall itself gives its quantity: FI writes the limit's own number, never a second wrap.
+        inner = _quantity(measure, float(kv["value"]), bound, float(kv["tolerance"]))
         part["bound"] = bound
         part["reference"] += (f" (a limit: FI checks that the quantity is {bound.replace('_', ' ')} "
                               f"{float(kv['value']):g}; its number is how far it falls beyond, 0 when it does not)")
         if inner is None:  # nothing to measure the quantity by: the check names no number FI can judge
             del part["expected"]
             return part
-        if already_beyond(inner, float(kv["value"]), bound):  # the plan wrote how far it falls beyond: not wrapped twice
-            return {**part, "measure": inner, "expected": 0.0}
         return {**part, "measure": wrap(inner, float(kv["value"]), bound), "expected": 0.0}
 
     computed = {_fold(v.get("name")): v for v in (record or {}).get("values") or [] if isinstance(v, dict)}
@@ -1162,8 +1163,8 @@ def _readings(check: dict[str, Any], fixed: dict[str, float] | None = None) -> l
 
 
 def _value_at(measure: Any, quantity: str, x: float) -> float | None:
-    """What ``measure`` gives when ``quantity`` is ``x`` in every trial of the run: a ``mean()`` over the trials is what
-    it takes of one trial, an ``sd()`` 0 (core/oracle_forms.py ``across_form``); ``None`` when it cannot be computed from
+    """What ``measure`` gives when ``quantity`` is ``x`` in every trial of the run: a ``mean()`` over the trials (and a total,
+    whose number of trials cancels) is what it takes of one trial, an ``sd()`` 0 (core/oracle_forms.py ``across_form``); ``None`` when it cannot be computed from
     the quantity alone."""
     from .oracle_forms import across_form, evaluate
 
@@ -1172,7 +1173,7 @@ def _value_at(measure: Any, quantity: str, x: float) -> float | None:
     values: dict[str, Any] = {quantity: x}
     if form is not None:
         for alias, (operator, inner) in form.aliases.items():
-            one = evaluate(inner, {quantity: x}).value if operator == "mean" else 0.0
+            one = evaluate(inner, {quantity: x}).value if operator != "sd" else 0.0
             if not isinstance(one, (int, float)):
                 return None
             values[alias] = one
@@ -1340,7 +1341,8 @@ def _one_quantity(measure: Any, kv: dict[str, Any]) -> bool:
     from .oracle_forms import names
 
     value = _number(kv.get("value"))
-    inner = _quantity(measure, value, _commission.bound_of(kv)) if value is not None and measure else None
+    inner = (_quantity(measure, value, _commission.bound_of(kv), _number(kv.get("tolerance")) or 0.0)
+             if value is not None and measure else None)
     if not inner:
         return False
     try:
@@ -1373,7 +1375,7 @@ def _fails_at_its_value(check: Any, kv: dict[str, Any]) -> bool:
             return node
 
     inner = ast.unparse(ast.fix_missing_locations(OneTrial().visit(tree)))
-    return already_beyond(inner, value, "at_least") or already_beyond(inner, value, "at_most")
+    return any(already_beyond(inner, value, side, tolerance) for side in ("at_least", "at_most"))
 
 
 def keep_by_name(before: list[Any], reply: list[Any], data: dict[str, Any]) -> tuple[list[Any], list[str]]:

@@ -10,6 +10,7 @@ import pytest
 
 from core import asked_results as ar
 from core import asked_tables as at
+from core import dependent_map
 from core import paper_values as pv
 
 PROTOCOL = {
@@ -235,6 +236,82 @@ def test_an_interval_is_never_written_as_zero() -> None:
     assert at._written([10.0, 12.0], [])(10.0) == "10"
 
 
+RATIO = {"grid": {"mixer": ["M1", "M2"], "speed": [1, 2, 4]}, "metrics": [{"id": "ratio", "label": "Ratio"}],
+         "labels": {"mixer": "Mixer", "speed": "Speed"}}
+
+
+def _ratio_table(rows: dict[str, list[list[float]]]) -> tuple[list[list[str]], str]:
+    """The cells of the one table of ``ratio`` by mixer and speed, each row of ``rows`` holding the trials at 1, 2 and 4."""
+    cells = [{"cell": {"mixer": m, "speed": s}, "metrics": {"ratio": {"values": v}}}
+             for m, per in rows.items() for s, v in zip((1, 2, 4), per)]
+    rec = pv.from_cells(cells, RATIO)
+    made, wrong, _shown = at.tables(rec, {**RATIO, "tables": [{"shows": ["ratio"], "rows": ["mixer"], "columns": "speed", "at": {}}]})
+    assert not wrong and len(made) == 1
+    return [[c.strip() for c in line.strip("|").split("|")] for line in made[0].split("\n") if line.startswith(("| M1", "| M2"))], made[0]
+
+
+def test_a_value_with_an_error_is_written_to_the_place_of_its_error() -> None:
+    """Values near 1 with errors near 1e-4: the old table printed every cell as 1.00, with its error to a finer place."""
+    rows, text = _ratio_table({"M1": [[0.9996, 1.0000, 1.0004], [1.0022] * 3, [0.9961] * 3],
+                               "M2": [[1.0001, 1.0003, 1.0002], [1.0010] * 3, [1.0000] * 3]})
+    assert rows[0][1] == "1.0000 ± 0.0010" and rows[1][1] == "1.0002 ± 0.0002", rows
+    for line in rows:
+        for cell in line[1:]:
+            if "±" in cell:
+                value, error = (x.strip() for x in cell.split("±"))
+                assert len(value.split(".")[1]) == len(error.split(".")[1]), cell  # the last place is the same
+
+
+def test_values_of_a_table_that_differ_are_not_printed_alike() -> None:
+    rows, text = _ratio_table({"M1": [[0.9996, 1.0000, 1.0004], [1.0022] * 3, [0.9961] * 3],
+                               "M2": [[1.0001, 1.0003, 1.0002], [1.0010] * 3, [1.0000] * 3]})
+    plain = [c for line in rows for c in line[1:] if "±" not in c]
+    assert plain == ["1.0022", "0.9961", "1.0010", "1.0000"], plain
+    # two values equal to rounding noise are one value: no digits are added for them
+    rows, _ = _ratio_table({"M1": [[1.0] * 3, [1.0 + 1e-9] * 3, [1.0 - 1e-9] * 3], "M2": [[1.0] * 3] * 3})
+    assert {c for line in rows for c in line[1:]} == {"1.00"}, rows
+
+
+def test_a_table_of_clearly_different_values_keeps_its_digits() -> None:
+    """Known negative: every value already prints apart, and an error finer than the table's decimals does not change them."""
+    rows, _ = _ratio_table({"M1": [[10.0, 10.5, 9.5], [20.0] * 3, [40.0] * 3], "M2": [[12.34] * 3, [15.2] * 3, [30.0] * 3]})
+    assert rows[0][1] == "10.0 ± 1.2", rows
+    assert [rows[0][2], rows[0][3], rows[1][1], rows[1][2]] == ["20.0", "40.0", "12.3", "15.2"], rows
+    write = at._written([12.34, 15.2], [0.5])
+    assert at._cell_text(write, 12.34, 0.5) == "12.3 ± 0.5"
+    assert at._cell_text(write, 12.34, None) == "12.3"
+
+
+def test_a_value_is_written_to_the_place_of_an_error_finer_than_the_tables_decimals() -> None:
+    write = at._written([1.0, 0.5], [1e-9])
+    assert at._cell_text(write, 1.0000001, 1e-9) == "1.000000100 ± 0.000000001"
+    assert at._cell_text(write, 0.5, 2e-4) == "0.5000 ± 0.0002"
+    assert at._cell_text(write, 0.5, 3e-13) == "0.5000000000 ± 3e-13", "an error past ten places is written in full"
+    many = at._written([1.0, 1e-4, 1e-6, 1e-8], [2e-4])  # three figures each: the error's place still holds
+    assert at._cell_text(many, 0.5, 2e-4) == "0.5000 ± 0.0002"
+    assert at._cell_text(many, 1e-8, 2e-4) == many(1e-8) + " ± " + at._half(many, 2e-4), "a value outside the plain range keeps its own form"
+
+
+def test_values_that_already_print_apart_keep_their_decimals() -> None:
+    """Known negative: no two values print alike, and a table whose spread has many steps of its last place is not widened
+    because two of its many values lie within one step."""
+    write = at._written([10.1, 10.3, 10.9])
+    assert [write(v) for v in (10.1, 10.3, 10.9)] == ["10.1", "10.3", "10.9"]
+    dense = [round(0.001 * k, 4) for k in range(0, 900, 7)] + [0.3685, 0.368]
+    assert at._written(dense)(0.3685) in ("0.368", "0.369"), "a dense table keeps three decimals"
+    close = at._written([10.11, 10.13, 10.15])
+    assert [close(v) for v in (10.11, 10.13, 10.15)] == ["10.110", "10.130", "10.150"], "a real collision widens it"
+
+
+def test_the_caption_says_once_why_a_value_has_no_error_only_when_the_table_has_both_kinds() -> None:
+    _rows, mixed = _ratio_table({"M1": [[0.9996, 1.0000, 1.0004], [1.0022] * 3, [0.9961] * 3], "M2": [[1.0] * 3] * 3})
+    assert mixed.split("\n")[0].count(at.NO_SPREAD[:1].upper() + at.NO_SPREAD[1:]) == 1, mixed
+    _rows, none = _ratio_table({"M1": [[1.0] * 3, [2.0] * 3, [3.0] * 3], "M2": [[4.0] * 3] * 3})
+    assert "no spread" not in none and "±" not in none
+    _rows, every = _ratio_table({"M1": [[0.9996, 1.0000, 1.0004]] * 3, "M2": [[0.9, 1.0, 1.1]] * 3})
+    assert "half-width" in every and "no spread" not in every, every
+
+
 def test_limits_that_hold_everywhere_nowhere_and_from_the_other_side() -> None:
     rec = _swept({"M1": [(20, 0.9), (20, 0.9), (20, 0.9)], "M2": [(50, 0.9), (40, 0.9), (1, 0.9)]})
     one = {**FROM, "conditions": [[{"metric": "yield", "at_least": 15}]]}
@@ -398,3 +475,56 @@ def test_a_result_a_table_needs_comes_with_the_table() -> None:
     blank = {"tables": [{"shows": ["loss"], "empty": {"says": "none", "metric": " "}}], "metrics": [{"kind": "mean"}]}
     assert A.with_their_results(plan_now, blank) is plan_now and A.with_their_results(plan_now, {**blank, "metrics": 2}) is plan_now
     assert A.results_named([{"conditions": [[{"metric": "a"}], {"metric": "b"}]}, "x"]) == {"a", "b"}
+
+
+def test_a_table_of_a_search_reads_the_settings_the_search_keeps_in_its_own_block() -> None:
+    """A search has no top-level `grid`: a recorded plan was asked for its table three times in vain, each time told that its
+    settings are none."""
+    search = {k: v for k, v in PROTOCOL.items() if k != "grid"} | {"tables": [TABLE], "optimisation": {
+        "grid": PROTOCOL["grid"], "design_variables": [{"name": "blade", "low": 1, "high": 9}]}}
+    assert at.parse(search) == at.parse({**PROTOCOL, "tables": [TABLE]}) and at.parse(search)[0]
+    made, wrong, _shown = at.tables(_records(), search)
+    assert not wrong and "| M1 | 10 | 20 | 40 |" in made[0]
+    assert any("stirrer is not a setting" in w for w in at.parse({**search, "tables": [{**TABLE, "rows": ["stirrer"]}]})[1])
+
+
+def _sure(roles: dict[str, str], **values: list[float]) -> tuple[pv.Records, dict]:
+    """A study of three results at every mixer and speed, two trials each, and a table of each."""
+    protocol = {**PROTOCOL, "grid": {"mixer": ["M1", "M2"], "speed": [1, 2]},
+                "metrics": [{"id": m, "label": m.title(), "role": roles.get(m, "result")} for m in values]}
+    cells = [{"cell": {"mixer": m, "speed": s}, "metrics": {k: {"values": [v * s + d for d in (0.0, 0.1 * v)]} for k, v in values.items()}}
+             for m in ("M1", "M2") for s in (1, 2)]
+    tables = [{"shows": [m], "rows": ["mixer"], "columns": "speed"} for m in values]
+    return pv.from_cells(cells, protocol), {**protocol, "tables": tables}
+
+
+def test_a_result_with_the_same_numbers_as_another_has_no_table_of_its_own() -> None:
+    """One paper printed the smallest value over the repeats beside the best one: the same numbers, in two tables."""
+    rec, protocol = _sure({}, best=3.0, lowest=3.0, cost=5.0)
+    made, wrong, shown = at.tables(rec, protocol)
+    assert not wrong and shown == {"best", "lowest", "cost"}
+    assert [t.split(";")[0] for t in made] == ["**Table {n}.** Best and, with the same number in every cell, Lowest", "**Table {n}.** Cost"]
+    rec, protocol = _sure({}, best=3.0, lowest=3.0001)
+    assert len(at.tables(rec, protocol)[0]) == 2, "a number that differs in one place is another result"
+
+
+def test_of_tables_with_the_same_numbers_the_result_stands_and_not_the_check_declared_before_it() -> None:
+    """The check declared first kept its table and its rank, and the paper's body lost its main result."""
+    rec, protocol = _sure({"check": "diagnostic"}, check=3.0, best=3.0, cost=5.0, lowest=3.0)
+    tables = at.ranked(rec, protocol)
+    assert [(rank, ar.title_of(t).split(";")[0]) for rank, t in tables] == [
+        (3, "Best and, with the same number in every cell, Check and Lowest"), (3, "Cost")]
+    # Moved to the supplement, it is named in the paper with every result it gives.
+    assert "holds Best and, with the same number in every cell, Check and Lowest (Table S1)." in ar.pointer(ar.for_supplement([tables[0][1]]))
+
+
+def test_only_what_the_plan_ties_to_a_result_as_its_uncertainty_never_stands_in_the_body() -> None:
+    """Every diagnostic at the settings of a result with margins was taken for its error: a drift or a disagreement too."""
+    rec, protocol = _sure({"drift": "diagnostic", "seconds": "timing"}, best=3.0, drift=0.2, seconds=9.0, error=0.3)
+    row = {"answer": "derived", "id": "error", "inputs": ["best"], "what": "its standard error"}
+    linked = {**protocol, "dependent_map": dependent_map.apply({}, {}, {}, {"best": row})["dependent_map"]}
+    assert [rank for rank, _t in at.ranked(rec, linked)] == [3, ar.ASIDE, ar.ASIDE, ar.NEVER]
+    named = [ar.title_of(t) for _r, t in at.ranked(rec, linked)]
+    assert [ar.title_of(t).split(";")[0] for t in ar.split(at.ranked(rec, linked), named[1:])[0]] == ["Best", "Drift"]
+    # By the plan's word alone: the same name, tied to nothing and declared as a result, is a result.
+    assert [rank for rank, _t in at.ranked(rec, protocol)] == [3, ar.ASIDE, ar.ASIDE, 3]

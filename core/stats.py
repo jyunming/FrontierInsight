@@ -1,6 +1,6 @@
 """Pure-stdlib statistical rigor for experiment results — confidence
 intervals (a t interval over seeds, a Wilson interval for a proportion from
-counts, a bootstrap interval for a mean from pooled values), effect sizes
+counts, a t interval for a mean from pooled values), effect sizes
 (Cohen's d), and a multiple-comparison guard.
 
 No numpy / scipy: a small embedded two-sided 95% t-table covers small-n
@@ -179,32 +179,14 @@ def trials_for_half_width(half_width: float, *, p: float = 0.5, z: float = _Z95)
     return int(math.ceil(round(z * z * p * (1.0 - p) / (half_width * half_width), 9)))
 
 
-def bootstrap_mean_interval(
-    values: list[float], *, resamples: int = 2000, seed: int = 0, cap: int = 20000,
-) -> tuple[float, float] | None:
-    """Percentile-bootstrap 95% interval of the mean of ``values`` (the raw observations behind an average, pooled
-    over every batch), or ``None`` for fewer than 2 values.
-
-    Deterministic: the resampling is drawn from a generator seeded with ``seed`` so the same values always give the
-    same interval. More than ``cap`` values are thinned to ``cap`` evenly spaced ones first, and the number of
-    resamples drops with the size, so a very large pool costs a bounded time."""
-    import random
-
+def mean_interval(values: list[float]) -> tuple[float, float] | None:
+    """The 95% interval of the mean of ``values`` (the raw observations behind an average, pooled over every batch), or
+    ``None`` for fewer than 2: Student's t (:func:`confidence_interval`), the interval the paper prints for the same mean
+    (:func:`core.trial_table.interval`). One mean has one interval: the analysis was given a percentile bootstrap of the
+    same values beside it, and two sentences about one mean could then disagree on whether a value lies inside."""
     vals = [float(v) for v in values if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)]
-    if len(vals) < 2:
-        return None
-    rng = random.Random(seed)
-    if len(vals) > cap:
-        # A random sample, not every Nth row in whatever order the values arrived: rows a script writes in run
-        # order (early trials first, or ordered by some difficulty/setting the loop swept) would otherwise bias
-        # a stride toward whichever positions the stride happens to land on.
-        vals = rng.sample(vals, cap)
-    n = len(vals)
-    rounds = resamples if n <= 2000 else max(200, resamples * 2000 // n)
-    means = sorted(_resampled_means(vals, rounds, rng))
-    lo = means[int(0.025 * (rounds - 1))]
-    hi = means[int(math.ceil(0.975 * (rounds - 1)))]
-    return lo, hi
+    ci = confidence_interval(vals)
+    return None if ci["ci_lower"] is None else (ci["ci_lower"], ci["ci_upper"])
 
 
 def cohens_d(a: list[float], b: list[float]) -> float | None:

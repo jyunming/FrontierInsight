@@ -79,7 +79,8 @@ CONSTANTS: dict[str, float] = {"pi": math.pi}
 #: compares (core/in_run.py) is given to them as all those numbers (``max(k_hat) / min(k_hat)``), and is read nowhere else.
 SPREAD_OVER = frozenset({"min", "max", "sum"})
 #: What a check's ``measure`` may take over the trials of its case, which FI works out once on the trials together (never on
-#: one run): ``mean(x)`` and ``sd(x)`` (the sample standard deviation) of a number or formula ``x`` each trial returns.
+#: one run): ``mean(x)`` and ``sd(x)`` (the sample standard deviation) of a number or formula ``x`` each trial returns. So is
+#: ``sum(x)``, the total, where the totals cancel (:func:`_totals`: ``sum(a * hit) / sum(hit)``).
 ACROSS_TRIALS = ("mean", "sd")
 
 
@@ -178,7 +179,8 @@ FUNCTION_LIST = ", ".join(sorted(FUNCTIONS))
 LANGUAGE = (
     "numbers, the names the simulation function returns, + - * / ** %, parentheses and the functions "
     f"{FUNCTION_LIST} (and the constant pi); on fixed numbers only, also {', '.join(sorted(SPECIAL_FUNCTIONS))} (such as "
-    "`ndtri(0.975)`); over the trials of the case, `mean(x)` or `sd(x)` of a name each trial returns"
+    "`ndtri(0.975)`); over the trials of the case, `mean(x)` or `sd(x)` of a name each trial returns, or a ratio of two "
+    "totals, `sum(x) / sum(y)`"
 )
 
 
@@ -298,20 +300,77 @@ def names(text: Any, functions: dict[str, Callable[..., float]] | None = None, *
     return list(dict.fromkeys(n.id for n in found))
 
 
-def across_calls(text: Any) -> list[ast.Call]:
-    """The calls of ``mean()`` and ``sd()`` a check's measure makes, outermost first; empty when it makes none or cannot
-    be parsed."""
+def _totals(node: ast.AST, found: list[ast.Call]) -> float | None:
+    """The power of the number of trials ``node`` grows with when each ``sum(x)`` of one number in it is the total of ``x``
+    over the trials: 1 for ``sum(x)``, 0 for ``sum(x) / (n * sum(y))``, ``None`` when it is no single power (``sum(x) - 1``).
+    ``found`` collects those calls; none inside a mean() or sd(), which is taken over the trials itself."""
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in ACROSS_TRIALS:
+        return 0
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "sum" and len(node.args) == 1:
+        found.append(node)
+        return 1
+    if isinstance(node, ast.UnaryOp):
+        return _totals(node.operand, found)
+    if isinstance(node, ast.BinOp):
+        a, b = _totals(node.left, found), _totals(node.right, found)
+        if a is None or b is None:
+            return None
+        if isinstance(node.op, (ast.Mult, ast.Div)):
+            return a + b if isinstance(node.op, ast.Mult) else a - b
+        if isinstance(node.op, ast.Pow):
+            power = node.right.value if isinstance(node.right, ast.Constant) else None
+            return 0 if a == b == 0 else a * power if isinstance(power, (int, float)) else None
+        return a if a == b else None
+    if isinstance(node, ast.Call):
+        inside = {_totals(a, found) for a in node.args}
+        name = node.func.id if isinstance(node.func, ast.Name) else ""
+        same = inside.pop() if len(inside) == 1 else None
+        return same if same == 0 or name in ("abs", "min", "max", "sum") else same / 2 if name == "sqrt" and same else None
+    return 0
+
+
+def _ratios(node: ast.AST) -> list[list[ast.Call]]:
+    """The totals of ``node`` that belong together: those of each smallest part in which the number of trials cancels, so
+    ``sum(a) / sum(b) - sum(c) / sum(d)`` has two groups. A trial counts in all the totals of one or in none."""
+    found: list[ast.Call] = []
+    _totals(node, found)
+    parts = list(ast.iter_child_nodes(node))
+    if not found or any(_totals(p, []) != 0 for p in parts):
+        return [found] if found else []
+    return [group for p in parts for group in _ratios(p)]
+
+
+def _expression(text: Any) -> ast.AST | None:
     try:
-        tree = ast.parse(str(text if text is not None else "").strip(), mode="eval")
+        return ast.parse(str(text if text is not None else "").strip(), mode="eval").body
     except (SyntaxError, ValueError, RecursionError, MemoryError):
+        return None
+
+
+def growing_total(text: Any) -> str:
+    """The first ``sum(x)`` of one number in a measure whose totals do not cancel, as written, or ``""``: over the trials it
+    would grow with how many FI runs, so no known answer fits it, and in one trial it is ``x`` itself."""
+    found: list[ast.Call] = []
+    body = _expression(text)
+    return ast.unparse(found[0]) if body is not None and _totals(body, found) != 0 and found else ""
+
+
+def across_calls(text: Any) -> list[ast.Call]:
+    """The calls a check's measure takes over the trials: each ``mean()`` and ``sd()``, outermost first, and each ``sum()`` of
+    one number when the number of trials cancels out of the measure (:func:`_totals`), so a ratio of two totals is worked out
+    on the trials together and never as a ratio in each trial, which a trial without the event has none of. Empty when it
+    makes none or cannot be parsed."""
+    body, sums = _expression(text), []
+    if body is None:
         return []
-    return [n for n in ast.walk(tree) if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
-            and n.func.id in ACROSS_TRIALS]
+    cancels = _totals(body, sums) == 0
+    return [n for n in ast.walk(body) if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
+            and n.func.id in ACROSS_TRIALS] + (sums if cancels else [])
 
 
 def across_problem(text: Any) -> str:
-    """Why a measure's ``mean()`` / ``sd()`` cannot be worked out over the trials, or ``""``: each takes ONE argument, a
-    number or formula of names the simulation returns in one run (never another mean() or sd())."""
+    """Why what a measure takes over the trials (:func:`across_calls`) cannot be worked out, or ``""``: each takes ONE
+    argument, a number or formula of names the simulation returns in one run (never another mean() or sd())."""
     for call in across_calls(text):
         shown = ast.unparse(call)
         if len(call.args) != 1 or call.keywords or isinstance(call.args[0], ast.Starred):
@@ -330,22 +389,25 @@ def across_problem(text: Any) -> str:
 
 @dataclass
 class AcrossForm:
-    """A measure with its ``mean()`` / ``sd()`` calls replaced by names (:func:`across_form`): ``text`` is the measure over
-    those names and ``aliases`` maps each to ``(operator, the formula of one trial it is taken of)``."""
+    """A measure with what it takes over the trials (:func:`across_calls`) replaced by names (:func:`across_form`): ``text``
+    is the measure over those names and ``aliases`` maps each to ``(operator, the formula of one trial it is taken of)``.
+    ``ratios``: the names of the totals that belong together (:func:`_ratios`)."""
     text: str
     aliases: dict[str, tuple[str, str]]
+    ratios: list[list[str]] = field(default_factory=list)
 
     def rewrite(self, other: str) -> str:
         """``other`` (a part of the same measure) with its calls replaced by the same names."""
-        return _across_rewrite(other, self.aliases)[0]
+        return _across_rewrite(other, self.aliases, {op for op, _arg in self.aliases.values()})[0]
 
 
-def _across_rewrite(text: str, aliases: dict[str, tuple[str, str]]) -> tuple[str, dict[str, tuple[str, str]]]:
+def _across_rewrite(text: str, aliases: dict[str, tuple[str, str]],
+                    operators: set[str]) -> tuple[str, dict[str, tuple[str, str]]]:
     by_key = {v: k for k, v in aliases.items()}
 
     class Swap(ast.NodeTransformer):
         def visit_Call(self, node: ast.Call) -> ast.AST:  # noqa: N802
-            if isinstance(node.func, ast.Name) and node.func.id in ACROSS_TRIALS and len(node.args) == 1:
+            if isinstance(node.func, ast.Name) and node.func.id in operators and len(node.args) == 1:
                 key = (node.func.id, ast.unparse(node.args[0]))
                 if key not in by_key:
                     by_key[key] = f"__{key[0]}_{len(by_key)}__"
@@ -358,14 +420,19 @@ def _across_rewrite(text: str, aliases: dict[str, tuple[str, str]]) -> tuple[str
 
 
 def across_form(text: Any) -> AcrossForm | None:
-    """The measure ``text`` as an :class:`AcrossForm` when it takes ``mean()`` or ``sd()`` over the trials and reads without
-    a problem; ``None`` otherwise."""
+    """The measure ``text`` as an :class:`AcrossForm` when it takes something over the trials (:func:`across_calls`) and
+    reads without a problem; ``None`` otherwise."""
     text = str(text if text is not None else "").strip()
-    if not across_calls(text) or problem(text) is not None:
+    if not (calls := across_calls(text)) or problem(text) is not None:
         return None
-    aliases: dict[str, tuple[str, str]] = {}
-    rewritten, aliases = _across_rewrite(text, aliases)
-    return AcrossForm(text=rewritten, aliases=aliases)
+    rewritten, aliases = _across_rewrite(text, {}, {c.func.id for c in calls})  # type: ignore[attr-defined]
+    name = {taken: alias for alias, taken in aliases.items()}
+    ratios: list[list[str]] = []
+    for group in _ratios(_expression(text)) if any(op == "sum" for op, _arg in aliases.values()) else []:
+        own = [name["sum", ast.unparse(c.args[0])] for c in group]
+        shared = [r for r in ratios if set(r) & set(own)]  # one total in two ratios is over the same trials in both
+        ratios = [r for r in ratios if r not in shared] + [list(dict.fromkeys(sum(shared, []) + own))]
+    return AcrossForm(text=rewritten, aliases=aliases, ratios=ratios)
 
 
 def read_names(measure: Any) -> list[str]:
@@ -672,6 +739,8 @@ def enforce(protocol: dict[str, Any] | None, *, fi_runs: bool = True,
     plan's ``expected_formula`` and finds the same (see :func:`formula_agrees`; ``fixed``: the settings a formula may use,
     default those of ``protocol``) is exact however few digits the plan typed, so it is never asked about its tolerance;
     ``precision_asks=False`` leaves the digits rule out altogether (after the plan was asked once)."""
+    from . import in_run as _in_run  # a late import: the copy of this file in code/fi_core has no such module beside it
+
     oracles = [dict(o) for o in _oracle.declared(protocol)]
     out = Enforced(oracles=oracles)
     if fi_runs:
@@ -697,13 +766,23 @@ def enforce(protocol: dict[str, Any] | None, *, fi_runs: bool = True,
         if measure and has_case and across_calls(measure):
             from . import mc_error as _mc  # a late import: core.mc_error imports this module
 
-            if _mc.per_trial_flag(oracle) is True:
+            # (in a study that compares values inside each run, a sum() may be over one run's numbers, one per value)
+            in_run = not any(c.func.id in ACROSS_TRIALS for c in across_calls(measure)) and _in_run.of_study(protocol)  # type: ignore[attr-defined]
+            if _mc.per_trial_flag(oracle) is True and not in_run:
                 out.requests.append(
                     f"The check {name!r} must hold in every single trial (`per_trial: true`), but its measure `{measure}` "
-                    "takes mean() or sd() over the trials, which one trial has no value for: either drop `per_trial` (the "
+                    "takes mean() or sd() or a ratio of totals over the trials, which one trial has no value for: either drop `per_trial` (the "
                     "check is then about the trials together) or write `measure` for one trial."
                 )
                 continue
+        if measure and has_case and problem(measure) is None and (total := growing_total(measure)) and not _in_run.of_study(protocol):
+            # (a study that compares values inside each run may return a number per value, whose sum is one run's)
+            out.requests.append(
+                f"The check {name!r} computes its number as `{measure}`: over the trials `{total}` grows with how many FI runs, "
+                "and in one trial it is that number itself. Write `mean(x)` of it, or divide it by another total "
+                "(`sum(x) / sum(y)`)."
+            )
+            continue
         if measure and has_case and problem(measure) is None and not names(measure, across=True):
             out.requests.append(
                 f"The check {name!r} computes its number as `{measure}`, which takes nothing the simulation returns, so "

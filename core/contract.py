@@ -9,7 +9,9 @@ reads.
 Roles of a result (:data:`ROLES`):
 
 * ``result``: a measured quantity the study reports.
-* ``reference``: a theory or reference curve computed alongside, to compare a result with.
+* ``reference``: a theory or reference curve computed alongside, to compare a result with. Never a result that carries a
+  ``reference.formula`` of its own: that field says what the number *should be*, so FI works the theory value out from the
+  formula itself, and the number the study returns is the one compared with it (:func:`own_formula`).
 * ``timing``: a time the study measures as a result. It is not used to judge whether a setting changed anything or
   whether a rerun gives the same numbers; FI's own measured time of every trial is shown beside it.
 * ``physical_bound``: a result that by its physics may sit exactly on the edge of its declared ``range`` (a value that
@@ -20,11 +22,11 @@ Roles of a result (:data:`ROLES`):
   check itself and the quantity is a size of disagreement, not a finding). Kept in the record, readable by the study's
   own derive functions, never reported and never checked.
 
-Where a plan gives no ``role``, :func:`from_design` sets one from the plan's structure alone: a result with a
-``reference.formula`` is a ``reference``; a result that is the ``measure`` (or ``metric``) of a check of a violation
-kind is a ``diagnostic`` (the quantity of a special case, a published value or a convergence rate is the result itself,
-measured on a small case, so it stays a ``result``); any other is a ``result``, said in ``gaps``. ``measured_by`` names
-every check that measures a result, whatever its kind. No word of an estimand or a label is read.
+Where a plan gives no ``role``, :func:`from_design` sets one from the plan's structure alone: a result that is the
+``measure`` (or ``metric``) of a check of a violation kind, and has no ``reference.formula``, is a ``diagnostic`` (the
+quantity of a special case, a published value or a convergence rate is the result itself, measured on a small case, so it
+stays a ``result``); any other is a ``result``, said in ``gaps``. ``measured_by`` names every check that measures a result,
+whatever its kind. No word of an estimand or a label is read.
 
 This is not :class:`core.protocol.ResearchProtocol`, which says what *kind* of quest this is (a simulation, a literature
 review); the contract says what one simulation study does.
@@ -147,7 +149,8 @@ class Derived(_Strict):
     formula: str | None = None
     role: Role = "result"
     kind: Literal["mean", "proportion"] = "mean"
-    label: str = ""
+    label: str = ""  # what it is, in a sentence, when FI declared it from the plan's answers
+    title: str = ""  # its name for a reader, from the same answer (:func:`title_of`)
     asked: bool = False  # the model's answer to FI's question after the plan (core/contract_parts.py): read by no check
     for_question: str | None = None  # the question of the topic the names step made this result for (core/contract_parts.py): read by no check
     # the plan's own row, when FI asked about its formula (core/contract_parts.py): read by no check; what the audit judged
@@ -373,13 +376,29 @@ def oracle_measures(protocol: Any) -> tuple[dict[str, list[str]], set[str]]:
     return by_id, violation
 
 
+def own_formula(metric: Any) -> str:
+    """The formula the plan compares a declared result with (its ``reference.formula``), or ``""``. It says what the number
+    should be (core/reference_values.py), never that the number is a theory value: of the 567 results with one that the
+    stored studies returned, 511 differ from it or between trials."""
+    ref = (metric.reference if isinstance(metric, Result) else metric.get("reference")) if metric else None
+    return str(ref.get("formula") or "").strip() if isinstance(ref, dict) else ""
+
+
 def structural_role(metric: dict[str, Any], violation_ids: set[str]) -> str | None:
-    """The role the plan's structure gives a declared result that writes none: ``reference`` for a reference formula,
-    ``diagnostic`` for the measure of a check of a violation kind; ``None`` when the structure says nothing."""
-    ref = metric.get("reference")
-    if isinstance(ref, dict) and str(ref.get("formula") or "").strip():
-        return "reference"
-    return "diagnostic" if str(metric.get("id")) in violation_ids else None
+    """The role the plan's structure gives a declared result: ``diagnostic`` for the measure of a check of a violation kind;
+    ``None`` when the structure says nothing. A reference formula says only what the number is compared with, and that it
+    is among the results so compared: the measure of such a check that has one is not called a diagnostic for the check."""
+    return "diagnostic" if str(metric.get("id")) in violation_ids and not own_formula(metric) else None
+
+
+def settled_role(metric: dict[str, Any], violation_ids: set[str]) -> str | None:
+    """The role a declared result has: the one written, else the structural one, else ``None``. ``reference`` written on a
+    result the plan compares with a formula is not read: an older FI wrote it because the formula was there, whatever the
+    number was, so it says nothing of the number."""
+    written = metric.get("role")
+    if written in ROLES and not (written == "reference" and own_formula(metric)):
+        return written
+    return structural_role(metric, violation_ids)
 
 
 def raw_roles(protocol: Any) -> dict[str, str]:
@@ -392,8 +411,7 @@ def raw_roles(protocol: Any) -> dict[str, str]:
     for m in metrics if isinstance(metrics, list) else []:
         if not isinstance(m, dict) or not m.get("id"):
             continue
-        written = m.get("role")
-        out.setdefault(str(m["id"]), written if written in ROLES else structural_role(m, violation) or "result")
+        out.setdefault(str(m["id"]), settled_role(m, violation) or "result")
     return out
 
 
@@ -534,10 +552,11 @@ def from_design(design: dict[str, Any] | None, *, fi_analysis: bool = False,
         if rid in {r.id for r in results}:
             gaps.append(f"result `{rid}` is declared more than once; only the first is kept")
             continue
-        structural = structural_role({**m, "id": rid}, violation_ids)
-        if not m.get("role") and structural is None:
+        said = m.get("role")  # a word that is no role is left as it is, so the entry is left out and named below
+        role = said if said and said not in ROLES else settled_role({**m, "id": rid}, violation_ids)
+        if not m.get("role") and role is None:
             no_role.append(rid)
-        if not m.get("role") and structural == "diagnostic":
+        if not m.get("role") and role == "diagnostic":
             gaps.append(f"result `{rid}` is the measure of the check {', '.join('`' + n + '`' for n in measures[rid])}, "
                         "so a non-finite value of it is disclosed, not stopped")
         depends = m.get("depends_on")
@@ -551,7 +570,7 @@ def from_design(design: dict[str, Any] | None, *, fi_analysis: bool = False,
         if given is not None and _ident(given) not in declared_ids | derived_ids:
             gaps.append(f"result `{rid}` is given `{given}`, which is not a declared result; that is left out")
             given = None
-        data = {"id": rid, "role": m.get("role") or structural or "result", "measured_by": tuple(measures.get(rid, ())),
+        data = {"id": rid, "role": role or "result", "measured_by": tuple(measures.get(rid, ())),
                 "kind": m.get("kind") or "mean",
                 "estimand": str(m.get("estimand") or ""), "observation": str(m.get("unit") or ""),
                 "unit": str(m.get("physical_unit") or ""), "label": str(m.get("label") or labels.get(rid, "")),
@@ -721,11 +740,16 @@ def _shape_of(m: dict[str, Any], protocol: dict[str, Any], gaps: list[str]) -> d
 
 def reference_ids(results: Any, derived: Any, shows: Any = None) -> list[str]:
     """What a figure may draw as a reference line: a reference quantity of the plan (a result or derived quantity of role
-    ``reference``), and, among the results it ``shows`` (all of them when ``None``), each whose plan gives a reference or a
-    known value."""
+    ``reference``), the formula the plan compares a result with (:func:`own_formula`: FI works it out at any setting, so it
+    may stand beside another result too), and, among the results it ``shows`` (all of them when ``None``), each whose plan
+    gives another reference or a known value."""
     shown = None if shows is None else set(shows)
-    out = [r.id for r in results if r.role == "reference"] + [d.id for d in derived if d.role == "reference"]
-    out += [r.id for r in results if (shown is None or r.id in shown) and r.role != "reference"
+
+    def anywhere(r: Any) -> bool:
+        return r.role == "reference" or bool(own_formula(r))
+
+    out = [r.id for r in results if anywhere(r)] + [d.id for d in derived if d.role == "reference"]
+    out += [r.id for r in results if (shown is None or r.id in shown) and not anywhere(r)
             and (isinstance(r.reference, dict) and r.reference or isinstance(r.known_value, dict) and r.known_value)]
     return list(dict.fromkeys(out))
 
@@ -1291,6 +1315,13 @@ def family_labels(protocol: Any) -> dict[str, list[str]]:
     rows = protocol.get("named_results") if isinstance(protocol, dict) else None
     return {str(n["id"]): [str(i) for i in n["of"]] for n in rows or []
             if isinstance(n, dict) and n.get("id") and n.get("answer") == "label" and isinstance(n.get("of"), list)}
+
+
+def title_of(name: str, row: dict[str, Any]) -> dict[str, str]:
+    """``{"title": ...}`` when the answer that declares the derived result ``name`` names it as a reader would
+    (:func:`check_title`), else ``{}``: the result is declared all the same."""
+    title = row.get("title")
+    return {"title": " ".join(title.split())} if not check_title(name, title) else {}
 
 
 def undeclared_names(design: Any, not_asked: list[str] | None = None) -> dict[str, str]:

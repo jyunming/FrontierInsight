@@ -54,7 +54,7 @@ def test_a_comparison_of_two_results_is_worded_with_their_labels() -> None:
     cells = [_cell({"g": g}, a=[1.0 * g, 1.1 * g], b=[2.0 * g, 2.2 * g]) for g in (1, 2, 3)]
     text = pv.resolve("comparison:a mean vs b mean @ g=each", pv.from_cells(cells, protocol)).text
     assert "the mean of Alpha score divided by the mean of Beta score" in text
-    assert "(lowest at Group = " in text
+    assert "(lowest at group = " in text
 
 
 # --- the tables of every setting ---------------------------------------------------------------------------------------
@@ -149,3 +149,14 @@ def test_two_names_with_one_label_keep_their_ids() -> None:
     assert rbs.plain_label({"labels": {"a": "Score", "b": "Other"}}, "a") == "Score"
     rec = pv.from_cells([_cell({"a": 1, "b": 1}, m=[1.0])], protocol)
     assert rec.label("a") == "a"
+
+
+def test_a_title_that_repeats_a_label_is_not_used_and_the_label_stays() -> None:
+    """A model may name a derived result as the plan names the measured one: the measured one keeps its name."""
+    from core.results_by_setting import plain_label
+
+    protocol = {"metrics": [{"id": "flow", "label": "Flow rate"}],
+                "derived": [{"id": "flow_limit", "title": "Flow rate"}, {"id": "head", "title": "Pump head"}, {"id": "lift", "title": "Lift"},
+                            {"id": "lift_2", "title": "lift"}]}
+    assert [plain_label(protocol, n) for n in ("flow", "flow_limit", "head", "lift", "lift_2")] == [
+        "Flow rate", "flow_limit", "Pump head", "lift", "lift_2"]

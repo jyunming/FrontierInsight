@@ -55,6 +55,7 @@ from . import optimise_search as _search
 from . import outside_run as _outside
 from . import reuse_key as _reuse
 from . import run_facts as _run_facts
+from . import search_workers as _workers
 from . import step_writes as _step_writes
 from . import trial_runner as _trials
 
@@ -726,22 +727,34 @@ async def _evaluate(executor: Any, python: Any, quest_root: Path, module: str, e
         lines = out.read_text(encoding="utf-8").splitlines() if out.is_file() else []
     except OSError:
         lines = []
-    reported: dict[int, dict[str, Any]] = {}
-    twice: set[int] = set()
+    rows = []
     for line in lines:
         try:
             row = json.loads(line)
         except ValueError:
             continue
-        if not isinstance(row, dict) or row.get("nonce") != nonce:
-            continue  # not written by the harness FI started for this design
+        if isinstance(row, dict) and row.get("nonce") == nonce:  # else not written by the harness FI started for this design
+            rows.append(row)
+    answer, load_error = answer_of(rows, trials, elapsed_s=elapsed, errors=errors, reads=reads,
+                                   returncode=f"exit code {getattr(result, 'returncode', '?')}")
+    return answer, stderr, load_error
+
+
+def answer_of(written: list[dict[str, Any]], trials: list[dict[str, Any]], *, elapsed_s: float, errors: Any = (),
+              reads: list[dict[str, Any]] | None = None, returncode: str = "") -> tuple[dict[str, Any], str]:
+    """``(answer for the search, load error)`` from the rows a harness wrote for one design (:func:`_evaluate`, and
+    core/search_workers.py, whose process goes on to the next design)."""
+    elapsed = elapsed_s
+    reported: dict[int, dict[str, Any]] = {}
+    twice: set[int] = set()
+    for row in written:
         if reads is not None and isinstance(row.get("trial"), int):
             seen = {k: row[k] for k in ("status", "read", "tested", "read_all", "unknown_reads") if k in row}
             if seen not in reads:  # one of each kind is enough (design_read_facts reads any and all of them)
                 reads.append(seen)
         if row.get("load_error"):
             why = f"the simulation could not be loaded ({row['load_error']})"
-            return {"failed": why, "elapsed_s": elapsed}, stderr, why
+            return {"failed": why, "elapsed_s": elapsed}, why
         if isinstance(row.get("trial"), int):
             if row["trial"] in reported:
                 twice.add(row["trial"])
@@ -750,20 +763,18 @@ async def _evaluate(executor: Any, python: Any, quest_root: Path, module: str, e
     for t in trials:
         row = reported.get(t["trial"])
         if row is None:
-            why = (f"the evaluation's process stopped (exit code {getattr(result, 'returncode', '?')}) before it "
-                   "reported")
+            why = f"the evaluation's process stopped ({returncode}) before it reported"
             # Stopped from outside (memory, a kill) as often as by the design: not an answer a resume may take again.
-            return {"failed": why, "elapsed_s": elapsed, "process": True}, stderr, ""
+            return {"failed": why, "elapsed_s": elapsed, "process": True}, ""
         if t["trial"] in twice:
-            return {"failed": "a run of this design was reported more than once", "elapsed_s": elapsed,
-                    "process": True}, stderr, ""
+            return {"failed": "a run of this design was reported more than once", "elapsed_s": elapsed, "process": True}, ""
         if row.get("status") != "ok" or row.get("seed") != t["seed"]:
             why = str(row.get("reason") or "the reported seed is not the one FI gave") if row.get("status") != "ok" \
                 else "the reported seed is not the one FI gave"
-            return {"failed": why, "elapsed_s": elapsed}, stderr, ""
+            return {"failed": why, "elapsed_s": elapsed}, ""
         rows.append(row)
     return {"values": _mean_values(rows, errors), "trials": [dict(r.get("values") or {}) for r in rows],
-            "elapsed_s": elapsed}, stderr, ""
+            "elapsed_s": elapsed}, ""
 
 
 async def search_entry_returns_objective(
@@ -855,11 +866,31 @@ def _leaves(value: Any, path: str = "") -> dict[str, float]:
 
 
 
+#: The share of a search's time FI may use to find out whether processes can be shared, when the sizing did not
+#: (core/search_workers.py ``measure``), and at its end to evaluate the last design of every shared process again.
+SHARED_CHECK_SHARE = 0.05
+
+
+def workers_sample(block: dict[str, Any]) -> list[dict[str, Any]]:
+    """The designs FI evaluates both ways before a search's designs share processes: the first of its fixed spread over the
+    declared ranges, the starting design among them, each at another alternative of the comparison (something kept for one
+    setting and used for another shows only between two settings), as the search calls them."""
+    try:
+        levels = _search.compared_levels(block) or [{}]
+        designs = _search.sizing_designs(block)[:_workers.COMPARED]
+        return [_search.cell_of(_search.level_block(block, level) if level else block, design)
+                for design, level in zip(designs, (levels[k * len(levels) // len(designs)] for k in range(len(designs))))]
+    except (KeyError, TypeError, ValueError, IndexError):
+        return []
+
+
 class LevelClock:
     """The time each alternative of a comparison may search (core/optimise_search.py ``compare``): the alternatives run
     one after another, and each is given an even share of the time left when it starts, so the first one never takes the
     whole limit and leaves the others none. Time an alternative does not use (it ended on its budget, or was found the
-    same as the first) goes to the ones after it. Without a compared condition the one search has the whole limit."""
+    same as the first) goes to the ones after it. Work done once for every alternative (the coarse scan, the check of the
+    shared processes) is in nobody's share (:meth:`after_shared_work`), though it runs while the first one is asked for.
+    Without a compared condition the one search has the whole limit."""
 
     def __init__(self, deadline: float, levels: int) -> None:
         self.deadline, self.levels = deadline, max(1, int(levels))
@@ -885,6 +916,13 @@ class LevelClock:
             end = self.pending
         return min(self.deadline, end)
 
+    def after_shared_work(self, now: float | None = None) -> None:
+        """Give the alternative being searched its even share anew, of the time left now: what ran since its share was
+        opened was for every alternative."""
+        if self.current in self.ends:
+            now = time.monotonic() if now is None else now
+            self.ends[self.current] = now + max(0.0, self.deadline - now) / max(1, self.levels - len(self.ends) + 1)
+
     def _share(self, now: float) -> float:
         return now + max(0.0, self.deadline - now) / max(1, self.levels - len(self.ends))
 
@@ -908,7 +946,8 @@ class EvaluationPool:
                  base_seed: int, deadline: float, env: dict[str, str] | None, thresholds: dict[str, Any] | None,
                  seed_key: str = "", on_done: Any = None, log: Any = None, gate: Any = None,
                  in_each_run: dict[str, list[Any]] | None = None, reads: list[dict[str, Any]] | None = None,
-                 errors: Any = ()):
+                 errors: Any = (), workers: Any = None):
+        self.workers = workers  # processes that stay open (core/search_workers.py), instead of one for each design
         self.executor, self.python, self.quest_root = executor, python, quest_root
         self.errors = tuple(errors or ())  # the names whose mean over the runs is the error of a mean (``_evaluate``)
         self.in_each_run = in_each_run
@@ -935,6 +974,16 @@ class EvaluationPool:
         self.tasks[task] = ident
 
     async def _one(self, ident: Any, name: str, cell: dict[str, Any]) -> tuple[dict[str, Any], str, str]:
+        if self.workers is not None:
+            left = self.deadline - time.monotonic()
+            try:
+                shared = (await self.workers.evaluate(cell, left_s=left, seed_key=self.seed_key, name=name) if left > 0
+                          else ({"stop": "time"}, "", ""))
+            except Exception as exc:  # noqa: BLE001 -- as below: one design's trouble is its answer
+                shared = {"failed": f"FI could not run this design ({type(exc).__name__}: {exc})"[:300]}, "", ""
+            if self.on_done is not None:
+                self.on_done(ident, shared[0], shared[2])
+            return shared
         async with self.gate.slot():
             left = self.deadline - time.monotonic()
             if left <= 0:
@@ -1002,7 +1051,7 @@ async def evaluate_many(executor: Any, python: Any, quest_root: Path, module: st
                         gate: Any = None,
                         in_each_run: dict[str, list[Any]] | None = None,
                         reads: list[dict[str, Any]] | None = None,
-                        errors: Any = ()) -> list[tuple[dict[str, Any], str, str]]:
+                        errors: Any = (), workers: Any = None) -> list[tuple[dict[str, Any], str, str]]:
     """Designs that do not depend on each other's answers, up to ``at_once`` at the same time, each in a process of its
     own exactly as :func:`_evaluate` runs one (the same seeds, so the answers are those of one after another):
     ``[(answer, stderr, load error)]`` in the order of ``cells``. A design not started before ``deadline`` is answered
@@ -1012,17 +1061,18 @@ async def evaluate_many(executor: Any, python: Any, quest_root: Path, module: st
         out = []
         for cell in cells:
             left = deadline - time.monotonic()
-            got = (await _evaluate(executor, python, quest_root, module, entry, cell, runs=runs, base_seed=base_seed,
+            got = (({"stop": "time"}, "", "") if left <= 0 else
+                   await workers.evaluate(cell, left_s=left, seed_key=seed_key) if workers is not None else
+                   await _evaluate(executor, python, quest_root, module, entry, cell, runs=runs, base_seed=base_seed,
                                    timeout_s=left, env=env, thresholds=thresholds, seed_key=seed_key,
-                                   in_each_run=in_each_run, reads=reads, errors=errors)
-                   if left > 0 else ({"stop": "time"}, "", ""))
+                                   in_each_run=in_each_run, reads=reads, errors=errors))
             if on_done is not None:
                 on_done(len(out), got[0], got[2])
             out.append(got)
         return out
     pool = EvaluationPool(executor, python, quest_root, module, entry, at_once=at_once, runs=runs, base_seed=base_seed,
                           deadline=deadline, env=env, thresholds=thresholds, seed_key=seed_key, on_done=on_done, log=log,
-                          gate=gate, in_each_run=in_each_run, reads=reads, errors=errors)
+                          gate=gate, in_each_run=in_each_run, reads=reads, errors=errors, workers=workers)
     for k, cell in enumerate(cells):
         pool.submit(k, cell)
     answers: dict[int, tuple[dict[str, Any], str, str]] = {}
@@ -1031,26 +1081,31 @@ async def evaluate_many(executor: Any, python: Any, quest_root: Path, module: st
     return [answers[k] for k in range(len(cells))]
 
 
-def _read_journal(path: Path, key: str, space: Any) -> tuple[dict[str, dict[str, Any]], float]:
-    """The answers a stopped search of ``key`` had (keyed as the replay is) and the seconds its evaluations took. A
+def _read_journal(path: Path, key: str, space: Any) -> tuple[dict[str, dict[str, Any]], float, list[Any]]:
+    """The answers a stopped search of ``key`` had (keyed as the replay is), the seconds its evaluations took, and the last
+    designs of its shared processes that were still to be evaluated again (:func:`core.search_workers.unchecked`). A
     journal of another key (other code, plan or seed) is not this search's: nothing is taken from it."""
     try:
         lines = path.read_text(encoding="utf-8").splitlines()
     except OSError:
-        return {}, 0.0
+        return {}, 0.0, []
     try:
         head = json.loads(lines[0]) if lines else None
     except ValueError:
         head = None
     if not isinstance(head, dict) or head.get("key") != key:
-        return {}, 0.0
+        return {}, 0.0, []
     answers: dict[str, dict[str, Any]] = {}
     seconds = 0.0
+    shared: list[Any] = []
     for line in lines[1:]:
         try:
             row = json.loads(line)
         except ValueError:
             continue  # the line being written when the search stopped
+        if isinstance(row, dict) and "process" in row:
+            shared.append(row)
+            continue
         if not (isinstance(row, dict) and isinstance(row.get("design"), dict) and isinstance(row.get("reply"), dict)):
             continue
         try:
@@ -1060,7 +1115,7 @@ def _read_journal(path: Path, key: str, space: Any) -> tuple[dict[str, dict[str,
         answers[at] = row["reply"]
         if isinstance(row["reply"].get("elapsed_s"), (int, float)):
             seconds += float(row["reply"]["elapsed_s"])
-    return answers, seconds
+    return answers, seconds, _workers.unchecked(shared)
 
 
 def _replay_key(space: Any, design: dict[str, Any], level: dict[str, Any] | None) -> str:
@@ -1168,10 +1223,13 @@ def same_answer(old: dict[str, Any], new: dict[str, Any], names: Any = ()) -> st
 
 
 def _journal(path: Path, design: dict[str, Any], reply: dict[str, Any], level: dict[str, Any] | None = None) -> None:
+    _journal_row(path, {"design": design, "reply": reply, **({"level": level} if level else {})})
+
+
+def _journal_row(path: Path, row: dict[str, Any]) -> None:
     try:
         with path.open("a", encoding="utf-8") as fh:
-            fh.write(json.dumps({"design": design, "reply": reply, **({"level": level} if level else {})},
-                                default=str) + "\n")
+            fh.write(json.dumps(row, default=str) + "\n")
     except OSError:
         pass  # the journal only saves time on a resume; the search goes on without it
 
@@ -1651,7 +1709,11 @@ async def run_search(executor: Any, python: Any, quest_root: Path, module: str, 
     # A search of this same key stopped before its end: the evaluations it had answered are taken from its journal.
     # The search is the same from the same seed, so it asks for them again in the same order and goes on from there.
     journal = quest_root / JOURNAL
-    journaled, before_s = _read_journal(journal, key, _search.Space(block["design_variables"]))
+    journaled, before_s, to_check = _read_journal(journal, key, _search.Space(block["design_variables"]))
+    sharing_key = _workers.key_of(block, simulate, thresholds)
+    sharing = _workers.found(quest_root, sharing_key) or {}
+    if to_check and not (sharing.get("ok") and _workers.can_share(executor, _workers.SHARE_FROM)):
+        journaled, before_s = {}, 0.0  # processes that may not be shared any more cannot be checked either
     if journaled:
         replay.update(journaled)
         try:
@@ -1667,6 +1729,7 @@ async def run_search(executor: Any, python: Any, quest_root: Path, module: str, 
             log.info("[optimise] continuing the search that stopped before its end: %d evaluation(s) it had done are "
                      "taken from FI's record of them, not run again", len(journaled))
     else:
+        to_check = []
         journal.parent.mkdir(parents=True, exist_ok=True)
         journal.write_text(json.dumps({"key": key}) + "\n", encoding="utf-8")
     started = time.monotonic()
@@ -1819,9 +1882,45 @@ async def run_search(executor: Any, python: Any, quest_root: Path, module: str, 
             last_note = time.monotonic()
             log.info("[optimise] still searching: %d evaluation(s) so far (%d at the same time)", evaluated, at_once)
 
+    def open_processes_for(known: dict[str, Any]) -> Any:
+        return _workers.SearchWorkers(
+            executor, python, quest_root, module, entry, at_once=at_once, runs=runs, base_seed=int(base_seed), env=env,
+            thresholds=thresholds, gate=gate, in_each_run=_search.in_each_run(block) or None, reads=search_reads,
+            errors=keep, unsteady=known.get("unsteady") or (), limit_s=timeout_s + 600.0, log=log,
+            keep=lambda row: _journal_row(journal, row), to_check=to_check)
+
+    # The processes that stay open for this search's designs (core/search_workers.py). A search that goes on after a stop and
+    # took results of such processes opens them at once: their last designs are evaluated again whatever is still to search.
+    workers: Any = open_processes_for(sharing) if to_check else None
+    asked_to_share = workers is not None
+
+    async def shared_processes() -> Any:
+        """Those processes, made at the first design the search asks for (after its coarse scan), or ``None``: each design
+        in a process of its own."""
+        nonlocal workers, asked_to_share
+        if asked_to_share:
+            return workers
+        asked_to_share = True
+        try:
+            planned_n = int(_plan.evaluations(block)[0] or 0)
+        except (KeyError, TypeError, ValueError):
+            planned_n = 0
+        if not _workers.can_share(executor, planned_n):
+            return None
+        known = sharing or await _workers.measure(
+            executor, python, quest_root, module, entry, workers_sample(block), key=sharing_key,
+            objective=str(block["objective"]["quantity"]), at_once=1, runs=runs, base_seed=int(base_seed), env=env,
+            thresholds=thresholds, in_each_run=_search.in_each_run(block) or None, errors=keep,
+            budget_s=max(0.0, deadline - time.monotonic()) * SHARED_CHECK_SHARE, log=log)
+        if not sharing:
+            clock.after_shared_work()
+        if known.get("ok"):
+            workers = open_processes_for(known)
+        return workers
+
     try:
         request = next(gen)
-        while True:
+        while workers is None or not workers.wrong:
             if pool is not None and pool.running and request["kind"] != "evaluate_stream":
                 # designs asked for before a stop (or by a start that is over): not needed now, and never taken for the
                 # same design of the next alternative
@@ -1832,6 +1931,8 @@ async def run_search(executor: Any, python: Any, quest_root: Path, module: str, 
                 reply = await scan(request["grid"], request.get("block"), request.get("level"),  # type: ignore[assignment]
                                    bool(request.get("pool")))
                 scan_rows = scan_rows or list(reply)
+                if request.get("pool"):  # the scan of every alternative, asked for while the first one is searched
+                    clock.after_shared_work()
             elif request["kind"] == "evaluate_many":
                 # Designs the method chose before reading any of their answers: up to ``at_once`` at the same time.
                 asked = request["requests"]
@@ -1858,12 +1959,13 @@ async def run_search(executor: Any, python: Any, quest_root: Path, module: str, 
                         log.info("[optimise] still searching: %d evaluation(s) so far (%d at the same time)", evaluated,
                                  at_once)
 
+                open_processes = await shared_processes()  # before the share is read: checking them is in nobody's
                 got = await evaluate_many(executor, python, quest_root, module, entry, [asked[k]["cell"] for k in fresh],
                                           at_once=at_once, runs=runs, base_seed=int(base_seed),
                                           deadline=clock.until(request.get("level"), probe=_probe(asked)),
                                           env=env, thresholds=thresholds, on_done=finished, log=log, gate=gate,
                                           in_each_run=_search.in_each_run(block) or None, reads=search_reads,
-                                          errors=keep)
+                                          errors=keep, workers=open_processes)
                 for k, (answer, err, loaded) in zip(fresh, got):
                     if err:
                         stderr_parts.append(err)
@@ -1883,7 +1985,7 @@ async def run_search(executor: Any, python: Any, quest_root: Path, module: str, 
                                           base_seed=int(base_seed), deadline=deadline, env=env, thresholds=thresholds,
                                           on_done=finished_streamed, log=log, gate=gate,
                                           in_each_run=_search.in_each_run(block) or None, reads=search_reads,
-                                          errors=keep)
+                                          errors=keep, workers=await shared_processes())
                 pool.deadline = clock.until(request.get("level"), probe=_probe(request["requests"]))
                 ready: list[Any] = []
                 for one in request["requests"]:
@@ -1921,11 +2023,15 @@ async def run_search(executor: Any, python: Any, quest_root: Path, module: str, 
                 elif left <= 0:
                     reply = {"stop": "time"}
                 else:
-                    reply, err, load_error = await _evaluate(
-                        executor, python, quest_root, module, entry, request["cell"], runs=runs,
-                        base_seed=int(base_seed), timeout_s=left, env=env, thresholds=thresholds,
-                        in_each_run=_search.in_each_run(block) or None, reads=search_reads, errors=keep,
-                    )
+                    # (a design asked again to see what varies runs as the first time did: in a process of its own)
+                    open_processes = await shared_processes() if not again else None
+                    left = clock.until(request.get("level"), probe=_probe([request])) - time.monotonic()
+                    reply, err, load_error = ({"stop": "time"}, "", "") if left <= 0 else await (
+                        open_processes.evaluate(request["cell"], left_s=left) if open_processes is not None else
+                        workers.alone(request["cell"], left) if workers is not None else _evaluate(
+                            executor, python, quest_root, module, entry, request["cell"], runs=runs,
+                            base_seed=int(base_seed), timeout_s=left, env=env, thresholds=thresholds,
+                            in_each_run=_search.in_each_run(block) or None, reads=search_reads, errors=keep))
                     if err:
                         stderr_parts.append(err)
                     if (("values" in reply or "failed" in reply) and not load_error and not reply.get("process")
@@ -1953,6 +2059,22 @@ async def run_search(executor: Any, python: Any, quest_root: Path, module: str, 
     finally:
         if pool is not None:
             await pool.close(discard=True)
+        if workers is not None:
+            start_s = workers.start_cost_s or float(sharing.get("start_s") or 0.0)
+            await workers.close(check_s=max(30.0, min(4.0 * start_s, timeout_s * SHARED_CHECK_SHARE)))
+    if workers is not None and workers.wrong:
+        # What a process kept from one design changed another's result, so none of these results is used: the search is made
+        # again in the time it has left, with a process for each design.
+        if log is not None:
+            log.warning("[optimise] the search starts again with a process for each design, as %s after others in its "
+                        "process", workers.wrong)
+        _workers.forbid(quest_root, sharing_key, workers.wrong)
+        journal.unlink(missing_ok=True)
+        return await run_search(
+            executor, python, quest_root, module, protocol, base_seed=base_seed,
+            timeout_s=max(1, int(deadline - time.monotonic())), env=env, log=log, frozen=frozen, at_once=at_once,
+            stop_flat=stop_flat, stop_stepped=stop_stepped, stop_unchanged=stop_unchanged, run_id=run_id, design=design,
+            most=most, each=each, stop_unread=stop_unread)
     outcome = done_outcome or {}
     elapsed = time.monotonic() - started + before_s + check_s
     planned = _plan.budget(block)
@@ -1969,6 +2091,8 @@ async def run_search(executor: Any, python: Any, quest_root: Path, module: str, 
         "runs_per_evaluation": runs,
         "entry": entry,
         **({"run_id": run_id} if run_id else {}),
+        **({"processes": {"designs": workers.evaluated, "why_ended": workers.stopped,
+                          "last_designs_not_run_again": workers.not_checked}} if workers is not None else {}),
     }
     if outcome.get("stopped_because") == "time":
         extra["time"]["limit_seconds"] = int(timeout_s)
@@ -1985,6 +2109,11 @@ async def run_search(executor: Any, python: Any, quest_root: Path, module: str, 
                                  extra=extra, entry=entry, exact=_search.objective_exact(protocol), errors=keep)
     if warnings:
         record["simulation_may_search_itself"] = warnings
+    if workers is not None and workers.not_checked:
+        record["notes"] = [*(record.get("notes") or []), (
+            f"FI ran many designs one after another in the same process and evaluated the last one of each process again on its "
+            f"own, to see that nothing carried over between designs; for {workers.not_checked} process(es) that second "
+            "evaluation gave no answer, so this is not shown for their designs")]
     record.update({k: v for k, v in scan_carried.items() if k not in record})
     if scan_note:
         record["scan_settings_without_effect"] = scan_note[-1]
@@ -2915,13 +3044,14 @@ class OptimisationRunner:
         except OSError:
             self._rounds = None
         self._rounds_read = True
+        most, each = self.searches_that_fit, self.evaluations_each
+
         async def search(limit_s: int) -> SearchRun:
             return await run_search(self.executor, cmd[0], self.quest_root,
                                     self.simulate.relative_to(self.quest_root).as_posix(), protocol,
                                     timeout_s=limit_s, env=env, log=self.log,
                                     frozen=self._is_frozen(), at_once=self.at_once, run_id=self.run_id,
-                                    design=self._design_now(), most=self.searches_that_fit,
-                                    each=self.evaluations_each, **self._search_key_args(env))
+                                    design=self._design_now(), most=most, each=each, **self._search_key_args(env))
 
         # The check never keeps more than half the run's limit, the rule the sizing follows (core/cost_model.py): a reserve
         # sized against an earlier, longer limit (FI's timing or a speed-up attempt ran in between and spent some of it)
@@ -2937,8 +3067,23 @@ class OptimisationRunner:
                 returncode=1, stdout="", duration_s=time.monotonic() - started, timed_out=True,
                 stderr=f"The run's time limit (execution.timeout_s = {timeout_s} s) leaves nothing for the search once the time "
                        "for FI's check of the best design is kept: the search was not started.")
+        # The designs the sources report as better, computed beside the baseline (core/better_cases.py): the search gives up
+        # the time of this test of it. A frozen study's search is not run again, and neither is its test.
+        from . import better_cases as _better
+
+        known = None if self._is_frozen() else _better.Test(
+            self.executor, cmd[0], self.quest_root, self.simulate.relative_to(self.quest_root).as_posix(), protocol,
+            base_seed=base, env=env, log=self.log, at_once=self.at_once)
+        held = await known.before(search_s) if known is not None else 0
+        searching = time.monotonic()
+        if held and most and each:
+            block = _plan.normalize(block_of(protocol))[0] or {}
+            fits = int(most * each * (search_s - held) / search_s)
+            most = max(1, min(most, fits // _search.least_with_references(block)))
+            each = fits // most
+        search_s = max(1, search_s - held)
         run = await search(search_s)
-        run = await self._continue_while_improving(run, search, protocol, started, search_s)
+        run = await self._continue_while_improving(run, search, protocol, searching, search_s)
         self.last = run
         # The coarse scan's settings that changed no result (core/flat_output.py), kept in the search's record so a
         # search used again says it too.
@@ -3012,6 +3157,8 @@ class OptimisationRunner:
                                  source=sim_text, expected=_degenerate.expected_constants(protocol, self._design_now()))
         if flat is not None:
             return self._flat_result(flat, run, started)
+        if known is not None:
+            await known.after(run.record, run.rows)
         # FI checks the best design at finer settings (core/optimum_check.py), within the same time limit as the search. A check that
         # fails is the study's result, reported and carried on with; one that cannot run is recorded as not finished.
         # The check shares the one time limit with the search (``execution.timeout_s`` bounds the whole call): it gets what the

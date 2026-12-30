@@ -16,11 +16,12 @@ from typing import Any
 
 from string import Template
 
-from core import asked_points, commission, design_parts, known_values, oracle_review, plan
+from core import asked_points, commission, design_parts, known_values, oracle_check, oracle_review, plan
 from core import paper_facts as pf
 from core.config import Config, ExecutionConfig, KnowledgeConfig, OutputConfig, ProviderConfig
 from core.engine import Engine
 from core.engine_ideas import IdeasStageMixin
+from tests.test_design_critique_record import DRAFT, _engine as _critique_engine
 
 SLOPE = {"name": "log slope is minus the rate", "case": "a cup at 90 C in a 20 C room, rate 0.05 per minute",
          "cases": ["rate 0.01 per minute", "rate 0.20 per minute"], "expected": -0.05, "tolerance": 1e-6,
@@ -164,6 +165,40 @@ def test_a_rewrite_of_the_checks_cannot_drop_an_ordered_one() -> None:
                                                            "tolerance": 50.0}], data)
     assert nothing == [] and renamed[0]["expected"] == 20.0 and renamed[0]["tolerance"] == 0.001
     assert renamed[0]["measure"] == "last", "the plan may still change what a check measures"
+
+
+def test_the_audit_of_the_plan_cannot_take_an_ordered_check_away_by_its_name(tmp_path: Path) -> None:
+    """The plan's own audit wrote an ordered check again under a name of its own; FI, which finds an order by its name, then
+    added it back with no measure, so no run could judge it (19 checks in 13 stored audits). The check the plan had stays,
+    the audit's other changes are made, and what was not made is said."""
+    floor = {"name": "the cup is above the room", "case": "the same cup", "value": 21.0, "tolerance": 0.001, "bound": "at_least",
+             "source": {"file": "handbook.pdf"}, "passage": "above 21", "why": "it only cools towards the room"}
+    data = commission_with(ROOM, known_values=[floor], no_known_values=False)
+    eng = _critique_engine(tmp_path, [])
+    eng._commissioned, eng._commission_data = (lambda: True), (lambda: data)  # type: ignore[method-assign]
+    mine = [{"name": ROOM["name"], "measure": "final", "case": {"hours": 20}, "expected": 20.0, "tolerance": 0.001},
+            {"name": floor["name"], "measure": "final", "case": {"hours": 20}, "expected": 21.0, "tolerance": 0.001},
+            {"name": "energy is kept", "measure": "drift", "case": {"hours": 1}, "expected": 0, "tolerance": 1e-9}]
+    before = {**DRAFT, "protocol": {"runs_per_setting": 300, "oracles": mine}}
+
+    renamed = {**mine[1], "name": "final is not below the room", "measure": "max(0, 21.0 - final)", "expected": 0}
+    edited = {**mine[0], "case": {"hours": 30}}
+    after = {**DRAFT, "protocol": {"runs_per_setting": 300, "oracles": [edited, renamed]}}
+    design, notes = eng._hold_audit_repairs_to_the_schema(copy.deepcopy(before), copy.deepcopy(after))
+    got = {o["name"]: o for o in design["protocol"]["oracles"]}
+    assert list(got) == [ROOM["name"], renamed["name"], floor["name"]], "a check of the plan's own may still be left out"
+    assert got[floor["name"]] == mine[1] and got[ROOM["name"]] == edited, "a change inside a named check is the audit's"
+    (note,) = [n for n in notes if n["key"] == "protocol.oracles"]
+    assert floor["name"] in note["reason"] and note["applied"] and not note.get("part"), "said, and not asked about again"
+    assert eng._audit_reasons(notes)["protocol.oracles"].startswith("its other changes of the checks were made")
+    filled = known_values.fill_checks(design, data, {})["protocol"]["oracles"]
+    assert not oracle_check.unjudgeable([o for o in filled if o["name"] == floor["name"]])
+
+    # known negatives: nothing ordered is missing, and a study nobody ordered checks of
+    kept_name = {**DRAFT, "protocol": {"runs_per_setting": 300, "oracles": [edited, mine[1]]}}
+    assert eng._hold_audit_repairs_to_the_schema(copy.deepcopy(before), copy.deepcopy(kept_name)) == (kept_name, [])
+    eng._commissioned = lambda: False  # type: ignore[method-assign]
+    assert eng._hold_audit_repairs_to_the_schema(copy.deepcopy(before), copy.deepcopy(after)) == (after, [])
 
 
 def test_a_failed_ordered_check_is_a_commissioned_value_not_the_plans_own() -> None:

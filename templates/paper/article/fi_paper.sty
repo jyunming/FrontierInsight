@@ -25,13 +25,6 @@
 \captionsetup[table]{position=top}
 \captionsetup[figure]{position=bottom}
 
-% The abstract is as wide as the text and in its size (the article class sets it narrower and smaller).
-\renewenvironment{abstract}%
-  {\par\begin{center}\bfseries\abstractname\end{center}\noindent\ignorespaces}%
-  {\par\medskip}
-% So is a note set apart from the text (the note under the keywords that says how far a result goes).
-\renewenvironment{quote}{\par\medskip\noindent\ignorespaces}{\par\medskip}
-
 % Sections, subsections and subsubsections are numbered once (generation/_headings.py takes
 % the writer's own numbers off at those levels); deeper levels keep the writer's number.
 \setcounter{secnumdepth}{3}

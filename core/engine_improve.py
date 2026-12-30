@@ -18,6 +18,7 @@ from .engine_base import (  # noqa: F401
 )
 from . import commission as _commission
 from . import known_values as _known_values
+from . import metric_spec as _metric_spec
 
 
 class ImproveStageMixin:
@@ -248,7 +249,7 @@ class ImproveStageMixin:
                     timeout_s=self.config.execution.timeout_s, env=env, thresholds=thresholds,
                     paired=_mc_error.paired(protocol, self.quest_root),
                     in_each_run=_in_run.of_study(protocol), log=self._log,
-                    at_once=self._settings_at_once(),
+                    at_once=self._settings_at_once(), subset=_metric_spec.subset_means(protocol),
                 )
                 series = _improve.series_of(run, trial_names)
                 if run.ok_trials == 0:
@@ -608,12 +609,14 @@ class ImproveStageMixin:
         return record if isinstance(record, dict) else None
 
     async def _rejudge_oracles_on_delivered_run(self, state: QuestState, seed_path: Path) -> list[str]:
-        """After the main run: each known-answer check the gate's short side run could not decide for lack of time is judged
-        again on the delivered run's own trials (``raw/trials.json``), when its case is a setting of that run and the code
-        is the code that measured it (core/oracle_check.py::rejudge_on_delivered). The names judged again; the record is
-        rewritten when one is, or when one is still not decided on those trials (its words then name them)."""
+        """After the main run: each known-answer check whose case is a setting of that run is judged on the run's own trials
+        (``raw/trials.json``), whatever the gate's short side run said of it (core/oracle_check.py::rejudge_on_delivered; one
+        that side run could not decide for lack of time only when the code is the code that measured it). A check met before
+        the run and clearly not met on the study's own trials is recorded as not met, before the analysis and the paper read
+        the record; nothing is stopped or run again. The names whose verdict changed; the record is rewritten when one did,
+        when one is still not decided on those trials (its words then name them), or when they leave one open."""
         record = self._oracle_record_read()
-        if not record or record.get("status") != _accepted.WENT_ON:
+        if not record:
             return []
         protocol = self._protocol_block(state)
         if not protocol:
@@ -628,8 +631,10 @@ class ImproveStageMixin:
 
         trials = await asyncio.to_thread(read)
         design = _plan.load_design(self.quest_root)[0]
-        new, names, reworded = _oracle.rejudge_on_delivered(record, trials, protocol, self._measuring_code_version(seed_path),
-                                                            design if isinstance(design, dict) else None)
+        # In a thread: the error of a measure over all the trials together takes seconds on a long run's trials.
+        new, names, reworded = await asyncio.to_thread(
+            _oracle.rejudge_on_delivered, record, trials, protocol, self._measuring_code_version(seed_path),
+            design if isinstance(design, dict) else None)
         if new is None:
             return []
         self._oracle_record(new)
@@ -638,6 +643,14 @@ class ImproveStageMixin:
             self._oracle_set_aside.pop(n, None)
         if names:
             self._log.info("[oracle] judged again on the delivered run's own trials: %s", ", ".join(names))
+        missed = {str(j["name"]) for j in _oracle.last_judged(new) if _oracle.missed_on_main_run(j)} & set(names)
+        for e in new.get("went_on") or []:
+            if str(e.get("name")) in missed:
+                self._log.warning("[oracle] %s", _accepted.gap(e))
+        if missed:
+            self._say_once(f"[FI] The study's own trials do not reproduce the known value of {', '.join(map(repr, sorted(missed)))}, "
+                           "which the shorter check before the run had met; the paper says so. Nothing to do (details: "
+                           "needs/ORACLE_CHECK.json).")
         aside = new.get("set_aside") if isinstance(new.get("set_aside"), dict) else {}
         for n in reworded:  # still not decided: it stays set aside, and its reason now names the delivered trials
             if n in self._oracle_set_aside and n in aside:

@@ -1320,6 +1320,16 @@ async def _post_ollama_streamed(http: Any, url: str, body: dict[str, Any], heade
     first_any: float | None = None
     first_thinking: float | None = None
     first_content: float | None = None
+    lines_read = lines_empty = 0  # lines of the stream, and those of them with no thinking and no answer
+    last_line = last_said = 0.0  # when the last line came, and the last one that carried something (seconds, as above)
+
+    def _so_far() -> str:
+        """What had arrived when a limit ended the call: a model that was still thinking, a server that only kept the
+        connection open and one that went silent need different remedies, and the time alone does not tell them apart."""
+        return (f"; until then {sum(map(len, thinking))} thinking chars and {sum(map(len, content))} answer chars had come in "
+                f"{lines_read} lines ({lines_empty} of them empty), the last line {last_line:.0f} s and the last text "
+                f"{last_said:.0f} s after the call began")
+
     tail, unchecked = "", 0  # the end of the reasoning so far, and how much of it has arrived since the last look
     try:
         async with asyncio.timeout(total):
@@ -1340,8 +1350,7 @@ async def _post_ollama_streamed(http: Any, url: str, body: dict[str, Any], heade
                     except TimeoutError:
                         if not per_line.expired():
                             raise  # the whole-call budget, handled below
-                        raise httpx.ReadTimeout(
-                            f"the model's stream sent nothing for {wait:g} s (its read timeout)") from None
+                        raise httpx.ReadTimeout("") from None
                     line = raw.strip()
                     if not line:
                         continue
@@ -1358,6 +1367,11 @@ async def _post_ollama_streamed(http: Any, url: str, body: dict[str, Any], heade
                     message = chunk.get("message") if isinstance(chunk.get("message"), dict) else {}
                     now = time.monotonic() - started
                     first_any = now if first_any is None else first_any
+                    lines_read, last_line = lines_read + 1, now
+                    if message.get("content") or message.get("thinking"):
+                        last_said = now
+                    elif not chunk.get("done"):
+                        lines_empty += 1
                     if isinstance(message.get("content"), str) and message["content"]:
                         content.append(message["content"])
                         first_content = now if first_content is None else first_content
@@ -1377,9 +1391,11 @@ async def _post_ollama_streamed(http: Any, url: str, body: dict[str, Any], heade
                     if chunk.get("done"):
                         last, done = chunk, True
                         break
+    except httpx.ReadTimeout:  # this limit, or the HTTP client's own of the same length: either may see the silence first
+        raise httpx.ReadTimeout(f"the model's stream sent nothing for {wait:g} s (its read timeout){_so_far()}") from None
     except TimeoutError:
         raise httpx.ReadTimeout(
-            f"the model's stream did not finish its answer within {total:g} s ({_STREAM_TOTAL_FACTOR} times the step's {timeout:g} s limit)") from None
+            f"the model's stream did not finish its answer within {total:g} s ({_STREAM_TOTAL_FACTOR} times the step's {timeout:g} s limit){_so_far()}") from None
     if not done:
         raise httpx.RemoteProtocolError("the model's stream ended before its answer did (no done message)")
     end = time.monotonic() - started

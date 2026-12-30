@@ -424,3 +424,263 @@ def test_a_check_at_several_settings_is_judged_on_all_of_them() -> None:
     assert names == ["hit_at_ten"] and j["passed_by_engine"] is False and j["settings"]["at"] == {"size": 40}
     assert j["settings"]["met"] == 2 and "the farthest of 3 settings, at size=40" in new["went_on"][0]["mc_words"]
     assert again(_trials(10, 20)) == (None, [], [])  # the delivered run does not hold one of them
+
+
+# ---- a check the gate had decided is judged on the main run's own trials too --------------------------------------------
+
+def _decided(oracle: dict[str, Any], value: float, *, trials: int = N_GATE, passed: bool = True, se: float = 0.005,
+             **changes: Any) -> dict[str, Any]:
+    """One check as the gate judged it, met or not met, on ``trials`` trials of its own."""
+    expected, limit, _ = oc.limit_of(oracle)
+    stat = {"trials": trials, "se": se, "on": "means", "varies": True, "across": True}
+    return {"name": oracle["name"], "value": value, "expected": expected, "tolerance": oracle["tolerance"], "mode": "absolute",
+            "limit": limit, "passed_by_engine": passed, "script_said": None, "measured_by": "engine",
+            "mc": mc.record(stat, read_as="mean", verdict="pass" if passed else "fail", why="", failed=0, started=trials),
+            **changes}
+
+
+def _passed_record(*judged: dict[str, Any]) -> dict[str, Any]:
+    from core import oracle_triage
+
+    names = {o["name"]: o for o in PROTOCOL["oracles"]}
+    return {"status": "ok", "judged_by": "engine", "problems": [], "attempts": [{
+        "attempt": 0, "oracles": [j["name"] for j in judged], "problems": [], "judged": list(judged),
+        "checks": [{"name": j["name"], "value": j["value"], "measured_by": "engine", "computed_as": "mean(hit)",
+                    "returned": {"hit": j["value"], "n_trials": 100.0}, **({"mc": j["mc"]} if j.get("mc") else {})}
+                   for j in judged]}],
+            "fingerprints": {n: oracle_triage.fingerprint(names[n]) for n in (j["name"] for j in judged) if n in names}}
+
+
+def _mean(n: int) -> float:
+    """How far the mean of the first ``n`` made-up numbers lies from the known value."""
+    return sum(_cell(10, n)["metrics"]["hit"]["values"]) / n - 0.5
+
+
+def _shifted(by: float, n: int = N_DELIVERED, failed: int = 0, size: int = 10) -> dict[str, Any]:
+    cell = _cell(size, n, failed)
+    cell["metrics"]["hit"]["values"] = [v + by for v in cell["metrics"]["hit"]["values"]]
+    return {"cells": [cell]}
+
+
+def test_a_check_met_before_the_run_and_clearly_missed_on_the_main_run_is_not_met_everywhere() -> None:
+    oracle = _oracle("hit_at_ten")
+    record = _passed_record(_decided(oracle, 0.501), _decided(_oracle("gain_at_ten"), 0.2))
+    before = copy.deepcopy(record)
+    new, names, reworded = oc.rejudge_on_delivered(record, _shifted(0.05), _protocol(oracle, _oracle("gain_at_ten")), VERSION)
+    assert record == before and names == ["hit_at_ten"] and reworded == []
+    j = _judged(new, "hit_at_ten")
+    assert j["passed_by_engine"] is False and abs(j["value"] - 0.55) < 0.01 and j["mc"]["trials"] == N_DELIVERED
+    assert j["before_run"] == {"value": 0.501, "passed": True, "trials": N_GATE}
+    assert new["status"] == ac.WENT_ON and [e["name"] for e in new["went_on"]] == ["hit_at_ten"]
+    assert new["attempts"][-1]["checks"][0]["value"] == j["value"] == new["attempts"][-1]["checks"][0]["returned"]["hit"]
+    both = f"met on the {N_GATE} trials before the run (0.501) but not met on the {N_DELIVERED} trials of the main run"
+    note = oc.analysis_note(oc.last_judged(new))
+    for text in (new["summary"], *new["problems"], *new["attempts"][-1]["problems"], note, ac.failing_disclosure(new),
+                 ac.gap(new["went_on"][0])):
+        assert both in text, text
+    assert "does not reproduce its known value" in note and "without saying it" in note
+    assert "DOES NOT REPRODUCE ITS KNOWN VALUE" in ac.failing_disclosure(new)
+    assert "went on by itself" not in new["summary"]  # nothing was gone on with: the miss was found after the run
+    # the other check holds on both and is left as it was; the same run read again changes nothing
+    assert _judged(new, "gain_at_ten") == _judged(before, "gain_at_ten")
+    assert oc.rejudge_on_delivered(new, _shifted(0.05), _protocol(oracle, _oracle("gain_at_ten")), VERSION) == (None, [], [])
+
+
+def test_a_check_that_holds_on_both_stays_met_and_the_record_is_not_written_again() -> None:
+    oracle = _oracle("hit_at_ten")
+    assert oc.rejudge_on_delivered(_passed_record(_decided(oracle, 0.501)), _trials(10), _protocol(oracle),
+                                   VERSION) == (None, [], [])
+
+
+def test_a_main_run_too_small_to_settle_it_keeps_the_verdict_and_the_trials_it_was_met_on() -> None:
+    oracle = _oracle("hit_at_ten")
+    record = _passed_record(_decided(oracle, 0.501, trials=5000, se=0.0014))
+    # 40 trials outside the tolerance, by less than their own band: said, not a miss
+    new, names, reworded = oc.rejudge_on_delivered(record, _shifted(0.04, n=40), _protocol(oracle), VERSION)
+    j = _judged(new, "hit_at_ten")
+    assert (names, reworded) == ([], []) and new["status"] == "ok" and "went_on" not in new and new["problems"] == []
+    assert j["passed_by_engine"] is True and j["value"] == 0.501 and j["mc"]["trials"] == 5000
+    assert j["main_run"]["trials"] == 40 and "40 trials" in oc.main_run_words(j) and "do not settle it" in oc.main_run_words(j)
+    # inside the tolerance on few trials: nothing to say; and fewer than a check needs decide nothing
+    for trials in (_shifted(-_mean(40), n=40), _shifted(0.3, n=1)):
+        assert oc.rejudge_on_delivered(record, trials, _protocol(oracle), VERSION) == (None, [], [])
+
+
+def test_a_number_outside_the_band_the_check_was_met_on_is_a_miss_only_on_more_trials() -> None:
+    """The first sample held none of the rare outcomes, so its error was too small: the main run's own band is wide."""
+    oracle = _oracle("hit_at_ten")
+    rare = {"cells": [_cell(10, 300)]}
+    values = [0.5 + 0.0001 * (i % 7) for i in range(300)]
+    values[::20] = [0.0] * 15  # one trial in twenty gives nothing: mean 0.475, one standard error 0.006
+    rare["cells"][0]["metrics"]["hit"]["values"] = values
+    met = _passed_record(_decided(oracle, 0.5003, trials=60, se=0.0001))
+    says = oc._main_run_says(oracle, _protocol(oracle), rare["cells"], True)
+    assert says["said"] is None and abs(says["value"] - 0.475) < 0.001  # its own band still reaches the tolerance
+    new, names, _ = oc.rejudge_on_delivered(met, rare, _protocol(oracle), VERSION)
+    assert names == ["hit_at_ten"] and _judged(new, "hit_at_ten")["passed_by_engine"] is False
+    assert _judged(new, "hit_at_ten")["mc"]["verdict"] == "fail"
+    # every sentence about it says that the main run's own error still reaches the tolerance
+    reaches = "whose own error (three standard errors, ±0.019) still reaches the tolerance"
+    for text in (oc.main_run_words(_judged(new, "hit_at_ten")), ac.gap(new["went_on"][0]), ac.failing_disclosure(new),
+                 oc.analysis_note(oc.last_judged(new))):
+        assert reaches in text, text
+    assert oc.rejudge_on_delivered(new, rare, _protocol(oracle), VERSION) == (None, [], [])
+    clear = oc.rejudge_on_delivered(met, _shifted(0.05), _protocol(oracle), VERSION)[0]  # clear by its own error: not said
+    assert "reaches the tolerance" not in oc.main_run_words(_judged(clear, "hit_at_ten"))
+    # met on more trials than the main run has: the main run does not overturn it
+    more = _passed_record(_decided(oracle, 0.5003, trials=600, se=0.0001))
+    new, names, _ = oc.rejudge_on_delivered(more, rare, _protocol(oracle), VERSION)
+    assert names == [] and _judged(new, "hit_at_ten")["passed_by_engine"] is True
+    # a trial of the main run failed: its number does not stand for the setting on this ground
+    rare["cells"][0].update(failed=1, planned=301)
+    new, names, _ = oc.rejudge_on_delivered(met, rare, _protocol(oracle), VERSION)
+    assert names == [] and _judged(new, "hit_at_ten")["passed_by_engine"] is True
+
+
+def test_a_setting_or_a_numerical_setting_the_main_run_did_not_have_is_untouched() -> None:
+    forty = _oracle("hit_at_forty")
+    assert oc.rejudge_on_delivered(_passed_record(_decided(forty, 0.501)), _shifted(0.05), _protocol(forty),
+                                   VERSION) == (None, [], [])
+    for case in ({"size": 10, "depth": 4}, {"size": 10, "step": 0.1}):  # a constant at another value; a key the run has not
+        other = _oracle("hit_fixed", case=case)
+        record = _passed_record(_decided(other, 0.501))
+        record["fingerprints"] = {}
+        assert oc.rejudge_on_delivered(record, _shifted(0.05), _protocol(other), VERSION) == (None, [], [])
+    # a check changed since it was judged, and a measure that reads a number the trials do not return
+    ten = _oracle("hit_at_ten")
+    changed = _protocol(_oracle("hit_at_ten", expected=0.45))
+    assert oc.rejudge_on_delivered(_passed_record(_decided(ten, 0.501)), _shifted(0.05), changed, VERSION) == (None, [], [])
+    absent = _oracle("hit_at_ten", measure="mean(other)")
+    record = {**_passed_record(_decided(absent, 0.501)), "fingerprints": {}}
+    assert oc.rejudge_on_delivered(record, _shifted(0.05), _protocol(absent), VERSION) == (None, [], [])
+
+
+def test_a_check_at_every_setting_is_missed_at_one_of_them_and_met_only_at_all() -> None:
+    check = _oracle("hit_at_ten", case={"size": "every"})
+    protocol = {**_protocol(check), "grid": {"size": [10, 20, 40]}}
+    met = _decided(check, 0.501, settings={"count": 3, "measured": 3, "met": 3, "at": {"size": 20}})
+    record = {**_passed_record(met), "fingerprints": {}}
+    assert oc.rejudge_on_delivered(record, _trials(10, 20, 40), protocol, VERSION) == (None, [], [])
+    one = _trials(10, 20)
+    one["cells"] += _shifted(0.05, size=40)["cells"]
+    new, names, _ = oc.rejudge_on_delivered(record, one, protocol, VERSION)
+    j = _judged(new, "hit_at_ten")
+    assert names == ["hit_at_ten"] and j["passed_by_engine"] is False
+    assert j["settings"] == {"count": 3, "measured": 3, "met": 2, "at": {"size": 40}}
+    assert "at size=40" in new["problems"][0]
+
+
+def test_a_rule_of_every_trial_is_broken_by_one_trial_and_met_in_full_when_all_hold() -> None:
+    rule = {"name": "kept", "case": {"size": 10}, "measure": "drift", "expected": 0, "tolerance": 0.001, "per_trial": True}
+    cell = _cell(10, 300)
+    cell["metrics"]["drift"] = {"values": [0.0] * 300, "trials": list(range(300))}
+    trials = {"cells": [cell]}
+    judged = _decided(rule, 0.0, partial={"judged": 20, "planned": 200},
+                      mc={"read_as": "every_trial", "on": "trials", "trials": 20, "verdict": "partial", "judged": 20, "planned": 200})
+    record = _passed_record(judged)
+    new, names, _ = oc.rejudge_on_delivered(record, trials, _protocol(rule), VERSION)  # 300 trials hold, 200 were planned
+    j = _judged(new, "kept")
+    assert names == ["kept"] and new["status"] == "ok" and j["passed_by_engine"] is True
+    assert "partial" not in j and "before_run" not in j and j["mc"]["trials"] == 300
+    cell["metrics"]["drift"]["values"][123] = 1.0
+    new, names, _ = oc.rejudge_on_delivered(record, trials, _protocol(rule), VERSION)
+    j = _judged(new, "kept")
+    assert names == ["kept"] and j["passed_by_engine"] is False and j["value"] == 1.0 and j["before_run"]["trials"] == 20
+    # broken before the run: no number of trials that hold mends it
+    cell["metrics"]["drift"]["values"][123] = 0.0
+    failed = _decided(rule, 1.0, passed=False)
+    went = {**_passed_record(failed), "status": ac.WENT_ON, "went_on": ac.offer([], [rule], [failed])[0]}
+    assert oc.rejudge_on_delivered(went, trials, _protocol(rule), VERSION) == (None, [], [])
+
+
+def test_a_study_with_no_randomness_is_judged_on_its_one_number() -> None:
+    oracle = _oracle("hit_at_ten", measure="hit")
+    protocol = {**_protocol(oracle), "runs_per_setting": 1}
+    judged = _decided(oracle, 0.5)
+    judged.pop("mc")
+    record = {**_passed_record(judged), "fingerprints": {}}
+
+    def once(value: float) -> dict[str, Any]:
+        return {"cells": [{"cell": {"size": 10}, "planned": 1, "ok": 1, "failed": 0,
+                           "metrics": {"hit": {"values": [value], "trials": [0]}}}]}
+
+    assert oc.rejudge_on_delivered(record, once(0.5), protocol, VERSION) == (None, [], [])
+    new, names, _ = oc.rejudge_on_delivered(record, once(0.6), protocol, VERSION)
+    j = _judged(new, "hit_at_ten")
+    assert names == ["hit_at_ten"] and j["passed_by_engine"] is False and "mc" not in j
+    assert oc.main_run_words(j) == "met before the run (0.5) but not met in the main run"
+
+
+def test_a_check_not_met_before_the_run_is_met_only_on_more_trials_and_both_are_said() -> None:
+    oracle = _oracle("hit_at_ten")
+    failed = _decided(oracle, 0.56, passed=False)
+    record = {**_passed_record(failed), "status": ac.WENT_ON, "problems": ["the oracle 'hit_at_ten' failed: FI measured 0.56"],
+              "went_on": ac.offer([], [oracle], [failed])[0], "disputed": ["hit_at_ten"]}
+    new, names, _ = oc.rejudge_on_delivered(record, _trials(10), _protocol(oracle), VERSION)
+    assert names == ["hit_at_ten"] and new["status"] == "ok" and new["problems"] == []
+    assert "went_on" not in new and "disputed" not in new and _judged(new, "hit_at_ten")["passed_by_engine"] is True
+    assert f"not met on the {N_GATE} trials before the run (0.56) but met on the {N_DELIVERED}" in oc.analysis_note(
+        oc.last_judged(new))
+    few = copy.deepcopy(record)
+    few["attempts"][-1]["judged"][0]["mc"]["trials"] = 2 * N_DELIVERED
+    assert oc.rejudge_on_delivered(few, _trials(10), _protocol(oracle), VERSION) == (None, [], [])
+
+
+def test_under_warn_a_miss_is_a_problem_of_the_record_and_the_status_stays() -> None:
+    oracle, gain = _oracle("hit_at_ten"), _oracle("gain_at_ten")
+    record = {**_passed_record(_decided(oracle, 0.501), _decided(gain, 0.4, passed=False, trials=2 * N_DELIVERED)),
+              "status": "warned", "problems": ["the oracle 'gain_at_ten' failed: FI measured 0.4"]}
+    new, names, _ = oc.rejudge_on_delivered(record, _shifted(0.05), _protocol(oracle, gain), VERSION)
+    assert names == ["hit_at_ten"] and new["status"] == "warned" and "went_on" not in new and len(new["problems"]) == 2
+
+
+def test_the_paper_the_limitations_the_evidence_and_the_quality_report_say_a_miss_on_the_main_run(tmp_path: Any) -> None:
+    import asyncio
+    import json
+    import logging
+    import types
+
+    from core import evidence, paper_facts, quality_report
+    from core.engine import Engine
+
+    oracle, gain = _oracle("hit_at_ten", check="The mean hit score is one half."), _oracle("gain_at_ten")
+    root = tmp_path / "quest"
+    (root / "needs").mkdir(parents=True)
+    (root / "raw").mkdir()
+    path = root / "needs" / "ORACLE_CHECK.json"
+    protocol = _protocol(oracle, gain)
+    (root / "needs" / "FROZEN_PROTOCOL.json").write_text(json.dumps({"protocol": protocol}), encoding="utf-8")
+    (root / "raw" / "trials.json").write_text(json.dumps(_shifted(0.05)), encoding="utf-8")
+    path.write_text(json.dumps({**_passed_record(_decided(oracle, 0.501), _decided(gain, 0.2)), "fingerprints": {}}),
+                    encoding="utf-8")
+    assert "2 met." in " ".join(paper_facts.checks_sentences(root)) and paper_facts.known_answer_items(root) == []
+    said: list[str] = []
+    stub = types.SimpleNamespace(
+        quest_root=root, _log=logging.getLogger("test"), _oracle_undecided=set(), _oracle_set_aside={},
+        _protocol_block=lambda _state: protocol, _measuring_code_version=lambda _seed: VERSION, _say_once=said.append,
+        _oracle_record_read=lambda: json.loads(path.read_text(encoding="utf-8")),
+        _oracle_record=lambda payload: path.write_text(json.dumps(payload), encoding="utf-8"))
+    names = asyncio.run(Engine._rejudge_oracles_on_delivered_run(stub, {}, root / "code" / "simulate.py"))
+    assert names == ["hit_at_ten"] and len(said) == 1 and "do not reproduce" in said[0]
+    both = f"met on the {N_GATE} trials before the run (0.501) but not met on the {N_DELIVERED} trials of the main run"
+    run = " ".join(paper_facts.checks_sentences(root))
+    assert "1 met, 1 met before the run but not met on the main run's own trials" in run and both in run and "2 met" not in run
+    ((_key, _name, limit),) = paper_facts.known_answer_items(root)
+    assert both in limit and "The mean hit score is one half" in limit and "does not reproduce this known value" in limit
+    assert both in " ".join(evidence.assess(root, {}).get("all_gaps", {}).get("independently_validated") or [])
+    (row,) = quality_report._oracle_problems(quality_report._Quest(root))
+    assert both in row["text"] and row["status"] == "disclosed"
+
+
+def test_the_count_of_the_checks_met_says_that_the_main_run_left_one_open(tmp_path: Any) -> None:
+    import json
+
+    from core import paper_facts
+
+    oracle, gain = _oracle("hit_at_ten"), _oracle("gain_at_ten")
+    record = _passed_record(_decided(oracle, 0.501, trials=5000, se=0.0014), _decided(gain, 0.2))
+    new = oc.rejudge_on_delivered(record, _shifted(0.04, n=40), _protocol(oracle, gain), VERSION)[0]
+    (tmp_path / "needs").mkdir()
+    (tmp_path / "needs" / "ORACLE_CHECK.json").write_text(json.dumps(new), encoding="utf-8")
+    run = " ".join(paper_facts.checks_sentences(tmp_path))
+    assert "2 met (1 of them outside the tolerance on the main run's own trials, which do not settle it)." in run

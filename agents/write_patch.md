@@ -13,6 +13,8 @@ When you take a sentence out, read the sentences after it. One that points back 
 
 Cite only labels that appear in the Prior work block. Never cite a source from memory, and never invent an author, year, DOI or URL. An entry marked `[title only]` or `[short blurb only]` has no text beyond that: cite it only to say the work exists or for what its own title states, never for a specific finding, number or mechanism. An entry marked `[retracted]` has been retracted by its publisher: do not cite it, and do not rest any statement on what it reports. A new sentence keeps the voice of the paper it sits in and never mentions the pipeline, the engine, the run or the checks. Text you write follows the paper's rule: Write every formula and symbol in LaTeX math between dollar signs, e.g. `$$\sigma = 0.6$$`, `$$k_1 \approx 0.28$$`; do not use Unicode math symbols (σ, ≈, ×). Do not number the section headings; FI numbers them.
 
+An entry marked `[not read]` is a work whose text the study never had. Cite it where the paper first uses or discusses what its title names, to say who introduced or studied that and when ("the two-lane model goes back to Hale and Norton (1987)"), or for what the sentences quoted in its entry say of it. The sentence that cites it holds that credit and nothing more about the work: never a number, a formula, a finding, or how its model or method works; say those in another sentence, with a source that states them.
+
 # Output format
 
 Respond with one JSON array and nothing else: no prose, no markdown fence.

@@ -705,6 +705,22 @@ def test_a_wide_table_wraps_its_cells_inside_the_body() -> None:
     assert heights[1] > 2 * heights[0], "the long cell wraps onto several lines"
 
 
+def test_no_text_of_a_deck_is_set_in_capitals(tmp_path: Path) -> None:
+    """The lead slides' subtitle, the eyebrow and the table heads were set in capitals, which changes a unit: "4 mV"
+    was printed "4 MV"."""
+    from pptx import Presentation
+
+    templates = Path(__file__).resolve().parent.parent / "templates"
+    for css in ("slides/fi.css", "paper/_html/briefing.css"):
+        assert "text-transform" not in (templates / css).read_text(encoding="utf-8"), css
+    deck = "<!-- _class: lead -->\n\n# Title\n\n## A step of 4 mV\n\n---\n\n### Offset in mV\n\n## Finding\n\n- a\n"
+    (tmp_path / "slides.md").write_text(deck, encoding="utf-8")
+    assert render_marp_to_pptx(tmp_path / "slides.md", tmp_path / "slides.pptx")
+    text = " ".join(shape.text_frame.text for slide in Presentation(str(tmp_path / "slides.pptx")).slides
+                    for shape in slide.shapes if shape.has_text_frame)
+    assert "A step of 4 mV" in text and "Offset in mV" in text
+
+
 @pytest.mark.slow
 def test_libreoffice_draws_the_table_without_pipes_or_overlap(tmp_path: Path) -> None:
     from generation._office_pdf import find_libreoffice, pptx_to_pdf

@@ -943,11 +943,13 @@ def test_two_slow_first_runs_may_be_chance_and_count_in_the_mean_of_the_timed_ru
 def test_the_ask_for_a_smaller_study_says_which_part_takes_the_time() -> None:
     from core.engine_base import _resize_request
 
-    fit = {"settings": 14, "settings_that_fit": 2, "limit_s": 3600.0, "seconds_per_setting": 900.0, "margin": 1.5}
-    said = _resize_request("too long", fit, {"grid": OUTLETS_GRID, "sub_studies": OUTLETS, "runs_per_setting": 10},
-                           parts=[("heads", 12, 10.0), ("piped", 2, 940.0)])
-    assert "`piped`: 2 settings of about 940 s each, 94% of the time; `heads`: 12 settings of about 10 s each, 6%" in said
-    assert "down to about 0.14 of what it is now" in said and "Cut no further than this needs" in said
+    timed = est.Estimate(seconds=2000.0, at_least=False, complete=True, cells=14, trials=140, work_seconds=2000.0,
+                         part_costs=[("heads", 12, 10.0), ("piped", 2, 940.0)])
+    said = _resize_request("too long", timed, 900.0, {"grid": OUTLETS_GRID, "sub_studies": OUTLETS, "runs_per_setting": 10})
+    assert "`piped`: 2 settings of about 940 s each, 94% of the time" in said
+    assert "`heads`: 12 settings of about 10 s each, 6% of the time" in said and said.index("`piped`:") < said.index("`heads`:")
+    assert "take at most 600 s (now 2,000 s)" in said and "Cut no further than this needs" in said
+    assert "no single setting takes more than" not in said, "one setting after another: the total is the only limit"
 
 
 def test_a_setting_only_a_smaller_sub_study_varies_is_timed_at_both_its_ends() -> None:

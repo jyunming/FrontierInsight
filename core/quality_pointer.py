@@ -7,7 +7,8 @@ equation not confirmed before the run (:func:`core.equation_tests.unconfirmed_ma
 asked for (:func:`core.result_checks.fewer_runs_marks`), a curve or map FI left out of a figure the paper places because the
 drawn values were not its record (:func:`has_left_out_figure`) and a statement the final claim check found unsupported that
 stays in the paper (``claims`` of :data:`core.paper_facts.UNSUPPORTED_RECORD`). The first five are named, only the kinds that
-occur, in a single sentence that points to the quality report. The statements are listed in the paper itself, each with its
+occur, in a single sentence. It does not point to the quality report: a reader of the paper does not have it, and the
+paragraph on the run says the outcome of each check. The statements are listed in the paper itself, each with its
 reason (:func:`unsupported_list`): a reader who has only the paper could otherwise not know which they are, and took their
 count for an admission of faults left in it. Both stand in FI's block ``{{quality_pointer}}`` (core/paper_facts.py
 ``BLOCK_NAMES``): put in after every write round and replaced, never repeated, and gone when the last case is gone.
@@ -21,6 +22,7 @@ from __future__ import annotations
 import json
 import re
 from pathlib import Path
+from typing import Any
 
 from . import math_safe_cut as _math_safe
 
@@ -74,7 +76,7 @@ _BY_NUMBER = re.compile(r"(?:\b[Ss]ources?\s+)?(?<![\w\]])\[W?\d+(?:\s*[,;\u2013
 def _reason(why: str) -> str:
     """A reason as the paper prints it: on one line, cut when long, no source by its number, and no markup or placeholder
     outside its formulas."""
-    why = " ".join(why.replace("{{", "").replace("}}", "").split())
+    why = " ".join(_math_safe.no_placeholder(why).split())
     why = _math_safe.outside_math(why, lambda part: _BY_NUMBER.sub("the cited source", part))
     if len(why) > _WHY_CHARS:
         head = why[:_WHY_CHARS]
@@ -111,19 +113,30 @@ def has_outside_range(quest_root: Path | str) -> bool:
         return False
 
 
-def has_failed_check(quest_root: Path | str) -> bool:
-    """Whether a known-answer check did not pass (failed, disagreed with the plan's own working, or could not be decided) and
-    the study went on (``went_on`` of ``needs/ORACLE_CHECK.json``, core/accepted_checks.py), so the results are not checked
-    against that known answer."""
+def _gone_on_without(quest_root: Path | str) -> list[dict[str, Any]]:
+    """The known-answer checks the study went on without (``went_on`` of ``needs/ORACLE_CHECK.json``,
+    core/accepted_checks.py): failed, in disagreement with the plan's own working, or not decided."""
     from . import accepted_checks as _accepted
 
     try:
         record = json.loads((Path(quest_root) / "needs" / _accepted.ORACLE_RECORD).read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        return False
+        return []
     if not isinstance(record, dict) or record.get("status") != _accepted.WENT_ON:
-        return False
-    return any(isinstance(e, dict) and (e.get("name") or e.get("unmeasured")) for e in record.get("went_on") or [])
+        return []
+    return [e for e in record.get("went_on") or [] if isinstance(e, dict) and (e.get("name") or e.get("unmeasured"))]
+
+
+def has_failed_check(quest_root: Path | str) -> bool:
+    """Whether a known-answer check did not pass (it failed, or disagreed with the plan's own working) and the study went on,
+    so the results are not checked against that known answer. One the trials could not decide is told apart
+    (:func:`has_undecided_check`), as the paragraph on the run tells it."""
+    return any(not e.get("undecided") for e in _gone_on_without(quest_root))
+
+
+def has_undecided_check(quest_root: Path | str) -> bool:
+    """Whether the study went on with a known-answer check its trials could not decide."""
+    return any(e.get("undecided") for e in _gone_on_without(quest_root))
 
 
 def has_failed_control(quest_root: Path | str) -> bool:
@@ -176,28 +189,69 @@ def has_left_out_figure(quest_root: Path | str, paper_md: str | None = None) -> 
 
 #: The words for what FI left out of a figure (:func:`has_left_out_figure`): a curve FI compared and found is not the result it
 #: was drawn as; a map FI could not tie to the result it was drawn as.
-_LEFT_OUT = {"curves": "curves left out of a figure because their values did not match the study's results",
-             "maps": "maps left out of a figure because their values could not be confirmed as the study's results",
-             "curves and maps": "curves and maps left out of a figure because their values could not be confirmed as the "
-                                "study's results"}
+_LEFT_OUT = {"curves": "Curves were left out of a figure because their values did not match the study's results.",
+             "maps": "Maps were left out of a figure because their values could not be confirmed as the study's results.",
+             "curves and maps": "Curves and maps were left out of a figure because their values could not be confirmed as the "
+                                "study's results."}
+
+
+#: The most results one kind of the sentence names.
+_MOST_NAMED = 4
+
+
+def _of(quest_root: Path | str, ids: Any) -> str:
+    """The results ``ids`` as the sentence names them, in brackets, by the plan's labels (an identifier of the code as
+    words); ``""`` for none, or for more than a sentence can name."""
+    from . import paper_facts as _facts
+    from . import results_by_setting as _rbs
+
+    ids = [str(i) for i in ids]
+    if not 0 < len(ids) <= _MOST_NAMED:
+        return ""
+    protocol = _facts.plan_protocol(quest_root)
+    named = [label if (label := _rbs.plain_label(protocol, i)) != i else i.replace("_", " ") for i in ids]
+    bare = [re.sub(r"\s*\([^()]*\)$", "", n) or n for n in named]  # without the unit a label ends with
+    return " (" + "; ".join(bare if len(set(bare)) == len(bare) else named) + ")"
+
+
+def _named_results(quest_root: Path | str) -> dict[str, str]:
+    """Which results (or controls) the kinds of the sentence are about (:func:`_of`): it points to no list elsewhere, so it says
+    which they are."""
+    from . import equation_tests as _eq
+    from . import result_checks as _checks
+
+    from . import controls as _controls
+
+    try:
+        controls = [str(v.get("name") or "") for v in _controls.failed(_controls.last(_controls.read_record(quest_root)))]
+        return {"range": _of(quest_root, _checks.kept_bound_breaks(quest_root)),
+                "equation": _of(quest_root, _eq.unconfirmed_marks(quest_root)),
+                # the checks before the run are named in the paragraph on the run; a control of the full run only here
+                "failed_check": _of(quest_root, [c for c in controls if c])}
+    except Exception:  # noqa: BLE001 -- a record that cannot be read names nothing
+        return {}
 
 
 def sentence(outside_range: bool, equation: bool = False, fewer_runs: bool = False, failed_check: bool = False,
-             left_out: str = "") -> str:
-    """The sentence that points to the quality report, for the kinds that occur, in this order: values outside the expected range, results whose check against a known answer did not pass, results resting on an
+             left_out: str = "", named: dict[str, str] | None = None, undecided_check: bool = False) -> str:
+    """The sentence that says what the paper holds, for the kinds that occur, in this order: values outside the expected range, results whose check against a known answer did not pass (or, ``undecided_check``, could not be decided), results resting on an
     equation not confirmed before the run, results from fewer runs than planned, curves or maps left out of a figure
-    (``left_out``: what :func:`has_left_out_figure` gives). One kind is named plainly; several are a
-    short list joined with commas and "and". ``""`` when none occurs."""
+    (a sentence of its own; ``left_out``: what :func:`has_left_out_figure` gives). One kind is named plainly; several are a
+    short list joined with commas and "and". ``named``: which results a kind is about (:func:`_named_results`). ``""`` when
+    none occurs."""
+    checked = " or ".join(w for on, w in ((failed_check, "did not pass"), (undecided_check, "could not be decided")) if on)
     kinds = [text for on, text in (
-        (outside_range, "values that fell outside the range the study expected"),
-        (failed_check, "results whose check against a known answer did not pass"),
-        (equation, "results that rest on an equation not confirmed before the run"),
-        (fewer_runs, "results from fewer runs than planned"),
-        (bool(left_out), _LEFT_OUT.get(left_out, _LEFT_OUT["curves"]))) if on]
-    if not kinds:
-        return ""
-    what = kinds[0] if len(kinds) == 1 else ", ".join(kinds[:-1]) + ", and " + kinds[-1] + ","
-    return what[0].upper() + what[1:] + " are listed in the accompanying quality report."
+        (outside_range, "values that fell outside the range the study expected" + (named or {}).get("range", "")),
+        (bool(checked), f"results whose check against a known answer {checked}" + (named or {}).get("failed_check", "")),
+        (equation, "results that rest on an equation not confirmed before the run" + (named or {}).get("equation", "")),
+        (fewer_runs, "results from fewer runs than planned")) if on]
+    said = []
+    if kinds:
+        what = kinds[0] if len(kinds) == 1 else ", ".join(kinds[:-1]) + (", and " if len(kinds) > 2 else " and ") + kinds[-1]
+        said.append(f"This paper includes {what}.")
+    if left_out:
+        said.append(_LEFT_OUT.get(left_out, _LEFT_OUT["curves"]))
+    return " ".join(said)
 
 
 def text(quest_root: Path | str, paper_md: str | None = None) -> str:
@@ -205,7 +259,8 @@ def text(quest_root: Path | str, paper_md: str | None = None) -> str:
     ``paper_md``: the paper as it is being written, whose figures decide whether a figure FI left something out of is in it
     (else the saved paper)."""
     said = sentence(has_outside_range(quest_root), has_unconfirmed_equation(quest_root), has_fewer_runs(quest_root),
-                    has_failed_check(quest_root) or has_failed_control(quest_root), has_left_out_figure(quest_root, paper_md))
+                    has_failed_check(quest_root) or has_failed_control(quest_root), has_left_out_figure(quest_root, paper_md),
+                    _named_results(quest_root), has_undecided_check(quest_root))
     return "\n\n".join(t for t in (said, unsupported_list(quest_root)) if t)
 
 

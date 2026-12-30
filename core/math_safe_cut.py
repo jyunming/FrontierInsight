@@ -6,7 +6,17 @@ ending ("...") and their own word-boundary rule on top of it.
 """
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
+
+#: A placeholder of FI's (``{{v:rate @ load=2}}``, ``{{run_time}}``); after a LaTeX command, ``_`` or ``^`` it is an argument.
+_PLACEHOLDER = re.compile(r"(\\[A-Za-z]+|[_^])?\{\{\s*([A-Za-z_]\w*(?:\s*:[^{}]*)?)\s*\}\}")
+
+
+def no_placeholder(text: str) -> str:
+    r"""``text`` with the braces of each placeholder taken off, so a quoted sentence is never filled in. The braces of a
+    formula stay (``$z_{\text{a}}$`` ends in two): taking those out leaves a formula that does not typeset."""
+    return _PLACEHOLDER.sub(lambda m: m.group(0) if m.group(1) else m.group(2), text)
 
 
 def _spans(text: str) -> list[tuple[int, int | None]]:

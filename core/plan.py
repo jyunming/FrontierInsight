@@ -83,6 +83,13 @@ def _as_list(value: Any) -> list[str]:
     return [str(value)]
 
 
+#: What a threshold must be, said with how to write one that grows with a setting: a model that meant "5% of the size" and was
+#: told only "a number" wrote a constant instead, which is another share at every size.
+THRESHOLD_IS_A_NUMBER = (
+    "`protocol.thresholds` must map each name to a number; a cut-off that changes with a setting is written as the number it "
+    "multiplies the setting by (for example `overload_share: 0.05`), and the `estimand` of the result it decides, and the "
+    "method, say the product (`load > overload_share * capacity`), never as one constant for every setting")
+
 #: The parts of the protocol. A model sometimes writes one of them beside ``protocol:`` (at the top level of the design
 #: block) instead of under it; the plan's readers look only under ``protocol``, so the part read as absent.
 PROTOCOL_PARTS = (
@@ -337,6 +344,19 @@ def _few_words(text: str, limit: int = 240) -> str:
     return (head[:ends[-1]] if ends and ends[-1] >= limit // 3 else head.rsplit(" ", 1)[0]).rstrip(" ,;:.")
 
 
+def _mean_of_the_runs_that_have_it(metric: dict[str, Any]) -> dict[str, Any]:
+    """A mean over the runs a proportion counts (``given``), where each run records a number per value: FI counts no subset of
+    the runs value by value, but it leaves out a run whose number is null and says how many had one, so the metric says when
+    it is null in place of ``given``, and ``undefined_when`` has FI record it as null there whatever the run returned
+    (:func:`core.metric_spec.only_counted`). (Refused, one such metric took every metric and every control out of five plans.)"""
+    given = metric.get("given") if isinstance(metric, dict) else None
+    if not given:
+        return metric
+    return {**{k: v for k, v in metric.items() if k != "given"},
+            "estimand": f"{str(metric.get('estimand') or '').rstrip(' .')}; null in a run that `{given}` does not count",
+            "undefined_when": {**(metric.get("undefined_when") or {}), given: [0]}}
+
+
 def _read_sub_study(number: int, sub: dict[str, Any], grid: dict[str, Any], inside: dict[str, Any]) -> tuple[dict[str, Any] | None, str | None]:
     """``(the entry, None)`` or ``(None, why)`` for ONE entry of ``protocol.sub_studies`` read on its own: its ``vary`` and
     ``hold`` against the grid. Whether the entries together run every value of every setting is not asked here
@@ -387,7 +407,11 @@ def _read_sub_study(number: int, sub: dict[str, Any], grid: dict[str, Any], insi
         return None, (f"{here} does not say the value it holds {', '.join(f'`{a}`' for a in unheld)} at: add each to "
                       "`hold` (a value it has in `protocol.grid`), to `vary` if this part crosses it, or to `not_set` "
                       "with what it is there when this part gives it no value of its own")
-    return {"name": name, "vary": vary, "hold": held, **({"not_set": not_set} if not_set else {})}, None
+    runs = sub.get("runs")
+    if runs is not None and (not _number(runs) or runs < 1 or int(runs) != runs):
+        return None, f"{here}: `runs` must be a whole number of at least 1 (the runs of each setting of this part)"
+    return {"name": name, "vary": vary, "hold": held, **({"not_set": not_set} if not_set else {}),
+            **({"runs": int(runs)} if runs is not None else {})}, None
 
 
 def readable_sub_studies(subs: Any, grid: Any, inside: Any) -> tuple[list[dict[str, Any]], list[str]]:
@@ -816,11 +840,13 @@ def protocol_fault(protocol: Any) -> tuple[dict[str, Any] | None, _reading.Fault
                 return None, _fault(_reading.join("protocol.grid", axis), why, "not_allowed", grid[axis], required=True)
             fixed[str(axis)] = fixed_values
         out["grid"] = fixed
+    if "in_each_run" in out and not out["in_each_run"]:  # `{}` or null: no run compares anything inside it
+        del out["in_each_run"]
     inside = out.get("in_each_run")
     if inside is not None:
         # What every run goes through together (core/in_run.py): all five temperatures one fit uses, every procedure applied
         # to the same simulated data. Not a setting of its own: each run is given the whole list.
-        if not isinstance(inside, dict) or not inside:
+        if not isinstance(inside, dict):
             return None, _fault("protocol.in_each_run", (
                 "`protocol.in_each_run` must map each thing every run compares inside it (all its values in "
                 "one run, on the same random numbers) to the list of those values"), as_written=inside, required=True)
@@ -878,7 +904,7 @@ def protocol_fault(protocol: Any) -> tuple[dict[str, Any] | None, _reading.Fault
             first = (next((k for k, v in thresholds.items() if not _number(v)), None)
                      if isinstance(thresholds, dict) else None)
             return None, _fault("protocol.thresholds" if first is None else _reading.join("protocol.thresholds", first),
-                                "`protocol.thresholds` must map each name to a number",
+                                THRESHOLD_IS_A_NUMBER,
                                 as_written=thresholds if first is None else thresholds[first])
     if out.get("shared_draws") is not None and not isinstance(out["shared_draws"], bool):
         return None, _fault("protocol.shared_draws", "`protocol.shared_draws` must be true or false", "not_allowed",
@@ -926,13 +952,8 @@ def protocol_fault(protocol: Any) -> tuple[dict[str, Any] | None, _reading.Fault
                     f"`{rid}` is in `protocol.metrics` (a result each run returns) and also in `protocol.derived` (a "
                     "result worked out from the runs' results after they finish): a result is one or the other, so give "
                     f"`{rid}` in only one of them"), "duplicate", metric)
-        subset = [str(m.get("id")) for m in fixed_metrics if isinstance(m, dict) and m.get("given")]
-        if subset and out.get("in_each_run"):
-            return None, _fault("protocol.metrics", (
-                f"`protocol.metrics` gives a mean over a subset of the trials (`given`) for {', '.join(subset)}, "
-                "and `protocol.in_each_run` records a number per value inside each run: the two cannot be "
-                "combined. Make what each run compares a setting of `protocol.grid` (each value run on its "
-                "own), or drop `given` and report the mean over every run"), "together")
+        if out.get("in_each_run"):
+            out["metrics"] = [_mean_of_the_runs_that_have_it(m) for m in fixed_metrics]
     oracles = out.get("oracles")
     if oracles is not None:
         if isinstance(oracles, (str, dict)):
@@ -1518,6 +1539,32 @@ def _repair_protocol(protocol: Any) -> tuple[_reading.Reading, list[str]]:
                              "setting between them" for f in entry_faults)
                 out["sub_studies"] = entries
                 continue
+        if key == "in_each_run" and isinstance(out["in_each_run"], dict) and len(steps) == 3 and fault.kind == "unreadable":
+            # A setting with one value, beside others that each run does compare, is a number the study holds: it goes with the
+            # plan's constants and the comparison stays. (Alone, it may be a comparison whose other values were not written, so
+            # the plan is asked.)
+            inside_now = out["in_each_run"]
+            name = next((n for n in inside_now if str(n) == str(steps[2])), None)
+            others = {n: v for n, v in inside_now.items() if n != name}
+            values = inside_now.get(name)
+            constants = out.get("constants") if isinstance(out.get("constants"), dict) else {}
+            if (isinstance(values, list) and len(values) == 1 and _grid_values(name, values)[1] is None
+                    and any(isinstance(v, list) and len(v) > 1 for v in others.values()) and out.get("constants", {}) == constants):
+                out["in_each_run"] = others
+                held = {str(n) for part in (constants, out.get("grid"), out.get("numerical_settings")) if isinstance(part, dict)
+                        for n in part}
+                if str(name) not in held:
+                    out["constants"] = {**constants, str(name): values[0]}
+                    moved.append(_reading.Moved(_reading.join("protocol.in_each_run", str(name)),
+                                                _reading.join("protocol.constants", str(name))))
+                    notes.append(f"`{name}` has one value, which nothing is compared with, so it was moved from "
+                                 "`protocol.in_each_run` to `protocol.constants`; what each run compares is kept")
+                else:
+                    faults.append(fault)
+                    notes.append(f"`{name}` (written as {_reading.shown(values[0], 80)}) was left out of "
+                                 f"`protocol.in_each_run` ({why}): the plan gives it elsewhere, and that is what is used; "
+                                 "what each run compares is kept")
+                continue
         if key == "metrics":
             # A reference value that cannot be used is left out, not the metric it belongs to.
             from . import reference_values
@@ -1576,7 +1623,7 @@ def _repair_protocol(protocol: Any) -> tuple[_reading.Reading, list[str]]:
             kept_t = {name: v for name, v in out["thresholds"].items() if _number(v)}
             left_out = [name for name in out["thresholds"] if name not in kept_t]
             if kept_t and left_out:
-                faults.extend(_fault(_reading.join("protocol.thresholds", name), f"the threshold `{name}` is not one number",
+                faults.extend(_fault(_reading.join("protocol.thresholds", name), f"the threshold `{name}` is not one number: {THRESHOLD_IS_A_NUMBER}",
                                      as_written=out["thresholds"][name]) for name in left_out)
                 out["thresholds"] = kept_t
                 notes.extend(
@@ -1822,10 +1869,15 @@ def _returns_lines(protocol: Any) -> list[str]:
     metrics = [m for m in protocol.get("metrics") or [] if isinstance(m, dict) and m.get("role")]
     if not metrics:
         return []
+    from . import contract as _contract
+
     lines = [f"## {RETURNS_HEADING}", ""]
+    roles = _contract.raw_roles(protocol)
     for m in metrics:
         dep = m.get("depends_on")
-        lines.append(f"- `{m['id']}`: {_RESULT_ROLE_WORDS.get(str(m['role']), str(m['role']))}"
+        role = roles.get(str(m.get("id")), str(m["role"]))
+        lines.append(f"- `{m['id']}`: {_RESULT_ROLE_WORDS.get(role, role)}"
+                     + (", compared with the plan's formula for it" if _contract.own_formula(m) else "")
                      + ("; may change with " + ", ".join(f"`{s}`" for s in dep) if isinstance(dep, list) and dep else
                         "; changes with none of the settings" if isinstance(dep, list) else "")
                      + ("; computed afterwards from the runs" if m.get("returned") == "afterwards" else "")
@@ -2059,7 +2111,7 @@ _KEYLIKE_RE = re.compile(r"^[a-z_][a-z0-9_]*:?$")
 # A line that starts with such a key (``  tolerance: 1e-8``, ``- name: x``, ``sub:``).
 _LINE_KEY_RE = re.compile(r"^\s*(?:-\s+)?([a-z_][a-z0-9_]*):(?:\s|$)")
 # Any one-word name followed by `:` and nothing, or by a number, true/false or null (``T: 5``, ``relTol: 1e-8``,
-# ``Sub:``): a key whatever its case (a grid axis may be ``N`` or ``R0``), never a sentence going on.
+# ``Sub:``): a key whatever its case (a grid axis may be ``N`` or ``T0``), never a sentence going on.
 _SCALAR_ENTRY_RE = re.compile(r"(?:^|\s)(?:-\s+)?[A-Za-z_][\w.\-]*:\s*(?:[-+]?(?:\d[\d_]*\.?\d*|\.\d+)(?:[eE][-+]?\d+)?"
                               r"|true|false|null|~)?\s*$", re.IGNORECASE)
 

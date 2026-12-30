@@ -481,19 +481,20 @@ async def _run_instrumented(run: Callable[[list[str]], Awaitable[Any]], root: Pa
                             in_each_run: dict[str, list[Any]] | None, thresholds: dict[str, Any] | None,
                             shift: dict[str, Any] | None = None, kind: str = "scan",
                             replace: dict[str, Any] | None = None,
-                            also: list[str] | None = None, limit_s: float | None = None) -> dict[str, Any] | None:
+                            also: list[str] | None = None, limit_s: float | None = None,
+                            trial: int = 0) -> dict[str, Any] | None:
     """One run of the simulation at ``cell`` through FI's trial harness with ``names`` instrumented (and, with ``shift``
     ``{"name", "scale"}``, that function's result changed by that share; with ``replace`` ``{"name", "path", ...}``, that
     function of the model replaced by the one the file at ``path`` defines, see ``_fi_capture``; ``also``: files that
     run reads, named on the command line so a run kept apart from the quest is given them; ``limit_s``: the most the run
-    may take, passed to a ``run`` that takes it):
+    may take, passed to a ``run`` that takes it; ``trial``: which trial of a random simulation, with that trial's seed):
     ``{"cases", "counts", "shifted", "row"}`` (the trial's row as the harness wrote it), ``None`` when the run could not
     be made."""
     from . import trial_runner as _trials
 
     folder = root / DIR / "capture"
     folder.mkdir(parents=True, exist_ok=True)
-    plan = _trials._plan(root, "code/simulate.py", {k: [v] for k, v in cell.items()}, runs_per_setting=1, base_seed=0,
+    plan = _trials._plan(root, "code/simulate.py", {k: [v] for k, v in cell.items()}, runs_per_setting=trial + 1, base_seed=0,
                          deterministic=deterministic, folder=folder, out_name=tag + "-{index}.out.jsonl",
                          thresholds=thresholds, in_each_run=in_each_run, kind=kind)
     if not plan:
@@ -504,6 +505,7 @@ async def _run_instrumented(run: Callable[[list[str]], Awaitable[Any]], root: Pa
     (root / part).unlink(missing_ok=True)
     try:
         data = json.loads(spec_path.read_text(encoding="utf-8"))
+        data["trials"] = data["trials"][-1:]
         data["capture"] = {"module": f"{package}.model", "names": list(names), "path": part.as_posix(),
                            "limit": CAPTURE_CALLS, "max_elements": CAPTURE_ELEMENTS, "shift": shift,
                            "replace": replace}
@@ -2228,7 +2230,8 @@ class SecondImpl:
 
     async def _known_value(self, spec: _fs.Spec, entry: dict[str, Any]) -> dict[str, str] | None:
         """Before the judge is asked about a function whose versions differ: FI makes the fact itself. It runs the plan's
-        known-answer checks once with the first version and once with the second swapped in for the function, and a check
+        known-answer checks once with the first version and once with the second swapped in for the function (the same trial
+        with the same seed for both: the first trial that has a value of what the check reads), and a check
         whose number differs between the two covers the function. When a covering check is met by the first version and
         missed by the second, and none is met by the second and missed by the first, the disagreement does not count
         against the first version: ``{"why", "limitation"}`` (nothing is repaired, the judge is not asked). When the time
@@ -2253,6 +2256,8 @@ class SecondImpl:
     async def _known_value_runs(self, spec: _fs.Spec, entry: dict[str, Any]) -> dict[str, str] | None:
 
         from . import in_run as _in_run
+        from . import mc_error as _mc
+        from . import trial_checks as _checks
         from . import trial_runner as _trials
         from .optimise import complete_case
 
@@ -2274,26 +2279,28 @@ class SecondImpl:
         left = self._budget_left()
         by_study = left is not None and left < KNOWN_VALUE_BUDGET_S  # the study's own time, not this cap, sets the end
         deadline = time.monotonic() + (KNOWN_VALUE_BUDGET_S if left is None else min(KNOWN_VALUE_BUDGET_S, left))
-        runs: dict[tuple[str, bool], dict[str, Any] | None] = {}
+        runs: dict[tuple[str, bool, int], dict[str, Any] | None] = {}
 
-        ended: dict[tuple[str, bool], str] = {}  # a run that gave no row: "cut" (the time ran out) or "abort"
+        ended: dict[tuple[str, bool, int], str] = {}  # a run that gave no row: "cut" (the time ran out) or "abort"
 
-        async def number(name: str, case: dict[str, Any], measure: str, second: bool) -> tuple[str, float]:
+        async def number(name: str, case: dict[str, Any], measure: str, second: bool, trial: int = 0) -> tuple[str, float]:
             """``("ok", the check's number)`` from one run; ``("none", 0.0)`` when the run was made but gave no number
-            (the study failed on the case, or the measure cannot be read from what it returned); ``("cut", 0.0)`` when
+            (the study failed on the case, or the measure cannot be read from what it returned); ``("no value", 0.0)`` when
+            the trial ran to the end and has no value of a result the measure reads
+            (:func:`core.trial_checks.kind_of`): another trial may have one; ``("cut", 0.0)`` when
             the time given to these runs ran out (none could start, or one ended with no row after the time, a run
             stopped at that limit included); ``("abort", 0.0)`` when a run gave no row while time was left."""
             left = deadline - time.monotonic()
             if left <= 1.0:
                 return "cut", 0.0
             full = complete_case(self.protocol, case)
-            key = (json.dumps(full, sort_keys=True, default=str), second)
+            key = (json.dumps(full, sort_keys=True, default=str), second, trial)
             if key not in runs:
                 # Each run is held to the run's own limit by the executor, which ends it with everything it started in
                 # both sandboxes (a cancelled wait would leave a container's run going); the budget is read before each.
                 try:
                     runs[key] = await _run_instrumented(
-                        self.run, self.root, self.package, [], full, f"known{int(second)}_{len(runs)}",
+                        self.run, self.root, self.package, [], full, f"known{int(second)}_{len(runs)}", trial=trial,
                         deterministic=deterministic, in_each_run=inside, thresholds=thresholds,
                         kind="check", replace=replace if second else None, also=also if second else None,
                         limit_s=left)  # never more than the time left for these runs
@@ -2312,7 +2319,23 @@ class SecondImpl:
                 return "none", 0.0
             got, _problem = _trials._check_from(name, measure, dict(row["values"]), full)
             value = (got or {}).get("value")
-            return ("ok", float(value)) if _is_num(value) and math.isfinite(float(value)) else ("none", 0.0)
+            if _is_num(value) and math.isfinite(float(value)):
+                return "ok", float(value)
+            has = {**full, **row["values"]}
+            read = [measure] if measure in has else _forms.names(measure)
+            # (a number per value each run compares, a mapping, is no missing value)
+            return ("no value" if any(not isinstance(has.get(n), (dict, list)) and _checks.kind_of(has.get(n)) == "none"
+                                      for n in read) else "none"), 0.0
+
+        async def first_number(name: str, case: dict[str, Any], measure: str) -> tuple[str, float, int]:
+            """The first version's number, and the trial it is from: the first of a random simulation's trials (at most
+            :data:`core.mc_error.MIN_TRIALS`) that has a value of what the check reads. Both versions are then compared on
+            that one trial, with its seed. In none of them: ``"none"``, as for a run that gave no number."""
+            for trial in range(1 if deterministic else _mc.MIN_TRIALS):
+                state, got = await number(name, case, measure, False, trial)
+                if state != "no value":
+                    return state, got, trial
+            return "none", 0.0, 0
 
         # (check, the first version meets it, the second version meets it), kept in the entry as each is found
         covering: list[tuple[str, bool, bool]] = []
@@ -2324,7 +2347,7 @@ class SecondImpl:
 
         left_out = 0  # the checks not compared because the time given ran out
         for i, (name, case, measure, expected, limit) in enumerate(checks):
-            state, first = await number(name, case, measure, False)
+            state, first, trial = await first_number(name, case, measure)
             if state == "cut":
                 left_out = len({c[0] for c in checks[i:]})
                 break
@@ -2335,7 +2358,7 @@ class SecondImpl:
                 # way, and the judge decides; otherwise it says nothing either way (and a keep says it).
                 if name not in entry.setdefault("known_value_first_none", []):
                     entry["known_value_first_none"].append(name)
-                state, second = await number(name, case, measure, True)
+                state, second = await number(name, case, measure, True, trial)
                 if state == "cut":
                     left_out = len({c[0] for c in checks[i:]})
                     break
@@ -2345,7 +2368,7 @@ class SecondImpl:
                 if state == "abort":
                     return None
                 continue
-            state, second = await number(name, case, measure, True)
+            state, second = await number(name, case, measure, True, trial)
             if state == "cut":
                 left_out = len({c[0] for c in checks[i:]})
                 break

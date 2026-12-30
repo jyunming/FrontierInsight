@@ -29,12 +29,8 @@ $endif$
 \usepackage{fi_paper}
 % pandoc writes a pipe table as a longtable with booktabs rules.
 \usepackage{longtable}
-% longtable sets the room left on the page back to a whole page, so after a table below a figure at
-% the top of a page the text ran on over the page number; the room the page has is put back.
-\makeatletter
-\let\FI@endlongtable\endlongtable
-\def\endlongtable{\FI@endlongtable\ifdim\vsize<\@colroom\global\@colroom=\vsize\fi}
-\makeatother
+% The abstract, a set-apart note and the tables, the same in every neutral paper of FI's (templates/paper/_shared).
+\usepackage{fi_shared}
 \usepackage{calc}
 \usepackage{array}
 \usepackage{booktabs}
@@ -58,18 +54,7 @@ $endif$
 % \FIfloatbarrier just before that list. placeins is not used: not every TeX install has it.
 \makeatletter
 \newcommand{\FIfloatbarrier}{\par\ifx\@deferlist\@empty\else\clearpage\fi}
-% Start a new page when less than #1 is left, so a table does not begin on the last line of
-% a page and continue on the next. Room already below zero means the page is full and TeX is
-% about to move the paragraph just ended to the next page (it cannot be split): a forced break
-% then would close that next page right after the paragraph and leave it mostly empty, so
-% nothing is forced and the table follows the paragraph.
-\newcommand{\FIneedspace}[1]{\par\begingroup\dimen@=\pagegoal\advance\dimen@-\pagetotal
-  \ifdim\dimen@<#1\relax\ifdim\dimen@<\z@\else\vfil\penalty-10000\fi\fi\endgroup}
-\let\FI@longtable\longtable
-\def\longtable{\FIneedspace{7\baselineskip}\small\FI@longtable}
 \makeatother
-\setlength{\LTpre}{6pt}
-\setlength{\LTpost}{6pt}
 \usepackage{hyperref}
 \usepackage{xurl}
 \urlstyle{same}

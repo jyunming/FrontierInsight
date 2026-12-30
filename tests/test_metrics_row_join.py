@@ -193,7 +193,7 @@ def test_records_that_name_their_setting_as_fields_are_told_to_use_stratum_keys(
     records = {"results": [{"R0": 1.5, "N": 100, **_stratum([float(100 + t) for t in range(10)], 10)},
                            {"R0": 3.0, "N": 100, **_stratum([float(100 + t) for t in range(40)], 40)}]}
     analysis, _ = _check(records)
-    assert any("`R0=1.5,N=100`" in a and "stratum" in a and "as fields" in a for a in analysis), analysis
+    assert any("`load=1.5,N=100`" in a and "stratum" in a and "as fields" in a for a in analysis), analysis
     assert not any("not the values of" in a for a in analysis), "not a mismatch against the whole run"
 
 

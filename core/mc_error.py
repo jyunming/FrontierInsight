@@ -30,10 +30,20 @@ judges with them. The first rule is that a check the trials cannot decide is nev
   spread, at most four times as many each step) until the trials decide it, the time the checks are given runs out, or
   :data:`MAX_TRIALS` is reached. Then it is NOT DECIDED: not a pass, not counted as validation, said in the paper. A
   tolerance is never widened, and a tolerance of 0 stays 0.
-* **Failed trials count** (:func:`failed_share_verdict`): a trial that raised, or gave no number for the check, is not
+* **Failed trials count** (:func:`failed_share_verdict`): a trial that raised, returned nothing or did not end is not
   left out quietly. More than :data:`FAULT_SHARE` of the check's trials failing is a failure of the check (a fault, sent
   to repair); any failed trial at all makes a check that would pass not decided, since the trials that finished cannot
   stand for the case (a wrong mean whose largest draws crash would pass on the survivors).
+* **A trial that ran to the end without a value is not a failed trial**, here as in the main run's record
+  (:func:`core.trial_checks.undefined`): a result can exist in only some trials by its definition (a mean over the trials
+  that finished early), and its mean is over the trials that have one, in the check as in the study. A mean is decided on
+  those trials (:data:`MIN_TRIALS` of them at least, so more trials are started where fewer have a value:
+  :func:`trials_to_start`), a rule of every trial on each trial that has its number, however few (a slow comparison the
+  code makes in the first trial only), and its words say how many had none (``no_value``). A result none of the check's
+  trials has a value of is a failure (``why: no_value``): nothing measured it, and a fault in the code looks like that.
+  A measure of several results takes each mean over the trials that have that result, as the study does, not over the
+  trials that have all of them. Only the absence of a number is "no value": an infinite number, or finite ones the check's formula gives
+  no number on, are numbers the check cannot stand on, and such a trial counts as failed (:func:`unusable`).
 * **A number that does not move** in a first batch of at least :data:`MIN_TRIALS` trials is judged at once on trial
   0's number, as a deterministic check is, so a constant quantity never runs to the time limit (fewer trials that
   agree show no constant, and leave it not decided). One exception: when every trial of a random simulation gave 0, or
@@ -93,9 +103,10 @@ BOOTSTRAP_MAX, BOOTSTRAP_MIN = 300, 100
 SD_MIN_TRIALS = 30
 #: The most trials FI runs for one check.
 MAX_TRIALS = 20000
-#: The share of a check's time the first batch may use (the rest is for the trials the spread says are needed).
+#: The share of a check's time the trials after the first batch may use when the check is a rule of every trial.
 PILOT_SHARE = 1 / 3
-#: How many times the trials may grow in one step (the spread of a first batch is rough).
+#: How many times the trials may grow in one step (the spread of a first batch is rough), beside the trials a process
+#: goes on with while they cost less than loading the simulation did (``up_to`` of core/trial_runner.py run_case_trials).
 GROWTH = 4
 #: More than this share of a check's trials failing is a failure of the check: a fault in the simulation, repaired.
 #: The same share as a setting of the run (core/trial_checks.py), so a check and the run judge failed trials alike.
@@ -211,7 +222,7 @@ ASKED_KEY = "reading_asked"
 def unsaid_reading(protocol: dict[str, Any] | None, design: dict[str, Any] | None = None) -> list[str]:
     """The checks whose reading the plan's model has not been asked: every check FI can run on a case of its own, when the
     study repeats its trials (or the plan does not say it does not), until the focused question (``PART_RULES["per_trial"]``
-    in core/plan.py) has been answered for it (:data:`ASKED_KEY`); a check whose measure takes mean() or sd() over the trials is
+    in core/plan.py) has been answered for it (:data:`ASKED_KEY`); a check whose measure takes something over the trials (core/oracle_forms.py ``across_calls``) is
     about the trials together and is not asked, nor is an observed order of accuracy (:func:`per_trial_flag`). A ``per_trial`` the plan volunteered while writing the
     plan is not an answer: asked one check at a time, the model reads the check's own definition (6 plans, 53 checks: all
     answered right), while volunteered beside everything else it got 3 of 53 wrong. Whether a check holds in every single
@@ -240,6 +251,45 @@ def measure_names(measure: str, returned: dict[str, Any] | None = None) -> list[
     if returned is not None and measure in returned:
         return [measure]
     return _forms.names(measure, across=True)  # (a measure with mean() / sd() over trials: the names inside them too)
+
+
+def returned_names(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    """Every name any of the trials ``rows`` returned, with the first finite number it was given (else what it was given): a
+    trial without a value of a result may leave its name out, so no single trial (the first, say) tells what the
+    simulation returns."""
+    out: dict[str, Any] = {}
+    for r in rows:
+        if isinstance(r, dict):
+            for k, v in r.items():
+                if k not in out or (_number(v) and not _number(out[k])):
+                    out[k] = v
+    return out
+
+
+def unusable(rows: list[dict[str, Any]], measure: str, on: str = "trials") -> list[str]:
+    """Why each trial of ``rows`` that did return numbers for what ``measure`` reads gives the check none to stand on: an
+    infinite number, or finite ones the formula has no value for (the square root of a negative number). One line a trial.
+    Such a trial counts as failed (:func:`failed_share_verdict`): the mean of the others is not the case's mean. A name with
+    no number at all (left out, null, NaN) is no value, and not listed. ``on``: how the measure is read
+    (:func:`statistic`): on the names' ``"means"``, or by its formula in each trial (``"trials"``)."""
+    measure = str(measure or "").strip()
+    names = measure_names(measure, returned_names(rows))
+    form = _forms.across_form(measure) if names != [measure] else None
+    parts = ([arg for _op, arg in form.aliases.values()] if form is not None else [] if on == "means" else [measure])
+    parts = [p for p in dict.fromkeys(parts) if p not in names]  # the formulas taken in each trial
+    out: list[str] = []
+    for r in rows:
+        if not isinstance(r, dict):
+            continue
+        infinite = next((n for n in names if _trial_checks.kind_of(r.get(n)) == "unusable"), None)
+        if infinite is not None:
+            out.append(f"run_trial() returned an infinite {infinite!r}")
+            continue
+        bad = next((p for p in parts if all(_number(r.get(n)) for n in _forms.names(p))
+                    and per_trial_values([r], p) == [None]), None)
+        if bad is not None:
+            out.append(f"`{bad}` gives no number on what run_trial() returned")
+    return out
 
 
 def inner(measure: str) -> tuple[str, str]:
@@ -317,36 +367,38 @@ def per_trial_summary(rows: list[dict[str, Any]], measure: str) -> dict[str, Any
 
 def summarise(rows: list[dict[str, Any]], measure: str) -> dict[str, Any] | None:
     """What the trials ``rows`` (each the values one trial returned) say about ``measure`` read as a formula of the
-    names' means: ``trials`` (those with a finite number for every name it uses), ``dropped`` (the others), ``means``,
+    names' means, each over the trials that have a finite number for that name: ``trials`` (how many have one, for the name
+    the fewest have), ``dropped`` (the others), ``means``,
     ``value`` (the formula on the means), ``inner`` and ``inner_mean`` (the quantity whose error counts, :func:`inner`),
     ``se`` (its standard error; ``None`` with fewer than two trials or when it cannot be computed), ``varies`` (whether
     the quantity differs between trials; ``None`` with one trial), ``on: "means"`` and ``problem`` when the formula gives
     no number on the means. ``None`` when no trial has the names."""
     measure = str(measure or "").strip()
-    first = next((r for r in rows if isinstance(r, dict)), None)
-    if first is None:
+    first = returned_names(rows)
+    if not first:
         return None
     used = measure_names(measure, first)
     if not used:
         return None
-    kept = [r for r in rows if isinstance(r, dict) and all(_number(r.get(n)) for n in used)]
-    n = len(kept)
+    # Each name's own trials: a result some trials have no value of has its mean over those that have one, and says
+    # nothing about which trials another name's mean is over.
+    columns = {name: {i: float(r[name]) for i, r in enumerate(rows) if isinstance(r, dict) and _number(r.get(name))}
+               for name in used}
+    n = min(len(col) for col in columns.values())
     if n == 0:
         return None
-    columns = {name: [float(r[name]) for r in kept] for name in used}
-    means = {name: math.fsum(col) / n for name, col in columns.items()}
+    means = {name: math.fsum(col.values()) / len(col) for name, col in columns.items()}
     inner_text, shape = inner(measure) if measure not in first else (measure, "")
     # Whether the quantity itself differs between trials (names that move together, as two implementations' counts
-    # do, can leave it the same in every trial).
+    # do, can leave it the same in every trial). Names of different trials cannot be put together trial by trial: then
+    # whether any of them moves.
     varies: bool | None = None
-    if n >= 2:
-        varies = False
-        reference = _value_of(inner_text, {name: col[0] for name, col in columns.items()})
-        for i in range(1, n):
-            other = _value_of(inner_text, {name: col[i] for name, col in columns.items()})
-            if reference is None or other is None or not _same(reference, other):
-                varies = True
-                break
+    if n >= 2 and len({frozenset(col) for col in columns.values()}) > 1:
+        varies = any(not _same(min(col.values()), max(col.values())) for col in columns.values())
+    elif n >= 2:
+        each = (_value_of(inner_text, {name: col[i] for name, col in columns.items()}) for i in columns[used[0]])
+        reference = next(each)
+        varies = reference is None or any(v is None or not _same(reference, v) for v in each)  # stops at the first other
     out: dict[str, Any] = {"on": "means", "trials": n, "dropped": len(rows) - n, "means": means, "inner": inner_text,
                            "shape": shape, "varies": varies, "se": None}
     got = _forms.evaluate(measure, means) if measure not in first else _forms.Evaluated(value=means[measure])
@@ -361,10 +413,11 @@ def summarise(rows: list[dict[str, Any]], measure: str) -> dict[str, Any] | None
         out["se"] = 0.0
         return out
     # The delta method: the gradient of the inner quantity at the means (central differences), and the trials'
-    # covariance of the names. Exact for a formula linear in the names (one name: its standard deviation over sqrt(n)).
+    # covariance of the names, over the trials that have both (names of different trials have none), each name's mean over
+    # its own trials. Exact for a formula linear in the names (one name: its standard deviation over sqrt(n)).
     grad: list[float] = []
-    for name in used:
-        sd = math.sqrt(math.fsum((x - means[name]) ** 2 for x in columns[name]) / (n - 1))
+    for name, col in columns.items():
+        sd = math.sqrt(math.fsum((x - means[name]) ** 2 for x in col.values()) / (len(col) - 1))
         h = max(1e-6 * abs(means[name]), 1e-3 * sd, 1e-12)
         up = _value_of(inner_text, {**means, name: means[name] + h})
         down = _value_of(inner_text, {**means, name: means[name] - h})
@@ -372,13 +425,13 @@ def summarise(rows: list[dict[str, Any]], measure: str) -> dict[str, Any] | None
             return out
         grad.append((up - down) / (2 * h))
     var = 0.0
-    for a, name_a in enumerate(used):
-        for b, name_b in enumerate(used):
+    for a, (name_a, col_a) in enumerate(columns.items()):
+        for b, (name_b, col_b) in enumerate(columns.items()):
             if grad[a] == 0 or grad[b] == 0:
                 continue
-            cov = math.fsum((x - means[name_a]) * (y - means[name_b])
-                            for x, y in zip(columns[name_a], columns[name_b])) / (n - 1)
-            var += grad[a] * grad[b] * cov
+            cov = (math.fsum((x - means[name_a]) * (col_b[i] - means[name_b]) for i, x in col_a.items() if i in col_b)
+                   / math.sqrt((len(col_a) - 1) * (len(col_b) - 1)))
+            var += grad[a] * grad[b] * cov * (n / math.sqrt(len(col_a) * len(col_b)))
     out["se"] = math.sqrt(max(var, 0.0) / n)
     return out
 
@@ -394,13 +447,18 @@ def _spread(xs: list[float]) -> float | None:
 
 def pooled_summary(rows: list[dict[str, Any]], measure: str, expected: Any = None, limit: Any = None,
                    proportions: Any = (), repeated: bool | None = None) -> dict[str, Any] | None:
-    """What the trials ``rows`` say about a measure that takes ``mean()`` or ``sd()`` over the trials
-    (:func:`core.oracle_forms.across_form`), such as ``abs(mean(hit) - 0.95)`` (a coverage) or ``abs(sd(est) / sd_ref - 1)``
-    (a spread). The measure is worked out once on all the trials together: each ``mean(x)`` and ``sd(x)`` is taken over the
-    trials of the value ``x`` gives in each (``sd`` with n - 1) and any other name is its mean over the trials. Fields as
+    """What the trials ``rows`` say about a measure that takes something over the trials
+    (:func:`core.oracle_forms.across_form`), such as ``abs(mean(hit) - 0.95)`` (a coverage), ``abs(sd(est) / sd_ref - 1)``
+    (a spread) or ``sum(size * hit) / sum(hit)`` (a mean over the trials with the event). The measure is worked out once on
+    all the trials together: each ``mean(x)``, ``sd(x)`` and ``sum(x)`` is taken over the
+    trials of the value ``x`` gives in each (``sd`` with n - 1) and any other name is its mean over the trials, each over the
+    trials that have that value; the totals of one ratio are over the trials that have all of them, or it would divide by
+    trials the other total has no number of (a trial whose product has a 0 in it adds 0, whatever number it lacks). A trial
+    that adds nothing to any total of a ratio does not change it, so ``trials`` counts, for the ratio with the fewest, those
+    that add something. ``None`` too while the totals give no number (no event yet). Fields as
     :func:`summarise`, plus ``across: True``. The error is, for the mean of a 0/1 outcome of a random simulation that the
     protocol declares a proportion, its Wilson interval mapped through the formula (:func:`statistic`'s rule for
-    a 0/1 outcome); else a bootstrap over the trials with a fixed seed, never 0 for a random study: when every trial gives the
+    a 0/1 outcome); else a bootstrap over whole trials (so results that go together in a trial stay together) with a fixed seed, never 0 for a random study: when every trial gives the
     same value the check is a constant (an exact invariant such as ``abs(mean(d))`` with ``d`` always 0, decided on that
     value), except that an ``sd()`` of one is not decided. ``sd_small`` marks fewer than :data:`SD_MIN_TRIALS` trials with an
     sd(). ``None`` when the measure takes nothing over trials or no trial has its names."""
@@ -409,22 +467,29 @@ def pooled_summary(rows: list[dict[str, Any]], measure: str, expected: Any = Non
     if form is None:
         return None
     bare = [n for n in _forms.names(form.text) if n not in form.aliases]
-    columns: dict[str, list[float]] = {name: [] for name in [*form.aliases, *bare]}
+    columns: dict[str, list[float | None]] = {name: [] for name in [*form.aliases, *bare]}  # one entry a trial with any
     for r in rows:
         if not isinstance(r, dict):
             continue
         numeric = {k: float(v) for k, v in r.items() if _number(v)}
-        got: dict[str, float] = {}
-        for alias, (_op, arg) in form.aliases.items():
+        got = {name: numeric.get(name) for name in bare}
+        for alias, (op, arg) in form.aliases.items():
             v = numeric.get(arg) if _forms.is_name(arg) else _forms.evaluate(arg, numeric).value
-            if v is None or not math.isfinite(v):
-                break
-            got[alias] = v
-        else:
-            if all(name in numeric for name in bare):
-                for name, v in {**got, **{name: numeric[name] for name in bare}}.items():
-                    columns[name].append(v)
-    n = len(columns[next(iter(columns))])
+            if v is None and op == "sum" and (lacking := [n for n in _forms.names(arg) if n not in numeric]):
+                # a different number for each name it lacks: one number for all makes a difference of two of them 0
+                tried = {_forms.evaluate(arg, {**numeric, **{n: x * (k + 1) + 1 / (k + 3) for k, n in enumerate(lacking)}}).value
+                         for x in (1.0, 2.0)}
+                v = 0.0 if tried == {0.0} else None
+            got[alias] = v if v is not None and math.isfinite(v) else None
+        for ratio in form.ratios:
+            if any(got[alias] is None for alias in ratio):
+                got.update(dict.fromkeys(ratio))
+        if any(v is not None for v in got.values()):
+            for name, v in got.items():
+                columns[name].append(v)
+    own = {name: [v for v in col if v is not None] for name, col in columns.items()}  # each over the trials that have it
+    size, n = len(next(iter(columns.values()))), min(
+        [len(col) for col in own.values()] + [sum(any(row) for row in zip(*(columns[a] for a in ratio))) for ratio in form.ratios])
     if n == 0:
         return None
     inner_text, shape = inner(measure)
@@ -433,23 +498,26 @@ def pooled_summary(rows: list[dict[str, Any]], measure: str, expected: Any = Non
     def taken(indexes: list[int] | range) -> dict[str, float] | None:
         env: dict[str, float] = {}
         for name, col in columns.items():
-            xs = [col[i] for i in indexes]
+            xs = [v for i in indexes if (v := col[i]) is not None]
+            if not xs:
+                return None
             if name in form.aliases and form.aliases[name][0] == "sd":
                 got = _spread(xs)
                 if got is None:
                     return None
                 env[name] = got
             else:
-                env[name] = math.fsum(xs) / len(xs)
+                total = name in form.aliases and form.aliases[name][0] == "sum"
+                env[name] = math.fsum(xs) if total else math.fsum(xs) / len(xs)
         return env
 
-    flat = all(_same(min(col), max(col)) for col in columns.values())
+    flat = all(_same(min(col), max(col)) for col in own.values())
     sd_used = any(op == "sd" for op, _arg in form.aliases.values())
     out: dict[str, Any] = {"on": "means", "trials": n, "dropped": len(rows) - n, "inner": inner_text, "shape": shape,
                            "varies": None if n < 2 else True, "se": None, "across": True}
     if sd_used and n < SD_MIN_TRIALS:
         out["sd_small"] = True
-    everyone = taken(range(n))
+    everyone = taken(range(size))
     if everyone is None:  # an sd() of fewer than two trials: not a fault, only too few trials
         out["value"] = out["inner_mean"] = None
         out["problem"] = "an sd() needs at least two trials that gave a number"
@@ -457,6 +525,8 @@ def pooled_summary(rows: list[dict[str, Any]], measure: str, expected: Any = Non
     out["means"] = {k: v for k, v in everyone.items() if k not in form.aliases}
     got = _forms.evaluate(form.text, everyone)
     out["value"] = got.value
+    if got.value is None and form.ratios:
+        return None
     if got.value is None:
         out["problem"] = got.problem or "the formula gives no number on the trials together"
     centre = _forms.evaluate(inner_form, everyone).value
@@ -469,9 +539,9 @@ def pooled_summary(rows: list[dict[str, Any]], measure: str, expected: Any = Non
     only = next(iter(form.aliases)) if len(form.aliases) == 1 else ""
     declared = bool(only) and form.aliases[only][1] in {str(x) for x in proportions or ()}
     if (only and form.aliases[only][0] == "mean" and _forms.is_name(form.aliases[only][1]) and (declared or flat)
-            and all(v in (0.0, 1.0) for v in columns[only]) and random_study
+            and all(v in (0.0, 1.0) for v in own[only]) and random_study
             and not (_number(limit) and float(limit) == 0.0)):
-        lo, hi = wilson(int(sum(columns[only])), n)
+        lo, hi = wilson(int(sum(own[only])), len(own[only]))
 
         def reach(text: str) -> tuple[float, float] | None:
             found = [v for v in (_forms.evaluate(text, {**everyone, only: lo + (hi - lo) * i / 100}).value
@@ -483,23 +553,35 @@ def pooled_summary(rows: list[dict[str, Any]], measure: str, expected: Any = Non
             if _outside(out, expected, limit):
                 out["unmoved"] = list(whole)  # all 0 or all 1, and not a declared proportion (:func:`mean_verdict`)
         elif whole is not None and inside is not None:
-            out.update(binary=True, successes=int(sum(columns[only])), interval=list(whole),
+            out.update(binary=True, successes=int(sum(own[only])), interval=list(whole),
                        se=(inside[1] - inside[0]) / (2 * BAND_SE))
             return out
+
+    def constant() -> float:
+        # An outcome that is there or not (each total adds one same number or 0) may only not have changed yet: as for a
+        # 0/1 outcome, a miss, or one the plan declares a proportion, has the error of ``n`` alike.
+        alike = form.ratios and random_study and all(len({v for v in own[a] if v}) <= 1 for ratio in form.ratios for a in ratio)
+        named = any(n in {str(x) for x in proportions or ()} for ratio in form.ratios for a in ratio
+                    for n in _forms.names(form.aliases[a][1]))
+        unsure = alike and (_outside(out, expected, limit) or (named and limit != 0))
+        return wilson(0, n)[1] / BAND_SE * (abs(centre) or 1.0) if unsure else 0.0
+
     if flat:
         # Every trial gives the same value: a constant, decided on that value, as a check that does not move is. Only a
         # spread of it says nothing in a random study.
-        out["se"] = None if sd_used and random_study else 0.0
+        out["se"] = None if sd_used and random_study else constant()
         return out
     rng = random.Random(BOOTSTRAP_SEED)
     seen: list[float] = []
-    for _ in range(max(BOOTSTRAP_MIN, min(BOOTSTRAP_MAX, 2_000_000 // n))):
-        env = taken(rng.choices(range(n), k=n))
+    for _ in range(max(BOOTSTRAP_MIN, min(BOOTSTRAP_MAX, 2_000_000 // size))):
+        env = taken(rng.choices(range(size), k=size))
         v = _forms.evaluate(inner_form, env).value if env is not None else None
         if v is not None:
             seen.append(v)
     se = _spread(seen) if len(seen) >= 2 else None
-    out["se"] = se if se else None  # an error of exactly 0 from a random study decides nothing
+    # An error of exactly 0 from a random study decides nothing, but a ratio that is the same in every trial is a constant.
+    still = form.ratios and (se or 0.0) <= 1e-12 * abs(centre)
+    out["se"] = constant() if still else se if se else None
     return out
 
 
@@ -511,11 +593,11 @@ def statistic(rows: list[dict[str, Any]], measure: str, means: Any = (), expecte
     its Wilson ``interval`` and the standard error
     that interval stands for. ``proportions``: the names the protocol declares proportions (:func:`proportion_names`)."""
     measure = str(measure or "").strip()
-    first = next((r for r in rows if isinstance(r, dict)), None)
-    if first is None:
+    first = returned_names(rows)
+    if not first:
         return None
     if measure not in first and _forms.across_form(measure) is not None:
-        # mean() / sd() over the trials: the measure is worked out on all the trials together, never trial by trial.
+        # mean(), sd() or totals over the trials: the measure is worked out on all the trials together, never trial by trial.
         return pooled_summary(rows, measure, expected, limit, proportions, repeated)
     used = measure_names(measure, first)
     # How far one quantity falls beyond a limit, expecting 0 (the check FI writes for a commission's limit) is a
@@ -726,6 +808,12 @@ def trials_wanted(stat: dict[str, Any], expected: float, limit: float, *, most: 
     return max(1, min(int(most), max(n + max(n // 2, MIN_TRIALS), min(target, GROWTH * n))))
 
 
+def trials_to_start(wanted: int, valued: int, finished: int) -> int:
+    """How many more trials to start for ``wanted`` trials with a value, when ``valued`` of the ``finished`` so far have
+    one: the missing ones over the share that has a value (all of them for a result every trial has)."""
+    return max(1, math.ceil((wanted - valued) * max(finished, 1) / max(valued, 1)))
+
+
 def worst(values: list[float | None], expected: float) -> int | None:
     """The index of the trial whose number is furthest from ``expected`` (``None`` when no trial gave one)."""
     best: int | None = None
@@ -737,8 +825,9 @@ def worst(values: list[float | None], expected: float) -> int | None:
 
 def failed_share_verdict(failed: int, started: int, verdict: str | None) -> tuple[str | None, str]:
     """``(the verdict once failed trials count, why)``: more than :data:`FAULT_SHARE` of ``started`` failing is a
-    ``"fail"``; any failed or non-finite trial makes a ``"pass"`` (or an open one) ``"undecided"``, since the mean of
-    the trials that survived is not the case's mean; else as it was."""
+    ``"fail"``; any failed trial makes a ``"pass"`` (or an open one) ``"undecided"``, since the mean of the trials that
+    survived is not the case's mean; else as it was. ``failed`` counts the trials that did not end well and those whose
+    numbers the check cannot stand on (:func:`unusable`), never one that ran to the end and has no value of the result."""
     if started <= 0 or failed <= 0:
         return verdict, ""
     if failed / started > FAULT_SHARE:
@@ -782,13 +871,15 @@ def words(mc: dict[str, Any] | None) -> str:
         asked = int(mc.get("trials_asked") or 0)
         if is_partial(mc):
             text += f" ({partial_words(mc)})"
-        elif asked > n and mc.get("why") != "failed_trials":
+        elif asked > n + int(mc.get("no_value") or 0) and mc.get("why") != "failed_trials":
             text += f" (judged on {n} of {asked} trials)"
     else:
         text = "one trial's number, the same in every trial"
     if mc.get("judged_on"):  # decided again on the main run's own trials (oracle_check.rejudge_on_delivered)
         text += f"; judged on {mc['judged_on']}"
     failed, started = int(mc.get("failed_trials") or 0), int(mc.get("started") or 0)
+    if none := int(mc.get("no_value") or 0):
+        text += f"; it has no value in {none} of the {started - failed} trials that ran to the end (not failed trials)"
     if failed:
         text += (f"; {failed} of {started} trials on its case failed"
                  + (f" (first: {mc['failed_example']})" if mc.get("failed_example") else ""))
@@ -809,6 +900,7 @@ def undecided_words(mc: dict[str, Any] | None, limit: float | None) -> str:
         return (f"a rule of every trial held in the {int(mc.get('trials') or 0)} trials FI could run in the time it had, "
                 f"fewer than the {int(mc.get('trials_asked') or 0)} it needs, so it is not shown to hold in all of them")
     n, se = int(mc.get("trials") or 0), mc.get("se")
+    trials = "trials with a value" if mc.get("no_value") else "trials"
     when = ("the most FI runs for one check" if mc.get("why") == "most_trials"
             else "all the trials of the delivered run" if mc.get("why") == "delivered"
             else "all FI could run in the time it had")
@@ -817,27 +909,28 @@ def undecided_words(mc: dict[str, Any] | None, limit: float | None) -> str:
     if isinstance(interval, list) and len(interval) == 2 and all(_number(x) for x in interval):
         # A 0/1 outcome is decided on its binomial interval (:func:`binomial_verdict`), so that interval is what is shown.
         lo, hi = (_oracle.fmt_digits(float(x), 2) for x in interval)
-        return (f"the range of the share of {n} trials ({when}), from {lo} to {hi}, lies neither inside nor outside "
+        return (f"the range of the share of {n} {trials} ({when}), from {lo} to {hi}, lies neither inside nor outside "
                 f"the tolerance {tolerance}")
-    if mc.get("across"):  # a number worked out over all the trials together (mean() / sd() in the measure)
+    if mc.get("across"):  # a number worked out over all the trials together (core/oracle_forms.py across_form)
         if mc.get("sd_small"):
-            return (f"an sd() is not decided on fewer than {SD_MIN_TRIALS} trials, and FI had {n} ({when}), so the "
+            return (f"an sd() is not decided on fewer than {SD_MIN_TRIALS} {trials}, and FI had {n} ({when}), so the "
                     f"check was not decided")
         if not _number(se):
-            return f"the {n} trials ({when}) give no error to judge the number by, so the check was not decided"
+            return f"the {n} {trials} ({when}) give no error to judge the number by, so the check was not decided"
         return (f"three standard errors (±{_oracle.fmt_digits(BAND_SE * float(se), 2)}) around the number worked out over "
-                f"all {n} trials ({when}) lie neither inside nor outside the tolerance {tolerance}")
+                f"all {n} {trials} ({when}) lie neither inside nor outside the tolerance {tolerance}")
     if n < MIN_TRIALS:
         if n >= 2 and _number(se) and float(se) == 0 and mc.get("varies") is False:
-            return (f"the {n} trials FI could run ({when}) all gave the same number, and a number that does not move is "
+            return (f"the {n} {trials} FI could run ({when}) all gave the same number, and a number that does not move is "
                     f"judged only on at least {MIN_TRIALS} trials, so the check was not decided")
         if n >= 2 and _number(se) and float(se) > 0:
-            return (f"{n} trials ({when}) are fewer than the {MIN_TRIALS} a check needs to pass; on so few only a miss "
+            return (f"{n} {trials} ({when}) are fewer than the {MIN_TRIALS} a check needs to pass; on so few only a miss "
                     f"of the tolerance {tolerance} by more than {_band_words(n, float(se))} is decided (a failure), so "
                     "the check was not decided")
-        return f"{n} trial(s) ({when}) are fewer than the {MIN_TRIALS} a check needs, so the check was not decided"
+        few = f"{n} {trials}" if mc.get("no_value") else f"{n} trial(s)"
+        return f"{few} ({when}) are fewer than the {MIN_TRIALS} a check needs, so the check was not decided"
     band = _band_words(n, float(se)) if _number(se) else "their band"
-    return f"{band} around the mean of {n} trials ({when}) lie neither inside nor outside the tolerance {tolerance}"
+    return f"{band} around the mean of {n} {trials} ({when}) lie neither inside nor outside the tolerance {tolerance}"
 
 
 def _band_words(n: int, se: float) -> str:
@@ -853,17 +946,19 @@ def record(stat: dict[str, Any] | None, *, read_as: str, verdict: str | None, wh
     """The ``mc`` entry a check keeps (``needs/ORACLE_CHECK.json``): how it was read, its trials and their error, and
     the verdict they gave (``pass``, ``fail``, ``undecided``, or ``partial``: passed on every trial judged but time ran
     out before all ``planned`` were; it carries ``judged`` and ``planned``) with why it was not decided (``time``, ``most_trials``,
-    ``failed_trials``, or ``delivered``: still not decided on the delivered run's own trials)."""
+    ``failed_trials``, or ``delivered``: still not decided on the delivered run's own trials). ``trials`` are those with a
+    value, ``no_value`` those that ran to the end without one, ``failed_trials`` those that did not end well; a failure
+    says ``why`` when it is ``failed_trials`` or ``no_value`` (none of the trials has a value)."""
     stat = stat or {}
     se = stat.get("se")
     out = {
         "read_as": read_as, "on": stat.get("on") or "", "trials": int(stat.get("trials") or 0),
-        "dropped": int(stat.get("dropped") or 0), "started": int(started), "failed_trials": int(failed),
+        "no_value": int(stat.get("dropped") or 0), "started": int(started), "failed_trials": int(failed),
         "varies": stat.get("varies"), "se": se,
         "band": (BAND_SE if stat.get("across") else band_se(int(stat.get("trials") or 0))) * se if _number(se)
         else None,
         "inner": stat.get("inner"), "inner_mean": stat.get("inner_mean"), "shape": stat.get("shape") or "",
-        "verdict": verdict or "undecided", "why": why if (verdict or "undecided") == "undecided" or why == "failed_trials"
+        "verdict": verdict or "undecided", "why": why if (verdict or "undecided") == "undecided" or why in ("failed_trials", "no_value")
         else "",
         **({"binomial_interval": stat["interval"]} if stat.get("binary") else
            {"binomial_interval": stat["unmoved"]} if stat.get("unmoved") and (verdict or "undecided") == "undecided" else {}),

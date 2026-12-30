@@ -390,6 +390,8 @@ def computed_words(entry: dict[str, Any]) -> str:
 
 def gap(entry: dict[str, Any]) -> str:
     """The evidence's sentence for one failed check the quest went on with."""
+    from . import oracle_check as _oracle
+
     name = str(entry.get("name") or "")
     if entry.get("measured") is None and "unmeasured" in entry:
         if not name:
@@ -402,6 +404,10 @@ def gap(entry: dict[str, Any]) -> str:
         # (core/oracle_challenge.py): neither the simulation nor the plan's value is confirmed.
         return (f"{entry['disagreement']} ({how}); the result is not validated against this check, and it is marked "
                 f"{UNCONFIRMED}")
+    if _oracle.missed_on_main_run(entry):
+        # Met before the run and missed on the trials the study reports (core/oracle_check.py rejudge_on_delivered).
+        return (f"the known-answer check '{name}' was {_oracle.main_run_words(entry)} ({how}): the study's own result does "
+                f"not reproduce this known value, and it is marked {UNCONFIRMED}")
     if entry.get("undecided"):
         # The trials FI could run could not decide it (core/mc_error.py): it is neither confirmed nor refuted.
         who = "FI went on by itself" if entry.get("by") == AUTOMATIC else f"{entry.get('by')} chose to go on"
@@ -423,15 +429,18 @@ def gap(entry: dict[str, Any]) -> str:
 
 def failing_disclosure(record: Any) -> str:
     """What the writer is told about the failed checks the quest went on with (``needs/ORACLE_CHECK.json``), or ``""``:
-    the paper's closing sentence points to them and the quality report lists each, so the writer does not.
+    the paper's closing sentence says there are such results and the quality report lists each, so the writer does not.
     A check its trials could not decide is said as not decided and not validated against, in neutral words."""
     if not isinstance(record, dict) or record.get("status") != WENT_ON:
         return ""
     entries = [e for e in record.get("went_on") or [] if isinstance(e, dict) and (e.get("name") or e.get("unmeasured"))]
     if not entries:
         return ""
+    from . import oracle_check as _oracle
+
     disagree = [e for e in entries if e.get("disagreement")]
-    failed = [e for e in entries if not e.get("undecided") and not e.get("disagreement")]
+    missed = [e for e in entries if _oracle.missed_on_main_run(e)]
+    failed = [e for e in entries if not e.get("undecided") and not e.get("disagreement") and e not in missed]
     undecided = [e for e in entries if e.get("undecided")]
     out: list[str] = []
     if disagree:
@@ -442,6 +451,12 @@ def failing_disclosure(record: Any) -> str:
         out.append(f"These known-answer checks FAILED and the run went on anyway: {'; '.join(gap(e) for e in failed)}. "
                    "The result is not validated against these known answers, and nothing here may be described as checked "
                    "against them.")
+    if missed:
+        out.append(f"A result of this study DOES NOT REPRODUCE ITS KNOWN VALUE: {'; '.join(gap(e) for e in missed)}. The "
+                   "check was met on the few trials run before the study and is not met on the trials the paper reports. "
+                   "Wherever the paper reports that number, or a finding that rests on it (abstract, results, discussion, "
+                   "conclusions), say in the same place that it does not reproduce the known value and give that value; "
+                   "do not present the difference as a finding of the study without saying so. Report the number as it is.")
     if undecided:
         out.append(f"These known-answer checks could not be decided at the precision their tolerance needs, and the run "
                    f"went on: {'; '.join(gap(e) for e in undecided)}. Each check was "
@@ -449,5 +464,6 @@ def failing_disclosure(record: Any) -> str:
     # FI lists each check itself, with its numbers, in its quality report: the writer does not word the status.
     out.append("FI lists each of these checks itself in its quality report, with its numbers. Do not write, in your own "
                "sentence anywhere (abstract, methods, results, conclusions), that the results or the code were validated, "
-               "verified or confirmed against known answers, and do not describe these checks yourself.")
+               "verified or confirmed against known answers, and do not describe these checks yourself"
+               + (", except to say of a result that it does not reproduce its known value, as asked above." if missed else "."))
     return " ".join(out)

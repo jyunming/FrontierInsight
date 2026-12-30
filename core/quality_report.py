@@ -286,13 +286,15 @@ def _problem(stage: str, text: str, by: str, status: str, source: str) -> dict[s
 def _pending_names(problems: list[Any]) -> set[str]:
     names = set()
     for p in problems:
-        m = re.search(r"oracle '([^']+)'", str(p))
+        m = re.search(r"(?:oracle|known-answer check) '([^']+)'", str(p))
         names.add(m.group(1) if m else _one(p, 60))
     return names
 
 
 def _oracle_problems(q: _Quest) -> list[dict[str, str]]:
     """The known-answer checks the engine judged: what failed, and whether the last look still had it failing."""
+    from . import oracle_check as _oracle
+
     rounds: list[tuple[str, list[Any], str]] = []
     for e in q.checks("oracle"):
         rounds.append((str(e.get("status") or ""), _list(e.get("problems")), _where(e)))
@@ -319,9 +321,11 @@ def _oracle_problems(q: _Quest) -> list[dict[str, str]]:
             latest[key] = (str(p), src)  # the latest round: the sentence says what the check is now
     last_status, last_problems, _ = rounds[-1]
     still = _pending_names(last_problems)
+    # Met before the run and not on the trials the study reports: its number is in the paper with that said, not left out.
+    missed = {str(e.get("name")) for e in _list(q.oracle_check.get("went_on")) if _oracle.missed_on_main_run(e)}
     for key, (text, src) in latest.items():
         if key in still:
-            status = "left out" if last_status == "went_on_failing" else "not fixed"
+            status = ("disclosed" if key in missed else "left out") if last_status == "went_on_failing" else "not fixed"
         else:
             status = "fixed"
         tries = (" (" + ", ".join(f"{k} {n} time{'s' if n != 1 else ''}" for k, n in kinds[key].items()) + ")"
@@ -422,6 +426,12 @@ def _checks_problems(q: _Quest) -> list[dict[str, str]]:
         text = re.sub(r"^a check to add:.*", "the reviewer proposed a check that was missing", text)
         out.append(_problem("checks", text, f"{reviewer} (reads the checks)",
                             "fixed" if orv.get("written") else "left out", ".fi/oracle_review.json"))
+    from . import result_checks as _result_checks
+
+    if replaced := sorted(_result_checks.replaced_names(q.root)):
+        out.append(_problem("checks", f"the analysis script printed numbers for {', '.join(replaced[:6])} that the trials contradict; "
+                            "the paper has FI's own values from the trials, without the figures that drew the script's",
+                            "FI's check of the results", "disclosed", "needs/RESULT_CHECK.json"))
     eq = q.equation_tests
     eqs = _dict(eq.get("equations"))
     repairs = _dict(eq.get("repairs"))
@@ -2063,8 +2073,9 @@ def render(report: dict[str, Any]) -> str:
             if str(r.get("action") or "").startswith("added"):
                 lines.append(f"- [{r['label']}] cited in the fixed sentence: \"{_one(r.get('passage'), 200)}\"")
                 continue
-            second = "what another source says of it"  # core/citation_support.py Source.kind(): FI has not read the work
-            backed = f"backed by {second}: " if r.get("kind") == second else "backed by: "
+            # core/citation_support.py Source.kind(): FI has not read the work
+            unread = r.get("kind") in ("what another source says of it", "library record only")
+            backed = f"backed by {r['kind']}: " if unread else "backed by: "
             what = (f"{backed}\"{_one(r.get('passage'), 200)}\"" if r["status"] == "supported"
                     else f"{str(r['status']).replace('_', ' ')} ({_one(r.get('problem'), 160)})")
             lines.append(f"- [{r['label']}] {_one(r.get('sentence'), 90)} -- {what}")

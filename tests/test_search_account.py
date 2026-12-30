@@ -687,3 +687,103 @@ def test_a_pass_record_fi_cannot_read_keeps_the_section_with_one_line_each(tmp_p
     lines = _compared(root)
     assert len(lines) == 6 and all(f"- widget_line = L{i}: not searched, because {UNSEARCHED_WHY}" in lines[i]
                                    for i in (2, 3, 4)), lines
+
+
+# ---- "Alternatives compared": many searched alternatives are one table in the paper, each in words in the file --------
+
+
+def _all_searched(root: Path, count: int, *, error: float | None = None) -> Path:
+    """A search over ``count`` alternatives, each searched with a best design; the last one is best. Neutral records."""
+    def best_of(i: int) -> dict[str, Any]:
+        return {"design": {"alpha": float(i)}, "objective": 1.0 + i, **({"objective_error": error} if error else {})}
+
+    levels = [{"level": {"widget_line": f"L{i}", "shift": "day"}, "best": best_of(i), "evaluations": 9 + i, "budget": 20,
+               "stopped_because": "converged"} for i in range(count)]
+    record = {"objective": {"quantity": "widget_yield", "unit": "kg", "direction": "maximise"},
+              "baseline": {"design": {"alpha": 0.0}, "objective": 0.5},
+              "best": {**best_of(count - 1), "level": dict(levels[-1]["level"])},
+              "evaluations": {"search": sum(p["evaluations"] for p in levels), "budget": 99, "stopped_because": "converged"},
+              "method": {"requested": "bounded_local", "used": "bounded_local"}, "fixed": {},
+              "compared": {"conditions": ["widget_line", "shift"], "levels": levels}}
+    (root / "results").mkdir(parents=True)
+    (root / "results" / "best_design.json").write_text(json.dumps(record), encoding="utf-8")
+    return root
+
+
+def _comparison(text: str) -> str:
+    return text.split("**Alternatives compared.**", 1)[1]
+
+
+def test_many_searched_alternatives_are_one_table_in_the_paper_and_in_words_in_the_file(tmp_path: Path) -> None:
+    count = report.LISTED_IN_WORDS + 1
+    root = _all_searched(tmp_path, count)
+    paper = _comparison(report.section(root, None))
+    rows = [line for line in paper.split("\n") if line.startswith("| L")]
+    assert len(rows) == count, paper
+    for i, row in enumerate(rows):  # the known positive: every alternative's value and evaluations are in the paper
+        cells = [c.strip() for c in row.strip("|").split("|")]
+        assert cells[0] == f"L{i}" and cells[1].split(" ")[0] == str(1 + i) and str(9 + i) in cells, row
+    assert [("(the best design found)" in row) for row in rows] == [False] * (count - 1) + [True], rows
+    assert "| widget_line | widget_yield (kg) |" in paper, "a condition that is the same in every row is no column"
+    assert "All of them hold shift = day." in paper and "`results/best_design.md`" in paper, paper
+    assert not [line for line in paper.split("\n") if line.startswith("- widget_line")], paper
+
+    path = report.write_readable(root, None)
+    assert path is not None
+    words = [line for line in _comparison(path.read_text(encoding="utf-8")).split("\n") if line.startswith("- widget_line")]
+    assert len(words) == count and all(f"alpha = {i}" in line for i, line in enumerate(words)), words
+
+
+def test_a_table_of_the_section_that_is_in_the_supplement_is_a_sentence_with_its_number(tmp_path: Path) -> None:
+    from core import asked_results
+
+    count = 40
+    root = _all_searched(tmp_path, count)
+    tables = report.tables(root, None)
+    assert [rank for rank, _t in tables] == [asked_results.VARIABLES, asked_results.BASELINE, asked_results.ALTERNATIVES]
+    listed = tables[2][1]
+    assert listed.startswith("**Table {n}.** The best value found for each alternative that was searched. ")
+    assert sum(line.startswith("| L") for line in listed.split("\n")) == count and "All of them hold shift = day." in listed
+    assert "| L0 |" in report.section(root, None), "nothing is in the supplement yet: the section has all its tables"
+    (root / ".fi").mkdir(exist_ok=True)
+    (root / asked_results.MORE_FILE).write_text(asked_results.for_supplement(["**Table {n}.** Other.", listed]), encoding="utf-8")
+    paper = report.section(root, None)
+    assert "| widget_yield (kg) | Baseline |" in paper and "| L0 |" not in _comparison(paper)
+    assert ("The table of the best value found for each alternative that was searched is Table S2 of the supplement "
+            "(`paper/supplement.md`).") in _comparison(paper)
+    assert "alpha = 39" in report.section(root, None, full=True) and "supplement" not in report.section(root, None, full=True)
+
+
+def test_a_few_searched_alternatives_keep_one_line_each_with_the_design(tmp_path: Path) -> None:
+    """Known negative: as many as the paper lists in words, so there is no table and the file says the same."""
+    root = _all_searched(tmp_path, report.LISTED_IN_WORDS)
+    paper = _comparison(report.section(root, None))
+    words = [line for line in paper.split("\n") if line.startswith("- widget_line")]
+    assert len(words) == report.LISTED_IN_WORDS and all(f"alpha = {i}" in line for i, line in enumerate(words)), paper
+    assert "| L0 |" not in paper
+    path = report.write_readable(root, None)
+    assert path is not None and all(line in path.read_text(encoding="utf-8") for line in words)
+
+
+def _table_row(name: str, *, kind: str = "", again: str = report.NOT_AGAIN, starts: int = 2, **level: Any) -> tuple:
+    picked = {"error": 0.1, "among": 2, "of": 3} if kind == "error" else {}
+    return ({"level": {"widget_line": name, **level}, "evaluations": 3}, {"objective": 2.0, "picked": picked}, kind, again,
+            {"starts": starts, "failed": 0})
+
+
+def test_the_table_of_alternatives_says_only_what_the_record_holds() -> None:
+    """A value picked among the evaluations that met the limits is not the best of all of them; a design evaluated again
+    is said so whatever its value's error; a condition one alternative does not have is not held by all; a name with the
+    table's own separator stays in its cell; starting points that differ are a column."""
+    def table(rows: list[tuple]) -> str:
+        return "\n".join(report._alternatives_table(rows, quantity="widget_yield", unit="", sign=-1.0, won=None))
+
+    text = table([_table_row("a|b", kind="error", mode=None), _table_row("c", again="evaluated again by the check: 1.9", starts=3)])
+    assert "evaluations that worked and met every limit" in text, text
+    assert "evaluated again by the check: 1.9" in text and "None of these designs was evaluated again" not in text, text
+    assert "All of them hold" not in text and "| widget_line | mode |" in text, text
+    assert "| a\\|b | None |" in text and "| Starting points | Evaluations |" in text, text
+
+    plain = table([_table_row("a", kind="none", mode="m"), _table_row("c", kind="none", mode="m")])
+    assert "None of these designs was evaluated again." in plain and "All of them hold mode = m." in plain, plain
+    assert "met every limit" not in plain and "Each search ran from 2 starting points." in plain, plain

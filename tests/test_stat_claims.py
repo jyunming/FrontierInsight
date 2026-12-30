@@ -1,8 +1,7 @@
 """A number must be the QUANTITY the paper says it is.
 
 The claim check asks a model whether a sentence is supported; it does not ask what a number IS. Delivered papers shipped
-through that gap: three-seed t-intervals labelled "exact binomial", and a major-outbreak probability called the chance the
-disease vanishes. (The effect-size, threshold-as-p-value, axis-limit-as-count and seed checks are gone: a result is a key FI
+through that gap: three-seed t-intervals labelled "exact binomial". (The effect-size, threshold-as-p-value, axis-limit-as-count and seed checks are gone: a result is a key FI
 fills in, and a number the writer types that is not the plan's is found by core/typed_numbers.py.)
 
 Every check here is a RECOMPUTATION, so each test comes in a fire / don't-fire
@@ -113,44 +112,14 @@ def test_the_engines_intervals_say_which_kind_they_are(tmp_path) -> None:
     assert isinstance(got["p"]["ci_lower"], float)
 
 
-# --- 2. a probability described as its own complement -------------------------
-
-G4N2B_RESULTS = {"by_R0": {"1.5": {"100": {"outbreak_probability": 0.3689}}}}
-
-
-def test_major_outbreak_probability_called_extinction() -> None:
+def test_no_word_of_a_topic_decides_a_finding() -> None:
+    """A check that knew the events of one topic by their words is gone: the audit names the checks that ran, and a
+    sentence about any event is left to the claim check."""
     report = check(
-        r"Knowing the average is insufficient if there is a significant "
-        r"probability (e.g., $\sim 34\%$ for $R_0=1.5$) that the disease "
-        r"will simply vanish.",
-        result_json=G4N2B_RESULTS,
+        "There is a probability of 0.28 that the queue will vanish, and one of 0.28 that it will never form.",
+        intervals=S3_INTERVALS, n_seeds=3,
     )
-    assert "probability_complement" in _kinds(report)
-    msg = next(f.message for f in report.findings if f.kind == "probability_complement")
-    assert "MAJOR OUTBREAK" in msg and "0.6311" in msg
-
-
-def test_a_probability_that_vanishes_is_not_a_disease_that_vanishes() -> None:
-    """The sentence from the same paper's abstract. "Vanished" is the verb of
-    the PROBABILITY here, not the event it describes — a correct sentence that
-    a looser pattern would flag."""
-    report = check(
-        r"For $R_0 < 1$, the outbreak probability vanished as $N$ increased, "
-        r"consistent with early extinction.",
-        result_json=G4N2B_RESULTS,
-    )
-    assert "probability_complement" not in _kinds(report)
-
-
-def test_a_run_that_computed_extinction_is_quoted_correctly() -> None:
-    """When the run computed the extinction probability and the paper quotes
-    THAT, there is no contradiction to name."""
-    report = check(
-        r"There is a probability of 0.37 that the disease will die out.",
-        result_json={"by_R0": {"1.5": {"outbreak_probability": 0.3689,
-                                       "extinction_probability": 0.3689}}},
-    )
-    assert "probability_complement" not in _kinds(report)
+    assert _kinds(report) == [] and report.checks_run == ["interval_method_mismatch"]
 
 
 # --- the quiet cases ----------------------------------------------------------
@@ -187,19 +156,24 @@ class _Recorder:
         return Engine._statistics_claim_hits(self, paper, state)  # type: ignore[arg-type]
 
 
-DIRTY_PAPER = (r"Knowing the average is insufficient if there is a significant probability (e.g., $\sim 34\%$ for $R_0=1.5$) "
-               r"that the disease will simply vanish.")
+DIRTY_PAPER = (
+    "| load | p_overload (95% exact binomial CI) |\n"
+    "|---|---|\n"
+    "| 1.5 | 0.280 (0.251\u20130.309) |\n"
+)
+#: Three seeds' estimates whose t-interval is the one the table prints.
+SEEDS = [{"_seed": i, "p_overload": v} for i, v in enumerate((0.2683, 0.2917, 0.28))]
 
 
 def _dirty_state() -> dict:
-    return {"result_json": G4N2B_RESULTS, "result_json_replicates": [], "design": {}}
+    return {"result_json": SEEDS[0], "result_json_replicates": SEEDS, "design": {}}
 
 
 def test_the_helper_returns_a_named_hit(tmp_path: Path) -> None:
     hits = _Recorder(tmp_path).hits(DIRTY_PAPER, _dirty_state())
     assert len(hits) == 1
     assert hits[0].startswith("mislabelled_statistic:")
-    assert "MAJOR OUTBREAK" in hits[0]
+    assert "exact binomial" in hits[0] and "3 replicate seeds" in hits[0]
 
 
 def test_the_audit_is_written_clean_and_dirty(tmp_path: Path) -> None:
@@ -216,7 +190,7 @@ def test_the_audit_is_written_clean_and_dirty(tmp_path: Path) -> None:
         (tmp_path / "b" / "paper" / "statistics_audit.json").read_text(encoding="utf-8")
     )
     assert data["ok"] is False
-    assert data["findings"][0]["kind"] == "probability_complement"
+    assert data["findings"][0]["kind"] == "interval_method_mismatch"
 
 
 def test_a_bug_in_the_checker_is_never_quest_fatal(tmp_path: Path, monkeypatch) -> None:
@@ -321,7 +295,7 @@ def test_review_forces_the_hit_even_when_the_reviewer_accepts(
     paper.write_text(DIRTY_PAPER, encoding="utf-8")
     patch = asyncio.run(eng._node_review({  # type: ignore[arg-type]
         "topic": "t", "iteration": 0, "review": {}, "paper_md": str(paper),
-        "result_json": G4N2B_RESULTS,
+        **_dirty_state(),
     }))
     review = patch["review"]
     assert any(str(h).startswith("mislabelled_statistic") for h in review["must_flag_hits"])

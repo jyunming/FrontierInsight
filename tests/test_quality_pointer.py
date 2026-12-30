@@ -11,7 +11,8 @@ from core import paper_facts as pf
 from core import quality_pointer as qp
 from core import result_checks as rc
 
-RANGE = "Values that fell outside the range the study expected are listed in the accompanying quality report."
+RANGE = "This paper includes values that fell outside the range the study expected."
+RANGE_Q = RANGE[:-1] + " (q)."  # the result it is about
 HEAD_ONE = "One statement of this paper is not supported by the study's results or the cited sources:"
 HEAD = "These statements of this paper are not supported by the study's results or the cited sources:"
 ONE = HEAD_ONE + '\n\n- "A sentence." No table shows it.'
@@ -39,12 +40,12 @@ def _root(tmp_path: Path, *, outside: bool = False, unsupported: bool = False) -
 
 def test_the_text_follows_the_records(tmp_path: Path) -> None:
     assert qp.text(_root(tmp_path / "a")) == ""
-    assert qp.text(_root(tmp_path / "b", outside=True)) == RANGE
+    assert qp.text(_root(tmp_path / "b", outside=True)) == RANGE_Q
     assert qp.text(_root(tmp_path / "c", unsupported=True)) == ONE
-    assert qp.text(_root(tmp_path / "d", outside=True, unsupported=True)) == RANGE + "\n\n" + ONE
+    assert qp.text(_root(tmp_path / "d", outside=True, unsupported=True)) == RANGE_Q + "\n\n" + ONE
     # an emptied record of claims names none
     pf.write_unsupported_record(tmp_path / "d", [])
-    assert qp.text(tmp_path / "d") == RANGE
+    assert qp.text(tmp_path / "d") == RANGE_Q
 
 
 def test_the_paper_lists_each_unsupported_statement_with_its_reason(tmp_path: Path) -> None:
@@ -111,19 +112,31 @@ def test_each_new_kind_is_named_alone(tmp_path: Path) -> None:
     a, b = tmp_path / "a", tmp_path / "b"
     _root(a)
     _equation(a)
-    assert qp.text(a) == "Results that rest on an equation not confirmed before the run are listed in the accompanying quality report."
+    assert qp.text(a) == "This paper includes results that rest on an equation not confirmed before the run (q mean)."
     _root(b)
     _fewer(b)
-    assert qp.text(b) == "Results from fewer runs than planned are listed in the accompanying quality report."
+    assert qp.text(b) == "This paper includes results from fewer runs than planned."
+
+
+def test_a_result_is_named_by_the_plans_label_and_no_report_is_pointed_to(tmp_path: Path) -> None:
+    """A reader of the paper has no quality report: the sentence says itself which results it is about, in the plan's words."""
+    from core import frozen_protocol
+
+    root = _root(tmp_path, outside=True)
+    frozen_protocol.freeze(root, {"metrics": [{"id": "q", "kind": "mean"}], "labels": {"q": "Mean waiting time (min)"}},
+                           approved_by="auto: test", source="test")
+    assert qp.text(root) == RANGE[:-1] + " (Mean waiting time)." and "report" not in qp.text(root)
+    many = [{"quantity": f"q_{n}", "note": "n"} for n in range(qp._MOST_NAMED + 1)]
+    (root / "needs" / rc.RECORD).write_text(json.dumps({rc.KEPT_BREAKS: many}), encoding="utf-8")
+    assert qp.text(root) == RANGE, "more than a sentence can name: none is"
 
 
 def test_two_and_three_kinds_read_as_one_short_list() -> None:
     assert qp.sentence(False, True, True) == (
-        "Results that rest on an equation not confirmed before the run, and results from fewer runs than planned, "
-        "are listed in the accompanying quality report.")
+        "This paper includes results that rest on an equation not confirmed before the run and results from fewer runs than "
+        "planned.")
     three = qp.sentence(True, True, True)
-    assert three == (f"Values that fell outside the range the study expected, {EQUATION}, and {FEWER}, "
-                     "are listed in the accompanying quality report.")
+    assert three == f"This paper includes values that fell outside the range the study expected, {EQUATION}, and {FEWER}."
     assert three.count(".") == 1 and not re.search(r"\d", three)
     for word in FORBIDDEN:
         assert not re.search(r"(?<!\w)" + re.escape(word) + r"(?!\w)", three, 0 if word == "FI" else re.I), word
@@ -134,16 +147,16 @@ def test_all_four_kinds_from_the_records_stand_in_the_paper_once_and_go_with_the
     _equation(root)
     _fewer(root)
     full = qp.text(root)
-    assert full == qp.sentence(True, True, True) + "\n\n" + ONE
+    assert full == qp.sentence(True, True, True, named={"range": " (q)", "equation": " (q mean)"}) + "\n\n" + ONE
     draft = "# T\n\n## Results\n\nR.\n\n## References\n\n1. A.\n"
     marked = "<!-- fi:fact-quality_pointer -->" + full + "<!-- /fi:fact-quality_pointer -->"
     assert qp.in_paper(draft.replace("R.", marked)) == " ".join(full.split())
     # one case after another goes: the sentence follows the records
     pf.write_unsupported_record(root, [])
     (root / ".fi" / "equation_tests.json").unlink()
-    assert qp.text(root) == qp.sentence(True, False, True)
+    assert qp.text(root) == qp.sentence(True, False, True, named={"range": " (q)"})
     (root / "needs" / rc.RECORD).unlink()
-    assert qp.text(root) == FEWER[0].upper() + FEWER[1:] + " are listed in the accompanying quality report."
+    assert qp.text(root) == f"This paper includes {FEWER}."
     (root / ".fi" / "run_estimate.json").unlink()
     assert qp.text(root) == ""
 
@@ -190,12 +203,11 @@ def _failed_check(root: Path, status: str = "went_on_failing", entries: list | N
 def test_a_known_answer_check_that_did_not_pass_and_was_gone_on_with_is_named_alone_and_in_order(tmp_path: Path) -> None:
     root = _root(tmp_path)
     _failed_check(root)
-    assert qp.text(root) == "Results whose check against a known answer did not pass are listed in the accompanying quality report."
+    assert qp.text(root) == "This paper includes results whose check against a known answer did not pass."
     assert qp.sentence(True, True, True, True) == (
-        f"Values that fell outside the range the study expected, {FAILED}, {EQUATION}, and {FEWER}, "
-        "are listed in the accompanying quality report.")
+        f"This paper includes values that fell outside the range the study expected, {FAILED}, {EQUATION}, and {FEWER}.")
     assert qp.sentence(True, failed_check=True) == (
-        f"Values that fell outside the range the study expected, and {FAILED}, are listed in the accompanying quality report.")
+        f"This paper includes values that fell outside the range the study expected and {FAILED}.")
 
 
 def test_a_check_that_passed_or_was_not_gone_on_with_names_nothing(tmp_path: Path) -> None:
@@ -205,14 +217,24 @@ def test_a_check_that_passed_or_was_not_gone_on_with_names_nothing(tmp_path: Pat
     _failed_check(root, entries=[])
     assert qp.text(root) == ""
     _failed_check(root, entries=[{"unmeasured": ["a check no trial measured"]}])
-    assert qp.text(root) == "Results whose check against a known answer did not pass are listed in the accompanying quality report."
+    assert qp.text(root) == "This paper includes results whose check against a known answer did not pass."
     (root / "needs" / "ORACLE_CHECK.json").unlink()
     assert qp.text(root) == ""
 
 
+def test_a_check_the_trials_could_not_decide_is_not_said_to_have_failed(tmp_path: Path) -> None:
+    """The paragraph on the run says "not decided"; the closing sentence said of the same checks that they did not pass."""
+    root = _root(tmp_path)
+    undecided = {"name": "first_event_time", "measured": 0.24, "expected": 0.25, "undecided": True}
+    _failed_check(root, entries=[undecided])
+    assert qp.text(root) == "This paper includes results whose check against a known answer could not be decided."
+    _failed_check(root, entries=[undecided, {"name": "decay_at_zero", "measured": 0.5, "expected": 1.0}])
+    assert qp.text(root) == "This paper includes results whose check against a known answer did not pass or could not be decided."
+
+
 # --- a curve or map FI left out of a figure the paper places ----------------------------------------------------------------
 
-LEFT_OUT = "Curves left out of a figure because their values did not match the study's results are listed in the accompanying quality report."
+LEFT_OUT = "Curves were left out of a figure because their values did not match the study's results."
 
 
 def _figure(root: Path, draw, *, placed: bool = True) -> Path:
@@ -243,8 +265,8 @@ def test_a_curve_left_out_of_a_placed_figure_is_named_once(tmp_path: Path) -> No
     for word in FORBIDDEN:
         assert not re.search(r"(?<!\w)" + re.escape(word) + r"(?!\w)", said, 0 if word == "FI" else re.I), (word, said)
     assert qp.sentence(True, left_out="curves") == (
-        "Values that fell outside the range the study expected, and curves left out of a figure because their values did not "
-        "match the study's results, are listed in the accompanying quality report.")
+        "This paper includes values that fell outside the range the study expected. Curves were left out of a figure because "
+        "their values did not match the study's results.")
 
 
 def test_no_curve_left_out_or_none_in_a_placed_figure_names_nothing(tmp_path: Path) -> None:
@@ -274,8 +296,7 @@ def test_the_draft_being_written_decides_which_figures_count(tmp_path: Path) -> 
 def test_a_map_left_out_is_named_as_a_map(tmp_path: Path) -> None:
     root = _figure(tmp_path, lambda h: h.image(0, [[1.0, 2.0], [3.0, 4.0]], ("dose", [1, 2]), ("feed", [1, 2]), "uptake"))
     assert qp.has_left_out_figure(root) == "maps"
-    assert qp.text(root) == ("Maps left out of a figure because their values could not be confirmed as the study's results are "
-                             "listed in the accompanying quality report.")
+    assert qp.text(root) == "Maps were left out of a figure because their values could not be confirmed as the study's results."
 
 
 def test_a_curve_and_a_map_of_one_result_and_two_results_of_one_label_each_get_a_row(tmp_path: Path) -> None:
@@ -295,3 +316,14 @@ def test_a_curve_and_a_map_of_one_result_and_two_results_of_one_label_each_get_a
                     "of the figure.",
                     "Figure 1: a series declared as Growth (1/h) does not match FI's record of that result; it is left out of the figure."]
     assert qp.has_left_out_figure(root) == "curves and maps"
+
+
+def test_the_braces_of_a_formula_stay_in_a_quoted_sentence_and_those_of_a_placeholder_go() -> None:
+    from core import disclosure, math_safe_cut, paper_facts
+
+    sentence = r"The mean $z_{\text{load}}$ was {{v:mean_load @ size=100}} at {{ run_time }}, and $\hat{x}_{{a}}$ stays."
+    for shown in (paper_facts._quoted_claim(sentence), qp._reason(sentence), disclosure._quoted_point(sentence, None)):
+        shown = shown.replace(r"\_", "_")
+        assert r"$z_{\text{load}}$" in shown and r"$\hat{x}_{{a}}$" in shown and "v:mean_load @ size=100" in shown and "{{v:" not in shown, shown
+        assert "{{ run_time" not in shown and "run_time" in shown, shown
+    assert math_safe_cut.no_placeholder(r"$\text{{load}}$") == r"$\text{{load}}$"

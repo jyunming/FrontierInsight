@@ -217,7 +217,7 @@ class SettingsGate:
         self._blind = False
         self.most_at_once = 0
         self.held_back_s = 0.0
-        self._cond = asyncio.Condition()
+        self._freed = asyncio.Event()  # set, and replaced, whenever a setting ends
 
     @property
     def running(self) -> int:
@@ -281,31 +281,23 @@ class SettingsGate:
     @contextlib.asynccontextmanager
     async def slot(self):
         waited = time.monotonic()
-        while True:
-            async with self._cond:
-                if self._fits():
-                    if not self._started:
-                        self._free_at_start = self._free()
-                    self._started.append(time.monotonic())
-                    self.most_at_once = max(self.most_at_once, len(self._started))
-                    mine = self._started[-1]
-                    break
-            await asyncio.sleep(self._poll_s) if len(self._started) < self.at_once else await self._wait_for_slot()
+        # No lock: nothing is awaited between asking whether it fits and taking the place. (A lock's waiter that is cancelled
+        # as it takes the lock again can leave it held for good, and a stopped search cancels its waiting designs.)
+        while not self._fits():
+            with contextlib.suppress(asyncio.TimeoutError, TimeoutError):
+                await asyncio.wait_for(self._freed.wait(), timeout=self._poll_s)
+        if not self._started:
+            self._free_at_start = self._free()
+        mine = time.monotonic()
+        self._started.append(mine)
+        self.most_at_once = max(self.most_at_once, len(self._started))
         self.held_back_s += max(0.0, time.monotonic() - waited)
         try:
             yield self
         finally:
-            async with self._cond:
-                self._started.remove(mine)
-                self._cond.notify_all()
-
-    async def _wait_for_slot(self) -> None:
-        async with self._cond:
-            if len(self._started) >= self.at_once:
-                try:
-                    await asyncio.wait_for(self._cond.wait(), timeout=self._poll_s)
-                except asyncio.TimeoutError:
-                    pass
+            self._started.remove(mine)
+            self._freed.set()
+            self._freed = asyncio.Event()
 
     def record(self) -> dict[str, Any]:
         """What FI keeps of the sizing (``.fi/trials/at_once.json``)."""

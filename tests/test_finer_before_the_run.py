@@ -293,3 +293,24 @@ async def test_code_still_missing_the_results_after_the_repair_goes_on_finer_and
     assert "gave no number of width half step at the finer value" in said and "step mm from 0.1 to 0.05" in said
     named = rc.first_sentence(eng2.quest_root, {"labels": {"step_mm": "Mesh size (mm)"}})
     assert "finer than planned: mesh size from 0.1 to 0.05." in named and "`" not in named and "FI" not in named
+
+
+@pytest.mark.asyncio
+async def test_a_known_answer_keeps_the_plan_s_numerical_setting_when_the_study_runs_finer(tmp_path: Path) -> None:
+    """A check whose case names no numerical setting is filled up with the plan's value, the one its tolerance and cost
+    were set for, not with the finer one FI chose for the study."""
+    from core import trial_runner
+
+    eng, _patch = await _sized(tmp_path, source=_source())
+    now = _protocol(eng)
+    assert now["grid"]["step_mm"] == [0.05]
+    check = {"name": "width at gap 1", "case": {"gap_mm": 1.0}, "measure": "width", "expected": 11.0, "tolerance": 1e-6}
+    said: dict[str, float] = {}
+    for label, case in (("planned", {"gap_mm": 1.0}), ("named", {"gap_mm": 1.0, "step_mm": 0.05})):
+        checks, problems, _ = await trial_runner.measure_oracles(
+            eng.executor, sys.executable, eng.quest_root, "code/simulate.py", [{**check, "case": case}], timeout_s=60, env=None,
+            thresholds=None, protocol=now)
+        assert not problems
+        said[label] = checks[0]["value"]
+    assert said["planned"] == pytest.approx(11.0), "10 x gap + 100 x 0.1^2, at the plan's step"
+    assert said["named"] == pytest.approx(10.25), "a case that names the setting is run as written"

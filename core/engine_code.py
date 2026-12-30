@@ -9,7 +9,7 @@ from __future__ import annotations
 import copy
 
 from .engine_base import (  # noqa: F401
-    Any, AsyncProcessTree, Callable, Path, QuestState, _BODIES_REPLY_REMINDER, _CI_BOOTSTRAP, _CI_WILSON,
+    Any, AsyncProcessTree, Callable, Path, QuestState, _BODIES_REPLY_REMINDER, _CI_T_VALUES, _CI_WILSON,
     _CLUSTER_BODIES_REMINDER, _CLUSTER_REPLY_REMINDER, _FIGURE_SUFFIXES, _FILLED_AFTER_READ, _FIT_APPROVER,
     _FIT_SOURCE, _FI_PLAN_AUTHORS, _FLAT_APPROVER, _FLAT_SOURCE, _FRESH_SCRIPT, _ModelAnswerProblem,
     _PIP_FREEZE_TIMEOUT_S, _PY_FENCE_RE, _REDERIVE_BECAUSE, _SPLIT_REPLY_REMINDER,
@@ -905,8 +905,8 @@ class CodeStageMixin:
         """:meth:`_result_check_gave_up`, and the figures that failed drawn from the plan's own description besides: the run
         it sends back for one more run kept its results (the helper does not ask whether they were produced)."""
         kept = self._result_check_gave_up(state, history)
-        if kept is None:
-            return None
+        if kept is None or kept.get("exec_give_up_reason"):  # the finished run is put back, with the figures it has
+            return kept
         return {**kept, **await self._figures_after_give_up(state, sent_back=True)}
 
     async def _figures_after_give_up(self, state: QuestState, *, sent_back: bool = False) -> dict[str, Any]:
@@ -1972,7 +1972,7 @@ class CodeStageMixin:
         _held, held_back = _audit_open.split(props, meant)
         reasons = {p["path"]: ("the audit may change how the study is run, not what its results are judged by"
                                if self._audit_may_not_change(str(p["path"]))
-                               and not _design_parts.invalid_reason(p["path"], before) else "") for p in held_back}
+                               and not _design_parts.invalid_reason(p["path"], before, p.get("value")) else "") for p in held_back}
         for p in held_back:
             if p["path"] == "protocol.optimisation" and not isinstance(p["value"], dict):
                 _block, why = _optim.normalize(p["value"])
@@ -2394,8 +2394,8 @@ class CodeStageMixin:
             return []
 
     def _adopt_reply_package(self, text: str, scripts: dict[str, str], package: str) -> tuple[str, dict[str, str]] | None:
-        """The reply wrote the model's package under a name of its own (``sir/model.py`` where FI chose
-        ``sir_outbreaks``) and simulate.py imports that name: ``(that name, its files)``, so the code that was written
+        """The reply wrote the model's package under a name of its own (``bridge/model.py`` where FI chose
+        ``bridge_loads``) and simulate.py imports that name: ``(that name, its files)``, so the code that was written
         is the code that runs. ``None`` when there is no such package, or FI's own is already on disk."""
         if (self.quest_root / "code" / package).is_dir():
             return None
@@ -4696,7 +4696,7 @@ class CodeStageMixin:
             return _is_metric_key(key, name, declared)
 
         # The target is for the metric the protocol names (``precision.metric``), when it names one: a live quest's
-        # target for its outbreak probability was held against every pooled interval in the run.
+        # target for one probability was held against every pooled interval in the run.
         named = str(precision.get("metric") or "").strip() if isinstance(precision, dict) else ""
         # A metric the plan declares keeps the target even with no pooled interval (a mean given without its values), and so
         # does the plan's only metric when none is named: no other quantity is held to a target set on another scale, and
@@ -4705,7 +4705,7 @@ class CodeStageMixin:
         if on_declared:
             named = on_declared
         elif named and not any(
-            isinstance(e, dict) and e.get("ci_method") in (_CI_WILSON, _CI_BOOTSTRAP) and is_(k, named)
+            isinstance(e, dict) and e.get("ci_method") in (_CI_WILSON, _CI_T_VALUES) and is_(k, named)
             for k, e in aggregate.items()
         ):
             named = ""  # a name that matches no pooled quantity (prose, say): every probability is held to the target
@@ -4713,7 +4713,7 @@ class CodeStageMixin:
         for key, entry in aggregate.items():
             if not isinstance(entry, dict):
                 continue
-            if entry.get("ci_method") == _CI_BOOTSTRAP:
+            if entry.get("ci_method") == _CI_T_VALUES:
                 if not (mean_on and is_(key, mean_on)):
                     continue
             elif entry.get("ci_method") != _CI_WILSON or (named and not is_(key, named)):

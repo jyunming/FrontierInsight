@@ -13,6 +13,8 @@ import re
 from pathlib import Path
 from typing import Any
 
+from generation._tables import printed_lines
+
 from .paper_patch import _latex_from_json_escapes, _load_json
 
 #: What the reader missed, what was added and what was not, with the reason (``.fi/asked_points.json``).
@@ -131,10 +133,11 @@ def supplement_tables(text: str) -> str:
 
 
 def put_in(draft: str, end: int, edits: list[dict[str, Any]],
-           tables_left: int | None = None) -> tuple[str, list[dict[str, Any]], list[dict[str, Any]]]:
+           tables_left: int | None = None, lines_left: float = float("inf")) -> tuple[str, list[dict[str, Any]], list[dict[str, Any]]]:
     """``draft`` with each addition right after its sentence: ``(text, the edits used, the others with "why")``. ``end`` is
     where the source lists start. ``tables_left``: how many more tables the paper may show (``None``: any number); an
-    addition with one more is not used (one step put five tables into a paper whose supplement held them all). The
+    addition with one more is not used (one step put five tables into a paper whose supplement held them all), nor one
+    whose table takes more than ``lines_left`` (:func:`generation._tables.printed_lines`). The
     places are found in the draft as it was given, so one addition never moves another."""
     body = draft[:end]
     places: list[tuple[int, int, str, dict[str, Any]]] = []
@@ -143,8 +146,8 @@ def put_in(draft: str, end: int, edits: list[dict[str, Any]],
         after, add = e["after"].strip(), e["add"].strip()
         if after not in body:
             after, add = _latex_from_json_escapes(after), _latex_from_json_escapes(add)
-        held = tables_in(add)
-        why = problem_of(add) or ("the paper has as many tables as a reader is given" if tables_left is not None and held > tables_left else "") or ("" if after and body.count(after) == 1 else "its sentence is not in the draft exactly once")
+        held, high = tables_in(add), printed_lines(add)
+        why = problem_of(add) or ("the paper has as many tables as a reader is given" if tables_left is not None and held and (held > tables_left or high > lines_left) else "") or ("" if after and body.count(after) == 1 else "its sentence is not in the draft exactly once")
         if not why:
             at = body.index(after) + len(after)
             rest = body[at:].split("\n", 1)[0]
@@ -164,6 +167,7 @@ def put_in(draft: str, end: int, edits: list[dict[str, Any]],
             continue
         if tables_left is not None:
             tables_left -= held
+            lines_left -= high
         places.append((at, n, ("\n\n" if table else " ") + add, e))
     text = draft
     for at, _n, add, _e in sorted(places, key=lambda p: (p[0], p[1]), reverse=True):

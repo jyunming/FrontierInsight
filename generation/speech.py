@@ -31,7 +31,8 @@ from core.provider import (
     model_for_node,
     resolve_endpoint_async,
 )
-from generation._paper_context import note_prompt_fit, paper_and_claims
+from generation._paper_context import asked, note_prompt_fit, paper_and_claims
+from generation._reply_text import without_unopened_end_tags
 from generation._skip_md import render_skip_md
 
 _log = logging.getLogger("frontier_insight.speech")
@@ -151,6 +152,7 @@ class SpeechGenerator:
         prompt = string.Template(PROMPT_PATH.read_text(encoding="utf-8")).substitute(
             paper_md=ctx.paper,
             claims_rule=ctx.claims_rule,
+            question=asked(art.raw_state),
             claims=ctx.claims,
             slides_outline=slides_outline or "(no slide deck available)",
         )
@@ -175,6 +177,7 @@ class SpeechGenerator:
             if own_supervisor:
                 await sup.shutdown()
 
+        text = without_unopened_end_tags(text)
         talk_path = out_dir / "talk.md"
         diag_path = out_dir / "speech_skipped.md"
         reject, reason = _is_refusal_or_empty(text)

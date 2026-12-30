@@ -134,3 +134,32 @@ def test_a_figure_that_cannot_be_drawn_is_said_and_the_paper_goes_on(tmp_path, m
     assert asyncio.run(Engine._file_figures(_engine(tmp_path), {"figures": ["own.png"], "figure_records": {}})) == {}
     kept = json.loads((tmp_path / T.RECORD).read_text(encoding="utf-8"))
     assert kept["tables"] == ["t"] and kept["body"] == ["b"] and "Yield (%); Loss; Power (W) (FI could not draw it)" in kept["not_made"][1]
+
+
+def _searched(root):
+    rows = [{"event": "evaluation", "n": n, "stage": "local", "start": 0, "objective": y, "feasible": True, "status": "ok", "level": {"mixer": m}}
+            for n, (m, y) in enumerate([("paddle", 1.0), ("paddle", 2.0), ("rotor", 5.0), ("rotor", 6.0)], 1)]
+    for d in ("raw", "results", "figures"):
+        (root / d).mkdir()
+    (root / "raw/optimisation_ledger.jsonl").write_text("\n".join(json.dumps(r) for r in rows), encoding="utf-8")
+    (root / "results/best_design.json").write_text(json.dumps({
+        "objective": {"quantity": "yield_pct", "direction": "maximise"}, "best": {"design": {}, "objective": 6.0},
+        "compared": {"levels": [{"level": {"mixer": "paddle"}, "best": {"objective": 2.0}},
+                                {"level": {"mixer": "rotor"}, "best": {"objective": 6.0}}]}}), encoding="utf-8")
+
+
+def test_the_search_is_drawn_by_fi_beside_an_analysis_the_study_s_code_wrote(tmp_path):
+    _searched(tmp_path)
+    (tmp_path / "figures/search_progress.png").write_bytes(b"drawn by the study's code, all alternatives in one line")
+    me = _engine(tmp_path)
+    me._protocol_block = lambda _state: PROTOCOL
+    asyncio.run(Engine._draw_the_search(me, {}))
+    assert (tmp_path / "figures/search_progress.png").stat().st_size > 1000 and (tmp_path / "figures/paper/search_progress.pdf").is_file()
+    record = json.loads((tmp_path / ".fi/figure_records/search_progress.json").read_text(encoding="utf-8"))
+    assert [s["label"] for s in record["axes"][0]["series"]] == ["mixer = paddle", "mixer = rotor"]
+    caption = _figure_caption_text("search_progress.png", record, n_seeds=None)
+    assert "best so far" in caption and "Each alternative was searched on its own" in caption
+    (tmp_path / "raw/optimisation_ledger.jsonl").unlink()  # nothing to draw is no reason to stop
+    asyncio.run(Engine._draw_the_search(me, {}))
+    left = [p for p in tmp_path.rglob("search_progress.*")]
+    assert not left  # nor is an older figure of that name left to pass for FI's

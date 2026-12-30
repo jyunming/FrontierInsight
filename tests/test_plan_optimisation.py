@@ -537,3 +537,13 @@ async def test_an_answer_does_not_hide_what_a_plan_with_a_block_is_missing(tmp_p
     assert stop is not None
     steps = stop["exec_result"]["no_search"]
     assert "how many designs the search may try" in steps and "the design is a measurement over chosen settings" not in steps
+
+
+def test_the_plan_is_told_that_a_limit_is_of_the_design_and_not_of_the_computation() -> None:
+    """A live plan limited the search to a standard error its coarse settings could not reach: no design would have met it,
+    and the search would have looked for the smallest error."""
+    from core import engine_base, optimisation_plan
+
+    ask = optimisation_plan.ask_request("the lightest truss", ["the design to beat"])
+    assert optimisation_plan.LIMIT_RULE in ask and "`limit` such as" in ask
+    assert optimisation_plan.LIMIT_RULE in engine_base._STUDY_TYPE_DIRECTIVE and "@@" not in engine_base._STUDY_TYPE_DIRECTIVE

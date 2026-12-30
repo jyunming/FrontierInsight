@@ -328,13 +328,17 @@ def _label_of(protocol: dict[str, Any], name: str) -> str:
     if not (isinstance(text, str) and text.strip()):
         text = next((m.get("label") for m in protocol.get("metrics") or []
                      if isinstance(m, dict) and m.get("id") == name and isinstance(m.get("label"), str)), None)
+    if text is None:  # a result FI declared from the plan's answers: its ``label`` says what it is, ``title`` names it
+        text = next((d.get("title") for d in protocol.get("derived") or []
+                     if isinstance(d, dict) and d.get("id") == name and isinstance(d.get("title"), str)), None)
     return " ".join(text.split()) if isinstance(text, str) and text.strip() else ""
 
 
 def plain_label(protocol: dict[str, Any] | None, name: str, default: str | None = None) -> str:
     """What a reader is shown for a result or a setting: the plan's own label of it (``labels``, else the metric's
-    ``label``), else ``default`` (the name itself when none is given). A label that another result or setting of the plan
-    also has names none of them (two tables or two axes would read alike), so those keep their ids. Every key, record and
+    ``label``, else a derived result's ``title``), else ``default`` (the name itself when none is given). A label that
+    another result or setting of the plan also has names none of them (two tables or two axes would read alike), so those
+    keep their ids; a title that repeats a label or another title is not used, and the label stays. Every key, record and
     message to the writer keeps the id; only text a person reads goes through this."""
     fallback = name if default is None else default
     if not isinstance(protocol, dict):
@@ -344,6 +348,8 @@ def plain_label(protocol: dict[str, Any] | None, name: str, default: str | None 
         return fallback
     names = set(protocol["labels"]) if isinstance(protocol.get("labels"), dict) else set()
     names |= {str(m["id"]) for m in protocol.get("metrics") or [] if isinstance(m, dict) and m.get("id")}
+    if name not in names:  # a derived result's title: it gives way to a label of the plan's own, never the other way round
+        names |= {str(d["id"]) for d in protocol.get("derived") or [] if isinstance(d, dict) and d.get("id")}
     if any(other != name and _label_of(protocol, other).casefold() == text.casefold() for other in names):
         return fallback
     return text
@@ -1320,6 +1326,99 @@ def _extreme_line_groups(entry: dict[str, Any], ident: str, label: str) -> list[
     return None
 
 
+def _groups_at_points(entry: dict[str, Any], records: list[dict[str, Any]]) -> list[dict[str, Any]] | None:
+    """The groups of FI's file of the extremes (``entry``, one declared extreme) that the points of a line drew, read from the
+    line's own record (its ``x`` and ``y``, one record for each panel it stands in): a group is a point of the line when its
+    value is the point's ``y`` and one of its settings is the point's ``x``. ``None`` unless every point of every record is
+    matched by a group (a value the script changed before it drew it matches none), so a line is never worded from a part of
+    what it drew."""
+    groups = [g for g in (entry.get("groups") or {}).values() if isinstance(g, dict) and g.get("how") is not None]
+    found: list[dict[str, Any]] = []
+
+    def number(v: Any) -> float | None:
+        try:
+            out = float(v)
+        except (TypeError, ValueError):
+            return None
+        return out if math.isfinite(out) else None
+
+    for record in records:
+        xs, ys = record.get("x"), record.get("y")
+        if record.get("kind") != "data" or not isinstance(xs, list) or not isinstance(ys, list) or len(xs) != len(ys) or not xs:
+            return None
+        for x, y in zip(xs, ys):
+            nx, ny = number(x), number(y)
+            if nx is None or ny is None:
+                return None
+            hit = [g for g in groups if (gv := number(g.get("value"))) is not None and math.isclose(gv, ny, rel_tol=1e-9, abs_tol=0.0)
+                   and any(number(v) == nx for v in (g.get("where") or {}).values())]
+            if not hit:
+                return None
+            found += [g for g in hit if not any(g is f for f in found)]
+    return found
+
+
+def _drawn_extremes(quest_root: Path, stem: str) -> list[tuple[list[str], dict[str, list[dict[str, Any]] | None], dict[str, Any]]]:
+    """What the lines FI's helper drew on figure ``stem`` say they drew: ``[(the labels of the lines of one declared extreme,
+    {label: the groups of FI's file of the extremes that line drew, or None for a label the script gave itself}, the
+    extreme's entry)]``. Empty when no line of the figure is tagged (``fi_extremes.draw`` tags each line
+    ``fi_extreme:<id>``, and the figure's line record keeps the tag) or FI's file holds no such record."""
+    from . import extremes as _extremes
+    from . import figure_facts as _figure_facts
+
+    try:
+        lines = json.loads((Path(quest_root) / _figure_facts.RECORDS_DIR / f"{stem}.seed0.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    marks = (_extremes.HIGHER_LABEL, _extremes.HIGHER_LABEL.replace("higher", "lower", 1))
+    named: dict[str, list[str]] = {}
+    drawn: dict[tuple[str, str], list[dict[str, Any]]] = {}  # (id, label) -> the line records, one for each panel it is in
+    for ax in (lines.get("axes") or []) if isinstance(lines, dict) else []:
+        for line in (ax.get("lines") or []) if isinstance(ax, dict) else []:
+            gid = str(line.get("gid") or "") if isinstance(line, dict) else ""
+            if not gid.startswith(_extremes.GID_PREFIX):
+                continue
+            label = " ".join(str(line.get("label") or "").split())
+            if label and not label.startswith("_") and not label.startswith(marks):
+                named.setdefault(gid[len(_extremes.GID_PREFIX):], []).append(label)
+                drawn.setdefault((gid[len(_extremes.GID_PREFIX):], label), []).append(line)
+    if not named:
+        return []
+    try:
+        metrics = json.loads((Path(quest_root) / "raw" / _extremes.FILE_NAME).read_text(encoding="utf-8")).get("metrics")
+    except (OSError, ValueError, AttributeError):
+        return []
+    found = []
+    for ident, labels in named.items():
+        entry = metrics.get(ident) if isinstance(metrics, dict) else None
+        if not isinstance(entry, dict) or not isinstance(entry.get("groups"), dict):
+            continue
+        shown = list(dict.fromkeys(labels))
+        found.append((shown, {label: _groups_at_points(entry, drawn.get((ident, label), []))
+                              or _extreme_line_groups(entry, ident, label) for label in shown}, entry))
+    return found
+
+
+def _winners(groups: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [g["winner"]["design_from"] for g in groups if isinstance(g.get("winner"), dict)
+            and isinstance(g["winner"].get("design_from"), dict)]
+
+
+def _every_group(entry: dict[str, Any]) -> list[dict[str, Any]]:
+    return [g for g in entry["groups"].values() if isinstance(g, dict) and g.get("how") is not None]
+
+
+def draws_the_starting_design(quest_root: Path, stem: str) -> bool:
+    """Whether FI's record says figure ``stem`` draws a setting whose result is at the starting design: some line FI's helper
+    drew (:func:`_drawn_extremes`) drew a group whose winner ran there. The rows a line of the study's own script drew are not in
+    FI's record, so a figure with no such line, or one drawn from a separate sub-study, is not said to draw it."""
+    for _labels, own, entry in _drawn_extremes(quest_root, stem):
+        groups = _every_group(entry) if any(g is None for g in own.values()) else [g for gs in own.values() for g in gs or []]
+        if any(w.get("at") == "start" for w in _winners(groups)):
+            return True
+    return False
+
+
 def extreme_line_design(quest_root: Path, stem: str) -> str:
     """FI's words of which design the lines its helper drew on a figure come from (``fi_extremes.draw`` tags each line
     ``fi_extreme:<id>``, and the figure's line record keeps the tag): each tagged line is matched by its legend label to
@@ -1329,33 +1428,6 @@ def extreme_line_design(quest_root: Path, stem: str) -> str:
     words of every group of its id are said once, for all the lines of that id together. ``""`` when no line of the
     figure is tagged, or FI's file holds no such record; no untagged line gets any words (which rows the study's own lines
     drew is not in FI's record)."""
-    from . import extremes as _extremes
-    from . import figure_facts as _figure_facts
-
-    try:
-        lines = json.loads((Path(quest_root) / _figure_facts.RECORDS_DIR / f"{stem}.seed0.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return ""
-    marks = (_extremes.HIGHER_LABEL, _extremes.HIGHER_LABEL.replace("higher", "lower", 1))
-    named: dict[str, list[str]] = {}
-    for ax in (lines.get("axes") or []) if isinstance(lines, dict) else []:
-        for line in (ax.get("lines") or []) if isinstance(ax, dict) else []:
-            gid = str(line.get("gid") or "") if isinstance(line, dict) else ""
-            if not gid.startswith(_extremes.GID_PREFIX):
-                continue
-            label = " ".join(str(line.get("label") or "").split())
-            if label and not label.startswith("_") and not label.startswith(marks):
-                named.setdefault(gid[len(_extremes.GID_PREFIX):], []).append(label)
-    if not named:
-        return ""
-    try:
-        metrics = json.loads((Path(quest_root) / "raw" / _extremes.FILE_NAME).read_text(encoding="utf-8")).get("metrics")
-    except (OSError, ValueError, AttributeError):
-        return ""
-
-    def winners(groups: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        return [g["winner"]["design_from"] for g in groups if isinstance(g.get("winner"), dict)
-                and isinstance(g["winner"].get("design_from"), dict)]
 
     def say(labels: list[str], words: str, together: bool = False) -> str:
         who = " and ".join(f'"{x}"' for x in labels[:3]) + (f" and {len(labels) - 3} more" if len(labels) > 3 else "")
@@ -1365,21 +1437,15 @@ def extreme_line_design(quest_root: Path, stem: str) -> str:
         return f"{lead}{who}: {words}."
 
     said = []
-    for ident, labels in named.items():
-        entry = metrics.get(ident) if isinstance(metrics, dict) else None
-        if not isinstance(entry, dict) or not isinstance(entry.get("groups"), dict):
-            continue
-        shown = list(dict.fromkeys(labels))
-        own = {label: _extreme_line_groups(entry, ident, label) for label in shown}
+    for shown, own, entry in _drawn_extremes(quest_root, stem):
         if any(groups is None for groups in own.values()):
-            every = [g for g in entry["groups"].values() if isinstance(g, dict) and g.get("how") is not None]
-            words = _optimise_search.design_says(winners(every))
+            words = _optimise_search.design_says(_winners(_every_group(entry)))
             if words:
                 said.append(say(shown, words, together=len(shown) > 1))
             continue
         by_words: dict[str, list[str]] = {}
         for label, groups in own.items():
-            words = _optimise_search.design_says(winners(groups or []))
+            words = _optimise_search.design_says(_winners(groups or []))
             if words:
                 by_words.setdefault(words, []).append(label)
         said += [say(labels_, words) for words, labels_ in by_words.items()]

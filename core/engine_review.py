@@ -26,6 +26,7 @@ from .engine_base import (  # noqa: F401
     node_provider_for, os, platform, resolve_endpoint_async, scrub_secrets, shutil, sys, threading, time, traceback,
     uuid, write_cost_summary,
 )
+from . import kept_run as _kept_run
 from . import wording_repair as _wording_repair
 import contextlib
 import contextvars
@@ -727,7 +728,12 @@ class ReviewStageMixin:
             def call() -> Awaitable[str]:  # type: ignore[no-redef]
                 return _within(end_at - time.monotonic(), ask, f"the call of {node or 'a step'}")
 
+        asked_at = time.monotonic()
         response, served = await self._recorded_call(node or "", messages, call)
+        if _writes_code(node):  # what a repair of this study's code takes (core/kept_run.py)
+            took = time.monotonic() - asked_at
+            self._code_calls_took = getattr(self, "_code_calls_took", 0.0) + took
+            _kept_run.note_time(self.quest_root, _kept_run.CODE_CALLS, took)
         if client is None:
             client = got.get("client")
         # The model that answered THIS call (not the client's shared latest, which a call made meanwhile can change).

@@ -33,6 +33,8 @@ from . import code_review as _code_review
 from . import commission as _commission
 from . import known_values as _known_values
 from . import order_match as _order_match
+from . import better_cases as _better
+from . import search_values as _search_values
 from .oracle_challenge import NUMERIC_NODE, numeric_timeout
 from .run_checks import WRITING_RESERVE_S
 
@@ -1616,6 +1618,137 @@ class PlanStageMixin:
         self._log.info("[plan] completed by the plan's model (the asked parts only): version %d", entry["version"])
         return {"version": entry["version"], "sha256": entry["sha256"], "path": str(path)}
 
+    def _searches_a_person_took_out(self) -> set[str]:
+        """The settings a version of the plan searched at each value and a person's edit of it does not: that is the person's
+        choice, and FI does not put it back."""
+        rows = _plan.history(self.quest_root)
+        if not any(r.get("note") == _search_values.NOTE for r in rows):
+            return set()
+
+        def searched(row: dict[str, Any]) -> set[str]:
+            text = (self.fi_dir / "plan_versions" / f"plan.v{row['version']}.md").read_text(encoding="utf-8")
+            return set(_optimise_search.compared_axes(_optimise.block_of((_plan.parse(text).design or {}).get("protocol") or {}) or {}))
+
+        out: set[str] = set()
+        for before, now in zip(rows, rows[1:]):
+            if now.get("by") == "user":
+                had, has = searched(before), searched(now)
+                out = (out | (had - has)) - has
+        return out
+
+    async def _search_each_value(self, state: QuestState, design: Any, plan_sha: str, *,
+                                 rewritten: bool = False) -> tuple[Any, str]:
+        """The settings whose values do not each get a search of their own in the plan: the plan's model says whether the study
+        needs the best design at each value (core/search_values.py), and FI then searches at each. The answers are kept in
+        ``.fi/search_values.json``, so a resume, a plan completed again or a redesign does not ask twice about the same
+        values and the same aim of the search (doing the plan step again removes them). Returns the design to use and the hash of its plan (``""`` for a design drafted by the design
+        step, which is changed itself). ``rewritten``: the plan was written again after its protocol was frozen and becomes the
+        frozen one next, so it is completed as any plan is. Never a stop: a question that fails leaves the design as it is."""
+        path = self.fi_dir / _search_values.FILE
+        try:
+            asked = _search_values.settings(design)
+            if (not asked or not self._runs_code(state) or self._client is None
+                    or (_frozen.load(self.quest_root) is not None and not rewritten)):
+                return design, plan_sha
+            answers = _search_values.kept(path.read_text(encoding="utf-8"), design) if path.is_file() else {}
+            if set(asked) - set(answers):
+                data = self._commission_data() if self._commissioned() else {}  # type: ignore[attr-defined]
+                reply = await self._chat(_search_values.prompt(
+                    self._prompts["plan_search_values"], design, state.get("topic") or self.config.topic, data),
+                    node="plan_contract")
+                answers = {**_search_values.read(_parse_json_lenient(reply, node="plan_contract"), asked), **answers}
+                path.write_text(_search_values.dump(answers, design), encoding="utf-8")
+            theirs = self._searches_a_person_took_out()
+            names = [n for n in asked if n in answers and answers[n]["needs"] == _search_values.EACH and n not in theirs]
+            if left := [n for n in asked if n not in answers]:
+                self._log.warning("[plan] the plan's model did not say whether %s needs a search at each value; it stays as "
+                                  "the plan has it", ", ".join(f"`{n}`" for n in left))
+            if names and not plan_sha:
+                design = _search_values.moved(design, names)
+                self._log.info("[design] %s", _search_values.said(answers, names))
+            elif names:
+                plan = _plan.plan_path(self.quest_root)
+                text = plan.read_text(encoding="utf-8")
+                edited = _plan.edit_design_block(text, lambda block: _search_values.moved(block, names))
+                now = _plan.parse(edited).design if edited is not None else None
+                if now is None or not set(names) <= set(
+                        _optimise_search.compared_axes(_optimise.block_of(now.get("protocol") or {}))):
+                    raise ValueError(f"the plan with a search at each value of {', '.join(names)} could not be read")
+                said = _search_values.said(answers, names)
+                edited = _plan.add_to_section(edited, _optim.HEADING, [f"- {said}"])
+                plan.write_text(edited, encoding="utf-8")
+                _plan.record_version(self.quest_root, edited, by="engine", note=_search_values.NOTE)
+                self._log.info("[plan] %s", said)
+                design, plan_sha = self._design_from_plan()
+        except Exception as e:  # noqa: BLE001 -- the plan stands as the model wrote it
+            self._log.warning("[plan] FI could not settle which values need a search of their own: %s: %s", type(e).__name__, e)
+        return design, plan_sha
+
+    async def _settle_the_search(self, state: QuestState, design: Any, plan_sha: str, *,
+                                 rewritten: bool = False) -> tuple[Any, str]:
+        """What FI asks of a complete search block: which values need a search each (:meth:`_search_each_value`), then which
+        designs the sources report as better than the baseline (:meth:`_ask_better_cases`)."""
+        design, plan_sha = await self._search_each_value(state, design, plan_sha, rewritten=rewritten)
+        return await self._ask_better_cases(state, design, plan_sha, rewritten=rewritten)
+
+    async def _ask_better_cases(self, state: QuestState, design: Any, plan_sha: str, *,
+                                rewritten: bool = False) -> tuple[Any, str]:
+        """The designs the sources report as better than the search's baseline (core/better_cases.py), asked of the plan's model
+        once for the same goal, design variables and baseline and kept in ``.fi/better_cases.json``; FI computes them, and tests
+        its search on one, when the study runs. A design at a setting the study searches changes the order of the search, and a
+        range too narrow for it (never one a person or the commission gave). Returns as :meth:`_search_each_value` does. Never a
+        stop: a question that fails leaves the plan as it is, and the paper says the search was not tested."""
+        try:
+            block = _optim.normalize(((design or {}).get("protocol") or {}).get("optimisation"))[0] if isinstance(design, dict) else None
+            if (block is None or not self._runs_code(state) or self._client is None
+                    or (_frozen.load(self.quest_root) is not None and not rewritten)):
+                return design, plan_sha
+            sources = [{"label": label, "name": _better.source_name(meta), "text": _item_content(item)} for label, meta, item in
+                       _labelled_sources(state.get("literature") or [])]
+            answer, about = _better.load(self.fi_dir), _better.about(block)
+            if answer.get("about") != about or answer.get("failed"):
+                if not sources:
+                    return design, plan_sha
+                path = self.fi_dir / _better.FILE
+                try:
+                    reply = await self._chat(_better.prompt(self._prompts["plan_better_cases"], design, block,
+                                                            state.get("topic") or self.config.topic, sources), node="plan_contract")
+                    answer = _better.read(_parse_json_lenient(reply, node="plan_contract"), sources)
+                except Exception as e:
+                    path.write_text(json.dumps({"about": about, "failed": type(e).__name__}) + "\n", encoding="utf-8")
+                    raise
+                path.write_text(json.dumps({"about": about, **answer}, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
+                self._log.info("[plan] the sources report %d design(s) better than the baseline that this search could find; FI "
+                               "computes them when the study runs", len(answer["known_designs"]))
+            if any(r.get("by") == "user" for r in _plan.history(self.quest_root)):
+                return design, plan_sha  # the search is as a person left it
+            words = "\n".join([str(state.get("topic") or self.config.topic),
+                               _commission.words_of(self._commission_data()) if self._commissioned() else ""])  # type: ignore[attr-defined]
+            change = _better.in_plan(block, answer.get("known_designs") or [], words)
+            said = change.pop("said", "")
+            if not change:
+                return design, plan_sha
+
+            def changed(old: dict[str, Any]) -> dict[str, Any]:
+                new = copy.deepcopy(old)
+                new["protocol"]["optimisation"].update(copy.deepcopy(change))
+                if said:
+                    new["method"] = f"{str(new.get('method') or '').rstrip()} {said}".strip()
+                return new
+
+            if not plan_sha:
+                return changed(design), plan_sha
+            plan = _plan.plan_path(self.quest_root)
+            edited = _plan.edit_design_block(plan.read_text(encoding="utf-8"), changed)
+            if edited is None or _optim.normalize(((_plan.parse(edited).design or {}).get("protocol") or {}).get("optimisation"))[0] is None:
+                raise ValueError("the plan with that design in reach of its search could not be read")
+            plan.write_text(edited, encoding="utf-8")
+            _plan.record_version(self.quest_root, edited, by="engine", note=_better.NOTE)
+            design, plan_sha = self._design_from_plan()
+        except Exception as e:  # noqa: BLE001 -- the plan stands as the model wrote it
+            self._log.warning("[plan] FI could not settle which designs the sources report as better: %s: %s", type(e).__name__, e)
+        return design, plan_sha
+
     async def _complete_the_search_in_the_plan(self, state: QuestState) -> None:
         """At the plan step, before a person reads the plan: a search for the best design whose block is missing is
         asked of the plan's model (:meth:`_ask_plan_for_the_search`), and so is a protocol part that could not be read
@@ -1624,6 +1757,7 @@ class PlanStageMixin:
         design, sha = self._design_from_plan()
         if design is not None and sha:
             design, sha = await self._ask_plan_for_the_search(state, design, sha)
+            design, sha = await self._settle_the_search(state, design, sha)
             design, sha = await self._ask_plan_for_the_parts(state, design, sha)
             design, sha = await self._ask_plan_for_the_grid(state, design, sha)
             before = _study_size(design)
@@ -3532,7 +3666,8 @@ class PlanStageMixin:
                 else "the plan still has no search FI can run")
         self._log.warning("[design] %s (%s); FI asks the plan's model for it again", what,
                           "; ".join(_one_line(m, 200) for m in missing[:3]))
-        return await self._ask_plan_for_the_search(state, design, plan_sha)
+        design, plan_sha = await self._ask_plan_for_the_search(state, design, plan_sha)
+        return await self._settle_the_search(state, design, plan_sha, rewritten=bool(state.get("design_from_plan")))
 
     def _search_stop_words(self, state: QuestState, design: Any) -> tuple[str, list[str], list[str], str] | None:
         """``(text, tried, missing, said)`` for a design that is a search for the best design whose search FI could not make:
@@ -4582,6 +4717,8 @@ class PlanStageMixin:
             # A plan that lacks the search part is completed by the plan's model before this stops (a person is not
             # asked to write it); the design to run is then the plan as rewritten.
             design, plan_sha = await self._ask_plan_for_the_search(state, design, plan_sha)
+            design, plan_sha = await self._settle_the_search(state, design, plan_sha,
+                                                             rewritten=bool(state.get("design_from_plan")))
             design, plan_sha = await self._ask_plan_for_the_parts(state, design, plan_sha)
             design, plan_sha = await self._ask_plan_for_the_grid(state, design, plan_sha)
             design, plan_sha = await self._ask_figures_of_an_edited_plan(state, design, plan_sha)
@@ -4594,6 +4731,7 @@ class PlanStageMixin:
             if _frozen.load(self.quest_root) is None:  # a frozen plan's names stay: its code and its records use them
                 design = self._short_setting_names(design)
             design = await self._complete_a_drafted_search(state, design, iteration=iteration)
+            design, _none = await self._settle_the_search(state, design, "")
             design = await self._complete_drafted_parts(state, design, iteration=iteration)
             design = self._inherit_plan_parts(state, design, iteration=iteration)
             design = await self._ask_figures_of_a_redesign(state, design)

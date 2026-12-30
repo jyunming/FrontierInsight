@@ -277,6 +277,8 @@ async def test_one_unreadable_part_of_a_change_does_not_cost_the_rest_and_is_ask
     asked = eng._client.chat.call_args_list[1].args[0][-1]["content"]
     assert "varies `b`" in asked and "`protocol.optimisation.sub_studies[2]`" in asked, "the second call carries FI's exact reason"
     assert "scan a" not in asked.split("As written:", 1)[0], "only the faulted entry is asked about"
+    assert "These parts of the design, whole" in asked and '"scan a"' in asked.split("whole, as they stand", 1)[1], (
+        "the model answers from the request alone, so it is given the part it corrects")
     assert eng._client.chat.call_count == 2, "asked once"
     opt = design["protocol"]["optimisation"]
     assert opt["baseline"]["values"] == {"w": 0.5} and [s["name"] for s in opt["sub_studies"]] == ["scan a", "scan b"]
@@ -335,3 +337,20 @@ async def test_the_audit_answers_are_kept_and_the_plan_says_beside_the_design_wh
     assert sentence in text[:head] and sentence in text[head:], "beside the design and under the summary"
     assert plan.parse(text).design is not None, "the added sentence does not disturb reading the block"
     assert "FI applied" not in plan.render("a topic", {}, SCANNED_DRAFT)
+
+
+@pytest.mark.asyncio
+async def test_the_request_to_correct_a_whole_part_gives_it_whole_with_how_it_is_written(tmp_path: Path) -> None:
+    before = {**DRAFT, "protocol": {"grid": {"a": [1, 2], "b": [3, 4]}}}
+    parts = [{"name": f"part {i}: " + "a long name of a part " * 12, "vary": ["a"]} for i in range(1, 5)]
+    amended = {**before, "protocol": {**before["protocol"], "sub_studies": parts}}
+    eng = _engine(tmp_path, [json.dumps({"objections_addressed": [{**OBJECTION, "where": "protocol.sub_studies"}],
+                                         "amended_design": amended}),
+                             json.dumps({"fixes": {"protocol.sub_studies": [
+                                 {"name": "all", "vary": ["a", "b"], "hold": {}}]}})])
+    design, _ = await eng._audit_design({"topic": "a topic", "iteration": 0}, json.loads(json.dumps(before)))
+    asked = eng._client.chat.call_args_list[1].args[0][-1]["content"]
+    given = asked.split("as they stand with your change (`protocol`):", 1)[1]
+    assert json.loads(given) == {"grid": before["protocol"]["grid"], "sub_studies": parts}, "whole, with the settings it is read against"
+    assert plan.PART_RULES["sub_studies"] in asked and plan.PART_RULES["grid"] in asked and plan.PART_RULES["metrics"] not in asked
+    assert [s["name"] for s in design["protocol"]["sub_studies"]] == ["all"]

@@ -22,6 +22,7 @@ from .engine_base import (  # noqa: F401
 from . import commission as _commission
 from . import same_option as _same_option
 from . import cut_off as _cut_off
+from . import paper_values as _paper_values
 from . import value_steps as _value_steps
 
 
@@ -227,6 +228,15 @@ class AnalyzeStageMixin:
             fi_notes.append(f"[FI NOTE] {at_cut_off}")
         if in_steps := _value_steps.note(self.quest_root):
             fi_notes.append(f"[FI NOTE] {in_steps}")
+        # One result has one interval: the one the paper prints. The analysis works from the script's output too, which can
+        # hold an interval of the same result by another method, on whose other side a reference lies.
+        try:
+            printed = _paper_values.analysis_intervals(self._paper_records(state))
+        except Exception as e:  # noqa: BLE001 -- the analysis goes on without the list
+            self._log.warning("[analyze] the intervals the paper prints could not be listed (%s: %s)", type(e).__name__, str(e)[:200])
+            printed = ""
+        if printed:
+            fi_notes.append(f"[FI NOTE] {printed}")
         # A search for the best design: FI's own account of it (core/best_design_report.py), the same the paper's
         # section carries; ``""`` for any other study.
         if search_note := _best_report.account_note(self.quest_root):

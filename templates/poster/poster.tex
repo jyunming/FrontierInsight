@@ -63,8 +63,9 @@ ${cjksetup}
   \par\vspace{0.4em}%
   {\fontsize{${headpt}pt}{${headlead}pt}\selectfont\bfseries\color{fiink}#1\par}%
   \vspace{0.2em}{\color{fiteal}\rule{0.14\linewidth}{0.16em}}\par\vspace{0.5em}}
-\newcommand{\postercaption}[2]{%
-  {\fontsize{${captionpt}pt}{${captionlead}pt}\selectfont\color{fimuted}\textbf{Figure~#1:}~#2\par}}
+\newcommand{\postercaptiontext}[1]{%
+  {\fontsize{${captionpt}pt}{${captionlead}pt}\selectfont\color{fimuted}#1\par}}
+\newcommand{\postercaption}[2]{\postercaptiontext{\textbf{Figure~#1:}~#2}}
 \newenvironment{posterlist}
   {\begin{list}{\color{fiteal}\rule[0.2em]{0.42em}{0.42em}}%
     {\setlength{\leftmargin}{1.3em}\setlength{\labelwidth}{0.8em}\setlength{\labelsep}{0.5em}%

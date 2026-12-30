@@ -11,6 +11,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from core import audit_open_items as audit_open
 from core import design_parts as dp
 from core.config import (
     Config, EngineConfig, ExecutionConfig, KnowledgeConfig, OutputConfig, ProviderConfig,
@@ -285,3 +286,72 @@ def test_a_new_key_with_a_dot_is_refused_as_before() -> None:
     out, refused = dp.apply_changes(_figure_design(), [("protocol.figure_declarations.fig9_new.png", {"panels": 1})])
     assert len(refused) == 1 and "is not in this design" in refused[0]["reason"]
     assert out == _figure_design()
+
+
+# ---- one entry of a list ---------------------------------------------------------------------------------------------
+
+
+def _with_lists() -> dict[str, Any]:
+    return {**DESIGN, "protocol": {
+        **DESIGN["protocol"],
+        "oracles": [{"name": "error at q=0.05, no filter", "expected": 1.0, "tolerance": 0.1}, {"name": "zero signal", "expected": 0.2}],
+        "definitions": [{"metric": "error", "defined_as": "rms"}, {"metric": "delay", "defined_as": "lag"}],
+        "acceptance": ["every signal is finite", "the error is stated"],
+        "dependent_map": {"error over strength": "figure 1"}}}
+
+
+def test_a_change_may_name_one_entry_of_a_list_by_its_name_or_its_place() -> None:
+    """The audit of a plan names the one check or definition it changes; each such change was refused, because FI reached
+    only into mappings (43 changes of 283 stored audits)."""
+    before = _with_lists()
+    changes = [("protocol.oracles.1.expected", 0), ("protocol.oracles.error at q=0.05, no filter.tolerance", 0.01),
+               ("protocol.definitions.delay", {"metric": "delay", "defined_as": "peak of the cross-correlation"}),
+               ("protocol.acceptance.1", "the error is stated with its interval"),
+               ("protocol.dependent_map.error over strength", "figure 2")]
+    out, refused = dp.apply_changes(before, changes)
+    assert refused == [] and before == _with_lists(), "the design given is not changed"
+    p = out["protocol"]
+    assert [(o["expected"], o.get("tolerance")) for o in p["oracles"]] == [(1.0, 0.01), (0, None)]
+    assert [d["defined_as"] for d in p["definitions"]] == ["rms", "peak of the cross-correlation"]
+    assert p["acceptance"] == ["every signal is finite", "the error is stated with its interval"]
+    assert p["dependent_map"] == {"error over strength": "figure 2"}
+    assert dp.changed_parts(before, out) == ["protocol.acceptance", "protocol.definitions", "protocol.dependent_map",
+                                             "protocol.oracles"]
+    assert all(audit_open.holds(out, path, value) and not audit_open.holds(before, path, value) for path, value in changes)
+
+
+def test_an_entry_of_a_new_name_is_added_and_takes_no_other_entrys_place() -> None:
+    before = _with_lists()
+    new = {"name": "a constant signal", "expected": 0}
+    for path in ("protocol.oracles.1", "protocol.oracles.a constant signal"):
+        out, refused = dp.apply_changes(before, [(path, new)])
+        assert refused == [] and out["protocol"]["oracles"] == [*before["protocol"]["oracles"], new], path
+        assert audit_open.holds(out, path, new) and not audit_open.holds(before, path, new)
+    moved = {"name": "zero signal", "expected": 0}  # the name decides, not the place it was given with
+    out, _ = dp.apply_changes(before, [("protocol.oracles.0", moved)])
+    assert out["protocol"]["oracles"] == [before["protocol"]["oracles"][0], moved]
+
+
+def test_an_entry_is_told_by_its_own_name_not_by_a_field_it_shares() -> None:
+    a, b = {"name": "A", "metric": "m", "expected": 1}, {"name": "B", "metric": "m", "expected": 2}
+    before = {**DESIGN, "protocol": {"oracles": [a, b]}}
+    out, refused = dp.apply_changes(before, [("protocol.oracles.0", {**b, "expected": 3})])
+    assert refused == [] and out["protocol"]["oracles"] == [a, {**b, "expected": 3}]
+    # a redesign that was given one entry changes no other, by whichever way it is named
+    allowed = ["protocol.oracles.0"]
+    out, applied, refused = dp.merge_parts(before, {"protocol.oracles.0": {**b, "expected": 3}}, allowed)
+    assert out == before and not applied and refused[0]["reason"] == "it was not one of the parts asked for"
+    out, applied, refused = dp.merge_parts(before, {"protocol.oracles.A": {**a, "expected": 0}}, allowed)
+    assert not refused and out["protocol"]["oracles"] == [{**a, "expected": 0}, b]
+
+
+def test_a_path_that_names_no_entry_of_the_list_is_still_refused() -> None:
+    before = _with_lists()
+    twice = copy.deepcopy(before)
+    twice["protocol"]["oracles"].append(dict(before["protocol"]["oracles"][1]))
+    for design, path, value in ((before, "protocol.oracles.7.expected", 1), (before, "protocol.oracles.zero", {"expected": 1}),
+                                (before, "protocol.oracles.nothing.expected", 1), (before, "protocol.acceptance.9", "x"),
+                                (twice, "protocol.oracles.zero signal.expected", 1),
+                                (twice, "protocol.oracles.zero signal", {"name": "zero signal", "expected": 1}), (before, "protocol.two words", 1)):
+        out, refused = dp.apply_changes(design, [(path, value)])
+        assert out == design and [r["key"] for r in refused] == [path], path

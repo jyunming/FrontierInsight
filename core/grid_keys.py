@@ -54,6 +54,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from . import optimise_search as _search
 from .stop_power import READ
 
 #: What a fault found here rests on (core/stop_power.py): FI's reading of the script's text.
@@ -1245,8 +1246,6 @@ def supplied_names(protocol: dict[str, Any] | None, design: dict[str, Any] | Non
     if isinstance(block, dict):
         # A search for the best design: the names are those its cells are built from (core/optimise_search.py), the
         # block's own grid, fixed conditions, search settings, sub-studies and design variables; not the protocol's top level.
-        from . import optimise_search as _search
-
         axes, allowed = _search.supplied_names(block)
         allowed = set(allowed) | (set(IN_RUN_RECORD_FIELDS) if _search.in_each_run(block) else set())
         _case_keys(protocol, allowed)
@@ -1681,9 +1680,10 @@ def problems(files: dict[str, str], protocol: dict[str, Any] | None, design: dic
     nothing to compare with)."""
     out: list[Read] = []
     planned = _planned_runs(protocol)
+    own = {str(r) for r in _search.part_runs(_search.study_grid(protocol))}  # a part's own count is the plan's too
     if planned is not None and any(re.search(r"^\s*def\s+run_trial\s*\(", text, re.MULTILINE) for text in files.values()):
         for script, text in files.items():
-            out.extend(counts(text, script, planned))
+            out.extend(c for c in counts(text, script, planned) if c.default not in own)
     axes, allowed = supplied_names(protocol, design)
     if not axes:
         return out

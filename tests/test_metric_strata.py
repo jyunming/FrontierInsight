@@ -42,7 +42,7 @@ def test_the_stratum_written_into_the_name_is_the_analysis_to_fix_and_says_how()
                 "mean_final_size_given_major_R0_3_0_values": [0.9] * 300}
     found = rm.analysis_output_problems(PROTOCOL, _manifest(), suffixed)
     assert found == rm.problems(PROTOCOL, _manifest(), result_json=suffixed), "all of it is the analysis's to fix"
-    assert "the stratum is in the name" in found[0] and "keyed like `R0=1.5`" in found[0]
+    assert "the stratum is in the name" in found[0] and "keyed like `load=1.5`" in found[0]
     assert rm.NESTING in rm.analysis_directive(found), "the repair says how to lay the strata out"
 
 
@@ -79,7 +79,7 @@ def test_a_flat_single_stratum_result_still_passes() -> None:
     assert rm.problems(PROTOCOL, _manifest(), result_json=_stratum(1850, 4000)) == []
     thin = _stratum(31, 400)  # a flat result that counts a tenth of the trials, with no stratum named
     (found,) = rm.problems(PROTOCOL, _manifest(), result_json=thin)
-    assert "counts only 400 trial(s)" in found and "keyed like `R0=1.5`" in found
+    assert "counts only 400 trial(s)" in found and "keyed like `load=1.5`" in found
 
 
 def _no_problems(result: dict[str, Any]) -> list[str]:

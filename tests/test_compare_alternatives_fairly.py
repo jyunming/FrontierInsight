@@ -354,6 +354,22 @@ def _array_sim(cell: dict[str, Any]) -> dict[str, float]:
     return {"f": (cell["y"] - 2.0) ** 2 + (0.0 if cell["kind"] == "a" else 1.0)}  # the array w is never read
 
 
+def test_the_first_round_of_many_alternatives_is_one_sentence_for_each_variable() -> None:
+    """36 alternatives and 7 variables made 162 sentences, 12 of the 20 pages of a paper."""
+    levels = [{"size": k, "side": s} for k in (3, 5, 10) for s in ("one", "two")]
+    outcomes = [{"build": [{"choice": {}, "numbers": {"a": {"tried": 2, "unchanged": 1 if i else 2}, "b": {"tried": 2, "unchanged": 0},
+                                                      "c": {"tried": 2, "unchanged": 2}}}] * 2} for i in range(6)]
+    said = osearch.build_facts(outcomes, levels)
+    assert said == [
+        "Over the 6 combinations of what was held fixed, 14 of 24 one-step moves of `a` from the starting points changed neither "
+        "the objective nor any limited quantity; none of its moves did at size = 3, side = one.",
+        "Over the 6 combinations of what was held fixed, 24 of 24 one-step moves of `c` from the starting points changed neither "
+        "the objective nor any limited quantity.",
+        "Larger or joint changes were not tried as such."]
+    one = osearch.build_facts(outcomes[:1], levels[:1])
+    assert len(one) == 2 and one[0].startswith("In 2 starting points, a one-step move of") and "size = 3, side = one" in one[0]
+
+
 def test_the_first_round_says_which_numbers_changed_nothing_and_the_search_is_the_same(monkeypatch) -> None:
     block = _array_block()
     outcome = osearch.run_sync(block, _array_sim, seed=0)

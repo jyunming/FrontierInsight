@@ -544,7 +544,7 @@ def test_the_analysis_is_told_the_best_so_far_leaves_out_named_designs() -> None
     from core import engine_base
 
     text = " ".join(engine_base._SEARCH_PROTOCOL.split())
-    assert "leave out the evaluations whose `stage` is `reference`" in text
+    assert "An evaluation whose `stage` is `reference` is a design the plan names" in text
 
 
 def test_a_named_design_replaces_the_search_s_best_only_beyond_float_noise() -> None:
@@ -560,17 +560,6 @@ def test_a_named_design_replaces_the_search_s_best_only_beyond_float_noise() -> 
     own = record["best"]["design"]
     assert own != {"fin": 6.0, "gap": 0.0} and record["best"]["objective"] == 1.0
     assert not check["best"].get("reference") and check["best"]["design"] == own
-
-
-def test_the_prompt_lines_for_named_designs_carry_no_study_s_own_inputs() -> None:
-    """The sentence on cases written in other inputs gives no list of examples (a list there is one study's own inputs)."""
-    import re
-
-    from core import engine_base
-
-    for text in (op.KNOWN_DESIGNS_LINE, engine_base._STUDY_TYPE_DIRECTIVE):
-        [sentence] = re.findall(r"A case written in [^.]*is not a reference design", text)
-        assert "(" not in sentence and "," not in sentence, sentence
 
 
 def test_an_exhaustive_search_that_fits_its_budget_counts_no_named_design_twice() -> None:

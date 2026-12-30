@@ -702,6 +702,13 @@ def test_a_protocol_key_that_cannot_be_checked_is_left_out_with_a_note_and_the_r
     assert len(notes) == 1 and "`protocol.thresholds` was left out" in notes[0] and "must map each name to a number" in notes[0]
 
 
+def test_a_threshold_written_as_a_product_with_a_setting_is_told_how_to_write_it() -> None:
+    read = plan.read_protocol({"grid": {"capacity": [100, 1000]}, "runs_per_setting": 300,
+                               "thresholds": {"overload": "0.05 * capacity", "peak": 0.1}})
+    said = str(read.faults)
+    assert "is not one number" in said and "the number it multiplies the setting by" in said
+
+
 def test_several_bad_keys_are_each_left_out_and_a_good_protocol_is_untouched() -> None:
     fixed, notes = plan.repair_protocol({"grid": {"R0": []}, "runs_per_setting": 2.5, "seed_policy": "independent"})
     assert fixed == {"seed_policy": "independent"} and len(notes) == 2

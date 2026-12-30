@@ -953,11 +953,13 @@ def block_faults(block: Any) -> tuple[dict[str, Any] | None, list[_reading.Fault
 
     # What every evaluation goes through together (all the values in one run, as a measurement's `in_each_run`): the
     # objective of one design can be a result over all of them.
+    if "in_each_run" in out and not out["in_each_run"]:  # `{}` or null: no evaluation compares anything inside it
+        del out["in_each_run"]
     inside = out.get("in_each_run")
     inside_ok = True
     inside_read: dict[str, list[Any]] = {}  # the axes of `in_each_run` that could be read, whether or not all of them could
     if inside is not None:
-        if not isinstance(inside, dict) or not inside:
+        if not isinstance(inside, dict):
             problems.append(_f(_at("in_each_run"), f"{_P}.in_each_run` must map each setting every evaluation goes through "
                                                    "to its list of values", as_written=inside))
             inside_ok = False
@@ -1712,20 +1714,11 @@ def plain_gaps(design: Any, why: str | None = None, limit_s: float | None = None
     return gaps
 
 
-#: The block's ``known_designs`` as the plan's model is asked for it (the request for the block and the plan's own
-#: directive say the same): a design whose value is known without the search, written in the design variables, that FI
-#: evaluates and states the search's best design against. Worded as tried on stored plans with the plan's model, but for
-#: a parenthesis of examples taken out since.
-KNOWN_DESIGNS_LINE = (
-    "- Reference designs (only when one is known): a design inside the ranges whose value of the objective is known "
-    "without the search (a limiting case where a closed form holds, a construction from a listed source). Write each in "
-    "the block as `\"known_designs\": [{\"values\": {\"<every design variable>\": <its value, inside its range>}, "
-    "\"at\": {\"<every setting of protocol.optimisation.grid that is not a design variable>\": <the setting it is "
-    "stated at>}, \"value\": <the objective's value there>, \"tolerance\": <how far from it still agrees>, "
-    "\"source\": \"<the name of a check of the plan, a source by its [n], or the derivation as one formula>\"}]`. "
-    "FI evaluates it in the search at that setting and states the best design found against it, naming it by its "
-    "design-variable values. A case written in other inputs than the design variables is not a reference design. Leave "
-    "it out when none is known; never write one just to have one.\n")
+#: What a limit of the search is; the plan's own directive and the request for the block both say it.
+LIMIT_RULE = ("A limit is something the design itself must meet (its mass, its stress), and FI holds every evaluation of the "
+              "search to it, at the search's own coarse settings. How precisely a number is computed (its standard error, "
+              "its spread between starting points) is not a limit: no design could meet it while the search is coarse, and the "
+              "search would look for the smallest error. Precision is set by the `check` values of `numerical_settings`.")
 
 
 def ask_request(topic: str, problems: list[str], left_out: list[str] | None = None) -> str:
@@ -1745,14 +1738,13 @@ def ask_request(topic: str, problems: list[str], left_out: list[str] | None = No
         "Each part of the block, in one line:\n"
         "- `objective`: the ONE result to improve: `quantity` (the name of the number the simulation returns), "
         "`direction` (`minimise` or `maximise`), and optionally `unit` and `meaning`. A second goal becomes a limit "
-        "under `constraints`.\n"
+        "under `constraints` (each a `quantity` the simulation returns and a `limit` such as \"<= 120\"). " + LIMIT_RULE + "\n"
         "- `design_variables`: what the search may change: a list, each with `name`, `low` and `high` (the range it may "
         "use), optionally `unit` and `kind` (exactly one word: `continuous`, `integer`, or `choice` with `values`). A "
         "set of values (a vector or an image) is ONE variable with a `shape` such as [5, 5] (`low` and `high` a number, "
         "or a list of that shape; its baseline value a list of that shape).\n"
         "- `baseline`: the design to beat: `values` (" + BASELINE_VALUES_RULE + ", each inside its range) and `source` "
         "(where it comes from: the topic, or a source in the plan's list).\n"
-        + KNOWN_DESIGNS_LINE +
         "- `evaluation_budget`: how many designs the search may try: `starts` (starting points) and `per_start` "
         "(evaluations from each), whole numbers.")
     if not any(SCALAR_NOTE in p for p in problems):

@@ -47,6 +47,7 @@ def _engine(root: Path):
                          config=SimpleNamespace(topic=""))
     me._protocol_block = lambda st: PROTOCOL
     me._paper_records = lambda st: pv.records_of(root, PROTOCOL)
+    me._section_tables = lambda st: []  # no search for a best design
     for name in ("_place_blocks", "_write_asked_results", "_write_quality_pointer", "_render_paper_facts", "_with_fi_blocks"):
         if hasattr(E.Engine, name):  # an older tree has no table: the tests then fail on what the paper lacks
             setattr(me, name, getattr(E.Engine, name).__get__(me))
@@ -185,30 +186,33 @@ def _keep_break(root: Path, quantity: str = "decay_rate") -> None:
     (root / "needs" / rc.RECORD).write_text(json.dumps({rc.KEPT_BREAKS: [{"quantity": quantity, "note": "n"}]}), encoding="utf-8")
 
 
-def test_a_value_beyond_a_bound_the_plan_expected_is_printed_as_it_is_and_the_paper_points_to_the_quality_report(tmp_path):
+CLOSING = "This paper includes values that fell outside the range the study expected (decay rate)."
+
+
+def test_a_value_beyond_a_bound_the_plan_expected_is_printed_as_it_is_and_the_paper_says_so_once(tmp_path):
     """No mark follows a value in the reader's text, so the table is as plain as for any other quantity, and the check that
-    puts a changed value back agrees with it; the paper ends its body with one sentence that says where the case is listed."""
+    puts a changed value back agrees with it; the paper ends its body with one sentence that names the result."""
     root = _quest(tmp_path, {"settling_limit": 12.3456})
     _keep_break(root)
     eng = _engine(root)
     marked = eng._with_fi_blocks(REWRITTEN, {})
     plain = pf.without_marks(marked)
     assert "unconfirmed" not in plain
-    assert plain.count("Values that fell outside the range the study expected are listed in the accompanying quality report.") == 1
+    assert plain.count(CLOSING) == 1
     assert "statements" not in plain.lower().split("## references")[0].split("## discussion")[1]
-    assert plain.index("accompanying quality report") < plain.index("## References")
+    assert plain.index(CLOSING) < plain.index("## References")
     assert pv.verify_marks(marked, pv.records_of(root, PROTOCOL)).repaired == []
     # a later round (the whole paper written again) has it once, never twice
     again = eng._with_fi_blocks(marked, {})
-    assert pf.without_marks(again).count("accompanying quality report") == 1
+    assert pf.without_marks(again).count(CLOSING) == 1
     # and the last case gone: no sentence left
     (root / "needs" / "RESULT_CHECK.json").unlink()
-    assert "accompanying quality report" not in pf.without_marks(eng._with_fi_blocks(again, {}))
+    assert "This paper includes" not in pf.without_marks(eng._with_fi_blocks(again, {}))
 
 
 def test_without_a_value_outside_its_range_the_paper_has_no_closing_sentence(tmp_path):
     root = _quest(tmp_path, {"settling_limit": 12.3456})
-    assert "quality report" not in pf.without_marks(_engine(root)._with_fi_blocks(REWRITTEN, {}))
+    assert "This paper includes" not in pf.without_marks(_engine(root)._with_fi_blocks(REWRITTEN, {}))
 
 
 
@@ -628,14 +632,14 @@ def _t(name, rows="| a | 1 |"):
 
 
 def test_the_body_keeps_the_tables_the_model_named_and_the_supplement_takes_the_others():
-    tables = [(3, _t(f"grid {k}")) for k in "abcd"] + [(1, _t("limits")), (0, _t("asked for")), (2, _t("remedies")), (4, _t("checks"))]
+    tables = [(3, _t(f"grid {k}")) for k in "abcd"] + [(1, _t("limits")), (0, _t("asked for")), (2, _t("remedies")), (asked_results.ASIDE, _t("checks"))]
     body, more = asked_results.split(tables, ["remedies", "limits", "no such table"])
-    assert [asked_results.title_of(t) for t in body] == ["limits", "asked for", "remedies"]
-    assert [asked_results.title_of(t) for t in more] == ["grid a", "grid b", "grid c", "grid d", "checks"]
+    assert [asked_results.title_of(t) for t in body] == ["asked for", "remedies"]
+    assert [asked_results.title_of(t) for t in more] == ["grid a", "grid b", "grid c", "grid d", "limits", "checks"]
     text = asked_results.for_supplement(more)
-    assert "**Table S1.** grid a" in text and "**Table S5.** checks" in text and "{n" not in text
+    assert "**Table S1.** grid a" in text and "**Table S6.** checks" in text and "{n" not in text
     assert asked_results.pointer(text).endswith("holds grid a (Table S1); grid b (Table S2); "
-                                                "grid c (Table S3); grid d (Table S4); checks (Table S5).")
+                                                "grid c (Table S3); grid d (Table S4); limits (Table S5); checks (Table S6).")
     assert asked_results.pointer("") == ""
 
 
@@ -651,12 +655,142 @@ def test_the_sentence_that_points_to_the_supplement_names_each_table_without_how
         "Checks of the code before the study ran, against known answers (Table S5).")
 
 
-def test_without_a_choice_the_tables_that_answer_stay_and_a_few_tables_all_stay():
-    tables = [(3, _t("grid a")), (3, _t("grid b")), (1, _t("limits")), (0, ""), (2, _t("remedies")), (2, _t("gaps")), (4, _t("checks"))]
+def _long(name, rows, cell="1"):
+    return _t(name, "\n".join(f"| {k} | {cell} |" for k in range(rows)))
+
+
+def test_the_body_holds_about_a_page_of_tables_and_not_a_number_of_them():
+    """Five tables, each a page or half a page long, took four and a half pages of a paper of 17."""
+    half = int(asked_results.ROOM * 0.6)
+    tables = [(3, _long(f"grid {k}", half)) for k in "abcde"]
     body, more = asked_results.split(tables, [])
-    assert [asked_results.title_of(t) for t in body] == ["grid a", "grid b", "limits", "remedies", "gaps"]
-    assert [asked_results.title_of(t) for t in more] == ["checks"]
-    assert asked_results.split(tables[:5], ["limits"]) == ([t for _r, t in tables[:5] if t], [])
+    assert [asked_results.title_of(t) for t in body] == ["grid a"] and len(more) == 4
+    # The wrapped lines of a cell count: few rows, and still more than a page.
+    wrapped = (1, _long("limits", 12, " ".join(["word"] * 120)))
+    body, more = asked_results.split([wrapped, *tables], ["limits", "grid c"])
+    assert [asked_results.title_of(t) for t in body] == ["grid c"], "one longer than the page goes whole to the supplement"
+    assert asked_results.split([wrapped], [])[0] == [] and wrapped[1] in more
+    body, _more = asked_results.split([wrapped, *tables], ["limits"])
+    assert [asked_results.title_of(t) for t in body] == ["grid a"], "none that was named fits: the next in rank stands"
+
+
+def _names(tables, chosen=()):
+    return [asked_results.title_of(t) for t in asked_results.split(tables, list(chosen))[0]]
+
+
+def test_the_tables_of_a_search_share_the_one_page_in_one_order_of_importance():
+    """The section of a search had a room of its own beside the first table of results, so a paper could hold 1.7 pages of
+    tables; and the design variables filled it, so the best value of each alternative, the study's answer, was sent away."""
+    A = asked_results
+    unit = A.ROOM // 10
+    section = [(A.VARIABLES, _long("variables", 3 * unit)), (A.BASELINE, _long("baseline", unit)), (A.ALTERNATIVES, _long("alternatives", 7 * unit))]
+    assert _names(section) == ["baseline", "alternatives"], "the answers stand, the design variables give way"
+    grids = [(3, _long("grid a", 4 * unit)), (3, _long("grid b", 3 * unit))]
+    assert _names([*grids, *section]) == ["grid a", "grid b", "baseline"], "the list does not fit beside the result, a shorter one does"
+    small = (A.ALTERNATIVES, _long("alternatives", 3 * unit))
+    assert _names([*grids, *section[:2], small]) == ["grid a", "baseline", "alternatives"], "the list comes before a second result"
+    assert _names([(0, _t("asked for")), grids[0], *section]) == ["asked for", "grid a", "variables", "baseline"], (
+        "a short list of what the topic asks for does not cost the plan's own table its place")
+    keyed = [(3, _long("grid a", unit, "{{v}}")), (3, _long("grid b", 6 * unit))]
+    body, _more = A.split(keyed, [], lambda t: t.replace("{{v}}", " ".join(["word"] * 120)))
+    assert [A.title_of(t) for t in body] == ["grid a"] and "{{v}}" in body[0], "a table is measured as it is printed"
+    for high in range(unit, A.ROOM - 3):
+        tables = [(3, _long("result", high)), *section]
+        body, _more = A.split(tables, [])
+        assert {"result", "baseline"} <= {A.title_of(t) for t in body}
+        room = 1 + sum(A._pdf_tables.printed_lines(t.partition("\n")[2]) for t in body)  # only the result has its caption there
+        assert room <= A.ROOM or len(body) == 2, "past the page only when the two a reader needs are, and then nothing beside them"
+    # One longer than the page by itself is in the supplement, named there, and the next in the order stands.
+    assert _names([(1, _long("too long", 2 * A.ROOM)), (3, _t("grid a")), section[1]]) == ["grid a", "baseline"]
+    assert _names([(3, _t("grid a")), (A.BASELINE, _long("baseline", 2 * A.ROOM))]) == ["grid a"]
+
+
+def test_a_diagnostic_comes_last_and_stands_when_it_is_named_and_there_is_room():
+    A = asked_results
+    tables = [(A.ASIDE, _t("drift")), (3, _long("grid a", 20))]
+    assert _names(tables) == ["grid a"] and _names(tables, ["drift"]) == ["drift", "grid a"]
+    assert _names([tables[0], (3, _long("grid a", A.ROOM))], ["drift"]) == ["grid a"]
+    assert _names([*tables, (3, _t("grid b"))], ["drift"]) == ["grid a", "grid b"], "a result comes before it, named or not"
+
+
+def test_a_table_that_is_no_result_never_takes_the_room_of_one():
+    tables = [(asked_results.NEVER, _t("errors")), (asked_results.ASIDE, _t("seconds")), (3, _t("grid a")), (asked_results.ASIDE, _t("checks"))]
+    assert [asked_results.title_of(t) for t in asked_results.split(tables, ["errors"])[0]] == ["grid a"]
+    assert [asked_results.title_of(t) for t in asked_results.split(tables[:2], ["errors"])[0]] == ["seconds"]
+
+
+def test_the_table_of_the_asked_results_is_filled_in_the_supplement_when_the_page_has_no_room_for_it(tmp_path, monkeypatch):
+    root = _quest(tmp_path, {"settling_limit": 12.3456})
+    monkeypatch.setattr(asked_results, "ROOM", 1)
+    marked = _engine(root)._with_fi_blocks(REWRITTEN, {})
+    more = (root / asked_results.MORE_FILE).read_text(encoding="utf-8")
+    assert "| Decay rate" in more and "12.35" in more and "{{" not in more and "<!--" not in more
+    assert "holds The quantities the study set out to determine (Table S1)." in _table(marked) and "| Decay rate" not in marked
+
+
+def _search(tmp_path: Path, count: int):
+    """An engine with the plan's result tables and a search over ``count`` alternatives."""
+    from core import best_design_report as report
+    from core import engine as E
+    from tests.test_search_account import _all_searched
+
+    root = _quest(_all_searched(tmp_path, count), {"settling_limit": 12.3456})
+    eng = _engine(root)
+    eng._search_block = lambda st: {}
+    for name in ("_section_tables", "_best_design_section", "_mark_best_design"):
+        setattr(eng, name, getattr(E.Engine, name).__get__(eng))
+    return root, eng, report
+
+
+def test_the_section_of_a_search_gives_the_number_of_its_table_in_the_supplement_and_the_writer_is_told(tmp_path):
+    root, eng, report = _search(tmp_path, 60)
+    paper = eng._with_fi_blocks(eng._mark_best_design({}, REWRITTEN), {})
+    more = (root / asked_results.MORE_FILE).read_text(encoding="utf-8")
+    assert "**Table S1.** The best value found for each alternative that was searched. " in more
+    assert "The table of the best value found for each alternative that was searched is Table S1 of the supplement (`paper/supplement.md`)." in paper
+    assert "| widget_yield (kg) | Baseline |" in paper and "| Design variable |" in paper and "| L0 |" not in paper
+    assert "| Decay rate" in _table(paper) and "Design variable" not in _table(paper)
+    note = report.write_note(root)
+    assert "in its supplement: the best value found for each alternative that was searched." in note and "design variables, with" not in note
+    fits, eng, _report = _search(tmp_path / "small", 8)
+    assert "| L0 |" in eng._with_fi_blocks(eng._mark_best_design({}, REWRITTEN), {})
+    assert "supplement" not in report.write_note(fits)
+
+
+def test_the_results_tables_stand_before_the_section_of_a_search_and_not_inside_its_markers(tmp_path):
+    """They landed between the section's opening marker and its heading, so the claim check no longer knew the section as
+    FI's own text and read all of it as the paper's claims."""
+    _root, eng, report = _search(tmp_path, 60)
+    paper = eng._with_fi_blocks(eng._mark_best_design({}, REWRITTEN), {})
+    assert paper.index("fi:fact-asked_results") < paper.index(report.BEGIN) < paper.index("## Best design found")
+    left = report.strip_for_checks(paper, eng._best_design_section({}, paper))
+    assert report.BEGIN not in left and "Best design found" not in left and "| Decay rate" in left
+    assert eng._with_fi_blocks(paper, {}) == paper
+
+
+def test_the_pointer_tells_a_moved_table_from_one_of_the_body_by_its_settings():
+    more = asked_results.for_supplement([_t("Yield; the columns are Speed, at Guard = off, Load = 0.5. N/a: no value."), _t("Cost, at Guard = off.")])
+    body = [_t("Yield; the columns are Speed, at Guard = on, Load = 0.5.")]
+    assert asked_results.pointer(more, body).split(") holds ")[1] == "Yield at Guard = off, Load = 0.5 (Table S1); Cost (Table S2)."
+
+
+def test_the_pointer_keeps_a_title_that_has_a_colon_of_its_own():
+    """"Per part: smallest gap, as the study's own analysis ..." was named "Per part", and a merged title lost the other results."""
+    more = asked_results.for_supplement([
+        _t("Per part: smallest gap, as the study's own analysis worked it out."), _t("Per part: largest load. n/a: no value."),
+        _t("Loss: worst case and, with the same number in every cell, Second code; the columns are Speed."),
+        _t("Checks of the code, against known answers: the number measured beside the one expected.")])
+    assert asked_results.pointer(more).endswith(
+        "holds Per part: smallest gap (Table S1); Per part: largest load (Table S2); Loss: worst case and, with the same number in "
+        "every cell, Second code (Table S3); Checks of the code, against known answers (Table S4).")
+
+
+def test_without_a_choice_the_tables_that_answer_stay_and_two_tables_both_stay():
+    tables = [(3, _t("grid a")), (3, _t("grid b")), (1, _t("limits")), (0, ""), (2, _t("remedies")), (2, _t("gaps")), (asked_results.ASIDE, _t("checks"))]
+    body, more = asked_results.split(tables, [])
+    assert [asked_results.title_of(t) for t in body] == ["limits", "remedies"]
+    assert [asked_results.title_of(t) for t in more] == ["grid a", "grid b", "gaps", "checks"]
+    assert asked_results.split(tables[1:4], ["limits"]) == ([t for _r, t in tables[1:4] if t], [])
 
 
 def test_the_supplement_opens_with_the_tables_the_body_has_no_room_for(tmp_path):

@@ -60,6 +60,10 @@ def _texts(record: dict) -> str:
     return "\n".join(" | ".join([b["name"], *b["entries"]]) for b in record["boxes"])
 
 
+def _box(record: dict, name: str) -> dict:
+    return next(b for b in record["boxes"] if b["name"] == name)
+
+
 # ---- the figure: what it says, from the records ----------------------------------------------------------------------
 
 def test_a_grid_plan_draws_inputs_steps_and_results_in_the_plans_words(tmp_path: Path) -> None:
@@ -140,9 +144,10 @@ def test_a_formula_command_the_drawing_does_not_know_is_drawn_as_the_one_it_know
 
 
 def test_a_long_list_is_cut_with_and_more_and_the_caption_says_so(tmp_path: Path) -> None:
-    plan = {**GRID_PLAN, "metrics": [{"id": f"m{i}", "label": f"Measure {i}", "role": "result"} for i in range(9)]}
+    plan = {**GRID_PLAN, "metrics": [{"id": f"m{i}", "label": f"Measure {i}", "role": "result"} for i in range(30)]}
     record = setup_flow.draw(_quest(tmp_path, plan), [])
-    assert "and 6 more results" in _texts(record)
+    shown = _box(record, "Results")["entries"]
+    assert len(shown) < 30 and shown[-1] == f"and {30 - (len(shown) - 1)} more results"
     assert 'ends with "more"' in record["caption"]
     assert not any(ch.isdigit() for ch in record["caption"]), "the caption types no number"
 
@@ -480,3 +485,127 @@ def test_a_search_that_also_scans_settings_draws_them_and_does_not_call_them_hel
     assert "the settings it varies" in record["caption"]
     plain = setup_flow.draw(_quest(tmp_path / "plain", SEARCH_PLAN), [])
     assert "Ambient temperature (C): 25" in _texts(plain) and "the settings it varies" not in plain["caption"]
+
+
+# ---- what a reader must see first: the main results, and the computation that makes them ------------------------------
+
+#: A made-up study of a queue: the share of long waits is measured and compared with a formula; an older FI wrote the role
+#: "reference" on it for that.
+QUEUE_PLAN = {
+    "grid": {"load": [0.5, 0.8, 0.95], "servers": [1, 4]}, "in_each_run": {"method": ["fluid", "event_by_event"]},
+    "runs_per_setting": 20,
+    "labels": {"load": "Load", "servers": "Servers", "method": "Method"},
+    "tables": [{"shows": ["p_long"], "rows": ["load"], "columns": "servers"}],
+    "metrics": [
+        {"id": "wait_low", "label": "Share of waits over 1 min", "role": "result", "family": "cut-offs"},
+        {"id": "wait_mean", "label": "Mean wait (min)", "role": "result", "family": "waits"},
+        {"id": "wait_formula", "label": "Mean wait by the formula (min)", "role": "reference", "family": "waits"},
+        {"id": "p_long", "label": "Share of long waits", "role": "reference", "family": "waits",
+         "reference": {"formula": "load ** servers", "kind": "value"}},
+        {"id": "full", "label": "Share of time full", "role": "physical_bound", "family": "waits"},
+        {"id": "drift", "label": "Count error", "role": "diagnostic", "family": "waits"}],
+    "model": {"summary": "One queue, solved as a fluid equation and simulated event by event.",
+              "steps": [{"id": "S1", "name": "Rate set-up"}, {"id": "S2", "name": "Long-wait flag"}]},
+}
+
+
+def test_a_measured_result_compared_with_a_formula_is_a_reported_result_and_the_asked_one_comes_first(tmp_path: Path) -> None:
+    """An older FI gave a measured result the role ``reference`` when the plan states the value it is compared with; the
+    results box kept only the role ``result`` and so left out the study's main result."""
+    record = setup_flow.draw(_quest(tmp_path, QUEUE_PLAN), [])
+    results = [b for b in record["boxes"] if b["column"] == "results"]
+    assert [b["name"] for b in results] == ["Waits", "Cut-offs"], "the group of the main result comes first"
+    assert results[0]["entries"] == ["Share of long waits", "Mean wait (min)", "Share of time full",
+                                     "Mean wait by the formula (min)"], "the pure theory value comes last"
+    assert "Count error" not in _texts(record), "a diagnostic nobody asked for is not a result"
+    asked = {**QUEUE_PLAN, "tables": [{"shows": ["drift"]}]}
+    assert "Count error" in _texts(setup_flow.draw(_quest(tmp_path / "asked", asked), []))
+
+
+def test_the_main_results_stay_when_a_list_of_results_is_cut(tmp_path: Path) -> None:
+    many = [{"id": f"m{i}", "label": f"Measure {i}", "role": "result"} for i in range(30)]
+    plan = {**GRID_PLAN, "metrics": many, "tables": [{"shows": ["m7"]}], "dependent_map": {"the fifth": {"by": ["m5"]}},
+            "precision": {"metric": "m8"}}
+    record = setup_flow.draw(_quest(tmp_path, plan), [])
+    entries = _box(record, "Results")["entries"]
+    assert entries[:4] == ["Measure 7", "Measure 5", "Measure 8", "Measure 0"] and entries[-1].endswith("more results")
+    assert "leaves entries out" in record["caption"] and "The main results come first." in record["caption"]
+    unnamed = setup_flow.draw(_quest(tmp_path / "b", {**GRID_PLAN, "metrics": many}), [])
+    assert "The main results" not in unnamed["caption"], "the plan names no main result, so the caption claims none"
+
+
+def test_what_is_worked_out_from_the_runs_is_counted_when_there_is_no_box_left_for_it(tmp_path: Path) -> None:
+    plan = {**GRID_PLAN, "metrics": [{"id": f"m{i}", "label": f"Measure {i}", "family": f"group {i}"} for i in range(4)],
+            "derived": [{"id": "slope", "label": "Slope", "inputs": ["m1"]}]}
+    record = setup_flow.draw(_quest(tmp_path, plan), [])
+    assert _box(record, "and 2 more result groups")["entries"] == ["Group 3", "Worked out from the runs"]
+
+
+def test_the_model_is_said_in_the_plans_sentence_beside_step_cards_that_do_not_name_the_simulation(tmp_path: Path) -> None:
+    """Step cards are parts with a worked example: a plan's may be two helpers, and the figure then named no simulation."""
+    record = setup_flow.draw(_quest(tmp_path, QUEUE_PLAN), [])
+    middle = [b for b in record["boxes"] if b["column"] == "computation"]
+    assert [b["name"] for b in middle] == ["Model", "Rate set-up", "Long-wait flag"]
+    assert middle[0]["entries"] == [QUEUE_PLAN["model"]["summary"]] and not middle[0]["lines"][0].startswith("•")
+    assert "its model and the steps of its computation that the plan describes one by one (middle)" in record["caption"]
+    alone = {**QUEUE_PLAN, "model": {"summary": "One queue. " + "It is long and told in many plain words. " * 20}}
+    record = setup_flow.draw(_quest(tmp_path / "alone", alone), [])
+    model = _box(record, "Model")
+    assert model["fits"] and model["lines"][-1].endswith(" ...") and len(model["lines"]) <= setup_flow.MODEL_WRAP
+    assert "its model (middle)" in record["caption"] and "steps" not in record["caption"]
+
+
+def test_what_varies_within_each_run_is_an_input_or_the_caption_says_it_is_not_drawn(tmp_path: Path) -> None:
+    record = setup_flow.draw(_quest(tmp_path, QUEUE_PLAN), [])
+    assert _box(record, "Varied within each run")["entries"] == ["Method: fluid, event by event"]
+    assert "also within each run" in record["caption"] and "not drawn" not in record["caption"]
+    labels = {k: v for k, v in QUEUE_PLAN["labels"].items() if k != "method"}
+    record = setup_flow.draw(_quest(tmp_path / "b", {**QUEUE_PLAN, "labels": labels}), [])
+    assert "Varied within each run" not in _texts(record)
+    # what is missing, and no word of why the plan could not name it: a reader has no plan
+    assert record["caption"].endswith("What also varies within each run is not drawn.")
+
+
+STEPS = [{"id": f"S{i}", "name": f"part {i}", "output": "a number", "uses": []} for i in range(1, 9)]
+STEPS[2] = {**STEPS[2], "name": "run the sensor", "uses": ["E1"]}
+STEPS[7] = {**STEPS[7], "name": "read the drift", "output": "drift_rate, a flag"}
+SENSOR_PLAN = {
+    "grid": {"gain": [1, 2]}, "labels": {"gain": "Gain"}, "metrics": [{"id": "drift_rate", "label": "Drift rate"}],
+    "model": {"equations": [{"id": "E1", "formula": "y = g * x", "role": "generates"}], "steps": STEPS}}
+
+
+def test_a_cut_list_of_steps_keeps_the_simulation_and_the_step_that_gives_the_main_result(tmp_path: Path) -> None:
+    record = setup_flow.draw(_quest(tmp_path, SENSOR_PLAN), [])
+    assert _box(record, "Steps of the method")["entries"] == ["part 1", "part 2", "run the sensor", "read the drift",
+                                                              "and 4 more steps"], "in the plan's order"
+    assert 'ends with "more"' in record["caption"]
+
+
+def test_a_measured_time_never_displaces_a_result_and_five_results_are_shown_whole(tmp_path: Path) -> None:
+    metrics = [{"id": f"m{i}", "label": f"Measure {i}", "family": f"group {i}"} for i in range(4)]
+    timed = {"id": "seconds", "label": "Seconds per setting", "role": "timing", "family": "cost"}
+    plan = {**GRID_PLAN, "metrics": [timed, *metrics], "tables": [{"shows": ["seconds"]}],
+            "dependent_map": {f"d{i}": {"by": [f"m{i}"]} for i in range(4)}}
+    record = setup_flow.draw(_quest(tmp_path, plan), [])
+    assert [b["name"] for b in record["boxes"] if b["column"] == "results"][:3] == ["Group 0", "Group 1", "Group 2"]
+    assert _box(record, "and 2 more result groups")["entries"] == ["Group 3", "Cost"]
+    five = {"grid": {"gain": [1, 2]}, "labels": {"gain": "Gain"},
+            "metrics": [{"id": f"m{i}", "label": f"Measure {i}"} for i in range(5)]}
+    record = setup_flow.draw(_quest(tmp_path / "five", five), [])
+    assert _box(record, "Results")["entries"] == [f"Measure {i}" for i in range(5)] and '"more"' not in record["caption"]
+
+
+def test_a_list_of_steps_is_whole_when_the_figure_is_no_taller_for_it(tmp_path: Path) -> None:
+    from PIL import Image
+
+    tall = {**SENSOR_PLAN, "grid": {f"s{i}": [1, 2] for i in range(5)}, "constants": {f"c{i}": i for i in range(4)},
+            "labels": {**{f"s{i}": f"Setting number {i} of the sensor in use" for i in range(5)},
+                       **{f"c{i}": f"Constant number {i} of the sensor in use" for i in range(4)}}}
+    root = _quest(tmp_path, tall)
+    record = setup_flow.draw(root, [])
+    assert _box(record, "Steps of the method")["entries"] == [s["name"] for s in STEPS]
+    assert 'ends with "more"' not in record["caption"] and all(b["fits"] for b in record["boxes"])
+    short = _quest(tmp_path / "short", {**tall, "model": {**tall["model"], "steps": STEPS[:1]}})
+    setup_flow.draw(short, [])
+    height = [Image.open(r / ".fi" / setup_flow.FILE).size[1] for r in (root, short)]
+    assert height[0] == height[1], "the list only fills the room beside the taller column"

@@ -12,7 +12,7 @@ A single JSON object, no prose, no markdown fence. The first character must be `
 
 {
   "figures": [
-    {"id": "3:2", "reading": "x: time (days); y: infected (count). Baseline (solid): starts at 10, peaks at about 4,200 on day 38, falls to about 300 by day 100. ..."},
+    {"id": "3:2", "reading": "x: time (min); y: queue length (jobs). Baseline (solid): starts at 10, peaks at about 4,200 at 38 min, falls to about 300 by 100 min. ..."},
     {"id": "5:1", "reading": "unreadable: the tick labels are too small to read"}
   ]
 }

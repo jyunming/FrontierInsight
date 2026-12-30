@@ -295,3 +295,23 @@ def test_every_part_is_asked_with_the_whole_method_of_the_plan() -> None:
     asyncio.run(cp.ask_parts(d, ask, parse, TEMPL))
     told = [p for p in prompts if "Each pond is sampled at ten places." in p]
     assert len(told) >= 2 and all(end in p for p in told)
+
+
+def test_a_new_derived_result_has_a_name_for_a_reader_beside_the_sentence_that_defines_it() -> None:
+    """Before: the sentence of ``what`` was all FI kept, no reader of names looked at it, and the paper printed the id."""
+    from core import paper_values as pv
+    from core.contract import from_design
+    from core.results_by_setting import plain_label
+
+    answer = {**SPREAD, "title": "Spread of the peak count"}
+    d = design("algae_peak", "peak count spread")
+    p = cp._dependents.apply(d["protocol"], {"D1": answer}, {"D1": "peak count spread"})
+    assert p["derived"][0]["title"] == "Spread of the peak count" and p["derived"][0]["label"] == SPREAD["what"]
+    assert plain_label(p, "algae_peak_sd") == "Spread of the peak count"
+    assert from_design({**d, "protocol": p}).derived[0].title == "Spread of the peak count"
+    cells = [{"cell": {"depth": x}, "key": f"depth={x}", "metrics": {"algae_peak_sd": {"values": [v]}}} for x, v in ((1, 0.5), (2, 0.25))]
+    said = pv.without_marks(pv.fill_values("{{trend:algae_peak_sd over depth @ }}", pv.from_cells(cells, p))[0])
+    assert said.startswith("Spread of the peak count changes from 0.5000 at depth = 1"), said
+    for bad in (None, "algae_peak_sd", "Spread at 5 m"):  # no name, the id again, a number: declared all the same, unnamed
+        row = cp._dependents.apply(d["protocol"], {"D1": {**SPREAD, "title": bad}}, {"D1": "x"})["derived"][0]
+        assert "title" not in row and row["id"] == "algae_peak_sd"

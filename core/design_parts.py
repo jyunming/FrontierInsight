@@ -4,7 +4,8 @@ Two writers used to hand back a WHOLE design object (the methodology audit's ``a
 redesign), so a part no objection and no note named could change silently. This module is the pure side of the part
 pattern the plan already uses (``core/plan.py``, ``agents/plan_parts.md``):
 
-* a *part* is a path into the design, ``"method"``, ``"protocol.grid"``, ``"protocol.grid.x"``;
+* a *part* is a path into the design, ``"method"``, ``"protocol.grid"``, ``"protocol.grid.x"``, or one entry of a list,
+  by its own name or its place counted from 0 (``"protocol.oracles.2.tolerance"``);
 * :func:`apply_changes` applies a list of ``(path, value)`` and refuses a path that is not a part of a design;
 * :func:`changed_parts` lists the parts one design changed against another (to hold a whole-object reply to the parts a
   reason named);
@@ -36,16 +37,42 @@ SIZING_PARTS = ("protocol.runs_per_setting", "protocol.min_runs_per_setting", "p
 _NEW_PROTOCOL_PARTS = ("definitions", "value_meanings", "tables", "labels", "simplifications", "numerical_settings", "result_assertions")
 
 
-def _resolve(segs: list[str], design: Any) -> list[str]:
+def _names_of(entry: Any) -> dict[str, str]:
+    """The names of an entry of a list of the design, by their fields: its ``id`` and its ``name`` (a result, an equation, a
+    check), or, when it has neither, its ``metric`` (a definition)."""
+    entry = entry if isinstance(entry, dict) else {}
+    own = {k: entry[k] for k in ("id", "name") if isinstance(entry.get(k), str)}
+    return own or {k: entry[k] for k in ("metric",) if isinstance(entry.get(k), str)}
+
+
+def _entry(node: list[Any], name: str) -> int | None:
+    """The place in the list ``node`` of the one entry named ``name``; ``None`` when none or several have the name."""
+    at = [i for i, e in enumerate(node) if name in _names_of(e).values()]
+    return at[0] if len(at) == 1 else None
+
+
+def _resolve(segs: list[str], design: Any) -> list[Any]:
     """``segs`` regrouped into the real keys of ``design``. A key may contain a dot (``figure_declarations`` is keyed by a
     figure's file name, ``fig1.png``), so while walking, a segment that is not a key of the mapping reached is joined with
     the segments after it, the longest run that IS a key of that mapping. When no run is a key the segment stays as it is
     (a NEW key with a dot cannot be told from a misspelt path, so it is refused as before). A path whose keys have no
-    dots comes back as it was."""
-    out: list[str] = []
+    dots comes back as it was. In a list, the longest run that is an entry's own name, else a number that is a place in the
+    list (from 0), gives that entry's place, an ``int``; what is neither stays a name."""
+    out: list[Any] = []
     node: Any = design
     i = 0
     while i < len(segs):
+        if isinstance(node, list):
+            found = next(((at, j) for j in range(len(segs), i, -1)
+                          if (at := _entry(node, ".".join(segs[i:j]))) is not None), None)
+            if found is None and segs[i].isdecimal() and int(segs[i]) < len(node):
+                found = (int(segs[i]), i + 1)
+            if found is None:
+                return [*out, ".".join(segs[i:])]
+            at, i = found
+            out.append(at)
+            node = node[at]
+            continue
         if not isinstance(node, dict) or segs[i] in node:
             key = segs[i]
             i += 1
@@ -61,15 +88,57 @@ def _resolve(segs: list[str], design: Any) -> list[str]:
     return out
 
 
-def invalid_reason(path: Any, design: dict[str, Any]) -> str:
+def entry_path(path: str, value: Any, design: Any) -> str:
+    """``path``, and for a whole entry given for a place in a list, the path by the entry's own name when ``value`` has
+    one: the entry of that name is the one that is changed, and an entry of a new name is added; the one at that place is
+    never lost to an entry of another name."""
+    steps = _resolve(path.strip().split("."), design)
+    own = _names_of(value)
+    if len(steps) < 2 or not isinstance(steps[-1], int) or not own:
+        return path.strip()
+    there = _names_of(_at(design, steps)[1])
+    both = next((k for k in own if k in there), None)  # the id decides when both have one, else the name
+    if not there or (both and own[both] == there[both]):
+        return path.strip()
+    return ".".join([*(str(s) for s in steps[:-1]), next(iter(own.values()))])
+
+
+def _within(path: str, part: str, design: Any) -> bool:
+    """Whether ``path`` is ``part`` or lies under it, each read in ``design`` (an entry by its name or by its place)."""
+    a, b = (_resolve(x.split("."), design) for x in (path, part))
+    return a[:len(b)] == b
+
+
+def _at(design: Any, steps: list[Any]) -> tuple[bool, Any]:
+    """``(found, value)`` at ``steps`` (:func:`_resolve`) in ``design``."""
+    node = design
+    for s in steps:
+        if isinstance(s, int):
+            if not isinstance(node, list) or s >= len(node):
+                return False, None
+        elif not isinstance(node, dict) or s not in node:
+            return False, None
+        node = node[s]
+    return True, node
+
+
+def invalid_reason(path: Any, design: dict[str, Any], value: Any = None) -> str:
     """``""`` when ``path`` names a part of ``design`` (every step but the last must exist in it; under ``protocol`` the
-    part itself must be one the protocol has or can gain), else the reason it does not. The WHOLE path is checked."""
+    part itself must be one the protocol has or can gain), else the reason it does not. The WHOLE path is checked. The last
+    step may be a name a list does not have yet when ``value`` is an entry of that name."""
     if not isinstance(path, str) or not path.strip():
         return "it is empty"
-    segs = path.strip().split(".")
-    if any(not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", x) for x in segs):
-        return "it is not a plain path of names"
-    segs = _resolve(segs, design)
+    segs = _resolve(path.strip().split("."), design)
+    for i, x in enumerate(segs):
+        found, node = _at(design, segs[:i])
+        if isinstance(x, int) or (found and isinstance(node, dict) and x in node):
+            continue
+        if found and isinstance(node, list):
+            if i == len(segs) - 1 and x in _names_of(value).values() and not any(x in _names_of(e).values() for e in node):
+                continue
+            return f"`{'.'.join(map(str, segs[:i]))}` is a list and has no one entry named `{x}`"
+        if any(not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", y) for y in x.split(".")):
+            return "it is not a plain path of names"
     if segs[0] not in DESIGN_KEYS and segs[0] not in design:
         return f"`{segs[0]}` is not a part of this design"
     proto = design.get("protocol")
@@ -85,29 +154,32 @@ def invalid_reason(path: Any, design: dict[str, Any]) -> str:
         if i == 1 and segs[0] == "protocol" and not (isinstance(node, dict) and x in node):
             node = {}  # a protocol part the design may gain: nothing below it exists yet
             continue
-        nxt = node.get(x) if isinstance(node, dict) else None
+        nxt = node[x] if isinstance(x, int) else node.get(x) if isinstance(node, dict) else None
         if nxt is None:
             if i == 0 and segs[0] == "protocol":
                 node = {}
                 continue
-            return f"`{'.'.join(segs[:i + 1])}` is not in this design"
-        if not isinstance(nxt, dict):
-            return f"`{'.'.join(segs[:i + 1])}` is not a mapping, so nothing can be set under it"
+            return f"`{'.'.join(map(str, segs[:i + 1]))}` is not in this design"
+        if not isinstance(nxt, (dict, list)):
+            return f"`{'.'.join(map(str, segs[:i + 1]))}` is not a mapping, so nothing can be set under it"
         node = nxt
     return ""
 
 
-def _set(root: dict[str, Any], segs: list[str], value: Any) -> str:
+def _set(root: dict[str, Any], segs: list[Any], value: Any) -> str:
     """Set ``value`` at ``segs`` under ``root``; ``""`` or the reason it cannot be set."""
     node: Any = root
     for i, s in enumerate(segs[:-1]):
-        nxt = node.get(s)
+        nxt = node[s] if isinstance(s, int) else node.get(s)
         if nxt is None and i >= 1:
             nxt = node[s] = {}
-        if not isinstance(nxt, dict):
-            return f"`{'.'.join(segs[:i + 1])}` is not a mapping, so a part under it cannot be set on its own"
+        if not isinstance(nxt, (dict, list)):
+            return f"`{'.'.join(map(str, segs[:i + 1]))}` is not a mapping, so a part under it cannot be set on its own"
         node = nxt
-    node[segs[-1]] = copy.deepcopy(value)
+    if isinstance(node, list) and not isinstance(segs[-1], int):
+        node.append(copy.deepcopy(value))  # an entry of a new name (`invalid_reason`)
+    else:
+        node[segs[-1]] = copy.deepcopy(value)
     return ""
 
 
@@ -118,7 +190,9 @@ def apply_changes(design: dict[str, Any], changes: list[tuple[str, Any]]) -> tup
     out = copy.deepcopy(design)
     refused: list[dict[str, str]] = []
     for path, value in changes:
-        why = invalid_reason(path, out)
+        if isinstance(path, str) and path.strip():
+            path = entry_path(path, value, out)
+        why = invalid_reason(path, out, value)
         if why:
             refused.append({"key": str(path), "reason": why})
             continue
@@ -258,10 +332,11 @@ def merge_parts(
     for path, value in flatten_reply({k: v for k, v in reply.items() if k != "needs"}):
         if path == "rationale":
             continue
-        why = invalid_reason(path, previous)
+        path = entry_path(path, value, previous) if path.strip() else path
+        why = invalid_reason(path, previous, value)
         if why:
             refused.append({"key": path, "reason": why})
-        elif allowed is not None and not any(path == a or path.startswith(a + ".") for a in [*allowed, *extra]):
+        elif allowed is not None and not any(_within(path, a, previous) for a in [*allowed, *extra]):
             refused.append({"key": path, "reason": "it was not one of the parts asked for"})
         else:
             changes.append((path, value))
@@ -271,12 +346,7 @@ def merge_parts(
 
 
 def get_part(design: dict[str, Any], path: str) -> tuple[bool, Any]:
-    node: Any = design
-    for s in _resolve(path.split("."), design):
-        if not isinstance(node, dict) or s not in node:
-            return False, None
-        node = node[s]
-    return True, node
+    return _at(design, _resolve(path.split("."), design))
 
 
 def amended_from_audit(

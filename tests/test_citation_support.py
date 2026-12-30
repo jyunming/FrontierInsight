@@ -1063,3 +1063,18 @@ def test_a_plan_number_is_turned_into_the_papers_number_of_the_same_source() -> 
         "comparison with [4]; with [2, 4] and; x[12]; [0, 1]; `[12]`; [2, 3]; [12](link)")
     assert cs.plan_text_to_paper("a [12][3] b x[3][12]", numbers) == "a [4][2] b x[3][12]", "a bracket after a source's own is one too"
     assert cs.plan_text_to_paper(text, {}) == text, "an older quest, with no record, is left as it was"
+
+
+def test_a_work_held_by_its_library_record_is_read_for_the_credit_and_refused_for_a_number() -> None:
+    text = ("A rule of thumb for outlets\n\nFI has not read this work and holds only its library record: Bo Moore, Cy Reed. "
+            "A rule of thumb for outlets. Tank Letters, 1987.")
+    src = cs.Source(label="4", title="A rule of thumb for outlets", text=text, authors=["Bo Moore", "Cy Reed"], record_only=True)
+    assert src.kind() == "library record only"
+    credit = cs.find_sites("The outlet rule used by most later designers and textbooks was introduced by Moore and Reed in 1987 [4].")[0]
+    assert cs.pre_problem(credit, "4", src, cs.OwnNumbers()) == "", "the reader judges the credit, not a count of words"
+    title_only = cs.Source(label="4", title=src.title, text=src.title, authors=src.authors)
+    assert "says more than it shows" in cs.pre_problem(credit, "4", title_only, cs.OwnNumbers())
+    number = cs.find_sites("Moore and Reed found that the rule holds within 12% [4].")[0]
+    assert "12" in cs.pre_problem(number, "4", src, cs.OwnNumbers())
+    for name, mark in (("citation_check_record", "`library record only`"), ("write", "`[not read]`"), ("write_patch", "`[not read]`")):
+        assert mark in (Path(__file__).parents[1] / "agents" / f"{name}.md").read_text(encoding="utf-8"), name

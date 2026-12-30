@@ -7,14 +7,17 @@ one — then drew it as a flat line captioned "convergence to the deterministic
 limit".
 
 The other makes it *less* eager: every catch the range gate made came with a
-false alarm on a correct zero, each costing a repair round. Below the epidemic
-threshold nothing takes off, so at R0 = 0.9 a zero is the answer.
+false alarm on a correct zero, each costing a repair round. Which quantity can
+honestly be 0 is what the plan declares, or what the shape of the sweep shows;
+no parameter is known by its name.
 
 They pull in opposite directions over the same values, so they are pinned
 together: the fixtures below are the shapes the real runs actually emitted, and
 each guard's tests double as the other's false-positive tests.
 """
 from __future__ import annotations
+
+from pathlib import Path
 
 from core import numeric_oracle as no
 from core import plausibility as pl
@@ -186,38 +189,53 @@ def test_the_same_cell_by_either_route_has_one_key() -> None:
     assert pl._setting_key(a) == pl._setting_key(b)
 
 
-def test_a_zero_below_the_epidemic_threshold_is_expected() -> None:
-    """g4n3, the control. Three R0 = 0.9 cells reported 0 and were sent back to
-    be 'fixed'; the model then hid the value. 0 is the correct final size below
-    threshold."""
-    g4n3 = {"by_R0_N": {
-        "R0_0.9_N_100": {"deterministic_final_size": 0.0},
-        "R0_0.9_N_1000": {"deterministic_final_size": 0.0},
-        "R0_0.9_N_5000": {"deterministic_final_size": 0.0},
-        "R0_1.5_N_100": {"deterministic_final_size": 0.582812},
-        "R0_3.0_N_100": {"deterministic_final_size": 0.94048},
-    }}
-    assert pl.check_design(g4n3, UNIT) == []
+def _below_and_above(name: str, key: str) -> dict:
+    """Three settings at 0.9 of a parameter called ``name`` that give 0, and two above it that do not."""
+    return {"by_setting": {key.format(name=name, v=v, n=n): {"share": x} for v, n, x in (
+        ("0.9", 100, 0.0), ("0.9", 1000, 0.0), ("0.9", 5000, 0.0), ("1.5", 100, 0.58), ("3.0", 100, 0.94))}}
 
 
-def test_the_reproduction_number_is_read_from_an_enclosing_field() -> None:
-    """cx1 keyed its sweep by cell index, so no path names R0 — the cell
-    carries it as a field."""
-    cx1 = {"cells": [
-        {"R0": 0.9, "N": 1000, "major_outbreak_probability": 0.0},
-        {"R0": 0.9, "N": 5000, "major_outbreak_probability": 0.0},
-        {"R0": 1.5, "N": 100, "major_outbreak_probability": 0.343},
-        {"R0": 3.0, "N": 100, "major_outbreak_probability": 0.667},
-    ]}
-    assert pl.check_design(cx1, _design(
-        {"path": "major_outbreak_probability", "min": 0, "max": 1})) == []
+def test_no_parameter_is_excused_by_its_name() -> None:
+    """A zero at a value below 1 of a parameter once had an excuse when that parameter was called R0. The same sweep
+    under two names is now read the same way, in each way of writing its settings."""
+    for key in ("{name}={v},N={n}", "{name}_{v}_N_{n}"):
+        for name in ("R0", "load"):
+            v = pl.check_design(_below_and_above(name, key), _design({"path": "share", "min": 0, "max": 1}))
+            assert [(x.kind, x.value, len(x.paths)) for x in v] == [("at_bound", 0.0, 3)], (key, name)
 
 
-def test_the_reproduction_number_is_read_from_a_compound_grouping_key() -> None:
-    """v238's `by_R0_N.0.9_100` packs both coordinates into one segment, so the
-    name and its value sit two separators apart."""
-    tokens = (("k", "by_R0_N"), ("k", "0.9_100"), ("k", "outbreak_probability"))
-    assert pl._r0_for(tokens, pl._dotted(tokens), {}) == 0.9
+def test_a_regime_is_read_from_a_settings_own_key() -> None:
+    """The key FI asks for packs a setting into one segment (``load=0.9,N=100``). Zeros at one level of one parameter,
+    whatever it is called, in a minority of the sweep are a threshold effect there as they are in nested keys; the same
+    number of zeros spread over the levels is not."""
+    axes = [(v, n) for v in ("0.9", "1.5", "3.0") for n in ("100", "1000", "5000")]
+    said = _design({"path": "share", "min": 0, "max": 1})
+    for name in ("load", "R0"):
+        regime = {"strata": {f"{name}={v},N={n}": {"share": 0.0 if v == "0.9" else 0.4} for v, n in axes}}
+        assert pl.check_design(regime, said) == []
+        spread = {("0.9", "100"), ("1.5", "1000"), ("3.0", "5000")}
+        broken = {"strata": {f"{name}={v},N={n}": {"share": 0.0 if (v, n) in spread else 0.4} for v, n in axes}}
+        assert [(x.kind, len(x.paths)) for x in pl.check_design(broken, said)] == [("at_bound", 3)]
+
+
+def test_the_plan_says_which_quantity_can_honestly_be_zero() -> None:
+    """The general form of that excuse: the plan's own declaration, for any parameter and any model."""
+    rj = _below_and_above("load", "{name}={v},N={n}")
+    for said in ({"may_equal_bound": True}, {"may_equal": ["min"]}):
+        assert pl.check_design(rj, _design({"path": "share", "min": 0, "max": 1, **said})) == []
+
+
+def test_a_zero_on_its_bound_never_sends_the_run_back() -> None:
+    """Undeclared, it is said beside the result; it is not a violation, so nothing is repaired for it."""
+    from core.engine_base import _assertion_violations, _assertion_warnings
+
+    state = {"design": _design({"path": "share", "min": 0, "max": 1}), "result_json": _below_and_above("load", "{name}={v},N={n}")}
+    assert _assertion_violations(state) == []
+    assert [w.kind for w in _assertion_warnings(state)] == ["at_bound"]
+    # and the design is told the same
+    told = " ".join((Path(__file__).parents[1] / "agents" / "design.md").read_text(encoding="utf-8").split())
+    assert "on one bound in two or more settings is reported as a possible trivial answer" in told
+    assert "sent back for repair anyway" not in told
 
 
 def test_a_value_of_one_below_threshold_is_excused_by_nothing() -> None:
@@ -288,8 +306,8 @@ def test_half_a_sweep_on_the_bound_is_not_a_minority() -> None:
 
 def test_a_genuine_error_above_threshold_still_fires() -> None:
     """tokrg5's first run reseeded the RNG inside the loop, forcing every
-    probability to 0 or 1. The R0 = 1.5 zeros are wrong and must survive the
-    filtering that clears the R0 = 0.9 ones."""
+    probability to 0 or 1. The zeros at two of the three levels are not a
+    regime and are reported."""
     tokrg5 = {"by_R0": {
         "0.9": {"by_N": {n: {"outbreak_probability": 0.0}
                          for n in ("100", "1000", "5000")}},
@@ -301,24 +319,7 @@ def test_a_genuine_error_above_threshold_still_fires() -> None:
     v = pl.check_design(tokrg5, _design(
         {"path": "outbreak_probability", "min": 0, "max": 1}))
     kinds = sorted((x.kind, x.value, len(x.paths)) for x in v)
-    assert kinds == [("at_bound", 0.0, 3), ("at_bound", 1.0, 3)]
-
-
-def test_the_violation_reports_the_zeros_it_recognised() -> None:
-    """A repair that is told only 'these three are wrong' may 'fix' the ones
-    that were right. What was accounted for travels with the finding."""
-    mixed = {"by_R0": {
-        "0.9": {"by_N": {n: {"outbreak_probability": 0.0}
-                         for n in ("100", "1000", "5000")}},
-        "1.5": {"by_N": {n: {"outbreak_probability": 0.0}
-                         for n in ("100", "1000", "5000")}},
-    }}
-    v = pl.check_design(mixed, _design(
-        {"path": "outbreak_probability", "min": 0, "max": 1}))
-    assert len(v) == 1 and len(v[0].explained) == 3
-    text = v[0].describe()
-    assert "below the epidemic threshold" in text
-    assert "leave those as they are" in text
+    assert kinds == [("at_bound", 0.0, 6), ("at_bound", 1.0, 3)]
 
 
 # ---------------------------------------------------------------------------
@@ -360,16 +361,6 @@ def test_the_maximum_is_still_legal_without_the_zeros_beside_it() -> None:
     only_max = {"strata": {k: v for k, v in TERRA1["strata"].items()
                            if "R0=3.0" in k or "R0=1.5" in k}}
     assert pl.check_design(only_max, TERRA1_DESIGN, code=TERRA1_CODE) == []
-
-
-def test_a_zero_below_threshold_is_recognised_in_a_stratum_label() -> None:
-    """The same run's other half. `strata.R0=0.9,N=100` spells the coordinate
-    with an `=` and packs the cell into one key, so no name matched and no
-    numeric segment was left for the positional rule either — three correct
-    zeros below the epidemic threshold went back for repair."""
-    zeros = {"strata": {k: v for k, v in TERRA1["strata"].items()
-                        if "R0=0.9" in k or "R0=1.5" in k}}
-    assert pl.check_design(zeros, TERRA1_DESIGN, code=TERRA1_CODE) == []
 
 
 def test_a_derived_bound_at_every_setting_is_still_the_trivial_answer() -> None:

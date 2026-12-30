@@ -91,6 +91,34 @@ def test_results_that_differ_in_any_trial_or_never_vary_are_not_paired() -> None
     assert flat.identical_results(cells, declared=["a", "wall_s"], ignore={"wall_s"}) == []
 
 
+def _with_gaps(missing: set[float], *, second: float = 0.0, first_gap: bool = True) -> list[Any]:
+    """Dose 1..6; `low` is the dose's rate in every trial, `rate` is the same number, or `shifted` by `second` at dose 6.
+    `rate` has no number (None, as a run returns an honest gap) at the doses in `missing`; `low` too when `first_gap`."""
+    out = []
+    for n in (1.0, 2.0, 3.0, 4.0, 5.0, 6.0):
+        gap = n in missing
+        out.append(_cell({"dose": n}, {"low": None if gap and first_gap else n * 0.5,
+                                       "rate": None if gap else n * 0.5 + (second if n == 6.0 else 0.0), "other": n * n}))
+    return out
+
+
+def test_two_results_missing_in_the_same_settings_are_a_pair_at_the_trials_that_have_a_number() -> None:
+    """Old code kept only results with a number in every trial, so a gap in some settings hid a copy in all the others."""
+    cells = _with_gaps({2.0, 5.0})
+    assert flat.identical_results(cells) == [("low", "rate", 4)]
+    got = flat.identical_results(cells, declared=["rate", "other", "low"], whole_only=True)
+    assert flat.copied_results(got) == {"low": ("rate", 4)}
+    assert "that gave a number" in flat.identical_results_note(got)
+
+
+def test_results_with_numbers_at_different_trials_or_differing_at_one_are_not_a_pair() -> None:
+    assert flat.identical_results(_with_gaps({2.0}, first_gap=False)) == [], "one has a number where the other has none"
+    assert flat.identical_results(_with_gaps({2.0}, second=0.25)) == [], "they differ at dose 6"
+    assert flat.identical_results(_with_gaps({1.0, 2.0, 3.0, 4.0})) == [], "two shared trials prove nothing"
+    constant = [_cell({"n": n}, {"a": None if n == 2.0 else 3.0, "b": None if n == 2.0 else 3.0}) for n in (1.0, 2.0, 3.0, 4.0)]
+    assert flat.identical_results(constant) == [], "a constant is still not a pair"
+
+
 # --- the run -----------------------------------------------------------------------------------------------------------
 
 def test_a_study_whose_compared_setting_reaches_no_result_is_sent_back_once_with_the_setting_named(tmp_path: Path) -> None:

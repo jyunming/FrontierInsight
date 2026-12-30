@@ -75,7 +75,7 @@ def _fmt(value):
 
 
 def cell_key(cell):
-    """``"R0=0.9,N=100"``: FI's name of a setting (``trial_runner.cell_key``)."""
+    """``"load=0.9,N=100"``: FI's name of a setting (``trial_runner.cell_key``)."""
     return ",".join(f"{axis}={_fmt(value)}" for axis, value in cell.items())
 
 

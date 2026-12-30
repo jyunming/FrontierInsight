@@ -16,6 +16,8 @@ from core import cost_model as cm
 from core import run_estimate
 from tests.test_run_checks import _SCAN_BLOCK, _exact_timing, _search_engine  # noqa: F401 -- a fixture
 
+pytestmark = pytest.mark.usefixtures("a_process_for_each_design")
+
 # ---- the record ---------------------------------------------------------------------------------------------------------
 
 

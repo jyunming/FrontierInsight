@@ -21,6 +21,7 @@ from .engine_base import (  # noqa: F401
 )
 from . import asked_points as _asked_points
 from . import commission as _commission
+from . import known_values as _known_values
 from . import named_works as _named_works
 from . import quest_title as _quest_title
 
@@ -102,6 +103,7 @@ class IdeasStageMixin:
         if self._commissioned():  # type: ignore[attr-defined]  # an engine built without one (a test, a program) reads only the dropped papers
             merged = _commission.given_sources(merged, self._commission_data())  # type: ignore[attr-defined]
             merged = await self._works_the_commission_names(merged)
+            merged = await self._works_by_record(merged)
         merged = await self._fill_in_the_references(merged)
         merged = await self._check_retractions(merged, int(state.get("literature_iter") or 0) + 1)
         await self._flag_sources(merged, "literature", record_clean=True)  # type: ignore[attr-defined]
@@ -128,16 +130,36 @@ class IdeasStageMixin:
         ``knowledge.offline`` (no network wanted) or no answer: unchanged."""
         if self.config.knowledge.offline:  # type: ignore[attr-defined]
             return merged
-        metas = [(e.get("metadata") or {}, e) for e in merged if isinstance(e, dict)]
-        # the whole text: a long source's entry holds only its first part, and its reference list stands at the end
-        sources = [(str(m.get("title") or ""), _item_content(e)) for m, e in metas if m.get("source") == "user_supplied"]
-        known = {str(m[k]) for m, _e in metas for k in ("title", "doi") if m.get(k)}
+        sources, known = self._supplied_and_known(merged)
         added, why = await _named_works.entries_for(_commission.words_of(self._commission_data()), sources, known)  # type: ignore[attr-defined]
         if added:
             self._log.info("[literature] %d work(s) the commission names are listed in its sources and can be cited through "  # type: ignore[attr-defined]
                            "them: %s", len(added), "; ".join(a["metadata"]["title"] for a in added))
         if why:  # the reason is told when some were added too (DOIs beyond the limit were not asked)
             self._log.info("[literature] the works the commission names could not all be looked up: %s", why)  # type: ignore[attr-defined]
+        return [*merged, *added]
+
+    @staticmethod
+    def _supplied_and_known(merged: list[Any]) -> tuple[list[tuple[str, str]], set[str]]:
+        """The supplied sources as ``(title, whole text)``, and the title and DOI of every work of the literature."""
+        metas = [(e.get("metadata") or {}, e) for e in merged if isinstance(e, dict)]
+        # the whole text: a long source's entry holds only its first part, and its reference list stands at the end
+        return ([(str(m.get("title") or ""), _item_content(e)) for m, e in metas if m.get("source") == "user_supplied"],
+                {str(m[k]) for m, _e in metas for k in ("title", "doi") if m.get(k)})
+
+    async def _works_by_record(self, merged: list[Any]) -> list[Any]:
+        """``merged`` with the works the commission gives by their library record alone (core/named_works.py
+        ``record_entries``), without those no library has a record of; one already there, as a text or through a source
+        that speaks of it, is not added again."""
+        works = _commission.record_sources(self._commission_data())  # type: ignore[attr-defined]
+        if not works:
+            return merged
+        offline = self.config.knowledge.offline  # type: ignore[attr-defined]
+        added, why = await _named_works.record_entries(works, *self._supplied_and_known(merged), offline=offline)
+        self._log.info("[literature] %d work(s) the commission gives without a text can be cited by their library record: %s",  # type: ignore[attr-defined]
+                       len(added), "; ".join(a["metadata"]["title"] for a in added))
+        for line in why:
+            self._log.warning("[literature] %s", line)  # type: ignore[attr-defined]
         return [*merged, *added]
 
     def _pin_local_papers(self, merged: list[Any]) -> tuple[list[Any], int]:
@@ -164,12 +186,13 @@ class IdeasStageMixin:
         papers, the ones added at the pause after the literature) goes through this one retraction lookup: each DOI in
         Crossref (core/retractions.py); a retracted source is marked, never used as support. No answer is "could not be
         checked", and nothing here stops the quest. Not made when ``knowledge.offline`` is set (no network is wanted
-        then); with retrieval off, only the works FI itself looked up (:meth:`_works_the_commission_names`) are asked."""
+        then); with retrieval off, only the works FI itself looked up (:meth:`_works_the_commission_names`,
+        :meth:`_works_by_record`) are asked."""
         knowledge = self.config.knowledge  # type: ignore[attr-defined]
         if knowledge.offline:
             return merged
         asked = merged if knowledge.enabled else [
-            e for e in merged if isinstance(e, dict) and (e.get("metadata") or {}).get("source") == _named_works.SOURCE]
+            e for e in merged if isinstance(e, dict) and (e.get("metadata") or {}).get("source") in _named_works.UNREAD]
         if not asked:
             return merged
         checked, rows = await _retractions.check_literature(asked)
@@ -392,7 +415,7 @@ class IdeasStageMixin:
             topic=state["topic"],
             study=self._study_given(state),
             # The full excerpts, as analyze and write get. At 800 characters a
-            # source, design chose a 1% major-outbreak threshold in 6 of 10
+            # source, design chose a 1% cut-off in 6 of 10
             # replays of a real quest (0 of 5 at the full budget): short
             # excerpts cost it the context a sound design rests on.
             literature_block=_format_lit_from_state(state, **self._lit_kwargs(state)),
@@ -641,6 +664,12 @@ class IdeasStageMixin:
                     for part in refused)
             kept_p, held = self._read_the_audits_protocol(old_p, new_p)
             not_applied.extend(held)
+            kept_p, back = self._with_the_ordered_checks(old_p, kept_p)
+            if back:  # its other changes of the checks are made
+                why = ("the study was ordered to make " + ", ".join(f"'{n}'" for n in back) + ", so "
+                       + ("that check stays" if len(back) == 1 else "those checks stay") + " in the plan by name")
+                not_applied.append({"key": "protocol.oracles", "reason": why, "applied": "all of it except the checks named",
+                                    "parts": {"protocol.oracles": "its other changes of the checks were made; " + why}})
             out["protocol"] = kept_p
 
         def readable(d: dict[str, Any]) -> tuple[dict[str, Any] | None, str | None]:
@@ -664,6 +693,21 @@ class IdeasStageMixin:
             self._log.warning("[design_self_critique] the audit's change to `%s` was %s: %s", item["key"],
                               "applied except one part" if item.get("applied") else "not applied", item["reason"])
         return out, not_applied
+
+    def _with_the_ordered_checks(self, old_p: dict[str, Any], new_p: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
+        """``(protocol, names)``: the audit's protocol with every check named for a value of the commission that the plan had
+        and the audit renamed or dropped put back whole (:func:`core.known_values.keep_by_name`). FI finds the
+        commission's checks by their names: one that lost its name came back as a check with no measure, which no run can
+        judge. What the audit changed inside a check that kept its name is its change, as before."""
+        theirs = new_p.get("oracles")
+        if not isinstance(theirs, list) or not isinstance(old_p.get("oracles"), list):
+            return new_p, []
+        try:
+            data = self._commission_data() if self._commissioned() else {}  # type: ignore[attr-defined]
+        except (_commission.CommissionRefused, OSError):
+            return new_p, []
+        kept, back = _known_values.keep_by_name(old_p["oracles"], theirs, data)
+        return ({**new_p, "oracles": [*theirs, *kept[len(kept) - len(back):]]}, back) if back else (new_p, [])
 
     def _read_the_audits_protocol(
         self, old_p: dict[str, Any], new_p: dict[str, Any],
@@ -718,9 +762,19 @@ class IdeasStageMixin:
                         and (len(steps) <= 2 or any(isinstance(x, int) for x in steps) or key not in kept_now))
 
         for key in changed:
-            if key in old_p and key not in new_p:
+            if key in old_p and (key not in new_p or (key in _plan.ASKED_PARTS and old_p[key] and not new_p[key])):
+                # Left out, or emptied: a part that says what is measured is never dropped without a word.
                 kept_p[key] = old_p[key]
                 items.append({"key": f"protocol.{key}", "reason": f"the audit left `protocol.{key}` out"})
+        for name in _plan.ASKED_PARTS:  # the same parts of a search's own block, unless the change has them elsewhere now
+            old_block, block = old_p.get("optimisation"), kept_p.get("optimisation")
+            if isinstance(old_block, dict) and isinstance(block, dict) and old_block.get(name) and not block.get(name):
+                trial = {**kept_p, "optimisation": {**block, name: old_block[name]}}
+                worse = {(f.path, f.reason) for f in _plan.read_protocol(kept_p).faults}
+                if all((f.path, f.reason) in worse for f in _plan.read_protocol(trial).faults):
+                    kept_p = trial
+                    items.append({"key": f"protocol.optimisation.{name}",
+                                  "reason": f"the audit left `protocol.optimisation.{name}` out"})
         refused: set[str] = set()
         # The keys with a fault that stops them are put back first, one read after another: a conflict between two keys
         # (a scan written beside a block that has its own) may be the other key's fault alone.
@@ -863,6 +917,16 @@ class IdeasStageMixin:
             "part exactly as you wrote it and add nothing. If the fix also needs another part of the same protocol key, give "
             "that part too, by its path; the settings (`grid`) and the parts of the study that vary or hold them "
             "(`sub_studies`) are read together, so give both when one needs the other changed.")
+        # The model answers from this request alone: each part it is asked about is given whole, as its change left it, with how
+        # the part is written. (Asked to write a part again that it could not see, it wrote another one or refused; told one
+        # fault of an entry and not the form, it mended that one and left the next.)
+        rules = [_plan.PART_RULES[k] for k in _plan.ASKED_PARTS if k in asked_keys]
+        if rules:
+            request += "\n\nHow each is written:\n" + "\n".join(f"- {r}" for r in rules)
+        written = {k: new_p[k] for k in new_p if k in asked_keys}
+        if written:
+            request += ("\n\nThese parts of the design, whole, as they stand with your change (`protocol`):\n"
+                        + json.dumps(written, ensure_ascii=False, indent=1, default=str))
         try:
             raw_correction, reply = await self._chat_json(
                 request, node=node, want=("fixes",), usable=lambda p: isinstance(p.get("fixes"), dict))

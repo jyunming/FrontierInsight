@@ -74,9 +74,16 @@ def reads(design: dict[str, Any], name: str) -> str:
     axes = {str(k): list(v) for k, v in {**c.settings.compared, **c.settings.in_each_run}.items()}
     kind, _, ident = name.partition("_")
 
+    # A result the plan compares with a formula had the role ``reference`` in every record written before the role stopped
+    # following the formula. No function reads that word, so the digest keeps it: a kept function is not asked for again.
+    compared = {r.id for r in c.results if _contract.own_formula(r)}
+
+    def as_recorded(row: dict[str, Any] | None) -> dict[str, Any] | None:
+        return {**row, "role": "reference"} if row and row["id"] in compared else row
+
     def result(i: str) -> dict[str, Any]:
-        return {"id": i, "role": plan["roles"].get(i), "kind": plan["kinds"].get(i),
-                "derived": next((d for d in plan["derived"] if d["id"] == i), None),
+        return {"id": i, "role": "reference" if i in compared else plan["roles"].get(i), "kind": plan["kinds"].get(i),
+                "derived": as_recorded(next((d for d in plan["derived"] if d["id"] == i), None)),
                 "reference": _what_code_reads(plan["references"].get(i)), "known": plan["known"].get(i)}
 
     if kind == "figure" and ident in plan["figures"]:
@@ -94,7 +101,7 @@ def reads(design: dict[str, Any], name: str) -> str:
     d = next((d for d in plan["derived"] if d["by"] == name), None)
     if d is None:
         return ""
-    return _sha({"derived": d, "inputs": [result(i) for i in d["inputs"]], "axes": axes, "parts": plan["parts"],
+    return _sha({"derived": as_recorded(d), "inputs": [result(i) for i in d["inputs"]], "axes": axes, "parts": plan["parts"],
                  "held": plan["held"], "fixed": plan["fixed"]})
 
 

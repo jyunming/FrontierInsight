@@ -160,7 +160,7 @@ def _one(item: Any, index: int, protocol: dict[str, Any] | None) -> tuple[dict[s
         measured = trials.strip()
         out.update(trials=measured)
     # A criterion that names a headline number, written in any case or with spaces, dashes or underscores. (A per-trial
-    # number that a headline is only built on, `final_size` under `mean_final_size`, is not refused: a trials criterion
+    # number that a headline is only built on, `queue_length` under `mean_queue_length`, is not refused: a trials criterion
     # measures how its standard error shrinks, not the finding.)
     for word in (measured, name):
         if word and _key(word) in headline:

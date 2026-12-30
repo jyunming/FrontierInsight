@@ -453,10 +453,12 @@ CUT_BARS = {
 
 
 def test_legend_off_canvas_triggers_the_overlap_repair_once() -> None:
-    state = {**_overlapping(), **_state(wide_png={"axes": [OFF_PAGE], "layout": []})}
+    cut = [{"check": "legend_off_canvas", "legend": ["a", "b"]}]  # the recorder: the file was saved without the crop
+    state = {**_overlapping(), **_state(wide_png={"axes": [OFF_PAGE], "layout": cut})}
     found = _figure_overlap_findings(state)
     assert len(found) == 1 and found[0].startswith("figures/wide.png: ")
-    assert "legend" in found[0] and "outside the figure" in found[0]
+    assert "legend" in found[0] and "runs past the edge" in found[0]
+    assert _figure_overlap_findings({**state, **_state(wide_png={"axes": [OFF_PAGE], "layout": []})}) == []
     assert _figure_overlap_findings({**state, "figure_overlap_repaired": True}) == []
 
 

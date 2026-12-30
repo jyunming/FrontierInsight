@@ -143,11 +143,39 @@ def made(answer: dict[str, Any], found: list[Any], protocol: dict[str, Any], wor
 async def draw(quest_root: Path, fi_dir: Path, specs: list[dict[str, Any]], paper_style: str) -> tuple[list[str], str]:
     """Draw every one of ``specs`` as ``figures/from_the_files_<n>.png``: ``(the files' names, "")``, or what went wrong with
     the files that are there. Each figure's record says from which rows it is (``note``)."""
+    return await draw_named(quest_root, fi_dir, {f"{STEM}{n}.png": spec for n, spec in enumerate(specs, 1)}, paper_style)
+
+
+async def draw_search(quest_root: Path, fi_dir: Path, protocol: dict[str, Any], paper_style: str) -> tuple[list[str], str]:
+    """Draw how the search for the best design went, from FI's record of it, as ``figures/search_progress.png``
+    (:func:`core.analysis_figures.progress_spec`), for a study whose analysis FI did not write: ``(the file's name, "")``, or why
+    there is none. A file of that name the study's code saved is replaced, or removed when FI cannot draw it: the figure is
+    listed as the search's progress, and the record says what the search did."""
+    from . import analysis_figures as _figs
+    from . import file_tables as _files
+
+    from .plot_style import RECORDS_DIRNAME
+
+    stem = Path(_figs.PROGRESS_FILE).stem
+    for folder in (Path(quest_root) / "figures", Path(quest_root) / "figures" / "paper", Path(fi_dir) / RECORDS_DIRNAME):
+        for old in folder.glob(f"{stem}.*"):
+            old.unlink(missing_ok=True)
+    data = await asyncio.to_thread(_figs._read_record, str(Path(quest_root).resolve()))
+    words = _files._titles(protocol).get(str(data["objective"].get("quantity") or ""), ("", ""))
+    spec, _status, why = _figs.progress_spec(data, words if words[0] else None)
+    if not spec:
+        return [], why
+    return await draw_named(quest_root, fi_dir, {_figs.PROGRESS_FILE: {"search": spec, "note": (
+        "Drawn by FI from its record of every evaluation. " + spec["note"]).strip()}}, paper_style)
+
+
+async def draw_named(quest_root: Path, fi_dir: Path, wanted: dict[str, dict[str, Any]], paper_style: str) -> tuple[list[str], str]:
+    """Draw ``{file name: what to draw}`` in a process of its own with FI's figure style (:func:`draw`)."""
     from .execution import scrub_secrets
     from .plot_style import RECORDS_DIRNAME, write_boot
 
     quest_root, fi_dir = Path(quest_root).resolve(), Path(fi_dir).resolve()
-    names = [f"{STEM}{n}.png" for n in range(1, len(specs) + 1)]
+    names, specs = list(wanted), list(wanted.values())
     records = fi_dir / RECORDS_DIRNAME
     records.mkdir(parents=True, exist_ok=True)
     for name in names:  # what is there after the drawing is this drawing's
@@ -215,11 +243,16 @@ def _main() -> None:
     """Draw the figures given on stdin (``{file name: what to draw}``) into ``figures/``."""
     import matplotlib.pyplot as plt
 
+    from . import analysis_figures as _figs
+
     Path("figures").mkdir(exist_ok=True)
     failed = 0
     for name, spec in json.loads(sys.stdin.buffer.read().decode("utf-8")).items():
         try:
-            _figure(plt, name, spec)
+            if "search" in spec:
+                _figs.draw_progress(spec["search"], str(Path("figures") / name))
+            else:
+                _figure(plt, name, spec)
         except Exception as e:  # noqa: BLE001 -- the other figure is still drawn
             failed = 1
             print(f"{name}: {type(e).__name__}: {e}")

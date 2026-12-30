@@ -260,7 +260,7 @@ def test_a_figure_only_run_is_not_stopped_by_the_trial_checks_and_a_crash_still_
 def test_the_stored_fact_is_false_for_a_result_a_check_replaced(tmp_path: Path, monkeypatch) -> None:
     from core.engine import Engine
 
-    async def sent_back(self, state, result, failed_script, split):  # noqa: ANN001
+    async def sent_back(self, state, result, failed_script, split, **_):  # noqa: ANN001
         from core.execution import ExecutionResult
 
         return ExecutionResult(1, "", "[FI] sent back", result.duration_s, False), "experiment.py"

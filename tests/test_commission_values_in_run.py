@@ -55,7 +55,7 @@ def _quest(root: Path, judged: list[dict[str, Any]] | None = None, *, commission
     return root
 
 
-def _replace(judged: list[dict[str, Any]], name: str, **changes: Any) -> list[dict[str, Any]]:
+def _replace(judged: list[dict[str, Any]], name: str, /, **changes: Any) -> list[dict[str, Any]]:
     return [{**j, **changes} if j["name"] == name else j for j in judged]
 
 
@@ -91,7 +91,8 @@ def test_the_checks_a_sentence_only_counts_are_listed_in_a_table_with_their_numb
     assert "| 0.4 | 0 |" in unmet and "| not met |" in unmet, "one not met does not take the others' numbers out of the paper"
     near = pf.checks_table(_quest(tmp_path / "n", _replace(_judged(), "mesh symmetry", value=1.00004, expected=1.00003, limit=1e-6, passed_by_engine=False)))
     assert "| 1.00004 | 1.00003 |" in near, "a miss never reads as the same number twice"
-    assert pf.checks_table(_quest(tmp_path / "c", commissioned=False)) == ""
+    plain = pf.checks_table(_quest(tmp_path / "c", commissioned=False)).splitlines()
+    assert len(plain) == 4 + 4, "a study with no commission has the table too: its paragraph only counts the met ones"
     assert pf.checks_table(tmp_path / "nothing") == ""
 
 
@@ -265,10 +266,22 @@ def test_a_known_value_check_with_no_number_to_judge_names_no_none(tmp_path: Pat
 # ---- 8: no commission, or nothing judged ---------------------------------------------------------------------------------
 
 
-def test_without_a_commission_the_paragraph_is_as_before(tmp_path: Path) -> None:
-    out = pf.checks_sentences(_quest(tmp_path, commissioned=False, labels=None))
-    assert out == [LEAD, f"{DEFLECTION}: 3.62 against 3.6 ± 0.1, met; mesh symmetry: 0 against 0 ± 1e-09, met; "
-                         f"{FREQUENCY}: 0 against 0 ± 0.5, met; load-free deflection: 0 against 0 ± 1e-06, met."]
+def test_without_a_commission_the_met_checks_are_counted_and_the_others_told(tmp_path: Path) -> None:
+    out = pf.checks_sentences(_quest(tmp_path / "a", commissioned=False, labels=None))
+    assert out == [LEAD, "The table of the checks gives the number of each."]
+    judged = _replace(_judged(), "mesh symmetry", name="mesh_symmetry_error", value=0.4, passed_by_engine=False)
+    out = pf.checks_sentences(_quest(tmp_path / "b", judged, commissioned=False, labels=None))
+    assert out[0].endswith(": 3 met, 1 not met.")
+    assert out[1] == "Mesh symmetry error: 0.4 against 0 ± 1e-09, not met; the table of the checks gives the number of each."
+
+
+def test_the_paragraph_names_no_identifier_and_no_formula_of_the_plan(tmp_path: Path) -> None:
+    judged = _replace(_judged(), "mesh symmetry", name="mesh_symmetry_error", value=0.4, passed_by_engine=False,
+                      formula="abs(left_sum - right_sum) / n_nodes", expected_formula="0 * n_nodes")
+    for commissioned in (True, False):
+        root = _quest(tmp_path / str(commissioned), judged, commissioned=commissioned)
+        said = " ".join(pf.checks_sentences(root)) + pf.checks_table(root)
+        assert "esh symmetry error" in said and "mesh_symmetry_error" not in said and "n_nodes" not in said, said
 
 
 def test_a_commission_with_nothing_judged_adds_nothing(tmp_path: Path) -> None:

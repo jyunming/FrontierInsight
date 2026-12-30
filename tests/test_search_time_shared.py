@@ -46,6 +46,17 @@ def test_a_comparison_never_ends_past_the_whole_limit() -> None:
     assert clock.until({"m": "b"}, now=40.0) == 30.0
 
 
+def test_work_done_for_every_alternative_is_not_taken_from_the_first_ones_share() -> None:
+    clock = optimise.LevelClock(deadline=100.0, levels=4)
+    clock.after_shared_work(now=0.0)  # nothing is searched yet: nothing to give anew
+    assert clock.until({"m": "a"}, now=0.0) == 25.0
+    clock.after_shared_work(now=40.0)  # the coarse scan of all four took longer than one share
+    assert clock.until({"m": "a"}, now=40.0) == pytest.approx(40.0 + 60.0 / 4)
+    assert clock.until({"m": "b"}, now=55.0) == pytest.approx(55.0 + 45.0 / 3)
+    clock.after_shared_work(now=55.0)  # a later alternative keeps the count of the ones left
+    assert clock.until({"m": "b"}, now=56.0) == pytest.approx(55.0 + 45.0 / 3)
+
+
 SLOW = '''\
 import time
 
@@ -71,6 +82,39 @@ async def test_a_slow_comparison_evaluates_every_alternative_within_the_limit(tm
     # (the second alternative's share also pays for the probes that compare it with the first)
     assert all(isinstance(n, int) and n >= 3 for n in counts.values()), counts
     assert run is not None
+
+
+QUICK = '''\
+def run_cell(cell):
+    shift = float(len(cell["family"]))
+    return {"f": (cell["x"] - shift) ** 2 + (cell["y"] + 1) ** 2}
+'''
+
+
+@pytest.mark.asyncio
+async def test_the_scan_of_every_alternative_is_not_in_the_held_settings_share(tmp_path: Path, monkeypatch) -> None:
+    """The recorded failure: 42 alternatives, a scan of 2.5 minutes, a share of 1.5: the setting the plan holds, first in
+    the order, was stopped by the time limit after its baseline while every other one was searched. The share is read
+    from the clock, not from how many designs a loaded machine got through."""
+    given_anew: list[tuple[str, float, bool]] = []
+
+    class Watched(optimise.LevelClock):
+        def after_shared_work(self, now: float | None = None) -> None:
+            before = self.ends.get(self.current)
+            super().after_shared_work(now)
+            if before is not None:
+                scanned = (root / "raw" / "trials.json").is_file()
+                given_anew.append((self.current, self.ends[self.current] - before, scanned))
+
+    monkeypatch.setattr(optimise, "LevelClock", Watched)
+    root = _quest(tmp_path, QUICK)
+    block = _block(fixed={"scale": 1.0, "family": "narrow"}, grid={"family": ["narrow", "a", "bb"]},
+                   evaluation_budget={"starts": 1, "per_start": 4})
+    block.pop("numerical_settings", None)
+    await optimise.run_search(LocalExecutor(), sys.executable, root, "code/simulate.py", {"optimisation": block},
+                              base_seed=0, timeout_s=600, at_once=1)
+    after_scan = [(level, longer) for level, longer, scanned in given_anew if scanned]
+    assert after_scan and all(json.loads(level) == {"family": "narrow"} and longer > 0 for level, longer in after_scan)
 
 
 def test_a_comparison_whose_time_fits_one_search_searches_the_first_and_says_the_others_were_not() -> None:

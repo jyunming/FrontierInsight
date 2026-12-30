@@ -814,6 +814,41 @@ def analysis_split(gate: Any, *, docker: bool = False, script: str = "derive.py"
                  "trial(s) a setting, so the study's own record decides.", send=False, script="derive.py", body=body)
 
 
+def names_not_returned(protocol: dict[str, Any] | None, record: dict[str, Any], reads: dict[str, Any] | None,
+                       script: str = "experiment.py") -> list[Fault]:
+    """The study's own analysis asked the small run's record for a result under a name no trial returned, and neither read nor
+    reported a result the plan declares that the trials do return (core/record_reads.py): it would report nothing, or 0, for it.
+    Only when every trial of the small run ended well."""
+    from . import contract as _contract
+    from . import record_reads as _reads
+
+    if not isinstance(protocol, dict) or not _whole(record):
+        return []
+    declared = [name for name, role in _contract.raw_roles(protocol).items() if role == "result"]
+    absent, unread = _reads.judge(reads, declared)
+    if not absent:
+        return []
+
+    def said(names: list[str]) -> str:
+        return ", ".join(f"`{n}`" for n in names[:6]) + (f" and {len(names) - 6} more" if len(names) > 6 else "")
+
+    return [Fault(ANALYSIS, "names_not_returned", f"FI's small run: the study's analysis ({script}) asks FI's record of the "
+                  f"trials for {said(absent)}, which no trial returned, and neither reads nor reports {said(unread)}, which the "
+                  "plan declares and the trials return: what it works out from a name that is not there is empty or 0. Read each "
+                  f"result under the name the trials return it by ({said(list((reads or {}).get('returned') or []))}).",
+                  script=script)]
+
+
+def values_contradicted(said: list[str], script: str = "experiment.py") -> list[Fault]:
+    """The study's own analysis, run on the small run's trials, printed numbers for results of the plan that those trials
+    contradict (``said``: ``contradicted`` of core/pipeline_gate.py ``GateResult``, judged by core/reported_settings.py): sent
+    back with both numbers before the study runs, for the script reads the full record the same way."""
+    from . import reported_settings as _reported
+
+    said = [str(x) for x in said or [] if str(x).strip()]
+    return [Fault(ANALYSIS, "printed_values", _reported.small_run_directive(said, script), script=script)] if said else []
+
+
 def no_value(missing: list[dict[str, Any]]) -> list[Fault]:
     """A declared result FI's analysis on the small run's trials holds no value of, at any small setting
     (:func:`core.analysis_frame.not_computed`, ``status: missing``): what a few trials can explain (a fit may need more),

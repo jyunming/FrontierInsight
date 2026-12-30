@@ -50,7 +50,7 @@ def _assert_prompt(prompt: str, ledger: str, art) -> dict:
     if ledger == "ok":
         assert "- Settling time grows with pond depth\n" in prompt and "- Settling is faster in winter" in prompt
         assert "Algae bloom in every pond" not in prompt  # unsupported
-        assert "holds for" not in prompt
+        assert "holds for" not in prompt[prompt.index("## The claims you may state"):]  # the list gives a claim, no added scope
         # the rule is the first thing, the claim list stands before the paper
         assert prompt.index("state as a finding only") < prompt.index("# Your task")
         assert prompt.index("The claims you may state") < prompt.index(_TAIL)
@@ -154,6 +154,7 @@ async def test_the_redo_prompts_carry_the_rule_and_the_claims(tmp_path, monkeypa
     art = _make_artifacts(tmp_path, with_figure=False)
     _write_paper(art, "ok")
     (art.quest_root / "slides.md").write_text("---\nmarp: true\n---\n\n# One\n\n---\n\n# Two\n", encoding="utf-8")
+    art.raw_state["topic"] = "How long do $n ponds take to settle?"
     seen: list[str] = []
 
     async def fake_chat(self, messages, **kw):  # noqa: ANN001
@@ -169,11 +170,14 @@ async def test_the_redo_prompts_carry_the_rule_and_the_claims(tmp_path, monkeypa
     feedback = _Feedback(findings=[{"page": 1}])
     await SlideGenerator(_make_config(tmp_path, ["slides"]))._redo_flagged(art, art.quest_root, feedback, supervisor=None)
     assert seen and "state as a finding only" in seen[0] and "- Settling is faster in winter" in seen[0]
+    assert "How long do $n ponds take to settle?" in seen[0] and "$question" not in seen[0]
     # the poster's redo template takes the same slots
     poster_redo = (Path(__file__).resolve().parent.parent / "agents" / "poster_redo.md").read_text(encoding="utf-8")
     assert "$claims_rule" in poster_redo and "$claims" in poster_redo
     string.Template(poster_redo).substitute(
-        poster="P", figure_list="F", source_list="S", feedback="X", targets="T", claims_rule="R", claims="C")
+        poster="P", figure_list="F", source_list="S", feedback="X", targets="T", claims_rule="R", claims="C",
+        question="Q")
+    assert "$question" in poster_redo
 
 
 def test_the_rule_fits_the_redo_prompts_that_hold_no_paper() -> None:
@@ -188,3 +192,51 @@ def test_the_claim_list_is_set_off_from_the_paper(tmp_path: Path) -> None:
     _write_paper(art, "ok")
     section = paper_and_claims("w", art.quest_root, art.paper_md).claims
     assert section.endswith("\n\n")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("topic", ["How long do $n ponds take to settle, and is it faster in winter?", ""])
+async def test_the_slides_poster_and_talk_writers_are_given_the_question_the_study_was_asked(tmp_path, monkeypatch, topic) -> None:
+    """The headline has to answer it; before, both writers saw the paper only and led with what they found striking."""
+    art = _poster_art(tmp_path)
+    _write_paper(art, "ok")
+    art.raw_state["topic"] = topic
+    seen: dict[str, str] = {}
+
+    async def fake_chat(self, messages, **kw):  # noqa: ANN001
+        seen[kw["node"]] = messages[0]["content"]
+        return {"poster": json.dumps(_reply()), "speech": _PLAIN_TALK}.get(kw["node"], _FENCED_MARP)
+
+    _patch_endpoint(monkeypatch)
+    monkeypatch.setattr("core.provider.LLMClient.chat", fake_chat)
+    monkeypatch.setattr("generation.slides.shutil.which", lambda _n: None)
+    _no_engine(monkeypatch)
+    await PosterGenerator(_poster_cfg(tmp_path, kinds=["poster"])).generate(art, art.quest_root)
+    await SlideGenerator(_make_config(tmp_path, ["slides"])).generate(art, art.quest_root)
+    await SpeechGenerator(_make_config(tmp_path, ["speech"])).generate(art, art.quest_root)
+    for node in ("slides", "poster", "speech"):
+        part = seen[node].split("## What the study was asked", 1)[1].split("## Source paper", 1)[0]
+        assert (topic or "take the question from the paper's introduction") in part
+        assert "$question" not in seen[node]
+
+
+@pytest.mark.parametrize("name", ["slides.md", "poster.md"])
+def test_the_writers_are_told_to_put_a_findings_limit_beside_it_and_not_to_play_it_down(name: str) -> None:
+    text = (Path(__file__).resolve().parent.parent / "agents" / name).read_text(encoding="utf-8")
+    assert "most changes how" in text
+    for old in ("not caveats", "at most one short sentence", "**at most one** brief"):
+        assert old not in text
+
+
+@pytest.mark.parametrize("name", ["slides.md", "poster.md"])
+def test_the_headline_may_say_no_names_things_in_words_and_owns_up_to_an_unchecked_value(name: str) -> None:
+    text = (Path(__file__).resolve().parent.parent / "agents" / name).read_text(encoding="utf-8")
+    for told in ("A goal not reached is said first", "said to stay open, and why", "never by a code or term only the paper explains",
+                 "two or three digits", "is called not validated"):
+        assert told in text, told
+
+
+def test_the_deck_shows_each_figure_once_and_no_instruction_reads_as_a_line_for_a_slide() -> None:
+    text = (Path(__file__).resolve().parent.parent / "agents" / "slides.md").read_text(encoding="utf-8")
+    assert "every figure listed below stands in the deck once" in text
+    assert "no slide before it said" not in text  # replies printed this instruction as a slide's text

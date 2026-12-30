@@ -29,8 +29,8 @@ flagged. So the writer no longer types these facts at all:
   ``Engine._place_blocks``) lists the quantities the topic asks for that FI holds a value for, each value a ``{{v:...}}`` key.
   :func:`place_blocks` puts it at the end of the section that reports the results after every write round, once.
 * **The closing sentence.** ``{{quality_pointer}}`` (core/quality_pointer.py, saved in ``.fi/quality_pointer.md`` by
-  ``Engine._place_blocks``) is one plain sentence at the end of the body, before the reference list, that points to the
-  quality report. It is there only when a value outside the range the plan expected, or a sentence the final claim check found
+  ``Engine._place_blocks``) is one plain sentence at the end of the body, before the reference list, on what the paper
+  holds that a reader could not otherwise see. It is there only when a value outside the range the plan expected, or a sentence the final claim check found
   unsupported, stands in the paper; it names only the kinds that occur, and is put in once and gone when the last case is.
 * **Rendering.** :func:`render` fills each placeholder from the records when the paper is saved, between markers
   (``<!-- fi:fact-run_time -->223.2 s<!-- /fi:fact-run_time -->``), so ``paper.md`` and every check that reads it hold the
@@ -681,6 +681,7 @@ def known_answer_items(root: Path) -> list[tuple[str, str, str]]:
     no check could be judged). The writer is told the same, but whether the paper says it never rests on the writer. More
     than :data:`_MAX_SETTING_ITEMS` are one item; the line the Limitations keep counts the checks, not the items."""
     from . import accepted_checks as _accepted
+    from . import oracle_check as _oracle
 
     entries = went_on_checks(root)
     if not entries:
@@ -708,7 +709,12 @@ def known_answer_items(root: Path) -> list[tuple[str, str, str]]:
                  + (f" within {_number_said(tol)}" + (" (relative)" if e.get("tolerance_mode") == "relative" else "")
                     if tol is not None else ""))
         gave = f"the run gave {_number_said(e.get('measured'))}, {known}" if e.get("measured") is not None else known
-        if e.get("disagreement"):
+        then = "the results are not validated against it"
+        if _oracle.missed_on_main_run(e):
+            kinds.append("held before the run but not on the study's own trials")
+            said = f"{lead} was {_oracle.main_run_words(e)} ({gave})"
+            then = "the study's own result does not reproduce this known value"
+        elif e.get("disagreement"):
             kinds.append("could not be judged")
             said = (f"{lead} could not be judged: the simulation and the plan's own working of the known value disagree, and "
                     "neither is confirmed")
@@ -730,7 +736,7 @@ def known_answer_items(root: Path) -> list[tuple[str, str, str]]:
             kinds.append("did not pass")
             computed = _accepted.computed_words(e)
             said = f"{lead} did not pass ({gave})" + (f"; {computed}" if computed else "")
-        out.append((name, f"known-answer check {name}", _sentence(f"{said}; the results are not validated against it")))
+        out.append((name, f"known-answer check {name}", _sentence(f"{said}; {then}")))
     if len(out) > _MAX_SETTING_ITEMS:
         listed = "; ".join(f'"{words.get(k) or k}"' for k, _n, _s in out)
         # each kind counted from what happened to it, so a check that was not run or not decided is never said to fail
@@ -780,10 +786,11 @@ _CITE_MARK = re.compile(r"\s*\[(?:W?\d+(?:\s*[,;–-]\s*W?\d+)*)\]")
 
 def _quoted_claim(text: Any) -> str:
     """One claim as FI's record quotes it: on one line, without the reference numbers it carried (they point at
-    the paper's list, not at a source of this sentence), without double braces (no placeholder), cut after a whole word
+    the paper's list, not at a source of this sentence), without the braces of a placeholder, cut after a whole word
     when long."""
     # an index in a formula is no reference number
-    one = _one(_math_safe.outside_math(str(text or ""), lambda part: _CITE_MARK.sub("", part))).replace("{{", "").replace("}}", "").replace('"', "'")
+    one = _one(_math_safe.outside_math(str(text or ""), lambda part: _CITE_MARK.sub("", part)))
+    one = _math_safe.no_placeholder(one).replace('"', "'")
     if len(one) > _MAX_UNSUPPORTED_CHARS:
         word = one[:_MAX_UNSUPPORTED_CHARS].rsplit(" ", 1)[0].rstrip(" ,;:")
         one = _math_safe.head_before_math(one, len(word)).rstrip(" ,;:") + " ..."
@@ -1609,8 +1616,8 @@ def _run_time_sentences(root: Path, wall: float | None, least: float | None,
             return []
         if _search_seconds(root):
             return [f"The settings run, the search and its check at finer settings took at least {_plain(least)}.",
-                    "The rest of FI's run was not timed."]
-        return [f"The trials alone took at least {_plain(least)}.", "FI's whole run was not timed."]
+                    "The rest of the run was not timed."]
+        return [f"The trials alone took at least {_plain(least)}.", "The whole run was not timed."]
     took = {"confirm": "the confirming run, whose results are reported, took",
             "explore": "the exploring run, whose results are reported, took"}.get(stage or "", "the run took")
     n = settings or _cells_run(root)
@@ -1743,13 +1750,22 @@ def _check_number(value: Any) -> str:
     return f"{value:.6g}" if isinstance(value, (int, float)) and not isinstance(value, bool) else str(value)
 
 
-_NOT_SHOWN = "not shown (a second model flagged the code that computes it)"
+def _check_name(name: str) -> str:
+    """A check's name as the paper says it: one written as an identifier of the code (``step_size_error``) is its words."""
+    return _asked._plain(" ".join(name.split()))
+
+
+_NOT_SHOWN = "not shown (a reading of the code found a possible fault in the part that computes it)"
 
 
 def _check_verdict(j: dict[str, Any]) -> str:
     """The verdict of one judged check, in the words the analysis is given."""
     if j.get("flagged_by_reader"):
         return _NOT_SHOWN
+    from . import oracle_check as _oracle
+
+    if told := _oracle.main_run_words(j):  # before the run and on the main run's own trials, when the two differ
+        return told
     if j.get("passed_by_engine") is True and isinstance(j.get("partial"), dict):
         p = j["partial"]
         return f"met on {int(p.get('judged') or 0)} of {int(p.get('planned') or 0)} trials"
@@ -1764,10 +1780,12 @@ def _check_verdict(j: dict[str, Any]) -> str:
 
 def checks_sentences(quest_root: Path | str) -> list[str]:
     """What FI's record of the known-answer checks it judged before the main run says (``needs/ORACLE_CHECK.json``, the
-    last attempt that let the run go on): how many were met, and each check with the number FI measured, what it was
-    checked against, and its verdict, in the words the analysis is given (:func:`core.oracle_check.analysis_note`: met on
-    part of its trials, not shown when a second model flagged the code that computes it), then the checks it set
-    aside with no number to judge by (:func:`_set_aside_sentence`). ``[]`` when FI judged none and set none aside.
+    last attempt that let the run go on): how many were met, then each check that is not plainly met with the number FI
+    measured, what it was checked against, and its verdict, in the words the analysis is given
+    (:func:`core.oracle_check.analysis_note`: not shown when a second model flagged the code that computes it); a met one is
+    told by the count and by its row in the table of the checks (:func:`checks_table`), a check that is the only one in full.
+    Then the checks set aside with no number to judge by (:func:`_set_aside_sentence`). ``[]`` when FI judged none and set
+    none aside. A check is named in words (:func:`_check_name`), without the formula the plan wrote for it.
 
     A paper whose writer copied the plan's list called checks that ran and passed "planned" and printed the plan's
     values in place of the measured ones: the outcome is FI's own record, so FI writes it.
@@ -1795,32 +1813,29 @@ def checks_sentences(quest_root: Path | str) -> list[str]:
     judged = [j for j in judged if " ".join(str(j.get("name") or "").split()).lower() not in ordered_names]
     if not judged:
         return head + _set_aside_sentence(root, ordered_names, other=False)  # nothing else judged: a check set aside is named
-    checks = {str(c.get("name")): c for c in ((_read(root, "needs/ORACLE_CHECK.json") or {}).get("attempts") or [{}])[-1]
-              .get("checks") or [] if isinstance(c, dict)}
     went_on = {str(e.get("name")): e for e in (_read(root, "needs/ORACLE_CHECK.json") or {}).get("went_on") or []
                if isinstance(e, dict)}
-    met = part = failed = shown_not = undecided = 0
+    met = part = failed = shown_not = undecided = missed = unsettled = 0
     items: list[str] = []
+    plainly_met: list[bool] = []  # said by the count and the table; the others are said in full
     names: list[str] = []
     for j in judged:
         name = " ".join(str(j.get("name") or "").split())
         if not name:
             continue
         value, expected, limit = j.get("value"), j.get("expected"), j.get("limit")
-        check = checks.get(str(j.get("name"))) or {}
-        how = str(check.get("computed_as") or "").strip()
-        # a formula is code: outside a code span its `*` and `_` are read as italics and lost
-        got = (f"`{how.replace('`', '')}` = {_check_number(value)}" if how else _check_number(value)) + (
-            f" ({said})" if (said := _oracle.settings_words(j) or _oracle.own_value_words(j)) else "")
+        own = _oracle.own_value_words(j)
+        got = _check_number(value) + (f" ({said})" if (said := _oracle.settings_words(j) or own) else "")
         against = f"{_check_number(expected)}" + (f" ± {_check_number(limit)}" if limit is not None else "")
-        returned = check.get("returned") if isinstance(check.get("returned"), dict) else {}
-        named = [k for k in returned if how and re.search(rf"(?<![\w.]){re.escape(str(k))}(?![\w(])", how)]
-        inputs = ", ".join(f"`{k}` = {_check_number(returned[k])}" for k in named)
         verdict = _check_verdict(j)
         if j.get("flagged_by_reader"):
             shown_not += 1
         elif j.get("passed_by_engine") is True:
             met, part = met + 1, part + isinstance(j.get("partial"), dict)
+            # Met before the run, and the main run's own number lies outside the tolerance without settling it.
+            unsettled += isinstance(j.get("main_run"), dict) and not isinstance(j.get("before_run"), dict)
+        elif _oracle.missed_on_main_run(j):
+            missed += 1
         elif j.get("passed_by_engine") is False:
             failed += 1
         elif j.get("undecided"):
@@ -1828,28 +1843,37 @@ def checks_sentences(quest_root: Path | str) -> list[str]:
         # Which side a direct computation agrees with: a check the plan worked out wrongly is not read as a fault of the code.
         computed = (_accepted.computed_words(went_on.get(str(j.get("name"))) or {})
                     if j.get("passed_by_engine") is False else "")
-        items.append(f"{name}: {got} against {against}" + (f" ({inputs})" if inputs else "") + f", {verdict}"
-                     + (f" ({computed})" if computed else ""))
+        items.append(f"{_check_name(name)}: {got} against {against}, {verdict}" + (f" ({computed})" if computed else ""))
+        plainly_met.append(verdict.startswith("met") and not own and not _oracle.main_run_words(j))
         names.append(str(j.get("name")))
     if not items:
         return head + _set_aside_sentence(root, ordered_names, other=False)
-    counts = [f"{met} met" + (f" ({part} of them on part of their planned trials)" if part else "")]
+    of_them = [f"{part} of them on part of their planned trials"] if part else []
+    of_them += [f"{unsettled} of them outside the tolerance on the main run's own trials, which do not settle it"] if unsettled else []
+    counts = [f"{met} met" + (f" ({', '.join(of_them)})" if of_them else "")]
+    counts += [f"{missed} met before the run but not met on the main run's own trials"] if missed else []
     counts += [f"{failed} not met"] if failed else []
     counts += [f"{shown_not} not shown"] if shown_not else []
     counts += [f"{undecided} not decided"] if undecided else []
     lead = (f"Before the main run the code was checked against {_plural(str(len(items)), 'known answer')} given in the "
             "study's plan: " + ", ".join(counts) + ".")
     published = _published_rows(root, judged)
-    if published is None:
-        return head + [lead, "; ".join(items) + "."] + _set_aside_sentence(root, ordered_names)
-    rows, grouped = published
+    if published is None and len(items) == 1:
+        return head + [lead, items[0] + "."] + _set_aside_sentence(root, ordered_names)
+    rows, grouped = published or ([], set())
     rest = [item for name, item in zip(names, items) if name not in grouped]
-    out = head + [lead, "The check has its own runs, separate from the study's results. Against the "
-           f"{'published value' if len(rows) == 1 else f'{len(rows)} published values'}: " + "; ".join(rows) + "."]
-    told = [item for item in rest if not item.endswith(", met")]  # said in full; the table gives the number of each
+    again = ("; a check at one of the study's own settings is judged on the study's own trials too"
+             if any(_oracle.main_run_words(j) for j in judged) else "")
+    told = [item for name, item, met_ in zip(names, items, plainly_met) if name not in grouped and not met_]
     table = checks_table(root)
     where = (f"; the table of the checks{_asked.IN_SUPPLEMENT if _asked.title_of(table) in _supplement.more_tables(root) else ''}"
              " gives the number of each." if table else ".")
+    if published is None:
+        # the ones a reader must know of are named, each with its numbers; the table has the rest
+        said = "; ".join(told) + where if told else where.removeprefix("; ") if table else ""
+        return head + [lead, *([said[0].upper() + said[1:]] if said else [])] + _set_aside_sentence(root, ordered_names)
+    out = head + [lead, f"The check has its own runs, separate from the study's results{again}. Against the "
+           f"{'published value' if len(rows) == 1 else f'{len(rows)} published values'}: " + "; ".join(rows) + "."]
     if rest and not told:
         out.append("The other check of the code was met as well." if len(rest) == 1
                    else f"The other {len(rest)} checks of the code were met as well" + where)
@@ -1919,14 +1943,15 @@ def _ordered_sentence(root: Path, orders: list[dict[str, Any]], judged: list[dic
             f"required at {kv['settings']} settings, judged on one number" if kv.get("settings", 1) > 1 else "")
         if verdict == "met" and j is not None:
             # Met: its numbers are in the table of the checks; only what limits it is said here.
-            limits = "; ".join(x for x in (one_number, _in_time_words(j).strip(" ,;()")) if x)
+            limits = "; ".join(x for x in (one_number, _in_time_words(j).strip(" ,;()"), _oracle.main_run_words(j)) if x)
             if limits:
                 rows.append(f"{' '.join(str(kv['name']).split())}: met ({limits})")
             continue
         if verdict == "not met" and j is not None:
-            more = f" ({_check_number(j.get('value'))} against {order}" + (f"; {one_number}" if one_number else "") + ")"
+            more = f" ({_check_number(j.get('value'))} against {order}" + (f"; {one_number}" if one_number else "") + (
+                f"; {told}" if (told := _oracle.main_run_words(j)) else "") + ")"
         elif verdict == "not shown":
-            more = (" (a second model flagged the code that computes it)" if j is not None and j.get("flagged_by_reader") else
+            more = (" (a reading of the code found a possible fault in the part that computes it)" if j is not None and j.get("flagged_by_reader") else
                     f" (its check did not judge the ordered {order}, or could not decide)")
         else:
             more = (" (the plan gave it no quantity to measure)" if key in aside or j is not None
@@ -1965,9 +1990,9 @@ def _table_number(value: Any) -> str:
 
 
 def checks_table(quest_root: Path | str) -> str:
-    """The table of the known-answer checks FI judged before the main run, for a commissioned study: each check with the number
+    """The table of the known-answer checks FI judged before the main run: each check with the number
     FI measured, the one expected, the tolerance and the outcome; ``""`` when :func:`checks_sentences` names every number
-    already (no commission known value, or one other check). The sentence said only how many were met, and a
+    already (one check beside the published values). The sentence said only how many were met, and a
     reader who asked which properties of the code were checked, and how closely, found no answer in the paper."""
     from . import code_review as _code_review
     from . import oracle_check as _oracle
@@ -1978,8 +2003,6 @@ def checks_table(quest_root: Path | str) -> str:
 
     orders = _ordered_checks(root)  # a person's order is always in the table, run or not
     published = _published_rows(root, judged) if judged else None
-    if published is None and not orders:
-        return ""
     if judged:
         try:
             flagged = _code_review.flagged_checks(root, root / "code", [str(j.get("name")) for j in judged])
@@ -1997,7 +2020,10 @@ def checks_table(quest_root: Path | str) -> str:
 
     def outcome(j: dict[str, Any]) -> str:
         kv = by_order.get(_known_values._fold(j.get("name")))
-        return _check_verdict(j) if kv is None else _ordered_verdict(kv, j)
+        if kv is None:
+            return _check_verdict(j)
+        verdict, told = _ordered_verdict(kv, j), _oracle.main_run_words(j)
+        return f"{verdict} ({told})" if told and verdict in ("met", "not met") else verdict
 
     def at(j: dict[str, Any]) -> str:
         s = j.get("settings") or {}
@@ -2012,7 +2038,7 @@ def checks_table(quest_root: Path | str) -> str:
             shown = [_check_number(j.get(k)) for k in ("value", "expected")]
         return " | ".join(shown)
 
-    lines = [f"| {cell(str(j['name']) + at(j))} | {numbers(j)} | "
+    lines = [f"| {cell(_check_name(str(j['name'])) + at(j))} | {numbers(j)} | "
              f"{_table_number(j['limit']) if j.get('limit') is not None else 'exact'} | {outcome(j)} |" for j in judged]
     have = {_known_values._fold(j.get("name")) for j in judged}
     lines += [f"| {cell(str(kv['name']))} | - | {_table_number(kv['value'])} | {_table_number(kv['tolerance'])} | not run |"
@@ -2161,6 +2187,7 @@ def _published_rows(root: Path, judged: list[dict[str, Any]]) -> tuple[list[str]
     never matches a check to a known value by meaning: one under another name stays with the other checks."""
     from . import commission as _commission
     from . import known_values as _known_values
+    from . import oracle_check as _oracle
 
     staged = _commission.staged_path(root)
     try:
@@ -2207,22 +2234,49 @@ def _published_rows(root: Path, judged: list[dict[str, Any]]) -> tuple[list[str]
                        f"({_check_verdict(j)}), not the published {published}, so the published value is not judged")
             else:
                 row = f"{head}, " + (_limit_status(j, kv, bound) if bound else _value_status(j, kv))
+            row += f" ({told})" if (told := _oracle.main_run_words(j)) and not j.get("flagged_by_reader") else ""
         if own is not None:
             grouped.add(str(own.get("name")))
-            row += f", and {_own_status(own)}"
+            row += f", and {_own_status(own)}" + (
+                f" ({told})" if (told := _oracle.main_run_words(own)) and not own.get("flagged_by_reader") else "")
         rows.append(row)
     return (rows, grouped) if rows else None
 
 
+def intervals_said(quest_root: Path | str) -> str:
+    """By which method the paper's intervals are made (:func:`core.paper_values.intervals_sentence`), from the quest's own
+    records; ``""`` without a trial record, or when none of its results has an interval. The plan's ``ci_method`` is what
+    was planned: a paper whose Methods took its method from there named a bootstrap beside t intervals."""
+    root = Path(quest_root)
+    try:
+        at = (root / "raw" / "trials.json").stat()
+        plan = json.dumps(plan_protocol(root), sort_keys=True, default=str)
+    except (OSError, TypeError, ValueError):
+        return ""
+    return _intervals_said(root, (at.st_mtime_ns, at.st_size), plan)
+
+
+@functools.lru_cache(maxsize=16)
+def _intervals_said(root: Path, _written: tuple[int, int], plan: str) -> str:
+    from . import paper_values as _values
+
+    try:
+        return _values.intervals_sentence(_values.records_of(root, json.loads(plan)))
+    except Exception as e:  # noqa: BLE001 -- a record FI cannot read never stops the paper: the sentence is left out
+        _LOG.warning("[paper] the method of the intervals left out of the Run paragraph: %r", e)
+        return ""
+
+
 def run_facts_text(quest_root: Path | str, *, fallback_s: Any = None) -> str:
-    """The paragraph ``{{run_facts}}`` stands for, composed from FI's records: how many settings and trials, the
+    """The paragraph ``{{run_facts}}`` stands for, composed from FI's records: how many settings and trials, by which
+    method the printed intervals are made (:func:`intervals_said`), the
     measured run time and what one setting took, each only when FI holds it, the known-answer checks FI judged before the main run
     (:func:`checks_sentences`), and FI's check of the study's results at finer numerical settings for the frozen plan
     (core/refinement_check.py ``run_sentence``). ``""`` when it holds none."""
     from . import refinement_check as _refine  # it reads modules that read this one
 
     root = Path(quest_root)
-    parts = _counts_sentences(root) + checks_sentences(root)
+    parts = _counts_sentences(root) + [s for s in (intervals_said(root),) if s] + checks_sentences(root)
     try:
         plan = _frozen.protocol_of(root)
         finer = " ".join(s for s in (_refine.first_sentence(root, plan), _refine.run_sentence(root, plan)) if s)
@@ -2813,7 +2867,9 @@ def writer_section(quest_root: Path | str, *, fallback_s: Any = None) -> str:
     if run_text:
         lines.append("Run facts: FI puts a paragraph of the run's facts into the Methods when the paper is saved. It "
                      f"reads now: \"{run_text}\" Do not state these facts yourself (the number of settings and trials, "
-                     "the run time), and do not refer to the paragraph: it is part of the Methods, in FI's own words. A "
+                     "the run time, how the intervals are made), and do not refer to the paragraph: it is part of the Methods, in FI's own "
+                     "words. The plan's `ci_method` is what was planned: name no method of an interval from it (a "
+                     "bootstrap, an exact interval) for a result of the runs. A "
                      "run time or a count of settings or trials typed as a number is sent back to you, and so is a claim "
                      "about the topic's time limit that the record contradicts.")
     if (seed_meaning := seed_meaning_text(root)):

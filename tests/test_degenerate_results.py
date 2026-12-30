@@ -48,10 +48,9 @@ def test_a_quantity_that_is_the_same_at_every_setting_while_others_change_is_cau
     assert "`level` is 2.5 at every one of the 8 settings although other results change with them" in found[0].says()
 
 
-def test_a_quantity_stuck_at_its_own_largest_value_for_most_settings_is_caught() -> None:
-    found = dr.quantity_problems(_cells(gain=lambda r: r, capped=lambda r: min(r * 2.0, 6.0)), REPORTED, set())
-    assert [(p.name, p.kind, p.value, p.at) for p in found] == [("capped", "saturated", 6.0, 6)]
-    assert "the largest or smallest value it takes anywhere" in found[0].says()
+def test_a_quantity_at_its_own_floor_for_most_settings_is_not_a_fault() -> None:
+    """A real study's error, reported at the floor the plan declares for it, was sent back twice and left out of the paper."""
+    assert _flags(_cells(gain=lambda r: r, level=lambda r: max(1e-6, 1e-3 * (3 - r)))) == []
 
 
 @pytest.mark.parametrize("name,fn", [
@@ -855,18 +854,21 @@ async def test_a_repair_that_gives_up_on_a_crash_still_gives_up(tmp_path: Path, 
 
 
 def test_a_declared_reference_value_is_the_same_everywhere_by_design_and_a_declared_result_is_still_caught() -> None:
-    """A derived value with the role ``reference`` and a constant formula (or a declared result with a reference formula) is
-    not a result that shows nothing; a declared result that stays put while another changes still is."""
+    """A derived value with the role ``reference`` and a constant formula is not a result that shows nothing, and neither is a
+    declared result that FI's record shows to be the value of the plan's formula for it; a declared result that stays put
+    while another changes still is, also one the plan only compares with a formula."""
     plan = {"metrics": [{"id": "gain", "role": "result"}, {"id": "level", "role": "result"},
                         {"id": "bound_ref", "reference": {"formula": "7"}}],
             "derived": [{"id": "ratio_ref", "inputs": [], "role": "reference", "formula": "10"},
                         {"id": "mean_gain", "inputs": ["gain"], "role": "result"}],
             "oracles": [{"name": "r", "kind": "special_case", "measure": "ratio_ref", "expected": 10, "case": {"rate": 1}}]}
     names = dr.expected_constants(plan)
-    assert {"ratio_ref", "bound_ref"} <= names and not ({"gain", "level", "mean_gain"} & names)
+    assert "ratio_ref" in names and not ({"gain", "level", "mean_gain", "bound_ref"} & names)
     reported = REPORTED | {"ratio_ref", "bound_ref"}
     cells = _cells(gain=lambda r: 3 * r, ratio_ref=10.0, bound_ref=7.0, level=2.5)
-    assert _flags(cells, reported, names) == [("level", "constant")], "only the declared result is flagged"
+    assert [q.name for q in dr.quantity_problems(cells, reported, names, plan)] == ["level"], "only the declared result is flagged"
+    off = _cells(gain=lambda r: 3 * r, ratio_ref=10.0, bound_ref=6.0, level=2.5)
+    assert {q.name for q in dr.quantity_problems(off, reported, names, plan)} == {"bound_ref", "level"}, "6 is not the formula's 7"
     assert ("ratio_ref", "constant") in _flags(cells, reported), "without the declared role it is flagged (the old behaviour)"
 
 
@@ -1009,3 +1011,53 @@ def test_something_that_never_happens_is_a_result_and_not_a_quantity_that_shows_
     assert "`died` was 0 at all 8 settings: what it counts happened in no run" in note
     assert "`flowered` was 1 at all 8 settings: what it counts happened in every run" in note
     assert "with the number of runs it rests on" in note and "The plan does not say" not in note
+
+
+# ---- a result the plan keeps only to check the study --------------------------------------------------------------------
+
+
+def _checked_plan(**more: Any) -> dict[str, Any]:
+    return {"metrics": [{"id": "gain", "kind": "mean", "role": "result"},
+                        {"id": "level", "kind": "mean", "role": "diagnostic"}], **more}
+
+
+@pytest.mark.asyncio
+async def test_a_constant_result_kept_only_for_checking_does_not_send_the_run_back(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+) -> None:
+    eng = _engine(tmp_path, monkeypatch)
+    for name in ("empty_one.png", "fine.png"):
+        _record(eng.fi_dir / "figure_records", Path(name).stem, [{"title": "Line", "lines": [_line([1.0, 2.0, 3.0], [1.0, 4.0, 9.0])]}])
+    eng._protocol_block = lambda state: _checked_plan()  # type: ignore[method-assign]
+    result, script = await eng._results_match_run({"iteration": 0}, _run(), None, True)
+    assert result.returncode == 0 and script is None
+    note = eng._run_checks_note()  # said, and not to be used as evidence
+    assert "`level` was identical (2.5) at all" in note and "Do not give it as evidence that the results are right" in note
+    assert eng._result_check_keys() == set(), "nothing is taken out"
+    # the same result reported by the plan is sent back, as before
+    plan = _checked_plan()
+    plan["metrics"][1]["role"] = "result"
+    eng._protocol_block = lambda state: plan  # type: ignore[method-assign]
+    result, script = await eng._results_match_run({"iteration": 0}, _run(), None, True)
+    assert result.returncode == 1 and script == "simulate.py"
+
+
+def test_a_constant_check_still_counts_when_a_reported_number_would_be_wrong() -> None:
+    level, gain = dr.QuantityProblem("level", "constant", 2.5, 4), dr.QuantityProblem("gain", "constant", 1.5, 4)
+    # a reported result is flat too: the simulation ignores its settings, and both are judged
+    assert dr.split_flat([level, gain], _checked_plan())[0] == [level, gain]
+    # a reported number is worked out from the check
+    used = _checked_plan(derived=[{"id": "ratio", "inputs": ["gain", "level"], "role": "result"}])
+    assert dr.split_flat([level], used)[0] == [level]
+    # the plan gives it no role and says it depends on a setting: FI only infers that it is a check
+    plan = {"metrics": [{"id": "gain", "role": "result"}, {"id": "level", "depends_on": ["rate"]}],
+            "oracles": [{"name": "two versions", "kind": "second_implementation", "measure": "level", "expected": 0, "tolerance": 0}]}
+    assert dr.split_flat([level], plan)[0] == [level]
+    # the plan calls it a check and reports it all the same: in a table, as an answer to the topic, or as what the size is set for
+    for reports in ({"tables": [{"shows": ["gain", "level"], "rows": ["load"]}]},
+                    {"dependent_map": {"the level": {"answer": "result", "by": ["level"]}}},
+                    {"precision": {"metric": "level", "half_width": 0.1}}):
+        assert dr.split_flat([level], _checked_plan(**reports))[0] == [level], reports
+    unreported = _checked_plan(derived=[{"id": "ratio", "inputs": ["gain", "level"], "role": "diagnostic"}])
+    judged, kept = dr.split_flat([level], unreported)
+    assert judged == [] and [q.kind for q in kept] == ["checking"]

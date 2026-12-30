@@ -18,6 +18,8 @@ from core import cost_model, plan, run_estimate
 from tests.test_plan_optimisation import HEAT_SINK
 from tests.test_run_checks import _SCAN_BLOCK, _cut, _log, _search_engine
 
+pytestmark = pytest.mark.usefixtures("a_process_for_each_design")
+
 
 def _plan_budget(eng: Any) -> tuple[int, int]:
     block = plan.load_design(eng.quest_root)[0]["protocol"]["optimisation"]["evaluation_budget"]

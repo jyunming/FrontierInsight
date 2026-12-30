@@ -3,37 +3,29 @@
 Why this exists
 ===============
 The claim check asks a model whether a cited sentence is supported by evidence: meaning, but with no arithmetic anywhere.
-Between that and the rule that the writer types no result (``core/typed_numbers.py``) sits a gap that shipped in delivered
-papers:
+Between that and the rule that the writer types no result (``core/typed_numbers.py``) sits a gap that shipped in a delivered
+paper: it labelled its three-seed **t-intervals** "exact binomial 95% CI".
 
-* a paper labelled its three-seed **t-intervals** "exact binomial 95% CI";
-* a paper called the **major-outbreak probability** (~34%) the probability the disease would "simply vanish": the
-  extinction probability is its complement (~66%). The number matched a result and the reversed meaning was invisible.
-
-Both numbers are correct but mislabelled. So this module reads what a number is **said to be** and tests that claim
+The number is correct but mislabelled. So this module reads what a number is **said to be** and tests that claim
 against the run. (The checks that read the paper's numbers against the run's, for an effect size, a threshold printed as
 a p-value, an axis limit printed as a count and a seed the paper states, are gone: a result is a key FI fills in from its
-records, and a number the writer types that is not a number of the plan is found by ``core/typed_numbers.py``.)
+records, and a number the writer types that is not a number of the plan is found by ``core/typed_numbers.py``. The check for
+a probability given as that of the opposite event is gone too: it knew the events of one topic by their words, and nothing
+FI records says which words of a sentence name an event of another.)
 
 The design rule: say nothing unless the contradiction can be NAMED
 =================================================================
-False positives are the failure mode that matters here. A spurious flag costs a whole rewrite. So every check below is a
-**recomputation**, not a pattern match: each one fires only when it can point at the run's own numbers and say what the
+False positives are the failure mode that matters here. A spurious flag costs a whole rewrite. So the check below is a
+**recomputation**, not a pattern match: it fires only when it can point at the run's own numbers and say what the
 paper called them instead. A claim this module cannot recompute is a claim it stays silent about.
 
-Two checks, each independently gated
-------------------------------------
 ``interval_method_mismatch``
     An interval labelled with a named method (exact binomial, Clopper-Pearson, Wilson, bootstrap, ...) whose endpoints
     reproduce FI's own t-interval over the replicate seeds. The contradiction is not "this interval is wrong" but "this
     interval IS the k-seed t-interval, under another name", so no second interval estimator has to be implemented to
     prove it.
 
-``probability_complement``
-    A sentence giving the probability that the disease/outbreak dies out, whose number matches a result named for the
-    *opposite* event (a major outbreak) and matches no result named for extinction.
-
-Both are recorded through ``StatReport`` with the contradiction spelled out, so the paper's writer is told which number to
+It is recorded through ``StatReport`` with the contradiction spelled out, so the paper's writer is told which number to
 relabel rather than "a statistic is wrong somewhere".
 """
 
@@ -45,20 +37,10 @@ from typing import Any, Iterator
 
 from core.disclosure import strip_for_checks
 from core.figure_facts import RUN_FIGURE_RE
-from core.numeric_oracle import flatten_numbers
 
 # A replicated run needs at least this many seeds before its spread means
 # anything; below it there is no t-interval and no effect size to compare.
 MIN_SEEDS = 2
-
-# How far a hedged number ("~34%", "about 0.34") may sit from a computed value
-# and still be considered the same quantity. An unhedged number must match to
-# the precision the paper itself wrote.
-HEDGED_REL_TOL = 0.10
-
-# Longest window allowed between the parts of the reversed-probability
-# pattern, so the match cannot wander into a neighbouring clause.
-_SPAN = 100
 
 _CONTEXT_CHARS = 170
 
@@ -166,30 +148,8 @@ def _decimals(token: str) -> int:
     return len(token.split(".", 1)[1]) if "." in token else 0
 
 
-_NUM = re.compile(r"(?<![\w.])(-?[0-9]+(?:\.[0-9]+)?)(?![\w])")
-
-
-def _numbers(text: str) -> Iterator[tuple[float, str, int, bool]]:
-    """``(value, token, start, is_percent)`` for each number in ``text``."""
-    for m in _NUM.finditer(text):
-        token = m.group(1)
-        try:
-            value = float(token)
-        except ValueError:
-            continue
-        pct = text[m.end(): m.end() + 2].lstrip().startswith("%")
-        yield value, token, m.start(), pct
-
-
-_HEDGE = re.compile(r"~|\babout\b|\bapproximately\b|\broughly\b|\baround\b|\bnearly\b", re.I)
-
-
-def _close(paper: float, actual: float, token: str, *, hedged: bool) -> bool:
-    """Is ``actual`` the number the paper wrote? A hedged number ("~34%") gets a
-    relative tolerance; an exact one must survive rounding to its own precision."""
-    if hedged:
-        denom = max(abs(paper), abs(actual))
-        return denom > 0 and abs(paper - actual) / denom <= HEDGED_REL_TOL
+def _close(paper: float, actual: float, token: str) -> bool:
+    """Is ``actual`` the number the paper wrote? It must survive rounding to the paper's own precision."""
     dec = _decimals(token)
     try:
         return round(actual, dec) == round(paper, dec)
@@ -286,7 +246,7 @@ def _check_interval_method(
                 cl, cu = stat.get("ci_lower"), stat.get("ci_upper")
                 if cl is None or cu is None:
                     continue
-                if _close(lo, cl, lo_t, hedged=False) and _close(hi, cu, hi_t, hedged=False):
+                if _close(lo, cl, lo_t) and _close(hi, cu, hi_t):
                     seen.add((lo, hi))
                     matched.append((lo_t, hi_t, path))
                     break
@@ -315,95 +275,11 @@ def _check_interval_method(
     return out
 
 
-# --- 2. a probability described as its own complement -------------------------
-
-_OPPOSITE_EVENT = re.compile(r"outbreak|p_?major|\bmajor\b|epidemic|invasion", re.I)
-_EXTINCTION_NAME = re.compile(r"extinct|p_?minor|\bminor\b|die|fade|fizzl", re.I)
-_REVERSED = re.compile(
-    r"(probabilit\w*|chance|likelihood|risk)"
-    rf".{{0,{_SPAN}}}?\b(?:that|of)\b"
-    r".{0,60}?\b(?:disease|epidemic|infection|outbreak|pathogen|virus|it|chain)\b"
-    r".{0,40}?\b(vanish\w*|dies? out|died out|go(?:es)? extinct|went extinct|"
-    r"extinction|extinguish\w*|fizzl\w*|disappear\w*|never takes? off)",
-    re.I,
-)
-
-
-def _check_probability_complement(
-    sents: list[str], values: dict[str, float],
-) -> list[StatFinding]:
-    """A probability of extinction that is really the probability of an outbreak.
-
-    Deliberately narrow. The extinction word must be the EVENT the probability
-    is about ("the probability that the disease will vanish"), never the verb
-    of the probability itself — "the outbreak probability vanished as N
-    increased" is a correct sentence about a probability going to zero and
-    must not match. The number must also match a result named for the
-    opposite event and match none named for extinction, so the complement can
-    be stated explicitly.
-    """
-    if not values:
-        return []
-    opposite = {
-        p: v for p, v in values.items()
-        if _OPPOSITE_EVENT.search(p.rsplit(".", 1)[-1]) and 0.0 < v < 1.0
-    }
-    if not opposite:
-        return []
-    out: list[StatFinding] = []
-    for s in sents:
-        m = _REVERSED.search(s)
-        if not m:
-            continue
-        hedged = bool(_HEDGE.search(s))
-        for value, token, _at, pct in _numbers(m.group(0)):
-            prob = value / 100.0 if pct else value
-            if not 0.0 < prob < 1.0:
-                continue
-            # A run that computed an extinction probability equal to this
-            # number means the paper quoted the right quantity.
-            if any(
-                _EXTINCTION_NAME.search(p.rsplit(".", 1)[-1])
-                and _close(prob, v, token, hedged=hedged)
-                for p, v in values.items()
-            ):
-                continue
-            # Nearest first: a hedged number ("~34%") can sit within tolerance
-            # of several outbreak probabilities, and naming the closest makes
-            # the finding something the writer can check against the results.
-            hit = next(
-                (
-                    p for p, v in sorted(
-                        opposite.items(), key=lambda kv: abs(kv[1] - prob),
-                    )
-                    if _close(prob, v, token, hedged=hedged)
-                ),
-                None,
-            )
-            if hit is None:
-                continue
-            out.append(StatFinding(
-                kind="probability_complement",
-                message=(
-                    f"the paper gives {token}{'%' if pct else ''} as the "
-                    f"probability that the disease dies out, but that number is "
-                    f"`{hit}` = {opposite[hit]:.6g}, which this run computed as "
-                    f"the probability of a MAJOR OUTBREAK — the opposite event. "
-                    f"The probability of dying out is its complement, "
-                    f"{1.0 - opposite[hit]:.6g}."
-                ),
-                context=_ctx(s),
-            ))
-            break
-    return out
-
-
 # --- entry point ---------------------------------------------------------------
 
 def check(
     paper_text: str,
     *,
-    result_json: Any = None,
     intervals: dict[str, dict[str, float]] | None = None,
     n_seeds: int = 0,
 ) -> StatReport:
@@ -420,22 +296,12 @@ def check(
 
     intervals = intervals or {}
 
-    values: dict[str, float] = {
-        path: value for path, value in flatten_numbers(result_json or {})
-    }
-    # The mean over the seeds is what a paper reports, so it, not seed 0's
-    # value, is what a claim about a quantity should be matched against.
-    for path, stat in intervals.items():
-        if isinstance(stat.get("mean"), (int, float)):
-            values[path] = float(stat["mean"])
-
     text = normalise(paper_text)
     sents = sentences(text)
 
-    report.checks_run = ["interval_method_mismatch", "probability_complement"]
+    report.checks_run = ["interval_method_mismatch"]
     findings: list[StatFinding] = []
     findings += _check_interval_method(text, sents, intervals, n_seeds)
-    findings += _check_probability_complement(sents, values)
 
     seen: set[str] = set()
     for f in findings:

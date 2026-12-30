@@ -10,12 +10,11 @@ recorder wrote; never from the script's claims):
   smallest (the lines ``fi_extremes.draw`` tags ``fi_extreme:<id>``, same labels and points): one panel per value of a
   setting drawn without ``where``, so each panel shows every panel's lines under a title that says they are its own;
 * a reported quantity that is exactly the same at every setting while the study varies its settings and other reported
-  quantities do vary (a quantity the simulation does not compute from its inputs);
-* a reported quantity stuck at its own largest or smallest value for most settings (a clamp, not a measurement).
+  quantities do vary (a quantity the simulation does not compute from its inputs).
 
-Only what the analysis reports is judged (a quantity nobody reports is a diagnostic), a setting echoed back is not a
-result, and a value of exactly 0 or 1 is never read as stuck at a bound (an indicator or a probability is allowed to be
-there). A quantity the plan expects to stay put (what an invariant, symmetry or second-implementation check measures when
+Only what the analysis reports is judged (a quantity nobody reports is a diagnostic), and a setting echoed back is not a
+result. A quantity at its own largest or smallest value for most settings is not a fault: every such case in the stored
+studies was right (a floor the plan declares, a result one setting does not move). A quantity the plan expects to stay put (what an invariant, symmetry or second-implementation check measures when
 that is one bare name, a check of any other kind whose bare measure the plan does not list as a metric, a declared bound) is
 exempt.
 
@@ -24,7 +23,8 @@ A share of runs that is 0 or 1 at every setting is a result ("it never happened"
 Only a quantity the plan itself says is estimated from the data (:func:`plan_estimates`: the plan's metrics, the names of a
 known value, the metric the run's size is set for) is questioned: sent back, then left
 out. Any other flat quantity (a theory value that depends on the fixed design only, a design constant, a count) is kept in the
-results and the paper says, from FI's record, that it was identical at all the settings (:func:`kept_note`). The
+results and the paper says, from FI's record, that it was identical at all the settings (:func:`kept_note`). So is one the
+plan keeps only to check the study, unless a reported result is flat too. The
 all-identical case is :mod:`core.flat_output`'s; this is the quantity that is flat while others are not.
 """
 
@@ -43,10 +43,6 @@ from . import reported_settings as _rs
 MIN_POINTS = 3
 #: A quantity is read only when the study has this many settings.
 MIN_CELLS = 3
-#: A bound must be reached by at least this share of the settings, and at least this many of them.
-SATURATED_SHARE = 0.5
-SATURATED_MIN_CELLS = 6
-SATURATED_MIN_DISTINCT = 3
 
 
 @dataclass
@@ -87,17 +83,13 @@ class FigureGap:
 @dataclass
 class QuantityProblem:
     name: str
-    kind: str  # "constant" | "saturated"; "never" | "always": a share of runs, 0 or 1 at every setting (split_flat)
+    kind: str  # "constant"; "never" | "always": a share of runs, 0 or 1 at every setting; "checking": the plan never reports it (split_flat)
     value: float
     cells: int
-    at: int
 
     def says(self, supplied: list[str] | None = None) -> str:
-        if self.kind == "constant":
-            return (f"`{self.name}` is {self.value:g} at every one of the {self.cells} settings although other results "
-                    "change with them")
-        return (f"`{self.name}` is {self.value:g} at {self.at} of the {self.cells} settings, the largest or smallest value it "
-                "takes anywhere")
+        return (f"`{self.name}` is {self.value:g} at every one of the {self.cells} settings although other results "
+                "change with them")
 
 
 def _read(path: Path) -> dict[str, Any]:
@@ -375,7 +367,7 @@ def keys_in(value: Any) -> set[str]:
 
 def quantity_problems(cells: list[dict[str, Any]], reported: set[str], exempt: set[str] | frozenset[str] = frozenset(),
                       protocol: dict[str, Any] | None = None) -> list[QuantityProblem]:
-    """The constant and the stuck quantities among those the analysis reported (``reported``: the keys it printed or wrote).
+    """The constant quantities among those the analysis reported (``reported``: the keys it printed or wrote).
     A number per run is judged over the settings and a number per value over the settings and values, each over the records
     that hold it (:func:`core.in_run.groups`). With the ``protocol``, what its record says stays put at these settings
     (:func:`expected_by_record`, read over each group's own records) is not judged."""
@@ -412,17 +404,8 @@ def _quantity_problems_in(cells: list[dict[str, Any]], reported: set[str], exemp
     out: list[QuantityProblem] = []
     for name, values in kept.items():
         distinct = _rs._distinct(values)
-        if len(distinct) == 1:
-            if moving:
-                out.append(QuantityProblem(name, "constant", distinct[0], len(values), len(values)))
-            continue
-        lo, hi = min(values), max(values)
-        for bound in (hi, lo):
-            at = sum(1 for v in values if _rs.same(v, bound))
-            if (len(values) >= SATURATED_MIN_CELLS and len(distinct) >= SATURATED_MIN_DISTINCT
-                    and at / len(values) >= SATURATED_SHARE and not (_rs.same(bound, 0.0) or _rs.same(bound, 1.0))):
-                out.append(QuantityProblem(name, "saturated", bound, len(values), at))
-                break
+        if len(distinct) == 1 and moving:
+            out.append(QuantityProblem(name, "constant", distinct[0], len(values)))
     return out
 
 
@@ -534,13 +517,17 @@ def expected_by_record(cells: list[dict[str, Any]], protocol: dict[str, Any] | N
       run at every setting that returned it, the check's own expected value within its own tolerance
       (:func:`core.oracle_check.limit_of`): a constant equal to the answer the plan expects is that answer, not a result that
       shows nothing. Read over the records that hold it: a check's number returned by the grid's settings and not by the
-      records of each compared value was judged as missing there, and a correct study was sent back for it.
+      records of each compared value was judged as missing there, and a correct study was sent back for it;
+    * a declared result whose every recorded value is the value of the plan's own formula for it
+      (:func:`core.reference_values.formula_values`): it is as flat as the formula the plan states. A result that is only
+      compared with a formula and does not reach it is judged like any other.
 
     ``records`` (default ``cells``) are the records a check's number is read from, for one group of them; which settings
     vary is always read over all of ``cells``."""
     from . import contract as _contract
     from . import in_run as _in_run
     from . import oracle_check as _oracle
+    from . import reference_values as _reference_values
 
     p = protocol if isinstance(protocol, dict) else {}
     varied = set(_contract.varied_settings(p))
@@ -549,7 +536,7 @@ def expected_by_record(cells: list[dict[str, Any]], protocol: dict[str, Any] | N
         for k, v in (c.get("cell") or {}).items():
             seen.setdefault(str(k), set()).add(json.dumps(v, sort_keys=True, default=str))
     varied |= {k for k, vs in seen.items() if len(vs) > 1}
-    out: set[str] = set()
+    out: set[str] = _reference_values.formula_values(p, cells if records is None else records)
     for m in p.get("metrics") if isinstance(p.get("metrics"), list) else []:
         dep = m.get("depends_on") if isinstance(m, dict) else None
         if isinstance(m, dict) and m.get("id") and isinstance(dep, list) and not varied & {str(d) for d in dep}:
@@ -575,8 +562,9 @@ def expected_by_record(cells: list[dict[str, Any]], protocol: dict[str, Any] | N
 
 
 def _declared_references(protocol: dict[str, Any] | None) -> set[str]:
-    """The names the plan declares with the role ``reference`` (a theory or reference value FI computes from a formula or a
-    constant, a declared result or a derived one): the same at every setting by design, so never a result that shows nothing.
+    """The names the plan declares with the role ``reference`` (a theory or reference value, a declared result or a derived
+    one): the same at every setting by design, so never a result that shows nothing. A result the plan only compares with a
+    formula is not one (:func:`core.contract.settled_role`).
     Read from the declared role (:func:`core.contract.raw_roles` for a result, the entry's ``role`` for a derived one), not
     from the name."""
     from . import contract as _contract
@@ -649,7 +637,12 @@ def split_flat(quantities: list[QuantityProblem], protocol: dict[str, Any] | Non
     expects to stay put (:func:`_check_constants`: the difference between two implementations) is not judged either: the
     exemption took the exact name only, so a code that reported two variants of such a difference was sent back for them.
     A share of runs that is 0 or 1 at every setting is kept too: "it never happened" (or always did) is what the runs
-    found, and it is said as that; the checks against known answers judge whether the code can see it happen."""
+    found, and it is said as that; the checks against known answers judge whether the code can see it happen.
+
+    The rule for sending a finished run back is whether a reported number would be wrong. So a flat quantity the plan keeps
+    only to check the study (:func:`_only_for_checking`) is kept too (kind ``checking``) and said for what it is, evidence of
+    nothing, unless a reported result is flat as well: the simulation then ignores its settings where it matters, and both
+    are judged."""
     def among(name: str, names: set[str]) -> bool:
         return any(name == n or _rs.names_setting(name, n) or _rs.names_setting(n, name) for n in names)
 
@@ -664,7 +657,36 @@ def split_flat(quantities: list[QuantityProblem], protocol: dict[str, Any] | Non
     # an end at 0 or 1 of a share that does vary (a lower end of 0) is no fault, and says nothing of what happened
     ends = {q.name for q in quantities if q.value in (0, 1) and q.name not in shares | own and among(q.name, shares)}
     judged = [q for q in quantities if q.name not in seen | ends and among(q.name, named)]
+    checking = _only_for_checking(protocol)
+    if judged and all(among(q.name, checking) and not among(q.name, named - checking) for q in judged):
+        quantities = [replace(q, kind="checking") if q in judged else q for q in quantities]
+        judged = []
     return judged, [q for q in quantities if q not in judged]
+
+
+def _only_for_checking(protocol: dict[str, Any] | None) -> set[str]:
+    """The results the plan keeps for checking and never reports (:func:`core.refinement_check.not_findings`), without one
+    that a reported derived quantity or a comparison is worked out from (a fault in that one is in a reported number),
+    without one the plan reports all the same (a table shows it or chooses by it, it answers something the topic asks for,
+    or the run's size is set for it), and without one the plan says depends on a setting while giving it no role itself
+    (FI only infers that it is a check)."""
+    from . import refinement_check as _refinement
+
+    p = protocol if isinstance(protocol, dict) else {}
+    given = {str(m["id"]) for m in _entries(p.get("metrics")) if m.get("id") and m.get("role")}
+    out = _refinement.not_findings(p) - (_depends_on_settings(p) - given)
+    unreported = out | {str(d["id"]) for d in _entries(p.get("derived"))
+                        if d.get("id") and d.get("role") in ("diagnostic", "timing", "reference")}
+    used = [d.get("inputs") for d in _entries(p.get("derived")) if str(d.get("id")) not in unreported]
+    used += [_entries(p.get("comparisons")), _entries(p.get("tables"))]
+    answers, precision = p.get("dependent_map"), p.get("precision")
+    used += [a.get("by") for a in answers.values() if isinstance(a, dict)] if isinstance(answers, dict) else []
+    used += [precision.get("metric")] if isinstance(precision, dict) else []
+    return out - set(re.findall(r"[^\W\d]\w*", json.dumps(used, default=str, ensure_ascii=False)))
+
+
+def _entries(value: Any) -> list[dict[str, Any]]:
+    return [v for v in value if isinstance(v, dict)] if isinstance(value, list) else []
 
 
 def _same(figures: list[FigureProblem]) -> list[FigureProblem]:
@@ -694,21 +716,29 @@ def kept_says(q: QuantityProblem) -> str:
     """One kept flat quantity, in plain words, from FI's own record of the trials."""
     if q.kind in ("never", "always"):
         return f"`{q.name}` was {q.value:g} at all {q.cells} settings: what it counts happened in {'every run' if q.value else 'no run'}"
-    if q.kind == "constant":
-        return f"`{q.name}` was identical ({q.value:g}) at all {q.cells} settings"
-    return f"`{q.name}` was at {q.value:g}, the largest or smallest value it takes anywhere, at {q.at} of the {q.cells} settings"
+    return f"`{q.name}` was identical ({q.value:g}) at all {q.cells} settings"
 
 
 def kept_note(kept: list[QuantityProblem]) -> str:
     """For the writer: flat quantities the plan does not say are estimated from the data stay in the results; the paper
     says what FI saw."""
-    seen, flat = [q for q in kept if q.kind in ("never", "always")], [q for q in kept if q.kind not in ("never", "always")]
-    said = []
+    seen, flat = [q for q in kept if q.kind in ("never", "always")], [q for q in kept if q.kind == "constant"]
+    checking = [q for q in kept if q.kind == "checking"]
+    said = [_checking_note(checking)] if checking else []
     if seen:
         said.append(f"FI's record of the trials shows that {'; '.join(kept_says(q) for q in seen[:6])}. That is a result: report "
                     "it with the number of runs it rests on, and claim it for these runs only (more runs, or other settings, "
                     "could still show it otherwise).")
     return " ".join(said + ([_flat_note(flat)] if flat else []))
+
+
+def _checking_note(kept: list[QuantityProblem]) -> str:
+    one = len(kept) == 1
+    return (f"FI's record of the trials shows that {'; '.join(kept_says(q) for q in kept[:6])}. The plan keeps "
+            f"{'it' if one else 'them'} only to check the study and does not report {'it' if one else 'them'}, so the results "
+            f"stand; but FI has not shown that {'it' if one else 'they'} can come out any other way. Do not give "
+            f"{'it' if one else 'them'} as evidence that the results are right; where {'it is' if one else 'they are'} "
+            "mentioned, say what the record shows, as stated here.")
 
 
 def _flat_note(kept: list[QuantityProblem]) -> str:

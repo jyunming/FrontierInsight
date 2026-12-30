@@ -182,11 +182,15 @@ async def test_a_model_written_form_is_never_believed() -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_structural_role_wins_over_the_models_word() -> None:
+async def test_a_structural_role_wins_over_the_models_word_and_a_formula_to_compare_with_is_no_role() -> None:
     d = json.loads(json.dumps(DESIGN))
     d["protocol"]["metrics"][0]["reference"] = {"formula": "nutrient * 2", "kind": "value"}
+    d["protocol"]["oracles"].append({"name": "agree", "kind": "second_implementation", "check": "c", "expected": 0.0,
+                                     "tolerance": 0.1, "case": {"nutrient": 1, "temp": 10}, "measure": "bloom",
+                                     "reference": "derivation: a second script"})
     out = await run(Fake(roles=[ROLES], names=[NAMES], comparisons=[COMPARE]), d)
-    assert contract.from_design(out.design).role_of("algae_peak") == "reference"
+    c = contract.from_design(out.design)
+    assert (c.role_of("algae_peak"), c.role_of("bloom")) == ("result", "diagnostic")
 
 
 @pytest.mark.asyncio
@@ -196,6 +200,23 @@ async def test_a_name_answered_derived_is_a_derived_quantity_and_can_be_compared
     out = await run(Fake(roles=[ROLES], names=[names], comparisons=[cmp_]))
     c = contract.from_design(out.design)
     assert out.form == "contract" and [d.id for d in c.derived] == ["growth_theory"] and c.comparisons[0].how == "ratio"
+
+
+@pytest.mark.asyncio
+async def test_a_name_answered_with_a_title_is_called_by_it_where_a_person_reads() -> None:
+    """Before: only the sentence of ``what`` was kept, and a figure or the paper showed that sentence or the id."""
+    from core import analysis_frame
+    from core.results_by_setting import plain_label
+
+    for row in ({"answer": "derived", "what": "the width of the peak at half its height", "inputs": ["algae_peak"]},
+                {"answer": "reference", "what": "the width of the peak at half its height", "formula": "nutrient * 2"}):
+        names = {"names": {"growth_theory": {**row, "title": "Logistic growth limit"}}}
+        out = await run(Fake(roles=[ROLES], names=[names], comparisons=[COMPARE]))
+        c = contract.from_design(out.design)
+        assert plain_label(out.design["protocol"], "growth_theory") == "Logistic growth limit"
+        assert analysis_frame._result_info(c)["result_info"]["growth_theory"] == {
+            "label": "Logistic growth limit", "description": "the width of the peak at half its height"}
+        assert analysis_frame._result_labels(c, ["growth_theory"]) == {"result_labels": {"growth_theory": "Logistic growth limit"}}
 
 
 @pytest.mark.asyncio

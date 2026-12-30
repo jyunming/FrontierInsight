@@ -402,6 +402,34 @@ def test_a_silent_stream_is_cut_off_by_the_inactivity_timeout_and_retried() -> N
     assert _retry_http_error(e.value)
 
 
+def test_a_call_ended_by_a_limit_says_what_had_arrived() -> None:
+    """Without it nobody can tell a model that was still thinking from a server that only kept the connection open."""
+    empty = {"message": {"content": ""}, "done": False}
+    with pytest.raises(httpx.ReadTimeout, match=r"sent nothing for 0\.3 s .*4 thinking chars and 0 answer chars had come in 3 lines "
+                                                r"\(1 of them empty\)"):
+        _stream_call([{"message": {"thinking": "tt"}}, {"message": {"thinking": "tt"}}, empty], timeout=10.0,
+                     inactivity=0.3, final_hang=3.0)
+    with pytest.raises(httpx.ReadTimeout, match=r"did not finish its answer within 2 s .*thinking chars"):
+        _stream_call([{"message": {"thinking": "t"}}] * 50 + [_done()], timeout=0.5, gaps=0.1)
+
+
+def test_the_http_clients_own_read_timeout_says_what_had_arrived_too() -> None:
+    """It has the same length as FI's limit on silence, so either may end the call first."""
+    from core import provider
+
+    class Silent(httpx.AsyncByteStream):
+        async def __aiter__(self) -> Any:
+            yield json.dumps({"message": {"thinking": "tttt"}}).encode() + b"\n"
+            raise httpx.ReadTimeout("")
+
+    async def call() -> None:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(lambda _r: httpx.Response(200, stream=Silent()))) as http:
+            await provider._post_ollama_streamed(http, "http://x/api/chat", {"model": "m"}, {}, 7.0)
+
+    with pytest.raises(httpx.ReadTimeout, match=r"sent nothing for 7 s .*4 thinking chars and 0 answer chars had come in 1 lines"):
+        asyncio.run(call())
+
+
 def test_a_stream_that_keeps_going_past_the_step_limit_but_under_four_times_it_completes() -> None:
     # 1.5 s of steady chunks against a 0.5 s step limit (whole-call budget 2 s).
     chunks = [{"message": {"thinking": "t"}}] * 14 + [_done()]

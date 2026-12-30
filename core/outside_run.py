@@ -671,6 +671,10 @@ class OutsideCopy:
         self.linked: list[str] = []
         #: :data:`SHARED_CACHE` could not be linked, so this run works out its shared values again.
         self.not_shared = False
+        # Bringing back and removing never overlap. A cancelled run leaves its thread copying back while the copy is
+        # removed: the thread then found files gone and removed them from the quest, the person's inputs among them.
+        self._lock = threading.Lock()
+        self._removed = False
 
     def _named(self, rel: str) -> bool:
         return any(rel == n or rel.startswith(n + "/") for n in self.named)
@@ -745,7 +749,12 @@ class OutsideCopy:
         """Copy into the quest what the run wrote (created, changed, removed), except into FI's own folders
         (:data:`FI_OWNED`, other than the named paths): those are left out and listed in :attr:`left_out`. The paths
         written back. ``stopped``: FI stopped the run for its time, so it did not finish; a file it created (not a path
-        FI named for it) is not written back, and is listed in :attr:`unfinished`."""
+        FI named for it) is not written back, and is listed in :attr:`unfinished`, and a file it removed stays in the
+        quest (it may have been about to write it again). Nothing comes back from a copy already removed."""
+        with self._lock:
+            return [] if self._removed else self._bring_back(stopped)
+
+    def _bring_back(self, stopped: bool) -> list[str]:
         assert self.root is not None
         now = _files(self.root, tuple(self.linked))
         stamps = _files(self.root, tuple(self.linked), stamps=True)
@@ -765,6 +774,8 @@ class OutsideCopy:
                 continue
             dst = self.quest_root / rel
             if rel not in now:
+                if stopped or os.path.lexists(self.root / rel):  # there but not readable now is not removed
+                    continue
                 with contextlib.suppress(OSError):
                     dst.unlink()
                 back.append(rel)
@@ -784,10 +795,12 @@ class OutsideCopy:
         return back
 
     def remove(self) -> None:
-        if self.root is not None:
-            for rel in self.linked:  # the link first: the quest's own folder behind it is never touched
-                _unlink_folder(self.root / rel)
-            shutil.rmtree(self.root, ignore_errors=True)
+        with self._lock:  # waits for a copy-back that is still going (see ``_lock``)
+            self._removed = True
+            if self.root is not None:
+                for rel in self.linked:  # the link first: the quest's own folder behind it is never touched
+                    _unlink_folder(self.root / rel)
+                shutil.rmtree(self.root, ignore_errors=True)
 
 
 def _exists(path: Path) -> bool:

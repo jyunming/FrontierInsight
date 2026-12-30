@@ -8,6 +8,7 @@ import json
 import re
 from pathlib import Path
 
+import pytest
 import yaml
 from langgraph.graph import END
 
@@ -278,7 +279,7 @@ OTHER_SENTENCE = ("In the second series the expansion of the measured level has 
                   "gauge offset and the sampling interval [1].")
 
 
-def _reader_prompts(tmp_path: Path) -> list[str]:
+def _reader_prompts(tmp_path: Path, **changes) -> list[str]:
     eng = _engine(tmp_path)
     paper = tmp_path / "paper" / "paper.md"
     paper.parent.mkdir(parents=True)
@@ -302,11 +303,20 @@ def _reader_prompts(tmp_path: Path) -> list[str]:
     eng._chat = chat  # type: ignore[assignment,method-assign]
     literature = [{"content": SHORT_TEXT, "metadata": {
         "title": "A made-up tank note", "doi": "10.0000/tank.1", "authors": ["Anon"], "year": 2020,
-        "source": "web", "full_text": True}}]
+        "source": "web", "full_text": True, **changes}}]
     state = {"topic": "t", "paper_md": str(paper), "literature": literature,
              "review": {"verdict": "accept", "must_flag_hits": []}, "iteration": 2}
     asyncio.run(eng._node_citation_check(state))  # type: ignore[arg-type]
     return prompts
+
+
+@pytest.mark.parametrize("source, told", [("web", False), ("library_record", True), ("named_in_commission", True)])
+def test_the_rule_for_a_work_fi_has_not_read_is_in_the_question_only_when_one_is_asked_about(
+        tmp_path: Path, source: str, told: bool) -> None:
+    # Held only by its record, the credit is judged by a rule of its own; every other study's reader is asked as before.
+    prompts = _reader_prompts(tmp_path, source=source, full_text=source == "web")
+    assert prompts and all(("marked `library record only`" in p) is told for p in prompts)
+    assert not told or "(library record only)" in prompts[0] or "(what another source says of it)" in prompts[0]
 
 
 def test_the_second_question_about_a_passage_too_short_shows_the_place_the_source_has_it(tmp_path: Path, monkeypatch) -> None:

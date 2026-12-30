@@ -2,7 +2,8 @@
 
 After the run has finished and FI's own checks of it passed, the results are compared with what ran:
 
-* what the analysis reports for each setting must be what ran at that setting (:mod:`core.reported_settings`);
+* what the analysis reports for each setting must be what ran at that setting, and a number it prints for a declared result
+  must be one the trials of that setting can give (:mod:`core.reported_settings`);
 * the figures and the reported quantities must show something: no empty panel, no series at one x, no quantity that is
   the same at every setting or stuck at a bound (:mod:`core.degenerate_results`);
 * a quantity the plan names that a second model found the code computes differently, and that the repairs did not change,
@@ -103,10 +104,17 @@ class Found:
     quantity: str = ""  # the plan's name of the quantity the keys belong to, when the check is about one
     contested: str = ""  # "twice" (the plan defines the name two ways) or "plan_problem", when FI holds no passing check of the value
     claimed: list[str] = field(default_factory=list)  # the keys of a second model's claim that stay in the results until a measurement moves a number
+    recorded: list[dict[str, Any]] = field(default_factory=list)  # FI's own values to put in the place of the printed ones (reported_settings.replacements)
 
 
 #: ``Found.kind`` of a declared result that equals an earlier declared one in every trial.
 COPY_KIND = "copy_of_result"
+#: ``Found.kind`` of declared results the analysis printed other numbers of than the trials can give: the script's numbers go, FI's
+#: own record of the results stays (:func:`recorded_instead`).
+VALUE_KIND = "printed_value"
+VALUE_FIGURE_WHY = "it draws numbers of the analysis script that the trials contradict"
+#: Where FI's own values that take the place of the script's are recorded in ``needs/RESULT_CHECK.json``.
+RECORDED = "recorded_instead"
 #: ``Found.kind`` of a result worked out from one FI left out (:meth:`ResultChecksMixin._leave_out_what_rests`).
 RESTS_KIND = "rests_on_left_out"
 RESTS_FIGURE_WHY = "it draws a result FI left out"
@@ -125,6 +133,18 @@ def removed_figure_stems(quest_root: Path | str) -> set[str]:
     one record of it. A drawing saved in several formats is one figure, so a stem names all its files."""
     record = _read_json(Path(quest_root) / "needs" / RECORD)
     return {Path(str(n)).stem for n in record.get("removed_figures") or [] if str(n).strip()}
+
+
+def recorded_instead(quest_root: Path | str) -> list[dict[str, Any]]:
+    """FI's own values that take the place of what the analysis script printed (:data:`RECORDED`). These results are not left
+    out: FI's record of their trials is right, and the tables and the paper's values read it."""
+    record = _read_json(Path(quest_root) / "needs" / RECORD)
+    return [r for r in record.get(RECORDED) or [] if isinstance(r, dict) and r.get("quantity") and isinstance(r.get("path"), list)]
+
+
+def replaced_names(quest_root: Path | str) -> set[str]:
+    """The results of :func:`recorded_instead`: a file or an output line of the script that names one holds the wrong numbers."""
+    return {str(r["quantity"]) for r in recorded_instead(quest_root)}
 
 
 def _keep_measured(record: dict[str, Any], kept: list[dict[str, Any]]) -> None:
@@ -167,7 +187,10 @@ def _keep_measured(record: dict[str, Any], kept: list[dict[str, Any]]) -> None:
 def takes_out(record: dict[str, Any], check: dict[str, Any]) -> bool:
     """Whether a check of ``needs/RESULT_CHECK.json`` took its quantity out of the results. A second model's claim that is only
     recorded (kept until the evidence gate measures it, or kept after it) takes nothing out: none of its keys is in
-    ``removed_quantities``. Every other check with a quantity takes it out."""
+    ``removed_quantities``. Neither does one that put FI's own values in the place of the script's (:data:`VALUE_KIND`). Every
+    other check with a quantity takes it out."""
+    if check.get("kind") == VALUE_KIND:
+        return False
     if check.get("kind") != "code_reader":
         return True
     gone = {str(k) for k in record.get("removed_quantities") or []}
@@ -341,6 +364,63 @@ def figures_of_values(quest_root: Path | str, keys: set[str] | list[str], result
     return sorted(f.name for f in folder.iterdir() if f.is_file() and f.stem in stems and f.suffix.lower() != ".json")
 
 
+def figures_of_printed(quest_root: Path | str, places: list[Any], protocol: dict[str, Any] | None) -> list[str]:
+    """The saved figures (file names in ``figures/``) that draw a number of the analysis script the trials contradict
+    (``places``: :func:`core.reported_settings.printed_places`), by FI's record of what each figure draws. A panel shows such a
+    result when an axis carries the plan's own label (or name) of it and of no other result, or when a line of it runs over the
+    values of a setting and has at each of them what the script printed there (at one value of the other settings, or averaged
+    over them), one of them contradicted, and no result that stands has the same line."""
+    from . import reported_settings as _rs
+    from .run_manifest import freeze
+
+    root = Path(quest_root)
+    folder, records = root / "figures", root / ".fi" / "figure_records"
+    wrong = {q.result for q in places if q.verdict == _rs.WRONG}
+    if not wrong or not records.is_dir() or not folder.is_dir():
+        return []
+    protocol = protocol if isinstance(protocol, dict) else {}
+    given = protocol.get("labels") if isinstance(protocol.get("labels"), dict) else {}
+    of_label: dict[str, set[str]] = {}
+    for m in protocol.get("metrics") or []:
+        if isinstance(m, dict) and m.get("id"):
+            for label in (m["id"], m.get("label"), given.get(m["id"])):
+                if isinstance(label, str) and label.strip():
+                    of_label.setdefault(" ".join(label.split()), set()).add(str(m["id"]))
+    labels = {label for label, ids in of_label.items() if len(ids) == 1 and ids <= wrong}
+    # per result and setting: what is printed at each of its values, by the values of the other settings
+    curves: dict[tuple[str, str], dict[Any, list[tuple[float, bool]]]] = {}
+    pools: dict[tuple[str, str], dict[float, list[tuple[float, bool]]]] = {}
+    for q in places:
+        for axis, x in q.settings:
+            if _rs._is_number(x):
+                rest = frozenset((a, freeze(v)) for a, v in q.settings if a != axis)
+                point = (q.printed, q.verdict == _rs.WRONG)
+                curves.setdefault((q.result, axis), {}).setdefault(rest, {})[float(x)] = point  # type: ignore[index]
+                pools.setdefault((q.result, axis), {}).setdefault(float(x), []).append(point)
+
+    def drawn(line: dict[str, Any]) -> set[str]:
+        """The results whose printed numbers the line draws; ``""`` among them when a result that stands gives it too."""
+        points = [(float(x), float(y)) for x, y in zip(line.get("x") or [], line.get("y") or []) if _rs._is_number(x) and _rs._is_number(y)]
+        out: set[str] = set()
+        for (name, axis), by_rest in curves.items() if points else ():
+            pool = {x: (sum(v for v, _w in ps) / len(ps), any(w for _v, w in ps)) for x, ps in pools[(name, axis)].items()}
+            for curve in [*by_rest.values(), pool]:
+                at = [curve.get(x) for x, _y in points]  # type: ignore[attr-defined]
+                if all(p is not None and any(_rs.same(y, p[0] * unit) for unit in (1.0, 100.0)) for p, (_x, y) in zip(at, points)):
+                    out.add(name if any(p[1] for p in at) else "")
+        return out
+
+    stems: set[str] = set()
+    for path in records.glob("*.seed0.json"):
+        panels = _read_json(path).get("axes")
+        for p in (x for x in (panels if isinstance(panels, list) else []) if isinstance(x, dict)):
+            shown = {" ".join(str(p.get(k) or "").split()) for k in ("xlabel", "ylabel")}
+            lines = [drawn(x) for x in p.get("lines") or [] if isinstance(x, dict)]
+            if shown & labels or any(names and "" not in names for names in lines):
+                stems.add(path.name[: -len(".seed0.json")])
+    return sorted(f.name for f in folder.iterdir() if f.is_file() and f.stem in stems and f.suffix.lower() != ".json")
+
+
 def figures_on_axis(quest_root: Path | str, quantities: set[str] | list[str]) -> list[str]:
     """The saved figures (file names in ``figures/``) that draw one of ``quantities`` on an axis or as a series, by FI's
     record of each drawing call (``.fi/figure_records/<stem>.calls.json``: a panel's ``x.id``, ``y.what`` and series
@@ -378,7 +458,7 @@ def marked_quantities(quest_root: Path | str) -> dict[str, dict[str, Any]]:
     (:func:`kept_bound_breaks`), the ones an equation FI could not confirm may reach
     (:func:`core.equation_tests.unconfirmed_marks`) and the ones a run with fewer runs than the plan's minimum gave
     (:func:`fewer_runs_marks`). Nothing is printed beside a value for them: the quality report lists them, and the
-    paper's closing sentence (core/quality_pointer.py) points there for the first kind."""
+    paper's closing sentence (core/quality_pointer.py) names the first two kinds."""
     from . import equation_tests as _equation_tests
 
     return {**fewer_runs_marks(quest_root), **_equation_tests.unconfirmed_marks(quest_root), **kept_bound_breaks(quest_root)}
@@ -427,15 +507,20 @@ def fewer_runs_marks(quest_root: Path | str) -> dict[str, dict[str, Any]]:
         protocol = design.get("protocol") if isinstance(design, dict) else None
     protocol = protocol if isinstance(protocol, dict) else {}
     from . import analysis_frame as _analysis
+    from . import contract as _contract
 
     record = _analysis.read_record(Path(quest_root)).get("derived")
     record = record if isinstance(record, dict) else {}
     trial_ids = {str(m["id"]).strip() for m in protocol.get("metrics") or [] if isinstance(m, dict) and m.get("id")}
+    roles = _contract.raw_roles(protocol)
     ids: list[str] = []
     for key in ("metrics", "derived"):
         for m in protocol.get(key) or []:
-            if isinstance(m, dict) and m.get("id") and str(m.get("role") or "result") == "result":
-                ident = str(m["id"]).strip()
+            if not isinstance(m, dict) or not m.get("id"):
+                continue
+            ident = str(m["id"]).strip()
+            role = roles.get(str(m["id"]), "result") if key == "metrics" else str(m.get("role") or "result")
+            if role in ("result", "physical_bound"):  # both are measured: a probability may sit on 0 or 1
                 if key == "metrics" or _reaches_trials(ident, record, trial_ids):
                     ids.append(ident)
     gone = set(left_out_by_record(quest_root))
@@ -524,6 +609,10 @@ class ResultChecksMixin:
                                _reported.plain_note(mismatches), _reported.writer_note(mismatches),
                                keys=_reported.keys_to_leave_out(mismatches)))
         try:
+            found.extend(self._printed_value_findings(state, result_json))
+        except Exception as exc:  # noqa: BLE001 -- a check that cannot be made flags nothing
+            self._log.warning("[execute] could not compare the printed numbers with FI's record of the trials (%r)", exc)  # type: ignore[attr-defined]
+        try:
             found.extend(self._degenerate_findings(state, result_json, cells))
         except Exception as exc:  # noqa: BLE001 -- a check that cannot be made flags nothing
             self._log.warning("[execute] could not check the run's results for empty figures and constants (%r)", exc)  # type: ignore[attr-defined]
@@ -536,6 +625,32 @@ class ResultChecksMixin:
         except Exception as exc:  # noqa: BLE001 -- a check that cannot be made flags nothing
             self._log.warning("[execute] could not compare the figures drawn with the plan's (%r)", exc)  # type: ignore[attr-defined]
         return found
+
+    def _printed_value_findings(self, state: Any, result_json: Any) -> list[Found]:
+        """The numbers printed under a declared result's name that the trials of that setting cannot give
+        (:func:`core.reported_settings.printed_places`): sent back to the analysis. When the repairs do not settle it, FI's own
+        values take their place in the results, and the figures that draw them are taken out."""
+        try:
+            record = json.loads((self.quest_root / "raw" / "trials.json").read_text(encoding="utf-8"))  # type: ignore[attr-defined]
+        except (OSError, ValueError):
+            return []
+        protocol = self._protocol_block(state)  # type: ignore[attr-defined]
+        places = _reported.printed_places(record, protocol, result_json)
+        wrong = [q for q in places if q.verdict == _reported.WRONG]
+        if not wrong:
+            return []
+        figures = figures_of_printed(self.quest_root, places, protocol)  # type: ignore[attr-defined]
+        note = f"the analysis prints numbers the trials contradict ({_reported.value_note(wrong)})"
+        return [Found(VALUE_KIND, ANALYSIS, _reported.value_directive(wrong), note, _reported.value_writer_note(wrong, figures),
+                      figures=figures, recorded=_reported.replacements(places))]
+
+    def _with_recorded_values(self, result_json: Any, state: Any) -> Any:
+        """``result_json`` with FI's own values where the analysis script printed others (:func:`recorded_instead`)."""
+        replaced = recorded_instead(self.quest_root)  # type: ignore[attr-defined]
+        if not replaced:
+            return result_json
+        metrics = (self._protocol_block(state) or {}).get("metrics") or []  # type: ignore[attr-defined]
+        return _reported.with_recorded(result_json, replaced, [m["id"] for m in metrics if isinstance(m, dict) and m.get("id")])
 
     def _undrawn_figure_findings(self, state: Any) -> list[Found]:
         """The run saved figures, but not every one the plan names (an analysis that prints a figure's error and goes on ends
@@ -721,6 +836,10 @@ class ResultChecksMixin:
             protocol)
         quantities, kept = _degenerate.split_flat(found, protocol)
         self._result_kept = [_degenerate.kept_note(kept)] if kept else []
+        if checking := [_degenerate.kept_says(q) for q in kept if q.kind == "checking"]:
+            self._log.warning(  # type: ignore[attr-defined]
+                "[execute] %s: the plan keeps this only to check the study and never reports it, so no reported number is wrong "
+                "for it: the run is not sent back for it, and the paper is told not to use it as evidence", "; ".join(checking))
         if not (drawn or quantities):
             return []
         return [Found("degenerate_results", SIMULATION if quantities else ANALYSIS, _degenerate.directive(drawn, quantities),
@@ -768,12 +887,16 @@ class ResultChecksMixin:
 
     def _result_check_gave_up(self, state: Any, history: list[dict[str, Any]] | None = None) -> dict[str, Any] | None:
         """When the repair gives up (or writes no code) on a run this check sent back: the run's results are not lost
-        with it. The same code runs once more with this check's repairs counted as spent, so its results stand and what
+        with it. The finished run FI kept is put back (core/kept_run.py); with none kept the same code runs once more with
+        this check's repairs counted as spent. Either way its results stand and what
         is still wrong is left out and said (:meth:`_leave_out_results`), as when the repairs run out. A reading of the
         results never ends a quest with nothing to write up. ``None`` when the last run was not sent back by this check."""
         if not (state.get("exec_result") or {}).get("result_check_sent_back"):
             return None
         self._save_result_counter(state, REPAIRS)
+        ended = self._repairs_end_here(state, "no repair of what the results check found", history)  # type: ignore[attr-defined]
+        if ended is not None:
+            return ended
         self._log.warning(  # type: ignore[attr-defined]
             "[execute_reflect] no repair of what the results check found; the run is made once more and what is "
             "still wrong is left out of the results, as when its repairs run out")
@@ -785,16 +908,20 @@ class ResultChecksMixin:
             patch["exec_reflect_history"] = history  # the repair's own reason for giving up, kept
         return patch
 
-    async def _results_match_run(self, state: Any, result: Any, failed_script: str | None, split: bool) -> tuple[Any, str | None]:
+    async def _results_match_run(self, state: Any, result: Any, failed_script: str | None, split: bool, *,
+                                 finish_first: bool = False) -> tuple[Any, str | None]:
         """After a run that finished: send the results back like a failed run when they do not match what ran (at most
         :data:`REPAIRS` times, and while the quest has repairs left), else leave out what is still wrong and say so.
-        ``(the result to go on with, the script to repair)``."""
+        ``(the result to go on with, the script to repair)``. ``finish_first`` (the run step): a run that is sent back is
+        finished and kept first, to stand if the repaired run gives no results (core/kept_run.py), so its figures are still
+        there and ``_sent_back`` holds what :meth:`_leave_out_results` is to leave out of it."""
         from . import engine as _e
         from . import split_run as _split_run
 
         record_path = self.quest_root / "needs" / RECORD  # type: ignore[attr-defined]
         record_path.unlink(missing_ok=True)  # an earlier pass's record is not this run's
         self._analysis_sendback_body = ""  # the function of derive.py this run is sent back to, when FI wrote the analysis
+        self._sent_back: tuple[Any, ...] | None = None
         if not self._run_produced(result):  # type: ignore[attr-defined]
             return result, failed_script
         result_json = _e._extract_result_json(result.stdout or "")
@@ -806,8 +933,7 @@ class ResultChecksMixin:
         # A run that drew none of the planned figures still has its results: they stand, and the writer is told there is
         # no figure. Sent back like a failed run, a repair that gave up would have thrown the results away and stopped the
         # quest with nothing to write up (a false stop).
-        standing = [*self._code_reader_findings(result_json), *self._result_copy_findings(),
-                    *self._figure_gap_findings(set()), *self._no_figures_standing(state)]
+        standing = self._standing_findings(state, result_json, [])
         if not found and not standing:
             if self._result_kept:
                 self._write_kept(record_path)
@@ -819,11 +945,12 @@ class ResultChecksMixin:
                 and self._time_room_s() is not None):  # type: ignore[attr-defined]  # no deadline: nothing changes
             # The run just finished (not state["exec_result"], which may hold an earlier run): the repair, FI's checks after
             # it and the run again must fit in the time left, or the finished run is kept and not thrown away.
-            no_fit, need_s, left_s = self._repair_would_not_fit(float(result.duration_s))  # type: ignore[attr-defined]
+            no_fit, need_s, left_s = self._repair_would_not_fit(  # type: ignore[attr-defined]
+                float(result.duration_s), analysis_only=split and not any(f.fix == SIMULATION for f in found))
             if no_fit:
                 self._log.warning(  # type: ignore[attr-defined]
-                    "[execute] the run is kept as it is: a repair and a run again would take about %.0f s, and %.0f s are "
-                    "left; what the results check found is left out of the results and said", need_s, left_s)
+                    "[execute] the run is kept as it is: a repair, FI's checks and a run again would take about %.0f s, and "
+                    "%.0f s are left; what the results check found is left out of the results and said", need_s, left_s)
                 repair_left = False
         body = ""
         if found and split and not any(f.fix == SIMULATION for f in found) and self._analysis_on():  # type: ignore[attr-defined]
@@ -850,13 +977,20 @@ class ResultChecksMixin:
             kept = "\n".join(line for line in (result.stdout or "").splitlines() if not line.startswith("RESULT_JSON:"))
             why = "\n\n".join(f.directive for f in found[:2])
             result = _e.ExecutionResult(1, kept, (result.stderr or "") + "\n[FI] " + why, result.duration_s, result.timed_out)
-            self._clear_stale_figures()  # type: ignore[attr-defined]
+            if finish_first:
+                self._sent_back = ([*found, *self._standing_findings(state, result_json, found)], record_path, result_json)
+            else:
+                self._clear_stale_figures()  # type: ignore[attr-defined]
             return result, to_fix
-        if found:  # a figure that is taken out has no gap to report
-            standing = [*self._code_reader_findings(result_json), *self._result_copy_findings(),
-                        *self._figure_gap_findings({n for f in found for n in f.figures}), *self._no_figures_standing(state)]
+        if found:
+            standing = self._standing_findings(state, result_json, found)
         self._leave_out_results([*found, *standing], record_path, result_json)
         return result, failed_script
+
+    def _standing_findings(self, state: Any, result_json: Any, found: list[Found]) -> list[Found]:
+        """What is said of the run and never sent back (a figure of ``found`` is taken out, so it has no gap to report)."""
+        return [*self._code_reader_findings(result_json), *self._result_copy_findings(),
+                *self._figure_gap_findings({n for f in found for n in f.figures}), *self._no_figures_standing(state)]
 
     def _fis_body_of(self, found: list[Found]) -> str:
         """The function of derive.py FI's record of the run (data/results/derived.json) says made what ``found`` flags: a
@@ -877,10 +1011,12 @@ class ResultChecksMixin:
                     return body
         return ""
 
-    def _leave_out_results(self, found: list[Found], record_path: Path, result_json: Any = None) -> None:
+    def _leave_out_results(self, found: list[Found], record_path: Path, result_json: Any = None, *, quiet: bool = False) -> None:
         """What is still wrong after the repairs is left out of the results the paper may use: written to
-        ``needs/RESULT_CHECK.json`` (read for the writer's note and for the quantities the analysis no longer sees)."""
-        self._drop_figures(sorted({n for f in found for n in f.figures}), {n: f.note for f in found for n in f.figures})
+        ``needs/RESULT_CHECK.json`` (read for the writer's note and for the quantities the analysis no longer sees).
+        ``quiet``: of a run that is kept while a repair is tried, so nothing is said of the paper yet."""
+        self._drop_figures(sorted({n for f in found for n in f.figures}),
+                           {n: VALUE_FIGURE_WHY if f.kind == VALUE_KIND else f.note for f in found for n in f.figures})
         keys = sorted({k for f in found for k in f.keys})
         record = {"removed_quantities": keys, "removed_figures": sorted({n for f in found for n in f.figures}),
                   "removed_values": _values_left_out(result_json, set(keys), self._derived_record()),
@@ -889,13 +1025,16 @@ class ResultChecksMixin:
                              for f in found],
                   "note": "; ".join(f.note for f in found),
                   "say": "\n\n".join([*(f.say for f in found), *self._kept_say()])}
+        if recorded := [r for f in found for r in f.recorded]:
+            record[RECORDED] = recorded
         try:
             record_path.parent.mkdir(parents=True, exist_ok=True)
             record_path.write_text(json.dumps(record, indent=1), encoding="utf-8")
         except OSError as exc:
             self._log.warning("[execute] could not write needs/%s (%r)", RECORD, exc)  # type: ignore[attr-defined]
-        self._log.warning(  # type: ignore[attr-defined]
-            "[execute] %s. The paper is told and says so.", record["note"])
+        if not quiet:
+            self._log.warning(  # type: ignore[attr-defined]
+                "[execute] %s. The paper is told and says so.", record["note"])
 
     def _derived_record(self) -> dict[str, Any]:
         """FI's record of the last run of its analysis (``data/results/derived.json``), or ``{}``."""

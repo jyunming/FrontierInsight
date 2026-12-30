@@ -49,17 +49,17 @@ names and literals without the flow of the code, so a study's own function named
 has nothing to do with the result reads as a cap, and a cap written another way (a helper of the study's, a literal in
 both branches) is not seen. A value outside its declared range is still a violation.
 
-Why several values on a bound fail
-==================================
+Why several values on a bound are reported
+==========================================
 A computation that goes wrong often returns the trivial answer rather than a
 wild one: a root finder that settles on the solution at the starting state, a
 sentinel, a guard branch. That answer tends to be the edge of the legal range,
 where a range check passes it. A real quest's deterministic model reported a
-final size of 0.0 at two reproduction numbers and 1.0 at a third, every one
+share of 0.0 at two settings and 1.0 at a third, every one
 inside the declared [0, 1]. One value on a bound is ordinary. The same quantity
-exactly on one bound in ``AT_BOUND_MIN_SETTINGS`` or more settings is sent back
-for repair, zero bounds included, and the repair is told to change the code
-only if the computation is what put it there. Zeros are compared for every
+exactly on one bound in ``AT_BOUND_MIN_SETTINGS`` or more settings is reported
+beside the result, zero bounds included; it never sends the run back (a correct
+zero looks the same: see the next section). Zeros are compared for every
 kind here: a value of exactly 0 below a positive ``min`` is out of range.
 Which bounds carry this signal at all is decided two sections below.
 
@@ -67,44 +67,37 @@ Why a correct zero must not be sent back
 ========================================
 The rule above was right about trivial answers and wrong about correct ones,
 and every catch it made came with a false alarm that cost a repair round. Below
-the epidemic threshold nothing takes off: at R0 = 0.9 with N = 5000, zero of 300
-trajectories crossing a threshold is simply the answer. Runs were sent back to
+a critical point nothing happens: at a load of 0.9 of the critical one, zero of
+300 trials crossing a threshold is simply the answer. Runs were sent back to
 "fix" it — one lost its replicates, one returned ``null`` and crashed its own
 plot, one spent 77,702 tokens and a skipped replication pass — and a model told
 that a correct number is wrong will hide it rather than defend it.
 
-Three things separate a correct zero from a trivial one, and all three are
-decided from the results themselves:
+Where a quantity can honestly be 0, the plan says so (``may_equal_bound``, below):
+this module knows no parameter by name and no critical value of any model. Two
+things more are decided from the results themselves:
 
 *One setting is counted once.* A sweep reported under two groupings — once by
-R0 and once by N — lists the same cell twice, so a single zero looked like the
+load and once by N — lists the same cell twice, so a single zero looked like the
 two settings the rule needs. Settings are identified by the coordinates in
 their path rather than by the path string, so the same cell reached by a
 different route is one setting.
 
-*A zero below the critical point is expected.* Where a path names the
-reproduction number (or an enclosing object carries it as a field), a zero at
-R0 < 1 is what the theory predicts, not an anomaly. This applies to a zero
-bound only: a *one* below threshold is excused by nothing, and the run that
-reported a final size of 1.0 at R0 = 0.9 was genuinely wrong.
-
-*Zeros confined to one level of one coordinate are a regime, not a bug.* Where
-no name identifies the control parameter, the shape still does: if every zero
+*Zeros confined to one level of one coordinate are a regime, not a bug.* The
+shape of the sweep shows it, whatever the parameter is called: if every zero
 shares one coordinate value, the quantity is non-zero at the other levels, and
-the zeros are a minority of the sweep, that is a threshold effect. A quantity
+the zeros are a minority of the sweep, that is a threshold effect. The
+coordinates are the numeric keys of the path, or the numbers in the key FI asks
+a script to give a setting (``load=0.9,N=100``). A quantity
 that is zero at *every* setting gets no such excuse — that is the trivial
 answer this gate exists to catch, and ``numeric_oracle`` reports it too.
-
-What survives is reported together with the zeros that were recognised, so a
-repair is told what has already been accounted for instead of being asked to
-change it.
 
 Why a value on its bound is not outside it
 ==========================================
 ``1 - 1/3`` is 0.6666666666666667 and ``2/3`` is 0.6666666666666666. A design
-that declared ``max`` = 2/3 and a script that computed ``1 - 1/R0`` agreed
+that declared ``max`` = 2/3 and a script that computed ``1 - 1/load`` agreed
 about the answer and disagreed in the last bit, and an exact ``>`` called that
-a violation: "branching_probability = 0.666667 violates [0, 0.666667]", the
+a violation: "overload_share = 0.666667 violates [0, 0.666667]", the
 same number printed on both sides of the word. The repair believed it, emitted
 ``null`` for every boundary value with a flag reading
 ``"exact_theoretical_boundary"`` — it knew the values were right — and the
@@ -123,8 +116,8 @@ divides a quantity by itself, an empty count and a guard branch all produce —
 and of any constant the script itself writes down, which is where a bracket
 endpoint, a sentinel and a cap come from. It is not true of a bound the design
 derived for this experiment: the design above got its 2/3 from the very
-formula the run evaluates ("max(0, 1 - 1/R0) ranges from 0 to 2/3 for the
-specified R0 values"), and nothing returns 0.6666666666666667 by accident. A
+formula the run evaluates ("max(0, 1 - 1/load) ranges from 0 to 2/3 for the
+specified loads"), and nothing returns 0.6666666666666667 by accident. A
 result equal to such a bound is the design's own prediction, attained where the
 design said it would be, and is left alone — unless the quantity sits on that
 bound at *every* setting the assertion matched, which is a quantity that never
@@ -247,9 +240,6 @@ class Violation:
     kind: str = "out_of_range"
     # The result paths an ``at_bound`` violation covers.
     paths: tuple[str, ...] = ()
-    # Values on the same bound that were recognised as expected, as
-    # (path, reason), so a repair is not asked to change them.
-    explained: tuple[tuple[str, str], ...] = ()
 
     def disclosure(self) -> str:
         """One plain sentence for the paper, from FI's own record of the run (never the repair wording)."""
@@ -270,20 +260,11 @@ class Violation:
         why = f" ({self.assertion.reason})" if self.assertion.reason else ""
         if self.kind == "at_bound":
             shown = ", ".join(self.paths[:3]) + (", …" if len(self.paths) > 3 else "")
-            note = ""
-            if self.explained:
-                seen = ", ".join(
-                    f"{p} ({r})" for p, r in self.explained[:3]
-                ) + (", …" if len(self.explained) > 3 else "")
-                note = (
-                    f". {len(self.explained)} further value(s) on this bound are "
-                    f"expected and were not counted: {seen} — leave those as they are"
-                )
             return (
                 f"{self.path} equals its bound {self.value:g} in {len(self.paths)} "
                 f"settings ({shown}); {self.assertion.describe()}{why}. Several "
                 f"results exactly on a bound are what a computation returning a "
-                f"trivial answer looks like{note}"
+                f"trivial answer looks like"
             )
         if self.kind == "edge_everywhere":
             return f"{self.path} is on its bound in every setting; the result may carry no information"
@@ -1030,7 +1011,7 @@ class _PathIndex:
 
 
 # How many settings of one quantity must sit exactly on the same bound before
-# the run is sent back (see "Why several values on a bound fail" above). One is
+# the result says so (see "Why several values on a bound are reported" above). One is
 # ordinary: a probability of 0 at one working point is often the answer.
 AT_BOUND_MIN_SETTINGS = 2
 
@@ -1041,36 +1022,11 @@ AT_BOUND_MIN_SETTINGS = 2
 # solver to avoid returning a perfect residual.
 TOLERANCE_MAX = 1e-3
 
-# Below this the epidemic dies out, so a zero is the prediction rather than a
-# failure. The value is the critical point of the branching-process
-# approximation and is not tunable: R0 = 1 is where the behaviour changes.
-CRITICAL_R0 = 1.0
-
 # One path segment that is purely a number — a sweep coordinate rather than a
 # field name.
 _NUMERIC_SEG = re.compile(r"^-?\d+(?:\.\d+)?$")
-
-# The reproduction number written into a path: ``by_R0.0.9``, ``by_r0_0.9``,
-# ``by_R0_N.R0_0.9_N_100``, ``strata.R0=0.9,N=100``. Matched against the whole
-# path, because splitting on "." cannot tell the key "0.9" from the two keys
-# "0" and "9". A stratum label spells the coordinate with "=" and packs the
-# sweep into one key, which leaves no numeric segment for the positional rule
-# either — so without this spelling nothing at all identifies the control
-# parameter and three correct zeros below the threshold went back for repair.
-_R0_IN_PATH = re.compile(r"(?:^|[._\[])r_?0[._=]?(\d+(?:\.\d+)?)", re.IGNORECASE)
-
-# The same quantity carried as a field of an enclosing object, which is how a
-# result keyed by cell rather than by coordinate records it.
-_R0_FIELDS = ("R0", "r0", "R_0", "r_0", "reproduction_number",
-              "basic_reproduction_number")
-
-# A grouping key that LEADS with R0 introduces it as the first coordinate that
-# follows, even when the key is compound and the value is packed: ``by_R0_N``
-# then ``0.9_100`` means R0 = 0.9, N = 100. Without this the name and its value
-# sit two separators apart and neither the path match above nor the positional
-# rule can see the coordinate at all.
-_R0_GROUP_KEY = re.compile(r"^by[_-]?r_?0(?:[_-]|$)", re.IGNORECASE)
-_LEADING_NUMBER = re.compile(r"^(\d+(?:\.\d+)?)")
+# The key FI asks a script to give a setting (``load=0.9,N=100``): every coordinate of the setting in one segment.
+_LABEL_PAIR = re.compile(r"\s*[A-Za-z_]\w*\s*=\s*([^=]+?)\s*")
 
 
 _NA = object()  # a leaf that holds no finite number (a string, null, NaN, a flag)
@@ -1265,7 +1221,7 @@ def _walk_leaves(obj: Any) -> Any:
     Same values and same dotted paths as ``numeric_oracle.flatten_numbers``
     with ``keep_zero=True`` — a test pins that — but the tokens keep the
     key boundaries the dotted form loses. ``by_N.100.0.9`` is three keys
-    (N = 100, R0 = 0.9) and reading it back off the string cannot say so.
+    (N = 100, load = 0.9) and reading it back off the string cannot say so.
     """
     return LeafWalk(obj).leaves()
 
@@ -1282,12 +1238,17 @@ def _dotted(tokens: tuple[tuple[str, Any], ...]) -> str:
 
 def _coords(tokens: tuple[tuple[str, Any], ...]) -> list[str]:
     """The sweep coordinates of a leaf, in order: every numeric key and list
-    index on the way to it. The leaf's own name is not a coordinate."""
+    index on the way to it, and every number in a setting's own key
+    (``load=0.9,N=100``). The leaf's own name is not a coordinate."""
     out: list[str] = []
     for kind, val in tokens[:-1]:
         s = str(val)
         if kind == "i" or _NUMERIC_SEG.match(s):
             out.append(s)
+        elif "=" in s:
+            pairs = [_LABEL_PAIR.fullmatch(part) for part in s.split(",")]
+            if all(pairs):
+                out.extend(m.group(1) for m in pairs if _NUMERIC_SEG.match(m.group(1)))
     return out
 
 
@@ -1295,10 +1256,10 @@ def _setting_key(tokens: tuple[tuple[str, Any], ...]) -> frozenset:
     """Which cell of the sweep a leaf belongs to.
 
     Each field name is paired with the coordinate values that follow it, and
-    the pairs are unordered, so ``by_R0.0.9.by_N.5000`` and
-    ``by_N.5000.by_R0.0.9`` — the same cell reported under two groupings — are
+    the pairs are unordered, so ``by_load.0.9.by_N.5000`` and
+    ``by_N.5000.by_load.0.9`` — the same cell reported under two groupings — are
     one setting. Pairing rather than sorting the bare segments matters:
-    ``cells[1].takeoff_events.2.0`` and ``cells[2].takeoff_events.1.0`` hold
+    ``cells[1].overload_events.2.0`` and ``cells[2].overload_events.1.0`` hold
     the same segments and are different cells.
     """
     pairs: list[tuple[str, str]] = []
@@ -1315,44 +1276,6 @@ def _setting_key(tokens: tuple[tuple[str, Any], ...]) -> frozenset:
     if name is not None or vals:
         pairs.append((name or "", ".".join(vals)))
     return frozenset(pairs)
-
-
-def _r0_for(
-    tokens: tuple[tuple[str, Any], ...], dotted: str, root: Any,
-) -> float | None:
-    """The reproduction number governing this leaf, or None if nothing says.
-
-    Read from the path when it names R0, otherwise from the nearest enclosing
-    object that carries it as a field.
-    """
-    m = _R0_IN_PATH.search(dotted)
-    if m:
-        try:
-            return float(m.group(1))
-        except ValueError:
-            pass
-    keys = [str(v) for kind, v in tokens[:-1] if kind == "k"]
-    for name, nxt in zip(keys, keys[1:]):
-        if _R0_GROUP_KEY.match(name):
-            lead = _LEADING_NUMBER.match(nxt)
-            if lead:
-                try:
-                    return float(lead.group(1))
-                except ValueError:
-                    pass
-    node = root
-    found: float | None = None
-    for kind, val in tokens[:-1]:
-        try:
-            node = node[val] if kind == "i" else node[str(val)]
-        except (KeyError, IndexError, TypeError):
-            return found
-        if isinstance(node, dict):
-            for key in _R0_FIELDS:
-                v = node.get(key)
-                if isinstance(v, (int, float)) and not isinstance(v, bool):
-                    found = float(v)
-    return found
 
 
 def _confined_position(
@@ -1442,7 +1365,7 @@ def violations(
                 continue  # the design says this quantity can honestly sit on its bound, or its role is physical_bound
             if bound == 0 and a.path in zero_expected:
                 continue  # 0 is this quantity's answer: see "Why a count of failures may sit at 0"
-            v = _at_bound(a, bound, entries, matched, result_json, literals)
+            v = _at_bound(a, bound, entries, matched, literals)
             if v is not None:
                 out.append(v)
     return out
@@ -1453,7 +1376,6 @@ def _at_bound(
     bound: float,
     entries: list[tuple[tuple, str]],
     matched: list[tuple[tuple, str, float]],
-    root: Any,
     literals: set[float],
 ) -> Violation | None:
     """The ``at_bound`` signal for one quantity and one bound, after the values
@@ -1463,7 +1385,6 @@ def _at_bound(
     for tokens, path in entries:
         by_key.setdefault(_setting_key(tokens), (tokens, path))
     settings = list(by_key.values())
-    explained: list[tuple[str, str]] = []
     all_settings: set[frozenset] = {_setting_key(t) for t, _, _ in matched}
 
     # A bound the design derived for this experiment, reached at some of the
@@ -1473,35 +1394,17 @@ def _at_bound(
         return None
 
     if bound == 0:
-        minority = len(settings) * 2 < len(all_settings)
-
-        keep: list[tuple[tuple, str]] = []
-        for tokens, path in settings:
-            r0 = _r0_for(tokens, path, root)
-            if r0 is not None and r0 < CRITICAL_R0:
-                explained.append((path, f"R0 = {r0:g} is below the epidemic "
-                                        f"threshold, so 0 is expected"))
-            else:
-                keep.append((tokens, path))
-
-        # No name identified the control parameter, but the shape can: zeros
-        # confined to one level of one coordinate are a regime boundary.
-        if keep and minority:
-            flagged_keys = {_setting_key(t) for t, _ in keep}
+        # The shape of the sweep can say why: zeros confined to one level of one
+        # coordinate are a regime boundary.
+        if len(settings) * 2 < len(all_settings):
+            flagged_keys = {_setting_key(t) for t, _ in settings}
             pos = _confined_position(
-                [_coords(t) for t, _ in keep],
+                [_coords(t) for t, _ in settings],
                 [_coords(t) for t, _, v in matched
                  if v != 0.0 and _setting_key(t) not in flagged_keys],
             )
             if pos is not None:
-                for _, path in keep:
-                    explained.append(
-                        (path, f"every 0 sits at the same value of sweep "
-                               f"coordinate {pos + 1}, and the quantity is "
-                               f"non-zero at the other levels")
-                    )
-                keep = []
-        settings = keep
+                return None
 
     if len(settings) < AT_BOUND_MIN_SETTINGS:
         return None
@@ -1513,7 +1416,6 @@ def _at_bound(
     return Violation(
         a.path, bound, a, kind="at_bound",
         paths=tuple(p for _, p in settings),
-        explained=tuple(explained),
     )
 
 
