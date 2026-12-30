@@ -14,13 +14,15 @@ from tests.test_plot_style import _layout_records
 FIG = STATE["figures"][0]  # the one figure the shared fixture quest holds
 
 # Two panels side by side, each with a long legend of 8 entries set under it (constrained layout, log x axis of 3 values).
+# The font is the one matplotlib ships, so the picture is the same on every machine (a wider font squeezed nothing: the layout gave up).
 TWO_PANELS = (
     "import matplotlib.pyplot as plt\n"
+    "plt.rcParams['font.sans-serif'] = ['DejaVu Sans']\n"
     "def draw(name, loc, **kw):\n"
     "    fig, axes = plt.subplots(1, 2, figsize=(10.8, 4.8), layout='constrained')\n"
     "    for ax in axes:\n"
     "        for k in range(8):\n"
-    "            ax.plot([0.001, 0.01, 0.1], [k, k + 1, k + 2], label='Number of doses given to each unit, D = %d (at least)' % k)\n"
+    "            ax.plot([0.001, 0.01, 0.1], [k, k + 1, k + 2], label='Number of doses given to each, D = %d' % k)\n"
     "        ax.set_xscale('log'); ax.set_xlabel('dose level'); ax.set_title('form')\n"
     "        ax.legend(fontsize='x-small', loc=loc, **kw)\n"
     "    fig.savefig(name)\n"
