@@ -17,6 +17,8 @@ import pytest
 from core import cost_model, run_estimate
 from tests.test_cost_wiring import _engine
 
+pytestmark = pytest.mark.usefixtures("a_process_for_each_design")
+
 HELD, SLOW = 2.0, 30.0
 
 

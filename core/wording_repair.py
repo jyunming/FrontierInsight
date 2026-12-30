@@ -8,14 +8,20 @@ sentence from its own table of ids, and ``Engine._repair_named_wording`` asks on
 about to be delivered, for the same sentence written so that it reads right.
 
 A repaired sentence says what the sentence said. It keeps every number, every ``{{...}}`` key and every citation mark the
-sentence had and adds none (:func:`problem`); a reply that fails that leaves the sentence as it was. FI finds no
+sentence had and adds none, and each formula in it is one the sentence had (:func:`problem`); a reply that fails that
+leaves the sentence as it was. FI finds no
 garbled sentence by itself: the reviewer names it, and nothing here reads a sentence for faults.
+
+A formula is the exception, since whether it closes is no matter of reading: FI names a paragraph whose math does not
+close, and one LaTeX stops on, and only the signs that open and close a formula may differ in its repair, with what a
+pair of braces holds left as it was (:func:`formula_problem`).
 """
 
 from __future__ import annotations
 
 import json
 import re
+from collections import Counter
 from typing import Any
 
 from . import paper_patch
@@ -76,9 +82,9 @@ def passages_block(places: list[tuple[int, str, str, str]]) -> str:
     """The prompt's list: ``places`` are ``(id, the reviewer's words, the sentence, its paragraph)``. The sentence and its
     paragraph go in as JSON strings, so a backslash or a quote is already written as the reply needs it."""
     return "\n\n".join(
-        f"### {ident}\nThe review said: {fault or '(no reason given)'}\n"
-        f"The sentence: {json.dumps(sentence, ensure_ascii=False)}\n"
-        f"Its paragraph: {json.dumps(paragraph, ensure_ascii=False)}"
+        f"### {ident}\nWhat is wrong: {fault or '(no reason given)'}\n"
+        + (f"The sentence: {json.dumps(sentence, ensure_ascii=False)}\n" if sentence != paragraph else "")
+        + f"Its paragraph: {json.dumps(paragraph, ensure_ascii=False)}"
         for ident, fault, sentence, paragraph in places)
 
 
@@ -122,7 +128,8 @@ def problem(original: str, new: str) -> str:
     """``""`` when ``new`` may stand for the sentence ``original``, else why not, in plain words. The same sentence in
     better words: the same set of numbers, ``{{...}}`` keys and citation marks (a number said twice may be said once), the
     numbers in the same order with the same few words just before each (so a bound or a comparison is not dropped or turned
-    round), no mark of FI's, one paragraph of about the same length, and not the same words."""
+    round), no formula ``original`` does not hold (one may lose what was wrong at its ends), no mark of FI's, no formula left
+    open, one paragraph of about the same length, and not the same words."""
     if not new.strip():
         return "it is empty"
     if " ".join(new.split()) == " ".join(original.split()):
@@ -139,9 +146,98 @@ def problem(original: str, new: str) -> str:
         return "it does not keep the numbers the sentence had"
     if _stated(new) != _stated(original):
         return "it changes the words that say what a number is (a bound, a comparison)"
+    if not all(_holds(original, formula) for formula in _formulas(new)):
+        return "it changes a formula of the sentence"
     if len(new) > 2 * len(original) + 100:
         return "it is much longer than the sentence"
-    return ""
+    return _still_open(new)
+
+
+def _still_open(new: str) -> str:
+    from generation.paper import formula_left_open
+
+    return "a formula in it does not close" if formula_left_open(new) else ""
+
+
+def _formulas(text: str) -> list[str]:
+    from generation._pandoc import formulas_before_digits
+    from generation.paper import _split_math_segments
+
+    return [segment for segment, is_math in _split_math_segments(formulas_before_digits(text)) if is_math]
+
+
+#: One piece of a text: a sign that opens and closes a formula, a command, a brace, a number, a word or another sign.
+_PIECE_RE = re.compile(r"(?P<closing>\\[()\[\]$]|\$)|\\[A-Za-z]+|\\\S|\d+|[^\W\d_]+|\S")
+
+
+def _pieces(text: str) -> tuple[list[str], Counter[tuple[int, int]], int]:
+    """The commands, words, numbers and other signs of ``text``, each whole (``{1}{20}`` is not ``{12}{0}``, nor ``1 2``
+    ``12``) and without the signs that open and close a formula; the pieces each pair of braces holds, as ``(first, end)``
+    (an empty pair holds none); and how many braces have no partner."""
+    pieces: list[str] = []
+    held: Counter[tuple[int, int]] = Counter()
+    opened: list[int] = []
+    loose = 0
+    for m in _PIECE_RE.finditer(text):
+        if m.group() == "{":
+            opened.append(len(pieces))
+        elif m.group() == "}" and opened:
+            held[opened.pop(), len(pieces)] += 1
+        elif m.group() == "}":
+            loose += 1
+        elif not m.group("closing"):
+            pieces.append(m.group())
+    return pieces, Counter({pair: n for pair, n in held.items() if pair[0] < pair[1]}), loose + len(opened)
+
+
+def _holds(original: str, part: str, *, braces_stand: bool = True) -> bool:
+    """Whether ``part`` stands in ``original``, the signs that open and close a formula apart: the same pieces in a row, and
+    every pair of braces there holding what it held. ``braces_stand``: a pair is added only for a brace of ``original``
+    that has no partner."""
+    (whole, held, loose), (own, now, _) = _pieces(original), _pieces(part)
+    for at in range(len(whole) - len(own) + 1):
+        end = at + len(own)
+        if whole[at:end] != own:
+            continue
+        # a pair round all of it changes nothing in it
+        was = Counter({p: n for p, n in held.items() if p[0] < end and p[1] > at and not (p[0] <= at and end <= p[1])})
+        new = Counter({(a + at, b + at): n for (a, b), n in now.items() if b - a < len(own)})
+        if not was - new and (not braces_stand or sum((new - was).values()) <= loose):
+            return True
+    return False
+
+
+def formula_problem(original: str, new: str) -> str:
+    """``""`` when ``new`` is ``original`` with a formula closed: every word, number and other sign is the same, in the
+    same order, and what a pair of braces held it still holds. Braces are added only for one without a partner, or to a
+    text whose formulas all close (LaTeX stops on ``a^b^c``)."""
+    if " ".join(new.split()) == " ".join(original.split()):
+        return "it is the passage as it was"
+    if "\n\n" in new or _PLACEHOLDER_RE.findall(new) != _PLACEHOLDER_RE.findall(original) \
+            or len(_pieces(new)[0]) != len(_pieces(original)[0]) \
+            or not _holds(original, new, braces_stand=bool(_still_open(original))):
+        return "it changes more than the signs that open and close a formula"
+    return _still_open(new)
+
+
+def paragraphs(keyed: str, end: int) -> list[tuple[int, int]]:
+    """``(start, stop)`` of each paragraph of the writer's prose in ``keyed[:end]`` (one directly under its heading too)."""
+    return [m.span() for m in re.finditer(r"(?m)^(?!#{1,6} )[ \t]*\S(?:.|\n(?![ \t]*\n|#{1,6} ))*", keyed[:end])
+            if is_prose(m.group())]
+
+
+def _said_words(text: str) -> Counter[str]:
+    return Counter(re.findall(r"[A-Za-z]{3,}", re.sub(r"\\[A-Za-z]+|\{\{.*?\}\}", " ", text)))
+
+
+def paragraph_of(keyed: str, places: list[tuple[int, int]], latex: str) -> tuple[int, int] | None:
+    """The one of ``places`` whose words are those of the paragraph ``latex`` of the LaTeX source, or ``None`` when none
+    has nearly all of them (the paragraph is a caption, a table or another text of FI's)."""
+    words = _said_words(latex)
+    alike = [(2 * sum((words & own).values()) / ((sum(words.values()) + sum(own.values())) or 1), span)
+             for span in places for own in [_said_words(keyed[span[0]:span[1]])]]
+    best = max(alike, default=(0.0, None), key=lambda a: a[0])
+    return best[1] if best[0] >= 0.8 else None
 
 
 def parse_reply(reply: str, originals: dict[str, str] | None = None) -> dict[str, str]:

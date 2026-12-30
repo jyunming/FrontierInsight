@@ -388,12 +388,77 @@ def test_a_study_with_no_such_value_gets_no_extra_sheet_line(s2):
 
 def test_vs_words_the_direction_per_setting_from_the_interval(s5):
     five = pv.resolve("Ea_hat:sd @ sigma=each, n_points=5 | vs Ea_sd_theory", s5)
-    assert five.filled and five.text.startswith("above Ea_sd_theory at all 5 values of sigma")
-    assert "(1.20 to 1.26 times it)" in five.text
+    assert five.filled and five.text.startswith("above the Ea sd theory at all 5 values of sigma")
+    assert "(at n_points = 5; 1.20 to 1.26 times it)" in five.text
     forty = pv.resolve("Ea_hat:sd @ sigma=each, n_points=40 | vs Ea_sd_theory", s5)
     assert forty.filled and "above" not in forty.text  # the original wrong word cannot come out
-    assert forty.text.startswith("consistent with Ea_sd_theory (inside the measured 95% interval) at all 5 values of sigma")
-    assert "(0.914 to 0.927 times it)" in forty.text
+    assert forty.text.startswith("consistent with the Ea sd theory (inside the measured 95% interval) at all 5 values of sigma")
+    assert "0.914 to 0.927 times it)" in forty.text
+
+
+def _lamp(tmp_path, rows, labels=None, summary="A lamp's rated lifetime and what it reaches at each drive current."):
+    """Records of a made-up study: a lamp's lifetime (``life_h``) at each drive ``d`` with the maker's value ``rated_h``."""
+    cells = [{"cell": {"d": d}, "key": f"d={d}", "planned": len(v), "ok": len(v), "failed": 0,
+              "metrics": {"life_h": {"values": v}, "rated_h": {"values": [r] * len(v)}}} for d, v, r in rows]
+    protocol = {"metrics": [{"id": "life_h", "kind": "mean"}, {"id": "rated_h", "kind": "mean"}], "grid": {"d": [r[0] for r in rows]},
+                "model": {"summary": summary}, **({"labels": labels} if labels else {})}
+    return pv.from_cells(cells, protocol)
+
+
+SKEWED = [1.0] * 12 + [1.2] * 6 + [1.9, 2.6, 3.8]  # its t interval and its percentile bootstrap interval end apart
+
+
+def test_a_reference_at_the_edge_is_judged_by_the_one_interval_the_paper_prints(tmp_path):
+    """A reference inside the printed t interval and outside another interval of the same mean: the comparison, the printed
+    interval and what the analysis is given are one and the same interval, so no sentence can say both."""
+    from core import stats
+
+    lo, hi = stats.mean_interval(SKEWED)
+    edge = lo + 0.02 * (hi - lo)
+    rec = _lamp(tmp_path, [(1, SKEWED, edge), (2, SKEWED, lo - 0.01)], {"rated_h": "Rated lifetime (h)", "d": "Drive current (mA)"})
+    inside = pv.resolve("life_h @ d=1 | vs rated_h", rec).text
+    assert inside.startswith("consistent with the rated lifetime (inside the measured 95% interval)"), inside
+    assert pv.resolve("life_h @ d=2 | vs rated_h", rec).text.startswith("above the rated lifetime")
+    note = pv.analysis_intervals(rec)
+    assert f"- life_h at d = 1: {pv.sig(sum(SKEWED) / len(SKEWED), 5)} ({pv.sig(lo, 5)} to {pv.sig(hi, 5)})" in note, note
+    assert "the only intervals of these results" in note and "Student t interval" in note
+
+
+def test_the_method_of_the_intervals_is_read_from_the_printed_ones_never_from_the_plan(tmp_path):
+    rec = _lamp(tmp_path, [(1, SKEWED, 1.0)])
+    rec.protocol["ci_method"] = "Percentile bootstrap with 2000 resamples; Clopper-Pearson for shares."
+    said = pv.intervals_sentence(rec)
+    assert said == "Of the 95% intervals, that of a mean is a Student t interval over the trials that gave a value."
+    assert pv.intervals_sentence(None) == "" and pv.analysis_intervals(None) == ""
+    alone = _lamp(tmp_path, [(1, [2.0], 1.0)])  # one trial: no interval, so nothing is said of one
+    assert pv.intervals_sentence(alone) == "" and pv.analysis_intervals(alone) == ""
+
+
+def test_vs_names_what_it_compares_in_the_papers_words(tmp_path):
+    """The words of a comparison are part of a sentence of the paper: a label of the plan, or the words of a name that has
+    none, never an identifier of the code."""
+    labelled = _lamp(tmp_path, [(1, SKEWED, 9.0), (2, SKEWED, 9.0)], {"rated_h": "Rated lifetime (h)", "d": "Drive current (mA)"})
+    text = pv.resolve("life_h @ d=each | vs rated_h", labelled).text
+    assert text.startswith("below the rated lifetime at all 2 values of drive current"), text
+    bare = pv.resolve("life_h @ d=each | vs rated_h", _lamp(tmp_path, [(1, SKEWED, 9.0), (2, SKEWED, 9.0)])).text
+    assert bare.startswith("below the rated h at all 2 values of d") and "_" not in bare
+
+
+def test_a_name_keeps_its_capital_inside_a_sentence(tmp_path):
+    """The plan's own text tells a common word from a person's name: only the first is ever written small there."""
+    rec = _lamp(tmp_path, [(1, SKEWED, 9.0), (2, SKEWED, 9.0)], {"rated_h": "Weibull lifetime (h)", "d": "Drive current (mA)"},
+                "The drive current sets the lifetime, which the Weibull law gives.")
+    text = pv.resolve("life_h @ d=each | vs rated_h", rec).text
+    assert text.startswith("below the Weibull lifetime at all 2 values of drive current"), text
+    # an identifier of the code (``weibull``) is no word of the plan's text
+    rec.protocol["thresholds"] = {"weibull": 1.0, "kind": "weibull"}
+    rec._derived.clear()
+    assert "the Weibull lifetime" in pv.resolve("life_h @ d=each | vs rated_h", rec).text
+
+
+def test_the_writer_is_told_not_to_judge_an_interval_or_name_the_tool():
+    assert "whether an interval holds a reference value" in pv.WRITER_RULES
+    assert "never say that FI" in pv.WRITER_RULES
 
 
 def test_vs_counts_a_mixed_outcome(s5):
@@ -403,11 +468,11 @@ def test_vs_counts_a_mixed_outcome(s5):
 
 def test_vs_below_when_the_whole_interval_is_under_the_reference(s5):
     got = pv.resolve("Ea_hat @ sigma=each, n_points=40 | vs Ea_sd_theory", s5)  # mean Ea ~50 vs a reference far smaller
-    assert got.filled and got.text.startswith("above Ea_sd_theory at all 5")
+    assert got.filled and got.text.startswith("above the Ea sd theory at all 5")
     cells = [{"cell": {"h": h}, "key": f"h={h}", "planned": 4, "ok": 4, "failed": 0,
               "metrics": {"err": {"values": [1.0, 1.1, 0.9, 1.0]}, "want": {"values": [5.0] * 4}}} for h in (1, 2)]
     low = pv.resolve("err @ h=each | vs want", pv.from_cells(cells))
-    assert low.filled and low.text.startswith("below want at all 2 values of h")
+    assert low.filled and low.text.startswith("below the want at all 2 values of h")
 
 
 def test_vs_refuses_what_it_cannot_judge(s5):
@@ -425,7 +490,7 @@ def test_vs_refuses_what_it_cannot_judge(s5):
 def test_vs_names_one_setting_when_no_axis_is_marked_each(s5):
     one = pv.resolve("Ea_hat:sd @ sigma=0.1, n_points=40 | vs Ea_sd_theory", s5)
     assert one.filled, one.hit
-    assert one.text.startswith("consistent with Ea_sd_theory (inside the measured 95% interval) at that setting")
+    assert one.text.startswith("consistent with the Ea sd theory (inside the measured 95% interval) at sigma = 0.1, n_points = 40")
     assert " to " not in one.text.split("(")[-1]  # one setting: one ratio, not a range of ratios
     # the same setting taken from the "each" form gives the same verdict
     each = pv.resolve("Ea_hat:sd @ sigma=each, n_points=40 | vs Ea_sd_theory", s5)
@@ -433,7 +498,7 @@ def test_vs_names_one_setting_when_no_axis_is_marked_each(s5):
     cells = [{"cell": {"h": h}, "key": f"h={h}", "planned": 4, "ok": 4, "failed": 0,
               "metrics": {"err": {"values": [1.0, 1.1, 0.9, 1.0]}, "want": {"values": [5.0] * 4}}} for h in (1, 2)]
     low = pv.resolve("err @ h=2 | vs want", pv.from_cells(cells))
-    assert low.filled and low.text.startswith("below want at that setting")
+    assert low.filled and low.text.startswith("below the want at h = 2")
 
 
 def test_vs_takes_a_form_that_carries_its_interval_as_the_statistic_itself(s5):
@@ -442,7 +507,7 @@ def test_vs_takes_a_form_that_carries_its_interval_as_the_statistic_itself(s5):
         b = pv.resolve(f"Ea_hat:{plain} @ sigma=each, n_points=40 | vs Ea_sd_theory", s5)
         assert a.filled and a.text == b.text, (form, a.hit)
     one = pv.resolve("Ea_hat:sd_ci @ sigma=0.1, n_points=40 | vs Ea_sd_theory", s5)
-    assert one.filled and "at that setting" in one.text
+    assert one.filled and "at sigma = 0.1, n_points = 40" in one.text
     assert "has none" in pv.resolve("Ea_hat:se @ sigma=each, n_points=40 | vs Ea_true", s5).hit.reason
 
 
@@ -570,9 +635,8 @@ def test_a_quantity_the_results_check_left_out_is_not_offered_or_filled(tmp_path
     assert not got.filled and got.text == pv.NOT_RECORDED
     assert "FI left bh_fixed_rejections out of the results" in got.hit.reason and "3 at every setting" in got.hit.reason
     # positive: another quantity of the same record is still offered and filled
-    ok = pv.resolve("{{v:fdr:mean @ m=20, method=all}}", rec)
-    assert ok.filled and ok.text != pv.NOT_RECORDED
-    assert "{{v:fdr:mean_ci @ m=20, method=all}}" in pv.sheet(rec)
+    offered = [ln[2:].split(" -> ")[0] for ln in pv.sheet(rec).splitlines() if ln.startswith("- {{v:")]
+    assert any("@ m=20, method=bh}}" in key for key in offered) and all(pv.resolve(key, rec).filled for key in offered)
 
 
 def test_a_quantity_the_typed_number_check_left_out_is_not_filled_and_a_vs_operand_too(tmp_path):
@@ -664,7 +728,7 @@ def test_one_trial_per_setting_offers_the_mean_not_an_interval(tmp_path):
 
 def test_a_study_with_repeated_trials_is_offered_the_interval_as_before(tmp_path):  # the known positive
     rec = pv.records_of(_quest(tmp_path, _tiny_cells()), None)
-    assert ":mean_ci @ m=20, method=all}}" in pv.sheet(rec)
+    assert ":mean_ci @ m=20, method=bh}}" in pv.sheet(rec)
     assert "{{v:coverage:mean_ci @ noise=0.05, n=20}}" in pv.writer_block(rec)
     assert "one trial in each setting" not in pv.writer_block(rec)
 
@@ -1751,11 +1815,12 @@ def test_a_refused_mean_keeps_the_writers_instruction_and_a_fact_without_it():
 
 
 def _yield_cells() -> list[dict]:
-    """A neutral made-up study: yield_ratio over temperature and batch, three trials a setting."""
+    """A neutral made-up study: yield_ratio over temperature and batch, three trials a setting, the same from batch to batch
+    but for their spread."""
     out = []
     for t, base in ((300, 1.0), (350, 1.4)):
-        for b in ("a", "b"):
-            vals = [base + 0.01 * k + (0.05 if b == "b" else 0.0) for k in range(3)]
+        for b in (1, 2):
+            vals = [base + 0.01 * k + (0.005 if b == 2 else 0.0) for k in range(3)]
             out.append({"cell": {"temperature": t, "batch": b}, "key": f"temperature={t},batch={b}", "planned": 3,
                         "ok": 3, "failed": 0, "metrics": {"yield_ratio": {"values": vals}}})
     return out
@@ -2110,3 +2175,94 @@ def test_a_setting_with_no_number_is_not_read_as_zero_when_a_mean_is_judged() ->
     two = _onset({2: 1.7, 3: 2.4})
     two.drew = False
     assert "onset changes with size (from 1.700 to 2.400" in pv.resolve("onset @ mixer=M1, size=all, cutoff=all", two).hit.reason
+
+
+# --- a comparison reads right by itself, after a colon and inside a sentence --------------------------------------------
+
+
+def _pumps(labels=None, trials=(1.0, 1.1, 0.9, 1.0)):
+    """Records of a made-up study: a pump's flow at two speeds and two loads beside what a formula gives."""
+    cells = [{"cell": {"speed": s, "load": w}, "key": f"speed={s},load={w}", "planned": 4, "ok": 4, "failed": 0,
+              "metrics": {"flow": {"values": list(trials)}, "flow_eq_raw": {"values": [1.0 if s == 1 or w == "low" else 5.0] * 4}}}
+             for s in (1, 2, 3) for w in ("low", "high")]
+    return pv.from_cells(cells, {"labels": labels or {"flow": "Flow, all runs", "speed": "Pump speed $v$", "load": "Load"}})
+
+
+def _said(text, rec):
+    return pv.without_marks(pv.fill_values(text, rec)[0])
+
+
+def test_a_comparison_by_itself_is_a_sentence_that_names_what_where_and_against_what():
+    """Before: 'consistent with flow eq raw (inside the measured 95% interval) at all 3 values of pump speed $v$ (1.00 times
+    it)' stood as a paragraph, twice the same for two loads."""
+    rec = _pumps()
+    key = "{{v:flow @ speed=each, load=low | vs flow_eq_raw | as value of the flow equation}}"
+    alone = _said(f"Text.\n\n{key}\n\nMore.", rec).split("\n\n")[1]
+    assert alone == ("Flow, all runs, is consistent with the value of the flow equation (inside the measured 95% interval) at all 3 "
+                     "values of Pump speed $v$ (at load = low; 1.00 times it).")
+    assert _said(f"The two compare so: {key}. Next.", rec) == f"The two compare so: {alone} Next."
+    assert _said(f"The two compare so:\n\n{key}", _pumps({"flow": "flow"})).startswith("The two compare so:\n\nThe flow is consistent")
+    assert _said(f"At low load the flow is {key}. Next.", rec) == (
+        "At low load the flow is " + alone.partition(" is ")[2] + " Next.")
+    assert _said(f"At low load the flow is {key} Next.", rec).endswith("times it). Next.")
+    assert _said(f"- {key}", rec) == "- " + alone.partition(" is ")[2][:-1]
+    paper = pv.fill_values(f"{key}\n\nIt is: {key}.\n\nIt is {key} here.", rec)[0]
+    assert pv.verify_marks(paper, rec).repaired == [] and pv.keys_in(paper) == [key[4:-2]]
+
+
+def test_a_comparison_names_the_settings_that_came_out_otherwise():
+    mixed = _said("{{v:flow @ speed=each, load=high | vs flow_eq_raw}}", _pumps())
+    assert "at 1 of 3 values of Pump speed $v$, below it at pump speed $v$ = 2 and 3 (at load = high; " in mixed, mixed
+    one = _said("{{v:flow @ speed=2, load=high | vs flow_eq_raw}}", _pumps())
+    assert one == "Flow, all runs, is below the flow eq raw at pump speed $v$ = 2, load = high (0.200 times it)."
+
+
+def test_a_spread_is_named_as_one_and_the_verdict_does_not_hang_on_the_place():
+    rec = _pumps()
+    key = "v:flow:sd @ speed=each, load=low | vs flow_eq_raw"
+    assert _said("{{" + key + "}}", rec).startswith("The SD of Flow, all runs, is below the flow eq raw at all 3 values")
+    forms = [pv.resolve(key, rec, *how) for how in ((False,) * 3, (True, False, False), (False, False, True))]
+    assert len({tuple(f.numbers) for f in forms}) == 1 and all("below the flow eq raw" in f.text for f in forms)
+
+
+def test_the_writers_name_is_used_only_where_the_plan_gives_none_and_types_no_result():
+    named = _pumps({"flow_eq_raw": "Flow equation", "flow": "Flow"})
+    assert "the Flow equation" in _said("{{v:flow @ speed=1, load=low | vs flow_eq_raw | as a guess}}", named)
+    for words, why in (("value 0.98", "type a number (0.98)"), ("limit of 1e5", "type a number (1e5)"),
+                       ("limit of 1,000", "type a number (1,000)"), ("limit less 5 %", "type a number (5 %)"), ("", "in a few plain words"), ("x" * 90, "in a few plain words")):
+        got = pv.resolve(f"flow @ speed=1, load=low | vs flow_eq_raw | as {words}", _pumps())
+        assert not got.filled and why in got.hit.reason, words
+    assert "| as names a quantity" in pv.resolve("flow @ speed=1, load=low | as flow", _pumps()).hit.reason
+    assert "as pump law" not in _said("{{trend:flow_eq_raw over speed @ load=low | as pump law}}", _pumps())
+    assert _said("{{trend:flow_eq_raw over speed @ load=low | as pump law}}", _pumps()).startswith("The pump law shows no change")
+
+
+def test_the_writer_is_told_which_quantities_have_a_name():
+    block = pv.writer_block(_pumps())
+    assert "names the quantity as the plan does: flow (Flow, all runs). The plan gives the other quantities no name" in block
+    assert "no name a reader knows" not in pv.writer_block(_pumps({"flow": "Flow", "flow_eq_raw": "Flow equation"}))
+
+
+def test_a_difference_that_is_the_rounding_of_its_two_numbers_is_zero():
+    """Before: 1/3 | diff (1 - 1/1.5) read -5.551e-17."""
+    cells = [{"cell": {"h": h}, "key": f"h={h}", "metrics": {"a": {"values": [a]}, "b": {"values": [b]}}}
+             for h, a, b in ((1, 1 / 3, 1 - 1 / 1.5), (2, 3e-17, 1e-17))]
+    rec = pv.from_cells(cells)
+    assert pv.resolve("a @ h=1 | diff b", rec).text == "0"
+    assert pv.resolve("a @ h=2 | diff b", rec).text == "2.000e-17"
+    assert pv.resolve("a @ h=1 | rel_diff b", rec).text == "0"  # before: -1.110e-16
+    assert pv.resolve("a @ h=2 | rel_diff b", rec).text == "2.000"
+
+
+def test_two_quantities_that_differ_only_in_the_bracket_of_their_names_are_told_apart():
+    """A derived result's title counts among the plan's names, so its bracket and the label's are both kept."""
+    rec = _pumps()
+    rec.protocol = {"metrics": [{"id": "flow", "label": "Flow rate (measured)"}],
+                    "derived": [{"id": "flow_eq_raw", "label": "what the equation gives", "title": "Flow rate (theory)"}]}
+    said = _said("{{v:flow @ speed=each, load=low | vs flow_eq_raw}}", rec)
+    assert said.startswith("Flow rate (measured) is consistent with the Flow rate (theory) "), said
+
+
+def test_the_settings_that_came_out_otherwise_carry_their_unit():
+    rec = _pumps({"flow": "Flow", "speed": "Pump speed (mm/s)", "load": "Load"})
+    assert "below it at pump speed = 2 and 3 mm/s (at load = high; " in _said("{{v:flow @ speed=each, load=high | vs flow_eq_raw}}", rec)

@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 import subprocess
 import sys
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -191,3 +193,71 @@ async def test_the_step_record_names_the_step_that_wrote_a_result_file_again_wit
         assert ran.returncode == 0, ran.stderr
         watch.mark(step_writes.ANALYSIS)
     assert step_writes.read(root) == {"summary.json": "analysis"}
+
+
+def _with_inputs(tmp_path: Path) -> tuple[Path, list[Path]]:
+    root = _quest(tmp_path)
+    given = [root / "inputs" / f"source_{k}.txt" for k in range(4)]
+    given[0].parent.mkdir()
+    for path in given:
+        path.write_text(path.name, encoding="utf-8")
+    return root, given
+
+
+async def test_a_run_cancelled_while_its_files_come_back_never_removes_the_quests_own(tmp_path: Path, monkeypatch: Any) -> None:
+    """The time of a check ran out while its runs were being copied back: the copy was removed under the copying thread,
+    which took each file gone from the copy for one the code had removed, and removed it from the quest."""
+    from core import outside_run
+
+    root, given = _with_inputs(tmp_path)
+    walking, go_on, real = threading.Event(), threading.Event(), outside_run._files
+
+    def slow(folder: Path, *args: Any, **kwargs: Any) -> dict[str, Any]:
+        if threading.current_thread() is not threading.main_thread() and ran.is_set():
+            walking.set()
+            go_on.wait(5)
+        return real(folder, *args, **kwargs)
+
+    ran = threading.Event()
+
+    class Inner:
+        async def execute(self, cmd: Any, *, cwd: Any, timeout_s: int, env: Any = None) -> ExecutionResult:
+            ran.set()
+            return ExecutionResult(0, "", "", 0.0)
+
+    monkeypatch.setattr(outside_run, "_files", slow)
+    job = asyncio.ensure_future(OutsideExecutor(Inner(), root, base=tmp_path / "s").execute(
+        [sys.executable, "-c", "pass"], cwd=root, timeout_s=60))
+    await asyncio.to_thread(walking.wait, 10)
+    job.cancel()
+    await asyncio.sleep(0.5)  # the removal has begun (and, before the fix, is done)
+    go_on.set()
+    await asyncio.wait({job}, timeout=20)
+    await asyncio.sleep(0.5)
+    assert job.cancelled()
+    assert [p.is_file() for p in given] == [True] * 4
+    assert not list((tmp_path / "s").rglob("source_*.txt")), "the copy is removed all the same"
+
+
+def test_only_a_file_a_finished_run_really_removed_is_removed_from_the_quest(tmp_path: Path, monkeypatch: Any) -> None:
+    from core import outside_run
+
+    root, given = _with_inputs(tmp_path)
+    box = OutsideCopy(root, base=tmp_path / "s")
+    copy = box.make()
+    (copy / "inputs" / given[0].name).unlink()
+    box.bring_back(stopped=True)
+    assert given[0].is_file(), "a run stopped part way may have been about to write it again"
+    real = outside_run._sig
+
+    def unreadable(path: Path) -> Any:
+        if path.name == given[1].name:
+            raise OSError("no memory left")
+        return real(path)
+
+    monkeypatch.setattr(outside_run, "_sig", unreadable)
+    assert box.bring_back() == [f"inputs/{given[0].name}"]
+    assert [p.is_file() for p in given] == [False, True, True, True]
+    box.remove()
+    assert box.bring_back() == []
+    assert [p.is_file() for p in given] == [False, True, True, True]

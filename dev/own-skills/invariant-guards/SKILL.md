@@ -9,7 +9,7 @@ A run that finishes with no error is not evidence the physics is right. A wrong 
 ## Steps
 
 1. **List the invariants before coding.** For this system, write each quantity that must stay fixed or bounded: total mass or population, energy, momentum, probability summing to 1, positivity of a density, a symmetry. Mark each one:
-   - *exact*: the scheme conserves it by construction (a conservative finite-volume update, the total of a stochastic SIR). Drift should be near round-off.
+   - *exact*: the scheme conserves it by construction (a conservative finite-volume update, the total of a closed stochastic system). Drift should be near round-off.
    - *approximate*: the model conserves it but the scheme only to its order (energy under Euler or Runge-Kutta). Drift is truncation error and shrinks with the step.
 2. **Measure drift.** Every N steps compute `drift = abs(I(t) - I(0)) / scale`, where `scale` is a size of the quantity itself (the initial value, or for one that starts at zero such as net momentum, the sum of the absolute parts). Keep the largest drift over the whole run, not just the last step.
 3. **Set the tolerance from the scheme, and say why.** Exact: a few times machine epsilon times the number of steps. Approximate: run at step h and at h/2 and require the drift to fall by about 2^p for a method of order p, or take a constant measured on a coarse run times h^p. Write the reason next to the number. Never pick a tolerance because the run happens to pass.

@@ -1,4 +1,5 @@
-"""After FI's small run, FI asks whether one option of a setting is another with a sign turned round.
+"""After FI's small run, FI asks whether one option of a setting is another with a sign turned round, and whether a setting
+does anything at all.
 
 A study compares options of a setting whose values are labels (three forms of a term, two kinds of a rule). Two of them
 can be the same computation with the sign of another setting turned round; the study then runs both, reports a
@@ -20,12 +21,22 @@ more) and each pair of its labels, FI calls the study's own trial function throu
 A pair is one option when turning the sign makes B into A: at every setting where the turn changes B's numbers at all, and at
 least at two of them, every finite number then agrees with A's (relative 1e-9, or 1e-12 of the largest size that number has in
 the calls compared). A setting where the turn changes nothing says nothing (the simulation does not read it there). Two
-options that agree as they are say nothing either (a result may be saturated, or may not depend on the option at all). The
+options that agree as they are say nothing about a sign. The
 first variant that holds is the one said, the fewest settings negated first. What is said is the relation and the number of
 settings that showed it, since other settings were not tried.
 
+The same calls show a setting that does nothing (:func:`unused`), for a setting whose values are labels or yes/no. A code can read a
+setting and never use it (``kind = cell["kind"]`` and nothing after it), which no record of what the code asked for
+shows, and in a study with random draws every setting has its own seeds, so the results look different. FI calls each
+option with the same random numbers, :data:`SETTINGS` times and, where they all agree, :data:`CONFIRM` times and then
+:data:`TIMES` while the time lasts, each time at another of the study's own settings and with another seed. The settings are chosen so that they take every value of the others (a setting may
+matter under one method only, or for some draws only); a study of fewer settings gives them more seeds. The setting does
+nothing when every option gave the same numbers every time, and those numbers do change from one time to another. A
+setting of numbers is not asked: a threshold can be used by the code and still change a result once in many draws. For a setting the study compares, the simulation is sent back once to be repaired
+(``core/run_checks.py`` ``_unused_in_small_run``).
+
 The check has its own small time (a quarter of the small run's, at least :data:`MIN_S` seconds); a call it did not reach
-is recorded as not tried. It never stops the quest, never sends the code back and never raises. The result is kept in
+is recorded as not tried. It never stops the quest and never raises. The result is kept in
 ``.fi/small_run.json`` (``same_option``, keyed as that record is), so the same code is not called again. A pair is said in
 plan.md and run.log, and the analysis and the writer are given it with the instruction to say the relation, to count the
 two options as one, and to report a difference between them only as the effect of that sign (:func:`note`). Nothing here knows a field of science.
@@ -37,6 +48,7 @@ import asyncio
 import itertools
 import json
 import math
+import random
 import shutil
 import time
 from pathlib import Path
@@ -53,6 +65,11 @@ MIN_S = 20.0
 #: How many different settings are tried, and the fewest at which a pair can be said.
 SETTINGS = 5
 LEAST = 2
+#: How many times (settings and seeds) a setting that seems to do nothing is tried before it is said: at least, at most.
+CONFIRM = 20
+TIMES = 100
+#: A study of more settings than this is not asked whether a setting does nothing (its settings are not listed for it).
+MOST_LISTED = 20_000
 #: Negating every numeric setting together is tried only up to this many.
 ALL_AT_MOST = 3
 #: A numeric setting whose every value is a positive whole number of at least this is a size or a count: not negated.
@@ -149,6 +166,88 @@ def pair_is_one(a: list[dict[str, float] | None], b: list[dict[str, float] | Non
     return len(told) if len(told) >= LEAST and all(agree(x, z, sizes) for x, z in told) else 0
 
 
+def _name(cell: dict[str, Any]) -> str:
+    return json.dumps(cell, sort_keys=True, default=str)
+
+
+def _pairs(cell: dict[str, Any], axis: str) -> set[tuple[str, str]]:
+    return {(k, json.dumps(v, sort_keys=True, default=str)) for k, v in cell.items() if k != axis}
+
+
+def settings_that_compare(grid: Any, axis: str) -> list[tuple[dict[str, Any], list[Any]]]:
+    """Up to :data:`CONFIRM` of the study's own settings where ``axis`` takes two values or more, each with those values.
+    They come in the order that shows a new value of another
+    setting soonest."""
+    seen: dict[str, tuple[dict[str, Any], list[Any]]] = {}
+    listed = _trials.cells(grid, MOST_LISTED + 1)
+    for cell in listed if len(listed) <= MOST_LISTED else ():
+        if axis in cell:
+            values = seen.setdefault(_name({k: v for k, v in cell.items() if k != axis}), (cell, []))[1]
+            if cell[axis] not in values:
+                values.append(cell[axis])
+    left = [(cell, v, _pairs(cell, axis)) for cell, v in seen.values() if len(v) >= 2]
+    random.Random(0).shuffle(left)  # what follows once every value was shown: no pattern of the grid's own order
+    out: list[tuple[dict[str, Any], list[Any]]] = []
+    shown: set[tuple[str, str]] = set()
+    while left and len(out) < CONFIRM:
+        cell, values, pairs = left.pop(max(range(len(left)), key=lambda i: len(left[i][2] - shown)))
+        out.append((cell, values))
+        shown |= pairs
+    return out
+
+
+def does_nothing(settings: list[list[dict[str, float] | None]]) -> bool:
+    """Whether every option gave the same numbers each time (``settings``: for each, the numbers of its options) all of them
+    ran, :data:`LEAST` times at least, and those numbers are not the same every time (numbers that never change say
+    nothing)."""
+    ran = [calls for calls in settings if all(calls)]
+    sizes = _sizes([c for calls in ran for c in calls])
+    return (len(ran) >= LEAST and all(agree(calls[0], other, sizes) for calls in ran for other in calls[1:])  # type: ignore[arg-type]
+            and any(not agree(ran[0][0], calls[0], sizes) for calls in ran[1:]))  # type: ignore[arg-type]
+
+
+def kind_axes(grid: Any) -> list[str]:
+    """The settings of the grid whose values are all labels or yes/no, two or more different."""
+    return [str(name) for name, values in (grid or {}).items()
+            if isinstance(values, (list, tuple)) and all(isinstance(v, (str, bool)) for v in values) and len(set(values)) >= 2]
+
+
+async def unused(calls: "_Calls", grid: Any, deterministic: bool) -> list[dict[str, Any]]:
+    """The settings of the grid that change no result (see the module docstring): for each, its ``setting``, the ``values``
+    tried, how many settings (``at``) and how many times (``times``) they were tried. A call that failed or that the time did
+    not reach is no evidence, and a value that was never tried, of this setting or another, leaves the question open."""
+    plan = {axis: found for axis in kind_axes(grid) if (found := settings_that_compare(grid, axis))}
+
+    def time_(axis: str, i: int) -> list[tuple[Any, dict[str, Any]]]:
+        """The calls of the ``i``-th time: their keys and cells, one per option."""
+        cell, values = plan[axis][i % len(plan[axis])]
+        cells = [{**cell, axis: v} for v in values]
+        return [((0 if deterministic else i, _name(c)), c) for c in cells]
+
+    def ran(axis: str, times: int) -> list[list[dict[str, float] | None]]:
+        return [[calls.results.get(k) for k, _c in time_(axis, i)] for i in range(times)]
+
+    def wanted(axes: list[str], times: int) -> dict[Any, dict[str, Any]]:
+        return {k: c for axis in axes for i in range(times) for k, c in time_(axis, i)}
+
+    suspects = list(plan)
+    for times in (SETTINGS, CONFIRM, TIMES):
+        await calls.batch(wanted(suspects, times), seed=lambda key: key[0])
+        suspects = [a for a in suspects if does_nothing(ran(a, times))]
+    out = []
+    for axis in suspects:
+        got = ran(axis, TIMES)
+        done = [c for i, one in enumerate(got) if all(one) for _k, c in time_(axis, i)]
+        tried = [v for v in grid[axis] if any(c[axis] == v for c in done)]
+        shown = {p for c in done for p in _pairs(c, "")}
+        asked = {p for cell, values in plan[axis] for v in values for p in _pairs({**cell, axis: v}, "")}
+        times = sum(1 for one in got if all(one))
+        if asked <= shown and times >= (min(CONFIRM, len(plan[axis])) if deterministic else CONFIRM):
+            out.append({"setting": axis, "values": tried, "times": times,
+                        "at": len({_name({k: v for k, v in c.items() if k != axis}) for c in done})})
+    return out
+
+
 def _distinct(settings: list[dict[str, Any]], axis: str, names: list[str]) -> list[dict[str, Any]]:
     """Up to :data:`SETTINGS` settings that differ in something other than the compared setting and where one of ``names``
     has a sign to turn (the cheapest first when :func:`check` was given what each cost)."""
@@ -200,9 +299,10 @@ class _Calls:
         return await self.executor.execute([str(self.python), harness.as_posix(), unit["spec"], unit["out"]],
                                            cwd=self.root, timeout_s=max(1, int(left)), env=self.env)
 
-    async def batch(self, wanted: dict[Any, dict[str, Any]]) -> None:
+    async def batch(self, wanted: dict[Any, dict[str, Any]], seed: Any = None) -> None:
         """Every call in ``wanted`` (key -> cell) not made yet, within the time: what is still running at the end is
-        cancelled and its process tree stopped, as the small run does."""
+        cancelled and its process tree stopped, as the small run does. ``seed``: the seed of a call from its key (one
+        seed for all without it)."""
         todo = {k: c for k, c in wanted.items() if k not in self.results}
         if not todo or self.left() <= 0:
             self.skipped += len(todo)
@@ -211,7 +311,8 @@ class _Calls:
         for key, cell in todo.items():
             self._index += 1
             # paired: trial 0 of every cell gets the same seed (the same random numbers), whatever the cell
-            task = _trials._plan(self.root, self.module, {}, runs_per_setting=1, base_seed=0, deterministic=self.deterministic,
+            task = _trials._plan(self.root, self.module, {}, runs_per_setting=1, base_seed=seed(key) if seed else 0,
+                                 deterministic=self.deterministic,
                                  folder=self.folder, out_name="call{index}.out.jsonl", paired=True,
                                  thresholds=self.thresholds, in_each_run=self.inside, cell_list=[cell],
                                  offset=self._index)[0]
@@ -252,12 +353,11 @@ async def check(executor: Any, python: Any, quest_root: Path, module: str, grid:
                 at_once: int = 1,
                 budget_s: float = MIN_S, log: Any = None, clock: Any = time.monotonic) -> dict[str, Any]:
     """The check on ``grid`` (see the module docstring): ``{"pairs": [...], "calls": n, "not_tried": n, "seconds": s,
-    "settings": n}``. Each pair: ``setting``, ``a``, ``b``, ``negated`` (names), ``at`` (settings it held at)."""
+    "settings": n, "alike": [...]}``. Each pair: ``setting``, ``a``, ``b``, ``negated`` (names), ``at`` (settings it held at);
+    ``alike``: the settings that change no result (:func:`unused`)."""
     began = clock()
     axes = label_axes(grid)
-    out: dict[str, Any] = {"pairs": [], "calls": 0, "not_tried": 0, "seconds": 0.0, "settings": 0}
-    if not axes:
-        return out
+    out: dict[str, Any] = {"pairs": [], "calls": 0, "not_tried": 0, "seconds": 0.0, "settings": 0, "alike": []}
     quest_root = Path(quest_root)
     shutil.rmtree(quest_root / FOLDER, ignore_errors=True)
     (quest_root / FOLDER).mkdir(parents=True, exist_ok=True)
@@ -280,9 +380,12 @@ async def check(executor: Any, python: Any, quest_root: Path, module: str, grid:
         if len(cells) >= LEAST and vs:
             plan[axis] = (cells, vs)
     out["settings"] = max((len(c) for c, _v in plan.values()), default=0)
-    # First every option as it is, in half the time (the cheapest setting of every compared setting first); then, with the
-    # sign turned, only the options that were apart as they are at two settings or more.
+    # Whether each setting does anything comes first: a study of a setting that does nothing is worth nothing.
     calls.deadline = began + float(budget_s) / 2
+    out["alike"] = await unused(calls, grid, deterministic)
+    # Then every option as it is, in half the time left (the cheapest setting of every compared setting first); then, with the
+    # sign turned, only the options that were apart as they are at two settings or more.
+    calls.deadline = calls.clock() + max(0.0, began + float(budget_s) - calls.clock()) / 2
     await calls.batch({(axis, label, s, ()): {**cells[s], axis: label} for s in range(SETTINGS)
                        for axis, (cells, _vs) in plan.items() if s < len(cells) for label in axes[axis]})
     calls.deadline = began + float(budget_s)
@@ -315,8 +418,8 @@ async def check(executor: Any, python: Any, quest_root: Path, module: str, grid:
     out.update(calls=calls.made, not_tried=calls.skipped, seconds=round(clock() - began, 2))
     if log is not None:
         log.info("[execute] FI called the study's function at the options of one setting: %d call(s) in %.1f s, %d not "
-                 "tried (no time), %d pair(s) found as one option", calls.made, out["seconds"], calls.skipped,
-                 len(out["pairs"]))
+                 "tried (no time), %d pair(s) found as one option, %d setting(s) that change nothing", calls.made, out["seconds"],
+                 calls.skipped, len(out["pairs"]), len(out["alike"]))
     return out
 
 
@@ -379,7 +482,7 @@ async def disclose(engine: Any, state: Any, py: Any, exec_env: Any, small_record
         if _optimise.block_of(protocol) is not None or _optim.has_block(state.get("design")):
             return  # a search for the best design: its options are the design's own
         grid = _search.study_grid(protocol) if isinstance(protocol.get("grid"), dict) else {}
-        if not label_axes(grid):
+        if not grid:
             return
         key = str(small_record["key"])
         kept = small_record.get("same_option")

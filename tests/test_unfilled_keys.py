@@ -59,7 +59,7 @@ def test_the_key_the_writer_placed_is_filled_from_the_plan_reference() -> None:
     rec = pv.from_cells(_cells(), _protocol())
     got = pv.resolve("fdr_bh:mean @ m=each, pi1=0.2 | vs ref", rec)
     assert got.filled, got.hit and got.hit.reason
-    assert got.text.startswith("consistent with the plan's reference")
+    assert got.text.startswith("consistent with the reference value")
     assert pv.resolve("fdr_bh:ref @ m=20, pi1=0.05", rec).text == "0.04750"
 
 

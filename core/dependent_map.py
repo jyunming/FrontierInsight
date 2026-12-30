@@ -40,6 +40,7 @@ ANSWERS = ("result", "setting", "derived", "not_reported")
 #: The answers for an uncertainty the plan names.
 UNCERTAINTY_ANSWERS = ("derived", "not_reported")
 KEY = "dependent_map"
+_UNCERTAINTY = "the uncertainty of `"
 _CODE_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
 
@@ -163,12 +164,13 @@ def check_uncertainties(value: Any, design: Any, taken: dict[str, str] | None = 
 
 def uncertainty_entry(rid: str, row: dict[str, Any]) -> str:
     """The text an uncertainty is stored and disclosed under."""
-    return f"the uncertainty of `{rid}` ({' '.join(str(row.get('what') or '').split())[:160]})"
+    return f"{_UNCERTAINTY}{rid}` ({' '.join(str(row.get('what') or '').split())[:160]})"
 
 
 def _new_derived(row: dict[str, Any]) -> dict[str, Any]:
     return {"id": str(row["id"]).strip(), "inputs": list(dict.fromkeys(str(i) for i in row["inputs"])), "role": "result",
-            "label": " ".join(str(row.get("what") or "").split())[:300], "asked": True}
+            "label": " ".join(str(row.get("what") or "").split())[:300], "asked": True,
+            **_contract.title_of(str(row["id"]).strip(), row)}
 
 
 def apply(protocol: dict[str, Any], value: dict[str, Any], entries: dict[str, str],
@@ -202,6 +204,11 @@ def rows_of(protocol: Any) -> dict[str, dict[str, Any]]:
     raw = protocol.get(KEY) if isinstance(protocol, dict) else None
     return ({str(k): v for k, v in raw.items() if isinstance(v, dict) and v.get("answer") in ANSWERS}
             if isinstance(raw, dict) else {})
+
+
+def uncertainties(protocol: Any) -> set[str]:
+    """The ids of the results the plan declares as the uncertainty of another one (:func:`uncertainty_entry`)."""
+    return {str(i) for entry, row in rows_of(protocol).items() if entry.startswith(_UNCERTAINTY) for i in row.get("by") or []}
 
 
 def sentence(entry: str, row: dict[str, Any]) -> str:

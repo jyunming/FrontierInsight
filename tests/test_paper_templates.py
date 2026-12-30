@@ -205,6 +205,12 @@ def test_template_can_make_its_text_area_taller(fmt: str) -> None:
     assert r"\addtolength{\footskip}{-$fi-extra-lines$\baselineskip}" in txt
 
 
+def _with_shared(fmt: str) -> str:
+    """A template's text with the shared file it loads (the neutral ones') in its place."""
+    shared = (TEMPLATE_DIR / "_shared" / "fi_shared.sty").read_text(encoding="utf-8")
+    return (TEMPLATE_DIR / fmt / "template.tex").read_text(encoding="utf-8").replace(r"\usepackage{fi_shared}", shared)
+
+
 def _room_put_back(txt: str) -> str:
     """The lines of a template that put the room of the page back after a table."""
     start = txt.index(r"\let\FI@endlongtable")
@@ -215,7 +221,7 @@ def _room_put_back(txt: str) -> str:
 def test_a_table_leaves_the_page_the_room_it_has(fmt: str) -> None:
     r"""longtable starts with ``\global\@colroom\@colht``: below a figure at the top of a page the text after the table
     then had a whole page to fill and ran over the page number."""
-    txt = (TEMPLATE_DIR / fmt / "template.tex").read_text(encoding="utf-8")
+    txt = _with_shared(fmt)
     assert r"\global\@colroom=\vsize" in _room_put_back(txt)
     assert txt.index(r"\usepackage{longtable}") < txt.index(r"\let\FI@endlongtable")
 
@@ -230,7 +236,7 @@ def test_the_room_of_a_page_below_a_figure_survives_a_table(tmp_path: Path) -> N
     engine = find_pdf_engine(REPO_ROOT)
     if engine is None or shutil.which("pdflatex") is None:
         pytest.skip("needs a LaTeX engine")
-    put_back = _room_put_back((TEMPLATE_DIR / "article" / "template.tex").read_text(encoding="utf-8"))
+    put_back = _room_put_back(_with_shared("article"))
     said = {}
     for name, snippet in (("plain", ""), ("ours", put_back)):
         (tmp_path / f"{name}.tex").write_text("\n".join([

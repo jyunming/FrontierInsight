@@ -136,6 +136,72 @@ def _plan_widths(table: list[list[str]], usable: float) -> list[int]:
     return [max(3, round(100 * s / total)) for s in share]
 
 
+def _size_and_line(rows: list[list[str]], *, two_column: bool, smaller: bool = False) -> tuple[str, float]:
+    """The size a table is set in, the first at which its longest words fit side by side, and how many characters its
+    cells hold on one line at that size."""
+    count = len(rows[0])
+    words = [max([len(w) for r in rows for w in _shown(r[c]).split()] or [1]) for c in range(count)]
+    line = _COLUMN_CHARS[two_column] - _CELL_PAD_CHARS * count
+    size, scale = "", 1.0
+    for name, factor in _SMALLER[1 if smaller else 0:]:
+        size, scale = name, factor
+        if sum(words) * _WORD_ROOM <= line * factor:
+            break
+    return size, line * scale
+
+
+# How many lines of body text a page of the paper holds, and how high a line of a table is beside one, by its size
+# (measured on printed papers).
+PAGE_LINES = 51
+_LINE_HEIGHT = {"": 0.92, r"\footnotesize": 0.78, r"\scriptsize": 0.7}
+_COMMENT = re.compile(r"<!--.*?-->", re.S)
+_ANY_CAPTION_RE = re.compile(r"^\s*\*\*Table\b")
+
+
+def _wrapped(text: str, width: float) -> int:
+    """The lines ``text`` takes in a column ``width`` characters wide."""
+    lines, used = 1, 0
+    for word in text.split():
+        if used and used + 1 + len(word) > width:
+            lines, used = lines + 1, len(word)
+        else:
+            used += len(word) + (1 if used else 0)
+    return lines
+
+
+def printed_lines(markdown: str) -> float:
+    """About how much of a page the tables of ``markdown`` take, in lines of body text (:data:`PAGE_LINES` a page), their
+    captions included and the other text not: a cell whose text does not fit its column makes its row higher, as in the
+    PDF (:func:`fit_tables_to_column`)."""
+    lines = _COMMENT.sub("", markdown).split("\n")
+    total = 0.0
+    fence = None
+    i = 0
+    while i < len(lines):
+        if m := _FENCE_RE.match(lines[i]):
+            fence = None if fence == m.group(1) else (fence or m.group(1))
+        elif fence is None and _ANY_CAPTION_RE.match(lines[i]):
+            total += _wrapped(_shown(lines[i]), _COLUMN_CHARS[False])
+        elif fence is None and _ROW_RE.match(lines[i]) and i + 1 < len(lines) and _RULE_RE.match(lines[i + 1]):
+            end = i + 2
+            while end < len(lines) and _ROW_RE.match(lines[end]):
+                end += 1
+            count = len(_cells(lines[i + 1]))
+            rows = [(_cells(r) + [""] * count)[:count] for k, r in enumerate(lines[i:end]) if k != 1]
+            size, usable = _size_and_line(rows, two_column=False)
+            if sum(max(len(_shown(r[c])) for r in rows) for c in range(count)) <= usable:
+                high = float(len(rows))
+            else:
+                dashes = _plan_widths(rows, usable)
+                room = [usable * d / sum(dashes) for d in dashes]
+                high = float(sum(max(_wrapped(_shown(r[c]), room[c]) for c in range(count)) for r in rows))
+            total += high * _LINE_HEIGHT[size] + 1.5  # the rules and the space above and below
+            i = end
+            continue
+        i += 1
+    return total
+
+
 def fit_tables_to_column(markdown: str, *, two_column: bool, smaller: bool = False) -> str:
     """``markdown`` with each pipe table that is wider than its column (or that pandoc would wrap with equal columns)
     given column widths in proportion to its text, so its cells wrap inside the column instead of running over the
@@ -170,20 +236,12 @@ def fit_tables_to_column(markdown: str, *, two_column: bool, smaller: bool = Fal
             i = end
             continue
         widest = [max(len(_shown(r[c])) for r in rows) for c in range(count)]
-        words = [max([len(w) for r in rows for w in _shown(r[c]).split()] or [1]) for c in range(count)]
-        chars = _COLUMN_CHARS[two_column]
-        too_wide = sum(widest) > chars - _CELL_PAD_CHARS * count
+        too_wide = sum(widest) > _COLUMN_CHARS[two_column] - _CELL_PAD_CHARS * count
         if not smaller and not too_wide and max(len(r) for r in block) <= _PANDOC_COLUMNS:
             out.extend(block)
             i = end
             continue
-        size = ""
-        scale = 1.0
-        for name, factor in _SMALLER[1 if smaller else 0:]:
-            size, scale = name, factor
-            if sum(words) * _WORD_ROOM <= (chars - _CELL_PAD_CHARS * count) * factor:
-                break
-        usable = (chars - _CELL_PAD_CHARS * count) * scale
+        size, usable = _size_and_line(rows, two_column=two_column, smaller=smaller)
         dashes = _plan_widths(rows, usable)
         marks = []
         for cell, d in zip(rule, dashes):

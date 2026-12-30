@@ -105,11 +105,18 @@ class GateResult:
     #: When FI writes the analysis (core/analysis_frame.py): the function of derive.py FI's record of the run names as the
     #: one that failed, was refused or is still FI's stub (``""``: none, or a statement of derive.py outside its functions).
     body: str = ""
+    #: The study's own analysis: which results it asked the record for and which the record holds (core/record_reads.py).
+    reads: dict[str, Any] = field(default_factory=dict)
+    #: The study's own analysis: each number it printed for a declared result that the trials of its small copy contradict
+    #: (core/reported_settings.py ``contradicted``), with both numbers.
+    contradicted: list[str] = field(default_factory=list)
 
     def record(self) -> dict[str, Any]:
         return {"ok": self.ok, "stage": self.stage, "kind": self.kind, "where": self.where, "detail": self.detail,
                 "exception": self.exception, "unfilled": self.unfilled, "late": self.late, "seconds": self.seconds,
-                "left_out": self.left_out, **({"body": self.body} if self.body else {})}
+                "left_out": self.left_out, **({"body": self.body} if self.body else {}),
+                **({"reads": self.reads} if self.reads else {}),
+                **({"contradicted": self.contradicted} if self.contradicted else {})}
 
     def says(self) -> str:
         if self.ok:
@@ -505,6 +512,21 @@ async def analysis_gate(quest_root: Path | str, code_dir: Path | str, protocol: 
     return got
 
 
+def _contradicted(scratch: Path, stdout: str, protocol: dict[str, Any] | None, search: bool | None) -> list[str]:
+    """What the analysis printed in ``scratch`` for a declared result that the trials there contradict, one sentence each. A
+    check that cannot be made says nothing."""
+    from . import engine as _e
+    from . import reported_settings as _reported
+
+    if search:  # the analysis reads the search's evaluations, not this record
+        return []
+    try:
+        record = json.loads((scratch / "raw" / "trials.json").read_text(encoding="utf-8"))
+        return [q.says() for q in _reported.shown_first(_reported.contradicted(record, protocol, _e._extract_result_json(stdout or "")))]
+    except Exception:  # noqa: BLE001 -- a check that cannot be made flags nothing
+        return []
+
+
 async def _run_gate(quest_root: Path, code_dir: Path, protocol: dict[str, Any] | None, python: str, trials: int,
                     timeout_s: int, search: bool | None, work_dir: Path | str | None, keep: bool,
                     seconds: dict[str, float], raw_dir: Path | str | None = None,
@@ -538,8 +560,13 @@ async def _run_gate(quest_root: Path, code_dir: Path, protocol: dict[str, Any] |
             env["FI_OPTIMISATION"] = "raw/optimisation_ledger.jsonl"
             env["FI_BEST_DESIGN"] = "results/best_design.json"
         seconds["prepare"] = round(time.monotonic() - began, 2)
+        from . import analysis_frame as _analysis
+        from . import record_reads as _reads
         from .execution import VenvExecutor
 
+        fis = _analysis.is_fis_file(scratch / "code" / _analysis.EXPERIMENT_FILE)
+        if not fis:
+            _reads.watch(scratch, env)
         executor = VenvExecutor()  # a plain one: no before_run, so nothing is committed to the quest's code history
         began = time.monotonic()
         run = await executor.execute([python, "code/experiment.py"], cwd=scratch, timeout_s=timeout_s, env=env)
@@ -548,9 +575,7 @@ async def _run_gate(quest_root: Path, code_dir: Path, protocol: dict[str, Any] |
             return GateResult(False, "derive", TIME, "", f"the analysis was still running after {timeout_s} s",
                               seconds=seconds)
         err = getattr(run, "stderr", "") or ""
-        from . import analysis_frame as _analysis
-
-        if _analysis.is_fis_file(scratch / "code" / _analysis.EXPERIMENT_FILE):
+        if fis:
             # The analysis is FI's: its own record of the run says which function of the study's failed (FI's lines never do).
             return await asyncio.to_thread(_fis_analysis_result, scratch, run, protocol, seconds, left_out)
         where = _trials.last_frame(err, scratch)
@@ -567,17 +592,18 @@ async def _run_gate(quest_root: Path, code_dir: Path, protocol: dict[str, Any] |
         if "RESULT_JSON:" not in (run.stdout or ""):
             return GateResult(False, "derive", FAULT, where, "the analysis ended without its RESULT_JSON line",
                               seconds=seconds)
+        contradicted = await asyncio.to_thread(_contradicted, scratch, run.stdout, protocol, search)
         began = time.monotonic()
         if _draws(code_dir) and not any(f.is_file() for f in (scratch / "figures").rglob("*")):
             return GateResult(False, "figures", SMALL_DATA, "", "the code draws figures and none was written",
-                              seconds=seconds)
+                              seconds=seconds, reads=_reads.read(scratch, run.stdout), contradicted=contradicted)
         unfilled = await asyncio.to_thread(_unfilled_headlines, scratch, protocol)
         seconds["facts"] = round(time.monotonic() - began, 2)
         if unfilled:
             return GateResult(False, "facts", SMALL_DATA, "",
                               "no usable value for: " + ", ".join(unfilled[:6]), unfilled=unfilled,
-                              seconds=seconds)
-        return GateResult(True, seconds=seconds)
+                              seconds=seconds, reads=_reads.read(scratch, run.stdout), contradicted=contradicted)
+        return GateResult(True, seconds=seconds, reads=_reads.read(scratch, run.stdout), contradicted=contradicted)
     finally:
         if not keep and not work_dir:
             shutil.rmtree(scratch, ignore_errors=True)

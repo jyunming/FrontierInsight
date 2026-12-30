@@ -296,6 +296,7 @@ _DETERMINISTIC_GATE_NODES = frozenset({
     "figures",
     "write.trim",
     "write.captions",  # the captions of the run's figures, from the pictures (core/written_captions.py)
+    "write.figure_text",  # the paper's sentences about those figures, read beside the pictures (core/figure_sentences.py)
     "write.tables",  # which rows and columns of the run's files make a table the commission asks for (core/file_tables.py)
     "oracle_review",  # a referee's verdict on the plan's checks
     "design_review",  # the design audit, when another step reads the design than the one that wrote it
@@ -464,6 +465,9 @@ class QuestState(TypedDict, total=False):
     gate_repairs: int
     exec_reflect_history: list[dict[str, Any]]
     exec_give_up_reason: str
+    # True when the run after a repair gave no results and the last finished run was put back (core/kept_run.py): the
+    # state then holds that run, and nothing of it is sent back again. False again after the next run.
+    run_put_back: bool
     # Quantities beyond a range the plan only expected that a repair said are right as they are, with its reason: kept,
     # marked, and not sent back again (core/engine_run.py ``_values_that_stand``).
     bounds_stand: dict[str, dict[str, Any]]  # quantity -> {"why": the repair's reason, "at": [_stand_key, ...]}
@@ -900,6 +904,8 @@ def _load_prompts() -> dict[str, string.Template]:
         "plan_parts",                       # FI asks for ONLY the missing parts of the plan, as JSON (never the whole file)
         "plan_orders",                      # which of the plan's checks is each commissioned check (core/order_match.py)
         "plan_criteria",                    # the plan named no check of correctness: ask once more
+        "plan_search_values",  # one search for each value of a setting, or one for all (core/search_values.py)
+        "plan_better_cases",  # which designs the sources report as better, for a test of the search (core/better_cases.py)
         "plan_roles", "plan_names", "plan_comparisons",  # the contract's parts, asked one at a time (core/contract_parts.py)
         "plan_formulas",                    # ... and a formula FI cannot work out as written, when FI writes the analysis
         "plan_figures",                     # ... and a figure the plan names only by file name, when FI writes the analysis
@@ -940,7 +946,9 @@ def _load_prompts() -> dict[str, string.Template]:
         "cross_check_verify",   # CoVe-style second-pass verification
         "claim_check",          # ground each paper claim to evidence
         "citation_check",       # a different model reads every citation against its source's retrieved text
+        "citation_check_record",  # ... and, when it reads a work FI has not read, the rule of what a library record supports
         "citation_check_note",  # ... and, asked once more for a passage it gave too briefly, the rule that explains the note
+        "citation_check_unmarked",  # ... and for a sentence without a citation that the claim check found nothing for
         "citation_repair",      # what that reading found unsupported, fixed without a person
         "evidence_gate",        # weigh evidence sufficiency before write
         "figures_pick",         # which of the papers' figures carry values this question can use
@@ -955,6 +963,7 @@ def _load_prompts() -> dict[str, string.Template]:
         "write_wording",    # the sentences the last review named as unreadable: written again, same numbers and citations
         "file_tables",      # the tables the commission asks for whose rows the study's own code wrote to its files
         "figure_captions",  # the captions of the run's figures, by a model that sees the pictures
+        "figure_sentences",  # the paper's sentences about those figures, read beside the pictures
         "write_trim",       # a draft a little over its page limit: sentences to take out
         "write_abstract",   # a scientific paper whose draft has no Abstract: the Abstract alone, from the draft
         "replot_layout",    # a refine that only asks for the figures arranged again: redraw from saved data
@@ -1049,7 +1058,7 @@ def _excerpt_for(content: str, title: str, cap: tuple[int, int] | None, *, query
 # characters. Together 575 records (25%) are flagged, and none of them has full
 # text or an abstract.
 _THIN_TEXT_CHARS = 100
-_THIN_MARKS = {"title": "title only", "blurb": "short blurb only"}
+_THIN_MARKS = {"title": "title only", "blurb": "short blurb only", "unread": "not read"}
 
 
 #: The kinds a finished quest writes to Axon (accepted and preliminary standing).
@@ -1074,12 +1083,15 @@ def _has_full_text(meta: dict[str, Any]) -> bool:
 
 def _thin_source(meta: dict[str, Any], content: str) -> str | None:
     """``"title"`` when a source's stored text is only its title, ``"blurb"``
-    when it is a book without full text (all it has is a short description), and
-    ``None`` for every other source, full text and abstracts included. Such a
+    when it is a book without full text (all it has is a short description),
+    ``"unread"`` for a work FI knows only through another source or by its library
+    record (core/named_works.py), and ``None`` for every other source, full text and abstracts included. Such a
     record cannot show a finding, a number or a mechanism, whatever it is cited
     for."""
     if _has_full_text(meta):
         return None
+    if meta.get("source") in _named_works.UNREAD:
+        return "unread"
     title = str(meta.get("title") or meta.get("source") or "")
     # The source's own text: a model's reading of its figures is not text the source has.
     if len(_format_lit_excerpt(_split_figure_readings(content or "")[0], title).strip()) < _THIN_TEXT_CHARS:
@@ -1101,8 +1113,8 @@ def _format_lit_header(meta: dict[str, Any], i: int, thin: str | None = None) ->
         [3] Lipton-Lifschitz, 2003. Closed-form approximations ...
             Quantitative Finance. DOI: 10.1088/1469-7688/3/1/305.
 
-    ``thin`` (see :func:`_thin_source`) adds ``[title only]`` or ``[short
-    blurb only]`` after the title, on the first line.
+    ``thin`` (see :func:`_thin_source`) adds ``[title only]``, ``[short
+    blurb only]`` or ``[not read]`` after the title, on the first line.
     """
     title = meta.get("title") or meta.get("source") or f"item-{i}"
     authors = meta.get("authors") or []
@@ -1550,24 +1562,7 @@ def _ref_citation_text(r: dict[str, Any]) -> str:
     if tail:
         # a title that ends in its own mark ("...?") takes no full stop after it
         line = f"{line}{'' if line.endswith(('.', '?', '!')) else '.'} {'. '.join(tail)}" if line else ". ".join(tail)
-    if r.get("source") == _named_works.SOURCE:
-        line += _named_works.reference_note(list(r.get("listed_in") or []))
-    return line.strip()
-
-
-def _latex_esc(s: str) -> str:
-    """Escape LaTeX specials in citation text (URLs carry ``_ & % # ~``).
-    Backslashes become ``/`` (URLs only) so we never collide with the
-    escape sequences we insert; braces are escaped before anything that
-    introduces a backslash."""
-    s = s.replace("\\", "/")
-    for a, b in (
-        ("{", r"\{"), ("}", r"\}"), ("&", r"\&"), ("%", r"\%"),
-        ("$", r"\$"), ("#", r"\#"), ("_", r"\_"),
-        ("~", r"\textasciitilde "), ("^", r"\textasciicircum "),
-    ):
-        s = s.replace(a, b)
-    return s
+    return (line + _named_works.reference_note(r)).strip()
 
 
 # The deck ends on one slide of sources: the ones the paper cites most, as many
@@ -1634,14 +1629,14 @@ def _citing_sentences(paper_md: str) -> dict[str, list[str]]:
 # A source FI holds only the title of contains no statement, so it cannot show a
 # finding, a number or a mechanism whatever it is cited for. The claim check reads
 # the sentence and the source and says whether the citation holds, and it misses
-# some: on the 72 stored SIR papers 9 sentences cite only title-only records and say
+# some: on 72 stored papers of one topic 9 sentences cite only title-only records and say
 # more than the title, the check had marked 6 of them unsupported and had not listed
 # the other 3 as claims at all.
 # A sentence is said to go beyond the title when it names this many words that its
 # cited sources' titles, authors and stored text do not. A record's words come from
 # :func:`_content_stems`, the word test for a title's subject, so
-# "epidemic" and "epidemics" are one word. Attribution ("Kermack and McKendrick [1]
-# introduced the SIR model") adds one or two such words to a title that names its
+# "bridge" and "bridges" are one word. Attribution ("Hale and Norton [1]
+# introduced the two-lane model") adds one or two such words to a title that names its
 # subject; a specific result adds more.
 _TITLE_ONLY_UNEXPLAINED_STEMS = 4
 # A claim and a sentence are the same statement when this share of the shorter
@@ -1760,6 +1755,26 @@ def _claim_faults_from_sources(claims: list[dict[str, Any]], sources: dict[str, 
             # the paper's sentence itself: it is its own passage, so the take-out finds it exactly.
             c["where"] = [{"passage": " ".join(_paper_facts.to_placeholders(str(c.get("claim") or "")).split())}]
         out.append(c)
+    return out
+
+
+def _same_finding(earlier: dict[str, Any], now: dict[str, Any]) -> bool:
+    """Whether ``now`` finds unsupported, for the same fault, every sentence ``earlier`` was about: one finding, in other
+    words (the check words a claim anew each time), so it is listed once."""
+    def at(c: dict[str, Any]) -> set[str]:
+        return {" ".join(str(w.get("passage") or "").split()) for w in c.get("where") or [] if isinstance(w, dict)} - {""}
+    return (now.get("basis") == "unsupported" and bool(at(earlier)) and at(earlier) <= at(now)
+            and (earlier.get("fault"), earlier.get("about")) == (now.get("fault"), now.get("about")))
+
+
+def _listed_once(claims: list[dict[str, Any]], fresh: int) -> list[dict[str, Any]]:
+    """``claims`` without those carried from an earlier check (all after the first ``fresh``) that repeat a finding before them
+    (:func:`_same_finding`). Asked only once every claim has its last verdict: a sentence can say two things, and a carried
+    finding on one of them stands when this check's claim about the other turns out to be backed."""
+    out = claims[:fresh]
+    for c in claims[fresh:]:
+        if not any(_same_finding(c, n) for n in out):
+            out.append(c)
     return out
 
 
@@ -2008,9 +2023,10 @@ the line `# file: experiment.py`, then the `DEPS:` line, and nothing else.
 
 **simulate.py defines functions; it has no loop over settings or trials and no `if __name__ == "__main__"` block.**
 - For a study with randomness: `def run_trial(cell: dict, trial_id: int, seed: int) -> dict` runs ONE trial of ONE
-  setting. `cell` holds one value of each grid parameter (`{"R0": 1.5, "N": 1000}`); build ONE generator from `seed`
+  setting. `cell` holds one value of each grid parameter (`{"load": 1.5, "N": 1000}`); build ONE generator from `seed`
   (`numpy.random.default_rng(seed)` or `random.Random(seed)`) and use only it. FI calls it `runs_per_setting` times for
-  every setting of the protocol's grid, each call with its own seed: the `FI_REPLICATE_SEED` rule above does not apply
+  every setting of the protocol's grid (the `runs` of its part of `sub_studies` when that says fewer; never return early
+  because a trial's number is above a count of your own), each call with its own seed: the `FI_REPLICATE_SEED` rule above does not apply
   here, and the function never picks, derives or fixes a seed of its own.
 - Before every call FI sets the environment variable `FI_CELL_KIND` (`cell` itself holds only the study's settings):
   `"scan"` (a setting of the grid), `"search"` (a design a search evaluates) or `"check"` (a case of one of the plan's
@@ -2019,26 +2035,26 @@ the line `# file: experiment.py`, then the `DEPS:` line, and nothing else.
   the call that started it. """ + _oracle.CHECK_READS_RULE + """
 - For a deterministic study (no randomness): `def run_cell(cell: dict) -> dict` computes one setting, called once per
   setting. It takes no seed and reads no `FI_REPLICATE_SEED`: FI calls it once for each setting, with nothing repeated.
-- Every numerical setting of the plan (a step, a sampling density, a number of terms) arrives in `cell`, and FI may run the
+- Every numerical setting of the plan (a step, a number of terms, the end of a range) arrives in `cell`, and FI may run the
   study at a finer value than the one the plan lists. Read each from `cell` by name and work out every other level of it
   (halved, finer, more terms) from that value; never write the plan's value into the script as a constant, nor compare a
   setting with one.
 - Each equation of the design's `model` whose role is `generates` carries its id in a comment (`# E1`) on or above the
   code that computes it (in simulate.py, or in the model's package when the code has one).
 - The function RETURNS a flat dict of numbers, one entry per quantity the analysis needs from that trial
-  (`{"outbreak": 1.0, "peak_day": 38.0, "final_size": 812.0}`); a trial whose code fails RAISES an exception with the
+  (`{"overload": 1.0, "peak_time": 38.0, "longest_queue": 812.0}`); a trial whose code fails RAISES an exception with the
   reason instead of returning a made-up value. A quantity the method cannot give at this setting (it diverged, there is
   no crossing in the range, the feature does not print) is `null`, with the reason under `"why_missing"`
-  (`"why_missing": {"peak_day": "no outbreak"}`), never a stand-in number (0, -1, a bound): FI keeps the reason beside the
+  (`"why_missing": {"peak_time": "no overload"}`), never a stand-in number (0, -1, a bound): FI keeps the reason beside the
   missing value and the tables say it, and the paper says how many trials gave a value. For a quantity this trial does not
   measure at all (a sweep that only the first trials of a setting do) the reason is exactly `"not measured"`. It does not write files, print results, or keep state between calls.
-- When a protocol metric is a mean over the trials a proportion counts (`"given": "p_outbreak"`), the dict also holds,
+- When a protocol metric is a mean over the trials a proportion counts (`"given": "p_overload"`), the dict also holds,
   under that proportion's own id, 1 (this trial is in the subset) or 0 (it is not) for EVERY trial, and the value being
-  averaged under that mean metric's own id (mean id `final_size_given_outbreak`:
-  `{"p_outbreak": 1.0, "final_size_given_outbreak": 812.0}`): FI picks the subset trial by trial from its own record and
+  averaged under that mean metric's own id (mean id `longest_queue_given_overload`:
+  `{"p_overload": 1.0, "longest_queue_given_overload": 812.0}`): FI picks the subset trial by trial from its own record and
   looks only at those two names.
 - When a protocol metric has a `known_value`, the dict holds, under EXACTLY the names it gives (`estimate`, `standard_error`, the two ends of `interval`), the trial's own estimate and its own uncertainty, computed from that trial's data, on the scale of the true value; never whether the interval covered the truth (FI counts that itself from the ends and the true value). Where a trial has no estimate it raises with the reason, unless the metric's `undefined_when` names that setting.
-  A cut-off that decides it (what counts as a major outbreak) is read from the protocol's thresholds,
+  A cut-off that decides it (what counts as an overload) is read from the protocol's thresholds,
   `json.loads(os.environ["FI_THRESHOLDS"])`, never written into the script as a number of its own.
 - When the protocol lists oracles: an oracle that names a `case` (the settings of one run) and a `measure` is run by
   FI itself: it calls run_trial / run_cell on that case and computes `measure` (one returned name, or a formula of
@@ -2053,19 +2069,19 @@ the line `# file: experiment.py`, then the `DEPS:` line, and nothing else.
 **experiment.py is the analysis.** FI runs it once, after all the trials; its top-level run (calling `main()`, printing
 `RESULT_JSON`) sits under `if __name__ == "__main__":`, so importing it runs nothing. It reads FI's record of them from the file
 the environment variable `FI_TRIALS` names: `json.load(open(os.environ["FI_TRIALS"]))` gives
-`{"thresholds": {"<name>": <value>}, "cells": [{"cell": {...}, "key": "R0=1.5,N=1000", "planned": n, "ok": k,
+`{"thresholds": {"<name>": <value>}, "cells": [{"cell": {...}, "key": "load=1.5,N=1000", "planned": n, "ok": k,
 "failed": f, "metrics": {"<name>": {"values": [...], "trials": [...], "count": k, "total": ...}}}]}`, one entry per
 setting, the values of the trials that succeeded (`trials` gives the trial each value came from). A value a trial returned as
 `null` (it does not exist) stands in `values` as NaN, never as `None`, counted under the metric's `non_finite` with its
 reasons under `why_missing`: look for it with `math.isfinite` before a value is compared, averaged or printed, and say what
 the reason makes of it (a NaN answers "no" to every `<` and `>`). The record also gives the protocol's
-thresholds: a threshold the analysis applies (what counts as an outbreak,
+thresholds: a threshold the analysis applies (what counts as an overload,
 a success, a pass) is read from there, never written into a script as a number of its own. It never imports or calls simulate.py. It computes the summary statistics from those values, draws the
 figures into `figures/` and prints the `RESULT_JSON: {...}` last line, exactly as the rules above ask: the figure
 rules, the stratification rule and the no-clamping rule are its rules, and every `<name>_values` / `_count` / `_total`
 it reports comes from those lists, never from a number of its own. A result reported per setting or per group of
-settings puts each one in a mapping of its own keyed like `R0=1.5` (or `R0=1.5,N=500`), with the metric's own names
-inside it, never the setting inside the name (`p_outbreak_R0_1_5_count`). For a PAIRED metric it also prints, beside each
+settings puts each one in a mapping of its own keyed like `load=1.5` (or `load=1.5,N=500`), with the metric's own names
+inside it, never the setting inside the name (`p_overload_load_1_5_count`). For a PAIRED metric it also prints, beside each
 `<name>_values`, `<name>_pair_id`: the `trials` of those values, so the settings' trials are joined by id. A setting with failed trials is reported with the
 trials that succeeded and says how many failed.
 
@@ -2108,16 +2124,19 @@ the record. The rules above still hold, with these differences:
   is in neither). Draw or work out a design, the baseline beside it too, at these, never at a value typed in for a
   setting the design does not hold. The file `os.environ["FI_OPTIMISATION"]`
   names holds one JSON object per line; those with `"event": "evaluation"` are the evaluations in order (`n`, `stage`,
-  `start`, `design`, `objective`, `constraints`, `feasible`, `status`). Draw the best objective found so far against
-  the evaluation number (one line per starting point, `start`; leave out the evaluations whose `stage` is `reference`, a
-  design the plan names that FI evaluates beside the search, not part of its progress), and a table of the baseline
-  against the best design.
+  `start`, `design`, `objective`, `constraints`, `feasible`, `status`). FI itself draws the best objective found so far
+  against the evaluations, for each compared alternative on its own, as `figures/search_progress.png` after the analysis:
+  draw no such figure unless the plan names one, and then one line for each alternative (`level`), never one over several.
+  An evaluation whose `stage` is `reference` is a design the plan names that FI evaluates beside the search, not part of
+  its progress. Give a table of the baseline against the best design.
   When the plan has a coarse scan (`optimisation.grid`), `FI_TRIALS` names its per-setting results as described above.
   Each setting's entry of the search's record says which design it ran at, in `design_from` (FI's small run has none:
   read it with `.get("design_from") or {}`): `"at"` is `"start"` (the starting design, with
   `"why"`), `"best"` (the best design found for `"alternative"`), `"scanned"` or `"code"`, and `"says"` is FI's words
-  for it. A series drawn from those entries carries their `design_from["says"]` word for word in its legend or axis
-  label when it is not empty. Each `"event": "evaluation"` line of the ledger carries `level`: the compared
+  for it. When the drawn points of a panel all have the same non-empty `design_from["says"]`, its legend or axis label
+  carries those words once. When they differ (each setting at its own best design), the figure carries none of them and
+  no list of settings or designs: FI's caption says at which design the points ran.
+  Each `"event": "evaluation"` line of the ledger carries `level`: the compared
   alternative that evaluation searched. Draw the per-setting results as a map (a condition held fixed that the scan compares is one of its axes: report the study across it). Its `RESULT_JSON` reports the best design, its objective, the baseline's and the improvement,
   read from that file; a best of null means no design met every limit, and it says so. It never writes either file.
 - Before the analysis runs, FI checks the best design at finer numerical settings: the record's own `record["check"]` holds `"says"`
@@ -2265,7 +2284,7 @@ def _fit_size(protocol: Any) -> dict[str, float]:
     if settings:
         runs = protocol.get("runs_per_setting")
         runs = float(runs) if isinstance(runs, (int, float)) and not isinstance(runs, bool) and runs > 0 else 1.0
-        out.update({"settings": settings, "runs": runs, "trials": settings * runs})
+        out.update({"settings": settings, "runs": runs, "trials": float(_optimise_search.count_trials(grid, runs))})
     block = protocol.get("optimisation")
     if isinstance(block, dict):
         try:  # the same count the run and its time estimate use
@@ -2299,11 +2318,30 @@ _FIT_COUNT_WORDS = (("settings", "settings"), ("runs", "runs each"), ("trials", 
                     ("evaluations", "search evaluations"), ("scan", "scan evaluations"))
 
 
+def _fit_part_runs(before: Any, after: Any) -> list[tuple[str, int, int]]:
+    """``[(the parts, runs each, runs now)]`` of a study made smaller whose parts got fewer runs of their own: every part whose
+    runs did not simply follow the study's count, those with the same two numbers named together."""
+    def each(protocol: Any) -> tuple[int, dict[tuple[Any, ...], tuple[str, int]]]:
+        runs = int(_fit_size(protocol).get("runs") or 1)
+        subs = getattr(_optimise_search.study_grid(protocol), "sub_studies", None) or []
+        return runs, {(frozenset(s["vary"]), json.dumps(s["hold"], sort_keys=True, default=str)):
+                      (s["name"] or f"sub-study {n}", min(runs, s.get("runs") or runs)) for n, s in enumerate(subs, start=1)}
+
+    (runs_was, was), (runs_now, now) = each(before), each(after)
+    groups: dict[tuple[int, int], list[str]] = {}
+    for key, (name, had) in was.items():
+        has = now[key][1] if key in now else had
+        if has < had and (had, has) != (runs_was, runs_now):
+            groups.setdefault((had, has), []).append(f"`{name}`")
+    return [(", ".join(names), had, has) for (had, has), names in groups.items()]
+
+
 def _fit_count_sentence(before: Any, after: Any) -> str:
     """FI's own count of what the plan's study was and is, as the size part of the entry that says it was made smaller:
     ``"FI's count: 336 settings -> 336, 10 runs each -> 3, 3,360 trials -> 1,008"``. Nothing the plan's model wrote."""
     was, now = _fit_size(before), _fit_size(after)
     parts = [f"{was[k]:,.0f} {word} -> {now[k]:,.0f}" for k, word in _FIT_COUNT_WORDS if k in was and k in now]
+    parts += [f"{had:,} runs each -> {has:,} in {names}" for names, had, has in _fit_part_runs(before, after)]
     return "FI's count: " + ", ".join(parts) if parts else ""
 
 
@@ -2340,6 +2378,7 @@ def _made_smaller_text(quest_root: Path | str) -> str:
         return ""
     parts = [f"{now[k]:,.0f} {word} instead of {was[k]:,.0f}" for k, word in _FIT_COUNT_WORDS
              if k != "trials" and k in was and k in now and now[k] < was[k]]
+    parts += [f"{has:,} runs each instead of {had:,} in {names}" for names, had, has in _fit_part_runs(planned, ran)]
     return ", ".join(parts) or "fewer values compared inside each run"
 
 
@@ -2463,12 +2502,13 @@ def _resize_values_problem(where: str, was: Any, now: Any) -> str:
     return ""
 
 
-def _resize_problems(before: Any, after: Any) -> list[str]:
+def _resize_problems(before: Any, after: Any, fewest_by_part: Any = ()) -> list[str]:
     """What the re-size ``after`` (the protocol FI keeps once the answer is merged) loses of what the study ``before``
     compares, by FI's own reading: a setting of the grid left out or added, a varied setting cut to one value or given
     values it did not have, a sub-study left out or varying different settings, a sub-study given a ``levels`` key (FI does
-    not read one), a list of values each run goes through renamed or longer, runs per setting below the plan's minimum.
-    Empty when the re-size keeps every comparison (fewer values per setting, never fewer settings)."""
+    not read one), a list of values each run goes through renamed or longer, runs per setting below the plan's minimum, or
+    a sub-study's below the fewest it may have (``fewest_by_part``, :func:`core.run_estimate.fewest_runs_by_part`; the plan's
+    minimum when not given). Empty when the re-size keeps every comparison (fewer values per setting, never fewer settings)."""
     before = before if isinstance(before, dict) else {}
     after = after if isinstance(after, dict) else {}
     out: list[str] = []
@@ -2515,6 +2555,23 @@ def _resize_problems(before: Any, after: Any) -> list[str]:
             hold = hold if isinstance(hold, dict) else {}
             loose = sub.get("not_set") if isinstance(sub.get("not_set"), dict) else {}
             return {**{str(k): json.dumps(v, sort_keys=True, default=str) for k, v in hold.items()}, **{str(k): "no value" for k in loose}}
+
+        least = before.get("min_runs_per_setting")
+        for sub in subs_now:  # a part's own runs go down, never up, and not below what the plan allows at the least
+            had = next((s for s in subs_was if varied(s) == varied(sub) and held(s) == held(sub)), None)
+            if had is None or not (_is_number(sub.get("runs")) or _is_number(had.get("runs"))):
+                continue
+            most = had["runs"] if _is_number(had.get("runs")) else before.get("runs_per_setting")
+            gets = sub["runs"] if _is_number(sub.get("runs")) else after.get("runs_per_setting")
+            if not _is_number(gets):
+                continue
+            gets = min(gets, after["runs_per_setting"]) if _is_number(after.get("runs_per_setting")) else gets
+            at = subs_was.index(had)
+            fewest = (fewest_by_part[at] if len(fewest_by_part) == len(subs_was) else
+                      min(least, most) if _is_number(least) and _is_number(most) else 1)
+            if _is_number(most) and not fewest <= gets <= most:
+                out.append(f"the sub-study `{sub.get('name') or '?'}` has {gets:g} `runs`, where the plan allows "
+                           f"{fewest:g} to {most:g}")
 
         # A sub-study keeps the values it holds the other settings at, no more and no fewer: a known value or a
         # comparison the study makes may be stated at that value, so moving it changes what the sub-study answers.
@@ -2563,12 +2620,12 @@ def _resize_problems(before: Any, after: Any) -> list[str]:
     return out
 
 
-def _resize_answer_taken(before: Any, kept: str, refused: Any = ()) -> str:
+def _resize_answer_taken(before: Any, kept: str, refused: Any = (), fewest_by_part: Any = ()) -> str:
     """The plan text ``kept`` once the re-size of a commissioned study is merged (``before``: its protocol as it was), or
     ``ValueError`` with FI's reasons: the re-size must keep every comparison (:func:`_resize_problems`) and be smaller in
     FI's own count (:func:`_fit_answer_taken`, which also writes the entry that records the cut)."""
     now = (_plan.raw_design_block(kept) or {}).get("protocol")
-    problems = _resize_problems(before, now)
+    problems = _resize_problems(before, now, fewest_by_part)
     if problems:
         why = " ".join(str(r) for r in refused or ())
         raise ValueError("the re-sized study does not keep what the study compares: " + "; ".join(problems)
@@ -2600,64 +2657,113 @@ def _kept_values(protocol: Any) -> dict[str, list[Any]]:
     return {k: v for k, v in out.items() if v}
 
 
-def _resize_request(why: str, fit: dict[str, Any], protocol: Any, *, base: Any = None, ratios: Any = None,
-                    at_once: int = 1, slowdown: float = 1.0, commission: str = "", again: str = "",
-                    parts: list[tuple[str, int, float]] | None = None) -> str:
+def _resize_request(why: str, est: Any, limit_s: float, protocol: Any, probes: Any = (), *, commission: str = "",
+                    again: str = "") -> str:
     """The request to the plan's model to re-size a commissioned study that does not fit the time FI measured
-    (core/run_checks.py ``_resize_commissioned``): :func:`_fit_request`, then FI's cost in units a re-size cannot move
-    (the start of a setting and one run of it, from FI's timing of the base setting ``base``, a
-    :class:`core.run_estimate.Probe`), the values FI measured to be dearest (``ratios``, ``Estimate.ratios``), the rules
-    FI's readers hold the answer to (:func:`_resize_problems`: every setting and every named value stays, the sub-studies,
-    the values the controls and comparisons run at), and the commission's block. The topic's list of what stays varied
-    (``kept`` of :func:`_fit_request`, at least two values each) is not given: the rules keep more. ``again``: FI's timing
-    of the re-sized study, when it is asked a second time. ``parts``: FI's cost of each sub-study
-    (``Estimate.part_costs``), so the plan cuts where the time goes."""
+    (core/run_checks.py ``_resize_commissioned``): the two limits the new study has to meet, for all its settings together
+    and for its longest one (:func:`core.run_estimate.room`), what each part of the study takes (its settings, its runs,
+    the start and one run of a setting), the fewest runs FI takes for it (``fewest_runs_by_part``), what fewer runs and
+    fewer values each cost, the rules FI's readers hold the answer to (:func:`_resize_problems`), and the commission's
+    block. ``est``, ``probes``: FI's estimate and timed settings (:mod:`core.run_estimate`). ``again``: FI's timing of the
+    re-sized study, when it is asked a second time."""
+    from . import run_estimate as _run_estimate
+    from .stats import wilson_half_width
+
     protocol = protocol if isinstance(protocol, dict) else {}
-    runs = protocol.get("runs_per_setting")
-    lines = ["This study is commissioned, so FI does not leave any of its settings out on its own: you make it smaller "
-             "once, by the rules below, and FI counts what you send and times the new study again before it runs. A study "
-             "that still does not fit is handed back."]
-    has, fits = fit.get("settings"), fit.get("settings_that_fit")
-    if _is_number(has) and _is_number(fits) and 0 < fits < has:
-        lines.append(f"All your cuts together have to bring the study's time down to about {max(fits / has, 0.001):.2g} of what "
-                     "it is now; fewer runs per setting and shorter lists inside a run count toward it as much as fewer "
-                     "settings do, so the count of settings above is what fits with nothing else changed. Cut no further than "
-                     "this needs: every value and every run left out is something the paper cannot say.")
-    fixed = getattr(base, "fixed_s", None)
-    per = getattr(base, "per_trial_s", None)
-    if _is_number(per) and per > 0:
-        cell = ", ".join(f"{k}={v}" for k, v in (getattr(base, "cell", None) or {}).items())
-        cost = (f"FI's timing at the setting {cell}: about {max(0.0, float(fixed or 0.0)):.3g} s to start a setting, and about "
-                f"{float(per):.3g} s for each run of it (one trial, with every value it goes through inside the run)")
-        if _is_number(runs):
-            cost += (f"; with {int(runs)} runs a setting there takes about "
-                     f"{max(0.0, float(fixed or 0.0)) + int(runs) * float(per):.3g} s on its own")
-        if at_once > 1:
-            cost += f". {at_once} settings run at the same time, each about {slowdown:.1f} times slower than alone"
-        lines.append(cost + ". The study takes about its settings times (the start plus its runs times one run), shared "
-                     "over the settings that run at the same time: fewer runs per setting leave room for more settings.")
-    dear = sorted(((float(r), str(axis), str(value)) for axis, values in (ratios or {}).items() if isinstance(values, dict)
-                   for value, r in values.items() if _is_number(r) and float(r) >= 1.5), reverse=True)[:6]
-    if dear:
-        lines.append("The values FI measured to cost the most, as times the cost of that setting: "
-                     + "; ".join(f"`{axis}` = {value}: {r:.3g} times" for r, axis, value in dear) + ".")
-    total = sum(size * cost for _name, size, cost in parts or [])
-    if parts and total > 0:
-        lines.append("Where the time goes, sub-study by sub-study (its settings times what one of them took, one after another): "
-                     + "; ".join(f"`{name}`: {size:,} settings of about {cost:,.0f} s each, {size * cost / total:.0%} of the time"
-                                 for name, size, cost in sorted(parts, key=lambda p: -p[1] * p[2])) + ".")
+    runs, least = protocol.get("runs_per_setting"), protocol.get("min_runs_per_setting")
+    runs = int(runs) if _is_number(runs) and runs >= 1 else 1
+    grid = _optimise_search.study_grid(protocol)
+    everything, one = _run_estimate.room(est, limit_s)
+    timed = [p for p in probes if p.seconds > 0]
+    longest = max((p.seconds for p in timed), default=0.0)
+
+    def s(seconds: float) -> str:
+        return f"{seconds:,.0f} s" if seconds >= 10 else f"{seconds:.2g} s"
+
+    lines = [f"FI timed the study before running it: {why}. This study is commissioned, so FI does not leave any of its "
+             "settings out on its own: you make it smaller once, by the rules below, and FI counts what you send and times the "
+             "new study again before it runs. A study that still does not fit is handed back.",
+             "What the new study has to meet (FI's margin is in it), in the time a setting takes on its own"
+             + (f"; {est.at_once} settings run at the same time, each about {est.slowdown:.1f} times slower than alone"
+                if est.at_once > 1 else "") + ":\n"
+             f"- all its settings together take at most {s(everything)} (now {s(est.work_seconds or est.seconds)})"
+             + (f";\n- no single setting takes more than {s(one)} (the longest FI timed takes {s(longest)}): one setting is not "
+                "spread over the settings that run at the same time, so leaving out other settings does not help here, only "
+                + ("fewer runs of it or " if runs > 1 else "") + "less to go through inside each run" if est.at_once > 1 else "")
+             + ".\n"
+             "Cut no further than this needs: every value and every run left out is something the paper cannot say."]
     inside = protocol.get("in_each_run") if isinstance(protocol.get("in_each_run"), dict) else {}
-    if inside:
-        lines.append("Each run goes through every value of " + ", ".join(
-            f"`{k}` ({len(v) if isinstance(v, list) else 1} values)" for k, v in inside.items())
-            + ", so a run's time grows with them: give them fewer values by the same rules as the settings below, or keep "
-            "them; never more, and no setting of the grid moves into them (FI times the new study again, so a cost moved "
-            "inside a run is counted).")
+    fewest = _run_estimate.at_fewest_runs(protocol, list(probes), est)
+    if fewest is not None:
+        swept = [f"`{k}`" for k, v in {**(protocol.get("grid") or {}), **inside}.items()
+                 if isinstance(v, list) and all(_is_number(x) for x in v) and len({float(x) for x in v}) > SWEEP_FLOOR]
+        takes = _run_estimate.plain_duration(fewest.seconds * _run_estimate.SAFETY)
+        lines.append(f"With every value kept and every part at the fewest runs it may have (below), the study takes about {takes}: "
+                     + ("fewer runs alone can make it fit, and no value has to go." if _run_estimate.fits(fewest, limit_s) else
+                        "fewer runs alone do not make it fit, " + (
+                            f"so values of {', '.join(swept)} have to go as well." if swept else
+                            f"and no swept number has more than {SWEEP_FLOOR} values to give. Bring every part to its fewest runs: FI "
+                            "times that study before it decides.")))
+
+    subs = getattr(grid, "sub_studies", None) or []
+    floors = _run_estimate.fewest_runs_by_part(protocol, list(probes))
+    costs = list(est.part_costs) if subs and est.part_costs else [("the study", est.cells, (est.work_seconds - est.once_s) / max(1, est.cells))]
+    total = sum(size * cost for _name, size, cost in costs) or 1.0
+    rows, counts, freed = [], {runs}, False
+    for k, (name, size, cost) in enumerate(costs):
+        here = [p for p in timed if not subs or k in _optimise_search.parts_with(grid, _optimise_search.index_of(grid, p.cell))]
+        dear = max(here, key=lambda p: p.seconds, default=None)
+        own = min(runs, subs[k].get("runs") or runs) if subs else runs
+        counts.add(own)
+        row = f"`{name}`: {size:,} settings of about {s(cost)} each, {size * cost / total:.0%} of the time"
+        row += f", {own} runs a setting" if own > 1 else ""
+        if dear is not None and dear.at_least:
+            row += " (it had not finished when FI stopped timing it, so it takes at least that)"
+        elif dear is not None and dear.per_trial_s and own > 1:
+            start = max(0.0, float(dear.fixed_s or 0.0))
+            row += f" (the longest one timed: {s(start)} to start and {s(dear.per_trial_s)} for each run"
+            if dear.seconds > one:
+                row += f"; {max(0, int((one - start) / dear.per_trial_s))} such runs meet the limit for one setting"
+            row += ")"
+        if floors and own > 1:
+            row += f"; at least {floors[k]} runs"
+            freed = freed or floors[k] < min(own, least)
+        rows.append(row)
+    lines.append("What each part takes now:\n" + "\n".join(f"- {r}" for _c, r in sorted(
+        zip(costs, rows), key=lambda x: -x[0][1] * x[0][2]))
+        + (f"\nThe plan's precision names `{_run_estimate.precision_metric(protocol)[0]}`: the parts that measure it keep the "
+           f"plan's minimum of {least:g} runs. The others may have fewer, as said for each; what they measure is then known less "
+           "well than the plan says." if freed else ""))
+    dearest = sorted(((float(r), str(axis), str(value)) for axis, values in (est.ratios or {}).items() if isinstance(values, dict)
+                      for value, r in values.items() if _is_number(r) and float(r) >= 1.5), reverse=True)[:6]
+    if dearest:
+        lines.append("The values FI measured to cost the most, as times the cost of FI's reference setting: "
+                     + "; ".join(f"`{axis}` = {value}: {r:.3g} times" for r, axis, value in dearest) + ".")
+    if est.once_s > 0:
+        lines.append(f"{'Every new value of ' + ', '.join(est.once_axes) if est.once_axes else 'The first setting'} costs extra the "
+                     f"first time (about {_run_estimate.plain_duration(est.once_s)} in all): later settings reuse what it computed.")
+    if max(counts) > 1:
+        low = min(floors) if floors else int(least) if _is_number(least) else 1
+        ladder = [n for n in sorted({*counts, 50, 20, 10}, reverse=True) if low <= n <= max(counts)]
+        lines.append("What a cut costs. Fewer runs: a setting's time falls in proportion, and its 95% intervals widen; a share "
+                     "near one half is then known to " + ", ".join(f"±{wilson_half_width(n / 2, n):.2f} with {n} runs"
+                                                                   for n in ladder)
+                     + ", and the interval of a mean widens at the same rate."
+                     + (" Fewer values inside each run ("
+                        + ", ".join(f"`{k}` has {len(v) if isinstance(v, list) else 1}" for k, v in inside.items())
+                        + "): the time falls by less than in proportion when a run also does other work, and a place read off "
+                        "such a list (where a result starts, jumps or ends) is known no better than the gap between the values "
+                        "around it, however many runs there are; a known answer checked there fails when that gap is wider than "
+                        "its tolerance." if inside else "")
+                     + " Cut first what costs the study's answers least in each part, and give the parts different `runs` when "
+                       "they need different numbers.")
     rules = ["Keep every setting of `protocol.grid` and every named value it has: a named value (a method, a material, a "
              "boundary condition) is one side of a comparison the study makes. Only a number swept over a range takes "
              f"fewer values, and only values it has: one swept over three or more values keeps both its ends and at least "
              f"{SWEEP_FLOOR} of them (all of them when it has {SWEEP_FLOOR} or fewer), so a point along the sweep can still "
              "be placed; one with two values keeps both. Add no setting."]
+    if inside:
+        rules.append("The lists of `in_each_run` follow the same rule; none gets longer, and no setting of the grid moves into them.")
     if protocol.get("sub_studies"):
         rules.append("Keep every sub-study and the settings it varies (`vary`). Each sub-study holds every other setting of "
                      "the grid that has several values at one value the grid keeps (`hold`), and every value the grid "
@@ -2667,16 +2773,17 @@ def _resize_request(why: str, fit: dict[str, Any], protocol: Any, *, base: Any =
     if kept_values:
         rules.append("Keep in the grid the values the plan's controls and comparisons run at: "
                      + "; ".join(f"`{k}` = {', '.join(str(v) for v in vs)}" for k, vs in kept_values.items()) + ".")
-    if _is_number(runs):
-        least = protocol.get("min_runs_per_setting")
+    if _is_number(protocol.get("runs_per_setting")):
         rules.append("`runs_per_setting` may go down, never up" + (f", and not below the plan's minimum of {least:g}"
-                                                                   if _is_number(least) else "") + ".")
-    rules.append("Do not change the constants or the numerical settings: the code was written and checked with them.")
-    text = _fit_request(why, fit)
-    if again:
-        text = again.rstrip() + "\n\n" + text
-    return (text + "\n\n" + "\n".join(lines) + "\n\nRules FI holds the new study to (an answer that breaks one is not "
-            "used):\n" + "\n".join(f"- {r}" for r in rules)
+                                                                   if _is_number(least) else "")
+                     + (". A sub-study's own `runs` (the runs of each of its settings) may go down to the number given for it "
+                        "above" if floors else ". So may the `runs` of a sub-study" if subs else "") + ".")
+    rules.append("Change nothing else: the constants and the numerical settings (the code was written and checked with them), "
+                 "every check, threshold and tolerance stay as they are.")
+    rules.append("Add one entry to the simplifications (a new id) that says what was made smaller, that it was made smaller to "
+                 "fit the time FI measured, and what the paper can no longer say.")
+    return ((again.rstrip() + "\n\n" if again else "") + "\n\n".join(lines)
+            + "\n\nRules FI holds the new study to (an answer that breaks one is not used):\n" + "\n".join(f"- {r}" for r in rules)
             + (f"\n\nWhat the commission fixes (every comparison it asks for stays in the study):\n{commission.strip()}"
                if commission.strip() else ""))
 
@@ -2981,21 +3088,21 @@ Also add a design key `protocol` (a sibling of `hypothesis`, NOT inside `plan`).
 
 "protocol": {
   "grid": {"<parameter, named as the code will name it>": [<every value it takes>]},
-  "sub_studies": [{"name": "<a separate part of the study, in a few words>", "vary": ["<the settings of `grid` this part crosses with one another>"], "hold": {"<each other setting of `grid` with several values>": <the value this part keeps it at>}, "not_set": {"<a setting with no value of its own in this part; leave out when there is none>": "<what it is there, e.g. twice the width>"}}],
+  "sub_studies": [{"name": "<a separate part of the study, in a few words>", "vary": ["<the settings of `grid` this part crosses with one another>"], "hold": {"<each other setting of `grid` with several values>": <the value this part keeps it at>}, "not_set": {"<a setting with no value of its own in this part; leave out when there is none>": "<what it is there, e.g. twice the width>"}, "runs": <the runs of each setting of this part when it needs fewer than `runs_per_setting`; leave out otherwise>}],
   "in_each_run": {"<a short name, as the code will spell it and with no remark in it, for what ONE run goes through all of together: the conditions one fit spans (every dose of one dose-response fit, say), or alternative methods applied to the same simulated data (two estimators of one quantity)>": [<all its values; a quantity the run returns is a `metrics` entry, never a value here>]},
-  "numerical_settings": {"<each numerical resolution of the simulation, named as the code names it: a sampling density, a step, a mesh size, a number of points>": {"search": <the one value the study runs at>, "check": [<finer values FI runs the headline results again at>], "finer": "<smaller | larger>", "unit": "<its unit, e.g. nm or s; leave out for a count>"}},
+  "numerical_settings": {"<each numerical choice of the simulation, named as the code names it: a sampling density, a step, a mesh size, a number of points, where a range it computes over ends>": {"search": <the one value the study runs at>, "check": [<finer values FI runs the headline results again at>], "finer": "<smaller | larger>", "unit": "<its unit, e.g. nm or s; leave out for a count>"}},
   "runs_per_setting": <a whole number: stochastic runs or samples per setting; leave out for a deterministic study>,
-  "min_runs_per_setting": <the fewest runs per setting that still answer the question; when the study would not finish in time FI lowers the runs toward it and keeps every setting (a commissioned study is instead made smaller once by you, told the time FI measured); only the topic's own time limit may take them below it (down to 10), and the paper then says so; leave out for a deterministic study>,
+  "min_runs_per_setting": <the fewest runs per setting that still answer the question, for the settings that measure the number `precision` names (a part that does not measure it may be given fewer); when the study would not finish in time FI lowers the runs toward it and keeps every setting (a commissioned study is instead made smaller once by you, told the time FI measured); only the topic's own time limit may take them below it (down to 10), and the paper then says so; leave out for a deterministic study>,
   "thresholds": {"<name>": <value>},
   "constants": {"<name>": <value>},
   "seed_policy": "<how randomness is seeded: one independent stream per setting and run, or say why streams are shared>",
   "shared_draws": <true when trial i of every setting must use the same random draws (common random numbers); false otherwise. It alone makes the settings share them; a metric marked paired is then compared trial by trial>,
   "failure_policy": "<how a trial that fails (a solver that does not converge, an exception) is treated: counted as a failure, excluded and reported, or retried; every failed trial is listed by the run>",
-  "ci_method": "<how uncertainty is estimated, matched to what is estimated: for a proportion over pooled runs, a binomial interval; for a mean over a subset of runs, a bootstrap; a spread across a few batches is not a sample size>",
+  "ci_method": "<how uncertainty is estimated, matched to what is estimated: the 95% interval of a result over the runs of a setting is fixed (a Wilson interval for a proportion, a Student t interval over the runs that gave a value for a mean, also over a subset of the runs), and the code computes that same one wherever it needs it, never a bootstrap or an exact interval of it beside; write here what else applies: how a difference or a fit gets its interval, how a numerical error is bounded; a spread across a few batches is not a sample size>",
   "acceptance": ["<a rule fixed now that decides whether the hypothesis is supported, such as how close counts as converged>"],
   "precision": {"target_half_width": <the 95% half-width the headline probability needs, for example 0.03>, "metric": "<which number>", "reason": "<why that width is what the claim needs>"},
   "labels": {"<each grid parameter and each other quantity a figure plots, named as the code names it>": "<the reader's name for it: words, its symbol in $...$ and its unit, for example Activation energy $E_a$ (kJ/mol)>"},
-  "metrics": [{"id": "<the name the code uses for the number in RESULT_JSON>", "label": "<the reader's name for the number, written the same way>", "estimand": "<what it estimates, for example P(outbreak | R0)>", "kind": "<proportion | mean | largest | smallest>", "over": [<only for a largest or smallest: what it is the largest or smallest of, "run", "design" and/or the name of a setting>], "select_by": "<only for a largest or smallest picked on a separate sample: the name the run returns for the value it was picked on; leave it out otherwise>", "unit": "<what one observation is: a trajectory, a run, a household>", "cluster": <null, or true when observations come in clusters that are not independent (trials of one household, steps of one trajectory), or the name of the RESULT_JSON list that holds each observation's cluster>, "exact": <true only when the number carries no error at all: a count, a share of counts, or a value computed exactly (never by simulation, quadrature, iteration or a search over a finite grid), so every run gives the same value; for a largest or smallest, true only when every candidate is such a value, and FI then takes each candidate's error as 0; false or left out otherwise, and then an error of 0 a run returns counts as no error recorded>, "paired": <true when the settings are compared trial by trial, which needs shared_draws true at the protocol level; false otherwise, including two estimates made from the same trial's data (what one run compares on the same data goes in in_each_run)>, "family": "<the set of comparisons a multiplicity correction covers, for example R0 contrasts>", "given": "<only for a mean over a subset of the trials (the final size of the runs that became major outbreaks, say): the id of the proportion metric whose successes are that subset; leave it out otherwise. Reported per stratum, each stratum is a mapping of its own keyed like R0=1.5, holding <given>_count and <id>_values under their own names>", "known_value": {"true_value": <the true value the simulation generates the data with, on the estimate's own scale: a number, or the name of the threshold, of the `constants` entry or of the grid parameter that holds it>, "estimate": "<the name run_trial returns for the trial's estimate of it>", "standard_error": "<the name run_trial returns for that estimate's standard error>", "interval": ["<the name of the lower end of the trial's interval>", "<the name of its upper end>"], "level": <the interval's level, for example 0.95>, "degrees_of_freedom": <only when the interval is the estimate plus and minus one multiplier of its standard error in every setting: the whole number of the t distribution whose quantile is the multiplier (the plan's own statement, for example 3), or "normal" for the normal quantile; when the study compares values of a factor that give the interval different multipliers, a mapping {"<factor>": {"<value>": <whole number or "normal">}} with one entry per value; leave it out when the multiplier changes between settings in any other way>, "scale": <only "log", when the interval is symmetric on the log scale of the estimate (exp(ln(estimate) -/+ multiplier x s), the standard error above being the estimate's own); leave it out otherwise>, "holds_when": {"<grid parameter>": [<only when the true value holds in some settings and not in others: the values where it holds>]}}, "undefined_when": {"<grid parameter>": [<the values where this number truly has no value, so a trial returns none there>]}, @@REFERENCE_FIELD@@}],
+  "metrics": [{"id": "<the name the code uses for the number in RESULT_JSON>", "label": "<the reader's name for the number, written the same way>", "estimand": "<what it estimates, for example P(overload | load)>", "kind": "<proportion | mean | largest | smallest>", "over": [<only for a largest or smallest: what it is the largest or smallest of, "run", "design" and/or the name of a setting>], "select_by": "<only for a largest or smallest picked on a separate sample: the name the run returns for the value it was picked on; leave it out otherwise>", "unit": "<what one observation is: a trajectory, a run, a household>", "cluster": <null, or true when observations come in clusters that are not independent (trials of one household, steps of one trajectory), or the name of the RESULT_JSON list that holds each observation's cluster>, "exact": <true only when the number carries no error at all: a count, a share of counts, or a value computed exactly (never by simulation, quadrature, iteration or a search over a finite grid), so every run gives the same value; for a largest or smallest, true only when every candidate is such a value, and FI then takes each candidate's error as 0; false or left out otherwise, and then an error of 0 a run returns counts as no error recorded>, "paired": <true when the settings are compared trial by trial, which needs shared_draws true at the protocol level; false otherwise, including two estimates made from the same trial's data (what one run compares on the same data goes in in_each_run)>, "family": "<the set of comparisons a multiplicity correction covers, for example load contrasts>", "given": "<only for a mean over a subset of the trials (the longest queue of the runs that became overloaded, say): the id of the proportion metric whose successes are that subset; leave it out otherwise. Reported per stratum, each stratum is a mapping of its own keyed like load=1.5, holding <given>_count and <id>_values under their own names>", "known_value": {"true_value": <the true value the simulation generates the data with, on the estimate's own scale: a number, or the name of the threshold, of the `constants` entry or of the grid parameter that holds it>, "estimate": "<the name run_trial returns for the trial's estimate of it>", "standard_error": "<the name run_trial returns for that estimate's standard error>", "interval": ["<the name of the lower end of the trial's interval>", "<the name of its upper end>"], "level": <the interval's level, for example 0.95>, "degrees_of_freedom": <only when the interval is the estimate plus and minus one multiplier of its standard error in every setting: the whole number of the t distribution whose quantile is the multiplier (the plan's own statement, for example 3), or "normal" for the normal quantile; when the study compares values of a factor that give the interval different multipliers, a mapping {"<factor>": {"<value>": <whole number or "normal">}} with one entry per value; leave it out when the multiplier changes between settings in any other way>, "scale": <only "log", when the interval is symmetric on the log scale of the estimate (exp(ln(estimate) -/+ multiplier x s), the standard error above being the estimate's own); leave it out otherwise>, "holds_when": {"<grid parameter>": [<only when the true value holds in some settings and not in others: the values where it holds>]}}, "undefined_when": {"<grid parameter>": [<the values where this number truly has no value, so a trial returns none there>]}, @@REFERENCE_FIELD@@}],
   "oracles": [{"name": "<short name>", "kind": "<special_case | invariant | symmetry | second_implementation | convergence_rate>", "check": "<what the script measures, on which small case>", "expected": <the number the measurement must agree with, computed by you from the closed form, the limit or the invariant, not by the script; 0 for an invariant's worst violation or for the difference between two implementations>, "expected_formula": "<for a check that is not an invariant, a symmetry or a second implementation: @@FORMULA@@>", "tolerance": <a number: how far from `expected` still counts as agreeing>, "tolerance_mode": "<absolute (default) | relative>", "reference": "<where the expected value comes from, in one of the four forms below>", "case": {"<grid parameter>": <its value in one small, fast run, e.g. "dt": 0.1; for a check that must hold at several of its values, the list of them, or "every" for all the study runs>}, "measure": "<how the number is computed from what that run returns: one name the simulation function returns, or a formula of them, e.g. abs(P_out - P_in) / P_in>"}],
   "model": {
     "summary": "<in one sentence, the model that produces the numbers, e.g. classical RK4 on the linear ODE y' = -y>",
@@ -3007,13 +3114,13 @@ Also add a design key `protocol` (a sibling of `hypothesis`, NOT inside `plan`).
   @@CONTROLS_FIELD@@
 }
 
-`grid` is crossed: the study runs every combination of the values of ALL its settings, so each setting multiplies every other. When the topic is several separate studies (for example one comparison of methods, and a different sweep of a condition that only matters for one method), do not put all their settings into one `grid`: list every setting with its values in `grid`, and divide them in `sub_studies`, one entry for each part, naming in `vary` the settings that part crosses (a setting can be in several parts). The study then runs the settings of each part in turn, so its size is the sum of the parts, not the product of every setting; a setting a part does not vary stays at the one value you give it in `hold` (write one for every other setting of `grid` that has several values). A setting that has no value of its own in a part, because it follows from what that part varies or plays no role there, is never held at a value that is not true: name it in that part's `not_set`, with a few words on what it is there. When other parts do set it, the code must be able to tell a run of this part from a run of those: give `grid` a setting with two words as its values, held at one word in this part and at the other word in all of those parts alike. Every setting of `grid` that takes more than one value must be varied by some part, or held at each of its values by the parts between them, or its values would never be run. Leave `sub_studies` out when every setting is meant to be crossed with every other. What a run searches is not a setting: when the study wants the best of many candidates at a setting (the best place for an added part, the dose that hits a target), one run at that setting goes through the candidates itself and returns the best value, the candidate that gave it and any margin the topic asks for, as `metrics`; the method says which candidates it goes through, and they are never listed in `grid`, where each would be a run of its own. A part that is only wanted where another part finds something (at the setting with the lowest value, at the edges of a band) cannot name those settings in advance: let every run of that other part return it as well, or, when that is too costly, say in the method the rule by which a run decides from its own result whether it is needed. FI runs the settings of `grid` (and of `sub_studies`) and nothing else: when the method says a setting is also run (a second step size at two ratios, an extra condition), that run must be a value of a `grid` setting or a part of `sub_studies`, never only a sentence in the method; a run the method describes and the grid does not hold is not run. (In a search for the best design the `grid` and `sub_studies` are those of its `optimisation` block, described below.)
+`grid` is crossed: the study runs every combination of the values of ALL its settings, so each setting multiplies every other. When the topic is several separate studies (for example one comparison of methods, and a different sweep of a condition that only matters for one method), do not put all their settings into one `grid`: list every setting with its values in `grid`, and divide them in `sub_studies`, one entry for each part, naming in `vary` the settings that part crosses (a setting can be in several parts). The study then runs the settings of each part in turn, so its size is the sum of the parts, not the product of every setting; a setting a part does not vary stays at the one value you give it in `hold` (write one for every other setting of `grid` that has several values). A setting that has no value of its own in a part, because it follows from what that part varies or plays no role there, is never held at a value that is not true: name it in that part's `not_set`, with a few words on what it is there. When other parts do set it, the code must be able to tell a run of this part from a run of those: give `grid` a setting with two words as its values, held at one word in this part and at the other word in all of those parts alike. Every setting of `grid` that takes more than one value must be varied by some part, or held at each of its values by the parts between them, or its values would never be run. Leave `sub_studies` out when every setting is meant to be crossed with every other. `runs_per_setting` is the most runs any setting gets: a part whose settings need fewer (each run is a long sweep, or its result hardly varies between runs) says how many in its own `runs`, never as a constant for the code to count by: FI makes the runs, and times the study by what the plan gives here. What a run searches is not a setting: when the study wants the best of many candidates at a setting (the best place for an added part, the dose that hits a target), one run at that setting goes through the candidates itself and returns the best value, the candidate that gave it and any margin the topic asks for, as `metrics`; the method says which candidates it goes through, and they are never listed in `grid`, where each would be a run of its own. A part that is only wanted where another part finds something (at the setting with the lowest value, at the edges of a band) cannot name those settings in advance: let every run of that other part return it as well, or, when that is too costly, say in the method the rule by which a run decides from its own result whether it is needed. FI runs the settings of `grid` (and of `sub_studies`) and nothing else: when the method says a setting is also run (a second step size at two ratios, an extra condition), that run must be a value of a `grid` setting or a part of `sub_studies`, never only a sentence in the method; a run the method describes and the grid does not hold is not run. (In a search for the best design the `grid` and `sub_studies` are those of its `optimisation` block, described below.)
 
 `constants` lists every other number the method uses that is neither a grid value nor a threshold nor a setting of the model: a quantile of a distribution (1.96 for a 95% interval), a physical constant (the gas constant R), a conversion factor. Give each a name and its value, or the list of its values when a run goes through several (the candidates it searches): all of them, never the first alone. The paper may state these numbers and only these (and the plan's own settings and thresholds): any other number in the paper's text must come from FI's records, and FI refuses a number the plan does not state. Leave `constants` out when the method uses none.
 
 `model` says what produces the numbers, so that a wrong number can be traced to the model or to the code. List its core equations, E1, E2, and so on: `generates` for an equation the simulation computes the data with, `analyses` for one used on the results (a fitted rate, an estimator). Each equation's `source` is a source listed above, by its [n], or `derivation` with the steps written out in `derivation`. A source you remember but that is not listed above does not count: derive the equation instead. @@EXAMPLE@@
 
-Each oracle's `kind` is one of five: `special_case` (a special or limiting case with a known answer, such as an exact solution), `invariant` (a conserved quantity or other invariant), `symmetry` (a symmetry or scaling law), `second_implementation` (an independent second implementation) or `convergence_rate` (a convergence rate). Each kind has ONE numeric form, and FI holds the plan to it: for `invariant`, `symmetry` and `second_implementation` the number is the worst violation (absolute, or relative when you divide by the reference in the formula) and `expected` is 0 (a conservation check measures `abs(P_out - P_in) / P_in` expecting 0, never the ratio expecting 1); for `special_case` and `convergence_rate` the number is the quantity itself (the solution at that step, the observed order) with its known value as `expected`. On a random simulation FI runs each check's case many times; do not write how a check is read over those runs (FI asks you that afterwards, check by check). `measure` says how the number is computed from what the simulation function returns on the `case`: one returned name, or a formula of them written with numbers, + - * / ** %, parentheses and the functions abs, sqrt, exp, log, log10, log2, sin, cos, tan, asin, acos, atan, atan2, sinh, cosh, tanh, hypot, floor, ceil, round, min, max, sum (and pi), and on numbers alone (never on a name the simulation returns) also ndtr, ndtri, erf, erfc, erfinv, gamma, lgamma, j0, j1 (also J0, J1) and ellipk, as in `ndtri(0.975)`; nothing else, and never a formula that takes nothing the simulation returns. A check on a quantity across trials (a coverage fraction, a spread) writes it with `mean(x)` or `sd(x)` of the per-trial result `x` the simulation returns, for example `abs(mean(covered) - 0.95)` or `abs(sd(estimate) / reference_sd - 1)`; FI works these out over the trials together, and such a check is not `per_trial`. FI computes it itself from what the simulation returns, so the simulation must return every name the formula uses. A check that must hold at several settings of `grid` (every method, each of three loads) says so in its `case` by values, never in words: each such parameter gets the list of its `grid` values or "every", as in `{"method": "every", "load": [1, 5], "dt": 0.1}`. FI runs the check at each of the study's own settings that match, with one value of each, and it is met only when every one of them is, so its `expected` is one number that holds at all of them. A parameter the check must hold for is never left out of the `case`: the code would take one value of its own for it. `grid` holds the study's own settings only: never add a parameter or a value to it for the sake of a check; a quantity only a check needs goes in that check's `case`, under a name of its own. An `expected` compared at a finite step is the value AT that step (worked out, or the limit plus the method's known error there), never the limit as the step goes to 0; and it is written to full precision (0.36787944117144233, not 0.367879) when the tolerance is tight. Its `reference` says where `expected` comes from, in one of four forms: `derivation: <the steps that give the number, written as relations, e.g. r = sqrt(2) = 1.4142>`; a source listed above, by its [n] (and where in it); an equation of `model`, by its id (E1), whose own source counts; or, for a second implementation, what it is and that it shares no code with the simulation. FI checks this: a reference that is empty, or names a source that is not listed above, is reported, and a strict quest stops at the plan until it is fixed.
+Each oracle's `kind` is one of five: `special_case` (a special or limiting case with a known answer, such as an exact solution), `invariant` (a conserved quantity or other invariant), `symmetry` (a symmetry or scaling law), `second_implementation` (an independent second implementation) or `convergence_rate` (a convergence rate). Each kind has ONE numeric form, and FI holds the plan to it: for `invariant`, `symmetry` and `second_implementation` the number is the worst violation (absolute, or relative when you divide by the reference in the formula) and `expected` is 0 (a conservation check measures `abs(P_out - P_in) / P_in` expecting 0, never the ratio expecting 1); for `special_case` and `convergence_rate` the number is the quantity itself (the solution at that step, the observed order) with its known value as `expected`. On a random simulation FI runs each check's case many times; do not write how a check is read over those runs (FI asks you that afterwards, check by check). `measure` says how the number is computed from what the simulation function returns on the `case`: one returned name, or a formula of them written with numbers, + - * / ** %, parentheses and the functions abs, sqrt, exp, log, log10, log2, sin, cos, tan, asin, acos, atan, atan2, sinh, cosh, tanh, hypot, floor, ceil, round, min, max, sum (and pi), and on numbers alone (never on a name the simulation returns) also ndtr, ndtri, erf, erfc, erfinv, gamma, lgamma, j0, j1 (also J0, J1) and ellipk, as in `ndtri(0.975)`; nothing else, and never a formula that takes nothing the simulation returns. A check on a quantity across trials (a coverage fraction, a spread) writes it with `mean(x)` or `sd(x)` of the per-trial result `x` the simulation returns, for example `abs(mean(covered) - 0.95)` or `abs(sd(estimate) / reference_sd - 1)`, and a mean over only the trials with some event as a ratio of totals, `sum(x * event) / sum(event)` with `event` 0 or 1; FI works these out over the trials together, and such a check is not `per_trial`. FI computes it itself from what the simulation returns, so the simulation must return every name the formula uses. A check that must hold at several settings of `grid` (every method, each of three loads) says so in its `case` by values, never in words: each such parameter gets the list of its `grid` values or "every", as in `{"method": "every", "load": [1, 5], "dt": 0.1}`. FI runs the check at each of the study's own settings that match, with one value of each, and it is met only when every one of them is, so its `expected` is one number that holds at all of them. A parameter the check must hold for is never left out of the `case`: the code would take one value of its own for it. `grid` holds the study's own settings only: never add a parameter or a value to it for the sake of a check; a quantity only a check needs goes in that check's `case`, under a name of its own. An `expected` compared at a finite step is the value AT that step (worked out, or the limit plus the method's known error there), never the limit as the step goes to 0; and it is written to full precision (0.36787944117144233, not 0.367879) when the tolerance is tight. Its `reference` says where `expected` comes from, in one of four forms: `derivation: <the steps that give the number, written as relations, e.g. r = sqrt(2) = 1.4142>`; a source listed above, by its [n] (and where in it); an equation of `model`, by its id (E1), whose own source counts; or, for a second implementation, what it is and that it shares no code with the simulation. FI checks this: a reference that is empty, or names a source that is not listed above, is reported, and a strict quest stops at the plan until it is fixed.
 
 `criteria` are how a later version of the code will be judged better or worse: two to five checks of correctness that FI computes itself after every run, never the study's own finding. A criterion on a number in `metrics` or `precision` is refused, because judging the code by its result would reward bending the code towards the result. Each takes its number from exactly one of: an oracle above, by its name (`"use": "error"` for how far it lands from its expected value, such as the gap between an observed and a claimed convergence order; `"use": "value"` for the measured value, such as the worst drift of a conserved quantity), best one with a `case` so that FI runs it itself (a number the script's own `oracle()` reports is shown but never counts); or `"trials": "<a number every trial returns>"` in place of `oracle`, whose value is how fast the standard error of its mean shrinks as trials are added (use `"direction": "target", "target": 0.5`; it needs 256 trials or more, in settings of 32 trials or more). Give each its own `tolerance`, from the method's known error or the noise of the measurement. Leave `criteria` out only when nothing FI can compute says whether the code is right.
 
@@ -3023,7 +3130,7 @@ Each oracle's `kind` is one of five: `special_case` (a special or limiting case 
 
 @@STEPS@@
 
-`numerical_settings` names every numerical resolution of the simulation whose value could change a result (how finely a source, a pupil, a field or a time is sampled, a step, a mesh size, a number of terms), with the one value the study uses: the code reads each from the setting it is given, as it reads a setting of `grid`, never from a number of its own. Before the run FI tries a few settings at the next finer value and, where results still move and the time allows it, sets the study's value finer: a repeat of the study's own at a finer value is therefore stated and coded relative to the value given (half of it), never as a fixed number. After the run FI itself runs the settings where each headline result is lowest and highest again at the finer `check` values (each at least 1.1 times finer than the one before; left out, FI uses half and a quarter, or twice and four times for a count) and says in the paper whether the results are converged; `tolerance` (optional, a fraction below 1) is how much of a result's spread over the study its numerical error may be (5% when left out). A resolution left out of `numerical_settings` is one nobody checked. A resolution the study varies on purpose (a convergence study of the step itself) is a setting of `grid` with its values, and is not listed in `numerical_settings`.
+`numerical_settings` names every numerical choice of the simulation whose value could change a result, with the one value the study uses: how finely something is sampled (a source, a field, a time, a step, a mesh size, a number of terms), and how far a range the code computes over goes before it is cut (the end time, the edge of the domain or of an integral, the smallest value a search over a threshold goes down to). The code reads each from the setting it is given, as it reads a setting of `grid`, never from a number of its own. Before the run FI tries a few settings at the next finer value and, where results still move and the time allows it, sets the study's value finer: a repeat of the study's own at a finer value is therefore stated and coded relative to the value given (half of it), never as a fixed number. For the end of a range `finer` says which way takes in more of it, and its `check` values go further that way. What the study asks about is not one of them: the values and the ends of a range it reports over, a limit that decides what counts as a result, the runs, starting points or random cases it repeats. After the run FI itself runs the settings where each headline result is lowest and highest again at the finer `check` values (each at least 1.1 times finer than the one before; left out, FI uses half and a quarter, or twice and four times for a count) and says in the paper whether the results are converged; `tolerance` (optional, a fraction below 1) is how much of a result's spread over the study its numerical error may be (5% when left out). A choice left out of `numerical_settings` is one nobody checked. One the study varies on purpose (a convergence study of the step itself) is a setting of `grid` with its values, and is not listed in `numerical_settings`.
 
 `known_value` is for a number the simulation estimates and knows the true value of (a parameter it generates the data with and then recovers): give the true value, the names run_trial returns for the estimate and for its standard error and/or the two ends of its interval, and the interval's level. FI then counts itself, from the trials, how far the estimates lie from the true value, whether the standard errors match the spread of the estimates, and, when the two ends of the interval are named, how often that interval covers the true value (FI judges coverage only from the interval the trial reports, so name its two ends when the code computes one, for example a t interval); a code whose uncertainty is wrong is sent back. When your design fixes the interval's multiplier (t with 3 degrees of freedom, or the normal quantile), give it as `degrees_of_freedom`: FI then recovers the multiplier the code used from the trials' own intervals and standard errors and sends the code back if it differs from yours. Give the true value on the scale of the estimate (the log of a value when the estimate is a log). A true value the study fixes (an activation energy of 50 kJ/mol the data are generated with, and the log of a frequency factor that follows from it) goes into `constants` under a name, with its number, and `true_value` names it; a true value that follows from other constants may instead be written as a formula of their names (for example `log(k_ref) + Ea / (R * T_ref)`), which FI computes itself. A true value that holds only in some settings (an estimate that reaches it only past a threshold, or in one regime) names them in `holds_when`; FI judges every other setting without it. Leave `known_value` out for a number with no known true value; the paper then says its uncertainty was not checked against the truth. Leave `undefined_when` out unless the number truly has no value at some settings.
 
@@ -3033,7 +3140,7 @@ Each oracle's `kind` is one of five: `special_case` (a special or limiting case 
 
 `precision` says how tight the claim has to be, and the runs follow from it, not the other way round: a probability near 0.5 needs about 0.96/h^2 trials for a 95% half-width of h (about 1070 for 0.03, 385 for 0.05). `runs_per_setting` is the runs each seed executes and the engine runs several seeds (their counts are pooled), so say how many trials you mean. Use a grid of at least five values for any parameter you make a claim about how a result changes with (convergence, scaling, a threshold), with values close together where the behaviour changes. Say in `seed_policy` that every setting and run draws from its own stream (derived from a base seed and the setting), unless you mean common random numbers, in which case set `shared_draws` to true (that alone makes the settings share their draws), say so, and mark the metrics compared trial by trial `paired`.
 
-`oracles` is required for an experiment that computes anything: at least one check that does not rely on the script's own numbers being right, such as a closed form the simulation must reproduce, a limiting case with a known answer, a conservation law or other invariant every run must satisfy, a small case whose exact answer can be computed another way, or a second independent implementation. Give every oracle a `case` and a `measure`: FI calls the simulation's own function (run_cell for a deterministic simulation, run_trial for a random one) on that case itself before the main run and judges the number it returns, so the check does not rest on anything the script reports about itself. A deterministic simulation's oracles always get a case. For a random simulation a case is ONE trial with one seed, so give a case to a check one trial shows exactly (an invariant every trial keeps, a setting whose outcome is certain, such as no outbreak at R0 = 0); a check that needs many trials (a probability, a mean) either has no case and is answered by the script's own oracle(), or has a case and a `measure` written with `mean(x)` or `sd(x)` of a per-trial result, which FI runs on many trials of that case. A check without a `case` is the script's own word and does not count as independent validation. (A quest set to keep one script, `execution.split_analysis: false`, has no such function: its script answers every check itself when FI_ORACLE=1, and none of them counts.) A run whose checks do not pass never reaches the main sweep.
+`oracles` is required for an experiment that computes anything: at least one check that does not rely on the script's own numbers being right, such as a closed form the simulation must reproduce, a limiting case with a known answer, a conservation law or other invariant every run must satisfy, a small case whose exact answer can be computed another way, or a second independent implementation. Give every oracle a `case` and a `measure`: FI calls the simulation's own function (run_cell for a deterministic simulation, run_trial for a random one) on that case itself before the main run and judges the number it returns, so the check does not rest on anything the script reports about itself. A deterministic simulation's oracles always get a case. For a random simulation a case is ONE trial with one seed, so give a case to a check one trial shows exactly (an invariant every trial keeps, a setting whose outcome is certain, such as no overload at load = 0); a check that needs many trials (a probability, a mean) either has no case and is answered by the script's own oracle(), or has a case and a `measure` written with `mean(x)` or `sd(x)` of a per-trial result, which FI runs on many trials of that case. A check without a `case` is the script's own word and does not count as independent validation. (A quest set to keep one script, `execution.split_analysis: false`, has no such function: its script answers every check itself when FI_ORACLE=1, and none of them counts.) A run whose checks do not pass never reaches the main sweep.
 
 A result that is a yes or no, or a count of settings past a threshold, needs a check on each side: a setting where it must come out yes and one where it must come out no (each a `special_case` in `oracles`), and the plan says over which settings it changes; a result that is the same at nearly every setting of the study measures nothing there.
 
@@ -3089,7 +3196,7 @@ _STUDY_TYPE_DIRECTIVE = """
 Add a design key `study_type` (a sibling of `hypothesis`, NOT inside `plan` or `protocol`):
 - `measure` when the topic asks how a result changes, or which of some fixed alternatives does better, over settings you choose (the protocol has a `grid`);
 - `find_best_design` when it asks for the design, setting or parameter values that make one result as low or as high as possible, perhaps within limits: the fin spacing and thickness that give the lowest heat-sink temperature, the lightest truss cross-section whose stress stays under a limit, the controller gain with the least overshoot.
-- A topic that asks for both (how results change over settings it names, AND the best design) is `find_best_design`: the settings it compares are the block's coarse `grid` below, run and plotted before the search, and the design FI searches for is a design variable. FI runs the search itself and records every evaluation; the simulation computes the result of ONE design and never searches, fits a surrogate or loops over designs itself.
+- A topic that asks for both (how results change over settings it names, AND the best design) is `find_best_design`: the settings it compares are the block's coarse `grid` below, run and plotted before the search, and the design FI searches for is a design variable. FI runs the search itself and records every evaluation; the simulation computes the result of ONE design and never searches, fits a surrogate or loops over designs itself. FI also draws how the search went (the best objective so far against the evaluations), so plan no figure of that.
 
 A search for the best design has NO top-level `grid`: its protocol has an `optimisation` block instead (`oracles` and `model` are still required, as above):
 
@@ -3099,8 +3206,7 @@ A search for the best design has NO top-level `grid`: its protocol has an `optim
   "fixed": {"<a condition the simulation needs that the search may not change, e.g. heat_load_W>": <value>},
   "constraints": [{"quantity": "<e.g. mass_g>", "limit": "<'<= 120' or '>= 3'>", "unit": "<g>"}],
   "baseline": {"values": {"<every design variable>": <its value>}, "source": "<where this design comes from: a design in a source listed above by its [n], a standard design, or the one in use now>"},
-  "known_designs": [{"values": {"<every design variable>": <its value, inside its range>}, "at": {"<every setting of protocol.optimisation.grid that is not a design variable>": <the setting it is stated at>}, "value": <the objective's value there>, "tolerance": <how far from it still agrees>, "source": "<the name of a check of the plan, a source by its [n], or the derivation as one formula>"}],
-  "numerical_settings": {"<a mesh size, a time step, a number of elements>": {"search": <the value the search uses>, "check": [<finer values the best designs and the baseline are recomputed at>], "finer": "<smaller | larger>", "unit": "<its unit, e.g. mm or s; leave out for a count>"}},
+  "numerical_settings": {"<a mesh size, a time step, a number of elements, where a range the code computes over ends>": {"search": <the value the search uses>, "check": [<finer values the best designs and the baseline are recomputed at>], "finer": "<smaller | larger>", "unit": "<its unit, e.g. mm or s; leave out for a count>"}},
   "evaluation_budget": {"starts": <whole number of starting points>, "per_start": <whole number of evaluations each>, "seconds_per_evaluation": <your estimate of one evaluation, or leave out>},
   "search_method": "<bounded_local | global_then_local | exhaustive | scipy:<function> | optuna:<sampler>>",
   "grid": {"<design variable, a condition listed in fixed that the study should also be compared across, or a setting whose values are names>": [<a coarse scan run before the search, plotted; only a cell at the value held in fixed can start the search; leave out when not wanted>]},
@@ -3111,23 +3217,22 @@ A search for the best design has NO top-level `grid`: its protocol has an `optim
 }
 
 Rules for the block:
-- There is ONE objective. A second goal is written as a constraint: the lightest truss whose stress stays under 250 MPa minimises mass with the constraint stress <= 250.
+- There is ONE objective. A second goal is written as a constraint: the lightest truss whose stress stays under 250 MPa minimises mass with the constraint stress <= 250. @@LIMIT_RULE@@
 - When the objective is built from parts (the worst of several cases, a sum of terms), the simulation returns each part as a result of its own too, so a part that never moves can be seen.
 - Each design variable's range has a physical meaning and lies where the model holds (`model.holds_for`).
 - A design that is a set of numbers (the pixels of a source, a profile) is ONE design variable with a `shape` (a list of 1 to 3 whole numbers, at most 1024 elements in all), `kind` `continuous` or `integer`, and `low` / `high` as one number for every element or a list of that shape; its baseline value is a list of that shape. The search changes every element. Never write a list for `low`, `high` or a baseline value without the `shape`, and never put an array under `grid` (the grid scans single numbers).
 - The baseline is a real, feasible design (it meets every constraint): it gives a value for every design variable, inside its range, and says where it comes from. Make one oracle check the baseline design.
-- `known_designs` (only when one is known): a design inside the ranges whose value of the objective is known without the search (a limiting case where a closed form holds, a construction from a listed source). FI evaluates it in the search at that setting and states the best design found against it, naming it by its design-variable values. A case written in other inputs than the design variables is not a reference design. Leave it out when none is known; never write one just to have one.
-- `numerical_settings` lists every numerical resolution of the simulation that could change a result (how finely a source, a pupil, a field or a time is sampled, a step, a mesh size): FI also runs the first scan's lowest and highest results again at the finer values and says whether they are converged.
+- `numerical_settings` lists every numerical choice of the simulation that could change a result: how finely something is sampled (a source, a field, a time, a step, a mesh size), and how far a range the code computes over goes before it is cut (the end time, the edge of the domain or of an integral, the smallest value a search over a threshold goes down to). For the end of a range `finer` says which way takes in more of it, and its `check` values go further that way. What the study asks about is not one of them: the values and the ends of a range it reports over, a limit that decides what counts as a result, the runs, starting points or random cases it repeats. FI also runs the first scan's lowest and highest results again at the finer values and says whether they are converged.
 - The search and the check use the same model; what differs is that the check recomputes the best designs and the baseline at finer numerical settings (and, with randomness, with new seeds), so an improvement that is only a numerical error does not count. `check` values must be really finer than `search`, each level at least 1.1 times finer than the one before (a mesh size of 0.5 is checked at 0.25 and 0.125). Leave `check` out and FI uses half, then a quarter, of the search value.
 - Leave out `improvement_tolerance` unless the topic or the field says how much better counts: a design then counts as better only when it beats the baseline by more than the numerical error of the two designs.
 - `search_method`: name a built-in one unless the topic asks for a library; a `scipy:` or `optuna:` method is used only when the quest's environment has that library. A coarse `grid` goes with `global_then_local`.
 - For a study with randomness, add `runs_per_evaluation` (runs per evaluation during the search) and `check_runs` (new runs for each design at the check).
 - Every setting of the scan is crossed with every other, unless `sub_studies` divides it, as in a measurement: alternatives that each have their own parameters are separate parts (each varies its own parameters and holds the rest), so they do not multiply one another. Leave `sub_studies` out when the scan is one part.
 - A setting of the scan that is a number and not a design variable is a condition: list it under `fixed` as well, with the value the search holds it at (a setting whose values are names needs no such entry).
-- `in_each_run` holds only what the objective itself is computed over: the cases one design is judged across at once (several load cases, say), which the objective combines into one number. FI gives the simulation each list whole. It is not a setting of the scan, and it is not where alternatives are compared: two ways of computing the same number are an oracle check (`second_implementation`), and alternatives the study compares are settings of the scan, in parts of their own. Every evaluation runs every value in it, so each value adds to the time of every evaluation.
+- `in_each_run` holds only what the objective itself is computed over: the cases one design is judged across at once (several load cases, say), which the objective combines into one number. FI gives the simulation each list whole. It is not a setting of the scan, and it is not where alternatives are compared: two ways of computing the same number are an oracle check (`second_implementation`), and alternatives the study compares are settings of the scan, in parts of their own. Every evaluation runs every value in it, so each value adds to the time of every evaluation. A setting the study wants the best design at each value of (the best found at one value is reported for that value) does not belong here: it is a condition of the scan.
 
 Do not write `study_type: find_best_design` without an `optimisation` block (the quest stops until it has one), nor an `optimisation` block beside a top-level `grid` (that grid is then moved into the block as its coarse scan). A measurement leaves `optimisation` out.
-"""
+""".replace("@@LIMIT_RULE@@", _optim.LIMIT_RULE)
 
 _SPLIT_REPLY_REMINDER = """
 
@@ -3354,6 +3459,9 @@ def _claim_method_block(quest_root: Path, state: QuestState) -> str:
     record = _claim_fi_record_block(quest_root)
     if record:
         parts.append(record)
+    if intervals := _paper_facts.intervals_said(quest_root):
+        parts.append("HOW THE PAPER'S INTERVALS ARE MADE (FI's own record of the printed ones; the plan's `ci_method` is only what "
+                     "was planned, so a sentence that gives them another method is wrong): " + intervals)
     if search := _search_account_part(quest_root, "the writer is given the same facts"):
         parts.append(search)
     # FI's run record (core/disclosure.py:run_record; printed in QUALITY.md, not in the paper): a sentence of the paper
@@ -3469,6 +3577,8 @@ def _claim_source_block(label: str, meta: dict[str, Any], text: str, sentences: 
     mark = " [retracted]" if _retractions.is_retracted(meta) else ""
     if meta.get("source") == _named_works.SOURCE:  # FI has not read it: what the sources hold is what another says of it
         mark += " [not read: what another source says of it]"
+    if meta.get("source") == _named_works.RECORD:
+        mark += " [not read: its library record only]"
     head = f"[{label}] {title}{mark}" + (f" · {ident}" if ident else "")
     if not sentences:
         return head
@@ -4198,7 +4308,7 @@ def _load_persona_prefix(name: str, *, category: str = "review") -> str:
 
 # A metric named as a probability or a proportion. When every seed's value
 # lies in [0, 1], its interval stays there too: the validation quest reported
-# an outbreak probability of 0.007 with a 95% CI of -0.002 to 0.015.
+# a probability of 0.007 with a 95% CI of -0.002 to 0.015.
 _PROPORTION_NAME_RE = re.compile(
     r"(?:^|_)(?:prob|probability|fraction|frac|proportion|share|accuracy|precision|recall|auc|f1)(?:_|$)",
     re.IGNORECASE,
@@ -4623,7 +4733,7 @@ def unseeded_rng_calls(code: str) -> list[tuple[int, str]]:
     reach a Generator, which is the shape this misses most often: one archived
     quest called ``np.random.seed(seed)`` from the environment variable and
     built ``np.random.default_rng()`` ninety lines earlier, so its 300
-    Gillespie trajectories per cell were drawn from OS entropy.
+    random trajectories per cell were drawn from OS entropy.
 
     A source scan, like ``_script_reads_replicate_seed``, and for the same
     reason: it is exact for the case that occurs and costs nothing. A file that
@@ -5136,8 +5246,7 @@ _FRESH_SCRIPT: dict[str, Any] = {
 
 _CI_BETWEEN_SEEDS = "t_between_seeds"
 _CI_WILSON = "wilson_pooled_counts"
-_CI_BOOTSTRAP = "bootstrap_pooled_values"
-_VALUES_POOL_CAP = 20000
+_CI_T_VALUES = "t_pooled_values"
 
 
 def _walk_paths(obj: Any, prefix: tuple[str, ...] = ()) -> dict[tuple[str, ...], Any]:
@@ -5192,14 +5301,14 @@ def _pool_evidence(
     A probability that a script estimates from repeated trials is reported with its counts beside it,
     ``<name>``, ``<name>_count`` and ``<name>_total``, and a mean over the trials that met a condition with the
     observations behind it, ``<name>_values``. The engine ran the script once per seed, so each seed holds a share of
-    the trials: the shares are pooled, and the interval is a Wilson interval for the pooled counts, or a bootstrap
-    interval for the pooled values, instead of a t interval over the seeds' own estimates (three numbers, however many
+    the trials: the shares are pooled, and the interval is a Wilson interval for the pooled counts, or a t
+    interval for the pooled values (the two the paper prints), instead of a t interval over the seeds' own estimates (three numbers, however many
     trials there were). The mean becomes the pooled estimate, and the seeds' own mean and spread are kept as
     ``batch_mean`` and ``batch_std``. A metric with no counts or values keeps the t interval, labelled as such.
 
     Which of the two a metric is comes from the protocol (``kinds``, its declared ``kind``) and only for an undeclared
-    one from the names. A live quest's conditional mean (final size over major outbreaks) printed ``_count`` and
-    ``_total`` both equal to the number of outbreaks, beside its ``_values``: read by the names it became a probability
+    one from the names. A live quest's conditional mean (over the runs that met a condition) printed ``_count`` and
+    ``_total`` both equal to the number of those runs, beside its ``_values``: read by the names it became a probability
     of 1.0 with a Wilson interval, and the paper printed a half-width of ±0.245 for a mean whose values varied by a
     hundredth. A declared ``mean`` is never pooled as counts; an undeclared one whose count equals its total in every
     seed while it also lists its values is a mean too."""
@@ -5249,13 +5358,13 @@ def _pool_evidence(
             continue
         if all(isinstance(v, list) for v in lists):
             pooled = [x for v in lists for x in v]
-            ci = _stats.bootstrap_mean_interval(pooled, cap=_VALUES_POOL_CAP)
+            ci = _stats.mean_interval(pooled)
             if ci is not None:
                 entry.update({
                     "batch_mean": entry["mean"], "batch_std": entry["std"],
                     "mean": sum(pooled) / len(pooled),
                     "ci_lower": ci[0], "ci_upper": ci[1],
-                    "n_values": len(pooled), "ci_method": _CI_BOOTSTRAP,
+                    "n_values": len(pooled), "ci_method": _CI_T_VALUES,
                 })
 
 
@@ -5302,7 +5411,7 @@ def _replicate_result_intervals(state: QuestState) -> dict[str, dict[str, Any]]:
     aggregate = _aggregate_result_json_replicates(
         replicates, assertions=_replicate_assertions(state), kinds=_replicate_metric_kinds(state),
     )
-    # ``ci_method`` says what the interval is an interval OF (``t_between_seeds`` or a pooled Wilson / bootstrap interval),
+    # ``ci_method`` says what the interval is an interval OF (``t_between_seeds`` or a pooled Wilson / t interval),
     # so a check that asks "is this printed interval FI's own seed-level t interval under another name" only asks it
     # about the ones that are.
     return {
@@ -5314,7 +5423,7 @@ def _replicate_result_intervals(state: QuestState) -> dict[str, dict[str, Any]]:
     }
 
 
-# An interval the experiment's own figure named ("Gillespie (Wilson 95% CI)", "mean +/- 1 SD"). A redrawn band is FI's
+# An interval the experiment's own figure named ("Simulation (Wilson 95% CI)", "mean +/- 1 SD"). A redrawn band is FI's
 # 95% interval over the seed means, whatever the seed-0 figure's legend said it was: a real quest's redraw kept "Wilson
 # 95% CI" on bands that were the interval over 3 seed means, and the caption repeated it. A method name alone ("a
 # binomial model") is left as it is: only one given as an interval (a percent or a CI word beside it) is rewritten.
@@ -5988,7 +6097,7 @@ _PAGE_LIMIT_HIT = "over_page_limit"
 # round on the paper as it then stands.
 _TRIM_ROUNDS = 3
 # Words a full page holds and the share of a page one figure takes, from the
-# graded SIR papers at the 1 in layout. The page-limit layout holds more, so a
+# graded papers of one topic at the 1 in layout. The page-limit layout holds more, so a
 # budget worked out from these leaves room.
 _WORDS_PER_PAGE = 450
 _FIGURE_PAGE_SHARE = 0.37
@@ -6765,7 +6874,7 @@ def _figure_list_for_prompt(state: QuestState, *, root: Any = None) -> str:
         else:
             # FI's set-up figure (core/setup_flow.py): drawn from the plan, not from the run's numbers
             lines.append(f"- Figure {numbers[setup]}: figures/{setup} — the study's set-up, drawn by FI from the frozen "
-                         "plan (the settings it varies and holds, the steps of its computation, the results it reports). "
+                         "plan (the settings it varies and holds, its computation, the results it reports). "
                          "It is not a result: it draws no number of the run. Point to it where the paper describes the "
                          "method.")
     for f in figs:
@@ -6968,12 +7077,14 @@ def _named_by_its_look(line: dict[str, Any], labelled: list[dict[str, Any]], *, 
     """Whether a legend that names looks and not curves names ``line``: an entry with no points of its own (a key) stands
     for a line style, and the curve's colour is that of another entry ("A" in blue and "with noise" dashed name the blue
     dashed curve), or the key has the curve's own colour and style. In a panel with no legend (``own_legend`` False) every
-    entry of the figure's legend is such a key: the curve there drawn as "A" is "A". Beside its own legend a second curve
-    with the look of a named one is not named (a family of runs)."""
+    entry of the figure's legend is such a key: the curve there drawn as "A" is "A". Beside its own legend a second curve is
+    named by a curve only when it is drawn exactly like it and like no other (a run of the loop whose first run is named)."""
     def look(entry: dict[str, Any]) -> tuple[str, str]:
         style = str(entry.get("linestyle")).strip().lower()
         return str(entry.get("color")), _NOT_SOLID.get(style, style)
 
+    if len({str(e.get("label")) for e in labelled if _figure_facts.look(e) and _figure_facts.look(e) == _figure_facts.look(line)}) == 1:
+        return True
     colour, style = look(line)
     keys = [look(entry) for entry in labelled if not (own_legend and entry.get("x"))]
     return (colour, style) in keys or (any(s == style for _c, s in keys) and any(look(e)[0] == colour for e in labelled))
@@ -7216,6 +7327,19 @@ def _figure_overlap_findings(state: QuestState) -> list[str]:
                     found.append(
                         f"figures/{name}: the legend ({', '.join(names)}{more}) runs past the edge of the figure"
                     )
+                elif item.get("check") == "legend_overlap":
+                    names = [_one_line(n, 30) for n in (item.get("legend") or [])[:3]]
+                    others = [_one_line(n, 30) for n in (item.get("over") or [])[:3]]
+                    found.append(
+                        f"figures/{name}: the legend ({', '.join(names)}, ...) is drawn over the legend of another panel "
+                        f"({', '.join(others)}, ...)"
+                    )
+                elif item.get("check") == "panel_too_small":
+                    panel = f' "{_one_line(item.get("axes_title"))}"' if item.get("axes_title") else ""
+                    found.append(
+                        f"figures/{name}: the panel{panel} is squeezed to {round(100 * float(item.get('share') or 0))}% of the "
+                        "room its place in the figure gives it, too little to read its data"
+                    )
                 elif item.get("check") == "legend_over_data":
                     names = [_one_line(n, 30) for n in (item.get("legend") or [])[:4]]
                     more = ", ..." if len(item.get("legend") or []) > 4 else ""
@@ -7233,6 +7357,24 @@ def _figure_overlap_findings(state: QuestState) -> list[str]:
     except Exception:  # noqa: BLE001
         return []
     return found
+
+
+#: Ends every layout note FI hands to the figures-only redraw (:func:`_figure_layout_notes`), so it is told apart from a note a
+#: person wrote: the paper is not written again for one the redraw could not carry out.
+FIGURE_LAYOUT_MARK = "(measured by FI on the drawn figure)"
+
+
+def _figure_layout_notes(state: QuestState) -> list[str]:
+    """The layout findings of the run's figures that nothing repaired (:func:`_figure_overlap_findings`, whether or not the
+    one repair of the script was made), each marked as FI's own, for the redraw from the saved numbers. Never raises."""
+    return [f"{n} {FIGURE_LAYOUT_MARK}" for n in _figure_overlap_findings({**state, "figure_overlap_repaired": False})]
+
+
+def _own_figure_note(note: str) -> bool:
+    """True for a figure note FI wrote itself (a code name in figure text, or a layout finding), not a person's."""
+    from .figure_labels import MARK
+
+    return MARK in note or FIGURE_LAYOUT_MARK in note
 
 
 def _figure_label_findings(state: QuestState, code_dir: Path | None = None, *, root: Any = None) -> list[str]:
@@ -7493,6 +7635,14 @@ def _figure_files_by_stem(state: QuestState) -> dict[str, str]:
     return {stem: name for stem, (_rank, name) in chosen.items()}
 
 
+def _run_figure_numbers(state: QuestState, root: Path) -> dict[str, int]:
+    """The numbers (:func:`_figure_numbers`) of the figures the run drew: not FI's set-up figures, whose words and drawing
+    are both FI's, nor a figure taken from a source."""
+    aside = {Path(str(c.get("file") or "")).name for c in state.get("figure_credits") or [] if isinstance(c, dict)}
+    aside |= set(_setup_flow.figures(root))
+    return {name: k for name, k in _figure_numbers(_rooted(state, root)).items() if name not in aside}
+
+
 def _figure_numbers(state: QuestState) -> dict[str, int]:
     """The number of each figure FI puts in the paper, fixed before the paper is written so the prose refers to the
     figures by FI's numbers (the writer is given them with the figure list): the figures the design planned, in the order
@@ -7574,9 +7724,13 @@ def _number_figures_by_place(markdown: str, state: QuestState, *, root: Any = No
 _RUN_FIGURE_IMAGE_RE = _figure_facts.RUN_FIGURE_RE
 
 
+#: Any image of a paper, whatever it points at: one of a file that does not exist prints its caption as a figure too.
+_ANY_IMAGE_RE = re.compile(r"!\[(?:(?!\]\()[^\n])*\]\([^)\n]*\)(?:\{[^}\n]*\})?")
+
+
 def _without_figure_embeds(markdown: str) -> tuple[str, int]:
-    """``markdown`` with every image of a run figure (``](figures/...)``) taken out, and how many there were: the
-    figures and their captions are FI's (:func:`_place_figures`). A line that held only images goes, and with it the
+    """``markdown`` with every image taken out, of a run figure (``](figures/...)``) or of anything else the draft points at
+    (``](none)``), and how many there were: the figures and their captions are FI's (:func:`_place_figures`). A line that held only images goes, and with it the
     blank line after it when one stands before it too, so taking out the figures FI placed gives back the text it placed
     them in; no other line changes. Code fences are left as they are."""
     out: list[str] = []
@@ -7587,9 +7741,9 @@ def _without_figure_embeds(markdown: str) -> tuple[str, int]:
         fence_line = _MD_FENCE_LINE_RE.match(line)
         if fence_line:
             fence = None if fence == fence_line.group(1) else (fence or fence_line.group(1))
-        elif fence is None and _RUN_FIGURE_IMAGE_RE.search(line):
-            taken += len(_RUN_FIGURE_IMAGE_RE.findall(line))
-            rest = _RUN_FIGURE_IMAGE_RE.sub("", line).rstrip()
+        elif fence is None and _ANY_IMAGE_RE.search(line):
+            taken += len(_ANY_IMAGE_RE.findall(line))
+            rest = _ANY_IMAGE_RE.sub("", line).rstrip()
             if not rest.strip():
                 skip_blank = not out or not out[-1].strip()
                 continue
@@ -7631,14 +7785,18 @@ def _place_figures(markdown: str, state: QuestState, *,
     # helper drew of a declared extreme (their tag). Which rows the study's own lines drew is not in FI's record, so no
     # sentence about the rows is guessed for them. Not for FI's own search figures, whose captions say it themselves.
     root_of = Path(state["quest_root"]) if state.get("quest_root") else None
-    # Beyond that record, when some of the study's settings are at the starting design, a free figure's caption carries
-    # one sentence about the study as a whole: how many and where they are listed (:func:`core.results_by_setting.study_start_count`).
+    # Beyond that record, when some of the study's settings are at the starting design, the caption of a figure that draws
+    # one of them (:func:`core.results_by_setting.draws_the_starting_design`) carries one sentence about the study as a
+    # whole: how many and where they are listed (:func:`core.results_by_setting.study_start_count`).
     study = _rbs.study_start_count(root_of) if root_of is not None else ""
 
     def design_of(name: str) -> str:
         if root_of is None or _analysis_figures.is_search_figure(name):
             return ""
-        return " ".join(x for x in (_rbs.extreme_line_design(root_of, Path(name).stem), study) if x)
+        stem = Path(name).stem
+        # The sentence about the study stands only beside a figure FI's record says draws a setting at the starting design.
+        return " ".join(x for x in (_rbs.extreme_line_design(root_of, stem),
+                                    study if study and _rbs.draws_the_starting_design(root_of, stem) else "") if x)
     lines = text.split("\n")
     setups = [name for name in _setup_flow.figures(state.get("quest_root")) if name in numbers]
     by_number = sorted(numbers.items(), key=lambda kv: kv[1])

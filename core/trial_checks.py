@@ -128,6 +128,16 @@ def _number(v: Any) -> float | None:
     return f if math.isfinite(f) else None
 
 
+def kind_of(value: Any) -> str:
+    """What a trial that ran to the end gave for one result, by the one rule of every check that reads trials: ``"value"``
+    (a finite number), ``"none"`` (left out, ``None``, NaN: it has no value of the result, as a result can by its
+    definition, and is not a failed trial) or ``"unusable"`` (an infinite number: the check cannot stand on it and counts
+    the trial as failed, since a mean over the others is not the case's)."""
+    if _number(value) is not None:
+        return "value"
+    return "unusable" if isinstance(value, float) and math.isinf(value) else "none"
+
+
 # ---- the record FI reads -----------------------------------------------------------------------------------------------
 
 

@@ -574,10 +574,13 @@ def test_the_one_setting_worker_is_the_text_it_was_before_sharing_existed() -> N
     # It moves again for a returned key being taken apart at the names of the run's settings, not at every comma
     # (`_pairs` in core/in_run.py, read by `axes_of_key` and `_level_of`), and only for that. It was cd02a7b4..., and the
     # text without the audit lines was b5be8827...
+    # It moves again for ``at_least`` in the harness body (trials past the first so many run only while all of them have
+    # taken less time than loading the simulation), which only a known-answer check asks for, and only for that. It was
+    # 51ee1e6c..., and the text without the audit lines was f30d922d...
     assert hashlib.sha256(trial_runner.HARNESS_SOURCE.encode("utf-8")).hexdigest() == (
-        "51ee1e6cdcc0b5c80be8b7cf6d790da420a35eb09cca4160e5d1b3d8fa42c416")
+        "5d046b4f0ea419809eb8599f3baedbf3fada68d84ed8eab626e19851e90b91c7")
     assert hashlib.sha256(trial_runner._without_audit(trial_runner.HARNESS_SOURCE).encode("utf-8")).hexdigest() == (
-        "f30d922d1f5fcf5b2b0e4ec0d66681a0acd9c53eab0a16e2a7466a41fdd98dc6")
+        "8ab15d4c2e624d131cbdf1c7f0f71f4668768d1455df7ed20b11b89fc27fb9b4")
     assert trial_runner.GROUP_HARNESS_SOURCE != trial_runner.HARNESS_SOURCE and "members" in trial_runner.GROUP_HARNESS_SOURCE
 
 

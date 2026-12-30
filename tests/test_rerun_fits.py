@@ -130,3 +130,53 @@ def test_a_repair_round_that_was_stopped_at_its_limit_still_counts(tmp_path: Pat
     rows = [REPAIR_ROUNDS[0], {"n": 2, "kind": "fix", "status": "timed_out", "duration_s": 1200.0}]
     path.write_text(json.dumps({"rounds": rows}), encoding="utf-8")
     assert agent_build.repair_cycle_s(tmp_path) == 1200.0
+
+
+# ---- what follows a repair, in the study's own times (core/kept_run.py) ----------------------------------------------
+
+
+def _times(eng: Any, **seconds: Any) -> None:
+    from core import kept_run
+
+    for what, s in seconds.items():
+        for one in s if isinstance(s, list) else [s]:
+            kept_run.note_time(eng.quest_root, what, one)
+
+
+@pytest.mark.asyncio
+async def test_a_study_whose_code_a_chat_model_wrote_counts_the_repair_the_checks_and_the_finer_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # 1000 s are left: the run (196.5 s) fits, but in this study a repair took 300 s, FI's checks of new code 400 s and the
+    # checks after the run 200 s, so a repaired run would not finish
+    eng = _setup(tmp_path, monkeypatch, 1000.0, None)
+    _times(eng, repair_s=300.0, checks_s=400.0, after_run_s=200.0)
+    result, script = await eng._results_match_run({"iteration": 0}, _finished(), None, True)
+    assert result.returncode == 0 and script is None
+    ample = _setup(tmp_path / "ample", monkeypatch, 1200.0, None)
+    _times(ample, repair_s=300.0, checks_s=400.0, after_run_s=200.0)
+    result, script = await ample._results_match_run({"iteration": 0}, _finished(), None, True)
+    assert result.returncode == 1 and script == "simulate.py"
+
+
+def test_each_part_is_counted_where_it_follows(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    eng = _setup(tmp_path, monkeypatch, 1000.0, None)
+    _times(eng, code_calls_s=[50.0, 90.0, 600.0], checks_s=400.0, after_run_s=200.0)
+    # no repair yet: the middle one of the calls that wrote code stands for it
+    assert eng._repair_would_not_fit(RAN_S)[1] == RAN_S + 90.0 + 400.0 + 200.0
+    # the analysis alone is repaired: the trials and their finer check stand
+    assert eng._repair_would_not_fit(RAN_S, analysis_only=True)[1] == RAN_S + 90.0 + 400.0
+    # a run that failed with no finished run to lose is not left unrepaired on an estimate
+    assert eng._repair_would_not_fit(RAN_S, finished=False)[1] == RAN_S
+    _record(eng, REPAIR_ROUNDS)  # a coding agent's own record of a repair round stands for the repair
+    assert eng._repair_would_not_fit(RAN_S)[1] == RAN_S + 190.0 + 400.0 + 200.0
+
+
+def test_the_stored_trials_run_again_as_long_as_they_took(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from core import run_facts
+
+    eng = _setup(tmp_path, monkeypatch, 1000.0, None)
+    run_facts._write(eng.quest_root, trials_run={"wall_s": 150.0})
+    assert eng._repair_would_not_fit(3.0)[1] == 150.0  # the last run was the analysis alone, on the stored trials
+    assert eng._repair_would_not_fit(3.0, analysis_only=True)[1] == 3.0
+    assert eng._repair_would_not_fit(RAN_S, analysis_only=True)[1] == pytest.approx(46.5)

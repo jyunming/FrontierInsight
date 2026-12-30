@@ -402,11 +402,17 @@ def test_the_coder_is_told_to_copy_the_record_words_and_to_read_the_ledger_level
 
     assert "design_from" in _SEARCH_PROTOCOL and '"says"' in _SEARCH_PROTOCOL
     assert '`level`' in _SEARCH_PROTOCOL
+    # A figure of many settings, each at its own best design, does not list a sentence for each below its axis (a
+    # recorded figure had 14 of them under each panel, over each other): the caption says it.
+    flat = " ".join(_SEARCH_PROTOCOL.split())
+    assert "When they differ (each setting at its own best design), the figure carries none of them" in flat
+    assert "carries their `design_from[\"says\"]` word for word" not in flat
     assert "where it could (FI's own tables say which" not in _SEARCH_PROTOCOL
 
 
 def test_fi_places_a_free_figure_with_one_sentence_about_the_study_and_its_own_search_figure_without(
         tmp_path: Path) -> None:
+    from core import figure_facts
     from core.engine_base import _place_figures
 
     (tmp_path / "results").mkdir()
@@ -415,16 +421,28 @@ def test_fi_places_a_free_figure_with_one_sentence_about_the_study_and_its_own_s
     (tmp_path / "raw" / "trials.json").write_text(json.dumps({"cells": _cells(["start"] * 3)}), encoding="utf-8")
     (tmp_path / ".fi" / "optimisation").mkdir(parents=True)
     (tmp_path / osearch.AT_BEST_RECORD).write_text(json.dumps({"done": False, "why": "no time was left"}), encoding="utf-8")
+    names = ("cost_vs_scale.png", "cost_by_part.png", "search_progress.png")
     records = {name: {"axes": [{"xlabel": "Scale", "ylabel": "Cost", "series": [{"label": "a", "shows": "yes"}]}]}
-               for name in ("cost_vs_scale.png", "search_progress.png")}
+               for name in names}
+    # cost_vs_scale has one line FI's helper drew of the declared extreme f, from settings at the starting design
+    start = {"at": "start", "why": "no time was left", "results": ["f"]}
+    folder = tmp_path / figure_facts.RECORDS_DIR
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "cost_vs_scale.seed0.json").write_text(json.dumps(
+        {"axes": [{"lines": [{"label": "f (at least)", "kind": "data", "gid": "fi_extreme:f"}]}]}), encoding="utf-8")
+    groups = {f"scale={n}": {"where": {"scale": n}, "how": "at_least", "value": 1.0,
+                             "winner": {"value": 1.0, "design_from": start}} for n in (1, 2)}
+    (tmp_path / "raw" / "extremes.json").write_text(json.dumps({"metrics": {"f": {"kind": "largest", "groups": groups}}}),
+                                                    encoding="utf-8")
     state = {"design": {"figures_planned": list(records)}, "figures": list(records), "figure_records": records,
              "quest_root": str(tmp_path)}
-    draft = "# T\n\n## Results\n\nFigure 1 shows the cost.\n\nFigure 2 shows the search.\n"
+    draft = "# T\n\n## Results\n\nFigure 1 shows the cost.\n\nFigure 2 shows the search.\n\nFigure 3 is a part.\n"
     out, _placed, _written = _place_figures(draft, state, root=tmp_path)  # type: ignore[arg-type]
     caption = {name: next(line for line in out.splitlines() if f"](figures/{name})" in line) for name in records}
-    # No record of which rows the free figure drew, so nothing is guessed about them; the one sentence is about the study.
-    assert caption["cost_vs_scale.png"].count("starting design") == 1, caption["cost_vs_scale.png"]
+    # The sentence about the study stands only beside the figure FI's record says draws a setting at the starting design.
+    assert caption["cost_vs_scale.png"].count("In this study") == 1, caption["cost_vs_scale.png"]
     assert "In this study, every setting's results are at the starting design" in caption["cost_vs_scale.png"]
+    assert "In this study" not in caption["cost_by_part.png"], "FI's record says nothing of the rows this figure draws"
     assert "starting design" not in caption["search_progress.png"], "FI's own search figure says what it draws"
 
 
@@ -454,6 +472,52 @@ def test_a_figure_drawn_by_fi_keeps_plain_labels_on_its_threshold_and_nominal_li
 
 
 # --- review 1: the gaps ---------------------------------------------------------------------------------------------------
+
+
+def test_a_value_that_ends_the_writers_sentence_gets_its_full_stop() -> None:
+    """The writer's next sentence begins right after the mark and no full stop was typed: FI's words that end the value (the
+    design the rows ran at, or a bracket) end the sentence with a full stop, inside the mark so a refill keeps it."""
+    start = pv.Records(cells=_cells(["start"] * 3))
+    text = "The mean over the settings is {{v:f:mean @ scale=all}} The next sentence follows."
+    filled, _values = pv.fill_values(text, start)
+    assert pv.without_marks(filled) == ("The mean over the settings is 1.000 (mean over 3 settings, one run each), at the "
+                                        "starting design. The next sentence follows."), pv.without_marks(filled)
+    best = pv.Records(cells=_cells(["best"] * 3))
+    got = pv.without_marks(pv.fill_values(text, best)[0])
+    assert got == "The mean over the settings is 1.000 (mean over 3 settings, one run each). The next sentence follows.", got
+    # the filled paper is its own fixed point: put the keys back and fill again, or check the marks against the record
+    assert pv.fill_values(pv.to_placeholders(filled), start)[0] == filled
+    assert not pv.verify_marks(filled, start).repaired
+    # a paragraph that ends in the mark too
+    assert pv.without_marks(pv.fill_values("It is {{v:f:mean @ scale=all}}\n\nNext.", start)[0]).startswith(
+        "It is 1.000 (mean over 3 settings, one run each), at the starting design.\n\n")
+
+
+def test_a_value_followed_by_the_writers_own_words_gets_no_added_full_stop() -> None:
+    """Known negatives: the writer typed the stop (one stop, not two), the sentence goes on (a comma, a word, a bracket), the
+    mark is a number with no words of FI's after it, the writer's unit follows it, or it stands in a list."""
+    start = pv.Records(cells=_cells(["start"] * 3))
+    best = pv.Records(cells=_cells(["best"] * 3))
+    key = "{{v:f:mean @ scale=all}}"
+    for rest in (", and then", " and then", ")"):
+        got = pv.without_marks(pv.fill_values(f"It is {key}{rest}", start)[0])
+        assert got.endswith(f"at the starting design{rest}"), got
+    typed = pv.without_marks(pv.fill_values(f"It is {key}. The next.", start)[0])
+    assert typed.endswith("at the starting design. The next.") and ".." not in typed, typed
+    one = pv.without_marks(pv.fill_values("It is {{v:g:mean @ scale=1}} The next", best)[0])  # a number alone: no words of FI's
+    assert one == "It is 1 The next", one
+    assert pv.without_marks(pv.fill_values(f"- {key} The next", start)[0]).endswith("starting design The next")
+    cells = _cells(["start"] * 3)
+    for c in cells:  # a result whose name ends in its unit: the writer's unit after the mark stays
+        c["metrics"]["heat_k"] = c["metrics"].pop("f")
+        c[osearch.DESIGN_FROM]["results"] = ["heat_k"]
+    unit = pv.without_marks(pv.fill_values("It reached {{v:heat_k:mean @ scale=all}} K in the end.", pv.Records(cells=cells))[0])
+    assert "starting design K in the end." in unit and "design. K" not in unit, unit
+    # a unit the plan declares, which the result's name does not end with, is no new sentence either
+    plan = {"metrics": [{"id": "f", "unit": "MPa"}]}
+    text = f"It reached {key} MPa at the end. {key} The next one."
+    declared = pv.without_marks(pv.fill_values(text, pv.Records(cells=_cells(["best"] * 3), protocol=plan))[0])
+    assert "each) MPa at the end." in declared and "each). MPa" not in declared, declared
 
 
 def test_a_range_written_inside_math_carries_no_design_words() -> None:

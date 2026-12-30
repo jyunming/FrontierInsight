@@ -317,7 +317,7 @@ def test_a_redraw_that_types_in_its_numbers_is_put_back_and_its_records_kept(tmp
     out, ran = _replot(eng, DRAW.format(values="m = [20, 200, 2000]\nfdr = [0.30, 0.45, 0.52]"), notes, state)
     assert [Path(c[-1]).name for c in ran] == ["replot_layout.py", "replot_layout.py"]  # two tries, both typed
     # Recorded as the run's figures are: the records folder, and no seed's lines written for a redraw.
-    assert all(env.get("FI_FIGURE_RECORDS") == str(records) and env.get("FI_REPLOT") == "1" for env in _ENVS)
+    assert all(env.get("FI_FIGURE_RECORDS") == str(records) and env.get("FI_REPLOT") == "lines" for env in _ENVS)
     assert (eng.quest_root / "figures" / "fdr.png").read_bytes() == b"old"
     assert not (eng.quest_root / "figures" / "paper" / "fdr.pdf").exists()
     assert json.loads((records / "fdr.json").read_text(encoding="utf-8")) == SAVED_FDR
@@ -366,6 +366,50 @@ def test_a_rename_that_draws_other_numbers_than_the_record_held_is_put_back(tmp_
     assert (eng.quest_root / "figures" / "fdr.png").read_bytes() == b"old"
     assert json.loads((records / "fdr.json").read_text(encoding="utf-8")) == SAVED_FDR
     assert out["figure_records"] == {"fdr.png": SAVED_FDR} and out["layout_missed"] == []
+
+
+def _lines(*rows: list[float]) -> dict:
+    return {"axes": [{"draws_other": False, "error_bar_sets": 0, "lines": [
+        {"x": [20.0, 200.0, 2000.0][:len(y)], "y": y} for y in rows]}]}
+
+
+def test_a_redraw_that_leaves_a_line_of_the_figure_out_is_put_back(tmp_path: Path) -> None:
+    """The figure's record names no series (its legend is the figure's own), so the record's numbers say nothing: only the
+    lines do. The figure held a second curve that the saved files do not hold."""
+    eng, state, records = _recorded(tmp_path)
+    notes = _figure_label_findings(state)  # type: ignore[arg-type]
+    (name, saved), = state["figure_records"].items()
+    figure, stem = eng.quest_root / "figures" / name, Path(name).stem
+    (records / f"{stem}.json").write_text(json.dumps({**saved, "axes": [{**saved["axes"][0], "series": []}]}), encoding="utf-8")
+    held = json.dumps(_lines([0.04], [0.05]))
+    (records / f"{stem}.seed0.json").write_text(held, encoding="utf-8")
+    out, ran = _replot(eng, DRAW.format(values=FROM_CSV.format(scale="")), notes, state)
+    assert len(ran) == 2 and figure.read_bytes() == b"old"
+    assert (records / f"{stem}.seed0.json").read_text(encoding="utf-8") == held
+    assert not (records / f"{stem}.redrawn.json").exists() and out["layout_missed"] == []
+
+
+@pytest.mark.parametrize("held, said", [(([0.04], [0.05]), True), (([0.04],), False)])
+def test_a_redraw_a_person_asked_for_is_kept_and_a_lost_line_is_said(tmp_path: Path, held: Any, said: bool) -> None:
+    eng, state, records = _recorded(tmp_path)
+    (name, _saved), = state["figure_records"].items()
+    (records / f"{Path(name).stem}.seed0.json").write_text(json.dumps(_lines(*held)), encoding="utf-8")
+    _replot(eng, DRAW.format(values=FROM_CSV.format(scale="")), ["Put the legend below the plot."], state)
+    assert (eng.quest_root / "figures" / name).read_bytes() != b"old"
+    assert ("no longer shows exactly the lines" in (eng.fi_dir / "run.log").read_text(encoding="utf-8")) is said
+
+
+def test_the_lines_of_a_redraw_that_is_kept_are_the_figures_lines_from_then_on(tmp_path: Path) -> None:
+    eng, state, records = _recorded(tmp_path)
+    notes = _figure_label_findings(state)  # type: ignore[arg-type]
+    (name, _saved), = state["figure_records"].items()
+    figure, stem = eng.quest_root / "figures" / name, Path(name).stem
+    (records / f"{stem}.seed0.json").write_text(json.dumps(_lines([0.04])), encoding="utf-8")
+    _replot(eng, DRAW.format(values=FROM_CSV.format(scale="")), notes, state)
+    assert figure.read_bytes() != b"old"
+    (panel,) = json.loads((records / f"{stem}.seed0.json").read_text(encoding="utf-8"))["axes"]
+    assert [line["label"] for line in panel["lines"]] == ["$\\pi_1$ = 0.05"]  # the redraw's own words: FI's facts read these
+    assert not (records / f"{stem}.redrawn.json").exists()
 
 
 def test_a_figure_drawn_as_the_mean_of_the_seeds_is_renamed_by_fi_not_by_a_model_script(tmp_path: Path) -> None:

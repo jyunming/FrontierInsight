@@ -10,7 +10,9 @@ and the entry says so. Nothing here raises, and nothing is guessed: a work with 
 answer for, one of several the same words of the commission name, and one about which no sentence of a source can be
 shown (a numbered citation "[12]" says nothing of whom it cites) are left out. At most 200 DOIs are asked, within 90 s.
 
-:func:`fill_in` asks the same way for the sources a person supplied with an identifier but no authors, year or journal.
+:func:`fill_in` asks the same way for the sources a person supplied with an identifier but no authors, year or journal, and
+:func:`record_entries` for the works a commission gives by their library record alone (no text): the paper may say who
+introduced or studied what such a work's title names, and when, and what a supplied source that lists the work says of it.
 """
 from __future__ import annotations
 
@@ -24,7 +26,12 @@ import httpx
 
 from . import retractions as _retractions
 
+OPEN_LIBRARY = "https://openlibrary.org/search.json"
 SOURCE = "named_in_commission"
+#: A work the commission gives by its library record alone.
+RECORD = "library_record"
+#: The works FI has not read: what is held of one is another source's words about it, or its library record.
+UNREAD = frozenset({SOURCE, RECORD})
 _HEADING_RE = re.compile(r"(?im)^[ \t]*(?:#{1,6}[ \t]*)?(?:\*\*|__)?[ \t]*(?:\d+\.?[ \t]+)?"
                          r"(?:references|bibliography|literature cited|works cited)[ \t]*(?:\*\*|__)?[ \t]*$")
 _DOI_RE = re.compile(r"10\.\d{4,9}/[^\s\"<>,;]+")
@@ -173,9 +180,12 @@ def sentences_about(text: str, families: list[str], year: str, others: list[dict
     return out
 
 
-def reference_note(listed_in: list[str]) -> str:
-    """What a paper's reference list adds after a work FI has not read: the source it knows the work through."""
-    through = " and ".join(f'"{t}"' for t in listed_in if t)
+def reference_note(ref: dict[str, Any]) -> str:
+    """What a paper's reference list adds after a work FI has not read, with the source it knows the work through when there
+    is one. Empty for any other source."""
+    if ref.get("source") == RECORD:
+        return " (not read for this study)"
+    through = " and ".join(f'"{t}"' for t in ref.get("listed_in") or [] if t) if ref.get("source") == SOURCE else ""
     return f" (known here only through {through}; not read for this study)" if through else ""
 
 
@@ -233,6 +243,122 @@ def _cited_from(csl: dict[str, Any]) -> dict[str, Any]:
             "venue": "" if venue.lower() in ("arxiv", "none") else venue}  # an arXiv id is printed as one
 
 
+async def _answers(dois: list[str], transport: httpx.AsyncBaseTransport | None) -> dict[str, tuple[dict[str, Any], str]] | None:
+    """The record of each of the first :data:`MAX_DOIS` identifiers, or why there is none; ``None`` past
+    :data:`LOOKUP_SECONDS`. Crossref is asked for all of them in one request (asked one by one, several at a time, it refuses
+    some), then doi.org for each one it does not hold, once more when it is too slow."""
+    asked = list(dict.fromkeys(dois))[:MAX_DOIS]
+    a_few = asyncio.Semaphore(_AT_ONCE)
+
+    async def one(doi: str) -> tuple[dict[str, Any], str]:
+        async with a_few:
+            answer = await _retractions.reference_of(doi, transport=transport)
+            # an answer that came too late would cost the work its place, or a source its authors
+            return answer if answer[1] != _retractions.TOO_LATE else await _retractions.reference_of(doi, transport=transport)
+
+    async def all_of_them() -> dict[str, tuple[dict[str, Any], str]]:
+        held, _why = await _retractions.records_of(asked, _FIELDS, transport=transport)
+        left = [d for d in asked if d not in held]
+        return {**{d: (held[d], "") for d in asked if d in held}, **dict(zip(left, await asyncio.gather(*(one(d) for d in left))))}
+
+    try:
+        return await asyncio.wait_for(all_of_them(), LOOKUP_SECONDS)
+    except asyncio.TimeoutError:
+        return None
+
+
+def _main_title(title: Any) -> str:
+    return re.split(r":\s", str(title or ""), maxsplit=1)[0]
+
+
+async def _book_record(work: dict[str, Any], transport: httpx.AsyncBaseTransport | None) -> tuple[dict[str, Any], str]:
+    """``(Open Library's record of a work that has no identifier, why there is none)``, in the shape :func:`_cited_from` reads:
+    the title is the work's (with or without the subtitle), its first author is among the authors, and an edition is of its
+    year. Never raises."""
+    first, title, year = _fold(next(iter(_families(work["authors"])), "")), _main_title(work["title"]), str(work["year"])
+    try:
+        async with httpx.AsyncClient(timeout=_retractions._TIMEOUT_S, transport=transport, follow_redirects=True,
+                                     headers={"User-Agent": _retractions._USER_AGENT}) as client:
+            r = await client.get(OPEN_LIBRARY, params={"title": title, "author": first, "limit": "20",
+                                                       "fields": "title,subtitle,author_name,publish_year"})
+        if r.status_code != 200:
+            return {}, f"it has no DOI, and Open Library answered with an error (status {r.status_code})"
+        found = []
+        for d in r.json()["docs"]:
+            names = [str(a) for a in d.get("author_name") or []]
+            forms = {" ".join(_words(d.get("title"))), " ".join(_words(f"{d.get('title')} {d.get('subtitle') or ''}"))}
+            if forms & {" ".join(_words(work["title"])), " ".join(_words(title))} and year in map(str, d.get("publish_year") or []) \
+                    and first in map(_fold, _families(names)):
+                found.append(names)
+    except Exception as e:  # noqa: BLE001 -- a lookup never stops a study
+        return {}, f"it has no DOI, and Open Library could not be asked ({type(e).__name__})"
+    if not found:
+        return {}, "it has no DOI, and Open Library holds no work of this title, first author and year"
+    given = {_fold(f) for f in _families(work["authors"])}
+    names = max(found, key=lambda a: len(given & {_fold(f) for f in _families(a)}))  # one record may name fewer of the authors
+    return {"title": work["title"], "author": [{"name": a} for a in names], "issued": year}, ""
+
+
+async def _book_records(works: list[dict[str, Any]], transport: httpx.AsyncBaseTransport | None) -> dict[int, tuple[dict[str, Any], str]]:
+    """:func:`_book_record` of each of the first :data:`MAX_DOIS` works, by its ``id``, one after another within
+    :data:`LOOKUP_SECONDS`."""
+    out: dict[int, tuple[dict[str, Any], str]] = {}
+
+    async def each() -> None:
+        for w in works[:MAX_DOIS]:
+            out[id(w)] = await _book_record(w, transport)
+
+    try:
+        await asyncio.wait_for(each(), LOOKUP_SECONDS)
+    except asyncio.TimeoutError:
+        pass
+    return out
+
+
+async def record_entries(
+    works: list[dict[str, Any]], sources: list[tuple[str, str]], known: set[str] | None = None, *, offline: bool = False,
+    transport: httpx.AsyncBaseTransport | None = None,
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """``(literature entries, what is to be told)``: one entry per work the commission gives by its record alone (``title``,
+    ``authors``, ``year`` and, when it has one, ``doi`` or ``arxiv_id``), holding what the record of that identifier says of
+    it (Open Library's for a work without one), or, when one of ``sources`` (``(title, full text)``) lists it and speaks of
+    it, the entry of a work known through that source. A work whose identifier is registered for another title is left out,
+    and so is one of which no record was found (none exists, nobody answered, ``offline``), unless a source speaks of it: it
+    is then held without its identifier, which nothing confirms. ``known``: DOIs and titles already in the literature, left
+    out. Never raises."""
+    have = {_retractions.normalize_doi(k) or " ".join(_words(k)) for k in known or set()}
+    wanted = [(w, _identifier(w)) for w in works]
+    wanted = [(w, doi) for w, doi in wanted if (not doi or doi not in have) and " ".join(_words(w["title"])) not in have]
+    answers = {} if offline else await _answers([doi for _w, doi in wanted if doi], transport)
+    books = {} if offline else await _book_records([w for w, doi in wanted if not doi], transport)
+    out, why = [], []
+    for w, doi in wanted:
+        found, failed = (answers or {}).get(doi) or books.get(id(w)) or (
+            {}, "offline" if offline else "the lookup was not answered in time")
+        record = _cited_from(found)
+        if record["title"] and not _same_title(record["title"], w["title"]):
+            why.append(f"{w['title']!r} is left out: {doi} is registered for another title, {record['title']!r}")
+            continue
+        if [_fold(f) for f in _families(record["authors"])] == [_fold(f) for f in _families(w["authors"])]:
+            record["authors"] = []  # the same people: as the commission writes them (a record may print "P. SMITH")
+        meta = {**w, **{k: record[k] for k in ("authors", "year", "venue") if record[k]}, "source": RECORD}
+        told = _said_of(meta, sources)
+        if not record["title"]:
+            why.append(f"no library record of {w['title']!r} was found ({failed or f'the record of {doi} has no title'}); "
+                       + ("it is cited only through the source that speaks of it" if told else "it is left out"))
+            meta = {k: v for k, v in meta.items() if k not in ("doi", "arxiv_id")}
+        if told:
+            out.append(_through(meta, list(dict.fromkeys(name for name, _s in told)), told))
+            continue
+        if not record["title"]:
+            continue
+        # No identifier and no volume here: a number of the text counts as one the work states (core/citation_support.py).
+        said = f"{', '.join(meta['authors'])}. {w['title']}. " + (f"{meta['venue']}, " if meta.get("venue") else "")
+        out.append({"content": f"{w['title']}\n\nFI has not read this work and holds only its record: {said}{meta['year']}.",
+                    "metadata": meta})
+    return out, why
+
+
 async def fill_in(
     entries: list[Any], *, transport: httpx.AsyncBaseTransport | None = None,
 ) -> tuple[list[Any], list[str]]:
@@ -246,16 +372,8 @@ async def fill_in(
               and not (meta.get("authors") and meta.get("year") and (meta.get("venue") or not meta.get("doi")))}
     if not wanted:
         return entries, []
-    asked = list(dict.fromkeys(wanted.values()))[:MAX_DOIS]
-    a_few = asyncio.Semaphore(_AT_ONCE)
-
-    async def one(doi: str) -> tuple[dict[str, Any], str]:
-        async with a_few:
-            return await _retractions.reference_of(doi, transport=transport)
-
-    try:
-        answers = dict(zip(asked, await asyncio.wait_for(asyncio.gather(*(one(d) for d in asked)), LOOKUP_SECONDS)))
-    except asyncio.TimeoutError:
+    answers = await _answers(list(wanted.values()), transport)
+    if answers is None:
         return entries, [f"the lookup took longer than {LOOKUP_SECONDS} s"]
     out, why = list(entries), []
     for i, doi in wanted.items():
@@ -270,6 +388,30 @@ async def fill_in(
             out[i] = {**out[i], "metadata": {**meta, **{k: record[k] for k in ("authors", "year", "venue")
                                                        if record[k] and not meta.get(k)}}}
     return out, list(dict.fromkeys(why))
+
+
+def _through(work: dict[str, Any], listed: list[str], said: list[tuple[str, str]]) -> dict[str, Any]:
+    """The entry of a work FI knows through the sources that list it: ``said``, the sentences ``(source, sentence)``."""
+    content = (f"{work['title']}\n\nFI has not read this work. It is listed in the references of "
+               + " and ".join(f'"{t}"' for t in listed) + ". What may be said of it is what that source says; cite "
+               "both. The sentences that cite it there:\n" + "\n".join(f'- {s} ("{t}")' for t, s in said))
+    return {"content": content, "metadata": {**{k: work.get(k) or "" for k in ("title", "authors", "year", "venue", "doi")},
+                                             **({"arxiv_id": work["arxiv_id"]} if work.get("arxiv_id") else {}),
+                                             "source": SOURCE, "listed_in": listed, "content_quality": "snippet"}}
+
+
+def _families(authors: list[str]) -> list[str]:
+    return [str(a).split()[-1] for a in authors if str(a).split()]
+
+
+def _said_of(work: dict[str, Any], sources: list[tuple[str, str]]) -> list[tuple[str, str]]:
+    """``(source, sentence)`` for each sentence about ``work`` in the ``sources`` whose reference list holds its title. A
+    sentence that gives the year a letter ("2011a") is left out: that source lists several works of the year."""
+    title = f" {' '.join(_words(work['title']))} "
+    return [(name, s) for name, text in sources
+            if title in f" {' '.join(_words(_split_references(text)[1]))} "
+            for s in sentences_about(text, _families(work["authors"]), str(work["year"]))
+            if not re.search(rf"\b{work['year']}[a-z]\b", s)]
 
 
 async def entries_for(
@@ -305,12 +447,7 @@ async def entries_for(
             said = [(t, s) for t, text in listing for s in sentences_about(text, w["families"], w["year"], others)]
             if not said:
                 continue  # no sentence of a source can be shown for it: FI would have nothing to cite it through
-            content = (f"{w['title']}\n\nFI has not read this work. It is listed in the references of "
-                       + " and ".join(f'"{t}"' for t in listed) + ". What may be said of it is what that source says; cite "
-                       "both. The sentences that cite it there:\n" + "\n".join(f'- {s} ("{t}")' for t, s in said))
-            out.append({"content": content, "metadata": {
-                "title": w["title"], "authors": w["authors"], "year": w["year"], "venue": w["venue"], "doi": w["doi"],
-                "source": SOURCE, "listed_in": listed, "content_quality": "snippet"}})
+            out.append(_through(w, listed, said))
         return out, why
     except Exception as e:  # noqa: BLE001 -- a lookup never stops a study
         return [], f"the lookup failed ({type(e).__name__})"

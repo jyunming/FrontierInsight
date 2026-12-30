@@ -39,6 +39,7 @@ from __future__ import annotations
 import json
 import math
 import re
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -363,7 +364,7 @@ def _match_grid_value(raw: str, allowed: list[Any]) -> Any:
 
 
 def _parse_cell(key: Any) -> dict[str, str] | None:
-    """``"R0=0.9,N=100"`` -> ``{"R0": "0.9", "N": "100"}``. ``None`` when ``key`` is not a string shaped that way, or
+    """``"load=0.9,N=100"`` -> ``{"load": "0.9", "N": "100"}``. ``None`` when ``key`` is not a string shaped that way, or
     names the same axis twice."""
     if not isinstance(key, str) or not key:
         return None
@@ -415,6 +416,12 @@ def _all_cells(grid: dict[str, list[Any]]) -> set[frozenset[tuple[str, Any]]]:
     """Every setting the protocol's grid names — its full Cartesian product, canonically keyed the same way
     :func:`_canonicalize_cell` keys a manifest's cells, so the two sets can be compared for exact equality."""
     return {frozenset((a, freeze(v)) for a, v in cell.items()) for cell in _search.grid_cells(grid)}
+
+
+def _runs_each(grid: dict[str, list[Any]], runs: float) -> dict[frozenset[tuple[str, Any]], float]:
+    """The runs the study gives each of its settings (a part of it can give its settings fewer), keyed as :func:`_all_cells`."""
+    return {frozenset((a, freeze(v)) for a, v in cell.items()): _search.runs_of(grid, cell, runs)
+            for cell in _search.grid_cells(grid)}
 
 
 def _total_values_reported(result_json: Any, metric_id: str) -> int:
@@ -512,7 +519,14 @@ def _path_cells(path: tuple[Any, ...], grid: dict[str, list[Any]], *, bare: bool
     :func:`_listed_by_group` falls back to when the list does not fit that value's record). The fragments along the path
     combine. ``None`` when the path names no setting, names one axis with two different values, or names an axis or value
     the grid does not have."""
+    return _read_path(path, grid, bare=bare)[0]
+
+
+def _read_path(path: tuple[Any, ...], grid: dict[str, list[Any]], *, bare: bool = True
+               ) -> tuple[frozenset[tuple[str, Any]] | None, tuple[str, ...]]:
+    """:func:`_path_cells`, and the segments of the path that name no setting (what the numbers there are called)."""
     found: dict[str, Any] = {}
+    rest: list[str] = []
     soft: dict[str, Any] = {}
 
     def put(axis: str, value: Any) -> bool:
@@ -526,7 +540,7 @@ def _path_cells(path: tuple[Any, ...], grid: dict[str, list[Any]], *, bare: bool
         seg = path[i]
         if isinstance(seg, tuple) and len(seg) == 3 and seg[0] == GROUPED:
             if not put(seg[1], seg[2]):
-                return None
+                return None, ()
             i += 1
             continue
         if not isinstance(seg, str):
@@ -535,12 +549,12 @@ def _path_cells(path: tuple[Any, ...], grid: dict[str, list[Any]], *, bare: bool
         pairs = _key_pairs(seg, grid)
         if pairs:
             if not all(put(a, v) for a, v in pairs):
-                return None
+                return None, ()
             i += 1
             continue
         parsed = _parse_cell(seg)
         if parsed and set(parsed) <= set(grid):
-            return None  # names the grid's axes with a value the grid does not have: the path cannot be read
+            return None, ()  # names the grid's axes with a value the grid does not have: the path cannot be read
         axis = _axis_named(seg, grid)
         if axis:
             nxt = path[i + 1] if i + 1 < len(path) else None
@@ -549,17 +563,19 @@ def _path_cells(path: tuple[Any, ...], grid: dict[str, list[Any]], *, bare: bool
             else:
                 value = _match_grid_value(nxt, grid[axis]) if isinstance(nxt, str) else _NO_MATCH
             if value is _NO_MATCH:
-                return None  # a grouping by an axis whose next key is not one of its values: not a path to read
+                return None, ()  # a grouping by an axis whose next key is not one of its values: not a path to read
             if not put(axis, value):
-                return None
+                return None, ()
             i += 2
             continue
         named = _value_named(seg, grid, soft) if bare else None
         if named is not None:
             soft[named[0]] = named[1]
+        else:
+            rest.append(seg)
         i += 1
     found.update({axis: value for axis, value in soft.items() if axis not in found})
-    return frozenset(found.items()) if found else None
+    return (frozenset(found.items()) if found else None), tuple(rest)
 
 
 #: A path segment that is a key of a mapping grouping by one factor: every key of that mapping (two or more) is a value of
@@ -879,6 +895,133 @@ def _printed_summaries(result_json: Any, metric_id: str, grid: dict[str, list[An
     return found
 
 
+@dataclass(frozen=True)
+class Printed:
+    """One number the analysis prints under a result's own name at a place that names a setting (:func:`printed_numbers`)."""
+
+    value: float
+    pairs: frozenset[tuple[str, Any]]  # the settings the place names, each with the record's own value
+    called: tuple[str, ...]  # the names above it that are no setting: what the numbers of that part of the result are
+    path: tuple[Any, ...]  # the keys that lead to it
+
+
+def _numbered_segment(mapping: dict[str, Any], key: Any, grid: dict[str, list[Any]], path: tuple[Any, ...],
+                      ran_at: Any) -> Any:
+    """``key`` as a path segment, also when the mapping groups by the numbers of one setting without naming it: its keys are
+    exactly the values of one setting, and of no other, that ran at all, or that ran at the settings ``path`` names
+    (``ran_at``: the varied settings and their values there; ``0.5, 1.5, 3.0``). One key is enough only where the path names a setting and FI ran
+    just that value there. Keys that count from 0 or 1 may be an index and are left as they are, and so are the keys under a
+    name of a setting, which already says whose they are."""
+    seg = _grouped_segment(mapping, key, grid)
+    if not isinstance(seg, str) or (path and isinstance(path[-1], str) and _axis_named(path[-1], grid)):
+        return seg
+    numbers = [_num(_coerce_number(k)) if isinstance(k, str) else None for k in mapping]
+    if any(n is None for n in numbers) or sorted(numbers) in (list(range(len(numbers))), list(range(1, len(numbers) + 1))):
+        return seg
+    pairs = _read_path(path, grid)[0]
+    if len(mapping) < 2 and not pairs:
+        return seg
+    axes = [a for a, there in ran_at(pairs or frozenset()).items()
+            if any(len(values) == len(mapping) and all(_match_grid_value(k, values) is not _NO_MATCH for k in mapping)
+                   for values in (there, grid[a]))]
+    return (GROUPED, axes[0], _match_grid_value(seg, grid[axes[0]])) if len(axes) == 1 else seg
+
+
+def printed_numbers(result_json: Any, metric_id: str, grid: dict[str, list[Any]], ran: list[dict[str, Any]]) -> list[Printed]:
+    """Every single number the analysis prints under the exact name ``metric_id`` at a place that names a setting of ``grid``
+    (each setting's values as FI's record has them; ``ran``: the settings that ran, each a dict of them). The place is read as a list's or a summary's is (:func:`_read_path`),
+    and from the row the number stands in (``{"dose": 0.5, "size": 10, "<metric>": 0.2}``, also as columns of one length).
+    A number is the entry itself or its ``mean``. The key that holds the number's mapping must itself name a setting: a
+    number under a further key (``dose=0.5`` / ``reference`` / ``<metric>``) is that key's quantity."""
+    out: list[Printed] = []
+    varied = {a: values for a, values in grid.items() if len(values) > 1}
+    seen: dict[Any, dict[str, list[Any]]] = {frozenset(): varied}
+
+    def ran_at(pairs: frozenset[tuple[str, Any]]) -> dict[str, list[Any]]:
+        """The varied settings ``pairs`` does not name, each with the values that ran with ``pairs``."""
+        key = frozenset((a, freeze(v)) for a, v in pairs)
+        if key not in seen:
+            there = [c for c in ran if all(a in c and _same(c[a], v) for a, v in pairs)]
+            named = {a for a, _v in pairs}
+            seen[key] = {a: distinct(c[a] for c in there if a in c) for a in varied if a not in named}
+        return seen[key]
+
+    def number(v: Any) -> bool:
+        return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+
+    def row(node: dict[str, Any], i: int | None = None) -> tuple[Any, ...] | None:
+        """The settings the row names itself, as segments; ``None`` when it gives one a value that never ran."""
+        found: list[Any] = []
+        for source in [node, *(v for v in node.values() if isinstance(v, dict) and v and set(v) <= set(grid))]:
+            for axis in grid:
+                v = source.get(axis)
+                if i is not None and source is node and isinstance(v, list):
+                    v = v[i] if i < len(v) else None
+                if isinstance(v, (str, int, float)) and not isinstance(v, bool):
+                    value = _match_grid_value(str(v), grid[axis])
+                    if value is _NO_MATCH:
+                        return None
+                    found.append((GROUPED, axis, value))
+        return tuple(found)
+
+    def take(value: Any, path: tuple[Any, ...], own: tuple[Any, ...], keys: tuple[Any, ...]) -> None:
+        if isinstance(value, dict) and number(value.get("mean")):
+            value, keys = value["mean"], (*keys, "mean")
+        if not number(value):
+            return
+        pairs, called = _read_path(path + own, grid)
+        if pairs and (own or _read_path(path[:-1], grid)[0] != pairs):
+            out.append(Printed(value, pairs, called, keys))
+
+    def by_setting(node: dict[str, Any], path: tuple[Any, ...], keys: tuple[Any, ...]) -> None:
+        """The result's own mapping: its numbers by setting (``<metric>`` / ``dose=0.5`` / 0.2)."""
+        for k, v in node.items():
+            seg = (*path, _numbered_segment(node, k, grid, path, ran_at))
+            take(v, seg, (), (*keys, k))
+            if isinstance(v, dict):
+                by_setting(v, seg, (*keys, k))
+
+    known: dict[int, tuple[Any, ...] | None] = {id(result_json): ()}  # the place of each mapping already read
+
+    def place(above: tuple[tuple[Any, Any], ...], node: Any) -> tuple[Any, ...] | None:
+        """The path to ``node`` as segments; ``None`` under a row whose setting never ran. ``above``: the containers over it."""
+        if id(node) not in known:
+            parent, key = above[-1]
+            path = place(above[:-1], parent)
+            if path is not None and isinstance(parent, dict):
+                own = row(parent)
+                path = None if own is None else (*path, *own, _numbered_segment(parent, key, grid, (*path, *own), ran_at))
+            known[id(node)] = path
+        return known[id(node)]
+
+    def read(node: dict[str, Any], above: tuple[tuple[Any, Any], ...]) -> None:
+        path, own, mine = place(above, node), row(node), node[metric_id]
+        if path is None:
+            return
+        keys = (*(k for _node, k in above), metric_id)
+        if isinstance(mine, list):
+            if any(isinstance(node.get(a), list) and len(node[a]) == len(mine) for a in grid):
+                for i, v in enumerate(mine):
+                    if at := row(node, i):
+                        take(v, path, at, (*keys, i))
+        elif own is not None:
+            take(mine, path, own, keys)
+            if isinstance(mine, dict):
+                by_setting(mine, (*path, *own), keys)
+
+    def walk(node: Any, above: tuple[tuple[Any, Any], ...]) -> None:
+        inside = isinstance(node, dict)
+        if inside and metric_id in node:
+            read(node, above)
+        for k, v in node.items() if inside else enumerate(node):
+            if isinstance(v, (dict, list)) and not (inside and k == metric_id):
+                walk(v, (*above, (node, k)))
+
+    if isinstance(result_json, (dict, list)):
+        walk(result_json, ())
+    return out
+
+
 def _summary_verdict(printed: dict[str, Any], counts: Any) -> str | None:
     """Whether a printed summary of a setting is that setting's own trials: ``None`` when it prints nothing FI can compute
     from its record (no mean), ``""`` when every statistic it prints equals the one FI computes from the record of those
@@ -953,7 +1096,7 @@ def _account(result_json: Any, metric_id: str, grid: dict[str, list[Any]], recor
       side by side added up. The two are judged apart, since an analysis may give the values per setting and the undefined
       trials as one count.
 
-    Lists sitting under a setting's key (``R0=1.5,N=500``, a part of the setting such as ``R0=1.5``, or a path that names
+    Lists sitting under a setting's key (``load=1.5,N=500``, a part of the setting such as ``load=1.5``, or a path that names
     it) are the per-setting copy: each setting is counted once, the most specific list for it first (one setting before a
     part of the grid), never the sum of two. When FI keeps its record per setting the account is exact: a setting owes
     every trial with a value, and every trial with none where some trial of it has a value; where not one trial has a
@@ -1247,13 +1390,13 @@ def derived_metrics(protocol: dict[str, Any] | None, recorded: dict[str, Any] | 
 #: What the values of a mean over a subset of the trials may be, said the same way by the check and the repair.
 DERIVED = (
     "Each value in a `<metric>_values` list is one trial's own value as FI_TRIALS holds it for that stratum's settings, "
-    "or that value divided by the trial's own size setting (an axis such as N: a final size divided by N is a "
+    "or that value divided by the trial's own size setting (an axis such as N: a queue length divided by N is a "
     "fraction), as computed, not rounded."
 )
 
 #: What fixes a mean over a subset of the trials reported for too few settings for FI to vouch for its count.
 PARTIAL = (
-    "Report every setting of the grid as its own stratum (keyed like `R0=1.5,N=500`, with `{given}_count`, "
+    "Report every setting of the grid as its own stratum (keyed like `load=1.5,N=500`, with `{given}_count`, "
     "`{given}_total` and the values), or have run_trial return `{given}` as 1 or 0 for each trial so FI can count the "
     "subset itself; a headline setting can still be named in the summary."
 )
@@ -1261,13 +1404,13 @@ PARTIAL = (
 #: How a stratified result is laid out, said the same way to the plan, the analysis and every repair.
 NESTING = (
     "A result reported per setting or per group of settings (a stratum) puts each stratum's numbers in a mapping of its "
-    "own, keyed like `R0=1.5` (or `R0=1.5,N=500`), with the metric's own names inside it (`p_outbreak_count`, "
-    "`p_outbreak_total`, `<metric>_values`), never the stratum inside the name (`p_outbreak_R0_1_5_count`)."
+    "own, keyed like `load=1.5` (or `load=1.5,N=500`), with the metric's own names inside it (`p_overload_count`, "
+    "`p_overload_total`, `<metric>_values`), never the stratum inside the name (`p_overload_load_1_5_count`)."
 )
 
 
 def _fragment_cells(key: Any, grid: dict[str, list[Any]]) -> set[frozenset[tuple[str, Any]]] | None:
-    """The protocol's settings a stratum key names: ``"R0=1.5"`` is every setting with R0 = 1.5, ``"R0=1.5,N=500"``
+    """The protocol's settings a stratum key names: ``"load=1.5"`` is every setting with load = 1.5, ``"load=1.5,N=500"``
     one setting. ``None`` when the key is not ``axis=value[,...]`` over the grid's own axes and values."""
     parsed = _parse_cell(key)
     if not parsed or not set(parsed) <= set(grid):
@@ -1301,7 +1444,7 @@ def _mappings_with(result_json: Any, key: str) -> list[tuple[Any, dict[str, Any]
 
 
 def _suffixed_keys(result_json: Any, stem: str, tail: str) -> list[str]:
-    """Keys like ``p_outbreak_R0_1_5_count`` for ``stem="p_outbreak"``, ``tail="count"``: a stratum written into the
+    """Keys like ``p_overload_load_1_5_count`` for ``stem="p_overload"``, ``tail="count"``: a stratum written into the
     name instead of a mapping of its own."""
     pattern = re.compile(rf"^{re.escape(stem)}_(.+)_{re.escape(tail)}$")
     found: list[str] = []
@@ -1382,7 +1525,7 @@ def _given_findings(
 ) -> list[tuple[str, bool]]:
     """Findings for a mean over the trials a proportion counts (``given``). Every mapping holding ``<metric>_values``
     must hold ``<given>_count`` too, and exactly that many entries (``null`` for a trial whose value is undefined
-    counts: it is one of the subset). A mapping keyed by a stratum of the grid (``R0=1.5``) also needs
+    counts: it is one of the subset). A mapping keyed by a stratum of the grid (``load=1.5``) also needs
     ``<given>_total``, equal to FI's own count of the trials that ran in those settings, and a count no larger than it.
     A key shaped like a stratum that the grid does not have is a problem. Mappings that name no stratum are read
     together as before: their totals must account for the trials the manifest reports."""
@@ -1628,7 +1771,7 @@ def _value_count_findings(
     The two shapes point at different scripts. A `<id>_values` list that exists but is far shorter than the count claimed
     is the audit's own fabrication case (10 real trials, 300 claimed): the simulation is sent back. No such list at all
     is the analysis not printing what the contract asks of it, while the simulation's raw files may hold every trial
-    (a live quest's did: 100 final sizes per setting on disk, and the rewrite of simulate.py this used to ask for broke
+    (a live quest's did: 100 values per setting on disk, and the rewrite of simulate.py this used to ask for broke
     the oracle checks it had passed). That one is the analysis's to fix.
 
     ``recorded`` (FI's own record of what the trials returned, when FI ran them): a mean is counted against the trials that
@@ -1647,12 +1790,12 @@ def _value_count_findings(
     # The baseline is trials the manifest itself says SUCCEEDED, not the protocol's raw runs_per_setting x cells: a
     # design with a genuine, declared failure rate (failed_trials, a failure_policy) legitimately has fewer real values
     # than the nominal total, and that is not fabrication. A low threshold (rather than requiring an exact match) leaves
-    # room for a metric that, by the design's own nature, only applies to a subset of cells (e.g. a "time to extinction"
-    # that only exists where an outbreak happened) -- this check is aimed at the audit's own example (10 real trials,
+    # room for a metric that, by the design's own nature, only applies to a subset of cells (e.g. a "time to overload"
+    # that only exists where an overload happened) -- this check is aimed at the audit's own example (10 real trials,
     # 300 claimed), not at flagging every partial or conditional metric.
     successful = manifest.get("successful_per_cell")
     successful = successful if isinstance(successful, dict) else {}
-    expected_total = sum(_num(n) or 0 for n in successful.values()) or runs * len(_all_cells(grid))
+    expected_total = sum(_num(n) or 0 for n in successful.values()) or sum(_runs_each(grid, runs).values())
     out: list[tuple[str, bool]] = []
 
     def one_metric(spec: Any, recorded: dict[str, Any] | None, recorded_by_cell: dict[str, Any] | None,
@@ -1667,9 +1810,9 @@ def _value_count_findings(
             return out
         metric = str(spec["id"])
         given = str(spec.get("given") or "").strip()
-        # A mean over a subset of the trials (the final size of the runs that became major outbreaks) is backed by the
-        # size of that subset, which the proportion it is `given` counts, not by every trial: a live quest's 1022 final
-        # sizes of 2700 runs were its 1022 major outbreaks, and this check read them as 1678 trials gone missing.
+        # A mean over a subset of the trials (the longest queue of the runs that became overloaded) is backed by the
+        # size of that subset, which the proportion it is `given` counts, not by every trial: a live quest's 1022
+        # values of 2700 runs were its 1022 runs in the subset, and this check read them as 1678 trials gone missing.
         base, over = expected_total, f"{expected_total:g} successful trial(s)"
         if given:
             if not _counts_listed(result_json, f"{given}_count"):
@@ -1774,7 +1917,7 @@ def _value_count_findings(
                 )
                 + " — the claimed trial count is not backed by the data the analysis actually used"
                 + ("" if given else (
-                    ". If this mean is over a subset of the trials by design (the runs that became major outbreaks, "
+                    ". If this mean is over a subset of the trials by design (the runs that became overloaded, "
                     "say), the protocol's metric spec says so with `given`: the id of the proportion that counts them"
                 )),
                 False,
@@ -2068,10 +2211,12 @@ def problems(
         if not isinstance(attempted, dict) or not attempted:
             out.append(f"the protocol fixes {runs:g} runs per setting, and the run reports no attempted trials per cell (`attempted_per_cell`)")
         elif not grid or cells_trustworthy:
-            short = {c: n for c, n in attempted.items() if _num(n) is None or not math.isclose(float(n), runs)}
+            own = _runs_each(grid, runs) if _search.part_runs(grid) else {}
+            short = {c: n for c, n in attempted.items() if _num(n) is None
+                     or not math.isclose(float(n), own.get(_canonicalize_cell(c, grid)[0], runs) if own else runs)}
             if short:
                 shown = ", ".join(f"{c}: {n}" for c, n in list(short.items())[:4])
-                out.append(f"the protocol fixes {runs:g} runs per setting; {len(short)} setting(s) ran another number ({shown})")
+                out.append(f"the protocol fixes {_search.runs_words(protocol) or f'{runs:g}'} runs per setting; {len(short)} setting(s) ran another number ({shown})")
         out.extend(sentence for sentence, _ in _value_count_findings(protocol, manifest, result_json,
                                                                      trial_mode=trial_mode, recorded=recorded,
                                                                      recorded_by_cell=recorded_by_cell, copied=copied))

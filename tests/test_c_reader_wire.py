@@ -106,7 +106,7 @@ async def test_the_audit_is_asked_once_about_the_faulted_path_alone_and_its_answ
     design, not_applied = await eng._ask_the_audit_to_correct_parts(before, amended, design, not_applied, "design_self_critique")
     assert len(asked) == 1, "one ask"
     assert "`protocol.optimisation.constraints[1]`" in asked[0] and "== 1" in asked[0], "the path and the entry as written"
-    assert "evaluation_budget" not in asked[0], "nothing that read is asked about"
+    assert "evaluation_budget" not in asked[0].split("These parts of the design, whole", 1)[0], "nothing that read is asked about"
     block = design["protocol"]["optimisation"]
     assert block["constraints"][0]["limit"] == "<= 130" and block["evaluation_budget"]["starts"] == 7
     assert not not_applied, "read in full now"

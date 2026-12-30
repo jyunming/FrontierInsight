@@ -22,7 +22,7 @@ from .engine_base import (  # noqa: F401
     SCIENTIFIC_PAPER_FORMATS, STAGE_PROGRESS, START, StateGraph, StaticChecksMixin, TypedDict, WORK_SCOPE_PAPERS,
     WORK_SCOPE_PAPERS_AND_BOOKS, _ABSTRACT_ONLY_CHAR_THRESHOLD, _ANALYSIS_REPAIR_TRIES,
     _ANALYZE_RESULT_JSON_BUDGET_CHARS, _ANY_HEADING_RE, _AgentLines, _BODIES_REPLY_REMINDER, _CALL_ATTEMPTS,
-    _CALL_SPANS, _CITATION_BRACKET_RE, _CITATION_PART, _CITATION_SOURCE_CHARS, _CI_BETWEEN_SEEDS, _CI_BOOTSTRAP,
+    _CALL_SPANS, _CITATION_BRACKET_RE, _CITATION_PART, _CITATION_SOURCE_CHARS, _CI_BETWEEN_SEEDS, _CI_T_VALUES,
     _CI_WILSON, _CLAIM_ARRAY_MAX_ITEMS, _CLAIM_BASES, _CLAIM_CODE_CHARS, _CLAIM_EVIDENCE_CHARS, _CLAIM_FAULTS,
     _CLAIM_FAULTS_TAKEN_OUT, _CLAIM_MODEL_FAULTS, _CLAIM_PLOT_WORDS, _CLAIM_PROTOCOL_CHARS, _CLAIM_READINGS_CHARS,
     _CLAIM_SOURCE_CHARS, _CLARIFY_LABELS, _CLI_PROVIDERS_SET, _CLUSTER_BODIES_REMINDER, _CLUSTER_PROTOCOL,
@@ -59,7 +59,7 @@ from .engine_base import (  # noqa: F401
     _STUDY_TYPE_DIRECTIVE, _SURVEY_DESIGN_DIRECTIVE, _SURVEY_WRITE_NOTE, _TEXT_ONLY_HITS,
     _THIN_MARKS, _THIN_TEXT_CHARS, _TITLE_ONLY_UNEXPLAINED_STEMS, _TOC_LINE, _TOPIC_ASKED, _TOPIC_DESIGN_ASKED,
     _TRIAL_ORACLE_NOTE, _TRIM_ROUNDS, _UNANSWERED_NOTE_HIT, _UNPLACED_FINDING, _UNSANCTIONED_PROXY_PROVIDERS,
-    _UNSEEDED_RNG_FACTORIES, _USER_DATA_SUFFIXES, _UnseededRngFinder, _VALUES_POOL_CAP, _WARNING_KINDS,
+    _UNSEEDED_RNG_FACTORIES, _USER_DATA_SUFFIXES, _UnseededRngFinder, _WARNING_KINDS,
     _WORDS_PER_PAGE, _acceptance, _accepted, _agent_coder, _aggregate_cost_rows, _aggregate_panel_reviews,
     _aggregate_result_json_replicates, _analysis_frame, _anything_ran, _append_design_revision,
     _append_figure_readings, _append_further_reading, _apply_title_only_rule, _asserting_design,
@@ -80,7 +80,7 @@ from .engine_base import (  # noqa: F401
     _fault_record, _figdata, _figure_caption_text, _figure_claims, _figure_draws_note, _figure_draws_nothing,
     _figure_facts, _figure_files_by_stem, _figure_insertion_line, _figure_label_findings, _figure_label_found,
     _figure_list_for_prompt, _figure_menu_note, _figure_minimum_sentence, _figure_numbers, _figure_numbers_named,
-    _figure_offers, _holds_figure_mark, _keep_figure_numbers, _number_figures_by_place, _placed_figure_numbers,
+    _figure_offers, _run_figure_numbers, _holds_figure_mark, _keep_figure_numbers, _number_figures_by_place, _placed_figure_numbers,
     _figure_overlap_directive, _figure_overlap_findings, _figure_plan, _figure_record_note, _figure_reference_end,
     _figure_with_sentence, _figures_drawn, _figures_section, _fill_changed_more, _fill_scope,
     _finalize_after_citation_edits, _finalize_paper_sources, _finalize_paper_sources_numbered, _finalize_with_numbering,
@@ -95,7 +95,7 @@ from .engine_base import (  # noqa: F401
     _is_bot_check_title, _is_citable, _is_degenerate_result, _is_fatal_provider_error, _is_metric_key,
     _is_not_a_paper, _is_os_environ, _is_preliminary_memory, _is_replicate_seed_literal,
     _is_web_page, _item_content, _labelled_sources, _last_error_line,
-    _latex_esc, _ledger, _list_user_data_files, _lit_query,
+    _ledger, _list_user_data_files, _lit_query,
     _literature_entry, _literature_in_citation_order, _literature_key, 
     _load_persona_prefix, _load_prompts, _log_parse_failure, _lower_first,
     _manifest_repair_budget, _mark_preliminary, _without_preliminary, _mark_seeded_targets, _mask_prose, _matching_brace_end,
@@ -163,6 +163,7 @@ from .engine_review import ReviewStageMixin
 from . import agent_runners as _agent_runners
 from . import commission as _commission
 from . import quest_title as _quest_title
+from .kept_run import KeptRunMixin
 
 
 class _StepGraph(StateGraph):
@@ -208,7 +209,7 @@ async def _removed_step_waiting(saver: Any, run_config: dict[str, Any]) -> tuple
 
 
 class Engine(IdeasStageMixin, PlanStageMixin, DataStageMixin, CodeStageMixin, ImproveStageMixin, RunStageMixin, AnalyzeStageMixin, WriteStageMixin, ReviewStageMixin,
-             RunChecksMixin, StaticChecksMixin, ResultChecksMixin, AgentBuildMixin):
+             RunChecksMixin, StaticChecksMixin, ResultChecksMixin, KeptRunMixin, AgentBuildMixin):
     """Owns one quest's research graph, executor, knowledge layer, and LLM client."""
 
     # Who repairs code a check finds wrong; ``__init__`` sets it from the config. The class default is the chat model, so an
@@ -1370,6 +1371,7 @@ class Engine(IdeasStageMixin, PlanStageMixin, DataStageMixin, CodeStageMixin, Im
         ".fi/trials/run.json", "paper/claims.json",
         # FI's record of a search for the best design (core/optimise.py).
         "raw/optimisation_ledger.jsonl", "results/best_design.json", ".fi/optimisation/run.json",
+        ".fi/better_case_test.json",  # its test on a known better design (core/better_cases.py)
         # FI's check of the best design at finer numerical settings (core/optimum_check.py).
         "needs/OPTIMUM_CHECK.json", ".fi/optimisation/check.json",
         # The rounds of a continued search a person asked for (core/optimise_refine.py).
@@ -2549,7 +2551,7 @@ class Engine(IdeasStageMixin, PlanStageMixin, DataStageMixin, CodeStageMixin, Im
         """
         if int(state.get("exec_reflect_iter", 0) or 0) + 1 >= self.config.engine.exec_reflect_max_iterations:
             return []
-        if self._no_time_to_run_again(state):
+        if self._no_time_to_run_again(state, redraw=True):
             return []
         return _figure_overlap_findings(state)
 
@@ -2579,6 +2581,8 @@ class Engine(IdeasStageMixin, PlanStageMixin, DataStageMixin, CodeStageMixin, Im
             # The search ran, and its objective did not move: nothing in the script to repair. The gate sends what FI
             # measured back to the plan.
             return "stuck"
+        if state.get("run_put_back"):
+            return "proceed"  # the last finished run stands again (core/kept_run.py): its repairs are over
         rc = result.get("returncode", 0)
         # ``_node_execute`` stores ``result_json or {}``, so a script that
         # exits 0 WITHOUT a RESULT_JSON marker lands as an empty dict — which

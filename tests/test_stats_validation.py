@@ -54,13 +54,13 @@ def test_two_proportion_test_type_i_error_is_close_to_5_percent_under_the_null()
     assert 0.03 <= rate <= 0.07, rate
 
 
-def test_bootstrap_mean_interval_covers_the_true_mean_about_95_percent_of_the_time() -> None:
+def test_mean_interval_covers_the_true_mean_about_95_percent_of_the_time() -> None:
     rng = random.Random(20260925)
     mu, sigma, n, reps = 10.0, 2.0, 30, 600
     hits = 0
-    for i in range(reps):
+    for _ in range(reps):
         values = [rng.gauss(mu, sigma) for _ in range(n)]
-        lo, hi = stats.bootstrap_mean_interval(values, seed=i)
+        lo, hi = stats.mean_interval(values)
         hits += lo <= mu <= hi
     coverage = hits / reps
     assert 0.92 <= coverage <= 0.97, coverage

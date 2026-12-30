@@ -53,6 +53,7 @@ from . import execution as _execution
 from . import extremes as _extremes
 from . import in_run as _in_run
 from . import mc_error as _mc
+from . import metric_spec as _metric_spec
 from . import step_writes as _step_writes
 from . import optimise_search as _search
 from . import oracle_check as _oracle
@@ -367,9 +368,12 @@ def main():
         out.close()
         sys.exit(3)
     # A check's trials stop when the next one would not fit in the time it is given (``budget_s``): the first always runs.
+    # Trials past the first ``at_least`` are run only while all of them together have taken less time than loading the
+    # simulation did (and the process is within ``budget_s``): starting a process again for them would cost that much.
     # A timing run (core/run_estimate.py) stops once the trials after the first have taken ``stop_after_s``: enough of
     # them to measure what one costs, however short a trial is.
     budget, started = spec.get("budget_s"), time.perf_counter()
+    at_least, loaded = spec.get("at_least"), started - clock0
     stop_after = spec.get("stop_after_s")
     # Where the trials spend their time (core/improve_speed.py): Python's profiler runs during the calls only, never
     # while the simulation is loaded.
@@ -379,10 +383,11 @@ def main():
         profiler = cProfile.Profile()
     later = 0.0
     for index, trial in enumerate(spec["trials"]):
-        if budget is not None and index:
-            spent = time.perf_counter() - started
-            if spent + spent / index > budget:
-                break
+        spent = time.perf_counter() - started
+        if budget is not None and index and spent + spent / index > budget:
+            break
+        if at_least is not None and index >= at_least and (spent >= loaded or budget is not None and loaded + spent >= budget):
+            break
         # perf_counter, not monotonic: on Windows monotonic moves in steps of about 16 ms, so a trial of a few
         # milliseconds was recorded as 0 or 0.016 s, and a run timed from one such trial was off by a factor of ten.
         t0 = time.perf_counter()
@@ -734,7 +739,7 @@ def _fmt(value: Any) -> str:
 
 
 def cell_key(cell: dict[str, Any]) -> str:
-    """``"R0=0.9,N=100"``: the run-manifest checker's way of naming a cell."""
+    """``"load=0.9,N=100"``: the run-manifest checker's way of naming a cell."""
     return ",".join(f"{axis}={_fmt(value)}" for axis, value in cell.items() )
 
 
@@ -881,10 +886,11 @@ def _plan(quest_root: Path, module: Path | str, grid: dict[str, list[Any]], *, r
     """Write one spec per cell (the simulation file, the entry, the cell, its trials with their seeds, a nonce) into
     ``folder`` and return the plan: per cell its key, cell, trials, nonce, and the spec and results paths relative to
     ``quest_root``. ``in_each_run``: the values every run goes through together; the cell a run is given holds each such
-    list whole, and the run may return a number per value (:func:`core.in_run.read_returned`)."""
+    list whole, and the run may return a number per value (:func:`core.in_run.read_returned`). A part of the study that gives
+    its settings fewer runs than ``runs_per_setting`` gets those (:func:`core.optimise_search.runs_of`)."""
     quest_root = Path(quest_root)
     entry = "run_cell" if deterministic else "run_trial"
-    per_cell = 1 if deterministic else max(1, int(runs_per_setting))
+    most = 1 if deterministic else max(1, int(runs_per_setting))
     inside = {str(k): list(v) for k, v in (in_each_run or {}).items()}
     levels = _in_run.level_cells(inside)
     plan = []
@@ -892,7 +898,7 @@ def _plan(quest_root: Path, module: Path | str, grid: dict[str, list[Any]], *, r
     for index, cell in enumerate(cell_list if cell_list is not None else cells(grid, first), start=offset):
         key = cell_key(cell)
         trials = [{"trial": t, "seed": None if deterministic else trial_seed(base_seed, "" if paired else key, t)}
-                  for t in range(per_cell)]
+                  for t in range(_search.runs_of(grid, cell, most))]
         spec_path = folder / f"cell{index}.json"
         out_path = folder / out_name.format(index=index)
         out_path.unlink(missing_ok=True)
@@ -913,16 +919,18 @@ def _plan(quest_root: Path, module: Path | str, grid: dict[str, list[Any]], *, r
 
 def _collect(quest_root: Path, plan: list[dict[str, Any]], results: dict[int, Any], *, run_id: str,
              thresholds: dict[str, Any] | None, not_reported: str, walls: dict[int, float] | None = None,
-             most_at_once: int = 0) -> TrialRun:
+             most_at_once: int = 0, subset: dict[str, str] | None = None) -> TrialRun:
     """Read each cell's results file, keep the rows the harness FI started wrote (the cell's nonce, a trial it was
     given, reported once, with the seed it was given), and write the ledger and the summary. ``results`` holds each
-    cell's process result by index (a cluster task has none: ``not_reported`` says why a trial is missing then)."""
+    cell's process result by index (a cluster task has none: ``not_reported`` says why a trial is missing then).
+    ``subset``: the means a run has no value of when a proportion does not count it (:func:`core.metric_spec.only_counted`)."""
     quest_root = Path(quest_root)
     raw = quest_root / RAW_DIRNAME
     raw.mkdir(parents=True, exist_ok=True)
     ledger = raw / LEDGER_NAME
     with open(ledger, "w", encoding="utf-8") as fh:
-        runs = _collect_cells(quest_root, plan, results, fh, run_id=run_id, not_reported=not_reported, walls=walls)
+        runs = _collect_cells(quest_root, plan, results, fh, run_id=run_id, not_reported=not_reported, walls=walls,
+                              subset=subset)
     summary = raw / SUMMARY_NAME
     summary.write_text(json.dumps(_summary(runs, thresholds), indent=1, allow_nan=True), encoding="utf-8")
     return TrialRun(cells=runs, ledger_path=ledger, summary_path=summary, most_at_once=most_at_once)
@@ -1001,7 +1009,8 @@ class RowLines:
 
 
 def _collect_cells(quest_root: Path, plan: list[dict[str, Any]], results: dict[int, Any], fh: Any, *, run_id: str,
-                   not_reported: str, walls: dict[int, float] | None = None) -> list["CellRun"]:
+                   not_reported: str, walls: dict[int, float] | None = None,
+                   subset: dict[str, str] | None = None) -> list["CellRun"]:
     """Each cell's rows (see :func:`_collect`), with the ledger written to ``fh`` as they are read."""
     runs: list[CellRun] = []
     files = RowLines(quest_root)
@@ -1055,6 +1064,8 @@ def _collect_cells(quest_root: Path, plan: list[dict[str, Any]], results: dict[i
                 row = {**row, "status": "failed", "reason": "the reported seed is not the one FI gave this trial"}
             if t["trial"] in twice:
                 row = {**row, "status": "failed", "reason": "this trial was reported more than once"}
+            if subset and isinstance(row.get("values"), dict):
+                row = {**row, "values": _metric_spec.only_counted(row["values"], subset)}
             run.rows.append(row)
             _append(fh, {
                 "event": "trial", "run_id": run_id, "cell": key, "trial": t["trial"], "seed": t["seed"],
@@ -1078,6 +1089,7 @@ async def run_trials(
     first_cells: int | None = None, per_process: int = 1, groups: list[list[str]] | None = None,
     group_allowance_s: float | None = None, reuse: "GroupedRun | None" = None,
     cell_list: list[dict[str, Any]] | None = None, order: str = "plan", kind: str = "scan",
+    subset: dict[str, str] | None = None,
 ) -> TrialRun:
     """Run every cell of ``grid`` in its own process and record every trial (see the module docstring). ``module`` is
     the simulation file relative to ``quest_root``; ``timeout_s`` bounds the whole study. ``on_plan(plan)`` is told the
@@ -1093,7 +1105,8 @@ async def run_trials(
     :data:`ORDER_PLAN` (the plan's order, as always) or :data:`ORDER_SPREAD` for a study cut at the time limit: the
     settings start in an order that reaches every value of every setting early (:func:`core.optimise_search.iter_spread_cells`;
     with ``first_cells`` the first of that order are planned, lazily). The ledger and the summary keep the plan's order.
-    ``kind``: what each trial is told it is (``"scan"``; ``"search"`` for the designs of a search evaluated again)."""
+    ``kind``: what each trial is told it is (``"scan"``; ``"search"`` for the designs of a search evaluated again).
+    ``subset``: as in :func:`_collect`."""
     quest_root = Path(quest_root)
     work = quest_root / ".fi" / "trials"
     work.mkdir(parents=True, exist_ok=True)
@@ -1251,7 +1264,7 @@ async def run_trials(
     if lazy and spread:
         plan.sort(key=lambda task: ranks[task["key"]])  # the ledger lists what ran in the plan's order
     run = _collect(quest_root, plan, results, run_id=run_id, thresholds=thresholds, not_reported="", walls=walls,
-                   most_at_once=running[1])
+                   most_at_once=running[1], subset=subset)
     run.per_process = max([1, *(len(g) for g in groups or [])]) if groups else max(1, int(per_process or 1))
     if reused and reuse is not None:
         run.wall_s = reuse.wall_s
@@ -1475,7 +1488,8 @@ class GroupedRun:
         for task, cell in zip(self.plan, every):
             if task["cell"] != cell or task["key"] != cell_key(cell):
                 return "the settings are not the same"
-            seeds = [None if deterministic else trial_seed(base_seed, "" if paired else task["key"], t) for t in range(per_cell)]
+            seeds = [None if deterministic else trial_seed(base_seed, "" if paired else task["key"], t)
+                     for t in range(_search.runs_of(grid, cell, per_cell))]
             if [t["seed"] for t in task["trials"]] != seeds:
                 return "the seeds are not the ones FI gives the real run"
         if groups is not None and [list(g) for g in groups] != self.groups:
@@ -1864,9 +1878,9 @@ def _forget_queued_changes(quest_root: Path) -> None:
 
 
 def collect_cluster(quest_root: Path, record: dict[str, Any], *, run_id: str = "",
-                    thresholds: dict[str, Any] | None = None) -> TrialRun:
+                    thresholds: dict[str, Any] | None = None, subset: dict[str, str] | None = None) -> TrialRun:
     """The ledger and the summary from the job array's results, checked as a local run's are."""
-    return _collect(Path(quest_root), record.get("plan") or [], {}, run_id=run_id, thresholds=thresholds,
+    return _collect(Path(quest_root), record.get("plan") or [], {}, run_id=run_id, thresholds=thresholds, subset=subset,
                     not_reported="the cluster task for this setting reported no result for this trial (its own log "
                                  "on the cluster says why)")
 
@@ -2596,6 +2610,7 @@ class TrialsRunner:
             run = collect_cluster(
                 self.quest_root, record,
                 thresholds=protocol.get("thresholds") if isinstance(protocol.get("thresholds"), dict) else None,
+                subset=_metric_spec.subset_means(protocol),
             )
             _save_run(self.quest_root, key, run, inputs)
             _keep_run_time(self.quest_root, key, run, None)  # the queue's waiting time is not a run time FI measured
@@ -2626,7 +2641,7 @@ class TrialsRunner:
                 paired=paired, on_plan=self._note_plan, in_each_run=inside, log=self.log, at_once=self.at_once,
                 cost=self.cost, run_id=self.run_id, first_cells=self.first_cells, per_process=self.per_process,
                 groups=self.shared_groups, group_allowance_s=self.group_allowance_s, reuse=self.group_reuse,
-                order=self.order,
+                order=self.order, subset=_metric_spec.subset_means(protocol),
             )
             self.group_reuse = None  # used once: a later run of the trials runs them
             self._plan_seen = None
@@ -2675,8 +2690,6 @@ class TrialsRunner:
         elif seen is None:
             # Some results moved, but one setting may still have moved none of the plan's declared results
             # (core/flat_output.py). FI measured that: the same record that shows it is what sends the simulation back.
-            from . import metric_spec as _metric_spec
-
             declared = [str(s["id"]) for s in _metric_spec.declared(protocol) if s.get("id")]
             unchanged = _flat.unchanged_axes(run.cells, skip=numerical_axes(protocol), ignore=unsteady,
                                              declared=declared)
@@ -3154,10 +3167,11 @@ async def _run_batch(executor: Any, python: Path | str, quest_root: Path, module
                      thresholds: dict[str, Any] | None, spy_trial: bool = False,
                      levels: list[dict[str, Any]] | None = None,
                      budget_s: float | None = None, log: Any = None,
-                     kind: str = "check") -> tuple[list[dict[str, Any]], Any]:
+                     kind: str = "check", at_least: int | None = None) -> tuple[list[dict[str, Any]], Any]:
     """Call one entry function for each of ``trials`` (``trial``, ``seed``) in ONE process: ``(the rows FI's harness
     wrote, in order, the process result)``. ``budget_s``: no trial is started that would not end within it (the first
-    always runs); ``timeout_s`` stops the process. A row is a ``load_error``, or a trial with ``status`` ``ok`` (its
+    always runs); ``at_least``: the trials after the first so many run only until the trials have taken as long as loading
+    the simulation took; ``timeout_s`` stops the process. A row is a ``load_error``, or a trial with ``status`` ``ok`` (its
     ``values``) or ``failed``."""
     quest_root = Path(quest_root)
     work = quest_root / ".fi" / "trials"
@@ -3173,7 +3187,8 @@ async def _run_batch(executor: Any, python: Path | str, quest_root: Path, module
                                     "cell": cell, "kind": kind,
                                     "levels": _in_run.levels_json(levels), "trials": list(trials), "nonce": nonce,
                                     "thresholds": dict(thresholds or {}), "spy_trial": bool(spy_trial),
-                                    **({"budget_s": float(budget_s)} if budget_s is not None else {})}, default=str),
+                                    **({"budget_s": float(budget_s)} if budget_s is not None else {}),
+                                    **({"at_least": int(at_least)} if at_least is not None else {})}, default=str),
                         encoding="utf-8")
         # From a copy of code/ outside the quest folder (core/outside_run.py), as every cell of the study runs.
         result = await _outside_executor(executor, quest_root, log).execute(
@@ -3512,7 +3527,7 @@ async def run_case_trials(executor: Any, python: Path | str, quest_root: Path, m
                           thresholds: dict[str, Any] | None = None, in_each_run: dict[str, list[Any]] | None = None,
                           budget_s: float | None = None, paired: bool = False,
                           store: dict[str, dict[str, dict[str, Any]]] | None = None,
-                          per_value: Collection[str] = (), narrow: bool = True, parts: int = 1,
+                          per_value: Collection[str] = (), narrow: bool = True, parts: int = 1, up_to: int | None = None,
                           ) -> tuple[list[dict[str, Any]], str, list[str], int]:
     """The trials ``trials`` of ``run_trial`` on one case, in ONE process (or up to ``parts`` processes side by side, at
     least two trials to each, each given every k-th trial: a trial's numbers come from its own seed, so they are the same
@@ -3523,6 +3538,12 @@ async def run_case_trials(executor: Any, python: Path | str, quest_root: Path, m
     none ("" when it did); why each later trial failed; how many trials were started)``. ``budget_s``: no trial is
     started that would not end within it (:func:`_run_batch`). With values compared inside each run (``in_each_run``)
     each trial's values are read as :func:`run_case` reads them.
+
+    ``up_to``: the processes that run ``trials`` go on with the trials after them, up to this number, while their trials
+    have taken less time than loading the simulation did, and those are given back too. Without it a check of trials that
+    take a millisecond each bought them twenty or sixty to a start of several seconds, and ran out of time on a few hundred
+    trials with under a second spent on them (33 of the 54 checks with a recorded trial time that FI's stored studies left
+    undecided for lack of time).
 
     ``store``: the trials already run in this one run of the checks (:func:`measure_oracles` makes it), by case, seed
     and settings: a trial in it is read from it instead of being run again, so two checks on the same case share their
@@ -3552,23 +3573,27 @@ async def run_case_trials(executor: Any, python: Path | str, quest_root: Path, m
     if paired:
         key = ""
     base = int((env or {}).get("FI_REPLICATE_SEED") or 0)
-    plan = [{"trial": int(t), "seed": trial_seed(base, key, int(t))} for t in trials]
-    if not plan:
+    if not trials:
         return [], "no trial was asked for", [], 0
+    asked = {int(t) for t in trials}
+    plan = [{"trial": int(t), "seed": trial_seed(base, key, int(t))}
+            for t in [*trials, *range(max(asked) + 1, int(up_to or 0))]]
     store_key = json.dumps({"module": str(module), "cell": given, "levels": _in_run.levels_json(levels), "key": key, "base": base,
                             "thresholds": thresholds or {}, "env": dict(sorted((env or {}).items()))},
                            sort_keys=True, default=str) if store is not None else ""
     stored = dict(store.get(store_key) or {}) if store is not None else {}
     todo = [p for p in plan if str(p["trial"]) not in stored]
+    wanted = sum(1 for p in todo if p["trial"] in asked)  # the first of ``todo``; the rest are the trials after them
     result: Any = None
-    if todo:
+    if wanted:
         # At least two trials to a process: a process costs its start (and its copy of code/). Each process starts its
         # first trial whatever is left of ``budget_s``, after its start-up, as one process does: they start and run
         # side by side, so the time past the limit is still about one process's start-up and one trial.
-        count = max(1, min(int(parts or 1), len(todo) // 2))
+        count = max(1, min(int(parts or 1), wanted // 2))
         batches = await asyncio.gather(*(
             _run_batch(executor, python, quest_root, module, entry="run_trial", cell=given, trials=todo[g::count],
-                       timeout_s=timeout_s, env=env, thresholds=thresholds, levels=levels, budget_s=budget_s)
+                       timeout_s=timeout_s, env=env, thresholds=thresholds, levels=levels, budget_s=budget_s,
+                       at_least=len(range(g, wanted, count)) if len(todo) > wanted else None)
             for g in range(count)))
         rows = [row for got, _ in batches for row in got]
         result = batches[0][1]
@@ -3601,15 +3626,17 @@ async def run_case_trials(executor: Any, python: Path | str, quest_root: Path, m
             values.append(_in_run.for_case(got, levels, named) if levels else got)
             continue
         if p["trial"] == plan[0]["trial"]:
-            # The first trial is the one a single-trial check judges: said as before.
+            # The first trial of a check is the one a single-trial check judges: said as before. One that fails first in a
+            # later batch is a failed trial like any other, with the trials after it kept.
             why = str(row.get("reason") or "run_trial() failed")
             if narrow and narrowed and _levels_unreadable(why):
                 # the code names the values itself rather than reading the list it is given: ask it as the study does
                 return await run_case_trials(executor, python, quest_root, module, cell=cell, trials=trials,
                                              timeout_s=timeout_s, env=env, thresholds=thresholds, in_each_run=in_each_run,
                                              budget_s=budget_s, paired=paired, store=store, per_value=per_value, narrow=False,
-                                             parts=parts)
-            return [], why, [], started
+                                             parts=parts, up_to=up_to)
+            if p["trial"] == 0:
+                return [], why, [], started
         failed.append(str(row.get("reason") or "run_trial() failed"))
     if not values:
         return [], (TimeLimit("run_trial() ran out of time") if getattr(result, "timed_out", False)
@@ -3754,12 +3781,12 @@ def _check_from(name: str, measure: str, values: dict[str, Any],
         # A number that takes nothing from the simulation (`0`, `pi - pi`) is not a measurement of it.
         return None, (f"the oracle {name!r}: its number is computed as `{measure}`, which takes nothing the "
                       "simulation returns, so it is not a measurement of the simulation")
-    if _forms.across_calls(measure) and (lacking := [n for n in _forms.names(measure, across=True) if n not in values]):
+    if got.unreadable and _forms.across_calls(measure) and (lacking := [n for n in _forms.names(measure, across=True) if n not in values]):
         # mean() / sd() over the trials: it is the names inside them that the simulation must return.
         return None, (f"the oracle {name!r}: its number is computed as `{measure}`, from "
                       f"{', '.join(repr(n) for n in lacking)}, which the simulation did not return (it returned "
                       f"{returned}; the simulation function must return every name the formula uses)")
-    if _forms.across_calls(measure):
+    if got.unreadable and _forms.across_calls(measure):
         return None, (f"the oracle {name!r}: its measure `{measure}` takes mean() or sd() over trials, which needs the "
                       "simulation to define run_trial (one trial of a random simulation) and the check to run on trials")
     if got.unreadable or (got.missing and _forms.is_name(measure)):
@@ -3786,6 +3813,23 @@ def _scalar(v: Any) -> bool:
     return isinstance(v, (int, float)) and not isinstance(v, bool)
 
 
+def _no_value(name: str, measure: str, rows: list[dict[str, Any]], failed: list[str], bad: list[str], ran: int,
+              read_as: str) -> tuple[dict[str, Any], str, bool]:
+    """A check none of whose trials has a value of what it measures: a failure sent to repair. One trial without a value
+    can be the result's definition; a result that is never there was not measured, as a fault in the code leaves it.
+    ``bad``: why the trials of ``rows`` that gave numbers FI cannot use did not count (:func:`core.mc_error.unusable`)."""
+    lost, none = [*failed, *bad], len(rows) - len(bad)
+    said = (f"the oracle {name!r}: none of the {none} trials on its case that ran to the end gave a value of `{measure}`"
+            + (f" ({len(lost)} more trials failed, the first: {clip_keeping_place(lost[0], 200)})" if lost else "") if none else
+            f"the oracle {name!r}: none of the {ran} trials on its case gave a number for `{measure}`"
+            + (f" (the first: {clip_keeping_place(lost[0], 200)})" if lost else ""))
+    verdict, why = _mc.failed_share_verdict(len(lost), ran, "fail")
+    record = _mc.record({"dropped": none}, read_as=read_as, verdict=verdict, why=why or "no_value", failed=len(lost),
+                        started=ran, failed_example=clip_keeping_place(lost[0], 200) if lost else "")
+    return ({"name": name, "value": None, "measured_by": "engine", "computed_as": measure, "formula_problem": said,
+             "returned": {}, "mc": record}, said, False)
+
+
 async def _measure_mean(executor: Any, python: Path | str, quest_root: Path, module: Path | str, *,
                         oracle: dict[str, Any], case: dict[str, Any], measure: str, timeout_s: int,
                         budget_s: float, env: dict[str, str] | None, thresholds: dict[str, Any] | None,
@@ -3796,52 +3840,73 @@ async def _measure_mean(executor: Any, python: Path | str, quest_root: Path, mod
     """An oracle whose number is a mean over trials (:func:`core.mc_error.reads_a_mean`), decided on trials of
     ``run_trial`` (core/mc_error.py): a first batch, then more trials, sized from their spread, until three standard
     errors put the mean inside or outside the tolerance, ``budget_s`` is spent or ``most_trials`` are run (then it is not
-    decided). ``(check or None, problem or "", whether the case could not be run at all)``, or ``None`` when its measure
-    is not a number per trial of the names ``run_trial`` returns (then it is measured as any other check, which says what
-    is wrong). A number that is the same in every trial of a first batch of at least ``MIN_TRIALS`` is judged at once on
+    decided). A trial that ran to the end without a value of the result is no failed trial: the check is decided on the
+    trials that have one, more are started for it, and with none in any trial it fails (:func:`_no_value`). A trial whose
+    numbers the check cannot stand on (:func:`core.mc_error.unusable`) counts as failed.
+    ``(check or None, problem or "", whether the case could not be run at all)``, or ``None`` when its measure is not a
+    number per trial of the names ``run_trial`` returns (then it is measured as any other check, which says what is
+    wrong). A number that is the same in every trial of a first batch of at least ``MIN_TRIALS`` is judged at once on
     trial 0's number."""
     name = str(oracle["name"]).strip()
     expected, limit, _mode = _oracle.limit_of(oracle)
     most = max(1, int(most_trials))
     seen: set[str] = set()  # every name a trial returned itself
     started = time.monotonic()
+    # (No trials past the first batch for a tolerance of 0: such a claim is settled there as a constant; no mean shows it.)
     rows, why, failed, ran = await _case_trials(seen, 
         executor, python, quest_root, module, cell=case, trials=list(range(min(_mc.PILOT_TRIALS, most))),
         timeout_s=timeout_s, env=env, thresholds=thresholds, in_each_run=in_each_run,
-        budget_s=budget_s * _mc.PILOT_SHARE, paired=paired, store=store, per_value=per_value, parts=parts)
+        budget_s=budget_s, paired=paired, store=store, per_value=per_value, parts=parts,
+        up_to=most if _oracle._num(oracle.get("tolerance")) else None)
     if not rows:
         return None, why, True
-    first = rows[0]
     if _reads_only_case(measure, case, seen):
         return None  # measured as one run, which says it takes nothing from the simulation
-    used = _mc.measure_names(measure, first)
-    if not used or not all(_scalar(first.get(n)) for n in used):
+    used = _mc.measure_names(measure, _mc.returned_names(rows))
+    if not used or not all(any(_scalar(r.get(n)) for r in rows) for n in used):
         return None
-    stat = _mc.statistic(rows, measure, means, expected, limit, proportions, repeated=repeated)
-    if stat is None and _forms.across_calls(measure):
-        # No trial gave every name inside mean() / sd(): not a missing run_trial. The failed share decides, as for any trials.
-        lost = len(failed) + len(rows)
-        verdict, why_failed = _mc.failed_share_verdict(lost, ran, None)
-        said = f"the oracle {name!r}: none of the {ran} trials on its case gave a number for `{measure}`"
-        record = _mc.record({}, read_as="mean", verdict=verdict, why=why_failed or "no_number", failed=lost, started=ran,
-                            failed_example=clip_keeping_place(failed[0], 200) if failed else "")
-        return ({"name": name, "value": None, "measured_by": "engine", "computed_as": measure, "formula_problem": said,
-                 "returned": {}, "mc": record}, said, False)
+
+    def measured() -> dict[str, Any] | None:
+        return _mc.statistic(rows, measure, means, expected, limit, proportions, repeated=repeated)
+
+    while (stat := measured()) is None and not _mc.unusable(rows, measure) and len(rows) < most and (
+            _mc.failed_share_verdict(len(failed), ran, None)[0] != "fail"):
+        # No trial has a value yet: more of them, as for a check not decided yet, before it is said that none has.
+        left = budget_s - (time.monotonic() - started)
+        if left < 0.5:
+            break
+        more, _why, more_failed, more_ran = await _case_trials(seen,
+            executor, python, quest_root, module, cell=case,
+            trials=list(range(ran, ran + min((_mc.GROWTH - 1) * len(rows), most - len(rows)))),
+            timeout_s=max(1, int(math.ceil(left)) + 1), env=env, thresholds=thresholds, in_each_run=in_each_run,
+            budget_s=left, paired=paired, store=store, per_value=per_value, parts=parts, up_to=ran + most - len(rows))
+        rows, failed, ran = rows + more, failed + more_failed, ran + more_ran
+        if not more:
+            break
     if stat is None:
-        return None
+        bad = _mc.unusable(rows, measure)
+        if _forms.across_calls(measure) or len(bad) < len(rows):
+            return _no_value(name, measure, rows, failed, bad, ran, "mean")
+        return None  # every trial gave numbers, and none the check can use: said on one run, as any other check
+    first = _mc.returned_names(rows)
     # A number is taken for a constant only when at least MIN_TRIALS trials agree: two or three equal draws of a random
     # number are not a constant (a starved first batch of a 0/1/2 count agreed so, and was judged on trial 0 alone). A
     # 0/1 outcome of a random simulation never is: it is judged on its binomial interval (mc_error.statistic).
     # Nor is a run of nothing but 0 or nothing but 1 that misses the tolerance and does not show it yet (``unmoved``).
-    if (len(rows) >= _mc.MIN_TRIALS and not stat["varies"] and not stat.get("binary") and not stat.get("across")
+    if (int(stat["trials"]) >= _mc.MIN_TRIALS and not stat["varies"] and not stat.get("binary") and not stat.get("across")
             and not (stat.get("unmoved") and expected is not None and _mc.mean_verdict(stat, expected, limit) is None)):
-        # The check's own number did not move: judged at once on trial 0's number, as a deterministic check is.
+        # The check's own number did not move: judged at once on trial 0's number, as a deterministic check is (the first
+        # trial with a value, when trial 0 has none).
         check, problem = _check_from(name, measure, first, case)
-        verdict, why_failed = _mc.failed_share_verdict(len(failed) + int(stat.get("dropped") or 0), ran, None)
-        if check is not None and why_failed:
-            check["mc"] = _mc.record(stat, read_as="once", verdict=verdict, why=why_failed,
-                                     failed=len(failed) + int(stat.get("dropped") or 0), started=ran,
-                                     failed_example=clip_keeping_place(failed[0], 200) if failed else "")
+        bad = _mc.unusable(rows, measure, stat["on"])
+        lost = [*failed, *bad]
+        verdict, why_failed = _mc.failed_share_verdict(len(lost), ran, None)
+        if not why_failed and stat.get("dropped"):
+            verdict = _mc.mean_verdict(stat, expected, limit)  # recorded for its words: some trials have no value
+        if check is not None and verdict:
+            check["mc"] = _mc.record({**stat, "dropped": len(rows) - len(bad) - int(stat["trials"])}, read_as="once",
+                                     verdict=verdict, why=why_failed, failed=len(lost), started=ran,
+                                     failed_example=clip_keeping_place(lost[0], 200) if lost else "")
         return check, problem, False
     verdict, why_open = None, ""
     confirm: dict[str, Any] | None = None
@@ -3858,20 +3923,21 @@ async def _measure_mean(executor: Any, python: Path | str, quest_root: Path, mod
                 fresh, _why, more_failed, more_ran = await _case_trials(seen, 
                     executor, python, quest_root, module, cell=case, trials=list(range(ran, ran + n)),
                     timeout_s=max(1, int(math.ceil(left)) + 1), env=env, thresholds=thresholds,
-                    in_each_run=in_each_run, budget_s=left, paired=paired, store=store, per_value=per_value, parts=parts)
+                    in_each_run=in_each_run, budget_s=left, paired=paired, store=store, per_value=per_value, parts=parts,
+                    up_to=ran + most - len(rows))
                 failed, ran = failed + more_failed, ran + more_ran
             alone = _mc.statistic(fresh, measure, means, expected, limit, proportions, repeated=repeated) if fresh else None
             again = _mc.mean_verdict(alone, expected, limit) if alone is not None else None
             confirm = {"trials": len(fresh), "value": (alone or {}).get("value"), "verdict": again}
             if fresh:
                 rows = rows + fresh
-                stat = _mc.statistic(rows, measure, means, expected, limit, proportions, repeated=repeated) or stat
+                stat = measured() or stat
             if again == "fail" or not fresh:
                 verdict = "fail"  # shown again (or no time to look again: the fail stands as decided)
                 break
             continue  # not shown again: decided on all the trials, as any other check
-        if verdict is not None or stat.get("value") is None:
-            break
+        if verdict is not None or (stat.get("value") is None and not stat.get("sd_small")):
+            break  # (an sd() of the one trial that has a value so far: more trials, as for a check not decided yet)
         if len(rows) >= most:
             why_open = "most_trials"
             break
@@ -3880,29 +3946,35 @@ async def _measure_mean(executor: Any, python: Path | str, quest_root: Path, mod
             why_open = "time"
             break
         wanted = _mc.trials_wanted(stat, float(expected), float(limit), most=most)  # type: ignore[arg-type]
+        extra = min(_mc.trials_to_start(wanted, int(stat["trials"]), len(rows)), most - len(rows))
         more, _why, more_failed, more_ran = await _case_trials(seen, 
-            executor, python, quest_root, module, cell=case, trials=list(range(ran, ran + max(1, wanted - len(rows)))),
+            executor, python, quest_root, module, cell=case, trials=list(range(ran, ran + extra)),
             timeout_s=max(1, int(math.ceil(left)) + 1), env=env, thresholds=thresholds, in_each_run=in_each_run,
-            budget_s=left, paired=paired, store=store, per_value=per_value, parts=parts)
+            budget_s=left, paired=paired, store=store, per_value=per_value, parts=parts, up_to=ran + most - len(rows))
         rows, failed, ran = rows + more, failed + more_failed, ran + more_ran
         if not more:
             why_open = "time"
             break
-        stat = _mc.statistic(rows, measure, means, expected, limit, proportions, repeated=repeated) or stat
-    if (verdict is None and why_open and not failed and not int(stat.get("dropped") or 0)
+        stat = measured() or stat
+    bad = _mc.unusable(rows, measure, stat["on"])
+    lost = [*failed, *bad]
+    if (verdict is None and why_open and not lost
             and _mc.missed_on_few(stat, expected, limit)):
         # No more trials could be run, none failed, and the few there are lie outside the tolerance by more than their
         # wide band.
         verdict, why_open = "fail", ""
-    lost = len(failed) + int(stat.get("dropped") or 0)
-    verdict, why_failed = _mc.failed_share_verdict(lost, ran, verdict)
-    record = _mc.record(stat, read_as="mean", verdict=verdict, why=why_failed or why_open, failed=lost, started=ran,
-                        failed_example=clip_keeping_place(failed[0], 200) if failed else "")
+    verdict, why_failed = _mc.failed_share_verdict(len(lost), ran, verdict)
+    record = _mc.record({**stat, "dropped": len(rows) - len(bad) - int(stat["trials"])}, read_as="mean", verdict=verdict,
+                        why=why_failed or why_open, failed=len(lost), started=ran,
+                        failed_example=clip_keeping_place(lost[0], 200) if lost else "")
     if confirm is not None:
         record["confirm"] = confirm
-    keys = [k for k, v in first.items() if _scalar(v)]
-    returned = {k: math.fsum(float(r[k]) for r in rows) / len(rows) for k in keys
-                if all(_scalar(r.get(k)) and math.isfinite(r[k]) for r in rows)}
+    returned: dict[str, float] = {}
+    for k in (k for k, v in first.items() if _scalar(v)):
+        # A number the check reads is averaged over the trials that have it; any other only when every trial has it.
+        has = [float(r[k]) for r in rows if _scalar(r.get(k)) and math.isfinite(r[k])]
+        if has and (k in used or len(has) == len(rows)):
+            returned[k] = math.fsum(has) / len(has)
     returned["n_trials"] = float(stat["trials"])
     check: dict[str, Any] = {"name": name, "value": stat.get("value"), "measured_by": "engine",
                              **({} if measure in first else {"computed_as": measure}), "returned": returned,
@@ -3939,32 +4011,31 @@ async def _measure_every(executor: Any, python: Path | str, quest_root: Path, mo
         budget_s=budget_s, paired=paired, store=store, per_value=per_value, parts=parts)
     if not rows:
         return None, why, True
-    first = rows[0]
     if _reads_only_case(measure, case, seen):
         return None  # measured as one run, which says it takes nothing from the simulation
-    used = _mc.measure_names(measure, first)
-    if not used or not all(_scalar(first.get(n)) for n in used):
+    used = _mc.measure_names(measure, _mc.returned_names(rows))
+    if not used or not all(any(_scalar(r.get(n)) for r in rows) for n in used):
         return None
-    check, problem = _check_from(name, measure, first, case)
-    if check is None or check.get("value") is None or expected is None or limit is None:
-        return check, problem, False  # trial 0 gives no number: said as before
+    if expected is None or limit is None or len(_mc.unusable(rows, measure)) == len(rows):
+        # nothing to judge by, or numbers in every trial and none the check can use: said on one trial, as before
+        one = next((r for r, v in zip(rows, _mc.per_trial_values(rows, measure)) if v is not None), rows[0])
+        return (*_check_from(name, measure, one, case), False)
 
-    def judge() -> tuple[dict[str, Any] | None, str, str | None, str, int, list[float | None], bool]:
+    def judge() -> tuple[dict[str, Any] | None, str, str | None, str, list[float | None], bool]:
         values = _mc.per_trial_values(rows, measure)
         finite = [v for v in values if v is not None]
-        lost = len(failed) + (len(values) - len(finite))
+        if not finite:  # no trial has a value (yet)
+            return None, "", None, "", values, False
         varies = any(abs(v - finite[0]) > 1e-15 + 1e-12 * abs(finite[0]) for v in finite[1:])
-        at = _mc.worst(values, float(expected))
-        got, said = _check_from(name, measure, rows[at], case) if (at is not None and varies) else (check, problem)
+        at = _mc.worst(values, float(expected)) if varies else next(i for i, v in enumerate(values) if v is not None)
+        got, said = _check_from(name, measure, rows[at], case)  # type: ignore[index]
         if got is None or got.get("value") is None:
-            return got, said, None, "", lost, values, varies
+            return got, said, None, "", values, varies
         verdict = "pass" if abs(float(got["value"]) - float(expected)) <= float(limit) else "fail"
-        verdict, why_failed = _mc.failed_share_verdict(lost, ran, verdict)
-        return got, said, verdict, why_failed, lost, values, varies
+        verdict, why_failed = _mc.failed_share_verdict(len(failed) + len(_mc.unusable(rows, measure)), ran, verdict)
+        return got, said, verdict, why_failed, values, varies
 
-    check, problem, verdict, why_failed, lost, values, varies = judge()
-    if check is None or check.get("value") is None:
-        return check, problem, False
+    check, problem, verdict, why_failed, values, varies = judge()
     why_open = ""
     if verdict != "fail" and ran < most:
         # The extra trials may use at most the first batch's share of the check's time, and never more than is left of
@@ -3977,22 +4048,26 @@ async def _measure_every(executor: Any, python: Path | str, quest_root: Path, mo
                 timeout_s=max(1, int(math.ceil(left)) + 1), env=env, thresholds=thresholds, in_each_run=in_each_run,
                 budget_s=left, paired=paired, store=store, per_value=per_value, parts=parts)
             rows, failed, ran = rows + more, failed + more_failed, ran + more_ran
-        check, problem, verdict, why_failed, lost, values, varies = judge()
-        if check is None or check.get("value") is None:
-            return check, problem, False
-        if ran < most:
+        check, problem, verdict, why_failed, values, varies = judge()
+        if check is not None and ran < most:
             # Not every trial was judged: the pass of the trials that were is kept for stop and repair (an honest run
             # never loses a pass for lack of time) but it is its own verdict, "partial", with the counts, so every
             # record that says what was checked says it was not all of it.
             why_open = "time"
             if verdict == "pass":
                 verdict = "partial"
-    finite = [v for v in values if v is not None]
-    if varies or why_failed or why_open:
-        check["mc"] = _mc.record({"trials": len(finite), "dropped": len(values) - len(finite), "varies": varies,
+    finite, bad = [v for v in values if v is not None], _mc.unusable(rows, measure)
+    lost = [*failed, *bad]
+    if not finite:
+        return _no_value(name, measure, rows, failed, bad, ran, "every_trial")
+    if check is None or check.get("value") is None:
+        return check, problem, False
+    none = len(rows) - len(bad) - len(finite)
+    if varies or why_failed or why_open or none:
+        check["mc"] = _mc.record({"trials": len(finite), "dropped": none, "varies": varies,
                                   "on": "trials"}, read_as="every_trial", verdict=verdict,
-                                 why=why_failed or why_open, failed=lost, started=ran, trials_asked=most,
-                                 failed_example=clip_keeping_place(failed[0], 200) if failed else "",
+                                 why=why_failed or why_open, failed=len(lost), started=ran, trials_asked=most,
+                                 failed_example=clip_keeping_place(lost[0], 200) if lost else "",
                                  **({"judged": ran, "planned": most} if verdict == "partial" else {}))
     return check, problem, False
 
@@ -4230,7 +4305,8 @@ async def _measure_oracles(executor: Any, python: Path | str, quest_root: Path, 
     run's own reason: a trial that did not report, a load error; a :class:`TimeLimit` when FI stopped it at its limit).
     ``protocol``: when given, each case is made a full setting the way the study's own cells are (the case's named values
     over the settings every cell holds, :func:`core.optimise.complete_case`), so a check is not called without a setting the
-    simulation reads in every cell of the study.
+    simulation reads in every cell of the study; a numerical setting FI made finer for the study has the plan's own value
+    here (:func:`core.refinement_check.as_planned`).
     ``at_once``: how many cases are checked at the same time (the engine passes the settings it runs at once). The checks
     on one case run one after another, so they share its trials; the cases run side by side, each check on trials given
     ``timeout_s`` over the number of such checks (never more than is left of it, at least 1 s), the same share at any
@@ -4257,6 +4333,9 @@ async def _measure_oracles(executor: Any, python: Path | str, quest_root: Path, 
     of_check: list[int] = list(range(len(declared)))  # which declared check each run below belongs to
     if protocol is not None:
         from .optimise import complete_case  # a late import: core.optimise imports this module
+        from .refinement_check import as_planned
+
+        protocol = as_planned(quest_root, protocol)
 
         def at_settings(items: list[dict[str, Any]]) -> list[tuple[int, dict[str, Any]]]:
             return [(i, one) for i, o in enumerate(items) for one in (
@@ -4689,7 +4768,7 @@ def given_rows_problems(protocol: dict[str, Any] | None, rows_by_cell: dict[str,
             if not cells and any(axis in mapping for axis in grid):  # a record that names its setting as fields
                 analysis.append(
                     f"{where} holds a stratum's values with its setting as fields, not as a key: each setting is its own "
-                    "stratum, keyed like `R0=1.5,N=100` (its settings, as `name=value`), so its mean is checked "
+                    "stratum, keyed like `load=1.5,N=100` (its settings, as `name=value`), so its mean is checked "
                     "against that setting's trials and not against the whole run"
                 )
                 continue
@@ -4900,7 +4979,7 @@ _SIZE_AXIS = re.compile(
 
 def _count_axes(grid: dict[str, list[Any]]) -> list[str]:
     """The grid axes that are sizes: named like one (N, population, agents, ...: never a seed, a replicate or a rate
-    such as R0) and every value a whole number above 1. The only axes a trial's value may be divided by to make it a
+    such as a load) and every value a whole number above 1. The only axes a trial's value may be divided by to make it a
     fraction."""
     out = []
     for axis, values in grid.items():
@@ -4921,7 +5000,7 @@ def _exact_key(v: Any) -> str | None:
 def _derived_counts(per_cell: dict[str, dict[str, Counter]], cells: list[str], name: str,
                     grid: dict[str, list[Any]]) -> list[Counter]:
     """The values of ``name`` in ``cells`` as they are, and each divided by one of the cell's own size axes
-    (:func:`_count_axes`): every form a list of that quantity may take (a final size, or a final size divided by N).
+    (:func:`_count_axes`): every form a list of that quantity may take (a queue length, or a queue length divided by N).
     Keyed by :func:`_exact_key`."""
     from core import run_manifest as _rm
 
@@ -5011,9 +5090,9 @@ def _extreme_selection(values: list[Any], per_cell: dict[str, dict[str, Counter]
 def given_values_not_run(protocol: dict[str, Any] | None, per_cell: dict[str, dict[str, Counter]],
                          result_json: Any) -> list[str]:
     """The values of each mean over a subset of the trials (a metric with ``given``) that FI's trials never produced in
-    the settings they are reported for, one sentence each. Each list under a stratum key (``R0=1.5``) is held to the
+    the settings they are reported for, one sentence each. Each list under a stratum key (``load=1.5``) is held to the
     trials of exactly those settings; one that names no stratum, and one with the stratum in its name
-    (``<metric>_R0_1_5_values``), to every setting. A value is a trial's own value of one quantity, or that value divided
+    (``<metric>_load_1_5_values``), to every setting. A value is a trial's own value of one quantity, or that value divided
     by the trial's own size setting (:data:`core.run_manifest.DERIVED`), compared exactly; where the trials return the proportion as 0/1, each stratum's count is held to FI's own count."""
     from core import run_manifest as _rm
 

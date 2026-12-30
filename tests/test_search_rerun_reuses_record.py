@@ -17,6 +17,8 @@ from core import optimise, reuse_key, run_estimate
 from tests.test_cost_wiring import _engine
 from tests.test_run_checks import _log
 
+pytestmark = pytest.mark.usefixtures("a_process_for_each_design")
+
 FRAME = "# >>> FI analysis frame, version 1: written by FI from the plan; a repair does not change it\n"
 
 

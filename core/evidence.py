@@ -1,6 +1,6 @@
 """How much of a quest's result has been checked against something other than itself.
 
-A run used to end in one green state. The three stored SIR runs of one topic show why that misleads: each passed its number
+A run used to end in one green state. The three stored runs of one topic show why that misleads: each passed its number
 and statistics audits, and one of them had swept a different grid than the topic asked for, so a pass meant the paper copied
 the script's output faithfully and nothing more. The levels below are ordered, each needs the one
 before it, and each says what it guarantees and what it does not (its *blind spots*), so a label never claims more than the

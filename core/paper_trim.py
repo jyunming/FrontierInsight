@@ -66,7 +66,7 @@ _CLOSING_RE = re.compile(r"<!-- fi:fact-quality_pointer -->.*?<!-- /fi:fact-qual
 _CITE_BRACKET_RE = re.compile(r"\[((?:W?\d+(?:\s*[–-]\s*\d+)?)(?:\s*[,;]\s*W?\d+(?:\s*[–-]\s*\d+)?)*)\]")
 _FIGURE_OR_TABLE_RE = re.compile(r"\b(?:figures?|figs?\.?|tables?)\b", re.IGNORECASE)
 # A sentence that introduces a term, a symbol or an abbreviation the text may use
-# again: "let", "denote", "defined as", "where $x$ is", "(SIR)".
+# again: "let", "denote", "defined as", "where $x$ is", "(RMS)".
 _DEFINITION_RE = re.compile(
     r"\b(?:let|denote[sd]?|defined?|defines?|we write|stands? for|refers? to|is called|are called"
     r"|abbreviated|acronym)\b|\bwhere\s+\$",
@@ -90,7 +90,7 @@ _POINTS_BACK_RE = re.compile(
     re.IGNORECASE,
 )
 # The sentence of an Introduction that says why the work is needed: what the standard
-# treatment misses ("However, real epidemics are stochastic", "While the model gives a
+# treatment misses ("However, real queues are stochastic", "While the model gives a
 # threshold, it fails to capture ..."). A model asked for the least valuable sentences chose
 # it on five of six stored papers, since it reads like background.
 _INTRO_SECTION_RE = re.compile(

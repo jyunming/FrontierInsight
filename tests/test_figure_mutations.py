@@ -241,9 +241,10 @@ def _recorded_by_the_house_style(tmp_path: Path, body: str) -> tuple[dict, Path]
     return json.loads((records / "g.json").read_text(encoding="utf-8")), records
 
 
-def test_mutation_5_a_legend_off_the_canvas_of_a_custom_panel_is_a_finding(tmp_path: Path) -> None:
-    """Caught (raw panel): the panel is drawn by the body, so FI leaves the legend and records a finding that sends the run back
-    once."""
+def test_mutation_5_a_legend_beside_the_canvas_of_a_custom_panel_is_in_the_file_and_no_finding(tmp_path: Path) -> None:
+    """Raw panel: the panel is drawn by the body, so FI leaves the legend where it is. The file is cropped to what is drawn, so
+    the reader sees it, and the run is not sent back for it. (This used to be a finding, and the redraw it asked for replaced
+    good figures.)"""
     record, records = _recorded_by_the_house_style(tmp_path, """
         def figure_g(fig, table):
             ax = fig.raw(0)
@@ -252,11 +253,13 @@ def test_mutation_5_a_legend_off_the_canvas_of_a_custom_panel_is_a_finding(tmp_p
             ax.legend(loc="upper left", bbox_to_anchor=(1.6, 1.5))
     """)
     assert json.loads((records / "g.calls.json").read_text(encoding="utf-8"))["panels"][0]["raw"] is True
-    assert any("reaches outside the figure" in s for s in figure_facts.geometry_findings(record)), record.get("axes")
-    found = _figure_overlap_findings({"figures": ["g.png"], "figure_records": {"g.png": record}})
-    assert found and found[0].startswith("figures/g.png: ") and "legend" in found[0]
-    assert _figure_overlap_findings({"figures": ["g.png"], "figure_records": {"g.png": record}, "figure_overlap_repaired": True}) == []
-    # known good: the same custom panel with its legend where matplotlib puts it gives no finding
+    assert max(record["axes"][0]["legend_box"][k] for k in ("x1", "y1")) > 1.005  # beyond the canvas, and kept by the crop
+    assert _figure_overlap_findings({"figures": ["g.png"], "figure_records": {"g.png": record}}) == []
+    # known positive: a file saved without the crop loses it, and the recorder says so
+    lost = {**record, "layout": [{"check": "legend_off_canvas", "legend": ["fast", "slow"]}]}
+    found = _figure_overlap_findings({"figures": ["g.png"], "figure_records": {"g.png": lost}})
+    assert len(found) == 1 and found[0].startswith("figures/g.png: ") and "runs past the edge" in found[0]
+    # the same custom panel with its legend where matplotlib puts it gives no finding
     good, _ = _recorded_by_the_house_style(tmp_path / "good", """
         def figure_g(fig, table):
             ax = fig.raw(0)

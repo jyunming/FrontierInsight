@@ -226,6 +226,9 @@ def test_the_paper_the_slides_and_the_poster_say_how_such_a_work_is_known() -> N
 
 def test_the_claim_check_is_shown_that_the_work_was_not_read() -> None:
     from core import engine_base as eb
+    # and the writer: told of a work's place in the field, it wrote how the work's model behaves, which no text at hand says
+    assert "Two outlets drain in step [not read]" in eb._format_lit_from_state(
+        {"literature": [_named_entry()]}, mark_thin=True)  # type: ignore[typeddict-item]
     meta = _named_entry()["metadata"]
     assert eb._claim_source_block("2", meta, "t", []).startswith("[2] Two outlets drain in step [not read: what another source says of it]")
     assert "not read" not in eb._claim_source_block("2", {"title": "Other"}, "t", [])
@@ -264,8 +267,10 @@ async def test_a_work_looked_up_with_the_store_off_is_asked_for_its_retraction_t
 
 
 def _registry(records: dict[str, Any], asked: list[str] | None = None) -> httpx.MockTransport:
-    """doi.org's answers: a CSL record per DOI, a status, or no answer at all."""
+    """doi.org's answers: a CSL record per DOI, a status, or no answer at all; Crossref holds none of them."""
     def answer(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "api.crossref.org":
+            return httpx.Response(200, json={"message": {"items": []}})
         doi = request.url.path.lstrip("/").lower()
         if asked is not None:
             asked.append(doi)
@@ -333,6 +338,10 @@ async def test_the_literature_step_fills_the_references_unless_offline(monkeypat
     async def answer(doi: str, *, transport: Any = None) -> tuple[dict[str, Any], str]:
         return _csl("A rule of thumb for outlets", 1987, "Tank Letters", "Moore"), ""
 
+    async def none_held(*_a: Any, **_k: Any) -> Any:
+        return {}, ""
+
+    monkeypatch.setattr(retractions, "records_of", none_held)
     monkeypatch.setattr(retractions, "reference_of", answer)
     engine = SimpleNamespace(config=SimpleNamespace(knowledge=SimpleNamespace(offline=offline)), _log=logging.getLogger("t"))
     out = await IdeasStageMixin._fill_in_the_references(engine, [_supplied("A rule of thumb for outlets", doi="10.1000/rule")])
@@ -350,3 +359,140 @@ def test_a_record_of_any_shape_is_read(issued: Any, year: str) -> None:
 def test_a_list_with_an_author_it_does_not_name_gives_no_authors() -> None:
     assert named_works._cited_from({"title": "T", "author": [{"family": "Hill"}, {"given": "Bo"}]})["authors"] == []
     assert named_works._cited_from({"title": "T", "author": "Hill"})["authors"] == []
+
+
+def _record(title: str = "A rule of thumb for outlets", doi: str = "10.1000/rule", **changes: Any) -> dict[str, Any]:
+    return {"title": title, "authors": ["B. Moore", "C. Reed"], "year": "1987", "doi": doi, **changes}
+
+
+@pytest.mark.asyncio
+async def test_a_work_given_by_its_record_alone_is_held_with_what_the_registry_says(monkeypatch: pytest.MonkeyPatch) -> None:
+    from core import engine_base as eb
+
+    monkeypatch.undo()
+    records = {"10.1000/rule": _csl("A rule of <i>thumb</i> for outlets", 1986, "Tank Letters", "MOORE", "REED")}
+    out, why = await named_works.record_entries([_record()], [("A note", "Nothing on it.")], transport=_registry(records))
+    assert not why and len(out) == 1
+    others, _why = await named_works.record_entries([_record(authors=["D. Poe"])], [], transport=_registry(records))
+    assert others[0]["metadata"]["authors"] == ["Ann MOORE", "Ann REED"], "other people: the record decides"
+    meta, text = out[0]["metadata"], out[0]["content"]
+    assert meta["source"] == named_works.RECORD and meta["authors"] == ["B. Moore", "C. Reed"]
+    assert meta["year"] == "1986" and meta["venue"] == "Tank Letters"  # the record's, not what was typed
+    assert "FI has not read this work" in text and "B. Moore, C. Reed. A rule of thumb for outlets. Tank Letters, 1986." in text
+    assert "10.1000" not in text, "a digit of the identifier would count as a number the work states"
+    # what the writer, the claim check and the References say of it
+    assert "[not read]" in eb._format_lit_from_state({"literature": out}, mark_thin=True)  # type: ignore[typeddict-item]
+    assert "[not read: its library record only]" in eb._claim_source_block("1", meta, text, [])
+    line = eb._ref_citation_text(eb.build_references(out)[0])
+    assert line.endswith("DOI: 10.1000/rule (not read for this study)")
+    credit = "# T\n\nThe rule of thumb for outlets goes back to work that two later authors extended to many tanks [1].\n"
+    assert eb._title_only_sentences(credit, {"1": (meta, text)}) == [], "the citation check judges it, not a count of words"
+
+
+@pytest.mark.asyncio
+async def test_the_records_crossref_holds_are_asked_in_one_request(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.undo()
+    asked: list[str] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        asked.append(request.url.host)
+        if request.url.host == "api.crossref.org":
+            return httpx.Response(200, json={"message": {"items": WORKS}})
+        return httpx.Response(200, json=_csl("A tank on arXiv", 2024, "ArXiv", "Kay"))
+
+    works = [_record("Two outlets drain in step", "10.1000/two.outlets"), _record(), _record("Unrelated tanks", "10.1000/poe"),
+             _record("A tank on arXiv", "", arxiv_id="2401.00001")]
+    out, why = await named_works.record_entries(works, [], transport=httpx.MockTransport(answer))
+    assert why == [] and asked == ["api.crossref.org", "doi.org"], "one by one, some are refused for too many requests"
+    assert [e["metadata"]["year"] for e in out] == ["2011", "1987", "2001", "2024"]
+    assert out[0]["metadata"]["authors"] == ["A. Hill", "A. Moore", "A. Reed"] and out[0]["metadata"]["venue"] == "Journal of Tanks"
+
+
+@pytest.mark.asyncio
+async def test_a_record_of_another_work_and_a_work_without_a_record_are_left_out(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.undo()
+    records = {"10.1000/other": _csl("Unrelated tanks", 2001, "Tank Letters", "Poe"), "10.1000/down": None}
+    works = [_record("Two outlets drain in step", "10.1000/other"), _record("A second rule of ours", "10.1000/down"), _record()]
+    out, why = await named_works.record_entries(works, [], {"A Rule of Thumb for Outlets"}, transport=_registry(records))
+    assert out == [], "nothing confirms the second; the third is in the literature already"
+    assert len(why) == 2 and "left out" in why[0] and "Unrelated tanks" in why[0]
+    assert "no library record of 'A second rule of ours'" in why[1] and "left out" in why[1]
+    asked: list[str] = []
+    out, why = await named_works.record_entries(works[:1], [], offline=True, transport=_registry(records, asked))
+    assert out == [] and asked == [] and "offline" in why[0]
+    # a text at hand that lists the work and speaks of it shows that it exists, but not that this identifier is its own
+    lists = "Moore and Reed (1987) introduced the law.\nReferences\nMoore, Reed. A second rule of ours. 1987.\n"
+    out, why = await named_works.record_entries(works[1:2], [("Lists it", lists)], transport=_registry(records))
+    assert out[0]["metadata"]["source"] == named_works.SOURCE and not out[0]["metadata"]["doi"] and "only through" in why[0]
+
+
+@pytest.mark.asyncio
+async def test_an_answer_that_came_too_late_is_asked_for_once_more(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.undo()
+    asked: list[str] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        asked.append(request.url.host)
+        if asked.count("doi.org") == 1:
+            raise httpx.ReadTimeout("slow")
+        return httpx.Response(200, json=_csl("A tank on arXiv", 2024, "ArXiv", "Kay"))
+
+    work = _record("A tank on arXiv", "", arxiv_id="2401.00001")
+    out, why = await named_works.record_entries([work], [], transport=httpx.MockTransport(answer))
+    assert why == [] and len(out) == 1 and asked == ["doi.org", "doi.org"]
+
+
+@pytest.mark.asyncio
+async def test_a_book_without_an_identifier_is_looked_up_by_title_author_and_year(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.undo()
+    held = [{"title": "The tank book", "author_name": ["B. Moore"], "publish_year": [1987]},
+            {"title": "The Tank Book", "subtitle": "A primer", "author_name": ["Bo Moore", "Cy Reed"], "publish_year": [1987, 1999]}]
+
+    async def ask(status: int = 200, **changes: Any) -> tuple[Any, Any]:
+        def answer(request: httpx.Request) -> httpx.Response:
+            assert request.url.host == "openlibrary.org" and request.url.params["title"] == "The tank book"
+            return httpx.Response(status, json={"docs": held})
+        return await named_works.record_entries([_record("The tank book: A primer", "", **changes)], [], transport=httpx.MockTransport(answer))
+
+    out, why = await ask()
+    assert why == [] and out[0]["metadata"]["source"] == named_works.RECORD
+    assert out[0]["metadata"]["authors"] == ["B. Moore", "C. Reed"] and out[0]["metadata"]["year"] == "1987"
+    out, _why = await ask(authors=["B. Moore", "D. Poe"])
+    assert "Poe" not in " ".join(out[0]["metadata"]["authors"]), "the record decides who wrote it"
+    for changes in ({"authors": ["D. Poe"]}, {"year": "1990"}, {"status": 503}):
+        out, why = await ask(**changes)
+        assert out == [] and "no library record" in why[0], changes
+    works = [_record("The tank book", "", authors=[a, b]) for a, b in (("B. Moore", "C. Reed"), ("D. Poe", "E. Hill"))]
+    out, _why = await named_works.record_entries(works, [], transport=httpx.MockTransport(
+        lambda _r: httpx.Response(200, json={"docs": held})))
+    assert [e["metadata"]["authors"][0] for e in out] == ["B. Moore"], "another work of the same title is not taken for it"
+
+
+@pytest.mark.asyncio
+async def test_a_source_that_lists_such_a_work_and_speaks_of_it_is_what_it_is_known_through(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.undo()
+    records = {"10.1000/rule": _csl("A rule of thumb for outlets", 1987, "Tank Letters", "Moore", "Reed")}
+    lists = "Moore and Reed (1987) introduced the half-width law.\nReferences\nMoore, Reed. A rule of thumb for outlets. 1987.\n"
+    other = "Moore and Reed (1987) measured rain on roofs.\nReferences\nMoore, Reed. Rain on roofs. 1987.\n"
+    letter = "Moore and Reed (1987a) say more.\nReferences\nMoore, Reed. A rule of thumb for outlets. 1987a.\n"
+    sources = [("Lists it", lists), ("Speaks of another", other), ("Several of the year", letter)]
+    out, _why = await named_works.record_entries([_record()], sources, transport=_registry(records))
+    assert out[0]["metadata"]["source"] == named_works.SOURCE and out[0]["metadata"]["listed_in"] == ["Lists it"]
+    assert "introduced the half-width law" in out[0]["content"]
+    assert "roofs" not in out[0]["content"] and "say more" not in out[0]["content"]
+
+
+@pytest.mark.asyncio
+async def test_the_retraction_of_a_work_held_by_its_record_is_asked_with_the_store_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    from core import retractions
+
+    asked: list[Any] = []
+
+    async def check(entries: list[Any], **_kw: Any) -> Any:
+        asked.extend(entries)
+        return entries, []
+
+    monkeypatch.setattr(retractions, "check_literature", check)
+    work = {"content": "x", "metadata": {"title": "A rule of thumb for outlets", "source": named_works.RECORD}}
+    await _Study(enabled=False)._check_retractions([work], 1)
+    assert asked == [work]

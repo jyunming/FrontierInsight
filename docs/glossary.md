@@ -36,7 +36,7 @@ The words FI uses, in the order you meet them. Each is one plain sentence, with 
 
 **Source not confirmed**: a check whose expected value says nowhere where it comes from, and FI could not find where (it asks a model once). The quest goes on: the check still runs and is judged; the result is not counted as independently validated, and the writer is told to say so where the checks are described. [rigor.md](rigor.md)
 
-**Unconfirmed**: a known-answer check that still did not pass after FI's own repairs and corrections. FI goes on by itself; the check stays failed, the result counts as exploratory (never as checked against a known answer), and the paper's closing sentence points to the quality report that lists it. [USAGE.md](USAGE.md)
+**Unconfirmed**: a known-answer check that still did not pass after FI's own repairs and corrections. FI goes on by itself; the check stays failed, the result counts as exploratory (never as checked against a known answer), the paper names it with its numbers, and the quality report lists it. [USAGE.md](USAGE.md)
 
 **Criteria (how we will judge whether the code got better)**: two to five checks of correctness, fixed in the protocol, that FI computes itself after every run (for example how far a check with a known answer lands from its expected value), never the study's own finding; each run adds a row to `.fi/criteria_history.jsonl`. [rigor.md](rigor.md)
 

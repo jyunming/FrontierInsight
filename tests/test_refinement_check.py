@@ -170,6 +170,23 @@ def test_only_the_headline_results_are_judged_but_any_change_counts() -> None:
     assert v["verdict"] == "converged" and {r["result"] for r in v["results"]} == {"width"}
 
 
+@pytest.mark.parametrize("role", ["diagnostic", "timing"])
+def test_a_result_the_plan_does_not_report_never_says_the_study_is_too_coarse(role: str) -> None:
+    """A run's time grows with every finer value: named among the headline results it made a study eight times finer."""
+    aside = rc.not_findings({"metrics": [{"id": "width"}, {"id": "seconds_taken", "role": role}]})
+    assert aside == {"seconds_taken"}
+    runs = {"gap=1": [{"width": 10.0, "seconds_taken": 60.0}, {"width": 10.0, "seconds_taken": 180.0}]}
+    setting = {**SETTING, "ratios": SETTING["ratios"][:1]}
+    for names in ({"width", "seconds_taken"}, {"a headline said in words"}, set()):
+        v = rc.judge(setting, runs, {"width": 5.0, "seconds_taken": 1.0}, names, None, aside)
+        assert v["verdict"] == "converged" and {r["result"] for r in v["results"]} == {"width"}
+        trials = {k: [[level] * 4 for level in levels] for k, levels in runs.items()}
+        v = rc.judge_trials(setting, trials, {"width": 5.0, "seconds_taken": 1.0}, names, None, aside)
+        assert v["verdict"] == "converged" and {r["result"] for r in v["results"]} == {"width"}
+    runs["gap=1"][1]["width"] = 11.0  # a result the plan reports still says it
+    assert rc.judge(setting, runs, {"width": 5.0}, {"width", "seconds_taken"}, None, aside)["verdict"] == "not_converged"
+
+
 def test_a_headline_result_the_study_never_moves_is_judged_against_its_own_value() -> None:
     v = rc.judge(SETTING, {"gap=1": [{"width": 10.0}, {"width": 10.5}, {"width": 10.6}]}, {"width": 0.0}, {"width"})
     assert v["verdict"] == "not_converged" and v["results"][0]["against"] == "value"
@@ -837,7 +854,7 @@ def test_the_writer_is_pointed_to_fis_sentence_and_never_asked_for_one(tmp_path:
 def test_fis_sentence_when_the_check_did_not_run(tmp_path: Path) -> None:
     root, p = _shapes(tmp_path)["not_run_searched"]
     assert rc._run_sentence(root, p) == (
-        f"{rc.STUDY_CHECK} did not run, because the simulation uses random numbers, so its results at finer values would "
+        f"{rc._STUDY_CHECK_SAID} did not run, because the simulation uses random numbers, so its results at finer values would "
         "differ by noise as well.")
 
 
@@ -848,7 +865,7 @@ def test_a_check_that_did_not_run_for_another_or_no_reason_says_no_reason(tmp_pa
         (tmp_path / str(i)).mkdir()
         record = {"status": "not_judged", "settings": {}, **({"why": why} if why is not None else {})}
         root = _quest(tmp_path / str(i), protocol, record)
-        assert rc._run_sentence(root, protocol) == f"{rc.STUDY_CHECK} did not run.", why
+        assert rc._run_sentence(root, protocol) == f"{rc._STUDY_CHECK_SAID} did not run.", why
 
 
 def test_fis_sentence_when_every_headline_result_was_converged(tmp_path: Path) -> None:
@@ -871,7 +888,7 @@ def test_fis_sentence_when_a_result_was_not_converged_and_settings_did_not_run(t
 def test_fis_sentence_when_no_setting_could_run_again(tmp_path: Path) -> None:
     root, p = _shapes(tmp_path)["could_not_run"]
     assert rc._run_sentence(root, p) == (
-        f"{rc.STUDY_CHECK} could not run any of the 6 settings it chose again (recorded reason: did not finish in time).")
+        f"{rc._STUDY_CHECK_SAID} could not run any of the 6 settings it chose again (recorded reason: did not finish in time).")
 
 
 def test_a_check_that_found_no_setting_to_run_again_says_so(tmp_path: Path) -> None:
@@ -881,7 +898,7 @@ def test_a_check_that_found_no_setting_to_run_again_says_so(tmp_path: Path) -> N
         "levels": [0.1, 0.05, 0.025], "settings_run": 0, "settings_chosen": 0, "not_run": 0, "verdict": "not_run",
         "results": [], "why": "no setting could be run again at the finer levels"}}}
     root = _quest(tmp_path, protocol, record)
-    assert rc._run_sentence(root, protocol) == f"{rc.STUDY_CHECK} found no setting of the study to run again."
+    assert rc._run_sentence(root, protocol) == f"{rc._STUDY_CHECK_SAID} found no setting of the study to run again."
 
 
 def test_no_sentence_without_settings_a_record_or_one_for_the_code_that_ran(tmp_path: Path) -> None:
@@ -1122,7 +1139,7 @@ def test_a_check_that_could_run_nothing_under_two_numerical_settings_counts_no_r
     other = {**nothing, "could_not_run": [x.replace("step_mm=", "tol=") for x in nothing["could_not_run"]]}
     root = _quest(tmp_path, _TWO, {"status": "gaps", "settings": {"step_mm": nothing, "tol": other}})
     assert rc._run_sentence(root, _TWO) == (
-        f"{rc.STUDY_CHECK} could not run any of the 6 settings it chose again (recorded reason: did not finish in time).")
+        f"{rc._STUDY_CHECK_SAID} could not run any of the 6 settings it chose again (recorded reason: did not finish in time).")
 
 
 # ---- a simulation with random numbers: the same trials at every level --------------------------------------------------
@@ -1181,7 +1198,7 @@ def test_a_result_the_study_has_no_number_of_at_a_setting_is_not_lost_there() ->
     cells = [{"cell": {"gap": 1}, "metrics": {"width": {"values": [10.0, 10.1]}, "depth": {"values": [2.0, 2.0]}}},
              {"cell": {"gap": 4}, "metrics": {"width": {"values": [nan, nan]}, "depth": {"values": [3.0, 3.1]}}}]
     had = rc.measured_at(cells)
-    assert had == {"gap=1": {"width", "depth"}, "gap=4": {"depth"}}
+    assert had == {"gap=1": {"width": (2, 2), "depth": (2, 2)}, "gap=4": {"depth": (2, 2)}}
     level = [{"width": nan, "depth": 3.0}] * 4
     names = {"width", "depth"}
     trials = rc.judge_trials(SETTING, {"gap=4": [level, level, level]}, {"width": 30.0, "depth": 1.0}, names, had)

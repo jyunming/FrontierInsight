@@ -3,6 +3,7 @@ the rows and the columns; FI checks the choice against the file and prints the c
 import asyncio
 import json
 import logging
+import re
 from types import SimpleNamespace
 
 import pytest
@@ -93,6 +94,18 @@ def test_a_place_on_the_study_s_grid_is_not_rounded_away():
     """A delivered table printed the half step 37.5 as 38, and the text then named the wrong setting."""
     told = F._told_apart([("mm", [42, 37.5, None, 204]), ("", [-5, 3, 0]), ("%", [40.25, 38, 55.5, 1])])
     assert told[0] == ["42.0", "37.5", "n/a", "204.0"] and told[1] == ["\u22125", "3", "0"] and told[2][0] == "40.2"
+
+
+def test_unrounded_numbers_beside_words_get_the_figures_of_any_other_column(tmp_path):
+    """A column that says "no estimate" in some rows is named a text, and its numbers were printed with 17 digits."""
+    csv = ("mixer,speed,gap,by_hand,code\npaddle,1,0.25149822478085104,18.10*,2.0\npaddle,2,no estimate: one run,24.17,2.1234567.8\n"
+           "anchor,1,-0.002336860225738424,not run,20261229\nanchor,2,,6.08,3\n")
+    text, why = _build(tmp_path, _choice(where={}, sheet="g.csv", columns=[
+        {"column": "mixer", "name": "Mixer", "kind": "label"}, {"column": "speed", "name": "Speed", "kind": "number"},
+        *({"column": c, "name": c.replace("_", " ").capitalize(), "kind": "label"} for c in ("gap", "by_hand", "code"))]), files={"g.csv": csv})
+    assert why == "" and text.split("\n")[4:] == [
+        "| paddle | 1 | 0.251 | 18.10* | 2 |", "| paddle | 2 | no estimate: one run | 24.17 | 2.1234567.8 |",
+        "| anchor | 1 | \u22120.002 | not run | 20261229 |", "| anchor | 2 | n/a | 6.08 | 3 |"]
 
 
 def test_the_two_ends_of_a_narrow_interval_do_not_read_the_same(tmp_path):
@@ -256,7 +269,7 @@ def test_the_answer_names_the_tables_of_the_paper_s_body(tmp_path):
     r = F.request(F.sheets(q), COMMISSION, PROTOCOL, have)
     against = {**COMMISSION, "failure": [{"condition": "a finer mesh moves a gap", "verify": "the mesh check"}]}
     assert F.asked(against)[-1] == F.AGAINST + "a finer mesh moves a gap (checked by: the mesh check)"
-    assert "- T1: **Table {n}.** Yield at every speed." in r["made_block"] and r["max_body"] == "5"
+    assert re.search(r"- T1: \(\d+ lines\) \*\*Table \{n\}\.\*\* Yield at every speed\.", r["made_block"]) and r["max_body"] == "2"
 
 
 def test_what_the_scope_says_is_reported_is_asked_for_too(tmp_path):
@@ -345,3 +358,27 @@ def test_only_what_the_names_and_the_cells_show_is_said_of_a_column_left_out(col
     assert len(notes) == 1 and all(x in notes[0] for x in said)
     many = [f"a_{n}" for n in range(1, 30)]
     assert "28 other numbers, from 2 to 29, in place of 1" in F.not_printed(F.Sheet("c.csv", many, [{}]), [{}], ["a_1"], ["A"])[0]
+
+
+def test_a_difference_of_two_columns_is_zero_where_the_two_are_one_number(tmp_path):
+    """Before: 1/3 minus (1 - 1/1.5), worked out by the study's code, was printed as -5.55e-17."""
+    model, seen = [0.0, 1 - 1 / 1.5, 1 - 1 / 3.0], [0.05, 1 / 3, 0.7]
+    rows = "".join(f"{i},{a!r},{b!r},{a - b!r},{e!r}\n" for i, (a, b, e) in enumerate(zip(seen, model, (2e-17, 5.55e-17, 1e-3)), 1))
+    assert "e-17" in rows.split("\n")[1].split(",")[3]
+    columns = [{"column": c, "name": n, "kind": "number"} for c, n in (
+        ("run", "Run"), ("seen", "Measured share"), ("gap", "Measured minus model"), ("leak", "Mass lost"))]
+    text, why = _build(tmp_path, _choice(where={}, row=["run"], columns=columns), files={"gaps.csv": "run,seen,model,gap,leak\n" + rows})
+    assert why == ""
+    cells = [line.strip("| ").split(" | ") for line in text.split("\n")[4:]]
+    assert [c[2] for c in cells] == ["0.0500", "0.0000", "0.0333"]
+    # a small number that is no difference of two columns is printed as the file holds it
+    assert [c[3] for c in cells] == ["2.00e\u221217", "5.55e\u221217", "0.00100"]
+
+
+def test_a_small_difference_of_small_numbers_stays():
+    from core.paper_values import difference
+
+    assert difference(1 / 3, 1 - 1 / 1.5) == 0.0 and difference(3e-17, 1e-17) == 3e-17 - 1e-17
+    assert difference(1.0, 1.0 - 1e-12) == 1.0 - (1.0 - 1e-12)
+    sheet = F.Sheet("s", ["a", "b", "d"], [{"a": 3e-17, "b": 1e-17, "d": 2e-17}, {"a": 1.0, "b": 0.5, "d": 0.5}])
+    assert F._settled(sheet, "d", sheet.rows) == [2e-17, 0.5]

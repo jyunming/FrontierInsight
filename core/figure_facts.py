@@ -259,9 +259,10 @@ def _panel_label(ax: Any, k: int) -> str:
 
 
 def geometry_findings(record: Any) -> list[str]:
-    """Plain sentences for geometry problems the figure record shows: a legend box not inside the figure, a legend box over
-    another panel, error bars reaching past the panel's data limits, and a title or axis label that stops at an equals sign.
-    A record without the keys gives ``[]``."""
+    """Plain sentences for geometry problems the figure record shows: a legend box over another panel, error bars reaching
+    past the panel's data limits, and a title or axis label that stops at an equals sign. A legend beyond the canvas is not
+    one of them: the recorder reports it (``legend_off_canvas``) when the file was saved without the crop that keeps it, which
+    the box alone does not tell. A record without the keys gives ``[]``."""
     axes = record.get("axes") if isinstance(record, dict) else None
     if not isinstance(axes, list):
         return []
@@ -269,8 +270,6 @@ def geometry_findings(record: Any) -> list[str]:
     own_box = _legend_box(record)  # the figure's own legend (one for all its panels), when it has one
     if own_box is not None:
         x0, y0, x1, y1 = own_box
-        if x0 < -_SAME or y0 < -_SAME or x1 > 1 + _SAME or y1 > 1 + _SAME:
-            out.append("The legend of the figure reaches outside the figure.")
         for j, other in enumerate(axes):
             op = other.get("place") if isinstance(other, dict) else None
             if not (isinstance(op, list) and len(op) == 4 and all(_num(v) for v in op)):
@@ -289,8 +288,6 @@ def geometry_findings(record: Any) -> list[str]:
         box = _legend_box(ax)
         if box is not None:
             x0, y0, x1, y1 = box
-            if x0 < -_SAME or y0 < -_SAME or x1 > 1 + _SAME or y1 > 1 + _SAME:
-                out.append(f"The legend of {name} reaches outside the figure.")
             place = ax.get("place")
             own = None
             if isinstance(place, list) and len(place) == 4 and all(_num(v) for v in place):
@@ -329,6 +326,70 @@ def _line_style(line: dict[str, Any]) -> str:
     """The recorded style of a line; a dash pattern of its own (``[offset, [on, off, ...]]``) is a dashed line."""
     style = line.get("linestyle")
     return "--" if isinstance(style, (list, tuple)) else str(style or "").lower()
+
+
+def look(line: dict[str, Any]) -> tuple[Any, ...] | None:
+    """How a line is drawn, as a reader tells lines apart: colour, style, marker, width and transparency. A dash the house
+    cycle gave (a pattern in the record) is no choice of the script's, so it does not tell two runs of one loop apart. ``None``
+    for a record without the colour."""
+    if not line.get("color"):
+        return None
+    style = "-" if isinstance(line.get("linestyle"), (list, tuple)) else str(line.get("linestyle"))
+    return line["color"], style, str(line.get("marker")), line.get("linewidth"), line.get("alpha")
+
+
+def drawn_under(panel: Any) -> tuple[dict[str, list[dict[str, Any]]], list[dict[str, Any]]]:
+    """``({name in the legend: the lines drawn under it}, the lines under no name)`` of a panel's data lines that hold a point.
+    A loop over runs names its first line only: a line without a name in exactly the look (:func:`look`) of the lines of one
+    name is another of them. A thin pale line beside a bold one of its colour is not."""
+    lines = [ln for ln in (panel.get("lines") if isinstance(panel, dict) else None) or []
+             if isinstance(ln, dict) and ln.get("kind") == "data" and _points(ln)]
+    named: dict[str, list[dict[str, Any]]] = {}
+    other = []
+    for line in lines:
+        label = " ".join(str(line.get("label") or "").split())
+        if label and not label.startswith("_"):
+            named.setdefault(label, []).append(line)
+        else:
+            other.append(line)
+    of_look: dict[Any, set[str]] = {}
+    for label, own in named.items():
+        for line in own:
+            of_look.setdefault(look(line), set()).add(label)
+    loose = []
+    for line in other:
+        names = of_look.get(look(line), set()) if look(line) else set()
+        named[next(iter(names))].append(line) if len(names) == 1 else loose.append(line)
+    return named, loose
+
+
+def _points(line: dict[str, Any]) -> list[tuple[float, float]]:
+    return [(float(x), float(y)) for x, y in zip(line.get("x") or [], line.get("y") or [])
+            if _num(x) and _num(y) and math.isfinite(x) and math.isfinite(y)]
+
+
+def _is_line(line: dict[str, Any]) -> bool:
+    return _line_style(line) not in _NO_LINE and len(line.get("x") or []) > 1
+
+
+def _pieces(lines: list[dict[str, Any]]) -> bool:
+    """Whether no two points of ``lines`` share an x: one curve, drawn in one call or a mark per call."""
+    points = [p for ln in lines for p in _points(ln)]
+    return len(dict(points)) == len(points)
+
+
+def _how_many(lines: list[dict[str, Any]]) -> int:
+    """How many curves a reader sees in the lines drawn under one name; marks beside lines are not counted."""
+    return 1 if _pieces(lines) else sum(map(_is_line, lines)) or len(lines)
+
+
+def _curves_of(lines: list[dict[str, Any]]) -> list[dict[float, float]] | None:
+    """The lines drawn under one name, each as ``{x: y}``, the pieces of one curve joined; ``None`` when a line comes back
+    over an x (its places cannot be compared)."""
+    if _pieces(lines):
+        return [dict(p for ln in lines for p in _points(ln))]
+    each = [_points(ln) for ln in lines]
+    return [dict(p) for p in each] if all(len(dict(p)) == len(p) for p in each) else None
 
 
 def styles_drawn(lines_data: Any) -> dict[str, int]:
@@ -400,6 +461,7 @@ def series_drawn(record_panel: Any, lines_panel: Any, budget: int = _MAX_SERIES)
     span = abs(ylim[1] - ylim[0]) if isinstance(ylim, list) and len(ylim) == 2 and all(map(_num, ylim)) else None
     recorded = bool(isinstance(lines_panel, dict) and lines_panel.get("bars_recorded"))
     seen: set[str] = set()
+    several = {label: n for label, own in drawn_under(lines_panel)[0].items() if (n := _how_many(own)) > 1}
     #: the entries whose marks FI found under no name of their own (a legend key; core/plot_style.py ``_fi_axes``)
     keys = {_one(s.get("label"), 60) for s in (record_panel.get("series") if isinstance(record_panel, dict) else None) or []
             if isinstance(s, dict) and s.get("shows") != "no points"}
@@ -431,9 +493,12 @@ def series_drawn(record_panel: Any, lines_panel: Any, budget: int = _MAX_SERIES)
         if n and recorded and "yerr" in line:
             bars = _bars_phrase(line.get("yerr"), span)
             how += f"; {bars}" if bars else ""
+        whole = " ".join(str(line["label"]).split())
+        if whole in several:  # said once for all of them
+            how = f"{several[whole]} {'curves' if has_line else 'sets of marks'} under this name, the first {how}"
         text = f"{label}: {how}"
-        if text not in seen:
-            seen.add(text)
+        if text not in seen and (whole not in several or whole not in seen):
+            seen |= {text, whole}
             texts.append(text)
     named = {t.split(":", 1)[0] for t in texts}
     for s in (record_panel.get("series") if isinstance(record_panel, dict) else None) or []:
@@ -498,66 +563,99 @@ def _places(xs: list[float], order: dict[float, int]) -> str:
     return ", ".join(f"{g[0]:.10g}" if len(g) == 1 else f"{g[0]:.10g} to {g[-1]:.10g}" for g in groups)
 
 
-def _curves(panel: Any) -> dict[str, dict[float, float]]:
-    """The labelled data curves of a panel, ``{label: {x: y}}``: three points or more, each x once."""
-    out: dict[str, dict[float, float]] = {}
-    twice: set[str] = set()
-    for line in panel.get("lines") or [] if isinstance(panel, dict) else []:
-        label = _one(line.get("label")) if isinstance(line, dict) and line.get("kind") == "data" else ""
-        if not label or label.startswith("_"):
-            continue
-        xs, ys = line.get("x") or [], line.get("y") or []
-        drawn_at = [(float(x), float(y)) for x, y in zip(xs, ys) if _num(x) and _num(y) and math.isfinite(x) and math.isfinite(y)]
-        points = dict(drawn_at)
-        if len(points) < 3 or len(points) != len(drawn_at):
-            continue
-        if label in out:
-            twice.add(label)
-        out[label] = points
-    return {k: v for k, v in out.items() if k not in twice}
-
-
 def curve_facts(lines_data: Any) -> list[str]:
     """What the curves of a saved figure (``<stem>.seed0.json``) show, one text per panel, worked out from every drawn point:
     where each curve is lowest and highest (a flat minimum is a range, not one point), and at how many of the points the curves
     share each is the lowest and the highest one. A sentence about a whole sweep written from the ends or the largest value of a
-    curve is wrong as soon as two curves cross; the drawn points say which it is."""
+    curve is wrong as soon as two curves cross; the drawn points say which it is. Several curves under one name (runs drawn in
+    a loop, :func:`drawn_under`) are each counted and said to be several: read as one curve, the first run stood for all of
+    them. The order is said only when every curve drawn, one without a name too, can be compared."""
     out = []
     for k, panel in enumerate((lines_data or {}).get("axes") or [] if isinstance(lines_data, dict) else []):
-        curves = _curves(panel)
+        named, loose = drawn_under(panel)
+        read = {label: _curves_of(lines) for label, lines in named.items()}
+        curves = {label: got for label, got in read.items() if got and max(map(len, got)) >= 3}
         if not curves or len(curves) > _MAX_CURVES:
             continue
-        every = sorted(set().union(*curves.values()))
+        many = {label: n for label, lines in named.items() if (n := _how_many(lines)) > 1}
+        every = sorted({x for lines in curves.values() for points in lines for x in points})
         if every == list(range(len(every))):
             continue  # 0, 1, 2, ...: the places of named values on the axis, whose names the lines do not hold
+        cut = [_one(label) for label in named]
+        name = {label: _one(label) if cut.count(_one(label)) == 1 else label for label in named}  # two names cut to the same words are whole
         said = []
-        for label, points in curves.items():
-            xs = sorted(points)
-            order = {x: i for i, x in enumerate(xs)}
+        for label, lines in curves.items():
+            order = {x: i for i, x in enumerate(sorted({x for points in lines for x in points}))}
+            values = [y for points in lines for y in points.values()]
             ends = []
-            for word, pick in (("lowest", min), ("highest", max)):
-                best = pick(points.values())
-                at = [x for x in xs if f"{points[x]:.6g}" == f"{best:.6g}"]
-                ends.append(f"{word} {best:.3g} at {_places(at, order)}")
-            said.append(f"{label}: " + ("flat" if ends and min(points.values()) == max(points.values()) else ", ".join(ends)))
-        shared = sorted(set.intersection(*(set(p) for p in curves.values())))
+            for word, best in (("lowest", min(values)), ("highest", max(values))):
+                at = [x for x in order if any(x in points and f"{points[x]:.6g}" == f"{best:.6g}" for points in lines)]
+                ends.append(f"{word} {'of any ' if label in many else ''}{best:.3g} at {_places(at, order)}")
+            said.append((f"the {many[label]} curves named {name[label]}: " if label in many else f"{name[label]}: ")
+                        + ("flat" if min(values) == max(values) else ", ".join(ends)))
+        # Every curve a reader sees is compared, the ones the legend does not name too.
+        unnamed = [ln for ln in loose if _is_line(ln)]
+        compared = {**read, **({"": [p for ln in unnamed for p in _curves_of([ln]) or [{}]]} if unnamed else {})}
+        who = {label: f"one or another of the {many[label]} curves named {name[label]}" if label in many else name[label] for label in named}
+        who[""] = "a curve the legend does not name" if len(unnamed) == 1 else f"one or another of the {len(unnamed)} curves the legend does not name"
+        shared = sorted(set.intersection(*(set(p) for lines in compared.values() for p in lines or [{}])))
         order_said: list[str] = []
-        if len(curves) > 1 and len(shared) >= 3:
+        if len(compared) > 1 and len(shared) >= 3:
             for word, pick in (("lowest", min), ("highest", max)):
-                count = {label: sum(f"{p[x]:.6g}" == f"{pick(q[x] for q in curves.values()):.6g}" for x in shared)
-                         for label, p in curves.items()}
+                best_at = {x: f"{pick(points[x] for lines in compared.values() for points in lines):.6g}" for x in shared}
+                count = {label: sum(any(f"{points[x]:.6g}" == best_at[x] for points in lines) for x in shared)
+                         for label, lines in compared.items()}
                 ranked = sorted(count.items(), key=lambda c: -c[1])
                 if ranked[0][1] == len(shared) and ranked[1][1] < len(shared):
-                    order_said.append(f"{ranked[0][0]} is the {word} curve at every one of the {len(shared)} points they share")
+                    order_said.append(f"{who[ranked[0][0]]} is the {word} curve at every one of the {len(shared)} points they share")
                 else:
                     order_said.append(f"no curve alone is the {word} one throughout: "
-                                      + ", ".join(f"{label} at {n}" for label, n in ranked if n)
+                                      + ", ".join(f"{who[label]} at {n}" for label, n in ranked if n)
                                       + f" of the {len(shared)} points they share (ties counted for each)")
-        named = _panel_words(panel) or _panel_label(panel, k)
+        title = _panel_words(panel) or _panel_label(panel, k)
         # The order of the curves first: a check that read only each curve's own ends took the curve with the deepest dip for
         # the lowest one, though another lay below it at most points.
-        out.append(f"{named}: " + "; ".join(order_said + said))
+        out.append(f"{title}: " + "; ".join(order_said + said))
     return out
+
+
+def _content(lines_data: Any) -> tuple[list[list[tuple[float, float]]], int | None, int]:
+    """What the panels of a figure's line file draw, places, words and styles aside: the points of every line (in
+    the order they are joined; of marks alone, sorted), how many
+    panels draw something besides lines (bars, an image, a histogram; ``None`` in a file that does not say), and how many
+    sets of error bars there are."""
+    panels = [p for p in (lines_data.get("axes") or []) if isinstance(p, dict)]
+    lines = [_points(line) if _is_line(line) else sorted(_points(line))
+             for p in panels for line in p.get("lines") or [] if isinstance(line, dict)]
+    return ([pts for pts in lines if pts],
+            sum(bool(p["draws_other"]) for p in panels) if all("draws_other" in p for p in panels) else None,
+            sum(int(p.get("error_bar_sets") or 0) for p in panels))
+
+
+def same_content(old: Any, new: Any) -> bool:
+    """Whether two line files (``<stem>.seed0.json``) of one figure draw the same things: each line of the one is a line of
+    the other, to the precision a saved table keeps, in whatever panel, and nothing besides the lines is gone or new. A
+    redraw that was only to move a legend or change a word is held to it: the numbers it can read are the ones the run saved,
+    and they need not be all the figure drew."""
+    if not isinstance(old, dict):
+        return True  # nothing recorded to compare with
+    if not isinstance(new, dict):
+        return False
+    (a, other_a, bars_a), (b, other_b, bars_b) = _content(old), _content(new)
+    if len(a) != len(b) or bars_a != bars_b or None not in (other_a, other_b) and other_a != other_b:
+        return False
+
+    def same(p: list[tuple[float, float]], q: list[tuple[float, float]]) -> bool:
+        return len(p) == len(q) and all(math.isclose(u, v, rel_tol=1e-3, abs_tol=1e-9)
+                                        for s, t in zip(p, q) for u, v in zip(s, t))
+
+    left = list(b)
+    for pts in a:
+        found = next((i for i, other in enumerate(left) if same(pts, other) or same(pts, other[::-1])), None)
+        if found is None:
+            return False
+        left.pop(found)
+    return True
 
 
 def _stem(name: str) -> str:
@@ -574,7 +672,7 @@ def records_of(quest_root: Path | str) -> dict[str, tuple[dict[str, Any], Any]]:
     except OSError:
         return out
     for path in files:
-        if re.search(r"\.seed\d+$", path.stem):
+        if re.search(r"\.(?:seed\d+|redrawn)$", path.stem):
             continue
         data = _read(path)
         if isinstance(data, dict) and isinstance(data.get("axes"), list):

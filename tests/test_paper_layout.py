@@ -294,7 +294,7 @@ def test_a_table_after_a_paragraph_that_ends_a_page_leaves_no_page_mostly_empty(
 
 
 def test_the_article_template_forces_no_page_break_when_the_page_is_already_full() -> None:
-    text = (TEMPLATES / "article" / "template.tex").read_text(encoding="utf-8")
+    text = (TEMPLATES / "_shared" / "fi_shared.sty").read_text(encoding="utf-8")
     start = text.index(r"\newcommand{\FIneedspace}")
     macro = text[start:text.index(r"\let\FI@longtable", start)]
     assert r"\ifdim\dimen@<\z@\else\vfil\penalty-10000\fi" in macro, "room below zero: nothing forced"

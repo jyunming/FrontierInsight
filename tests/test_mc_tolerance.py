@@ -21,6 +21,7 @@ import json
 import shutil
 import sys
 import time
+from collections import Counter
 from pathlib import Path
 from typing import Any
 
@@ -254,7 +255,6 @@ def test_a_twice_biased_random_simulation_fails(tmp_path: Path) -> None:
     _c, _p, wrong, found = _rate(tmp_path / "wrong", 0.10, larger)
     assert right[0]["passed_by_engine"] is True and right[0]["mc"]["verdict"] == "pass"
     assert wrong[0]["passed_by_engine"] is False and found and wrong[0]["mc"]["verdict"] == "fail"
-    assert wrong[0]["mc"]["trials"] <= 2 * mc.PILOT_TRIALS, "a 2x bias is decided by the first batch"
     assert wrong[0]["mc"]["confirm"]["verdict"] == "fail", "and shown again on as many fresh trials"
 
 
@@ -794,11 +794,12 @@ def run_trial(cell, trial_id, seed):
 '''
 
 
-@pytest.mark.parametrize("lost", ['raise OverflowError("blew up")', 'return {"x": float("nan")}'])
-def test_a_check_with_any_failed_or_non_finite_trial_is_never_a_pass(tmp_path: Path, lost: str) -> None:
-    """Review pass 2, P0-2: one trial of hundreds raises, or gives NaN. The others' mean is right, but a mean of the
-    trials that survived is not the case's mean (a wrong simulation whose largest draws crash passed so): the check is
-    not decided, and says how many trials failed. It is never a pass."""
+def test_a_check_with_any_failed_trial_is_never_a_pass(tmp_path: Path) -> None:
+    """Review pass 2, P0-2: one trial of hundreds raises. The others' mean is right, but a mean of the trials that
+    survived is not the case's mean (a wrong simulation whose largest draws crash passed so): the check is not decided,
+    and says how many trials failed. It is never a pass. (A trial that ran to the end without a value is not a failed one:
+    tests/test_trials_without_a_value.py.)"""
+    lost = 'raise OverflowError("blew up")'
     check = {"name": "mean_wait", "kind": "special_case", "expected": 1.0, "tolerance": 0.2, "case": {"n": 1},
              "measure": "x", "reference": "derivation: an exponential with rate 1 has mean 1"}
     _c, problems, judged, found = _plain(_synth(tmp_path, ONE_LOST.replace("LOSE", lost)), [check], timeout_s=60)
@@ -923,16 +924,17 @@ import random
 def run_trial(cell, trial_id, seed):
     import os as _os, uuid as _uuid
     _os.makedirs(CALLS, exist_ok=True)
-    with open(_os.path.join(CALLS, _uuid.uuid4().hex), "w") as fh:
+    with open(_os.path.join(CALLS, f"{seed}-{_uuid.uuid4().hex}"), "w") as fh:
         fh.write("x")
     rng = random.Random(seed)
     return {"rate": sum(rng.random() < 0.05 for _ in range(100)) / 100}
 '''
 
 
-def _calls(root: Path) -> int:
+def _calls(root: Path) -> list[str]:
+    """The seed of each trial run so far, one entry a run."""
     path = root.parent / "calls.txt"
-    return len(list(path.iterdir())) if path.is_dir() else 0
+    return [p.name.split("-")[0] for p in path.iterdir()] if path.is_dir() else []
 
 
 def test_two_checks_on_one_case_share_their_trials_in_one_run_of_the_checks_and_never_across_runs(
@@ -943,11 +945,13 @@ def test_two_checks_on_one_case_share_their_trials_in_one_run_of_the_checks_and_
     root = _synth(tmp_path, f"CALLS = {str(tmp_path / 'calls.txt')!r}\n" + COUNTED)
     _c, _p, alone, _f = _plain(root, [RATE_CHECK], timeout_s=60)
     once = _calls(root)
-    assert once >= mc.PILOT_TRIALS
+    assert len(once) == len(set(once)) >= mc.PILOT_TRIALS
     two = [RATE_CHECK, {**RATE_CHECK, "name": "null_rate_again", "measure": "rate * 1.0"}]
     _c, _p, both, _f = _plain(root, two, timeout_s=60)
-    assert _calls(root) == 2 * once, "the second run of the checks runs its trials again, and the two checks share them"
-    assert both[0]["value"] == both[1]["value"] == alone[0]["value"]
+    twice = [s for s in set(once) if _calls(root).count(s) == 2]
+    assert len(twice) >= mc.PILOT_TRIALS, "the second run of the checks runs its trials again"
+    assert max(Counter(_calls(root)).values()) == 2, "and the two checks share them"
+    assert both[0]["value"] == both[1]["value"]
 
 
 STALE = '''
@@ -997,6 +1001,73 @@ def test_a_paired_design_gives_the_check_the_seeds_of_the_reported_trials(tmp_pa
         trials=[0, 1, 2], timeout_s=60, env={"FI_REPLICATE_SEED": "5"}, paired=True))
     rows = outcomes[0]
     assert [r["seed"] for r in rows] == [float(trial_runner.trial_seed(5, "", t)) for t in range(3)]
+
+
+# --- a simulation that is slow to load and quick to run: a process runs trials for as long as it took to load ----------
+
+SLOW_TO_LOAD = '''
+import random, time
+
+time.sleep(1.0)  # a large library
+
+def run_trial(cell, trial_id, seed):
+    rng = random.Random(seed)
+    return {"size": SCALE * (200.0 if rng.random() < 0.05 else rng.random())}
+'''
+MEAN_SIZE = {"name": "mean_size", "kind": "special_case", "expected": 10.475, "tolerance": 3.0, "case": {"n": 3},
+             "measure": "mean(size)"}
+
+
+@pytest.mark.parametrize("scale, passes", [("1.0", True), ("0.5", False), ("1.8", False)])
+def test_a_mean_carried_by_rare_large_values_is_judged_on_many_trials_of_a_simulation_slow_to_load(
+        tmp_path: Path, monkeypatch, scale: str, passes: bool) -> None:
+    """A real study: a millisecond a trial, four seconds to start a process, and a check judged on 96 trials that held none of the
+    rare large outcomes: a correct simulation failed, 3.7 for an expected 10. Here some two thousand trials are needed, and
+    the check has them after its first start, or its second when it fails (which must show again on fresh trials)."""
+    steps, run = [], trial_runner.run_case_trials
+
+    async def counted(*args, **kwargs):
+        steps.append(len(kwargs["trials"]))
+        return await run(*args, **kwargs)
+
+    monkeypatch.setattr(trial_runner, "run_case_trials", counted)
+    root = _synth(tmp_path, SLOW_TO_LOAD.replace("SCALE", scale))
+    checks, problems, judged, found = _plain(root, [MEAN_SIZE], timeout_s=60)
+    assert judged[0]["passed_by_engine"] is passes and bool(found) is not passes, (judged, problems)
+    assert checks[0]["mc"]["trials"] > 500 and len(steps) <= 2, (checks[0]["mc"], steps)
+
+
+@pytest.mark.parametrize("expected, passes", [(7.5, True), (7.0, False)])
+def test_a_number_that_moves_only_after_the_first_batch_is_no_constant(tmp_path: Path, expected: float, passes: bool) -> None:
+    """The first twenty trials all give 7 and one in a hundred gives 57: judged as a constant, 7, the right expected value
+    failed and the wrong one passed, although the same process had run thousands of trials that say 7.5."""
+    root = _synth(tmp_path, SLOW_TO_LOAD.replace("SCALE * (200.0 if rng.random() < 0.05 else rng.random())",
+                                                 "57.0 if trial_id >= 20 and rng.random() < 0.01 else 7.0"))
+    check = {**MEAN_SIZE, "expected": expected, "tolerance": 0.2, "measure": "size"}
+    checks, problems, judged, _found = _plain(root, [check], timeout_s=60)
+    assert judged[0]["passed_by_engine"] is passes and checks[0]["mc"]["varies"] is True, (judged, problems)
+
+
+def _asked(root: Path, trials: list[int], **kw: Any) -> tuple[list[dict[str, Any]], int]:
+    rows, why, failed, started = asyncio.run(trial_runner.run_case_trials(
+        SharedInterpreterExecutor(python_version="3.11"), sys.executable, root, "code/simulate.py", cell={"n": 3},
+        trials=trials, timeout_s=60, **kw))
+    assert not why and not failed
+    return rows, started
+
+
+def test_a_process_goes_on_past_the_trials_asked_only_while_they_cost_less_than_loading_did(tmp_path: Path) -> None:
+    root = _synth(tmp_path, ECHO.replace("def run_trial", "import time\n\ndef run_trial").replace(
+        "    return", "    time.sleep(0.5)\n    return"))
+    assert _asked(root, [0, 1], up_to=40)[1] == 2  # two trials took longer than loading: no more of them
+    (root / "code" / "simulate.py").write_text(ECHO.replace("def", "import time\ntime.sleep(1.0)\n\ndef", 1), encoding="utf-8")
+    assert _asked(root, [0, 1])[1] == 2  # asked for two, and given two, unless more are allowed
+    store: dict[str, Any] = {}
+    rows, started = _asked(root, [0, 1], up_to=40, store=store)
+    assert started == 40 and [r["seed"] for r in rows[:2]] == [r["seed"] for r in _asked(root, [0, 1])[0]]
+    # all of them held already: read from there, with no process started (the simulation is gone)
+    (root / "code" / "simulate.py").unlink()
+    assert _asked(root, [0, 1, 2], up_to=80, store=store) == (rows, 40)
 
 
 # --- the s1 bound, as the plan wrote it and as the plan should write it ---------------------------------------------
@@ -1224,9 +1295,10 @@ def test_a_volunteered_reading_is_dropped_when_the_answer_leaves_the_check_out()
 
 
 UNLUCKY = '''
-import random
+import random, time
 
 def run_trial(cell, trial_id, seed):
+    time.sleep(0.02)  # as long as the simulation takes to load: a process runs the trials asked for, and no more
     rng = random.Random(seed)
     hit = 1.0 if (trial_id < UNLUCKY_FIRST or rng.random() < P) else 0.0
     return {"event": hit, "noise": rng.random()}

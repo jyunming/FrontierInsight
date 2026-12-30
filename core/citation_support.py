@@ -262,6 +262,7 @@ class Source:
     flagged: bool = False  # FI found text in it hidden from a reader or addressed to a model (core/source_text.py)
     # FI has not read the work: its text is what another of the paper's sources writes about it (core/named_works.py)
     second_hand: bool = False
+    record_only: bool = False  # FI holds only the work's library record (core/named_works.py): it backs who, what subject and when
     # For a paper the person supplied whose whole text FI holds, the characters of its own text a prompt may show (its
     # share of the limits that give the plan and the writer a supplied paper whole); None for any other source (one FI
     # found, a retracted one, one FI holds only the first part of), which is shown as an excerpt.
@@ -273,7 +274,7 @@ class Source:
 
     def kind(self) -> str:
         """``full text`` | ``abstract`` | ``snippet or contents list`` | ``title only`` | ``nothing`` | ``what another
-        source says of it``: what the text is."""
+        source says of it`` | ``library record only``: what the text is."""
         body = self.text.strip()
         if not body:
             return "nothing"
@@ -281,6 +282,8 @@ class Source:
             return "full text"
         if self.second_hand:
             return "what another source says of it"
+        if self.record_only:
+            return "library record only"
         # What the search returned about the source, not a page fetched after it (which may be a login page).
         head = body.partition("---FULL TEXT")[0].strip() or body
         if len(head.replace(self.title, "", 1).strip()) < 100:
@@ -585,6 +588,38 @@ def parse_fixes(reply: str, asked: set[str]) -> dict[str, dict[str, Any]]:
             out[sid] = {"action": action, "source": src, "quote": " ".join(str(item.get("quote") or "").split()),
                         "text": str(item.get("text") or "").strip()}
     return out
+
+
+# --- a claim the claim check could not back, read once more --------------------------------------------------------
+
+
+def second_reading(paper: str, passages: list[str], given: str, sources: dict[str, Source],
+                   keyed: Callable[[str], str] = str) -> tuple[str, str, list[str]]:
+    """What the reader is asked about a claim the claim check found no support for: ``(the claim's words in the paper, the
+    sentence before them, the labels of at most two sources it may rest on)``.
+
+    A claim over sentences with and without a citation is asked by those without (the others are read by the check of the
+    citations). The sources: the one the claim check gave (``given``), else one the sentence or the one before it names by
+    its author, else the one cited last before it in its paragraph; and the one whose text is nearest to the words.
+    ``passages`` are the claim's sentences as ``keyed`` writes a sentence of ``paper``."""
+    def flat(text: str) -> str:
+        return " ".join(keyed(text).split())
+
+    mine = [p for p in passages if p.strip() and not find_sites(p)] or [p for p in passages if p.strip()]
+    text = " ".join(" ".join(mine).split())
+    units = _pp.sentence_units(paper)
+    at = next((i for i, (a, b, _block) in enumerate(units) if mine and flat(paper[a:b]) == " ".join(mine[0].split())), None)
+    before, near = "", []
+    if at is not None:
+        same = [paper[a:b] for a, b, block in units[:at + 1] if block == units[at][2]]
+        before = flat(same[-2]) if len(same) > 1 else ""
+        near = next((sites[0].labels for s in reversed(same) if (sites := find_sites(s))), [])
+    can = {label: s for label, s in sources.items()
+           if s.usable and not s.retracted and s.kind() not in ("nothing", "title only", "library record only")}
+    named = [label for label, s in can.items() if says_who(text, s) or says_who(before, s)]
+    first = [label for label in (given, *(named if len(named) <= 2 else ()), *near) if label in can][:1]
+    nearest = [label for label, _passage in _candidates(text, can, set(), top=2)]
+    return text, before, list(dict.fromkeys(first + nearest))[:2]
 
 
 # --- the check -----------------------------------------------------------------------------------------------------

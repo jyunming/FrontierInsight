@@ -330,7 +330,7 @@ def sentences_text(quest_root: Path | str) -> str:
     rows = [x for r in sentences(quest_root) for x in r.get("sentences") or [] if isinstance(x, dict) and x.get("text")]
     if not rows:
         return ""
-    out = ["FI took these sentences out of the paper's text to keep it within its page limit; each stands here as it "
+    out = ["These sentences were taken out of the paper's text to keep it within its page limit; each stands here as it "
            "stood there, under the section it came from."]
     for section in dict.fromkeys(str(x.get("section") or "") for x in rows):
         out.append((f"**{section}**\n\n" if section else "")

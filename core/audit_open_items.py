@@ -27,7 +27,7 @@ from pathlib import Path
 from typing import Any
 
 from . import plan as _plan
-from .design_parts import apply_changes, get_part
+from .design_parts import apply_changes, entry_path, get_part
 
 FILE = "audit_open_items.json"
 _log = logging.getLogger(__name__)
@@ -54,6 +54,7 @@ def in_context(design: Any, path: str, value: Any) -> tuple[bool, Any]:
     the two readings is compared. When the design or the proposal cannot be read that way, the raw values are compared."""
     design = design if isinstance(design, dict) else {}
     value = _plain(value)
+    path = entry_path(path, value, design)
     merged, refused = apply_changes(design, [(path, value)])
     if not refused:
         have, _why = _plan.normalize_design(design)
@@ -274,11 +275,16 @@ def for_code(quest_root: Path) -> dict[str, Any] | None:
 
 
 def writer_note(quest_root: Path) -> str:
-    """For the writer: what the audit proposed and the plan does not hold, so the paper says it."""
+    """For the writer: what the audit proposed and the plan does not hold, so the paper says what the study did not do. The
+    reader is told of the study, not of how its plan was checked: asked to say what "the audit proposed", a writer gave the
+    paper a paragraph headed "Audit proposals not applied"."""
     items = read(quest_root)["open"]
     if not items:
         return ""
-    return ("The methodology audit proposed changes that FI did not apply, so the study was run without them. Say plainly in "
-            "the discussion that they were proposed by the audit and not applied, and do not describe the study as if it "
-            "had them:\n" + "\n".join(f"- `{x['path']}`: {_short(texts(x), 400)} Proposed: "
+    return ("The study was run WITHOUT the parts listed here (of one made in part, without the part that was not). Do not "
+            "describe the study as if it had them. Where one bounds what a result can be taken for, say plainly in the "
+            "discussion what the study did not do, as the authors of a paper say it (\"the result was not tested at a finer "
+            "step\"), grouped in a few sentences; leave out one that changes no result. The reader does not know of a review "
+            "of the plan: never write that a change was proposed, recommended or not applied, and never name an audit:\n"
+            + "\n".join(f"- `{x['path']}`: {_short(texts(x), 400)} Proposed: "
                                       f"{_short(x.get('value'), 1500)} (not applied: {x.get('reason')})" for x in items))

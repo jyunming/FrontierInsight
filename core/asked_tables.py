@@ -72,7 +72,19 @@ DIRECTIVE_TEXT = (
     "when it has its own result, declare a second table.")
 
 
+def _study(protocol: Any) -> dict[str, Any]:
+    """The protocol with its settings where a measurement has them: a search for the best design keeps its scan, the scan's
+    parts and what every evaluation goes through inside its own block (``protocol.optimisation``), and they are the study's
+    settings all the same."""
+    protocol = protocol if isinstance(protocol, dict) else {}
+    block = protocol.get("optimisation")
+    if not isinstance(block, dict):
+        return protocol
+    return {**protocol, **{part: block.get(part) for part in ("grid", "sub_studies", "in_each_run")}}
+
+
 def _settings(protocol: dict[str, Any]) -> dict[str, list[Any]]:
+    protocol = _study(protocol)
     out: dict[str, list[Any]] = {}
     for part in ("grid", "in_each_run"):
         for name, values in (protocol.get(part) or {}).items() if isinstance(protocol.get(part), dict) else ():
@@ -249,7 +261,7 @@ def _joined_limits(tables: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 def parse(protocol: Any) -> tuple[list[dict[str, Any]], list[str]]:
     """``(the tables FI can build, the problems)`` of ``protocol.tables``: a declaration with a problem is no table."""
-    protocol = protocol if isinstance(protocol, dict) else {}
+    protocol = _study(protocol)
     raw = protocol.get("tables")
     if raw in (None, "", []):
         return [], []
@@ -301,19 +313,50 @@ def problems(protocol: Any, commission: Any = None) -> list[str]:
 # the tables, from the record
 # ---------------------------------------------------------------------------------------------------------------------
 
-def _written(values: list[float], halves: list[float] | tuple[()] = ()) -> Any:
+#: Said once in a table that has both cells with a ± and cells without one, since a reader sees only that the second kind has none.
+NO_SPREAD = "a value with no ± has no spread to show: its trials gave one value, or there were too few of them to measure one"
+
+#: Values of one table that agree to this many significant figures are one value as far as the decimals go, and a table
+#: of values near one another is not given more figures than this.
+_DISTINCT = 5
+#: A table whose spread is fewer steps of its last place than this has its decimals grown when two values would print alike.
+_STEPS = 10
+#: The most decimals a value is written with beside its error: a finer error is written in full (``2e-12``) and the value stops.
+_MAX_DECIMALS = 10
+
+
+def _written(values: list[float], halves: list[float] | tuple[()] = (), plain: list[float] | None = None) -> Any:
     """How the numbers of one result are written in its table: all with the same decimals, so that the largest has three
     figures; with three figures each when that would show many of them as zero (values over several powers of ten).
-    ``halves`` are the half-widths written beside them: with one, whole numbers keep their decimals."""
+    ``halves`` are the half-widths written beside them: with one, whole numbers keep their decimals. ``plain`` are the values
+    written with no half-width (default: all of them). When two of them that differ by more than rounding noise (they are not
+    one value to :data:`_DISTINCT` figures) would print alike and the table's spread is fewer than :data:`_STEPS` steps of the
+    last place, the decimals grow until the spread has two significant figures, up to :data:`_DISTINCT` significant figures
+    of the largest, so that values near one another (0.9961, 1.0022) do not all print as 1.00. A table whose values already
+    print apart keeps its decimals. The function has ``base`` (the decimals before that growth, ``None`` when it writes
+    three figures each or whole numbers) for :func:`_cell_text`."""
     from . import paper_values as _values
 
     sizes = [abs(v) for v in values if v]
     top = max(sizes, default=1.0)
     places = min(max(0, 2 - math.floor(math.log10(top))), 6)
     if top >= 1e6 or sum(1 for v in sizes if v < 0.5 * 10 ** -places) > len(sizes) / 4:
-        return lambda x: _values.sig(x, 3).replace("-", "−")
+        write = lambda x: _values.sig(x, 3).replace("-", "−")  # noqa: E731
+        write.base = None  # type: ignore[attr-defined]
+        return write
     whole = not halves and all(math.isclose(v, round(v), abs_tol=1e-9) for v in values)
-    return lambda x: f"{0.0 if abs(x) < 0.5 * 10 ** -places else x:.{0 if whole else places}f}".replace("-", "−")
+    base = places
+    if not whole:
+        apart = [v for v in (values if plain is None else plain) if math.isfinite(v)]
+        differ = len({_values.sig(v, _DISTINCT) for v in apart})
+        if differ > 1 and len({f"{v:.{base}f}" for v in apart}) < differ:  # two values that differ print alike
+            spread = max(apart) - min(apart)
+            if spread * 10 ** base < _STEPS:
+                cap = _DISTINCT - 1 - math.floor(math.log10(top))
+                places = max(places, min(1 - math.floor(math.log10(spread)), cap))
+    write = lambda x: f"{0.0 if abs(x) < 0.5 * 10 ** -places else x:.{0 if whole else places}f}".replace("-", "−")  # noqa: E731
+    write.base = None if whole else base  # type: ignore[attr-defined]
+    return write
 
 
 def _half(write: Any, half: float) -> str:
@@ -322,6 +365,29 @@ def _half(write: Any, half: float) -> str:
 
     text = write(half)
     return _values.sig(half, 1) if half > 0 and not float(text.replace("−", "-")) else text
+
+
+def _cell_text(write: Any, value: float, half: float | None) -> str:
+    """One cell: the value, and ``± half-width`` when it has one. A value with a half-width is written to the place the
+    half-width has (one significant figure of it at least), so the value and its error agree in their last place, and never
+    to fewer decimals than the table's (:func:`_written`). A half-width finer than :data:`_MAX_DECIMALS` decimals is written
+    in full (``2e-12``) beside the value at that many."""
+    from . import paper_values as _values
+
+    if half is None:
+        return write(value)
+    base = getattr(write, "base", None)
+    if not half > 0:
+        return f"{write(value)} ± {_half(write, half)}"
+    need = -math.floor(math.log10(half))
+    if base is None:  # three figures each: the value keeps its three, and at least the decimals the error has
+        if not 1e-4 <= abs(value) < 1e6:
+            return f"{write(value)} ± {_half(write, half)}"
+        base = max(0, 2 - math.floor(math.log10(abs(value))))
+    decimals = max(base, min(need, _MAX_DECIMALS))
+    shown = f"{0.0 if abs(value) < 0.5 * 10 ** -decimals else value:.{decimals}f}".replace("-", "−")
+    spread = f"{half:.{decimals}f}"
+    return f"{shown} ± {spread if float(spread) else _values.sig(half, 1)}"
 
 
 class _Several(Exception):
@@ -461,6 +527,9 @@ def _title(protocol: dict[str, Any], rec: Any, name: str) -> str:
     return _asked._title(protocol, name) if name in rec.metrics() else _asked._plain(rec.label(name))
 
 
+_COLUMNS = "; the columns are "  # what follows the title of a table of one result
+
+
 def _built(rec: Any, table: dict[str, Any], shows: list[str], protocol: dict[str, Any]) -> str:
     """One table's markdown, its number ``{n}``; ``""`` when the record holds no number for it."""
     from . import asked_results as _asked
@@ -489,9 +558,11 @@ def _built(rec: Any, table: dict[str, Any], shows: list[str], protocol: dict[str
         return ""
     groups = [[k] for k in range(len(across))] if columns == RESULTS else [list(range(len(across)))]
     write = {k: w for g in groups for w in [_written([c[k][0] for _r, c in got for k in g if c[k][0] is not None],
-                                                   [c[k][1] for _r, c in got for k in g if c[k][1]])] for k in g}
+                                                   [c[k][1] for _r, c in got for k in g if c[k][1]],
+                                                   [c[k][0] for _r, c in got for k in g if c[k][0] is not None and not c[k][1]])]
+             for k in g}
     lines = [[*(_asked._cell(_word(protocol, a, combo[a])) for a in rows),
-              *(why if value is None else _capped.table_text(write[k](value) + (f" ± {_half(write[k], half)}" if half is not None else ""), side)
+              *(why if value is None else _capped.table_text(_cell_text(write[k], value, half), side)
                 for k, (value, half, why, side) in enumerate(cells))] for combo, cells in got]
     used = {why for _r, cells in got for _v, _h, why, _s in cells if why}
     varied = set(rec.varied())
@@ -501,7 +572,7 @@ def _built(rec: Any, table: dict[str, Any], shows: list[str], protocol: dict[str
         said = "Results for each " + " and ".join(_title(protocol, rec, a) for a in rows)
         head = [_title(protocol, rec, m) for m in shows]
     else:
-        said = f"{_title(protocol, rec, shows[0])}; the columns are {_title(protocol, rec, columns)}"
+        said = f"{_title(protocol, rec, shows[0])}{_COLUMNS}{_title(protocol, rec, columns)}"
         head = [_word(protocol, columns, v) for v in axes[columns]]
     rule = table["empty"]
     notes = where_used + ([f"{EMPTY} is {rule['says']}: {_title(protocol, rec, rule['metric'])} {rule['side']} {rule['limit']}"]
@@ -509,6 +580,8 @@ def _built(rec: Any, table: dict[str, Any], shows: list[str], protocol: dict[str
     notes += [f"{mark}: {words}" for mark, words in _NOTES.items() if mark in used]
     if any(half is not None for _r, cells in got for _v, half, _w, _s in cells):
         notes.append(f"after ± is the half-width of the {_facts.interval_level_percent()}% confidence interval")
+        if any(value is not None and half is None and not side for _r, cells in got for value, half, _w, side in cells):
+            notes.append(NO_SPREAD)
     limit_note = _capped.caption(protocol, limited, lambda m: _title(protocol, rec, m))
     if limit_note:
         notes.append(limit_note.rstrip("."))
@@ -592,10 +665,11 @@ def _extremes(rec: Any, table: dict[str, Any], protocol: dict[str, Any]) -> str:
             got.append((combo, cells))
     if not any(isinstance(c, tuple) for _r, cells in got for c in cells):
         return ""
-    write = [_written([c[k][0] for _r, c in got if isinstance(c[k], tuple)], [c[k][1] for _r, c in got if isinstance(c[k], tuple) and c[k][1]])
+    write = [_written([c[k][0] for _r, c in got if isinstance(c[k], tuple)], [c[k][1] for _r, c in got if isinstance(c[k], tuple) and c[k][1]],
+                      [c[k][0] for _r, c in got if isinstance(c[k], tuple) and not c[k][1]])
              for k in range(len(shows))]
     lines = [[*(_asked._cell(_word(protocol, a, combo[a])) for a in rows),
-              *(c if isinstance(c, str) else _capped.table_text(write[k](c[0]) + (f" ± {_half(write[k], c[1])}" if c[1] else ""), c[3]) + f" at {c[2]}"
+              *(c if isinstance(c, str) else _capped.table_text(_cell_text(write[k], c[0], c[1] or None), c[3]) + f" at {c[2]}"
                 for k, c in enumerate(cells))] for combo, cells in got]
     varied = set(rec.varied())
     held_at, notes = _held(rec, table, protocol, [a for a in table["at"] if a in varied])
@@ -605,6 +679,8 @@ def _extremes(rec: Any, table: dict[str, Any], protocol: dict[str, Any]) -> str:
         from . import paper_facts as _facts
 
         notes.append(f"after ± is the half-width of the {_facts.interval_level_percent()}% confidence interval")
+        if any(isinstance(c, tuple) and not c[1] and not c[3] for _r, cells in got for c in cells):
+            notes.append(NO_SPREAD)
     notes += [f"{mark}: {words}" for mark, words in _NOTES.items() if any(mark == c for _r, cells in got for c in cells)]
     limit_note = _capped.caption(protocol, limited, lambda m: _title(protocol, rec, m))
     if limit_note:
@@ -812,7 +888,7 @@ def _made(rec: Any, protocol: Any) -> tuple[list[tuple[dict[str, Any], str]], li
                 wrong.append(f"{of}: {e}")
                 continue
             if text:
-                out.append((table, text))
+                out.append(({**table, "rank": 1}, text))
             else:
                 wrong.append(f"{of}: the study's record holds no number for it")
             continue
@@ -830,20 +906,62 @@ def _made(rec: Any, protocol: Any) -> tuple[list[tuple[dict[str, Any], str]], li
             except _Several as e:
                 wrong.append(f"the table of {', '.join(shows)}: {e}")
                 continue
-            if text:
-                out.append((table, text))
-                seen.update(held)
-            else:
+            if not text:
                 wrong.append(f"the table of {', '.join(shows)}: the study's record holds no number for it")
-    return out, wrong, seen
+                continue
+            seen.update(held)
+            numbers = None if table["columns"] == RESULTS else _numbers_of(rec, table, held[0])
+            same = next((k for k, (t, _text) in enumerate(out) if numbers and t.get("numbers") == numbers), None)
+            this = {**table, "shows": held, "rank": _rank(protocol, held), "numbers": numbers, "copies": []}
+            if same is None:
+                out.append((this, text))
+                continue
+            # the same numbers are printed once, under the result that matters most (of equals, the one declared first)
+            other = out[same][0]
+            if this["rank"] < other["rank"]:
+                out[same] = ({**this, "copies": [*other["shows"], *other["copies"]]}, text)
+            else:
+                other["copies"] += held
+    return [(t, _with_copies(text, [_title(protocol, rec, m) for m in t.get("copies") or []])) for t, text in out], wrong, seen
 
 
-def answer_titles(rec: Any, protocol: Any) -> set[str]:
-    """The titles of the tables that say where limits hold or where a result is lowest or highest: answers, not values at
-    every setting."""
+def _numbers_of(rec: Any, table: dict[str, Any], metric: str) -> list[Any]:
+    """What tells two tables of one result each apart: their settings and, cell by cell, the numbers of the record."""
+    return [table["rows"], table["columns"], table["axes"], table["at"],
+            [[f"{x:.9g}" if isinstance(x, (int, float)) else x for x in
+              _number(rec, metric, {**table["at"], **row, table["columns"]: v})] for row in _rows_of(table)
+             for v in table["axes"][table["columns"]]]]
+
+
+def _with_copies(text: str, copies: list[str]) -> str:
+    """A table's text whose title names the other results that have the same number in every cell, so whatever names the table
+    by its title (the sentence under the paper's tables, the writer's list) names them too."""
+    if not copies:
+        return text
     from . import asked_results as _asked
 
-    return {_asked.title_of(text) for table, text in _made(rec, protocol)[0] if table["from"]}
+    named = _asked._cell(copies[0] if len(copies) == 1 else ", ".join(copies[:-1]) + " and " + copies[-1])
+    return text.replace(_COLUMNS, f" and, with the same number in every cell, {named}{_COLUMNS}", 1)
+
+
+def _rank(protocol: Any, shows: list[str]) -> int:
+    """The rank for the paper's body (:func:`core.asked_results.split`) of a table of these results at every setting, by what
+    the plan says of them and never by their names: 3 for a result, ``ASIDE`` for a diagnostic or a timing, ``NEVER`` for what
+    the plan ties to a result as its uncertainty (:func:`core.dependent_map.uncertainties`), which the result's own margin gives."""
+    from . import asked_results as _asked
+    from . import dependent_map as _dependents
+
+    metrics = (protocol.get("metrics") if isinstance(protocol, dict) else None) or []
+    role = {str(m["id"]): m.get("role") for m in metrics if isinstance(m, dict) and m.get("id")}
+    if set(shows) <= _dependents.uncertainties(protocol):
+        return _asked.NEVER
+    return _asked.ASIDE if all(role.get(m) in ("diagnostic", "timing") for m in shows) else 3
+
+
+def ranked(rec: Any, protocol: Any) -> list[tuple[int, str]]:
+    """The tables (:func:`tables`), each with its rank for the paper's body: 1 for one that says where limits hold or where a
+    result is lowest or highest, else :func:`_rank`."""
+    return [(table["rank"], text) for table, text in _made(rec, protocol)[0]]
 
 
 def writer_note(rec: Any, protocol: Any, moved: set[str] = frozenset()) -> str:

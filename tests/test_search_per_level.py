@@ -201,6 +201,6 @@ async def test_a_search_stopped_part_way_goes_on_without_mixing_the_alternatives
     path = root / ".fi" / "journal.jsonl"
     path.write_text(json.dumps({"key": "k"}) + "\n", encoding="utf-8")
     optimise._journal(path, {"x": 1.0}, {"values": {"f": 123.0}}, {"shape": "cup"})
-    answers, _s = optimise._read_journal(path, "k", space)
+    answers, _s, _shared = optimise._read_journal(path, "k", space)
     assert list(answers) == [optimise._replay_key(space, {"x": 1.0}, {"shape": "cup"})]
     assert optimise._replay_key(space, {"x": 1.0}, {"shape": "mug"}) not in answers

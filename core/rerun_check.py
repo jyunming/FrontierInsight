@@ -19,7 +19,8 @@ answer, with the verdict marked as a sample's; a sample that shows none is follo
   (read from the code); a repair that draws the same numbers moves a number only by what it changes. Counts of trials are
   compared exactly.
 * A number the frozen protocol declares as a reference (a known answer, an analytic value) is not computed by the code: a
-  repair that changes it repairs the plan, not the code, and it does not count.
+  repair that changes it repairs the plan, not the code, and it does not count. A result the plan compares with a formula is
+  no such number (:func:`core.contract.settled_role`): what the code returns for it counts like any other.
 * A result the frozen protocol holds to a precision (``precision.target_half_width`` on ``precision.metric``) is not changed by
   a move of its estimate or interval ends within the delivered run's own standard error of it (:func:`plan_allowance`; no
   fixed share of the target or of the value), with or without redrawn numbers. A result with no standard error in the record
@@ -660,7 +661,9 @@ def counted(changes: list[dict[str, Any]], protocol: Any, base_trials: Any, redr
     """Which of the compared changes count, and why the others do not (``notes``). ``redrawn``: the repair changes how random
     numbers are drawn, so every Monte Carlo number moves a little and only a move beyond its uncertainty counts."""
     metrics = [m for m in (protocol.get("metrics") if isinstance(protocol, dict) else None) or [] if isinstance(m, dict)]
-    roles = {m.get("id"): m.get("role") for m in metrics}
+    from . import contract as _contract
+
+    roles = _contract.raw_roles(protocol)
     kinds = {m.get("id"): m.get("kind") for m in metrics}
     stats, ok = trial_stats(base_trials)
     notes: list[str] = []
@@ -1197,6 +1200,7 @@ async def _run_like_main(executor: Any, python: Path | str, quest_root: Path, ba
     (:func:`core.optimise_search.iter_spread_cells`), and the analysis on the delivered record with them replaced."""
     from . import in_run as _in_run
     from . import mc_error as _mc
+    from . import metric_spec as _metric_spec
     from . import optimise_search as _search
     from . import phased as _phased
     from . import run_estimate as _estimate
@@ -1233,9 +1237,10 @@ async def _run_like_main(executor: Any, python: Path | str, quest_root: Path, ba
         return mode, None, ("the delivered run's record of the trials holds settings the plan's grid does not list now ("
                             + (missing[0] or "its one setting") + ")"), 0.0, False
     for key, planned in ledger.planned.items():
-        if planned != per:
+        wanted = _search.runs_of(grid, cells[key], per)
+        if planned != wanted:
             return mode, None, (f"the delivered run planned {planned} trial(s) of {key or 'its one setting'} and the rerun "
-                                f"would plan {per}"), 0.0, False
+                                f"would plan {wanted}"), 0.0, False
         for t in range(planned):
             want = None if deterministic else _tr.trial_seed(base, "" if paired else key, t)
             if (key, t) in ledger.seeds and ledger.seeds[(key, t)] != want:
@@ -1279,7 +1284,7 @@ async def _run_like_main(executor: Any, python: Path | str, quest_root: Path, ba
         deterministic=deterministic, timeout_s=max(1, int(timeout_s)), env=env, thresholds=thresholds, paired=paired,
         on_plan=seen.append, in_each_run=inside, at_once=max(1, int(at_once)), per_process=shared or 1, groups=groups,
         # in the order the delivered run queued them (``cells`` was filled in that order: the spread-out one of a cut)
-        group_allowance_s=allowance, cell_list=[cells[k] for k in run_keys]))
+        group_allowance_s=allowance, cell_list=[cells[k] for k in run_keys], subset=_metric_spec.subset_means(protocol)))
     if say is not None:
         run = await _say_while(task, lambda elapsed: _plan_progress(root, seen, elapsed), say, finding)
     else:

@@ -460,6 +460,9 @@ try:
             except Exception:
                 return None
 
+        def _fi_weight(artist):
+            return (artist.get_linewidth(), artist.get_alpha()) if hasattr(artist, "get_marker") else ()
+
         def _fi_marker(artist):
             try:
                 if hasattr(artist, "get_marker"):
@@ -718,7 +721,8 @@ try:
                     continue
                 style, marker = _fi_style(artist), _fi_marker(artist)
                 if label and not label.startswith("_"):
-                    groups.append((label, style, marker, ys, None if ys else _fi_ink(artist)))
+                    groups.append((label, style, marker, ys, None if ys else _fi_ink(artist),
+                                   (style or ()) + _fi_weight(artist)))
                 elif style is not None and (style[0] == "points" or style[3] not in ("None", "", " ")):
                     # Only markers join a series drawn by several calls: a band or a
                     # segment collection is not one of its points.
@@ -728,12 +732,13 @@ try:
                     # A family of runs drawn in a loop, the label on the first only: the
                     # others join it when drawn in exactly its style, so the family's range
                     # is recorded, not the first run's (a real figure's labelled run lay
-                    # flat at 1.0 while the others rose and fell).
-                    unlabelled.append((style, None, ys, None))
+                    # flat at 1.0 while the others rose and fell). A thin pale line is no
+                    # member of the bold one of its colour (the starts behind "best so far").
+                    unlabelled.append((style + _fi_weight(artist), None, ys, None))
             shapes = [g[2] for g in groups if g[4] is not None]
             by_colour = [g for g in groups if g[4] is not None and g[2] is not None and shapes.count(g[2]) > 1]
             for style, marker, ys, ink in unlabelled:
-                same_style = [g for g in groups if g[1] == style]
+                same_style = [g for g in groups if style in (g[1], g[5])]
                 same_marker = [g for g in groups if marker is not None and g[2] == marker]
                 if marker is None and not same_style:
                     continue  # a plain line joins only a series in exactly its style
@@ -748,7 +753,7 @@ try:
                 if style and style[0] == "line" and style[2] in ("--", ":", "-.", "dashed", "dotted", "dashdot")
                 and len(ys) > 1 and max(ys) == min(ys)
                 else _fi_series(label, ys, lo, hi, log)
-                for label, style, _marker, ys, _ink in groups
+                for label, style, _marker, ys, *_ in groups
             ] + verticals  # a dashed line at one value is a reference drawn flat on purpose, not a flat series
             # The house style puts titles on the left, where get_title() alone misses them.
             title = " ".join(t for t in (ax.get_title("left"), ax.get_title(), ax.get_title("right")) if t)
@@ -1195,6 +1200,38 @@ try:
                 if not cropped and (lb.x0 < figure_box.x0 - edge or lb.x1 > figure_box.x1 + edge
                                     or lb.y0 < figure_box.y0 - edge or lb.y1 > figure_box.y1 + edge):
                     found.append({"check": "legend_off_canvas", "axes_title": title, "legend": names})
+            # The legends of two different panels drawn over each other (each is placed against its own panel, so a long one
+            # under each of two neighbours meets the other's).
+            for i, (oa, la) in enumerate(legends):
+                for ob, lb_ in legends[i + 1:]:
+                    if oa is ob or (oa is not None and ob is not None and _fi_same_place(oa, ob)):
+                        continue
+                    try:
+                        a, b = la.get_window_extent(renderer), lb_.get_window_extent(renderer)
+                    except Exception:
+                        continue
+                    share = _fi_share(a, b) if min(a.width, a.height, b.width, b.height) > 0 else 0.0
+                    if share >= _FI_TITLE_SHARE:
+                        found.append({"check": "legend_overlap", "legend": [t.get_text() for t in la.get_texts()],
+                                      "over": [t.get_text() for t in lb_.get_texts()], "share": round(share, 2)})
+            # A panel squeezed to a sliver: it keeps less of the room its grid cell gives it than a copy for the paper may
+            # lose (the same floor), because text around it (a long legend, labels) took the rest. A panel whose shape is
+            # fixed (a map, an image), a colorbar and a panel placed by hand are not measured: their size is not the cell's.
+            figure_px = fig.bbox
+            for ax in axes_list:
+                if _fi_empty(ax) or ax.name != "rectilinear" or ax.get_aspect() != "auto" or ax.get_label() == "<colorbar>":
+                    continue
+                spec = ax.get_subplotspec()
+                if spec is None:
+                    continue
+                cell = spec.get_position(fig)
+                if cell.width <= 0 or cell.height <= 0:
+                    continue
+                share = min(boxes[id(ax)].width / (cell.width * figure_px.width),
+                            boxes[id(ax)].height / (cell.height * figure_px.height))
+                if share < _FI_PAPER["panel_min_share"]:
+                    found.append({"check": "panel_too_small", "axes_title": " ".join(t.get_text() for t in _fi_titles(ax)),
+                                  "share": round(share, 2)})
             return found
 
         def _fi_layout(fig, cropped=False):
@@ -1351,9 +1388,12 @@ try:
                     if layout is not None:
                         record["layout"] = layout
                     # Each seed's lines, for the engine to redraw a figure as the
-                    # mean over the seeds. A redrawn figure is no seed's. Read before
-                    # the paper copy, from the figure as the script drew it.
-                    if not _fi_os.environ.get("FI_REPLOT"):
+                    # mean over the seeds. A redrawn figure is no seed's: FI's own redraw
+                    # leaves none, and the model's leaves its lines under a name of their
+                    # own (<stem>.redrawn.json), which the engine holds against the
+                    # figure's before it keeps the redraw. Read before the paper copy,
+                    # from the figure as the script drew it.
+                    if _fi_os.environ.get("FI_REPLOT", "") in ("", "lines"):
                         plot = _fi_plot_data(self, name)
                 except Exception:
                     record = None
@@ -1389,7 +1429,8 @@ try:
                     # streams disjoint, while the engine still looks these
                     # files up by ordinal (0, 1, 2 ...).
                     seed = "".join(c for c in _fi_os.environ.get("FI_REPLICATE_INDEX", "") if c.isdigit()) or "0"
-                    with open(stem + ".seed" + seed + ".json", "w", encoding="utf-8") as handle:
+                    of = ".redrawn.json" if _fi_os.environ.get("FI_REPLOT") else ".seed" + seed + ".json"
+                    with open(stem + of, "w", encoding="utf-8") as handle:
                         _fi_json.dump(plot, handle)
             except Exception:
                 pass

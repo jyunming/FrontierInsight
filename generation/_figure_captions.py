@@ -27,6 +27,9 @@ _PLAIN_RE = re.compile(rf"^\s*(?:figure|fig\.?)\s*\d+[a-z]?\s*[{_DASHES}]\s*", r
 _FIGURE_LINE_RE = re.compile(
     r"^(?P<lead>\s*!\[)(?P<alt>(?:[^\[\]]|\[[^\[\]]*\])*)(?P<rest>\]\([^)]*\)(?:\{[^}]*\})?\s*)$"
 )
+# A figure of the paper with its caption, for the poster and the slides. The caption may hold brackets of its own: a
+# citation, or an interval such as [0, 40].
+PAPER_FIGURE_RE = re.compile(r"!\[(?P<alt>(?:[^\[\]]|\[[^\[\]]*\])*)\]\((?:\./)?figures/(?P<name>[^)\s]+)")
 _FENCE_RE = re.compile(r"^\s*(```|~~~)")
 
 

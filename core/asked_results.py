@@ -19,7 +19,9 @@ import json
 import logging
 import re
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
+
+from generation import _tables as _pdf_tables
 
 #: Where the engine keeps the table's text (the block's file, core/paper_facts.py ``_BLOCK_FILES``). ``{n}`` is its number.
 FILE = Path(".fi") / "asked_results.md"
@@ -27,10 +29,19 @@ FILE = Path(".fi") / "asked_results.md"
 MORE_FILE = Path(".fi") / "asked_results_more.md"
 _MOVED = re.compile(r"(?m)^\*\*Table (S\d+)\.\*\* (.+)$")  # a caption of the supplement's tables
 # where a caption stops saying what the table gives and starts on how to read it
-_SHORT = re.compile(r"; the columns are |, as the study's own analysis|, at (?=[^,;]* = )|\. |: ")
-#: The tables the paper's own text shows. A study made 17, half of its pages: one for each result at every setting, which
-#: its figures plot, and the few that answered its questions were lost among them.
-MAX_BODY = 5
+_SHORT = re.compile(r"; the columns are |, as the study's own analysis|, at (?=[^,;]* = )|\. ")
+_AT = re.compile(r", at ([^;]*? = .*?)\.(?=\s|$)")  # the settings a caption says its table is at
+#: The tables of results the paper's own text shows, and the room all the tables FI prints in it have, those of the "Best
+#: design found" section too (:func:`generation._tables.printed_lines`): about one page. A study made 17, half of its pages;
+#: with only their number bounded, five long ones still took four and a half pages of 17. The tenth over a page is what the
+#: estimate can be off by.
+MAX_BODY = 2
+ROOM = round(_pdf_tables.PAGE_LINES * 1.1)
+#: The rank of a table for the body (:func:`split`). A result has 0 (what the topic asks for) to 3. The tables of the "Best
+#: design found" section, which stand there and count no towards :data:`MAX_BODY`: the baseline against the best design, the best
+#: value of each alternative, the limited and the named designs, the design variables. Last, what a check, a timing or a
+#: diagnostic of the study gave; and one that never stands in the body.
+BASELINE, ALTERNATIVES, DESIGN, VARIABLES, ASIDE, NEVER = -1, 4, 5, 6, 7, 9
 IN_SUPPLEMENT = " (in the supplement)"
 CAPTION = "**Table {n}.** The quantities the study set out to determine."
 NUMBER = "{n}"
@@ -129,6 +140,7 @@ def comparison(rec: Any, asked: list[dict[str, Any]], protocol: dict[str, Any] |
     diagnostic. ``("", {})`` when the topic compares no setting of the study, for a search for the best design (its table
     is core/best_design_report.py's), when nothing asked has a value at two of the values, and when every result is the
     same at all of them."""
+    from . import contract as _contract
     from . import paper_facts as _facts
     from . import paper_values as _values
 
@@ -140,8 +152,9 @@ def comparison(rec: Any, asked: list[dict[str, Any]], protocol: dict[str, Any] |
                                          "one by one", len(rec.cells))
         return "", {}
     wanted = list(dict.fromkeys(a["metric"] for a in asked))
+    roles = _contract.raw_roles(plan)
     others = [str(m["id"]) for role in ("result", "physical_bound") for m in plan.get("metrics") or []
-              if isinstance(m, dict) and m.get("id") and m.get("role") == role]
+              if isinstance(m, dict) and m.get("id") and m.get("role") and roles.get(str(m["id"])) == role]
     for axis in dict.fromkeys(rec.real(a) for a in compared):
         levels = list(rec.axes().get(axis, []))
         if not 2 <= len(levels) <= MAX_LEVELS or not all(_values._addressable(v) for v in levels):
@@ -267,18 +280,48 @@ def marked(table: str, moved: set[str]) -> str:
     return f"{title}{IN_SUPPLEMENT if title.strip() in moved else ''}{_nl}{rest}"
 
 
-def split(tables: list[tuple[int, str]], chosen: list[str]) -> tuple[list[str], list[str]]:
+def split(tables: list[tuple[int, str]], chosen: list[str],
+          filled: Callable[[str], str] = str) -> tuple[list[str], list[str]]:
     """``(the tables the paper's body shows, those for the supplement)``, each in the order given. ``tables``: each with its
-    rank, 0 for the one that always stays (the results the topic asks for); ``chosen``: the titles (:func:`title_of`) the
-    tables stage named for the body. Up to :data:`MAX_BODY` tables all stay. Without a usable choice the lowest ranks stay."""
+    rank (:data:`BASELINE` and on); ``chosen``: the titles (:func:`title_of`) the tables stage named for the body, the most
+    important first; without a usable choice the lowest ranks come first. ``filled`` gives a table as it is printed, its value
+    keys filled: that is what is measured.
+
+    One order and one room (:data:`ROOM`) for all of them. The baseline against the best design and the first table of results
+    stay, whatever they take together. Then, each only while the total fits: the main table of the plan or the study's files when
+    that first one lists what the topic asks for, the best value of each alternative, a second table of results, the rest of the design's section, and a check, timing or diagnostic that was named. One longer than the room by
+    itself is never in the body, and the next in the order takes its place."""
     tables = [(rank, t) for rank, t in tables if t]
-    if len(tables) <= MAX_BODY:
-        return [t for _rank, t in tables], []
-    keep = {i for i, (rank, _t) in enumerate(tables) if rank == 0}
-    named = [i for title in chosen for i, (_rank, t) in enumerate(tables) if title_of(t) == title and i not in keep]
-    rest = named or sorted((i for i in range(len(tables)) if i not in keep), key=lambda i: tables[i][0])
-    keep |= set(rest[:max(0, MAX_BODY - len(keep))])
+    in_section = [rank == BASELINE or ALTERNATIVES <= rank < ASIDE for rank, _t in tables]  # it has no caption there
+    lines = [_pdf_tables.printed_lines(t.partition("\n")[2] if own else filled(t)) for own, (_r, t) in zip(in_section, tables)]
+    fit = sorted((i for i, (rank, _t) in enumerate(tables) if rank != NEVER and lines[i] <= ROOM), key=lambda i: tables[i][0])
+    named = [i for title in chosen for i in fit if title_of(tables[i][1]) == title]
+
+    def of(first: int, last: int) -> list[int]:
+        return [i for i in fit if first <= tables[i][0] <= last]
+
+    results, aside = of(0, 3), [i for i in named if tables[i][0] == ASIDE]
+    if all(rank >= ASIDE for rank, _t in tables):  # a study with no table of results shows what it has
+        results, aside = of(ASIDE, ASIDE), []
+    picked = [i for i in named if i in results]
+    if picked and len(results) > MAX_BODY:  # one nobody named stands only in a study of a few, or when none that was named fits
+        results = [i for i in results if i in picked or tables[i][0] == 0]
+    results = list(dict.fromkeys([*(i for i in results if tables[i][0] == 0), *picked, *results]))
+    needed = [*of(BASELINE, BASELINE), *results[:1]]
+    main = next((n for n, i in enumerate(results, 1) if tables[i][0]), 1)
+    keep: list[int] = []
+    for i in dict.fromkeys([*needed, *results[:main], *of(ALTERNATIVES, ALTERNATIVES), *results[main:], *of(DESIGN, VARIABLES), *aside]):
+        full = not in_section[i] and sum(not in_section[k] for k in keep) == MAX_BODY
+        if i in needed or (not full and sum(lines[k] for k in keep) + lines[i] <= ROOM):
+            keep.append(i)
     return [t for i, (_r, t) in enumerate(tables) if i in keep], [t for i, (_r, t) in enumerate(tables) if i not in keep]
+
+
+def in_supplement(quest_root: Path | str) -> dict[str, str]:
+    """``{title: number}`` of the tables of the supplement (:data:`MORE_FILE`)."""
+    from . import supplement as _supplement
+
+    return {title.strip(): n for n, title in _MOVED.findall(_supplement.more_tables(quest_root))}
 
 
 def for_supplement(tables: list[str]) -> str:
@@ -286,14 +329,24 @@ def for_supplement(tables: list[str]) -> str:
     return _NUMBERS.sub(lambda m: f"S{1 + int(m.group(1) or 0)}", joined(tables))
 
 
-def pointer(more: str) -> str:
+def pointer(more: str, body: list[str] | None = None) -> str:
     """The sentence under the body's tables that names each table of ``more`` (:func:`for_supplement`) by its number and
-    what it gives, so that a reader who looks for one of them knows it was made and where it is."""
+    what it gives, so that a reader who looks for one of them knows it was made and where it is. One that gives what a
+    table of the ``body`` gives, at other settings, is named with its settings."""
     from . import supplement as _supplement
 
+    def short(title: str) -> str:
+        name, *rest = _SHORT.split(title, maxsplit=1)
+        # a colon before one of these is the table's own title ("Per part: ..."); alone, it begins how to read the table
+        return (name if rest else name.split(": ", 1)[0]).strip().rstrip(".")
+
+    shown = {short(title_of(t)) for t in body or []}
     named: dict[str, list[str]] = {}  # tables that give the same thing are named once, with all their numbers
     for n, title in _MOVED.findall(more):
-        named.setdefault(_SHORT.split(title, maxsplit=1)[0].strip().rstrip("."), []).append(n)
+        name = short(title)
+        if name in shown and (at := _AT.search(title)):
+            name += f" at {at.group(1)}"
+        named.setdefault(name, []).append(n)
     if not named:
         return ""
     listed = "; ".join(f"{title} (Table{'s' if len(n) > 1 else ''} {', '.join(n)})" for title, n in named.items())
@@ -351,7 +404,9 @@ def with_block(markdown: str) -> str:
         if eligible:
             chosen = max(eligible, key=lambda s: (keys(s), -s.index))
     if chosen is not None:
-        head = markdown[:chosen.end].rstrip()
-        tail = markdown[chosen.end:].lstrip("\n")
+        end = chosen.end
+        if markdown[:end].rstrip().endswith(_best.BEGIN):  # FI's section begins with its marker, above its heading
+            end = markdown.rindex(_best.BEGIN, 0, end)
+        head, tail = markdown[:end].rstrip(), markdown[end:].lstrip("\n")
         return head + "\n\n{{asked_results}}\n\n" + tail if tail else head + "\n\n{{asked_results}}\n"
     return _best.insert_before_discussion(markdown, ["{{asked_results}}"])

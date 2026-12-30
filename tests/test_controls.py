@@ -304,7 +304,7 @@ async def test_a_failed_control_is_written_up_listed_and_named_by_the_closing_se
     assert len(rows) == 1 and rows[0]["status"] == "not fixed" and "failed: FI measured 0.3" in rows[0]["text"]
     assert "positive control: the open cup" in quality_report.render(report)
     said = _closing_sentence(eng)
-    assert said.lower().count(KIND) == 1 and said.endswith("are listed in the accompanying quality report.")
+    assert said.lower().count(KIND) == 1 and said.endswith(f"{KIND} (positive control: the open cup).")
 
 
 @pytest.mark.asyncio

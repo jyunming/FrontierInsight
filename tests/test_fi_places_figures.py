@@ -199,6 +199,13 @@ def test_an_image_inside_a_code_fence_is_left_as_it_is() -> None:
     assert _without_figure_embeds(fenced) == (fenced, 0)
 
 
+def test_an_image_of_no_file_the_draft_wrote_is_taken_out() -> None:
+    # printed, its caption would be a figure of its own and every figure after it would get another number
+    draft = "## Methods\n\nThe cut-off was fixed.\n\n![Figure 1 is put here by the system](none)\n\n**Run.** Text.\n"
+    assert _without_figure_embeds(draft) == ("## Methods\n\nThe cut-off was fixed.\n\n**Run.** Text.\n", 1)
+    assert _without_figure_embeds("See ![a](b.png){width=50%} and [a link](c.html).") == ("See  and [a link](c.html).", 1)
+
+
 def test_with_no_figure_nothing_is_placed() -> None:
     assert _place_figures(DRAFT, {"figures": []}) == (DRAFT, [], 0)  # type: ignore[arg-type]
 
@@ -1226,29 +1233,47 @@ def _caption(paper: str, name: str) -> str:
 
 
 def test_a_free_figure_gets_no_sentence_of_which_design_its_own_rows_are_at(tmp_path: Path) -> None:
+    """FI's record does not say which rows the study's own script drew on a figure, so nothing is said of them: not their
+    design, and not the count of the study's settings at the starting design either, which would be a sentence about rows the
+    figure may not draw."""
     root = _widget_search(tmp_path)
     caption = _caption(_placed(root, [BARS], {BARS: BARS_RECORD}, BARS_FACTS), BARS)
-    assert "best design" not in caption, caption
-    assert caption.count("starting design") == 1, "only the one sentence about the study, nothing about its own rows"
+    assert "design" not in caption and "In this study" not in caption, caption
     assert not caption.startswith("fig9 widget bars"), caption
     assert caption.startswith('"best found"'), caption
     assert "side by side" not in caption, "how the panels stand is seen on the figure"
 
 
-def test_a_free_figure_gives_one_study_count_sentence_with_where_the_list_is(tmp_path: Path) -> None:
+def test_a_figure_that_draws_a_setting_at_the_start_gets_one_study_count_sentence_with_where_the_list_is(tmp_path: Path) -> None:
     from core import optimise_search as osearch
 
     root = _widget_search(tmp_path)
-    caption = _caption(_placed(root, [BARS], {BARS: BARS_RECORD}, BARS_FACTS), BARS)
-    assert caption.count("starting design") == 1, caption
+    name = "fig8_widget_peak.png"
+    _extreme_figure_records(root, name, ["peak_yield (at least)"], {f"batch={n}": _group({"batch": n}, START) for n in (1, 2)})
+    record = {name: {"axes": [{"xlabel": "Batch", "ylabel": "Peak yield", "series": [{"label": "peak_yield (at least)", "shows": "yes"}]}]}}
+    caption = _caption(_placed(root, [name], record), name)
+    assert caption.count("In this study") == 1, caption
     assert caption.endswith("In this study, every setting's results are at the starting design (the baseline), as "
                             f"{osearch.LIST_IN_FILE} says."), "the pass did not run: the note names none, and may give no why"
     import json
 
     (root / osearch.AT_BEST_RECORD).write_text(json.dumps({"done": True, "runs": 1, "rows": []}), encoding="utf-8")
-    caption = _caption(_placed(root, [BARS], {BARS: BARS_RECORD}, BARS_FACTS), BARS)
+    caption = _caption(_placed(root, [name], record), name)
     assert caption.endswith("In this study, every setting's results are at the starting design (the baseline); each "
                             f"is named in {osearch.LIST_IN_FILE}."), "the pass ran: its note names each one"
+
+
+def test_a_figure_that_draws_no_setting_at_the_start_gets_no_study_count_sentence(tmp_path: Path) -> None:
+    """The study has settings at the starting design, but the lines FI drew on this figure are all at the best design (a
+    figure of one value of a setting, or of a separate sub-study, draws none of them): the caption says nothing of the count.
+    A figure with a line of the study's own script and none of FI's helper says nothing of it either."""
+    root = _widget_search(tmp_path)
+    name = "fig8_widget_peak.png"
+    _extreme_figure_records(root, name, ["peak_yield (at least)"], {f"batch={n}": _group({"batch": n}, BEST) for n in (1, 2)})
+    record = {name: {"axes": [{"xlabel": "Batch", "ylabel": "Peak yield", "series": [{"label": "peak_yield (at least)", "shows": "yes"}]}]}}
+    caption = _caption(_placed(root, [name], record), name)
+    assert "In this study" not in caption and "starting design" not in caption, caption
+    assert "best design found" in caption, "what FI's record says of its own line stays"
 
 
 def test_a_free_figure_of_a_study_at_the_best_design_says_nothing_of_a_design(tmp_path: Path) -> None:

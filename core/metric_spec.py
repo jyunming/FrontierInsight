@@ -8,8 +8,8 @@ a proportion or a mean. A wrong guess gives an interval that looks fine and is t
 
 The plan's protocol therefore declares ``metrics``. Each is a **MetricSpec**::
 
-    {"id": "outbreak_probability", "estimand": "P(outbreak | R0, N)", "kind": "proportion",
-     "unit": "trajectory", "cluster": null, "paired": false, "family": "R0 contrasts"}
+    {"id": "overload_probability", "estimand": "P(overload | load, N)", "kind": "proportion",
+     "unit": "trajectory", "cluster": null, "paired": false, "family": "load contrasts"}
 
 ``id`` is the name the script uses for the number in ``RESULT_JSON``, at any depth. ``estimand`` and ``unit`` are required text:
 what the number actually estimates, and what one independent observation is -- a spec that only names an estimator (``kind``)
@@ -29,7 +29,7 @@ kind          one setting                         a contrast between two setting
 proportion    Wilson, pooled counts               two-proportion z test with Newcombe's interval
 proportion    cluster bootstrap over clusters     cluster bootstrap of the difference
 proportion    (paired)                            paired sign-flip permutation of the per-pair differences
-mean          percentile bootstrap, pooled        bootstrap interval with a permutation p-value
+mean          t interval, pooled values           bootstrap interval with a permutation p-value
 mean          cluster bootstrap over clusters     cluster bootstrap of the difference
 mean          (paired)                            paired sign-flip permutation of the per-pair differences
 ============  ==================================  ==============================================================
@@ -162,6 +162,29 @@ def normalize(metrics: Any) -> tuple[list[dict[str, Any]] | None, str | None]:
                 f"not `{m['given']}`"
             )
     return out, None
+
+
+def subset_means(protocol: dict[str, Any] | None) -> dict[str, str]:
+    """``{mean: proportion}``: each mean the plan says has no value in a run the proportion does not count (``undefined_when``
+    naming a proportion, as :mod:`core.plan` writes a mean over some of the runs beside ``in_each_run``)."""
+    specs = declared(protocol)
+    shares = {m["id"] for m in specs if m.get("kind") == "proportion"}
+    return {m["id"]: name for m in specs for name, values in (m.get("undefined_when") or {}).items()
+            if name in shares and 0 in values}
+
+
+def only_counted(values: dict, subset: dict) -> dict:
+    """What one run returned, with no number (NaN) for a mean of ``subset`` (:func:`subset_means`) where the run's own
+    proportion is 0, for the run or for the one value compared inside it. Also in ``code/run.py``: standard library only."""
+    out = dict(values)
+    for mean, share in subset.items():
+        got, counted = values.get(mean), values.get(share)
+        if isinstance(got, dict):
+            out[mean] = {k: float("nan") if (counted.get(k) if isinstance(counted, dict) else counted) == 0 else x
+                         for k, x in got.items()}
+        elif got is not None and counted == 0:
+            out[mean] = float("nan")
+    return out
 
 
 def _extreme_parts(ident: str, kind: str, item: dict[str, Any]) -> tuple[list[str], str | None, str | None]:
@@ -704,10 +727,10 @@ def _estimate(pooled: dict[str, Any], spec: dict[str, Any]) -> dict[str, Any] | 
             return None
         return {"estimate": pooled["k"] / pooled["n"], "ci_lower": wilson[0], "ci_upper": wilson[1], "n_trials": pooled["n"], "estimator": "wilson_pooled_counts"}
     values = pooled["values"]
-    ci = _stats.bootstrap_mean_interval(values, cap=20000)
+    ci = _stats.mean_interval(values)
     if ci is None:
         return None
-    return {"estimate": sum(values) / len(values), "ci_lower": ci[0], "ci_upper": ci[1], "n_values": len(values), "estimator": "bootstrap_pooled_values"}
+    return {"estimate": sum(values) / len(values), "ci_lower": ci[0], "ci_upper": ci[1], "n_values": len(values), "estimator": "t_pooled_values"}
 
 
 def _contrast(a: dict[str, Any], b: dict[str, Any], spec: dict[str, Any]) -> tuple[dict[str, Any] | None, str | None]:

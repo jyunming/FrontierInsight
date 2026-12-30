@@ -452,3 +452,42 @@ def test_the_neutral_article_template_typesets_a_real_paper(tmp_path: Path) -> N
     assert gen.last_render["typeset"] is True
 
 
+@pytest.mark.parametrize("fmt", ["generic", "article"])
+def test_every_neutral_paper_sets_its_abstract_and_note_like_the_text(tmp_path: Path, fmt: str) -> None:
+    """The abstract had been mended in one of the two neutral templates only, so a paper of the other one still had it
+    narrower and smaller than the text. Both load one shared file now (templates/paper/_shared)."""
+    _need_latex()
+    from generation._pdf_measure import measure_pdf
+
+    words = "The pump runs at three speeds and the flow is measured at each of them with the same meter. " * 5
+    md = tmp_path / "in.md"
+    md.write_text(f"# A Pump\n\n## Abstract\n\nSummary. {words}\n\n> **Note.** Remark. {words}\n\n## Introduction\n\nBody. {words}\n",
+                  encoding="utf-8")
+    pdf, skip = PaperGenerator(_config(tmp_path, paper_format=fmt))._compile_pdf(md, tmp_path)
+    assert skip is None, skip.summary if skip else ""
+    lines = [line for page in measure_pdf(pdf).pages for line in page.lines]
+
+    def block(first: str) -> tuple[float, float, float]:
+        at = next(i for i, line in enumerate(lines) if line.text.lstrip().startswith(first)) + 1
+        inside = lines[at:at + 2]  # full lines of the paragraph, past its first (which may be indented)
+        return (round(inside[0].size, 1), round(min(b.box[0] for b in inside)), round(max(b.box[2] for b in inside)))
+
+    body = block("Body.")
+    assert block("Summary.") == body
+    assert block("Note.") == body
+
+
+@pytest.mark.parametrize("fmt", ["generic", "article"])
+def test_a_table_keeps_the_smaller_size_chosen_for_it(tmp_path: Path, fmt: str) -> None:
+    _need_latex()
+    from generation._pdf_measure import measure_pdf
+
+    def size_of(begin: str) -> float:
+        md = tmp_path / "in.md"
+        md.write_text("# A Pump\n\n## Results\n\nText.\n\n```{=latex}\n\\begingroup" + begin + "\n```\n\n"
+                      "| speed | flow |\n|---|---|\n| slowest | 1.5 |\n\n```{=latex}\n\\endgroup\n```\n", encoding="utf-8")
+        pdf, skip = PaperGenerator(_config(tmp_path, paper_format=fmt))._compile_pdf(md, tmp_path)
+        assert skip is None, skip.summary if skip else ""
+        return next(line.size for page in measure_pdf(pdf).pages for line in page.lines if "slowest" in line.text)
+
+    assert size_of("\\scriptsize") < size_of("\\footnotesize") < size_of("")

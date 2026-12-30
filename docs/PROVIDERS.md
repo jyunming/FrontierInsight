@@ -564,7 +564,7 @@ more tokens per call.
 
 Measured premium-request burn per quest (each is one LLM call against
 your subscription budget), counted from the token logs (`.fi/cost.jsonl`)
-of 17 complete runs of one SIR simulation quest on gemma4 through Ollama,
+of 17 complete runs of one simulation quest on gemma4 through Ollama,
 with `knowledge.source_routing: manual` and slides and a poster:
 
 | Quest shape | Requests |

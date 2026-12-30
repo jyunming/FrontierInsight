@@ -113,3 +113,36 @@ def test_with_nobody_to_ask_an_unusable_in_each_run_is_still_recorded(tmp_path: 
     (left,) = _covered(eng).get("not_done")
     assert left["name"] == "comparison inside each run" and "has one value" in left["sentence"]
     assert "asked the plan's model" not in left["sentence"]
+
+
+@pytest.mark.parametrize("nothing", [{}, None, []])
+def test_an_empty_in_each_run_says_that_no_run_compares_anything_and_is_not_asked_about(nothing) -> None:
+    fixed, notes = plan.repair_protocol({"grid": GOOD_GRID, "in_each_run": nothing, "runs_per_setting": 5})
+    assert "in_each_run" not in fixed and fixed["grid"] == GOOD_GRID and not notes
+
+
+def test_one_setting_with_one_value_does_not_cost_the_others_their_comparison() -> None:
+    protocol = {"grid": GOOD_GRID, "in_each_run": {**TWO_VALUES, "step_mm": [5]}, "constants": {"g": 9.81}}
+    fixed, notes = plan.repair_protocol(protocol)
+    assert fixed["in_each_run"] == TWO_VALUES and fixed["constants"] == {"g": 9.81, "step_mm": 5}
+    (note,) = notes
+    assert "`step_mm`" in note and plan.ASK_MARK not in note
+    reading = plan.read_protocol(protocol)
+    assert not reading.faults and [m.to for m in reading.moved] == ["protocol.constants.step_mm"]
+    assert plan.normalize_protocol(protocol)[1] is not None, "a person's plan is still refused with the reason"
+    axis = next(iter(GOOD_GRID))
+    fixed, notes = plan.repair_protocol({"grid": GOOD_GRID, "in_each_run": {**TWO_VALUES, axis: GOOD_GRID[axis][:1]}})
+    assert fixed["in_each_run"] == TWO_VALUES and fixed["grid"] == GOOD_GRID and "constants" not in fixed
+    finer = {"mesh": {"search": 3, "check": [2, 1], "finer": "smaller"}}
+    fixed, notes = plan.repair_protocol({"grid": GOOD_GRID, "in_each_run": {**TWO_VALUES, "mesh": [5]}, "numerical_settings": finer})
+    assert fixed["in_each_run"] == TWO_VALUES and "constants" not in fixed and fixed["numerical_settings"]["mesh"]["search"] == 3
+    assert any("written as 5" in n and "the plan gives it elsewhere" in n for n in notes)
+
+
+@pytest.mark.parametrize("emptied", [{}, None])
+def test_an_audit_that_empties_what_each_run_compares_does_not_drop_it_without_a_word(tmp_path: Path, emptied) -> None:
+    eng = _engine(tmp_path, [])
+    before = {"grid": GOOD_GRID, "in_each_run": TWO_VALUES, "runs_per_setting": 5}
+    kept, items = eng._read_the_audits_protocol(before, {**before, "in_each_run": emptied, "runs_per_setting": 9})
+    assert kept["in_each_run"] == TWO_VALUES and kept["runs_per_setting"] == 9
+    assert [i["key"] for i in items] == ["protocol.in_each_run"]

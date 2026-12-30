@@ -129,7 +129,8 @@ _FUNCTION_STEPS = [".fi/function_steps.json", ".fi/equation_tests.json", ".fi/co
 _PROTOCOL = ["needs/FROZEN_PROTOCOL.json", "needs/PROTOCOL_AMENDMENT_PENDING.json", "needs/AMENDMENT_APPROVAL.json"]
 # From the design on: the protocol, the design's audit, and everything the run and the writing made from it.
 # A search for the best design (core/optimise.py): its best design and FI's record of the search go with the run.
-_SEARCH = ["results/best_design.json", ".fi/optimisation", "needs/OPTIMUM_CHECK.json"]
+_SEARCH = ["results/best_design.json", ".fi/optimisation", "needs/OPTIMUM_CHECK.json", ".fi/better_case_test.json",
+           ".fi/better_case_test.jsonl"]
 # What FI asked of the model about a design it drafted, counted per design round (not by the design's hash): a new design
 # round is asked again.
 _DESIGN_ASKS = [".fi/drafted_grid_asked.json", ".fi/drafted_grid_asked_again.json", ".fi/drafted_parts_asked.json",
@@ -143,7 +144,7 @@ _PLAN_LOOK = [".fi/held_beside_the_scan.json", ".fi/search_ready.json", ".fi/ora
               ".fi/topic_requirements.json", ".fi/topic_covered.json", ".fi/topic_asked.json", ".fi/breakdown.json",
               # The plan's parts asked of its model and the ledger of its simplifications belong to the plan written.
               ".fi/protocol_part_asked.json", ".fi/grid_asked.json", ".fi/grid_asked_again.json", ".fi/search_block_asked.json",
-              ".fi/plan_sources_asked.json", ".fi/ledger_asked.json", ".fi/ledger.json", ".fi/contract_parts.json"]
+              ".fi/plan_sources_asked.json", ".fi/search_values.json", ".fi/better_cases.json", ".fi/ledger_asked.json", ".fi/ledger.json", ".fi/contract_parts.json"]
 
 _OWN: dict[str, list[str]] = {
     # The review's own file is its check of the paper against FI's records; what is made from the reviewed paper is made
@@ -250,6 +251,7 @@ _NOT_CARRIED = (".venv", ".fi/state.sqlite", ".fi/state.sqlite-wal", ".fi/state.
                 ".fi/model_calls.closed", ".fi/attempts.jsonl", ".fi/branch_ledger.jsonl", ".fi/cost.jsonl",
                 ".fi/cost.summary.json", ".fi/thinking.jsonl", ".fi/run.log", ".fi/launch.log", ".fi/progress.log",
                 ".fi/process.json", ".fi/process_history.jsonl", ".fi/quality.json", EARLIER, ".fi/previous",
+                ".fi/improve/kept_run",  # the finished run a repair could fall back on: no run follows in these steps
                 "QUALITY.md", "NEXT_STEP.md", "quest_failed.md", "frontier_insight_summary.json", "config.yaml",
                 "commission.yaml", "commission.json", ".fi/commission_files.json", RECEIPT, "needs/STUCK.json")
 

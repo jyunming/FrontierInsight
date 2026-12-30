@@ -5,10 +5,11 @@ from __future__ import annotations
 
 import asyncio
 import json
+import subprocess
 import sys
 from pathlib import Path
 
-from core import in_run, plan, run_manifest, trial_runner
+from core import code_project, in_run, plan, run_manifest, trial_runner
 from core.execution import SharedInterpreterExecutor
 
 from tests.test_in_each_run import INSIDE, PAIRED, _executor, _run
@@ -58,17 +59,56 @@ def test_a_number_per_value_listed_under_two_settings_is_one_account_in_the_chec
     assert run_manifest.differences(protocol, manifest, greedy, recorded=recorded, recorded_by_cell=per_cell)
 
 
-def test_a_subset_mean_cannot_be_combined_with_what_each_run_compares() -> None:
+def test_a_subset_mean_beside_what_each_run_compares_is_the_mean_of_the_runs_that_have_a_value() -> None:
     both = {"grid": {"m": [20]}, "in_each_run": INSIDE,
             "metrics": [{"id": "size", "kind": "mean", "given": "major", "estimand": "size of a major outbreak", "unit": "run"},
                 {"id": "major", "kind": "proportion", "estimand": "share that are major", "unit": "run"}]}
     ok, why = plan.normalize_protocol(both)
-    assert ok is None and "`given`" in why and "in_each_run" in why
+    assert why is None and [m["id"] for m in ok["metrics"]] == ["size", "major"] and not any("given" in m for m in ok["metrics"])
+    assert ok["metrics"][0]["estimand"] == "size of a major outbreak; null in a run that `major` does not count"
+    assert plan.normalize_protocol(ok)[0] == ok and both["metrics"][0]["given"] == "major"
     without = {"grid": {"m": [20]}, "in_each_run": INSIDE, "metrics": [{"id": "size", "kind": "mean", "estimand": "mean size", "unit": "run"}]}
     assert plan.normalize_protocol(without)[1] is None
     alone = {"grid": {"m": [20]}, "metrics": [{"id": "size", "kind": "mean", "given": "major", "estimand": "size", "unit": "run"},
                                                {"id": "major", "kind": "proportion", "estimand": "share", "unit": "run"}]}
     assert plan.normalize_protocol(alone)[1] is None
+
+
+SOME_COUNT = '''
+def run_trial(cell, trial_id, seed):
+    counts = {p: float((trial_id + k) % 2) for k, p in enumerate(cell["procedure"])}
+    return {"major": counts, "size": {p: 10.0 if c else 100.0 for p, c in counts.items()}}
+'''
+
+
+def test_a_subset_mean_never_takes_a_run_its_proportion_does_not_count(tmp_path: Path) -> None:
+    """The simulation returns a number for every run, though the plan's mean is over the runs `major` counts."""
+    inside = {"procedure": ["one", "two"]}
+    protocol, why = plan.normalize_protocol({"grid": {"m": [20]}, "in_each_run": inside, "runs_per_setting": 4, "metrics": [
+        {"id": "size", "kind": "mean", "given": "major", "estimand": "size of a major outbreak", "unit": "run"},
+        {"id": "major", "kind": "proportion", "estimand": "share that are major", "unit": "run"}]})
+    assert why is None
+    root = tmp_path / "quest"
+    (root / "code").mkdir(parents=True)
+    (root / "code" / "simulate.py").write_text(SOME_COUNT, encoding="utf-8")
+    (root / "code" / "experiment.py").write_text("print(1)\n", encoding="utf-8")
+    executor = SharedInterpreterExecutor(python_version=f"{sys.version_info[0]}.{sys.version_info[1]}")
+    runner = trial_runner.TrialsRunner(executor, quest_root=root, protocol=protocol, simulate=root / "code" / "simulate.py",
+                                       analysis=root / "code" / "experiment.py", deterministic=False)
+    done = asyncio.run(runner.execute([sys.executable, str(root / "code" / "experiment.py")], cwd=root, timeout_s=60))
+    assert done.returncode == 0, done.stderr
+    rows = trial_runner.recorded_rows_by_cell(root)
+    sizes = {k: [r["values"]["size"] for r in rows[k]] for k in ("m=20,procedure=one", "m=20,procedure=two")}
+    assert all(sorted(str(x) for x in v) == ["10.0", "10.0", "nan", "nan"] for v in sizes.values()), sizes
+    # and so does the study's own run.py
+    study = code_project.study_of(root / "code", protocol)
+    (root / "code" / "run.py").write_text(code_project.run_source(root / "code"), encoding="utf-8")
+    (root / "code" / "study.json").write_text(json.dumps(study), encoding="utf-8")
+    out = tmp_path / "rows.json"
+    subprocess.run([sys.executable, str(root / "code" / "run.py"), "--cell", "0", str(out), str(root / "code" / "study.json")],
+                   check=True, cwd=root)
+    again = [r["values"]["size"] for r in json.loads(out.read_text(encoding="utf-8"))]
+    assert [str(v[k]) for v in again for k in v] == [str(x) for pair in zip(*sizes.values()) for x in pair]
 
 
 def test_the_same_value_twice_in_what_each_run_compares_is_refused_plainly() -> None:

@@ -49,6 +49,8 @@ section::before {
 }
 
 /* ---- Headings -------------------------------------------------------- */
+/* No text of the deck is ever set in capitals: capitals change a unit or a
+   symbol (mV is not MV). */
 /* H2 is the per-slide title: serif, with a short teal "kicker" rule above
    it that encodes the evidence-first structure without extra markup. */
 section h2 {
@@ -74,8 +76,7 @@ section h3 {
   font-family: var(--sans);
   font-size: 0.74em;
   font-weight: 700;
-  text-transform: uppercase;
-  letter-spacing: 1.4px;
+  letter-spacing: 0.4px;
   color: var(--accent-2);
   margin: 0.8em 0 0.3em;
 }
@@ -171,8 +172,7 @@ section table { font-size: 0.86em; border-collapse: collapse; }
 section th {
   font-family: var(--mono);
   font-size: 0.82em;
-  text-transform: uppercase;
-  letter-spacing: 0.6px;
+  letter-spacing: 0.2px;
   color: var(--accent-2);
   background: #eef1ee;
   border-bottom: 2px solid var(--accent);
@@ -207,7 +207,9 @@ section.lead h1 {
   letter-spacing: -0.5px;
   color: var(--paper);
   margin: 0;
-  max-width: 18ch;
+  /* The full width: in a narrow column a title of eighty letters took seven
+     lines and pushed the line under it over the brand mark. */
+  text-wrap: balance;
 }
 /* Teal kicker rule under the lead title. */
 section.lead h1::after {
@@ -221,8 +223,7 @@ section.lead h2 {
   font-family: var(--mono);
   font-size: 0.72em;
   font-weight: 500;
-  text-transform: uppercase;
-  letter-spacing: 2.5px;
+  letter-spacing: 0.6px;
   color: #9fb4b3;
   margin-top: 0.9em;
   padding-top: 0;

@@ -65,6 +65,8 @@ _GAP_S = 0.25
 _RETRY_WAIT_S = 2.0
 _MAX_RETRY_WAIT_S = 10.0
 _USER_AGENT = "FrontierInsight/1.0"
+#: Why :func:`reference_of` has no record when doi.org was too slow (another ask may bring it).
+TOO_LATE = "doi.org did not answer in time"
 _DOI_RE = re.compile(r"^10\.\d{4,9}/\S+$")
 _ARXIV_PREFIX = "10.48550/"
 ARXIV_WHY = "an arXiv preprint: Crossref holds no arXiv record"
@@ -228,7 +230,7 @@ async def reference_of(
         record = r.json()
         return (record, "") if isinstance(record, dict) else ({}, "doi.org's answer could not be read")
     except httpx.TimeoutException:
-        return {}, "doi.org did not answer in time"
+        return {}, TOO_LATE
     except ValueError:
         return {}, "doi.org's answer could not be read"
     except Exception as e:  # noqa: BLE001 -- a lookup never stops a quest

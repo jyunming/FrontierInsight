@@ -696,6 +696,13 @@ def _same(a, b):
     return a == b
 
 
+def _in_every_run(values, record):
+    """Whether every run of a setting that ended well (``ok`` of its ``record``) gave a number. Only then does a design have
+    one: a run that left the name out counts as one that gave it as not a number. A search is not given the mean over the
+    runs that have a value: it picks the best of many designs, so it would find the designs that lose their bad runs."""
+    return bool(values) and all(_number(x) for x in values) and len(values) >= int(record.get("ok") or 0)
+
+
 def scan_rows(summary, block, skip=(), errors=()):
     """The coarse scan's results (a ``fi.trials/v1`` summary: one entry per setting) as evaluated designs. ``skip``: the
     conditions whose cells at another value are kept too (:func:`scan_candidates`: the named alternatives of a comparison).
@@ -724,8 +731,8 @@ def scan_rows(summary, block, skip=(), errors=()):
             continue
         values = {}
         for name, m in metrics.items():
-            vals = [x for x in m.get("values") or [] if _number(x)]
-            if vals and len(vals) == len(m.get("values") or []):
+            vals = m.get("values") or []
+            if _in_every_run(vals, cell):
                 # the objective's own error over the setting's runs is the error of their mean, not a mean of errors
                 values[name] = error_of_mean(vals) if name in errors else math.fsum(vals) / len(vals)
         # Returned per value of what each run compares inside it: the numbers are in the value rows of this setting only.
@@ -967,7 +974,7 @@ def _per_value(summary, cell, quantity):
             continue
         parent = {k: v for k, v in (row.get("cell") or {}).items() if k not in level}
         vals = ((row.get("metrics") or {}).get(quantity) or {}).get("values") or []
-        if parent == cell.get("cell") and vals and all(_number(x) for x in vals):
+        if parent == cell.get("cell") and _in_every_run(vals, row):
             out[_level_key(level)] = math.fsum(vals) / len(vals)
     return out
 
@@ -2550,7 +2557,9 @@ def compared_axes(block):
     grid = block.get("grid") if isinstance(block.get("grid"), dict) else {}
     fixed = block.get("fixed") if isinstance(block.get("fixed"), dict) else {}
     varied = {str(a) for sub in (block.get("sub_studies") if isinstance(block.get("sub_studies"), list) else [])
-              if isinstance(sub, dict) for a in (sub.get("vary") or [])}
+              if isinstance(sub, dict) and isinstance(sub.get("vary"), list) for a in sub["vary"]}
+    asked = block.get("search_at_each")
+    varied |= {str(a) for a in asked} if isinstance(asked, list) else set()
     axes = {}
     for axis, values in grid.items():
         names = [v for v in (values if isinstance(values, list) else [values])]
@@ -2558,8 +2567,9 @@ def compared_axes(block):
         # A condition the plan holds at one number is compared too when one of its sub-studies varies it: the study then
         # asks for the best design at each of its values, and a search held at one of them says nothing of the others (a
         # recorded study varied a level over three values, searched at one, and its paper gave the starting design's
-        # values as the best found at the other two). A number only scanned (no sub-study varies it) stays what it was:
-        # measured by the scan at the starting design, held at one value by the search.
+        # values as the best found at the other two), or when the plan names it under ``search_at_each`` (FI asks which
+        # ones the study needs, core/search_values.py). Any other number stays what it was: measured by the scan at the
+        # starting design, held at one value by the search.
         numbered = (names and all(_number(v) for v in names) and _number(fixed.get(str(axis)))
                     and str(axis) in varied)
         if str(axis) in fixed and (named or numbered):
@@ -2598,7 +2608,8 @@ def compared_levels(block):
     listed on the scan (``grid``) for a condition the plan holds fixed (``fixed``). When the plan has ``sub_studies`` the
     study has only the combinations its sub-studies have (an axis one sub-study varies is held by the others), as the
     coarse scan has; the plan's own held combination is always one. Each is a dict ``{condition: name}``;
-    the first is the one the plan holds. A condition held at a number that a sub-study varies over several numbers is
+    the first is the one the plan holds. A condition held at a number that a sub-study varies over several numbers, or that
+    the plan names under ``search_at_each``, is
     compared the same way, one alternative for each number. ``[]`` when the study compares no condition. FI searches
     each alternative on its own (:func:`compare`): the comparison is made between their best designs, not by searching
     only the first. More than :data:`MAX_LISTED_ALTERNATIVES` raises :class:`TooManyAlternatives` (never listed)."""
@@ -2685,9 +2696,12 @@ def compare(block, *, seed, method=None, rounds=None, results=None, batch=False,
     whose time does not fit one search of every alternative, :func:`least_evaluations`); the alternatives after the
     ``most``-th searched one are neither asked nor searched, and their entries say so (``not_searched``). ``each``: the
     evaluations each of those searches fits; fewer than :func:`least_evaluations` is kept on the outcome
-    (``search_too_small``), and the record says the best design found may be far from the best. ``keep``: names every row
+    (``search_too_small``), and the record says the best design found may be far from the best. The alternative the plan names
+    under ``search_first`` (core/better_cases.py) is searched before the others. ``keep``: names every row
     keeps beside ``results``, never compared or watched (:func:`error_names`)."""
     levels = compared_levels(block)
+    if isinstance(block.get("search_first"), dict):
+        levels.sort(key=lambda level: not all(_same(level.get(k), v) for k, v in block["search_first"].items()))
     small = _too_small(block, each)
     if not levels:
         alone = yield from search(block, seed=seed, method=method, rounds=rounds, results=results, batch=batch,
@@ -3301,7 +3315,8 @@ def build_facts(outcomes, levels):
     """The plain sentences for what the starting points' first builds showed (:meth:`_Search._note_build`): for each design
     variable that every one-step move of left the answer exactly as it was, under the same choices, how many starting
     points and numbers. Said as what was measured (one step at a time from each starting point); a larger or joint change
-    was not tried as such. The search itself is not changed by it."""
+    was not tried as such. The search itself is not changed by it. A variable gets one sentence, however many alternatives
+    and choices the search started under: one for each made 162 sentences, 12 of the 20 pages of a paper."""
     groups: dict[tuple[str, str], dict[str, Any]] = {}
     for outcome, level in zip(outcomes, levels):
         for entry in outcome.get("build") or []:
@@ -3313,8 +3328,22 @@ def build_facts(outcomes, levels):
                 g["tried"] += n["tried"]
                 g["unchanged"] += n["unchanged"]
                 g["numbers"] = max(g["numbers"], n["tried"])
-    out = []
+    out, several = [], False
+    by_name: dict[str, list[tuple[str, dict[str, Any]]]] = {}
     for (name, where), g in sorted(groups.items()):
+        by_name.setdefault(name, []).append((where, g))
+    for name, places in by_name.items():
+        if len(places) > 1:
+            tried, unchanged = (sum(g[k] for _, g in places) for k in ("tried", "unchanged"))
+            if unchanged:
+                several = True
+                still = [where for where, g in places if g["unchanged"] == g["tried"]]
+                out.append(f"Over the {len(places)} combinations of what was held fixed, {unchanged} of {tried} one-step moves of "
+                           f"`{name}` from the starting points changed neither the objective nor any limited quantity"
+                           + ("" if not still or len(still) == len(places) else "; none of its moves did at "
+                              + ("; ".join(still) if len(still) <= 3 else f"{len(still)} of the combinations")) + ".")
+            continue
+        where, g = places[0]
         if not g["unchanged"]:
             continue
         at = f" at {where}" if where else ""
@@ -3326,7 +3355,7 @@ def build_facts(outcomes, levels):
             out.append(f"In {g['starts']} starting point{'s' if g['starts'] != 1 else ''}, {g['unchanged']} of "
                        f"{g['tried']} one-step moves of `{name}` changed neither the objective nor any limited quantity{at}; a larger or "
                        "joint change was not tried as such.")
-    return out
+    return [*out, "Larger or joint changes were not tried as such."] if several else out
 
 
 def start_build(block, method=None):
@@ -3439,7 +3468,7 @@ class StudyGrid(dict):
     the study that each vary only some of the settings, the others held at one value. Everywhere but in counting and
     listing the settings it is the plain dict of axes, so every reader of the grid keeps working. ``sub_studies``: a list of
     ``{"name", "vary": [axes], "hold": {axis: value}}`` (a setting a sub-study neither varies nor holds is held at its first
-    value). ``everywhere``: settings every setting of the study is crossed with (what each run compares inside it)."""
+    value; ``runs``, when the part gives each of its settings fewer runs than the study: :func:`runs_of`). ``everywhere``: settings every setting of the study is crossed with (what each run compares inside it)."""
 
     def __init__(self, grid, sub_studies=(), everywhere=()):
         super().__init__(grid)
@@ -3471,8 +3500,65 @@ def study_grid(protocol):
                 or not all(isinstance(a, str) and a in grid and isinstance(grid[a], (list, tuple))
                            and _value_index(grid[a], v) is not None for a, v in hold.items())):
             return grid
-        found.append({"name": str(sub.get("name") or ""), "vary": list(vary), "hold": dict(hold)})
+        found.append({"name": str(sub.get("name") or ""), "vary": list(vary), "hold": dict(hold),
+                      **({"runs": int(sub["runs"])} if _whole_count(sub.get("runs")) else {})})
     return StudyGrid(grid, found)
+
+
+def part_runs(grid):
+    """The runs of each setting that the sub-studies of a grid (:func:`study_grid`) give of their own, one per sub-study
+    (``None``: the study's count); ``[]`` when none does."""
+    runs = [sub.get("runs") for sub in getattr(grid, "sub_studies", None) or []]
+    return runs if any(runs) else []
+
+
+def runs_of(grid, cell, runs):
+    """How many runs the setting ``cell`` gets in a study of ``runs`` runs per setting: the ``runs`` of its sub-study when
+    that gives fewer (a setting several sub-studies have gets the most any of them gives it), never more than ``runs``."""
+    own = part_runs(grid)
+    if not own:
+        return runs
+    at = parts_with(grid, index_of(grid, cell))
+    return min(runs, max(own[k] or runs for k in at)) if at else runs
+
+
+def runs_range(grid, runs):
+    """The fewest and the most runs any setting of the grid gets (:func:`runs_of`); above the settings FI lists, by the
+    sub-studies' own numbers."""
+    own = part_runs(grid)
+    if not own:
+        return runs, runs
+    if grid_size(grid) > MAX_LISTED_SETTINGS:
+        got = [min(runs, r or runs) for r in own]
+    else:
+        got = [runs_of(grid, cell, runs) for cell in iter_grid_cells(grid)] or [runs]
+    return min(got), max(got)
+
+
+def count_trials(grid, runs):
+    """The runs of all settings of a grid together (:func:`runs_of`), a setting two sub-studies share counted once; above
+    the settings FI lists, or with too many sub-studies to count exactly, the sum of the sub-studies' (at least the count)."""
+    own = part_runs(grid)
+    if not own:
+        return grid_size(grid) * runs
+    each = [min(runs, r or runs) for r in own]
+    if grid_size(grid) > MAX_LISTED_SETTINGS:
+        return sum(size * r for (_name, size), r in zip(sub_study_sizes(grid), each))
+    # the sub-study with the most runs first: a setting several have is counted with it
+    once = settings_once(grid, sorted(range(len(each)), key=lambda k: -each[k]))
+    return sum(once[k] * r for k, r in enumerate(each))
+
+
+def runs_words(protocol):
+    """The runs of each setting as a reader is told them: "100", or "100 (10 in the part `sweeps`)" when a part of the study
+    gives its settings fewer. ``""`` for a protocol with no count."""
+    runs = _whole_count(protocol.get("runs_per_setting")) if isinstance(protocol, dict) else None
+    if not runs:
+        return ""
+    subs = getattr(study_grid(protocol), "sub_studies", None) or []
+    fewer = [(sub["name"] or f"sub-study {i}", sub["runs"]) for i, sub in enumerate(subs, start=1)
+             if sub.get("runs") and sub["runs"] < runs]
+    return f"{runs}" + (" (" + ", ".join(f"{r} in the part `{name}`" for name, r in fewer) + ")" if fewer else "")
 
 
 def not_set_words(protocol, vary, at):

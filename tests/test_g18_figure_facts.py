@@ -141,9 +141,10 @@ def _geo(legend=None, bars=None, limits=None, places=(SIDE, SIDE_RIGHT)):
     return rec
 
 
-def test_legend_off_canvas_is_a_finding():
-    got = figure_facts.geometry_findings(_geo(legend={"x0": 0.2, "y0": 0.2, "x1": 1.3, "y1": 0.4}))
-    assert any("legend" in s and "outside the figure" in s for s in got)
+def test_a_legend_beyond_the_canvas_is_not_said_from_its_box():
+    """The box is measured on the canvas, before the crop the file is saved with; only the recorder knows whether it was
+    cropped (its own finding ``legend_off_canvas``)."""
+    assert figure_facts.geometry_findings(_geo(legend={"x0": 1.02, "y0": 0.2, "x1": 1.3, "y1": 0.4})) == []
 
 
 def test_legend_over_other_panel_is_a_finding():

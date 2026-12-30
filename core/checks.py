@@ -491,8 +491,8 @@ CHECKS: tuple[Check, ...] = (
           'fail, or undecided (set aside, goes on unconfirmed).'),
     Check('oracle_failed_trial_share', 'core.mc_error', 'failed_share_verdict',
           'implement', 'measured', 'repair',
-          "More than a share of a check's trials failing is a fail; any failed or non-finite trial makes a pass "
-          'undecided.'),
+          "More than a share of a check's trials failing is a fail; any failed trial makes a pass undecided. A trial that "
+          'ran to the end without a value is not a failed trial; a result no trial has a value of fails.'),
     Check('oracle_per_trial_reading_unsaid', 'core.mc_error', 'unsaid_reading',
           'design', 'model_text', 'repair',
           "Every check run on random trials is asked of the plan's model once, check by check, whether it holds in "
@@ -773,7 +773,7 @@ CHECKS: tuple[Check, ...] = (
           'execute_reflect', 'model_code', 'strip',
           'Repairs spent with a value still beyond its bound: a break of a bound the plan flags physical leaves the '
           'quantity out (the paper says so); any other bound keeps it as printed, listed in QUALITY.md, '
-          'and the paper ends with one sentence that points there.'),
+          'and the paper ends with one sentence that names it.'),
     Check('plausibility_unproven_cap', 'core.plausibility', 'check_design',
           'execute_reflect', 'model_code', 'note',
           'A value exactly on a constant the script caps at (read from call names and literals), or a quantity on a '
@@ -840,8 +840,8 @@ CHECKS: tuple[Check, ...] = (
           'not cross-checked.'),
     Check('refinement_converged', 'core.refinement_check', 'judge',
           'execute', 'measured', 'note',
-          'After a run, headline results are run again at finer numerical settings; non-convergence is an '
-          'evidence gap, never a stop.'),
+          'After a run, headline results are run again at finer numerical settings (a result only some trials have, on '
+          'the trials that have it); non-convergence is an evidence gap, never a stop.'),
     Check('optimum_check_refinement', 'core.optimum_check', 'check',
           'execute', 'measured', 'note',
           'Best designs of a search and the baseline are re-evaluated at finer levels and numerical error '
@@ -952,7 +952,9 @@ CHECKS: tuple[Check, ...] = (
     Check('reported_settings_match', 'core.reported_settings', 'problems',
           'execute', 'own_record', 'strip',
           "Tables the analysis reports carry one cell's results under another cell's setting, or a collapsed "
-          'axis; analysis sent back (max REPAIRS) then the keys are left out and the paper says so'),
+          'axis; analysis sent back (max REPAIRS) then the keys are left out and the paper says so. The same for a number '
+          "printed under a declared result's name that no statistic of its trials can give (contradicted; also on the small "
+          "run): then FI's own values take its place and the figures that draw it are taken out"),
     Check('degenerate_figures', 'core.degenerate_results', 'figure_problems',
           'execute', 'own_record', 'strip',
           'Empty figure panels, series all at one x, or panels with different titles drawing the same lines of '
@@ -1268,10 +1270,6 @@ CHECKS: tuple[Check, ...] = (
           'review', 'own_record', 'repair',
           'an interval labelled with an estimator (e.g. exact binomial) that is really the seed t-interval; '
           'forced text-only rewrite (mislabelled_statistic)'),
-    Check('stat_probability_complement', 'core.stat_claims', '_check_probability_complement',
-          'review', 'own_record', 'repair',
-          'outbreak probability described as the chance the disease vanishes (the complement); forced text-only '
-          'rewrite'),
     Check('paper_unknown_placeholder', 'core.paper_facts', '_unknown_hits',
           'review', 'own_record', 'repair',
           "a {{...}} name that is not FI's placeholder, an unknown {{not_done:id}} or {{figure:..}}; paper "

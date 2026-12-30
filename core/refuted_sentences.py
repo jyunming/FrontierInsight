@@ -286,7 +286,9 @@ def replacement_problem(original: str, new: str, untraced: Callable[[str], set[s
     """``""`` when ``new`` may stand for ``original``, else why not, in plain words. A corrected sentence is one passage of
     words: it keeps FI's keys it had and adds none, cites exactly what the original cites, types no number FI cannot trace that the original did not
     already hold (``untraced``: the numbers of a text FI cannot trace to the plan, the topic or its records), and stays
-    one paragraph of about the same length."""
+    one paragraph of about the same length. It opens no formula it does not close: that stops LaTeX for the whole paper."""
+    from generation.paper import formula_left_open
+
     if not new.strip():
         return "it is empty"
     if re.search(r"\n\s*(\n|[-*+] |\d+[.)] |#|\|)", new) or new.lstrip().startswith(("#", "![", "|", "<!--")):
@@ -307,6 +309,8 @@ def replacement_problem(original: str, new: str, untraced: Callable[[str], set[s
         return f"it types a number FI cannot trace to the plan or its records ({', '.join(sorted(typed))})"
     if len(new) > 3 * len(original) + 300:
         return "it is much longer than the passage"
+    if formula_left_open(new) and not formula_left_open(original):
+        return "a formula in it does not close"
     return ""
 
 

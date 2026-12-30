@@ -111,7 +111,7 @@ def plan_of(design: dict[str, Any]) -> dict[str, Any]:
         formula = (d.formula or "").strip()
         by = "formula" if formula else (f"reference_{d.id}" if d.role == "reference" else f"derive_{d.id}")
         derived.append({"id": d.id, "by": by, "formula": formula or None, "inputs": list(d.inputs), "role": d.role, "kind": d.kind,
-                        "label": d.label})
+                        "label": d.title or d.label})
     for r in c.results:
         if r.returned == "afterwards" and r.id not in {d["id"] for d in derived}:
             # a result the study works out from the trials (a fitted slope): no trial returns it, so it is a function of the study's
@@ -170,7 +170,7 @@ def _known_values(protocol: dict[str, Any], c: Any) -> dict[str, dict[str, Any]]
 def _result_labels(c: Any, shows: Any) -> dict[str, Any]:
     """``{"result_labels": {id: label}}`` for the declared results a figure shows that have a label in the plan (what the caption
     FI writes calls them); nothing when none has one."""
-    names = {r.id: r.label for r in list(c.results) + list(c.derived) if getattr(r, "label", "")}
+    names = {**{r.id: r.label for r in c.results if r.label}, **{d.id: d.title or d.label for d in c.derived if d.title or d.label}}
     got = {str(i): str(names[i]) for i in shows if i in names}
     return {"result_labels": got} if got else {}
 
@@ -180,8 +180,9 @@ def _result_info(c: Any) -> dict[str, Any]:
     a label, a unit or an estimand: what FI writes an axis label from (``Figure.finish``) for any id a panel draws."""
     got = {}
     for r in list(c.results) + list(c.derived):
-        info = {k: str(v) for k, v in (("label", getattr(r, "label", "")), ("unit", getattr(r, "unit", "")),
-                                       ("description", getattr(r, "estimand", ""))) if v}
+        title = getattr(r, "title", "")  # a derived result FI declared: its label is the sentence that says what it is
+        info = {k: str(v) for k, v in (("label", title or getattr(r, "label", "")), ("unit", getattr(r, "unit", "")),
+                                       ("description", r.label if title else getattr(r, "estimand", ""))) if v}
         if info:
             got[str(r.id)] = info
     return {"result_info": got} if got else {}

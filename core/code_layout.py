@@ -790,11 +790,13 @@ plan each time the code changes.
 
     python -m pytest tests          (or, without pytest: python tests/{test_name})
 
-Each test runs the simulation on the check's small case the way Frontier Insight does before the main run, and compares
+Each test runs the simulation on the check's small case the way Frontier Insight does before the main run (a check of a
+random simulation on as many trials as Frontier Insight ran for it, with the same seeds, so it can take as long), and compares
 the number with the value the plan fixed (and the tolerance it allows). Those values are not in this folder: Frontier
 Insight writes them into the quest's `.fi/checks/{values_name}` (next to `code/`) once the quest's code has run for the
 last time. Run the tests inside the quest folder, or name the folder that holds that file: python tests/{test_name} --checks <folder>.
 """
+import ast
 import hashlib
 import json
 import math
@@ -826,25 +828,63 @@ def _values():
 VALUES = _values()
 
 
-def _seed(case):
-    key = ",".join(f"{{axis}}={{repr(v) if isinstance(v, float) and v.is_integer() else v}}" for axis, v in case.items())
+def _seed(key, trial=0):
     base = int(os.environ.get("FI_REPLICATE_SEED") or 0)
-    return int(hashlib.sha256(f"{{base}}|{{key}}|0".encode("utf-8")).hexdigest()[:8], 16)
+    return int(hashlib.sha256(f"{{base}}|{{key}}|{{trial}}".encode("utf-8")).hexdigest()[:8], 16)
 
 
-def _measure(check, case):
-    if case is None:
-        found = simulate.oracle()
-        want = check["name"].strip().lower()
-        value = next((v for k, v in found.items() if str(k).strip().lower() == want), None)
-        assert value is not None, f"{{check['name']}}: simulate.oracle() does not return this check"
-        return value
-    case = dict(case)
+def _plain(value):
+    # One number for each value a run compares inside it: that number when there is one, else the list of them.
+    value = value.tolist() if hasattr(value, "tolist") else list(value.values()) if isinstance(value, dict) else value
+    return value[0] if isinstance(value, list) and len(value) == 1 else value
+
+
+def _has_value(value):
+    # A trial can have no value of a result (left out, None, not a number), as the result can by its definition: it is not
+    # a failed trial, and the check is on the trials that have one. An infinite number is a failure.
+    if isinstance(value, (list, dict)):
+        return bool(value) and all(_has_value(v) for v in (value.values() if isinstance(value, dict) else value))
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or math.isnan(value):
+        return False
+    assert math.isfinite(value), "the simulation gave an infinite number"
+    return True
+
+
+def _spread(function):
+    return lambda *values: function([v for x in values for v in (x if isinstance(x, list) else [x])])
+
+
+FUNCTIONS = {{"abs": abs, "min": _spread(min), "max": _spread(max), "sum": _spread(math.fsum), "round": round, "ln": math.log,
+             "pi": math.pi, **{{name: getattr(math, name) for name in (
+                 "sqrt exp log log10 log2 sin cos tan asin acos atan atan2 sinh cosh tanh hypot floor ceil").split()}}}}
+
+
+def _formula(text, values):
+    """The number of a check's formula on what one trial returned; None when the trial has no value of a name in it."""
+    if text in values:  # one returned name
+        return float(values[text]) if _has_value(values[text]) else None
+    used = [n.id for n in ast.walk(ast.parse(text, mode="eval")) if isinstance(n, ast.Name)
+            and (n.id in values or n.id not in FUNCTIONS)]
+    if not all(_has_value(values.get(n)) for n in used):
+        return None
+    return float(eval(text, {{"__builtins__": {{}}, **FUNCTIONS}}, {{n: values[n] for n in used}}))
+
+
+def _returned(check, at):
+    """What each trial of the check at one setting returned: the trials Frontier Insight ran for it, with their seeds."""
     os.environ["FI_CELL_KIND"] = "check"  # as FI calls the function for a case of a check
+    case = at["case"]
+
+    def rows(function, trials):
+        for t in trials:
+            yield {{**case, **{{k: _plain(v) for k, v in function(dict(case), t, _seed(at["key"], t)).items()}}}}
+
+    if not hasattr(simulate, "run_trial"):
+        return [{{**case, **{{k: _plain(v) for k, v in simulate.run_cell(dict(case)).items()}}}}]
     # With both functions the study runs only run_trial: a check that holds in every single trial runs on it, and so does any
     # other check unless run_cell really calls run_trial (its mean then comes from the study's own trials), as Frontier
     # Insight does.
-    if hasattr(simulate, "run_trial") and hasattr(simulate, "run_cell") and not check["per_trial"]:
+    if hasattr(simulate, "run_cell") and not check["per_trial"]:
         # Counted at run time, as Frontier Insight does: run_cell counts only if it really called run_trial.
         real, calls, sums = simulate.run_trial, [0], {{}}
 
@@ -852,24 +892,65 @@ def _measure(check, case):
             calls[0] += 1
             got = real(*args, **kwargs)
             for key, v in (got.items() if isinstance(got, dict) else ()):
-                if isinstance(v, (int, float)) and not isinstance(v, bool):
+                if isinstance(v, (int, float)) and not isinstance(v, bool) and not math.isnan(v):
                     total, n = sums.get(key, (0.0, 0))
                     sums[key] = (total + v, n + 1)
             return got
 
         simulate.run_trial = counted
         try:
-            got = simulate.run_cell(case)
+            got = simulate.run_cell(dict(case))
         finally:
             simulate.run_trial = real
         # ... and what it returns agrees, within the check's limit, with the mean of what those trials returned.
         if calls[0] and all(abs(v - sums[k][0] / sums[k][1]) <= check["limit"]
                             for k, v in got.items() if k in sums and isinstance(v, (int, float))):
-            return got[check["measure"]]
-        return real(case, 0, _seed(case))[check["measure"]]
-    if hasattr(simulate, "run_trial") and (not hasattr(simulate, "run_cell") or check["per_trial"]):
-        return simulate.run_trial(case, 0, _seed(case))[check["measure"]]
-    return simulate.run_cell(case)[check["measure"]]
+            return [{{**case, **{{k: _plain(v) for k, v in got.items()}}}}]
+    return list(rows(simulate.run_trial, range(check["trials"])))
+
+
+def _numbers(check, at):
+    """The numbers the check is judged on at one setting: one, or for a rule of every trial one for each trial."""
+    if at is None:
+        found = simulate.oracle()
+        want = check["name"].strip().lower()
+        value = next((v for k, v in found.items() if str(k).strip().lower() == want), None)
+        assert value is not None, f"{{check['name']}}: simulate.oracle() does not return this check"
+        return [float(value)]
+    rows = _returned(check, at)
+    none = f"{{check['name']}}: none of the {{len(rows)}} trial(s) has a value of {{check['measure']}}"
+
+    def over(text):
+        values = [v for v in (_formula(text, r) for r in rows) if v is not None]
+        assert values, none
+        return values
+
+    if check["measure"] not in rows[0] and check.get("over_trials"):  # mean(), sd() and totals in the formula: over the trials
+        got = {{}}
+        keys = {{k for r in rows for k in r}}
+
+        def adds(text, r):  # to a total: a product with a 0 in it adds 0, whatever number the trial lacks
+            tried = {{_formula(text, {{**dict.fromkeys(keys, x), **{{k: v for k, v in r.items() if _has_value(v)}}}}) for x in (1.0, 2.0)}}
+            return tried.pop() if len(tried) == 1 else None
+
+        for name, (operator, text) in check["over_trials"].items():
+            # the totals of one ratio are over the trials that have all of them
+            beside = [check["over_trials"][other][1] for ratio in check["ratios"] if name in ratio for other in ratio]
+            values = [adds(text, r) for r in rows if all(adds(t, r) is not None for t in beside)] if beside else over(text)
+            assert values, none
+            mean = math.fsum(values) / len(values)
+            got[name] = (mean if operator == "mean" else math.fsum(values) if operator == "sum" else
+                         math.sqrt(math.fsum((v - mean) ** 2 for v in values) / (len(values) - 1)))
+        for name in check["other_names"]:
+            values = over(name)
+            got[name] = math.fsum(values) / len(values)
+        return [_formula(check["over_text"], got)]
+    if check["per_trial"]:
+        return over(check["measure"])
+    if check["on_means"]:
+        return [_formula(check["measure"], {{n: math.fsum(over(n)) / len(over(n)) for n in check["other_names"]}})]
+    values = over(check["measure"])
+    return [math.fsum(values) / len(values)]
 
 
 def _check(index):
@@ -878,52 +959,88 @@ def _check(index):
     assert isinstance(values, dict) and "expected" in values and "limit" in values, (
         f"{{check['name']}}: the value this check compares with is not here (Frontier Insight keeps it in the quest's "
         f".fi/checks/{{VALUES_NAME}}, outside code/); run the tests inside the quest folder")
-    check = {{**check, "expected": values["expected"], "limit": values["limit"]}}
-    for case in check.get("settings") or [check["case"]]:  # a check at several settings holds at every one
-        value = float(_measure(check, case))
-        assert math.isfinite(value) and abs(value - check["expected"]) <= check["limit"], (
-            f"{{check['name']}}: measured {{value}}, the plan expects {{check['expected']}} within {{check['limit']}}"
-            + (f" (at {{case}})" if check.get("settings") else ""))
+    check = {{**check, "expected": values["expected"], "limit": values["limit"], "trials": int(values.get("trials") or 1)}}
+    for at in check["settings"] or [None]:  # a check at several settings holds at every one
+        for value in _numbers(check, at):
+            assert math.isfinite(value) and abs(value - check["expected"]) <= check["limit"], (
+                f"{{check['name']}}: measured {{value}}, the plan expects {{check['expected']}} within {{check['limit']}}"
+                + (f" (at {{at['named']}})" if len(check["settings"]) > 1 else ""))
 '''
 
 
-def _oracle_checks(protocol: dict[str, Any] | None) -> list[dict[str, Any]]:
-    """Each check of the plan that has a number to agree with: its public part (name, case, measure) and, under
-    ``expected`` / ``limit``, the values the test compares with."""
+def _setting(protocol: dict[str, Any] | None, case: dict[str, Any], paired: bool) -> dict[str, Any]:
+    """One setting of a check as FI calls the simulation at it (:func:`core.trial_runner.run_case_trials`): the settings the
+    plan names (``named``), the whole ``case`` with those the study holds and the values each run compares inside it, and
+    the ``key`` its trials' seeds come from."""
+    from . import in_run as _in_run
+    from . import trial_runner as _trials
+    from .optimise import complete_case
+
+    full = complete_case(protocol, case)
+    inside = {str(k): list(v) for k, v in (_in_run.of_study(protocol) or {}).items()}
+    held = {k: v for k, v in full.items() if k not in inside}
+    given = _trials.narrowed_to_case(_trials.case_inside(inside, full), {k: v for k, v in full.items() if k in inside})
+    return {"named": case, "case": {**held, **given}, "key": "" if paired else _trials.cell_key(held)}
+
+
+def _oracle_checks(protocol: dict[str, Any] | None, quest_root: Path | None = None) -> list[dict[str, Any]]:
+    """Each check of the plan that has a number to agree with: its public part (name, settings, measure) and, under
+    ``expected`` / ``limit``, the values the test compares with. ``on_means``: a formula FI reads on the names' means over
+    the trials, not trial by trial (:func:`core.mc_error.statistic`); ``over_trials``: the mean(), sd() and totals a formula
+    takes over the trials."""
+    from . import mc_error as _mc
+    from . import oracle_forms as _forms
     from .trial_runner import is_per_trial
 
     out = []
+    means, paired = _mc.mean_names(protocol), _mc.paired(protocol, quest_root)
     for oracle in _oracle.declared(protocol):
         expected, limit, _mode = _oracle.limit_of(oracle)
         if expected is None or limit is None:
             continue
         own = _oracle.case_of(oracle)
-        settings = _oracle.settings_of(oracle, protocol) if _oracle.several_values(oracle, protocol) else []
-        out.append({"name": str(oracle["name"]).strip(), "case": own[0] if own else None,
-                    **({"settings": settings} if settings else {}),
-                    "measure": own[1] if own else None, "expected": expected, "limit": limit,
-                    "per_trial": is_per_trial(oracle)})
+        measure = own[1] if own else None
+        form = _forms.across_form(measure) if own and _mc.reads_a_mean(oracle) else None
+        names = _forms.names(form.text if form else measure) if own else []
+        out.append({"name": str(oracle["name"]).strip(), "measure": measure,
+                    "settings": [_setting(protocol, case, paired) for case in _oracle.settings_of(oracle, protocol) or [own[0]]] if own else [],
+                    "per_trial": is_per_trial(oracle), "expected": expected, "limit": limit,
+                    "other_names": [n for n in names if form is None or n not in form.aliases],
+                    "on_means": bool(names) and (set(names) <= set(means) or bool(expected == 0 and _mc.shortfall_of(measure))),
+                    **({"over_trials": form.aliases, "over_text": form.text, "ratios": form.ratios} if form else {})})
     return out
 
 
-def oracle_values(protocol: dict[str, Any] | None) -> dict[str, dict[str, Any]] | None:
-    """What ``tests/test_oracles.py`` compares with, by check name: ``{"expected", "limit"}``. FI writes it outside
+def _trials_run(quest_root: Path) -> dict[str, int]:
+    """How many trials FI ran for each check it decided on trials, from its record of the checks (``needs/ORACLE_CHECK.json``);
+    a check not in it was decided on one run."""
+    try:
+        judged = json.loads((quest_root / "needs" / "ORACLE_CHECK.json").read_text(encoding="utf-8"))["attempts"][-1]["judged"]
+        return {str(j["name"]).strip(): int(j["mc"]["started"]) for j in judged if (j.get("mc") or {}).get("started")}
+    except (OSError, ValueError, LookupError, TypeError, AttributeError):
+        return {}
+
+
+def oracle_values(protocol: dict[str, Any] | None, trials: dict[str, int] | None = None) -> dict[str, dict[str, Any]] | None:
+    """What ``tests/test_oracles.py`` compares with, by check name: ``{"expected", "limit"}``, and the number of ``trials``
+    a check of a random simulation runs (:func:`_trials_run`). FI writes it outside
     ``code/`` (:func:`write_check_values`), never into the test file, and only once the quest's code has run for the
     last time.
     ``None`` when the plan has no check with a number."""
     checks = _oracle_checks(protocol)
     if not checks:
         return None
-    return {c["name"]: {"expected": c["expected"], "limit": c["limit"]} for c in checks}
+    return {c["name"]: {"expected": c["expected"], "limit": c["limit"],
+                        **({"trials": n} if (n := (trials or {}).get(c["name"])) else {})} for c in checks}
 
 
-def oracle_tests(protocol: dict[str, Any] | None) -> str | None:
+def oracle_tests(protocol: dict[str, Any] | None, quest_root: Path | None = None) -> str | None:
     """``tests/test_oracles.py``: one test per check of the plan that has a number to agree with; ``None`` when there is
     none. The file names each check, its case and its measure; the values it compares with are read when it runs from
     the quest's ``.fi/checks/`` (:func:`oracle_values`), never written into it."""
     checks, names = [], []
     taken: set[str] = set()
-    for check in _oracle_checks(protocol):
+    for check in _oracle_checks(protocol, quest_root):
         checks.append({k: v for k, v in check.items() if k not in ("expected", "limit")})
         names.append(_test_name(check["name"], taken))
     if not checks:
@@ -959,7 +1076,7 @@ def project_files(code_dir: Path, protocol: dict[str, Any] | None, package: str,
     the function the code outline names for each equation (:func:`core.equation_tests.locate`)."""
     rows = equation_map(protocol, package_sources(code_dir), names)
     files = {METHODS_NAME: methods_text(protocol, rows, package)}
-    tests = oracle_tests(protocol)
+    tests = oracle_tests(protocol, Path(code_dir).parent)
     if tests:
         files[TEST_PATH] = tests
     # One small test per equation, from the plan's own worked example (core/equation_tests.py).
@@ -981,7 +1098,7 @@ def write_check_values(code_dir: Path, protocol: dict[str, Any] | None,
 
     folder = _eqt.checks_dir(code_dir)
     written: list[Path] = []
-    values = oracle_values(protocol)
+    values = oracle_values(protocol, _trials_run(Path(code_dir).parent))
     path = folder / ORACLE_VALUES_NAME
     if values:
         folder.mkdir(parents=True, exist_ok=True)

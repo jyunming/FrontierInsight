@@ -22,7 +22,8 @@ the estimates and the plan is redone:
 - whole sections go to columns where they fit, and figure widths fill or
   relieve each column (70–100% to fit) and even the columns out (down to
   50% in the longer column);
-- when the content cannot fit, the longest list loses items, then the
+- when the content cannot fit, the figures FI added to the writer's go
+  first; then the longest list loses items, then the
   longest text loses its last sentences, then text blocks and finally
   figures from the middle go. The first and last blocks always stay.
 - Fonts never shrink.
@@ -51,7 +52,6 @@ from core import paper_facts as _paper_facts
 from core.config import Config
 from core.engine import (
     QuestArtifacts,
-    _latex_esc,
     build_further_reading,
     cited_references,
 )
@@ -66,8 +66,8 @@ from core.provider import (
     resolve_endpoint_async,
 )
 from generation import _cjk
-from generation._figure_captions import without_number
-from generation._paper_context import note_prompt_fit, paper_and_claims
+from generation._figure_captions import PAPER_FIGURE_RE, without_number
+from generation._paper_context import asked, note_prompt_fit, paper_and_claims
 from generation._paper_figures import all_figure_numbers, log_taken, paper_figure_set, take_out_unchecked
 from generation._pdf_engine import find_pdf_engine
 from generation._pdf_measure import measure_pdf, poster_report
@@ -173,23 +173,14 @@ _SHEETS: dict[str, _Sheet] = {
 # ---------------------------------------------------------------------------
 # LaTeX safety
 
-# Emoji / pictographs / dingbats / regional-indicator ranges. pdflatex
-# (utf8 inputenc) hard-errors on these ("Unicode character … not set up
-# for use with LaTeX"), and an LLM column or a scraped source title can
-# easily carry one (a "📊 Global EV Sales Report" citation is what first
-# broke poster.pdf). We strip them outright — they carry no meaning the
-# poster needs.
-_EMOJI_RE = _re.compile(
-    "["
-    "\U0001F000-\U0001FAFF"   # emoji + symbols + pictographs
-    "\U00002600-\U000027BF"   # misc symbols + dingbats
-    "\U0001F1E6-\U0001F1FF"   # regional indicators (flags)
-    "\U00002B00-\U00002BFF"   # misc symbols and arrows
-    "\U0000FE00-\U0000FE0F"   # variation selectors
-    "\U00002190-\U000021FF"   # arrows
-    "]+",
-    flags=_re.UNICODE,
-)
+# Picture emoji (a scraped source title can carry one: "📊 Global EV Sales
+# Report" stopped pdflatex) and the selectors that style them. They are the only
+# characters left out: they say nothing the words do not.
+_EMOJI_RE = _re.compile("[\U0001F000-\U0001F7FF\U0001F900-\U0001FAFF\U0000FE00-\U0000FE0F]+")
+# Arrows, marks and other symbols ("20 → 40", "✗"). They carry meaning, so one is
+# never left out: it is set as the paper sets it, and one the engine has no form for
+# is marked on the poster. pdflatex has none for what the paper's map leaves of these.
+_SYMBOL_RE = _re.compile("[\U00002190-\U000021FF\U00002600-\U000027BF\U00002B00-\U00002BFF\U0001F800-\U0001F8FF]")
 
 
 def _latex_safe_source(body: str, *, fonts=None, cjk: bool = False):
@@ -198,9 +189,12 @@ def _latex_safe_source(body: str, *, fonts=None, cjk: bool = False):
     LaTeX forms, and under XeLaTeX a fallback font for each glyph the text
     fonts lack (``fonts`` is that engine's ``FontPlan``; None for pdflatex).
     Returns the ``_UnicodeSource``: ``.text``, ``.header`` (the fonts, for
-    ``poster_unicode.tex``) and ``.not_set`` (glyphs no font here sets).
-    Emoji/pictographs that have no LaTeX mapping are stripped first."""
-    return _prepare_unicode(_EMOJI_RE.sub("", body), fonts=fonts, cjk=cjk, rewrite_code=True)
+    ``poster_unicode.tex``) and ``.not_set`` (glyphs that cannot be set here, which
+    the caller marks on the poster). Only picture emoji are taken out."""
+    prepared = _prepare_unicode(_EMOJI_RE.sub("", body), fonts=fonts, cjk=cjk, rewrite_code=True)
+    if fonts is None:
+        prepared.not_set.extend(sorted(set(_SYMBOL_RE.findall(prepared.text)) - set(prepared.not_set)))
+    return prepared
 
 
 # Bare LaTeX specials that hard-error pdflatex when an LLM writes them as
@@ -262,8 +256,8 @@ def _escape_text(s: str) -> str:
 
 
 # Inline math the model writes as $...$: no space just inside either dollar,
-# so "$5 and $10" stays two amounts of money.
-_MATH_RE = _re.compile(r"(?<!\\)\$(?!\s)([^$\n]+?)(?<![\s\\])\$")
+# and no number after both with no command between them, so "$5 and $10" and "$5-$10" stay two amounts of money.
+_MATH_RE = _re.compile(r"(?<!\\)\$(?!\s|\d[^$\n\\]*\$\d)([^$\n]+?)(?<![\s\\])\$")
 _EMPHASIS_RE = _re.compile(r"\*\*(.+?)\*\*|(?<![*\w])\*(?!\s)([^*\n]+?)(?<!\s)\*(?![*\w])")
 _LATEX_EMPHASIS_RE = _re.compile(r"\\(textbf|emph|textit)\{([^{}]*)\}")
 
@@ -369,7 +363,7 @@ def _blocks_from_reply(
                     if name in paper_numbers and paper_captions.get(name):
                         blocks.append(_Block("figure", file=name, caption=paper_captions[name], number=paper_numbers[name]))
                     else:
-                        blocks.append(_Block("figure", file=name, caption=_plain(item.get("caption"))))
+                        blocks.append(_Block("figure", file=name, caption=without_number(_plain(item.get("caption")))))
         return blocks
     for key in ("left", "middle", "right"):
         value = parsed.get(key)
@@ -378,13 +372,10 @@ def _blocks_from_reply(
     return blocks
 
 
-_PAPER_FIGURE_RE = _re.compile(r"!\[(?P<alt>[^\]]*)\]\((?:\./)?figures/(?P<name>[^)\s]+)")
-
-
 def _paper_captions(paper_md: str) -> dict[str, str]:
     """Each figure's caption as the paper wrote it, without "Figure N."."""
     captions: dict[str, str] = {}
-    for m in _PAPER_FIGURE_RE.finditer(paper_md):
+    for m in PAPER_FIGURE_RE.finditer(paper_md):
         alt = _plain(without_number(m.group("alt")).replace("**", ""))
         captions.setdefault(m.group("name"), alt.strip())
     return captions
@@ -433,14 +424,14 @@ def _with_every_figure(
 ) -> list[_Block]:
     """Add the figures the model left out, in the paper's order under a heading of their own, before the closing
     heading, so the poster still ends on its conclusion. They fill free room only: :meth:`_Layout._cut` takes them off
-    again before any text goes (a poster whose writer chose none keeps them). ``figures`` is the paper's own list: a
+    again before any text goes, also on a poster whose writer chose no figure. ``figures`` is the paper's own list: a
     figure the paper left out is not in it and is not added."""
     if any(b.kind == "raw" for b in blocks):
         return blocks
     used = {b.file for b in blocks if b.kind == "figure"}
     missing = [
         _Block("figure", file=name, caption=captions.get(name) or Path(name).stem.replace("_", " "),
-               number=(paper_numbers or {}).get(name, 0), added=bool(used))
+               number=(paper_numbers or {}).get(name, 0), added=True)
         for name in figures if name not in used
     ]
     if not missing:
@@ -453,6 +444,22 @@ def _with_every_figure(
 
 
 _CITATION_RE = _re.compile(r"\[(\s*W?\d+(?:\s*[,;–-]\s*W?\d+)*\s*)\]")
+
+
+def _citations(text: str, sources: set[str]) -> list["_re.Match[str]"]:
+    """The brackets of ``text`` that cite. The writer is told to cite as [1] or [W1], with the labels of ``sources``. So a
+    bracket inside math is math; a bracket with one label, or with a web page's, cites (a source the poster has not is a
+    citation to take out); and a bracket of several plain numbers cites only when a source has each of them: ``[0, 40]``
+    is an interval and stays as written."""
+    math_spans = [m.span() for m in _MATH_RE.finditer(text)]
+    found = []
+    for m in _CITATION_RE.finditer(text):
+        labels = _labels_in(m.group(1))
+        numbers = len(labels) != 1 and "W" not in m.group(1)
+        if any(a <= m.start() < z for a, z in math_spans) or (numbers and not (labels and set(labels) <= sources)):
+            continue
+        found.append(m)
+    return found
 
 
 def _labels_in(group: str) -> list[str]:
@@ -477,33 +484,36 @@ def _cited_labels(blocks: list[_Block], known: set[str]) -> list[str]:
     order: list[str] = []
     for block in blocks:
         for text in block.texts():
-            for m in _CITATION_RE.finditer(text):
+            for m in _citations(text, known):
                 for label in _labels_in(m.group(1)):
                     if label in known and label not in order:
                         order.append(label)
     return sorted(order[:_MAX_REFERENCES], key=_label_order)
 
 
-def _keep_citations(text: str, kept: set[str]) -> str:
-    """Drop citations of sources the band does not list."""
-    if not text:
-        return text
+def _keep_citations(text: str, kept: set[str], sources: set[str]) -> str:
+    """``text`` without its citations (:func:`_citations`) of sources the band does not list, each taken out with the
+    space before it; every other character stays, and a bracket that loses nothing is left as the writer wrote it
+    (``[2-5]`` is not spelled out)."""
+    out: list[str] = []
+    pos = 0
+    for m in _citations(text, sources):
+        cited = _labels_in(m.group(1))
+        labels = [label for label in cited if label in kept]
+        if labels == cited:
+            continue
+        before = text[pos:m.start()]
+        out += [before, f"[{', '.join(labels)}]"] if labels else [before.rstrip(" \t")]
+        pos = m.end()
+    return "".join([*out, text[pos:]]).strip()
 
-    def fix(m: "_re.Match[str]") -> str:
-        labels = [label for label in _labels_in(m.group(1)) if label in kept]
-        return f"[{', '.join(labels)}]" if labels else ""
 
-    out = _CITATION_RE.sub(fix, text)
-    out = _re.sub(r"[ \t]{2,}", " ", out)
-    return _re.sub(r"\s+([.,;:!?)])", r"\1", out).strip()
-
-
-def _with_citations(block: _Block, kept: set[str]) -> _Block:
+def _with_citations(block: _Block, kept: set[str], sources: set[str]) -> _Block:
     return replace(
         block,
-        text=_keep_citations(block.text, kept),
-        caption=_keep_citations(block.caption, kept),
-        items=[_keep_citations(item, kept) for item in block.items],
+        text=_keep_citations(block.text, kept, sources),
+        caption=_keep_citations(block.caption, kept, sources),
+        items=[_keep_citations(item, kept, sources) for item in block.items],
     )
 
 
@@ -529,8 +539,7 @@ def _band_entry(source: dict, label: str) -> str:
             parts.append(f"doi:{source['doi']}")
         elif source.get("arxiv_id"):
             parts.append(f"arXiv:{source['arxiv_id']}")
-    note = _named_works.reference_note(list(source.get("listed_in") or [])) if source.get("source") == _named_works.SOURCE else ""
-    return f"[{label}] " + ". ".join(p for p in parts if p) + "." + note
+    return f"[{label}] " + ". ".join(p for p in parts if p) + "." + _named_works.reference_note(source)
 
 
 def _band_latex(entries: list[str], heading: str, columns: int, icon_ok: bool) -> str:
@@ -540,7 +549,7 @@ def _band_latex(entries: list[str], heading: str, columns: int, icon_ok: bool) -
     )
     if not entries:
         return r"{\ttfamily\bfseries\color{fiteal}FRONTIER INSIGHT}" + mark + r"\par"
-    body = "\n".join(_latex_esc(entry) + r"\par\vspace{0.25em}" for entry in entries)
+    body = "\n".join(_inline_latex(entry) + r"\par\vspace{0.25em}" for entry in entries)
     # An entry never breaks across the band's columns.
     return (
         r"{\bfseries " + heading + "}" + mark + r"\par\vspace{0.3em}" + "\n"
@@ -629,6 +638,19 @@ def _aspect(figures_dir: Path | None, name: str) -> float:
         return height / width if width else _DEFAULT_ASPECT
     except Exception:
         return _DEFAULT_ASPECT
+
+
+# A caption whose first words name the figure: "Figure 2 shows ...", "**Fig. 2** (left) ...".
+_OWN_LABEL_RE = _re.compile(r"\s*(\*\*|\*)?fig(?:ure\s|\.|\s)\s*(?P<n>\d+)(?(1)\1)(?!\w)", _re.IGNORECASE)
+
+
+def _caption_latex(number: int | None, caption: str) -> str:
+    """The caption under its figure's number. The sheet prints "Figure 2:"; a caption that is a sentence about its own
+    figure ("Figure 2 shows ...") opens with that label already, so its own words are the label."""
+    own = _OWN_LABEL_RE.match(caption)
+    if own and int(own.group("n")) == number:
+        return r"\postercaptiontext{\textbf{Figure~" + str(number) + "}" + _inline_latex(caption[own.end():]) + "}"
+    return r"\postercaption{" + str(number) + "}{" + _inline_latex(caption) + "}"
 
 
 def _lines(chars: int, width_pt: float, size_pt: float) -> int:
@@ -908,7 +930,7 @@ class _Layout:
                 r"{\centering\includegraphics[width=" + f"{self.widths[i]:g}"
                 + r"\linewidth,height=0.4\textheight,keepaspectratio]{" + path + r"}\par}"
                 + r"\vspace{0.35em}" + "\n"
-                + r"\postercaption{" + str(number) + "}{" + _inline_latex(block.caption) + r"}\vspace{0.9em}"
+                + _caption_latex(number, block.caption) + r"\vspace{0.9em}"
             )
         return _escape_latex_text_specials(block.text) + r"\par\vspace{0.7em}"
 
@@ -1123,6 +1145,7 @@ class PosterGenerator:
         prompt = string.Template(PROMPT_PATH.read_text(encoding="utf-8")).safe_substitute(
             paper_md=ctx.paper,
             claims_rule=ctx.claims_rule,
+            question=asked(art.raw_state),
             claims=ctx.claims,
             figure_list="\n".join(
                 f"- figures/{name}" + (f": {captions[name]}" if captions.get(name) else "")
@@ -1150,7 +1173,7 @@ class PosterGenerator:
                 ) or "(none)",
                 source_list="\n".join(_band_entry(src, label) for label, src in sources.items()) or "(none)",
                 feedback=str(feedback).strip(), targets=targets,
-                claims_rule=ctx.claims_rule, claims=ctx.claims,
+                claims_rule=ctx.claims_rule, claims=ctx.claims, question=asked(art.raw_state),
             )
         elif feedback:
             prompt = prompt.rstrip() + "\n\n" + feedback.strip() + "\n"
@@ -1201,7 +1224,7 @@ class PosterGenerator:
         blocks = _take_out_unchecked_blocks(blocks, art, raw_paper)
         blocks = [replace(b, number=b.number or numbers.get(b.file, 0)) if b.kind == "figure" else b for b in blocks]
         cited = _cited_labels(blocks, set(sources))
-        blocks = [_with_citations(b, set(cited)) for b in blocks]
+        blocks = [_with_citations(b, set(cited), set(sources)) for b in blocks]
         if cited:
             band_heading, entries = "References", [_band_entry(sources[label], label) for label in cited]
         elif paper_refs:

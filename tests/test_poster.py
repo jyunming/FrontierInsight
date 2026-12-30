@@ -37,7 +37,9 @@ from core.engine import QuestArtifacts
 from core.provider import ResolvedEndpoint
 from generation import _cjk
 from generation import poster as poster_mod
+from generation._unicode_fonts import Font, FontPlan
 from generation.poster import PosterGenerator, _Block, _Layout, _SHEETS
+from generation.slides import _paper_caption
 from tests.paper_fakes import fake_poster_run
 
 A1 = _SHEETS["a1_portrait"]
@@ -348,7 +350,7 @@ async def test_the_band_lists_only_cited_sources_in_order_without_urls(
 ) -> None:
     _no_engine(monkeypatch)
     reply = _reply()
-    reply["blocks"][1]["text"] = "We study scaling [2, 9] and more [1]."
+    reply["blocks"][1]["text"] = "We study scaling [2, W9] and more [1], over loads of [0, 40] kN and $x\\in[0,90]$ m, up to [9]."
     result, _art = await _generate(tmp_path, monkeypatch, reply, refs=REFS, further=FURTHER)
     tex = result["poster_tex"].read_text(encoding="utf-8")
     band = tex.split(r"{\bfseries References}", 1)[1].split(r"\end{multicols}", 1)[0]
@@ -358,7 +360,7 @@ async def test_the_band_lists_only_cited_sources_in_order_without_urls(
     assert band.index("[1]") < band.index("[2]") < band.index("[W1]")
     assert "Uncited work" not in tex
     assert "https://" not in band and "www." not in band
-    assert "We study scaling [2] and more [1]." in tex
+    assert r"We study scaling [2] and more [1], over loads of [0, 40] kN and $x\in[0,90]$ m, up to." in tex
 
 
 @pytest.mark.asyncio
@@ -377,7 +379,51 @@ def test_citation_ranges_and_the_eight_source_cap() -> None:
     blocks = [_Block("text", text="a [1–3] b [4; W2] c [5,6,7,8,9,10]")]
     known = {str(n) for n in range(1, 11)} | {"W2"}
     assert poster_mod._cited_labels(blocks, known) == ["1", "2", "3", "4", "5", "6", "7", "W2"]
-    assert poster_mod._keep_citations("x [2, 9]. y [11].", {"2"}) == "x [2]. y."
+    assert poster_mod._keep_citations("x [2, 9]. y [11].", {"2"}, known) == "x [2]. y."
+
+
+def test_a_range_in_brackets_is_text_and_a_citation_is_a_citation() -> None:
+    """``$x\\in[0,90]$`` lost its interval: every bracket of numbers was taken for a citation of sources nobody has."""
+    sources = {"1", "2", "3", "W2"}
+    text = r"Runs over $x\in[0,90]$ and $y \in [1, 2]$ s; loads of [0, 40] kN and [5–300] mm hold [1, 3], not [W2, W9] or [7]."
+    block = _Block("text", text=text)
+    assert poster_mod._cited_labels([block], sources) == ["1", "3", "W2"]
+    kept = poster_mod._with_citations(block, {"1", "3"}, sources).text
+    assert kept == r"Runs over $x\in[0,90]$ and $y \in [1, 2]$ s; loads of [0, 40] kN and [5–300] mm hold [1, 3], not or."
+    # a bracket that loses no source is not rewritten either
+    assert poster_mod._keep_citations("held at [2–3] mm, seen in [1–3]", {"2", "3"}, sources) == "held at [2–3] mm, seen in [2, 3]"
+    # and the rest of the text is not touched
+    assert poster_mod._keep_citations("1 + h + ... at .5 m", set(), sources) == "1 + h + ... at .5 m"
+
+
+def test_a_paper_caption_with_a_bracket_is_the_figure_s_caption() -> None:
+    """A caption with an interval or a citation was not read, so the poster showed the file's name in its place."""
+    paper = "![**Figure 1.** Load over [0, 40] s, as in [3].](figures/load.png)\n\n![Drift.](figures/drift.png)\n"
+    assert poster_mod._paper_captions(paper) == {"load.png": "Load over [0, 40] s, as in [3].", "drift.png": "Drift."}
+    assert _paper_caption(paper, "load.png") == "Load over [0, 40] s, as in [3]."  # the slides read it the same way
+
+
+def test_a_caption_that_names_its_own_figure_is_not_labelled_twice() -> None:
+    latex = poster_mod._caption_latex
+    assert latex(2, "Figure 2 shows the drift.") == r"\postercaptiontext{\textbf{Figure~2} shows the drift.}"
+    assert latex(2, "**Fig. 2** (left) shows it.") == r"\postercaptiontext{\textbf{Figure~2} (left) shows it.}"
+    assert latex(2, "Drift over time.") == r"\postercaption{2}{Drift over time.}"
+    assert latex(2, "Figure 3 shows the same.") == r"\postercaption{2}{Figure 3 shows the same.}"  # another figure
+    assert latex(2, "Figures 2 and 3 differ.") == r"\postercaption{2}{Figures 2 and 3 differ.}"
+    blocks = poster_mod._blocks_from_reply(
+        {"blocks": [{"type": "figure", "file": "a.png", "caption": "Figure 4. Drift over time."}]}, {"a.png"})
+    assert blocks[0].caption == "Drift over time."  # the sheet numbers its figures
+
+
+def test_an_arrow_or_another_sign_never_vanishes_from_the_poster() -> None:
+    """Every arrow, mark and symbol was taken out with the emoji: "load 20 → 40 kN" read "load 20  40 kN"."""
+    source = poster_mod._latex_safe_source("20 → 40, A ⇒ B, ✓, ✗, ↻, 🙂 end")  # pdflatex
+    assert r"20 \ensuremath{\rightarrow} 40, A \ensuremath{\Rightarrow} B, \ensuremath{\checkmark}, ✗, ↻,  end" == source.text
+    assert set(source.not_set) == {"✗", "↻"}  # no form for them under pdflatex: the poster shows a marker and says so
+    fonts = FontPlan(text=(Font("Text", Path("t.otf"), frozenset(range(0x250))),),
+                     fallbacks=(Font("Signs", Path("s.ttf"), frozenset({0x2717})),))
+    source = poster_mod._latex_safe_source("20 → 40, ✗, ↻", fonts=fonts)
+    assert r"\ensuremath{\rightarrow}" in source.text and "{✗}" in source.text and source.not_set == ["↻"]
 
 
 def test_band_entries_name_authors_and_never_print_a_url() -> None:
@@ -434,7 +480,24 @@ def test_figures_the_model_left_out_go_before_the_closing_heading() -> None:
     blocks = [_Block("heading", text="A"), _Block("text", text="a"), _Block("heading", text="End"), _Block("text", text="e")]
     out = poster_mod._with_every_figure(blocks, ["x.png"], {"x.png": "X"})
     assert [b.kind for b in out] == ["heading", "text", "figure", "heading", "text"]
-    assert out[2].caption == "X" and not out[2].added  # the model chose none, so this one is not the first to go
+    assert out[2].caption == "X" and out[2].added
+
+
+def test_figures_fi_adds_to_a_poster_with_none_give_way_before_its_text() -> None:
+    """A writer who chose no figure had every figure put in as fixed, and its lists and sentences cut to make room."""
+    blocks = [
+        _Block("heading", text="Background"), _Block("text", text=_sentences(5)),
+        _Block("heading", text="Findings"), _Block("bullets", items=[f"Item {k} with a few words" for k in range(4)]),
+        _Block("heading", text="What it means"), _Block("text", text=_sentences(5)),
+    ]
+    names = ["a.png", "b.png", "c.png", "d.png"]
+    out = poster_mod._with_every_figure(blocks, names, {})
+    assert [b.file for b in out if b.kind == "figure"] == names
+    layout = _Layout(A1, [dataclasses.replace(b) for b in out], {n: 0.6 for n in names}, {})
+    layout.plan(35 * PT_PER_CM)
+    kept = [b.file for b in layout.blocks if b.kind == "figure"]
+    assert 0 < len(kept) < 4 and kept == names[:len(kept)]
+    assert layout.trimmed == 0 and [b for b in layout.blocks if b.kind != "figure"] == blocks
 
 
 def test_a_figure_fi_added_gives_way_before_any_text_and_its_heading_with_the_last_one() -> None:

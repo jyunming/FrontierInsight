@@ -206,9 +206,15 @@ def modes(data: dict[str, Any]) -> tuple[bool, bool] | None:
     return method != "simulate", method == "review_literature"
 
 
-def _source_form(src: dict[str, Any], who: str) -> list[str]:
-    """What is missing or of the wrong type in one source (``who``: how the sentences name it)."""
+def _source_form(src: dict[str, Any], who: str, *, record: bool = False) -> list[str]:
+    """What is missing or of the wrong type in one source (``who``: how the sentences name it). ``record``: it may come
+    with no ``file`` when it says who wrote it and when (:func:`record_sources`)."""
     out = [f"{who} has no `{k}`" for k in ("title", "file") if not _text(src.get(k))]
+    if record and out == [f"{who} has no `file`"]:
+        missing = [f"`{k}`" for k in ("authors", "year") if not src.get(k)]
+        out = [f"{who} has no `file`; a work FI is to cite without its text also needs {', '.join(missing)}"] if missing else []
+        if not missing and src.get("doi") and not _identified(src):
+            out = [f"the `doi` of {who} is not a DOI or an arXiv id, so FI cannot look the work up (leave it out when it has none)"]
     if "doi" in src and not isinstance(src["doi"], str):
         out.append(f"the `doi` of {who} is not text")
     if "authors" in src and not (isinstance(src["authors"], list) and all(_text(a) for a in src["authors"])):
@@ -216,6 +222,21 @@ def _source_form(src: dict[str, Any], who: str) -> list[str]:
     if "year" in src and not re.fullmatch(r"\d{4}", str(src["year"]).strip()):
         out.append(f"the `year` of {who} is not a year")
     return out
+
+
+def _identified(src: dict[str, Any]) -> bool:
+    """Whether the source's ``doi`` is an identifier a library record can be looked up by."""
+    from .named_works import _identifier
+
+    return bool(_identifier(_cited_as(src)))
+
+
+def record_sources(data: dict[str, Any]) -> list[dict[str, Any]]:
+    """The works the commission gives with no ``file``, as the References print them: ``title``, ``authors``, ``year`` and,
+    when it has one, ``doi`` or ``arxiv_id``. The paper may cite one for who introduced or studied what its title names,
+    and when."""
+    return [{"title": str(src["title"]).strip(), **_cited_as(src)} for src in data.get("sources") or []
+            if isinstance(src, dict) and not _text(src.get("file")) and not _source_form(src, "", record=True)]
 
 
 def sources_of(data: dict[str, Any]) -> dict[str, dict[str, Any]]:
@@ -296,7 +317,7 @@ def form_problems(data: dict[str, Any]) -> list[str]:
         out.append("`sources` is not a list (each with a `title` and a `file`; leave it out when there are none)")
         others = None
     for i, src in enumerate(others or []):
-        out += (_source_form(src, f"source {i + 1}") if isinstance(src, dict)
+        out += (_source_form(src, f"source {i + 1}", record=True) if isinstance(src, dict)
                 else [f"source {i + 1} is not a set of named keys"])
     ordered_items = data.get(ORDERED_KEY)
     if ordered_items is not None and not isinstance(ordered_items, list):
@@ -733,9 +754,13 @@ def too_long_problem(fit: dict[str, Any] | None, said: str) -> str:
         # One budget, the one the stop's own sentence names, with what FI takes off it said: its margin on its timing and
         # the time kept for its check at finer settings (core/run_checks.py ``_what_fits``).
         kept = float(fit.get("kept_s") or 0.0)
-        said = (f"FI measured {'at least ' if fit.get('at_least') else 'about '}{float(fit['seconds_per_setting']):g} s "
-                f"for each of the study's {int(fit['settings']):,} settings, and only "
-                f"{int(fit.get('settings_that_fit') or 0):,} of them fit the "
+        about = "at least " if fit.get("at_least") else "about "
+        said = ((f"the longest of the study's {int(fit['settings']):,} settings alone takes {about}"
+                 f"{plain_duration(float(fit['one_setting_s']))} of the run, as FI measured it, too long for the "
+                 if fit.get("one_setting_s") else
+                 f"FI measured {about}{float(fit['seconds_per_setting']):g} s "
+                 f"for each of the study's {int(fit['settings']):,} settings, and only "
+                 f"{int(fit.get('settings_that_fit') or 0):,} of them fit the ") +
                 f"{plain_duration(float(fit.get('limit_s') or 0))} allowed, with FI's margin of "
                 f"{float(fit.get('margin') or SAFETY):g} times its timing"
                 + (f" and {plain_duration(kept)} of it kept for FI's check of the best design at finer settings"
@@ -841,7 +866,10 @@ no_known_values: false
 # Other papers the study should read and may cite, with no value to check against: FI searches for none itself.
 # One block per paper (remove the leading "# "); doi, authors and year as above:
 # - title: ""
-#   file: ""          # its full text (.pdf, .md or .txt), relative to this file
+#   file: ""          # its full text (.pdf, .md or .txt), relative to this file; leave it out for a work you have no
+#                     # text of (authors and year are then needed; FI looks it up, and leaves out one that no library
+#                     # has a record of): the paper may name it for who introduced or studied what its title names,
+#                     # never for a result, a number or a formula
 sources: []
 
 # What counts as the question answered yes, and how each is checked.

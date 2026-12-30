@@ -1,0 +1,3 @@
+- The sentences below carry no citation marker. A line names a source the sentence may rest on (`may rest on [N]`) and, where there is one, the sentence of the paper before it. `supported: true` needs a passage that states what the sentence says. A conclusion the paper draws itself, or a statement that the sources leave something out, is not supported by a passage on its topic.
+- A line may end with the statement an earlier reading `doubted`, and why. Judge that statement: a passage that shows only the rest of the sentence makes it `supported: false`.
+- A sentence that only tells what this paper's own study used, ran or found, so that no source could state it: `supported: false`, and `why` is the two words `own study`.

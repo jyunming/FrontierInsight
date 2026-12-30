@@ -1805,6 +1805,12 @@ def evidence_gaps(quest_root: Path, protocol: dict[str, Any] | None) -> dict[str
             "the best design was not checked at finer numerical settings (needs/OPTIMUM_CHECK.json is missing): an "
             "improvement that is only a numerical error cannot be ruled out")
         return out
+    from . import better_cases as _better
+
+    if _better.missed(quest_root):
+        out["independently_validated"].append(
+            "the search did not find a better design at a setting where one is known, so finding nothing better elsewhere does "
+            "not show that nothing better exists")
     checks = record.get("checks") or {}
     verdict = str(record.get("verdict") or "")
     if record.get("ledger_sha256") and record["ledger_sha256"] != _sha(ledger_bytes):

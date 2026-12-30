@@ -62,8 +62,8 @@ _DEFAULT_REPO_ROOT = Path(__file__).resolve().parent.parent
 #   and the ``\(...\)`` one silently changed what papers said — LaTeX got
 #   ``(R\_0\leq1)`` in text mode and stopped with "Missing $ inserted", while
 #   the HTML writer, which cannot emit raw TeX, DELETED the commands and
-#   printed "zero when (R_0)" with the relation gone, and table headers as
-#   "(R_0) (N) () () ()". Both spellings now parse as math on both paths.
+#   printed "zero when (T_0)" with the relation gone, and table headers as
+#   "(T_0) (N) () () ()". Both spellings now parse as math on both paths.
 MARKDOWN_READER = (
     "markdown"
     "+lists_without_preceding_blankline"

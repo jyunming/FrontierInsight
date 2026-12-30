@@ -84,6 +84,12 @@ def paper_and_claims(paper_md: str, quest_root: Path | str | None, paper_file: P
     return PaperContext(paper_md, "", "", 0, state)
 
 
+def asked(state: dict) -> str:
+    """The commission in its own words (the ``topic`` the study was started with), so that the headline can answer it; for
+    a study whose state holds none, where to find the question."""
+    return str(state.get("topic") or "").strip() or "(not recorded: take the question from the paper's introduction)"
+
+
 def note_prompt_fit(prompt: str, kind: str, quest_root: Path | str | None, ctx: PaperContext) -> dict:
     """Record the prompt's size and the ledger it used in ``.fi/prompt_fit.json`` (and a stale ledger in ``run.log``).
     No cap applies to these prompts, so nothing is said about a cut."""

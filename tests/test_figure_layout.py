@@ -233,10 +233,11 @@ def test_geometry_findings_check_the_figures_own_legend_box():
     axes = [{"place": [0.1, 0.3, 0.8, 0.6]}]
     inside = {"axes": axes, "legend_box": {"x0": 0.1, "y0": 0.02, "x1": 0.9, "y1": 0.15}}
     over = {"axes": axes, "legend_box": {"x0": 0.1, "y0": 0.4, "x1": 0.9, "y1": 0.5}}
-    off = {"axes": axes, "legend_box": {"x0": 0.1, "y0": -0.2, "x1": 0.9, "y1": 0.1}}
+    beside = {"axes": axes, "legend_box": {"x0": 0.1, "y0": -0.2, "x1": 0.9, "y1": 0.1}}
     assert figure_facts.geometry_findings(inside) == []
     assert any("covers part of" in s for s in figure_facts.geometry_findings(over))
-    assert any("reaches outside" in s for s in figure_facts.geometry_findings(off))
+    # beyond the canvas: the saved file keeps it when it is cropped to what is drawn, which the box does not tell
+    assert figure_facts.geometry_findings(beside) == []
 
 
 def test_a_crowded_single_panel_legend_keeps_series_and_reference_lines_that_share_a_label():

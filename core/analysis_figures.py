@@ -1054,7 +1054,9 @@ def reported_design(check):
 
 def _read_record(root: str) -> dict[str, Any]:
     """FI's record of the search: the best-design file (``{}`` when missing), the ledger's head line (the objective, with its
-    direction) and the evaluations, kept light (the design of a row is kept for the scan only; a real ledger is large)."""
+    direction) and the evaluations that gave an objective, kept light (the design of a row is kept for the scan only; a real
+    ledger is large). ``search_settings``: the numerical settings a search call runs at (the head's). ``evaluated``: of each alternative, how many evaluations it had, failed ones too, and the number of the
+    last; ``k``: which of its alternative's evaluations a row is."""
     best_path = os.path.join(root, os.environ.get("FI_BEST_DESIGN") or BEST_FILE)
     ledger_path = os.path.join(root, os.environ.get("FI_OPTIMISATION") or LEDGER_FILE)
     try:
@@ -1065,6 +1067,7 @@ def _read_record(root: str) -> dict[str, Any]:
     head: dict[str, Any] = {}
     rows: list[dict[str, Any]] = []
     scan: list[dict[str, Any]] = []
+    evaluated: dict[str, dict[str, Any]] = {}
     try:
         with open(ledger_path, encoding="utf-8") as handle:
             for line in handle:
@@ -1077,11 +1080,14 @@ def _read_record(root: str) -> dict[str, Any]:
                 if row.get("event") == "search":
                     head = row
                     continue
-                if row.get("event", "evaluation") != "evaluation" or row.get("status", "ok") != "ok" or not _number(row.get("objective")):
+                if row.get("event", "evaluation") != "evaluation" or row.get("stage") == "reference":
+                    continue  # (reference: a design the plan names, evaluated beside the search, not part of its progress)
+                key = level_key(row.get("level"))
+                count = evaluated.get(key, {}).get("count", 0) + 1
+                evaluated[key] = {"count": count, "last": row.get("n")}
+                if row.get("status", "ok") != "ok" or not _number(row.get("objective")):
                     continue
-                if row.get("stage") == "reference":
-                    continue  # a design the plan names, evaluated beside the search: not part of its progress
-                light = {"n": row.get("n"), "objective": row["objective"], "start": row.get("start"), "stage": row.get("stage"),
+                light = {"n": row.get("n"), "k": count, "objective": row["objective"], "start": row.get("start"), "stage": row.get("stage"),
                          "feasible": bool(row.get("feasible", True)), "level": row.get("level")}
                 rows.append(light)
                 if row.get("stage") == "scan":
@@ -1092,13 +1098,15 @@ def _read_record(root: str) -> dict[str, Any]:
     objective = record.get("objective") if isinstance(record.get("objective"), dict) else {}
     if not objective.get("direction") and isinstance(head.get("objective"), dict):
         objective = head["objective"]
-    return {"record": record, "rows": rows, "scan": scan, "objective": objective}
+    settings = head.get("search_settings") if isinstance(head.get("search_settings"), dict) else {}
+    return {"record": record, "rows": rows, "scan": scan, "objective": objective, "evaluated": evaluated, "search_settings": settings}
 
 
-def _best_so_far(rows: list[dict[str, Any]], sign: float) -> list[tuple[float, float]]:
+def _best_so_far(rows: list[dict[str, Any]], sign: float, end: Any = None) -> list[tuple[float, float]]:
     """The best objective so far over ``rows`` by the rule FI's own search picks its best by (``optimise_search``: a row that
     succeeded and is feasible, the better objective, the earlier row on a tie): the points where it changed, and the last row
-    so the line runs to the end. ``sign`` is 1 to minimise, -1 to maximise."""
+    so the line runs to the end (``end``: the number of the last evaluation when that one gave no objective). ``sign`` is 1 to
+    minimise, -1 to maximise."""
     pts: list[tuple[float, float]] = []
     last = None
     for i, row in enumerate(sorted(rows, key=lambda r: (r["n"] if _number(r.get("n")) else math.inf))):
@@ -1106,6 +1114,8 @@ def _best_so_far(rows: list[dict[str, Any]], sign: float) -> list[tuple[float, f
         last = x
         if row["feasible"] and (not pts or sign * row["objective"] < sign * pts[-1][1]):
             pts.append((x, float(row["objective"])))
+    if last is not None and _number(end):
+        last = max(last, float(end))
     if pts and last is not None and last != pts[-1][0]:
         pts.append((last, pts[-1][1]))
     return pts
@@ -1135,12 +1145,16 @@ def _alternatives(data: dict[str, Any], sign: float) -> list[dict[str, Any]]:
         best = record["best"] if isinstance(record.get("best"), dict) else {}
         recorded[""] = best.get("objective") if _number(best.get("objective")) else None
     out = []
+    evaluated = data.get("evaluated") or {}
     for key, rows in order.items():
+        end = (evaluated.get(key) or {}).get("last")
+        if len(evaluated) > 1:  # each alternative is a search of its own: its evaluations are counted from its first
+            rows, end = [dict(row, n=row["k"]) for row in rows], evaluated[key]["count"]
         starts: dict[Any, list[dict[str, Any]]] = {}
         for row in rows:
             if row.get("start") is not None and row.get("stage") not in ("baseline", "scan"):
                 starts.setdefault(row["start"], []).append(row)
-        out.append({"key": key, "label": level_says(levels[key]) or "search", "line": _best_so_far(rows, sign),
+        out.append({"key": key, "level": levels[key], "label": level_says(levels[key]) or "search", "line": _best_so_far(rows, sign, end),
                     "starts": [_best_so_far(v, sign) for _, v in sorted(starts.items(), key=lambda kv: str(kv[0]))],
                     "recorded": recorded.get(key, "unknown"), "same_as": same.get(key)})
     return out
@@ -1156,51 +1170,175 @@ def _disagrees(alternative: dict[str, Any]) -> bool:
     return not line or not math.isclose(line[-1][1], recorded, rel_tol=1e-9, abs_tol=1e-12)
 
 
-def _progress_figure(data: dict[str, Any], out_dir: str) -> dict[str, Any]:
-    fid, file = "search_progress", PROGRESS_FILE
-    _remove(out_dir, file)
+#: The most lines one panel of the progress figure holds, and the most panels.
+PROGRESS_LINES, PROGRESS_PANELS = 8, 12
+
+
+def _setting_of(level: Any, name: str) -> str:
+    return "%s = %s" % (name, level[name]) if isinstance(level, dict) and name in level else ""
+
+
+def _progress_split(levels: list[Any]) -> tuple[list[str], list[str], list[str]] | None:
+    """``(the settings each panel stands at, the settings its lines are told apart by, the settings all alternatives share)``
+    for the compared alternatives ``levels``: the fewest panels with at most ``PROGRESS_LINES`` lines each. ``None`` when no
+    choice of settings gives at most ``PROGRESS_PANELS`` panels."""
+    import itertools
+
+    names = _distinct(k for level in levels for k in (level or {}))
+    differ = [k for k in names if len({_setting_of(level, k) for level in levels}) > 1]
+    best = None
+    for size in range(min(len(differ), 5) + 1):
+        for panels in itertools.combinations(differ, size):
+            count: dict[tuple[str, ...], int] = {}
+            for level in levels:
+                at = tuple(_setting_of(level, k) for k in panels)
+                count[at] = count.get(at, 0) + 1
+            if max(count.values()) <= PROGRESS_LINES and len(count) <= PROGRESS_PANELS and (best is None or len(count) < best[0]):
+                best = (len(count), panels)
+    if best is None:
+        return None
+    return list(best[1]), [k for k in differ if k not in best[1]], [k for k in names if k not in differ]
+
+
+def _settings_unlike_check(data: dict[str, Any]) -> dict[str, Any]:
+    """The numerical settings a search call runs at (the ledger head's) that are not those the best design was checked at
+    (``check_settings`` of the best-design file: a list of values for each setting). ``{}`` when either is not recorded."""
+    search = data.get("search_settings") if isinstance(data.get("search_settings"), dict) else {}
+    check = (data.get("record") or {}).get("check_settings")
+    check = check if isinstance(check, dict) else {}
+    return {name: value for name, value in search.items()
+            if name in check and (check[name] if isinstance(check[name], list) else [check[name]]) != [value]}
+
+
+def progress_spec(data: dict[str, Any], words: tuple[str, str] | None = None) -> tuple[dict[str, Any], str, str]:
+    """``(what to draw of the search's progress, "ok", "")``, or ``({}, status, why)``: the best objective so far of each
+    compared alternative against the evaluations of its own search, never one line over several alternatives (its steps would be
+    a change of the alternative, not progress). ``words``: the objective's label and unit in the plan's words."""
     objective = data["objective"]
     direction = objective.get("direction")
     if not data["rows"]:
-        return _outcome(fid, file, "skipped", "The search's record holds no evaluation, so the search's progress is not drawn.")
+        return {}, "skipped", ("%s, so the search's progress is not drawn." % (
+            "No evaluation of the search gave a result" if data["evaluated"] else "The search's record holds no evaluation"))
     if direction not in ("minimise", "maximise"):
-        return _outcome(fid, file, "skipped", "The search's record does not say whether the objective is made higher or lower, so "
-                        "the best design so far is not drawn.")
-    sign = 1.0 if direction == "minimise" else -1.0
-    alternatives = _alternatives(data, sign)
+        return {}, "skipped", ("The search's record does not say whether the objective is made higher or lower, so "
+                               "the best design so far is not drawn.")
+    alternatives = _alternatives(data, 1.0 if direction == "minimise" else -1.0)
     for a in alternatives:
         if a["same_as"]:
             a["line"], a["starts"] = [], []  # an alternative that was not searched has probe rows only: not drawn
     drawn = [a for a in alternatives if a["line"]]
     wrong = [a["label"] for a in alternatives if not a["same_as"] and _disagrees(a)]
     if wrong:
-        return _outcome(fid, file, "fi_fault", "FI's drawing of the search does not end at the best FI recorded for: %s." % "; ".join(wrong))
+        return {}, "fi_fault", "FI's drawing of the search does not end at the best FI recorded for: %s." % "; ".join(wrong)
     if not drawn:
-        return _outcome(fid, file, "skipped", "No design met every limit, so there is no best design so far to draw.")
-    plt, fig, (ax,) = _new_figure(1)
+        return {}, "skipped", "No design met every limit, so there is no best design so far to draw."
+    if all(data["evaluated"][a["key"]]["count"] == 1 for a in drawn):
+        return {}, "skipped", "Each search evaluated one design only, so there is no progress to draw."
+    split = _progress_split([a["level"] for a in drawn])
+    if split is None:
+        return {}, "skipped", ("The search compared %d alternatives, more than one figure can show, so its progress is not drawn." % len(drawn))
+    by_panel, by_line, shared = split
+    panels: dict[str, list[dict[str, Any]]] = {}
+    for a in drawn:
+        title = ", ".join(s for s in (_setting_of(a["level"], k) for k in by_panel) if s)
+        label = ", ".join(s for s in (_setting_of(a["level"], k) for k in by_line) if s)
+        starts = [s for s in a["starts"] if s] if len(drawn) == 1 else []
+        panels.setdefault(title, []).append({"label": label or ("best so far" if len(drawn) == 1 else a["label"] if by_line else ""),
+                                             "line": a["line"], "starts": starts if len(starts) > 1 else []})
+    label, unit = words or ("", "")
+    label = label or str(objective.get("quantity") or "objective")
+    unit = unit or ("" if words else str(objective.get("unit") or ""))
+    notes = []
+    if len(data["evaluated"]) > 1:
+        notes.append("Each alternative was searched on its own, so its evaluations are counted from its first.")
+    if len(drawn) > 1 and shared:
+        notes.append("All are at %s." % ", ".join(_setting_of(drawn[0]["level"], k) for k in shared))
+    if any(line["starts"] for lines in panels.values() for line in lines):
+        notes.append("A thin line is the best so far of one starting point.")
+    none = [a["label"] for a in alternatives if not a["line"] and not a["same_as"]]
+    if none:
+        notes.append("No design met every limit for: %s." % "; ".join(none))
+    failed = [level_says(json.loads(key)) for key in data["evaluated"] if key and key not in {a["key"] for a in alternatives}]
+    if failed:  # every evaluation failed: whether a design meets the limits is not known
+        notes.append("No evaluation gave a result for: %s." % "; ".join(failed))
+    notes += ["%s was not searched on its own (it gave the objective and limits of %s at the designs tried at both), so it is not drawn."
+              % (a["label"], a["same_as"]) for a in alternatives if a["same_as"]]
+    ylabel = "%s, best so far%s" % (label, " (%s)" % unit if unit and not label.endswith(")") else "")
+    unlike = _settings_unlike_check(data)
+    if unlike:  # the plan's label may name another sample or accuracy than a search call uses: the axis says whose values these are
+        ylabel += ", at the search's settings"
+        notes.append("The values are the search's own, measured at %s; the values FI checked at other settings are in the results tables."
+                     % ", ".join("%s = %s" % item for item in unlike.items()))
+    return {"xlabel": "evaluation number" if len(data["evaluated"]) == 1 else "evaluation number of the alternative's search",
+            "ylabel": ylabel,
+            "panels": [{"title": title, "lines": lines} for title, lines in panels.items()], "note": " ".join(notes)}, "ok", ""
+
+
+def draw_progress(spec: dict[str, Any], path: str) -> None:
+    """Draw and save the figure of :func:`progress_spec`. A label has the same look in every panel."""
+    import textwrap
+
+    from matplotlib.ticker import MaxNLocator
+
+    plt = _pyplot()
+    panels = spec["panels"]
+    wide = 2 if len(panels) == 4 else min(len(panels), 3)
+    high = -(-len(panels) // wide)
+    size = None if len(panels) == 1 else (1.5 + 3.2 * wide, 2.9 * high + 1.6)
+    fig, axes = plt.subplots(high, wide, figsize=size, squeeze=False, layout="constrained")
     try:
-        for a in drawn:
-            line, = ax.step([p[0] for p in a["line"]], [p[1] for p in a["line"]], where="post",
-                            label=a["label"] if a["label"] != "search" else "best so far")
-            for one in a["starts"]:
-                if one:
-                    ax.step([p[0] for p in one], [p[1] for p in one], where="post", color=line.get_color(), alpha=0.35, linewidth=0.8)
-        unit = objective.get("unit")
-        ax.set_xlabel("evaluation number")
-        ax.set_ylabel("best %s so far%s" % (objective.get("quantity") or "objective", " (%s)" % unit if unit else ""))
-        if len(drawn) <= 6:
-            ax.legend()
-        os.makedirs(out_dir, exist_ok=True)
-        fig.savefig(os.path.join(out_dir, file))
-        out = _outcome(fid, file, "ok")
-        none = [a["label"] for a in alternatives if not a["line"] and not a["same_as"]]
-        same = ["%s was not searched on its own (it gave the objective and limits of %s at the designs tried at both), so it is not drawn" % (a["label"], a["same_as"]) for a in alternatives if a["same_as"]]
-        notes = (["No design met every limit for: %s." % "; ".join(none)] if none else []) + [s + "." for s in same]
-        if notes:
-            out["note"] = " ".join(notes)
-        return out
+        looks = list(plt.rcParams["axes.prop_cycle"])
+        labels = _distinct(line["label"] for panel in panels for line in panel["lines"])
+        shared = len(labels) <= PROGRESS_LINES  # one legend for the figure, outside the axes: inside them it covers lines
+        handles = {}
+        flat = list(axes.flat)
+        for ax, panel in zip(flat, panels):
+            for k, one in enumerate(panel["lines"]):
+                look = looks[(labels.index(one["label"]) if shared else k) % len(looks)]
+                xs, ys = [p[0] for p in one["line"]], [p[1] for p in one["line"]]
+                handles[one["label"]], = ax.step(xs, ys, where="post", label=textwrap.fill(one["label"], 36) or None,
+                                                 marker="o" if len(xs) == 1 else None, **look)  # one evaluation is a point
+                for start in one["starts"]:
+                    ax.step([p[0] for p in start], [p[1] for p in start], where="post", alpha=0.45, linewidth=0.9, **look)
+            if panel["title"]:
+                ax.set_title(textwrap.fill(panel["title"], 30), fontsize=plt.rcParams["axes.labelsize"])
+            ax.xaxis.set_major_locator(MaxNLocator(nbins=5, integer=True))
+            low, top = ax.get_ylim()
+            if top - low <= 1e-6 * max(abs(low), abs(top)):  # a best that never moved: its rounding is not a change
+                room = 0.05 * max(abs(low), abs(top)) or 1.0
+                ax.set_ylim((low + top) / 2.0 - room, (low + top) / 2.0 + room)
+            if not shared and any(one["label"] for one in panel["lines"]):
+                ax.legend()
+        for ax in flat[len(panels):]:
+            ax.set_visible(False)
+        if len(panels) == 1:
+            flat[0].set_xlabel(spec["xlabel"])
+            flat[0].set_ylabel(textwrap.fill(spec["ylabel"], 32))
+        else:
+            fig.supxlabel(spec["xlabel"], fontsize=plt.rcParams["axes.labelsize"])
+            fig.supylabel(textwrap.fill(spec["ylabel"], 26 * high), fontsize=plt.rcParams["axes.labelsize"])
+        if shared and any(labels):
+            # (one panel: below it, where the axis label, which is taller than the panel, does not meet the legend)
+            fig.legend([handles[x] for x in labels], [textwrap.fill(x, 36) for x in labels],
+                       loc="outside upper center" if len(panels) > 1 else "outside lower center",
+                       ncols=min(len(labels), 2 if wide == 2 else 3), frameon=False)
+        fig.savefig(path)
     finally:
         plt.close(fig)
+
+
+def _progress_figure(data: dict[str, Any], out_dir: str) -> dict[str, Any]:
+    fid, file = "search_progress", PROGRESS_FILE
+    _remove(out_dir, file)
+    spec, status, why = progress_spec(data)
+    if not spec:
+        return _outcome(fid, file, status, why)
+    os.makedirs(out_dir, exist_ok=True)
+    draw_progress(spec, os.path.join(out_dir, file))
+    out = _outcome(fid, file, "ok")
+    if spec["note"]:
+        out["note"] = spec["note"]
+    return out
 
 
 def best_sentence(record: dict[str, Any]) -> str:

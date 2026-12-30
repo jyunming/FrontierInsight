@@ -496,7 +496,7 @@ def _title_words(title: str) -> list[str]:
 
 def _content_stems(title: str) -> set[str]:
     """The first six letters of each word of a title that names its subject, so
-    "epidemic" and "epidemics" are one word and "Mikroskope" and "Mikroskops" are
+    "bridge" and "bridges" are one word and "Mikroskope" and "Mikroskops" are
     one word. Words of three letters or fewer are left out: in the languages a
     title comes in they are the articles, conjunctions and prepositions ("der",
     "und", "les"), which the English stop list cannot name."""
@@ -2011,8 +2011,8 @@ def _playwright_fetch_html(url: str, *, timeout_s: float, allow=None) -> str | N
 
 
 # The article body, and the wrappers that are not article prose: the
-# journal/issue front matter (which flattens to id soup — "3459 idm
-# Infectious Disease Modelling … PMC6002090 29928733") and the back matter
+# journal/issue front matter (which flattens to id soup — "0000 jem
+# Journal of Example Models … PMC0000000 00000000") and the back matter
 # (reference list, funding, competing interests).
 _JATS_BODY_RE = re.compile(r"(?is)<body\b[^>]*>(.*?)</body>")
 _JATS_DROP_RE = re.compile(r"(?is)<(front|back|ref-list)\b.*?</\1>")
@@ -2218,7 +2218,7 @@ def _pmc_fulltext(pmcid: str, *, timeout_s: float, cap: int) -> str | None:
     returns passage text with the mathematics REMOVED, leaving every sentence
     that carried a formula truncated to its punctuation. Measured on a stored
     record, byte-identical to this route's output: "the probability of no
-    outbreak is either 1 or ." where the article says ``1 - 1/R_0``. A claim
+    overload is either 1 or ." where the article says ``1 - 1/a_0``. A claim
     the source genuinely supports then cannot be verified against it, and a
     true claim is rejected.
 

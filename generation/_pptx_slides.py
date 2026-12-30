@@ -21,7 +21,7 @@ fully editable, which a rendered PDF is not.
 
 Design is lifted from ``templates/slides/fi.css`` so the deck matches its HTML
 sibling: warm paper ground, a short teal kicker rule above each serif slide
-title, uppercase sans eyebrows, teal list markers, and the wordmark footer.
+title, small sans eyebrows, teal list markers, and the wordmark footer.
 
 Supported Marp conventions (the subset ``agents/slides.md`` instructs the
 model to emit):
@@ -48,6 +48,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from generation._pandoc import TEX_MATH_DOLLARS
 from generation._pptx_math import math_xml, plain_text, split_math
 
 _log = logging.getLogger("frontier_insight.slides")
@@ -253,6 +254,24 @@ def parse_marp(md: str) -> list[Slide]:
 _INLINE_MARK_RE = re.compile(r"(\*\*.+?\*\*|\*[^*]+?\*|`[^`]+?`|(?<!\w)_(?=[^_\s])[^_]+?(?<=\S)_(?!\w))")
 
 
+# A character written after a backslash (``\\*``) is that character and no mark, and so is a star or an underscore of code
+# or of a formula (``$x^*$``).
+_ESCAPED_RE = re.compile(r"`[^`]+?`|" + TEX_MATH_DOLLARS + r"|\\(?P<char>[!-/:-@\[-`{-~])")
+_HIDDEN = 0xE000  # private-use code points stand for the escaped characters while the marks are read
+
+
+def _hide_escaped(text: str) -> str:
+    def hide(m: re.Match[str]) -> str:
+        char = m.group("char")
+        return chr(_HIDDEN + ord(char)) if char else re.sub(r"[*_]", lambda s: chr(_HIDDEN + ord(s.group())), m.group(0))
+
+    return _ESCAPED_RE.sub(hide, text)
+
+
+def _show_escaped(text: str) -> str:
+    return "".join(chr(ord(c) - _HIDDEN) if _HIDDEN < ord(c) < _HIDDEN + 0x80 else c for c in text)
+
+
 def _inline_runs(p, text: str, size: float, color, font: str = SANS, *, bold: bool = False) -> None:
     """Write ``text`` into paragraph ``p``, honouring **bold**, *italic* and
     _italic_; ``bold`` sets all of it bold, as a table's header row is.
@@ -263,13 +282,13 @@ def _inline_runs(p, text: str, size: float, color, font: str = SANS, *, bold: bo
     equation (``generation/_pptx_math.py``) in the same colour.
     """
     from pptx.util import Pt
-    for i, part in enumerate(_INLINE_MARK_RE.split(text)):
+    for i, part in enumerate(_INLINE_MARK_RE.split(_hide_escaped(text))):
         if not part:
             continue
         marked = i % 2 == 1  # the split puts each marked span at an odd index
         if marked and part.startswith("`"):
             run = p.add_run()
-            run.text = part[1:-1]
+            run.text = _show_escaped(part[1:-1])
             run.font.name = MONO
             run.font.color.rgb = _rgb(ACCENT_2)
             run.font.size = Pt(size - 1)
@@ -282,10 +301,10 @@ def _inline_runs(p, text: str, size: float, color, font: str = SANS, *, bold: bo
             part, italic, part_color = part[1:-1], True, _rgb(MUTED)
         for segment, is_math in split_math(part):
             if is_math:
-                _append_math(p, segment, size, part_color, font, bold=strong)
+                _append_math(p, _show_escaped(segment), size, part_color, font, bold=strong)
                 continue
             run = p.add_run()
-            run.text = segment
+            run.text = _show_escaped(segment)
             run.font.bold = True if strong else None
             run.font.italic = True if italic else None
             run.font.color.rgb = part_color
@@ -680,7 +699,7 @@ def _render_content(slide, s: Slide, page: int, figures_dir: Path | None) -> Non
     if s.h3:
         tf = _textbox(slide, MARGIN_IN, y, text_w, 0.34)
         r = tf.paragraphs[0].add_run()
-        r.text = s.h3.upper()
+        r.text = s.h3  # as written: capitals change a unit or a symbol (mV is not MV)
         r.font.size, r.font.name, r.font.bold = Pt(12), SANS, True
         r.font.color.rgb = _rgb(ACCENT_2)
         y += 0.42

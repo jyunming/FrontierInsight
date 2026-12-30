@@ -257,7 +257,8 @@ def test_the_same_zeros_on_a_unit_range_are_still_flagged() -> None:
 # A real quest's design declared the branching-process probability in [0, 2/3]
 # (max(0, 1 - 1/R0) over R0 in {0.9, 1.5, 3}). The result reached 2/3 at R0 = 3 for
 # three population sizes, as designed. The script had copied the bound in as an assert.
-_BRANCHING = _design({"path": "branching_process_major_probability", "min": 0, "max": 0.6666666667})
+# Its 0 below the critical point is honest too: the plan says so, for no parameter's name does.
+_BRANCHING = _design({"path": "branching_process_major_probability", "min": 0, "max": 0.6666666667, "may_equal": ["min"]})
 _STRATA = {"strata": [
     {"R0": r0, "N": n, "branching_process_major_probability": max(0.0, 1 - 1 / r0)}
     for r0 in (0.9, 1.5, 3.0) for n in (100, 1000, 5000)

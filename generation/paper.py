@@ -166,7 +166,7 @@ _LATEX_UNICODE_REPLACEMENTS: dict[str, str] = {
     "Φ": r"\ensuremath{\Phi}",
     "Ψ": r"\ensuremath{\Psi}",
     "Ω": r"\ensuremath{\Omega}",
-    # Sets, logic and relations: a model writes "R0 ∈ {0.9, 1.5}" in prose, and pdflatex stopped on the first "∈"
+    # Sets, logic and relations: a model writes "load ∈ {0.9, 1.5}" in prose, and pdflatex stopped on the first "∈"
     # (every run of one model; the PDF fell back to another renderer and the page-limit check was skipped).
     "∈": r"\ensuremath{\in}",
     "∉": r"\ensuremath{\notin}",
@@ -862,6 +862,10 @@ def _split_code_segments(text: str):
         yield text[pos:], False
 
 
+#: A dollar sign of a formula: not written ``\$``, not before a number (money).
+_LEFT_DOLLAR_RE = re.compile(r"(?<!\\)\$(?![ \t]*\d)")
+
+
 def _split_math_segments(text: str):
     """Yield ``(segment, is_math)`` pairs that, concatenated, reproduce
     ``text`` exactly. A math segment keeps its delimiters and never holds a
@@ -881,12 +885,35 @@ def _split_math_segments(text: str):
                 # opening delimiter; it is text and the search goes on after it.
                 scan = m.start() + 1
                 continue
+            if m.group(0)[-2:-1] in " \t" and MATH_SPAN_RE.match(segment, m.end() - 1):
+                # The closing dollar stands after a space and may open the next formula. It does when a dollar without a
+                # partner is left behind it: then this formula was never closed, and read as closed it would take the
+                # words up to there into math and leave the next one outside it.
+                rest = BLANK_LINE_RE.split(segment[m.end():], maxsplit=1)[0]
+                if _LEFT_DOLLAR_RE.search(_MATH_OR_TIGHTENED_RE.sub("", rest)):
+                    scan = m.start() + 1
+                    continue
             if m.start() > pos:
                 yield segment[pos:m.start()], False
             yield m.group(0), True
             pos = scan = m.end()
         if pos < len(segment):
             yield segment[pos:], False
+
+
+def formula_left_open(paragraph: str) -> str:
+    """The start of the first formula of ``paragraph`` that does not close, as the PDF would read it: a ``$`` no span
+    takes (a ``$`` before a number is money), or a span that opens a brace it does not close. ``""`` when all close."""
+    for segment, is_math in _split_math_segments(formulas_before_digits(paragraph)):
+        if is_math:
+            braces = re.sub(r"\\[\\{}]", "", segment)
+            if braces.count("{") != braces.count("}"):
+                return segment
+        elif not _FENCED_OR_INLINE_CODE_RE.fullmatch(segment):
+            left = _LEFT_DOLLAR_RE.search(segment)
+            if left:
+                return segment[left.start():].split("\n", 1)[0][:60].rstrip()
+    return ""
 
 
 # First top-level ATX heading in the markdown body. Used to lift the
@@ -1190,9 +1217,10 @@ def _copy_brand_icon(out_dir: Path) -> bool:
 def _copy_template_support(template: Path, out_dir: Path) -> None:
     """Copy the style files that sit beside ``template`` (a ``.sty`` the template loads,
     such as the neutral template's ``fi_paper.sty``, or a venue's own) next to the
-    pandoc source, where LaTeX looks first."""
+    pandoc source, where LaTeX looks first, with the ones the neutral templates share."""
+    shared = template.parent.parent / "_shared"
     try:
-        for sty in template.parent.glob("*.sty"):
+        for sty in [*shared.glob("*.sty"), *template.parent.glob("*.sty")]:
             shutil.copyfile(sty, out_dir / sty.name)
     except OSError as e:
         _log.warning("paper.pdf: could not copy the template's style files (%r)", e)
@@ -1453,6 +1481,7 @@ class PaperGenerator:
         self._glyphs: list[dict] = []
         self._glyphs_not_set: list[str] = []
         self._code_font: str | None = None
+        self._stopped_on: dict[str, str] = {}
         pdf, skip = self._compile_pdf_once(paper_md, out_dir, extra_lines=extra_lines, smaller_tables=smaller_tables)
         if self.last_render is None:
             self._note("none", typeset=False, reason=skip.summary if skip is not None else "no PDF was made")
@@ -1468,9 +1497,41 @@ class PaperGenerator:
         ]
         if self._code_font:
             record["code_font"] = self._code_font
+        if self._stopped_on:
+            record["stopped_on"] = self._stopped_on
         self.last_render = record
         write_render_record(out_dir, record)
         return pdf, skip
+
+    def _what_stopped_it(self, cmd: list[str], out_dir: Path, out_pdf: Path, stderr: str) -> dict[str, str]:
+        """What LaTeX stopped on: its own message (``error``) and the ``paragraph`` of the LaTeX source that holds the
+        line it names (pandoc writes that source once more; it keeps none from the failed run). ``{}`` when the engine
+        named no error."""
+        said = re.search(r"^! (.+)$", stderr, re.MULTILINE)
+        at = re.search(r"^l\.(\d+)", stderr, re.MULTILINE)
+        if said is None:
+            return {}
+        found = {"error": said.group(1).strip()}
+        if at is None:
+            return found
+        tex = out_dir / "paper_stopped.tex"
+        try:
+            self._run_pandoc([str(tex) if part == str(out_pdf) else part for part in cmd], out_dir, 60)
+            lines = tex.read_text(encoding="utf-8").splitlines()
+            n = min(int(at.group(1)), len(lines)) - 1
+            while n > 0 and not lines[n].strip():
+                n -= 1  # an argument that never closed is noticed at the blank line after its paragraph
+            first, last = n, n
+            while first > 0 and lines[first - 1].strip():
+                first -= 1
+            while last + 1 < len(lines) and lines[last + 1].strip():
+                last += 1
+            found["paragraph"] = "\n".join(lines[first:last + 1])
+        except (OSError, UnicodeDecodeError, subprocess.TimeoutExpired) as e:
+            _log.info("paper.pdf: the place LaTeX stopped at could not be read (%r)", e)
+        finally:
+            tex.unlink(missing_ok=True)
+        return found
 
     def compile_for_page_count(
         self, paper_md: Path, scratch: Path,
@@ -1961,6 +2022,7 @@ class PaperGenerator:
                 f"paper.pdf skipped. stderr_tail={stderr_tail}"
             )
             _log.warning(msg)
+            self._stopped_on = self._what_stopped_it(cmd, out_dir, out_pdf, r.stderr or "")
             stuck = _glyphs_pdflatex_stopped_on(r.stderr or "")
             if stuck:
                 # pdflatex has no form for a glyph the maps do not know. It is never

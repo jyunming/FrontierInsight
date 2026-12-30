@@ -1113,7 +1113,11 @@ def test_a_plan_that_wrote_the_shortfall_itself_is_not_wrapped_a_second_time() -
         assert not known_values.already_beyond(quantity, 0.25, "at_least"), quantity
     kv = {"name": "drain constant", "value": 0.25, "tolerance": 0.01, "bound": "at_least", "case": CASE,
           "passage": "p", "source": {"title": TITLE, "file": "tank_note.md"}}
-    for written, expect in (("max(0.25 - k, 0)", "max(0.25 - k, 0)"), ("k", known_values.wrap("k", 0.25, "at_least"))):
+    # 0.2537 is the limit with more digits than the commission rounds it to; 0.29 is another number, not this limit.
+    assert known_values.already_beyond("max(0, 0.2537 - k)", 0.25, "at_least", 0.01)
+    assert not known_values.already_beyond("max(0, 0.29 - k)", 0.25, "at_least", 0.01)
+    fis = known_values.wrap("k", 0.25, "at_least")
+    for written, expect in (("max(0.25 - k, 0)", fis), ("max(0, 0.2537 - k)", fis), ("max(0, 1 - k / 0.25)", fis), ("k", fis)):
         design = {"protocol": {"oracles": [{"name": "drain constant", "measure": written, "case": {"outlet": "open"}}]}}
         filled = known_values.fill_checks(design, {"known_values": [kv]}, {})["protocol"]["oracles"][0]
         assert filled["measure"] == expect and filled["expected"] == 0.0

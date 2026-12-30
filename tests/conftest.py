@@ -194,6 +194,13 @@ def _no_crossref_retraction_lookup(request, monkeypatch):
 
 
 
+@pytest.fixture
+def a_process_for_each_design(monkeypatch):
+    """For tests that give FI made-up timings of a design: FI would measure the toy simulation's real time in a process
+    that stays open (core/search_workers.py) and price the search by that instead."""
+    monkeypatch.setattr("core.search_workers.can_share", lambda *_a: False)
+
+
 @pytest.fixture(autouse=True)
 def _no_embed_model_download(monkeypatch):
     """Keep the test suite hermetic: never let passage ranking download the

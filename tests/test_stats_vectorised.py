@@ -100,18 +100,6 @@ def test_a_chunk_smaller_than_one_resample_still_draws_every_round(monkeypatch: 
     assert stats._chunks(10, 4) == [10] and stats._chunks(2000, 1_000) == [250] * 8
 
 
-def test_bootstrap_mean_interval_agrees_with_the_pure_python_path(pure_python) -> None:
-    v = _sample(6, 80, 1.5, 2.0)
-    new = [stats.bootstrap_mean_interval(v, seed=s) for s in SEEDS]
-    old = [pure_python(stats.bootstrap_mean_interval, v, seed=s) for s in SEEDS]
-    assert abs(_mean(n[0] for n in new) - _mean(o[0] for o in old)) < 0.03
-    assert abs(_mean(n[1] for n in new) - _mean(o[1] for o in old)) < 0.03
-    assert all(lo < _mean(v) < hi for lo, hi in new)
-    assert stats.bootstrap_mean_interval([]) is None and stats.bootstrap_mean_interval([1.0]) is None
-    assert stats.bootstrap_mean_interval([float("nan"), 1.0]) is None
-    assert stats.bootstrap_mean_interval([3.0] * 9) == (3.0, 3.0) == pure_python(stats.bootstrap_mean_interval, [3.0] * 9)
-
-
 def test_paired_permutation_agrees_with_the_pure_python_path(pure_python) -> None:
     d = _sample(7, 60, 0.25)  # more than the exact limit, so sign flips are drawn
     new = [stats.paired_permutation_test(d, seed=s) for s in SEEDS]
@@ -323,7 +311,7 @@ def test_the_default_resampling_chunk_is_a_small_array() -> None:
     values = _sample(7, 8000, 0.0)
     assert stats._CHUNK_ELEMENTS * 8 <= 4 * 1024 * 1024
     tracemalloc.start()
-    stats.bootstrap_mean_interval(values, resamples=500, seed=3)
+    stats.cluster_bootstrap_interval(values, list(range(len(values))), resamples=500, seed=3)
     stats.two_sample_mean_test(values, _sample(8, 1300, 0.2), seed=4)
     peak = tracemalloc.get_traced_memory()[1]
     tracemalloc.stop()

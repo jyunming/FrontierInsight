@@ -77,8 +77,9 @@ EXTRA_WORDS = {"titles": "a plain title for each sub-study and group of results 
                "references": "the reference lines each figure draws",
                "stale_bound": "a physical bound that still holds the redrafted plan's values"}
 EXTRA_ASKS = 2
-_ROLE_HINT = {"reference": "its plan gives a formula, so it is a reference", "diagnostic": "a check of the plan measures it as a "
-              "size of disagreement, so it is a diagnostic"}
+_ROLE_HINT = {"diagnostic": "a check of the plan measures it as a size of disagreement, so it is a diagnostic"}
+#: Said of a result the plan compares with a formula: that alone does not say what the number is.
+_COMPARED = " (the plan compares it with a formula, which FI works out itself)"
 
 
 @dataclass
@@ -122,7 +123,7 @@ def _results_lines(p: dict[str, Any]) -> str:
         fixed = _contract.structural_role(m, violation)
         unit = str(m.get("physical_unit") or "").strip()
         lines.append(f"- {m['id']}: {_short(m.get('estimand'), 200)}" + (f" (in {unit})" if unit else "")
-                     + (f" [{_ROLE_HINT[fixed]}]" if fixed else ""))
+                     + (_COMPARED if _contract.own_formula(m) else "") + (f" [{_ROLE_HINT[fixed]}]" if fixed else ""))
     return "\n".join(lines)
 
 
@@ -529,7 +530,7 @@ def _new_results(value: Any, asked: dict[str, dict[str, Any]], design: dict[str,
                "`new` needs `what`, what the number is, in a few words" if not what else "")
         if why:
             if last:  # the plan's map for this quantity stays (none when it has none); the other answers are used
-                out[ident] = {**{k: v for k, v in row.items() if k not in ("by", "id", "what")}, "by": q.get("by") or "none"}
+                out[ident] = {**{k: v for k, v in row.items() if k not in ("by", "id", "what", "title")}, "by": q.get("by") or "none"}
                 left_out.append(ident)
             else:
                 problems.append(f"`{ident}`: {why}")
@@ -538,8 +539,8 @@ def _new_results(value: Any, asked: dict[str, dict[str, Any]], design: dict[str,
         taken.add(_dependents._norm(name))
         shared = _ref_id(q.get("by"))
         inputs = _worked_from(p, shared) or ([shared] if shared else [])
-        new.append({**_dependents._new_derived({"id": name, "inputs": inputs, "what": what}), "for_question": ident})
-        out[ident] = {**{k: v for k, v in row.items() if k not in ("id", "what")}, "by": f"metric:{name}"}
+        new.append({**_dependents._new_derived({"id": name, "inputs": inputs, "what": what, "title": row.get("title")}), "for_question": ident})
+        out[ident] = {**{k: v for k, v in row.items() if k not in ("id", "what", "title")}, "by": f"metric:{name}"}
     return out, new, problems, left_out
 
 
@@ -964,6 +965,8 @@ def _references_lines(design: dict[str, Any]) -> str:
     for r in c.results:
         if r.role == "reference":
             lines.append(f"- {r.id}: {_short(r.label or r.estimand, 120) or 'a reference value'} (a reference quantity)")
+        elif _contract.own_formula(r):
+            lines.append(f"- {r.id}: the value of the plan's formula for {_short(r.label or r.estimand, 120) or r.id}")
         elif (isinstance(r.reference, dict) and r.reference) or (isinstance(r.known_value, dict) and r.known_value):
             lines.append(f"- {r.id}: the plan's {'reference' if r.reference else 'known value'} of {r.id} "
                          f"(only on a figure that shows {r.id})")
@@ -1032,13 +1035,15 @@ def _questions_lines(questions: dict[str, dict[str, str]] | None) -> str:
 
 def _apply_roles(p: dict[str, Any], answer: dict[str, Any]) -> dict[str, Any]:
     """The model's role, what each result may change with ("may change with": a superset, read by no check) and whether
-    each run returns it. A role the plan's structure gives (a reference formula, a violation-kind check) wins."""
+    each run returns it. A role the plan's structure gives (a violation-kind check) wins, and a result the plan compares
+    with a formula is never the ``reference`` itself (:func:`core.contract.settled_role`)."""
     _by, violation = _contract.oracle_measures(p)
     metrics = []
     for m in p.get("metrics") or []:
         row = answer.get(str(m.get("id"))) if isinstance(m, dict) else None
         if isinstance(row, dict):
-            role = _contract.structural_role(m, violation) or row["role"]
+            role = (_contract.structural_role(m, violation)
+                    or _contract.settled_role({**m, "role": row["role"]}, violation) or "result")
             m = {**m, "role": role, "depends_on": list(row["depends_on"]), "returned": row["returned"]}
         metrics.append(m)
     return {**p, "metrics": metrics}
@@ -1059,10 +1064,12 @@ def _apply_names(p: dict[str, Any], answer: dict[str, Any],
         elif row["answer"] == "derived":
             link = row.get("question")  # a question the topic asks, tied only when it is one of them
             derived.append({"id": name, "inputs": list(row["inputs"]), "role": "result", "label": what, "asked": True,
+                            **_contract.title_of(name, row),
                             **({"for_question": link} if isinstance(link, str) and link in (questions or {}) else {})})
         elif row["answer"] == "reference" and isinstance(row.get("formula"), str) and row["formula"].strip():
             formula = row["formula"].strip()
-            derived.append({"id": name, "inputs": [], "role": "reference", "formula": formula, "label": what, "asked": True})
+            derived.append({"id": name, "inputs": [], "role": "reference", "formula": formula, "label": what, "asked": True,
+                            **_contract.title_of(name, row)})
             temp.append({"id": name, "kind": "mean", "estimand": what, "unit": "one setting",
                          "reference": {"formula": formula, "kind": "value"}})
         elif row["answer"] in ("result", "reference"):

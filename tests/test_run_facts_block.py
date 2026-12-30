@@ -62,6 +62,60 @@ def test_the_delivered_codes_own_run_and_the_time_limit_are_not_in_the_paragraph
     assert text.startswith("**Run.** The 680 settings ran 16 at a time; the run took 611.1 s")
 
 
+def test_the_paragraph_says_how_the_printed_intervals_are_made_not_how_the_plan_meant_to(tmp_path: Path) -> None:
+    """Before: the only statement of a method was the plan's (a bootstrap), copied by the writer beside intervals FI had
+    made with another one."""
+    from core import frozen_protocol
+
+    root = _quest(tmp_path, AT_ONCE)
+    frozen_protocol.freeze(root, {
+        "metrics": [{"id": "drift", "kind": "mean", "estimand": "the drift in one run", "unit": "one run"},
+                    {"id": "alarm", "kind": "proportion", "estimand": "the share of runs with an alarm", "unit": "one run"}], "grid": {"gain": [1, 2]},
+        "ci_method": "percentile bootstrap, 2000 resamples; Clopper-Pearson for the share"}, approved_by="auto: test", source="test")
+    cells = [{"cell": {"gain": g}, "key": f"gain={g}", "planned": 4, "ok": 4, "failed": 0,
+              "metrics": {"drift": {"values": [1.0, 1.2, 0.9, 1.4]}, "alarm": {"values": [0, 1, 1, 0]}}} for g in (1, 2)]
+    (root / "raw").mkdir()
+    (root / "raw" / "trials.json").write_text(json.dumps({"cells": cells}), encoding="utf-8")
+    text = pf.run_facts_text(root)
+    assert ("Of the 95% intervals, that of a share of the trials is a Wilson interval and that of a mean is a Student t "
+            "interval over the trials that gave a value.") in text
+    assert "bootstrap" not in text and "Clopper" not in text
+    told = pf.writer_section(root)
+    assert "name no method of an interval from it" in told and "Student t interval" in told
+    # the claim check reads the same statement beside the plan, whose own words name another method
+    from core.engine_base import _claim_method_block
+
+    block = _claim_method_block(root, {})  # type: ignore[typeddict-item]
+    assert "bootstrap" in block and "HOW THE PAPER'S INTERVALS ARE MADE" in block and "is a Student t interval over the trials" in block
+
+
+def test_the_analysis_is_given_the_printed_intervals_as_the_only_ones(tmp_path: Path) -> None:
+    """Before: the analysis saw only the script's own interval of a mean, made by another method, and wrote a finding
+    ("just outside") that the paper's printed interval of the same mean does not bear."""
+    import asyncio
+
+    from tests.test_disclosure import _engine
+
+    eng = _engine(tmp_path)
+    protocol = {"metrics": [{"id": "drift", "kind": "mean", "estimand": "the drift in one run", "unit": "one run"}],
+                "grid": {"gain": [1, 2]}}
+    eng._protocol_block = lambda state: protocol  # type: ignore[assignment,method-assign]
+    cells = [{"cell": {"gain": g}, "key": f"gain={g}", "planned": 4, "ok": 4, "failed": 0,
+              "metrics": {"drift": {"values": [1.0, 1.2, 0.9, 1.4]}}} for g in (1, 2)]
+    (eng.quest_root / "raw").mkdir(parents=True, exist_ok=True)
+    (eng.quest_root / "raw" / "trials.json").write_text(json.dumps({"cells": cells}), encoding="utf-8")
+    prompts: dict[str, str] = {}
+
+    async def capture(prompt: str, *, node: str | None = None, **kw: object) -> str:
+        prompts.setdefault(node or "", prompt)
+        return json.dumps({"summary": "ok", "key_findings": []})
+
+    eng._chat = capture  # type: ignore[assignment,method-assign]
+    asyncio.run(eng._node_analyze({"topic": "t", "iteration": 0, "result_json": {"drift": 1.125, "drift_boot_ci": [0.95, 1.3]}}))
+    assert "- drift at gain = 1: 1.1250 (0.77222 to 1.4778)" in prompts["analyze"]
+    assert "the only intervals of these results" in prompts["analyze"]
+
+
 def test_settings_run_one_after_another_and_the_counts(tmp_path: Path) -> None:
     root = _quest(tmp_path, {"wall_s": 42.0, "trials": 12, "cells": 4, "trial_sum_s": 41.0, "at_once": 1},
                   settings=4, per=3, failed=2)
@@ -251,7 +305,7 @@ def test_with_only_the_trials_least_time_the_paragraph_says_the_whole_run_was_no
     rows = [{"event": "trial", "cell": "a", "trial": 0, "seed": 1, "status": "ok", "duration_s": 100.0}]
     (root / "raw" / "ledger.jsonl").write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
     text = pf.run_facts_text(root)  # only the trials' least time is known
-    assert text.endswith("The trials alone took at least 100 s. FI's whole run was not timed.")
+    assert text.endswith("The trials alone took at least 100 s. The whole run was not timed.")
 
 
 def test_a_paper_resumed_straight_into_review_gets_the_run_paragraph(tmp_path: Path) -> None:
@@ -305,10 +359,12 @@ def test_the_run_paragraph_states_each_known_answer_check_with_its_measured_numb
     text = pf.run_facts_text(q)
     assert "the code was checked against 3 known answers given in the study's plan: 2 met (1 of them on part of their planned " \
            "trials), 1 not met." in text
-    assert "filter gain at rest: 0.5 against 0.5 ± 0.001, met" in text
-    assert ("settling time stays under its limit: `max(settle_s - 2.5, 0)` = 0 against 0 ± 1e-06 (`settle_s` = 2.41), met on "
-            "12 of 40 trials") in text
-    assert "noise floor: 0.031 against 0.02 ± 0.005, not met" in text
+    assert "Noise floor: 0.031 against 0.02 ± 0.005, not met; the table of the checks gives the number of each." in text
+    # the met ones are counted here and have their numbers in the table; no formula of the plan stands in either
+    table = pf.checks_table(q)
+    assert "| filter gain at rest | 0.5 | 0.5 | 0.001 | met |" in table
+    assert "settling time stays under its limit" in table and "met on 12 of 40 trials" in table
+    assert "filter gain at rest" not in text and "settle_s" not in text + table
     assert "gain = 0.5" not in text, "a returned value the measure does not name is not listed"
 
 
@@ -324,7 +380,7 @@ def test_a_check_the_run_went_on_without_deciding_is_said_not_confirmed(tmp_path
         json.dumps({**ORACLE, "status": "went_on_failing", "attempts": [attempt]}), encoding="utf-8")
     text = pf.run_facts_text(q)
     assert "2 known answers given in the study's plan: 1 met, 1 not decided." in text
-    assert ("noise floor: 0.021 against 0.02 ± 0.005, not decided at its tolerance, so the result is not confirmed "
+    assert ("Noise floor: 0.021 against 0.02 ± 0.005, not decided at its tolerance, so the result is not confirmed "
             "against it") in text
     assert "not judged" not in text
 
@@ -345,7 +401,7 @@ FINER = {"grid": {"gain": [1.0, 2.0]}, "numerical_settings": {"dt_s": {"search":
 NOT_RUN = {"status": "not_judged", "settings": {}, "why": ("the simulation uses random numbers: the levels would differ "
                                                           "by noise as well, and FI does not tell the two apart here")}
 #: What FI says of that check in its Run paragraph (core/refinement_check.py::run_sentence).
-SAID = ("FI's check of the study's results at finer numerical settings did not run, because the simulation uses random "
+SAID = ("The check of the study's results at finer numerical settings did not run, because the simulation uses random "
         "numbers, so its results at finer values would differ by noise as well.")
 
 

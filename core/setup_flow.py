@@ -15,8 +15,12 @@ steps of its computation to the results it reports. Every word and number on it 
 A quantity is named by the plan's own name for a reader (``protocol.labels``, else a metric's ``label``), with its unit;
 one the plan gives no such name is never printed by its code name, only counted in its box's "and N more". A value or a
 name the plan wrote as text is shown in its own words, an underscore read as a space. An equation is shown only by a name
-the plan gives it (ids such as E1 say nothing to a reader), and a step by its card's name. Long lists are cut to their
-first entries with "and N more", which the caption FI writes says; no number is typed by a model.
+the plan gives it (ids such as E1 say nothing to a reader), and a step by its card's name. The computation starts with the
+plan's own sentence about its model (``model.summary``): a step card is a part with a worked example, so the cards need not
+name the simulation itself. What every run goes through (``in_each_run``) is an input beside the settings. The results are
+what the study reports (:func:`_reported`), its main ones first. Long lists are cut with "and N more", which the caption FI
+writes says; a list of steps or results is cut only where it would make the figure taller (:func:`_with_what_fits`), and
+the main results and the steps that make them are kept. No number is typed by a model.
 
 The figure is the paper's Figure 1 (Figure 2 when the studied system's schematic of ``core/setup_schematic.py`` is
 drawn, which comes first), so it must exist before FI gives any figure a number: the analysis is the first step
@@ -41,9 +45,12 @@ import re
 import shutil
 import threading
 from dataclasses import dataclass, field, replace
+from itertools import zip_longest
 from pathlib import Path
 from typing import Any
 
+from . import contract as _contract
+from . import optimise_search as _search
 from .latex_text import for_mathtext
 
 FILE = "setup_flow.png"
@@ -62,6 +69,9 @@ MAX_BOXES = 4
 MAX_LINES = 5
 #: The most lines one entry may wrap to.
 MAX_WRAP = 3
+#: The most lines and characters of the plan's sentence about its model (as many characters as fit in those lines).
+MODEL_WRAP = 8
+MODEL_CHARS = 220
 #: The most characters of one entry or title kept before it is measured (a few lines' worth; the rest ends "...").
 MAX_CHARS = 160
 
@@ -75,6 +85,14 @@ class Box:
     lines: list[str] = field(default_factory=list)
     dashed: bool = False
     source: str = ""
+    wrap: int = MAX_WRAP  # the most lines and characters one entry may take
+    chars: int = MAX_CHARS
+    #: every entry of a list that is cut (``lines`` is then its shortest form), each with its rank of importance, the
+    #: plural word for them, and how many more the plan gives no reader's name
+    ranked: list[tuple[int, str]] = field(default_factory=list)
+    what: str = ""
+    hidden: int = 0
+    short: bool = False  # the list leaves entries out
 
 
 @dataclass
@@ -82,8 +100,10 @@ class Flow:
     columns: dict[str, list[Box]]
     shape: str  # "sub_studies" | "grid" | "search"
     dashed: bool = False
-    cut: bool = False
+    cut: bool = False  # a list leaves entries out (a box's own ``short`` says so for a list the drawing may lengthen)
     runs_ran: bool = False  # the runs per setting shown are those FI's ledger holds, beside the plan's count
+    main_first: bool = False  # the plan names its main results: they head the lists of results
+    unsaid: bool = False  # what varies within each run has no reader's name in the plan, so it is not drawn
 
 
 # --------------------------------------------------------------------------------------------------- reading the records
@@ -317,8 +337,9 @@ def _runs_line(protocol: dict[str, Any], runs_ran: tuple[int, int] | None) -> tu
     runs = protocol.get("runs_per_setting")
     if not (_is_num(runs) and runs):
         return "", False
-    if runs_ran is None or (runs_ran[0] == runs_ran[1] == runs):
-        return f"Runs per setting: {_num(runs)}", False
+    fewest, most = _search.runs_range(_search.study_grid(protocol), runs)
+    if runs_ran is None or (runs_ran[0], runs_ran[1]) == (fewest, most):
+        return "Runs per setting: " + (_num(fewest) if fewest == most else f"{_num(fewest)} to {_num(most)}"), False
     low, high = int(runs_ran[0]), int(runs_ran[1])
     ran = f"{low}" if low == high else f"{low} to {high}"
     return f"Runs per setting: {ran} (plan: {_num(runs)})", True
@@ -380,6 +401,16 @@ def _search_varied(protocol: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+WITHIN_RUN = "Varied within each run"
+
+
+def _within_run(protocol: dict[str, Any]) -> dict[str, list[Any]]:
+    """``{setting: values}`` every run of the study goes through itself (``protocol.in_each_run``: two models of the same
+    system, a sweep), those of more than one value."""
+    inside = protocol.get("in_each_run")
+    return {str(k): v for k, v in inside.items() if isinstance(v, list) and len(v) > 1} if isinstance(inside, dict) else {}
+
+
 def _inputs(protocol: dict[str, Any], runs_ran: tuple[int, int] | None = None) -> tuple[list[Box], str, bool]:
     grid = protocol.get("grid") if isinstance(protocol.get("grid"), dict) else {}
     search = protocol.get("optimisation") if isinstance(protocol.get("optimisation"), dict) else None
@@ -429,6 +460,13 @@ def _inputs(protocol: dict[str, Any], runs_ran: tuple[int, int] | None = None) -
             boxes.append(Box("Settings varied", lines, source="grid"))
     if not boxes:
         return [], "", False
+    if shape != "search":  # a search's own are among its settings varied, above
+        inside = _within_run(protocol)
+        named = [f"{_label(protocol, k)}: {_values(v)}" for k, v in inside.items() if _label(protocol, k)]
+        if named:
+            lines, c = _cut(named, "settings", hidden=len(inside) - len(named))
+            cut = cut or c
+            boxes.append(Box(WITHIN_RUN, lines, source="in_each_run"))
     held, hidden = _settings_held(protocol, runs_ran)
     if held or hidden:
         lines, c = _cut(held, "held fixed", hidden=hidden)
@@ -452,6 +490,42 @@ def _statuses(steps_record: Any, layout_record: Any) -> dict[str, str]:
     return out
 
 
+def _step_ranks(protocol: dict[str, Any], steps: list[dict[str, Any]]) -> list[int]:
+    """The order in which a list of steps keeps its entries when it is cut: by turns a step whose card gives a result the
+    study reports as its ``output`` (the main results first) and a step that computes the model's data (its card ``uses``
+    an equation of role ``generates``), then the others as the plan lists them."""
+    reported = list(_reported(protocol)[0])
+    model = protocol.get("model") if isinstance(protocol.get("model"), dict) else {}
+    generates = {str(e["id"]) for e in model.get("equations") or []
+                 if isinstance(e, dict) and e.get("id") and e.get("role") == "generates"}
+    gives: list[tuple[int, int]] = []
+    simulates: list[int] = []
+    for i, step in enumerate(steps):
+        words = set(re.findall(r"\w+", str(step.get("output") or "")))
+        first = next((n for n, name in enumerate(reported) if name in words), None)
+        if first is not None:
+            gives.append((first, i))
+        elif generates & {str(u) for u in step.get("uses") or []}:
+            simulates.append(i)
+    order: list[int] = []
+    for pair in zip_longest([i for _, i in sorted(gives)], simulates):
+        order += [i for i in pair if i is not None]
+    order += [i for i in range(len(steps)) if i not in order]
+    return [order.index(i) for i in range(len(steps))]
+
+
+def _cut_ranked(box: Box, limit: int) -> Box:
+    """``box`` with at most ``limit`` lines of its ranked entries, in the order they have there: those of the best ranks,
+    and how many are left out."""
+    keep = len(box.ranked)
+    if keep + (1 if box.hidden else 0) > limit:
+        keep = limit - 1
+    kept = set(sorted(rank for rank, _ in box.ranked)[:keep])
+    out = [text for rank, text in box.ranked if rank in kept]
+    lines, short = _cut(out, box.what, limit, hidden=box.hidden + len(box.ranked) - len(out))
+    return replace(box, lines=lines, short=short)
+
+
 def _computation(protocol: dict[str, Any], steps_record: Any, layout_record: Any) -> tuple[list[Box], bool, bool]:
     model = protocol.get("model") if isinstance(protocol.get("model"), dict) else {}
     status = _statuses(steps_record, layout_record)
@@ -459,33 +533,75 @@ def _computation(protocol: dict[str, Any], steps_record: Any, layout_record: Any
     equations = [e for e in model.get("equations") or [] if isinstance(e, dict) and e.get("id")]
     boxes: list[Box] = []
     dashed = cut = False
+    if isinstance(model.get("summary"), str) and model["summary"].strip():
+        boxes.append(Box("Model", [_text(model["summary"])], source="model.summary", wrap=MODEL_WRAP,
+                         chars=MODEL_CHARS))
     # An equation is shown by the name the plan gives it; the plan's ids (E1, E2, ...) say nothing to a reader, so a plan
     # that records only ids and formulas gives no equations box.
     named = [_text(e.get("name") or e.get("title")) for e in equations
              if str(e.get("name") or e.get("title") or "").strip()]
-    room = MAX_BOXES - (1 if named else 0)
-    one_box = len(steps) > room  # too many steps for a box each: one box lists them
-    rows: list[str] = []
-    for s in steps:
-        ident = str(s.get("id") or "")
-        title = " ".join(str(s.get("name") or "").split())
-        if not title:
-            continue
-        failed = status.get(ident) == "failed"
-        if one_box:
-            rows.append(title + (" (its check did not pass)" if failed else ""))
-            continue
-        dashed = dashed or failed
-        boxes.append(Box(title, ["its check did not pass"] if failed else [], dashed=failed,
-                         source=f"model.steps.{ident}"))
-    if one_box:
-        rows, cut = _cut(rows, "steps")
-        boxes.append(Box("Steps of the method", rows, source="model.steps"))
+    if len(steps) > MAX_BOXES - (1 if named else 0):  # too many steps for a box each: one box lists them
+        rows = [_text(s["name"]) + (" (its check did not pass)" if status.get(str(s.get("id") or "")) == "failed" else "")
+                for s in steps]
+        ranked = list(zip(_step_ranks(protocol, steps), rows))
+        boxes.append(_cut_ranked(Box("Steps of the method", source="model.steps", ranked=ranked, what="steps"), MAX_LINES))
+    else:
+        for s in steps:
+            ident = str(s.get("id") or "")
+            failed = status.get(ident) == "failed"
+            dashed = dashed or failed
+            boxes.append(Box(_text(s["name"]), ["its check did not pass"] if failed else [], dashed=failed,
+                             source=f"model.steps.{ident}"))
     if named:
         lines, c = _cut(named, "equations", 4, hidden=len(equations) - len(named))
         cut = cut or c
         boxes.append(Box("Model equations", lines, source="model.equations"))
     return boxes, dashed, cut
+
+
+def _main_results(protocol: dict[str, Any]) -> list[str]:
+    """The ids of the study's main results, as the plan records them: those the tables it was asked for show, the results
+    that answer its dependent variables (``dependent_map``) and the one its precision target is for, in that order."""
+    out: list[str] = []
+    for table in protocol.get("tables") or [] if isinstance(protocol.get("tables"), list) else []:
+        shows = table.get("shows") if isinstance(table, dict) else None
+        out += [str(x) for x in ([shows] if isinstance(shows, str) else shows if isinstance(shows, list) else [])]
+    answers = protocol.get("dependent_map")
+    for row in answers.values() if isinstance(answers, dict) else []:
+        by = row.get("by") if isinstance(row, dict) else None
+        out += [str(x) for x in ([by] if isinstance(by, str) else by if isinstance(by, list) else [])]
+    precision = protocol.get("precision")
+    out += [str(precision.get("metric") or "").strip()] if isinstance(precision, dict) else []
+    return [i for i in dict.fromkeys(out) if i]
+
+
+def _reported(protocol: dict[str, Any]) -> tuple[dict[str, int], set[str]]:
+    """``({id: rank}, main)``: what the study reports, the most important first, and the main results among them
+    (:func:`_main_results`).
+
+    A declared result is reported whatever its role, except a diagnostic (a number kept to check the code) that is not
+    among the main ones: a probability is often a ``physical_bound``. A theory value (role ``reference``, never a result the
+    plan compares with a formula: :func:`core.contract.settled_role`) comes after the measured results; among the main ones
+    a measured time or a diagnostic (a standard error a table shows) comes last. A derived quantity is reported when it is a
+    result or a main one."""
+    roles = _contract.raw_roles(protocol)
+    main = _main_results(protocol)
+    entries = {str(m["id"]): m for m in protocol.get("metrics") or [] if isinstance(m, dict) and m.get("id")}
+    derived = {str(d["id"]): str(d.get("role") or "result") for d in protocol.get("derived") or []
+               if isinstance(d, dict) and d.get("id")}
+    later = {"timing": 1, "reference": 2}
+    keyed: list[tuple[tuple[int, int, int], str]] = []
+    for ident in entries:
+        role = roles.get(ident, "result")
+        if ident in main:
+            keyed.append(((0, 1 if role in ("timing", "diagnostic") else 0, main.index(ident)), ident))
+        elif role != "diagnostic":
+            keyed.append(((1, later.get(role, 0), 0), ident))
+    for ident, role in derived.items():
+        if ident not in entries and (ident in main or role == "result"):
+            keyed.append(((0, 0, main.index(ident)) if ident in main else (1, 0, 0), ident))
+    ranked = [ident for _, ident in sorted(keyed, key=lambda k: k[0])]  # stable: the plan's order within a rank
+    return {ident: n for n, ident in enumerate(ranked)}, set(main) & set(ranked)
 
 
 def _results(protocol: dict[str, Any]) -> tuple[list[Box], bool]:
@@ -506,33 +622,34 @@ def _results(protocol: dict[str, Any]) -> tuple[list[Box], bool]:
         lines, c = _cut(lines + shown, "conditions", hidden=len(constraints) - len(shown))
         cut = cut or c
         boxes.append(Box("Objective", lines, source="optimisation.objective"))
-    families: dict[str, list[str]] = {}
-    unnamed: dict[str, int] = {}
+    ranks, main = _reported(protocol)
+    groups: dict[str, list[tuple[int, str]]] = {}  # each box's results as (rank, label), "" for one with no reader's name
+    titles: dict[str, tuple[str, str]] = {}
     for m in protocol.get("metrics") or []:
-        if not isinstance(m, dict) or not m.get("id") or str(m.get("role") or "result") != "result":
+        if not isinstance(m, dict) or str(m.get("id")) not in ranks:
             continue
         family = _text(m.get("family") or "")
-        families.setdefault(family, [])
         label = _label(protocol, m["id"])
-        if not label:
-            unnamed[family] = unnamed.get(family, 0) + 1
-            continue
         unit = str(m.get("physical_unit") or "").strip()
-        if unit and not _has_unit(label):
+        if label and unit and not _has_unit(label):
             label += f" ({unit})"
-        families[family].append(label)
-    for fam, labels in families.items():
-        lines, c = _cut(labels, "results", 4, hidden=unnamed.get(fam, 0))
-        cut = cut or c
-        boxes.append(Box(fam[:1].upper() + fam[1:] if fam else "Results", lines, source=f"metrics:{fam}"))
-    derived = [d for d in protocol.get("derived") or [] if isinstance(d, dict) and d.get("id")
-               and str(d.get("role") or "result") == "result"]
-    if derived and len(boxes) < MAX_BOXES:
-        named = [" ".join(str(d["label"]).split()) if isinstance(d.get("label"), str) and d["label"].strip()
-                 else _label(protocol, d["id"]) for d in derived]
-        lines, c = _cut([n for n in named if n], "results", 4, hidden=sum(1 for n in named if not n))
-        cut = cut or c
-        boxes.append(Box("Worked out from the runs", lines, source="derived"))
+        titles[f"metrics:{family}"] = (family[:1].upper() + family[1:] if family else "Results", f"metrics:{family}")
+        groups.setdefault(f"metrics:{family}", []).append((ranks[str(m["id"])], label))
+    declared = {str(m.get("id")) for m in protocol.get("metrics") or [] if isinstance(m, dict)}
+    for d in protocol.get("derived") or []:
+        if not isinstance(d, dict) or str(d.get("id")) not in ranks or str(d.get("id")) in declared:
+            continue
+        label = _text(d["label"]) if isinstance(d.get("label"), str) and d["label"].strip() else _label(protocol, d["id"])
+        titles["derived"] = ("Worked out from the runs", "derived")
+        groups.setdefault("derived", []).append((ranks[str(d["id"])], label))
+    # a group with a main result comes before one with none; what is worked out from the runs comes after what they give
+    best = {key: min(rank for rank, _ in rows) for key, rows in groups.items()}
+    for key in sorted(groups, key=lambda k: (best[k] >= len(main), k == "derived", best[k])):
+        labels = [label for _, label in sorted(groups[key], key=lambda r: r[0])]
+        named = [label for label in labels if label]
+        # five results are shown whole: cut to three and "and 2 more" they would take one line less
+        boxes.append(_cut_ranked(Box(titles[key][0], source=titles[key][1], ranked=list(enumerate(named)), what="results",
+                                     hidden=len(labels) - len(named)), 5 if len(labels) == 5 else 4))
     boxes, c = _cap_boxes(boxes, "result groups", MAX_BOXES)
     return boxes, cut or c
 
@@ -554,16 +671,23 @@ def build(protocol: Any, steps_record: Any = None, layout_record: Any = None,
     steps, dashed, cut_steps = _computation(protocol, steps_record, layout_record)
     columns = {"inputs": inputs, **({"computation": steps} if steps else {}), "results": results}
     # a title or entry is kept to a few lines' worth before anything measures it (a plan's label can be any length)
-    columns = {col: [replace(b, title=_short(b.title), lines=[_short(ln) for ln in b.lines]) for b in boxes]
+    columns = {col: [replace(b, title=_short(b.title), lines=[_short(ln, b.chars) for ln in b.lines],
+                             ranked=[(rank, _short(ln)) for rank, ln in b.ranked]) for b in boxes]
                for col, boxes in columns.items()}
     return Flow(columns, shape, dashed=dashed, cut=cut_in or cut_out or cut_steps,
-                runs_ran=_runs_line(protocol, runs_ran)[1] and any(b.title == "Held fixed" for b in inputs)), ""
+                runs_ran=_runs_line(protocol, runs_ran)[1] and any(b.title == "Held fixed" for b in inputs),
+                main_first=bool(_reported(protocol)[1]),
+                unsaid=(shape != "search" and bool(_within_run(protocol))
+                        and not any(b.title == WITHIN_RUN for b in inputs))), ""
 
 
-def _short(text: str) -> str:
-    """``text`` cut to :data:`MAX_CHARS` characters, ending "..." when cut."""
+def _short(text: str, most: int = MAX_CHARS) -> str:
+    """``text`` cut to ``most`` characters after a whole word, ending "..." when cut."""
     text = str(text)
-    return text if len(text) <= MAX_CHARS else text[:MAX_CHARS].rstrip() + " ..."
+    if len(text) <= most:
+        return text
+    head = text[:most]
+    return (head.rsplit(" ", 1)[0] if " " in head else head).rstrip() + " ..."
 
 
 #: What the caption adds when the figure shows the runs per setting that ran rather than the plan's count.
@@ -573,20 +697,32 @@ RUNS_RAN_SAYS = "The runs per setting are those the run recorded, with the plann
 def caption_of(flow: Flow) -> str:
     """FI's caption for the flow, from what the figure shows (no number is in it: the figure itself holds the plan's)."""
     scans = any(b.title == "Settings varied" for b in flow.columns.get("inputs", []))
+    inside = any(b.title == WITHIN_RUN for b in flow.columns.get("inputs", []))
     left = {"search": "the design variables it searches over" + (", the settings it varies" if scans else "")
                       + " and the values it holds fixed",
-            "sub_studies": "its sub-studies with the settings each one varies, and the values it holds fixed",
-            "grid": "the settings it varies and the values it holds fixed"}.get(flow.shape, "its inputs")
+            "sub_studies": "its sub-studies with the settings each one varies, " + ("what varies within each run " if inside else "")
+                           + "and the values it holds fixed",
+            "grid": "the settings it varies" + (", also within each run," if inside else "")
+                    + " and the values it holds fixed"}.get(flow.shape, "its inputs")
     parts = [f"Set-up of the study as planned (not a result of the run): {left} (left)"]
     if "computation" in flow.columns:
-        equations = any(b.source == "model.equations" for b in flow.columns["computation"])
-        parts.append(f"the steps{' and equations' if equations else ''} of its computation (middle)")
+        sources = [b.source for b in flow.columns["computation"]]
+        steps = any(x.startswith("model.steps") for x in sources)
+        equations = "model.equations" in sources
+        what = " and ".join([w for w, there in (("steps", steps), ("equations", equations)) if there])
+        said = [w for w in ("its model" if "model.summary" in sources else "",
+                            f"the {what} of its computation that the plan describes one by one" if what else "") if w]
+        parts.append(" and ".join(said) + " (middle)")
     parts.append("and the results it reports (right)")
     text = ", ".join(parts[:-1]) + (", " if len(parts) > 2 else " ") + parts[-1] + "."
     if flow.dashed:
         text += " A dashed box is a step whose own check did not pass before the run."
-    if flow.cut:
-        text += ' A list that ends with "more" shows its first entries; the plan lists them all.'
+    if flow.cut or any(b.short for boxes in flow.columns.values() for b in boxes):
+        text += ' A list that ends with "more" leaves entries out; the plan lists them all.'
+        if flow.main_first and any(b.short or b.source == "+" for b in flow.columns["results"]):
+            text += " The main results come first."
+    if flow.unsaid:
+        text += " What also varies within each run is not drawn."
     if flow.runs_ran:
         text += " " + RUNS_RAN_SAYS
     return text
@@ -632,13 +768,13 @@ class _Painter:
         t.remove()
         return box.width / DPI, box.height / DPI
 
-    def wrap(self, entry: str, width: float, *, size: float, bold: bool = False) -> list[str]:
+    def wrap(self, entry: str, width: float, *, size: float, bold: bool = False, most: int = MAX_WRAP) -> list[str]:
         """``entry`` broken into lines at most ``width`` inches wide (a ``$...$`` span is never broken), at most
-        :data:`MAX_WRAP` lines, the last cut with "..." when it does not fit."""
+        ``most`` lines, the last cut with "..." when it does not fit."""
         lines: list[str] = []
         current = ""
-        for word in _TOKEN.findall(_short(entry)):
-            if len(lines) > MAX_WRAP:
+        for word in _TOKEN.findall(entry):
+            if len(lines) > most:
                 break  # more lines than are kept: the rest is never measured
             trial = f"{current} {word}" if current else word
             if current and self.size(trial, size=size, bold=bold)[0] > width:
@@ -654,16 +790,16 @@ class _Painter:
                 cut = under + 1 if under > 0 else cut
                 head, current = current[:cut], current[cut:]
                 lines.append(head)
-                if len(lines) > MAX_WRAP:
+                if len(lines) > most:
                     current = ""
                     break
         if current:
             lines.append(current)
-        if len(lines) > MAX_WRAP:
-            last = lines[MAX_WRAP - 1]
+        if len(lines) > most:
+            last = lines[most - 1]
             while last and self.size(last + " ...", size=size, bold=bold)[0] > width:
                 last = last.rsplit(" ", 1)[0] if " " in last else last[:-1]  # a word is left out whole
-            lines = lines[: MAX_WRAP - 1] + [last.rstrip() + " ..."]
+            lines = lines[: most - 1] + [last.rstrip() + " ..."]
         return lines
 
 
@@ -692,28 +828,61 @@ def render(flow: Flow, png: Path) -> list[dict[str, Any]]:
         return _render(flow, png)
 
 
+#: A box as laid out: the box, its title's and entries' lines, the title's height and the box's height (inches).
+_Laid = tuple[Box, list[str], list[str], float, float]
+
+
+def _column_width(columns: int) -> float:
+    return (WIDTH_IN - 2 * _MARGIN - _GAP_X * (columns - 1)) / columns
+
+
+def _lay(measure: _Painter, boxes: list[Box], inner: float) -> tuple[list[_Laid], float]:
+    """The boxes of a column laid out at ``inner`` inches of text width, and the column's height."""
+    rows: list[_Laid] = []
+    for box in boxes:
+        title = measure.wrap(box.title, inner, size=TITLE_PT, bold=True)
+        single = len(box.lines) == 1 and box.source == "model.summary"  # one sentence, not a list
+        body = [("" if single else "• " if k == 0 else "   ") + ln for entry in box.lines
+                for k, ln in enumerate(measure.wrap(entry, inner - 0.16, size=BODY_PT, most=box.wrap))]
+        th = measure.size("\n".join(title), size=TITLE_PT, bold=True)[1] if title else 0.0
+        bh = measure.size("\n".join(body), size=BODY_PT)[1] if body else 0.0
+        rows.append((box, title, body, th, _PAD * 2 + th + (0.04 + bh if body else 0.0)))
+    return rows, sum(r[4] for r in rows) + _GAP_Y * (len(rows) - 1)
+
+
+def _with_what_fits(flow: Flow) -> Flow:
+    """``flow`` with as many entries of each cut list of steps or results as the figure has room for: a list grows only
+    while its column is no taller than the tallest one, so showing more entries never makes the figure taller."""
+    if not any(b.short and b.ranked for boxes in flow.columns.values() for b in boxes):
+        return flow
+    inner = _column_width(len(flow.columns)) - 2 * _PAD
+    measure = _Painter(4.0)
+    room = max(_lay(measure, boxes, inner)[1] for boxes in flow.columns.values())
+    columns = {col: list(boxes) for col, boxes in flow.columns.items()}
+    for boxes in columns.values():
+        for i, box in enumerate(boxes):
+            if not (box.short and box.ranked):
+                continue
+            for limit in range(len(box.ranked) + 1, len(box.lines), -1):
+                boxes[i] = _cut_ranked(box, limit)
+                if _lay(measure, boxes, inner)[1] <= room + 1e-6:
+                    break
+            else:
+                boxes[i] = box
+    return replace(flow, columns=columns)
+
+
 def _render(flow: Flow, png: Path) -> list[dict[str, Any]]:
     """Draw ``flow`` into ``png``; returns each box as drawn (its column, title and lines after wrapping, dashed)."""
     from matplotlib.patches import FancyArrowPatch, FancyBboxPatch
 
     names = list(flow.columns)
-    col_w = (WIDTH_IN - 2 * _MARGIN - _GAP_X * (len(names) - 1)) / len(names)
-    inner = col_w - 2 * _PAD
+    col_w = _column_width(len(names))
     measure = _Painter(4.0)
-    laid: dict[str, list[tuple[Box, list[str], list[str], float, float]]] = {}
+    laid: dict[str, list[_Laid]] = {}
     heights: dict[str, float] = {}
     for col in names:
-        rows = []
-        for box in flow.columns[col]:
-            title = measure.wrap(box.title, inner, size=TITLE_PT, bold=True)
-            body = [("• " if k == 0 else "   ") + ln for entry in box.lines
-                    for k, ln in enumerate(measure.wrap(entry, inner - 0.16, size=BODY_PT))]
-            th = measure.size("\n".join(title), size=TITLE_PT, bold=True)[1] if title else 0.0
-            bh = measure.size("\n".join(body), size=BODY_PT)[1] if body else 0.0
-            h = _PAD * 2 + th + (0.04 + bh if body else 0.0)
-            rows.append((box, title, body, th, h))
-        laid[col] = rows
-        heights[col] = sum(r[4] for r in rows) + _GAP_Y * (len(rows) - 1)
+        laid[col], heights[col] = _lay(measure, flow.columns[col], col_w - 2 * _PAD)
     content = max(heights.values())
     height = _MARGIN * 2 + _HEADER_H + content
     paint = _Painter(height)
@@ -790,6 +959,8 @@ def draw(root: Path, run_figures: list[str] | None = None) -> dict[str, Any]:
         record["why"] = why
         record_path.write_text(json.dumps(record, indent=1, ensure_ascii=False), encoding="utf-8")
         return record
+    with _RENDER_LOCK:  # measured with matplotlib's text caches, as the drawing is
+        flow = _with_what_fits(flow)
     boxes = render(flow, png)
     record.update(drawn=True, png_sha256=_digest(png), caption=caption_of(flow), shape=flow.shape, boxes=boxes)
     if old and old.get("png_sha256") != record["png_sha256"]:

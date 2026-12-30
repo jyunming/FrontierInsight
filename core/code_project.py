@@ -16,6 +16,7 @@ quest, ``output/`` when the folder has been copied elsewhere), so running it nev
 from __future__ import annotations
 
 import hashlib
+import inspect
 import json
 import sys
 from pathlib import Path
@@ -26,6 +27,7 @@ from .execution import scrub_secrets
 from . import proc_tree as _proc_tree
 from .proc_tree import ProcessTree as _ProcessTree
 from . import mc_error as _mc_error
+from . import metric_spec as _metric_spec
 from . import optimise_search as _search
 from . import split_run as _split_run
 from . import trial_runner as _trial_runner
@@ -69,6 +71,8 @@ WORK = (QUEST / "run_output") if QUEST else (HERE / "output")
 
 # @IN_RUN@ (the text of core/in_run.py: what a run returned, read as FI reads it)
 
+# @ONLY_COUNTED@ (core/metric_spec.py: the runs a mean over some of them is over)
+
 MAX_SETTINGS = 500000  # the most settings listed from one grid (core.optimise_search.MAX_LISTED_SETTINGS)
 
 
@@ -93,6 +97,15 @@ def cells(grid, sub_studies=None):
     if not axes:
         return [{}]
     return [dict(zip((a for a, _ in axes), combo)) for combo in itertools.product(*(v for _, v in axes))]
+
+
+def runs_each(study, cell):
+    """The runs of one setting: the study's, or fewer when its part gives its settings fewer
+    (core.optimise_search.runs_of)."""
+    runs, subs = int(study.get("runs_per_setting") or 1), study.get("sub_studies") or []
+    own = [sub.get("runs") or runs for sub in subs
+           if all(a in sub["vary"] or cell.get(a) == (sub.get("hold") or {}).get(a, v[0]) for a, v in study["grid"].items())]
+    return min(runs, max(own)) if own else runs
 
 
 def cell_key(cell):
@@ -133,7 +146,7 @@ def run_cell_child(study, index, out_path):
     kept_runs = (study.get("runs_each") or {}).get(key)
     if isinstance(kept_runs, int) and kept_runs > 0:
         study = dict(study, runs_per_setting=min(int(study.get("runs_per_setting") or 1), kept_runs))
-    runs = 1 if entry == "run_cell" else int(study.get("runs_per_setting") or 1)
+    runs = 1 if entry == "run_cell" else runs_each(study, cell)
     rows = []
     for trial in range(runs):
         seed = trial_seed(int(study.get("base_seed") or 0), "" if study.get("paired") else key, trial)
@@ -143,6 +156,7 @@ def run_cell_child(study, index, out_path):
             kept, why = read_returned(value, levels, entry)
             if kept is None:
                 raise refusal_error(why)
+            kept = only_counted(kept, study.get("subset_means") or {})
             rows.append({"trial": trial, "ok": True, "values": kept,
                          **({WHY_MISSING: missing_reasons(value, kept)} if missing_reasons(value, kept) else {})})
         except BaseException as exc:
@@ -163,10 +177,10 @@ def study_cells(study):
 
 def run_trials(study):
     out = []
-    planned = 1 if study["entry"] == "run_cell" else int(study.get("runs_per_setting") or 1)
     levels = level_cells(study.get("in_each_run") or {})
     each = study.get("runs_each") or {}
     for index, cell in enumerate(study_cells(study)):
+        planned = 1 if study["entry"] == "run_cell" else runs_each(study, cell)
         key = cell_key(cell)
         if each.get(key) == 0:  # FI's time cut off every run of this setting at the best design: none runs here either
             out.extend(summary_cells(cell, key, planned, [], levels))
@@ -396,7 +410,9 @@ if __name__ == "__main__":
 # The text of core/in_run.py goes where the marker is: run.py reads what a run returned as FI does.
 RUN_SOURCE = RUN_SOURCE.replace(
     "# @IN_RUN@ (the text of core/in_run.py: what a run returned, read as FI reads it)\n",
-    (Path(__file__).with_name("in_run.py")).read_text(encoding="utf-8"), 1)
+    (Path(__file__).with_name("in_run.py")).read_text(encoding="utf-8"), 1).replace(
+    "# @ONLY_COUNTED@ (core/metric_spec.py: the runs a mean over some of them is over)\n",
+    inspect.getsource(_metric_spec.only_counted), 1)
 
 
 def run_source(code_dir: Path | str | None = None) -> str:
@@ -495,11 +511,11 @@ def load_simulation():
         (HERE / "fi_frame.py").write_text(FI_FRAME_RUNTIME, encoding="utf-8")
     sys.path.insert(0, str(HERE))
 """),
-    ("""    runs = 1 if entry == "run_cell" else int(study.get("runs_per_setting") or 1)
+    ("""    runs = 1 if entry == "run_cell" else runs_each(study, cell)
     rows = []
     for trial in range(runs):
         seed = trial_seed(int(study.get("base_seed") or 0), "" if study.get("paired") else key, trial)
-""", """    runs = 1 if entry == "run_cell" else int(study.get("runs_per_setting") or 1)
+""", """    runs = 1 if entry == "run_cell" else runs_each(study, cell)
     rows = []
     seeds_file = Path(out_path).with_name("trial_seeds.json")  # beside the rows, in the setting's own temporary folder
     seeds_file.write_text(json.dumps([[t, None if entry == "run_cell" else trial_seed(
@@ -737,6 +753,7 @@ def _study_of(code_dir: Path, protocol: dict[str, Any] | None, *, split: bool = 
         "grid": grid,
         **({"sub_studies": sub_studies} if sub_studies else {}),
         **({"in_each_run": inside} if inside else {}),
+        **({"subset_means": subset} if (subset := _metric_spec.subset_means(protocol)) else {}),
         "runs_per_setting": int(protocol.get("runs_per_setting") or 1),
         "base_seed": 0,
         "paired": _mc_error.paired(protocol, code_dir.parent),
@@ -812,7 +829,7 @@ def _readme(code_dir: Path, *, title: str, question: str, study: dict[str, Any] 
         lines += ["It runs the simulation, then the analysis.", ""]
         if study:
             settings = _search.grid_size(_search.study_grid({"grid": study["grid"], "sub_studies": study.get("sub_studies")}))
-            runs = 1 if study["entry"] == "run_cell" else study["runs_per_setting"]
+            runs = 1 if study["entry"] == "run_cell" else _search.runs_words(study) or study["runs_per_setting"]
             lines += [
                 f"It runs {settings} setting(s) x {runs} run(s) each, once (seed 0). "
                 "Frontier Insight repeats the study with more seeds, so the numbers in its paper can differ from "

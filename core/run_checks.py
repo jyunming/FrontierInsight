@@ -34,6 +34,7 @@ from dataclasses import replace as _replace
 from pathlib import Path
 from typing import Any
 
+from . import better_cases as _better
 from . import cost_model as _cost_model
 from . import cut_off as _cut_off
 from . import value_steps as _value_steps
@@ -47,6 +48,7 @@ from . import oracle_forms as _forms
 from . import plan as _plan
 from . import refinement_check as _refine
 from . import run_estimate as _estimate
+from . import search_workers as _workers
 from . import same_option as _same_option
 from .result_checks import TYPED_RECORD
 from . import skeleton as _skeleton
@@ -749,6 +751,12 @@ _IN_EACH_RUN_BODIES = (
     "`factor`. " + _skeleton.DERIVE_LEVEL_RULE + " A number the run gives once is one number.")
 
 
+def _not_naming(lines: list[str], names: list[str]) -> list[str]:
+    """``lines`` without those that hold one of ``names`` as a whole name."""
+    patterns = [re.compile(r"(?<![A-Za-z0-9_])" + re.escape(n) + r"(?![A-Za-z0-9_])") for n in names]
+    return [line for line in lines if not any(p.search(line) for p in patterns)]
+
+
 class RunChecksMixin:
     """Methods of :class:`core.engine.Engine`; see the module docstring."""
 
@@ -963,8 +971,7 @@ class RunChecksMixin:
     def _lines_without_left_out(self, lines: list[str]) -> tuple[list[str], int, list[str]]:
         """``lines`` without those that name a left-out quantity: the kept lines, how many were taken out, and the names."""
         keys = sorted(self._left_out_quantities())
-        patterns = [re.compile(r"(?<![A-Za-z0-9_])" + re.escape(k) + r"(?![A-Za-z0-9_])") for k in keys]
-        kept = [line for line in lines if not any(p.search(line) for p in patterns)]
+        kept = _not_naming(lines, keys)
         return kept, len(lines) - len(kept), keys
 
     def _taken_out_note(self, dropped: int, keys: list[str], where: str) -> str:
@@ -989,6 +996,14 @@ class RunChecksMixin:
                          "projection of the results, and the only place to read them.")
         if dropped:
             notes.append(self._taken_out_note(dropped, keys, "output"))
+        # the results whose printed numbers the trials contradict (core/result_checks.py ``recorded_instead``)
+        from .result_checks import replaced_names
+
+        if (wrong := sorted(replaced_names(self.quest_root))) and len(right := _not_naming(kept, wrong)) < len(kept):  # type: ignore[attr-defined]
+            notes.append(f"[FI NOTE] {len(kept) - len(right)} line(s) of the run's output that name "
+                         + ", ".join(f"`{n}`" for n in wrong) + " were taken out: the script printed numbers there that the trials "
+                         "contradict. The results block holds FI's own values.")
+            kept = right
         out = "\n".join([*kept, *notes]) if notes else text
         return self._withhold_left_out_values(out)
 
@@ -1438,9 +1453,9 @@ class RunChecksMixin:
             "the reason in `out[\"why_missing\"] = {\"name\": \"reason\"}`, never a stand-in number (0, -1, a bound). A trial whose "
             "code fails raises an exception with the reason instead of returning a made-up value. `trial` writes no files, "
             "prints no results and keeps no state between calls.\n"
-            "- A cut-off that decides something (what counts as an outbreak, a success) is read from `ctx.thresholds`, never "
+            "- A cut-off that decides something (what counts as an overload, a success) is read from `ctx.thresholds`, never "
             "written into the code as a number of its own.\n"
-            "- When a protocol metric is a mean over the trials a proportion counts (`\"given\": \"p_outbreak\"`), also set, under "
+            "- When a protocol metric is a mean over the trials a proportion counts (`\"given\": \"p_overload\"`), also set, under "
             "that proportion's own id, 1 (this trial is in the subset) or 0 for EVERY trial, and the value being averaged under "
             "the mean metric's own id: FI picks the subset trial by trial from its own record.\n"
             "- When a protocol metric has a `known_value`, set, under EXACTLY the names it gives (`estimate`, `standard_error`, "
@@ -1785,6 +1800,43 @@ class RunChecksMixin:
                if conditional else "") + "; every setting is kept and run.")
         return None
 
+    def _unused_in_small_run(self, state: Any, simulate: Path) -> dict[str, Any] | None:
+        """A setting the study compares whose every option gave the same numbers with the same random numbers
+        (:func:`core.same_option.unused`): the code may read it, but it reaches no result. Sent back once in a quest,
+        while a repair is left (as :meth:`core.trial_runner.TrialsRunner._unchanged_result` does after a study without
+        random draws); after that, and for any other setting, one line in plan.md and run.log. ``None`` to go on."""
+        from . import small_run as _small
+
+        found = _small.read_record(self.quest_root).get("same_option")  # type: ignore[attr-defined]
+        alike = {str(a["setting"]): a for a in found.get("alike") or []} if isinstance(found, dict) else {}
+        if not alike or _frozen.load(self.quest_root) is not None or int(state.get("iteration", 0) or 0) > 0:  # type: ignore[attr-defined]
+            return None
+        protocol = self._draft_protocol(state) or {}  # type: ignore[attr-defined]
+        compared = settings_the_study_compares(self.fi_dir, state.get("design"), protocol, list(alike))  # type: ignore[attr-defined]
+        sent = self.quest_root / _trial_runner.UNCHANGED_SENT  # type: ignore[attr-defined]
+        left = int(state.get("exec_reflect_iter") or 0) < self.config.engine.exec_reflect_max_iterations  # type: ignore[attr-defined]
+        names = compared if compared and left and not sent.is_file() else alike
+        said = ", ".join(f"`{a}`" for a in names)
+        what = "; ".join(f"with `{a}` at {' and '.join(str(v) for v in alike[a]['values'])}, and everything else the same (random "
+                         f"numbers too), every result was exactly the same, each of {alike[a]['times']} times at {alike[a]['at']} setting(s) of the study"
+                         for a in names)
+        if names is alike:
+            self._note_unread_setting(f"FI called the study's function before the run: {what}.",
+                                      why="FI called the study's function at the options of one setting")
+            return None
+        sent.parent.mkdir(parents=True, exist_ok=True)
+        sent.write_text(json.dumps({"settings": list(names), "pairs": min(int(alike[a]["times"]) for a in names)}, indent=2) + "\n", encoding="utf-8")
+        self._log.warning("[execute] %s, which the study compares: sending the simulation back to be repaired", what)  # type: ignore[attr-defined]
+        print("[FI] a setting the study compares changes no result; sending the simulation back to be repaired")
+        why = "; ".join(f"`{axis}` ({w})" for axis, w in compared.items())
+        return self._code_review_failed_run(  # type: ignore[attr-defined]
+            f"FI called the study's own function before the run: {what}. The study compares {why}, so it would compare one "
+            "result repeated. The code may look the setting up, but nothing it computes depends on it. Repair the simulation "
+            f"so that each value of {said} computes what the plan says that value stands for, in the function FI calls for "
+            "every setting, and keep every setting of the plan's grid. If the simulation already lets the setting reach what "
+            "it computes and the plan's own equations give it no effect there, leave that setting's code as it is; change "
+            "nothing else.", script=simulate.name, check="unread_compared_setting")
+
     def _settings_the_study_compares(self, state: Any, protocol: dict[str, Any], axes: list[str]) -> dict[str, str]:
         """``{setting: why it is part of the study}`` for each of ``axes`` that the study compares, from FI's records
         (:func:`settings_the_study_compares`)."""
@@ -1916,7 +1968,7 @@ class RunChecksMixin:
 
         def keep_timed(*probes: _estimate.Probe) -> None:
             for p in probes:
-                cached[_estimate.probe_key(p.cell, runs)] = p
+                cached[_estimate.probe_key(p.cell, runs, grid)] = p
             if len(probes) == 1 and (line := _estimate.timed_line(probes[0], len(cached))):
                 self._progress(f"[execute] {line}")  # type: ignore[attr-defined]
             _estimate.keep_timed(self.quest_root, cached, **timed_on)  # type: ignore[attr-defined]
@@ -2018,7 +2070,7 @@ class RunChecksMixin:
                 self._log.warning("[execute] the simulation failed while FI timed the experiment %s", why)  # type: ignore[attr-defined]
                 return self._sizing_failed(why)
             for p in probes:
-                cached[_estimate.probe_key(p.cell, runs)] = p
+                cached[_estimate.probe_key(p.cell, runs, grid)] = p
             # The checks of the pilot's trials get the time they always had (FI's own limit, not the topic's).
             if (broken := await self._pilot_gate(state, runner, python, env, grid, probes, thresholds, stated_s, budget_s)) is not None:
                 return broken
@@ -2032,13 +2084,13 @@ class RunChecksMixin:
             if not runner.deterministic and _estimate.known_too_long(est, limit_s):
                 # Too long at the cost of a setting's first runs: are its later runs as dear? Each timing is asked once.
                 t0 = time.monotonic()
-                asked = [p for p in probes if _estimate.probe_key(p.cell, runs) not in later_seen]
+                asked = [p for p in probes if _estimate.probe_key(p.cell, runs, grid) not in later_seen]
                 if asked:
                     probes, dear = await _estimate.later_runs(
                         self.executor, python, self.quest_root, runner.simulate.relative_to(self.quest_root).as_posix(),  # type: ignore[attr-defined]
                         probes, runs=runs, budget_s=max(budget_s / 4.0, budget_s - self._pilot_spent), env=env,
-                        thresholds=thresholds, in_each_run=inside)
-                    later_seen.update(_estimate.probe_key(p.cell, runs) for p in probes)
+                        thresholds=thresholds, in_each_run=inside, grid=grid)
+                    later_seen.update(_estimate.probe_key(p.cell, runs, grid) for p in probes)
                     keep_timed(*probes)
                     self._pilot_spent += time.monotonic() - t0
                     if dear is not None:
@@ -2084,7 +2136,7 @@ class RunChecksMixin:
                     grouping_done = False
                     # the slower of two timings of the faster simulation is the one the next decision is made on
                     for p in sped.get("probes") or []:
-                        cached[_estimate.probe_key(p.cell, runs)] = p
+                        cached[_estimate.probe_key(p.cell, runs, grid)] = p
                     continue
             # The timing and a speed-up not kept spent the step's time too: the fit is decided on what is left now.
             hard_s = self._time_left_s()
@@ -2631,6 +2683,9 @@ class RunChecksMixin:
         per_alternative = 0
         probe_n = 0
         per_eval: float | None = None  # what one new design costs, once timed
+        own_process_s: float | None = None
+        wall_per_eval: float | None = None  # the search's seconds for each design, when processes evaluate several
+        start_s: float | None = None  # and what is paid once: the processes' start, and their last designs run again
         lower = False
         if not _estimate.known_too_long(est, limit_s):
             # The search shares the scan's time (one deadline for both, core/optimise.py): every evaluation is a design
@@ -2698,6 +2753,21 @@ class RunChecksMixin:
                 per_eval = max(per_setting or 0.0, first_s, *(p.seconds for _, p in timed)) or None
                 if timed and timed[0][1].at_least:  # the baseline ran out of its time: its cost may be more than any of these
                     lower = True
+            shared: dict[str, Any] = {}  # what a design costs in a process that stays open, when FI may use one
+            left = budget_s - (time.monotonic() - timing_started)
+            if search_n and per_eval and left >= 5 and _workers.can_share(self.executor, search_n):  # type: ignore[attr-defined]
+                shared = await _workers.measure(
+                    self.executor, python, self.quest_root, runner.simulate.relative_to(self.quest_root).as_posix(),  # type: ignore[attr-defined]
+                    _trial_runner.study_entry(_trial_runner.entries(runner.simulate)), _optimise.workers_sample(block),
+                    key=_workers.key_of(block, runner.simulate, thresholds),
+                    objective=str(block["objective"]["quantity"]), at_once=at_once, runs=runs, base_seed=0, env=env,
+                    thresholds=thresholds, in_each_run=inside or None,
+                    errors=_optimise_search.error_names(self._protocol_block(state)), budget_s=left, log=self._log)  # type: ignore[attr-defined]
+                shared = shared if shared.get("ok") else {}
+                limit_s = min(limit_s, self._time_left_s())
+            own_process_s = per_eval  # what a design costs in a process of its own (FI's check of the best design runs so)
+            if shared:
+                per_eval, start_s, lower = float(shared["alone_s"]), 2.0 * float(shared["start_s"]), False
             if search_n and per_eval:
                 # The search asks for designs one at a time or several together (its starting points side by side, a
                 # population, a simplex's corners), as the search itself shows when it is rehearsed (_search_rounds);
@@ -2742,6 +2812,8 @@ class RunChecksMixin:
 
                 def whole_study(a: int, b: int, t: int, n: int) -> _estimate.Estimate:
                     search_s = per_eval * (a + (b * slowdown if slowdown is not None else t))
+                    if shared:
+                        search_s = _workers.search_seconds(shared, a, b)
                     return _estimate.Estimate(seconds=est.seconds + search_s + scan_alone * again,
                                               at_least=est.at_least or lower,
                                               complete=est.complete, cells=scan + n, trials=(scan + n) * runs,
@@ -2775,6 +2847,8 @@ class RunChecksMixin:
                             "compares; the others give the first one's results, so the search is counted for %d of "
                             "them, not %d", _optimise_search.PROBE_DESIGNS, alternatives, searching, alternatives)
                 whole = together
+                if shared and search_n:  # the first start of its processes is paid whatever the number of designs
+                    wall_per_eval = max(0.0, together.seconds - est.seconds - scan_alone * again - start_s) / search_n
                 passed_s = scan_alone * again
                 if _estimate.known_too_long(together, limit_s):
                     est, searched = together, search_n
@@ -2786,7 +2860,7 @@ class RunChecksMixin:
                 check_n = int(_optimisation_plan.budget(block, random=runs_again).get("check") or 0)
             except (KeyError, TypeError, ValueError):
                 check_n = 0
-            unit = per_eval or first_s or None
+            unit = own_process_s or first_s or None
             finer_s: float | None = None
             finer_basis, finer_low = _cost_model.MEASURED, False
             check_batches: list[int] = []
@@ -2819,7 +2893,7 @@ class RunChecksMixin:
                     elif not searched:
                         searched = 0
             design_key = _cost_model.design_key(block, runner.simulate)
-            _cost_model.keep_measured(self.quest_root, per_evaluation_s=per_eval, per_evaluation_at_least=lower, slowdown=slowdown,  # type: ignore[attr-defined]
+            _cost_model.keep_measured(self.quest_root, wall_per_evaluation_s=wall_per_eval, search_start_s=start_s, per_evaluation_s=per_eval, per_evaluation_at_least=lower, slowdown=slowdown,  # type: ignore[attr-defined]
                                       check_unit_s=unit if check_n else None,
                                       check_unit_basis="search-design lower bound",
                                       finer_unit_s=finer_s, finer_unit_basis=finer_basis, finer_unit_at_least=finer_low,
@@ -3052,15 +3126,28 @@ class RunChecksMixin:
         except (KeyError, TypeError, ValueError):
             return None
         cells.append(dict(cells[0]))  # the first alternative's first design again
+        module = runner.simulate.relative_to(self.quest_root).as_posix()  # type: ignore[attr-defined]
+        known = ((_workers.found(self.quest_root, _workers.key_of(block, runner.simulate, thresholds)) or {})  # type: ignore[attr-defined]
+                 if _workers.can_share(self.executor, _workers.SHARE_FROM) else {})  # type: ignore[attr-defined]
+        workers = _workers.SearchWorkers(
+            self.executor, python, self.quest_root, module, "run_cell" if deterministic else "run_trial",  # type: ignore[attr-defined]
+            at_once=max(1, at_once), runs=1, base_seed=0, env=env, thresholds=thresholds,
+            in_each_run=_optimise_search.in_each_run(block) or None, unsteady=known.get("unsteady") or (),
+            limit_s=left_s + 60, log=self._log) if known.get("ok") else None  # type: ignore[attr-defined]
         try:
             got = await _optimise.evaluate_many(
                 self.executor, python, self.quest_root, runner.simulate.relative_to(self.quest_root).as_posix(),  # type: ignore[attr-defined]
                 "run_cell" if deterministic else "run_trial", cells, at_once=max(1, at_once), runs=1, base_seed=0,
                 deadline=_clock() + left_s, env=env, thresholds=thresholds,
-                in_each_run=_optimise_search.in_each_run(block) or None)
+                in_each_run=_optimise_search.in_each_run(block) or None, workers=workers)
         except Exception as exc:  # noqa: BLE001 -- the count stays the plan's whole count
             self._log.warning("[execute] FI could not ask the simulation which alternatives give different results (%r); "  # type: ignore[attr-defined]
                               "every alternative is counted as searched", exc)
+            return None
+        finally:
+            if workers is not None:
+                await workers.close()
+        if workers is not None and workers.wrong:
             return None
         values = [a.get("values") if isinstance(a, dict) and isinstance(a.get("values"), dict) else None
                   for a, _err, _loaded in got]
@@ -3116,7 +3203,7 @@ class RunChecksMixin:
                 runner.simulate.relative_to(self.quest_root).as_posix(),  # type: ignore[attr-defined]
                 grid, probes, kinds, deterministic=runner.deterministic, budget_s=left,
                 allowance_s=allowance, env=env, thresholds=thresholds, exempt=_degenerate.expected_constants(protocol, state.get("design")),
-                in_each_run=_in_run.of_study(protocol))
+                in_each_run=_in_run.of_study(protocol), protocol=protocol)
             self._pilot_spent += time.monotonic() - began
         base = {"trials": result.trials, "settings": result.settings, "metrics_read": result.checked,
                 "not_ruled_out": result.unsure, "metrics_with_values": result.with_values, "schema": _estimate.PILOT_SCHEMA, "at": time.time(), "trial_count_read": total, "code_key": code_key,
@@ -3405,7 +3492,10 @@ class RunChecksMixin:
                      f"{_estimate.fewest_for_topic(protocol, grid, runs)} at the least.")
         precision = _estimate.expected_precision(protocol, fewer, est.spreads) if fit.precision_known else None
         if precision is not None:
-            note += (f" With {fewer} runs per setting, the 95% interval of `{precision['metric']}` is about "
+            note += (f" With {fewer} runs per setting"
+                     + (" (a part of the study with fewer runs of its own is not that precise)"
+                        if any(r and r < fewer for r in _optimise_search.part_runs(grid)) else "")
+                     + f", the 95% interval of `{precision['metric']}` is about "
                      f"±{precision['half_width']:g} ({precision['how']})"
                      + (f"; the plan's target is ±{precision['target']:g}" if precision.get("target") else "") + ".")
         elif not fit.precision_known:
@@ -3450,8 +3540,8 @@ class RunChecksMixin:
                                    probes: list[Any]) -> bool | None:
         """A commissioned grid FI's timing says does not fit ``limit_s``: FI does not leave any of its settings out on its own
         (a commission's study is not FI's to cut), so the plan's model is asked to make it smaller, told what FI measured
-        (:func:`core.engine_base._resize_request`: the settings that fit, the cost of starting a setting and of one run of
-        it, the dearest values, the rules its answer is held to, the commission's block). The answer is merged into plan.md
+        (:func:`core.engine_base._resize_request`: the time all settings together and the longest one may take, what each part
+        takes and the fewest runs it may have, what a cut costs, the rules its answer is held to, the commission's block). The answer is merged into plan.md
         only when FI's own reading keeps every comparison and counts it smaller (:func:`core.engine_base._resize_answer_taken`;
         a refused answer is asked once more with FI's reason), and the caller times the new study again before anything runs.
         At most :data:`MAX_RESIZES` times (the second told FI's timing of the first answer), on the first design, before the
@@ -3480,12 +3570,11 @@ class RunChecksMixin:
             block = ""
         again = (f"FI timed the smaller study you gave before: {why}. Make it smaller again, by the same rules."
                  if done else "")
-        request = _resize_request(why, fit, before, base=next((p for p in probes if p.axis is None), None),
-                                  ratios=est.ratios, at_once=est.at_once, slowdown=est.slowdown,
-                                  commission=block, again=again, parts=est.part_costs)
+        request = _resize_request(why, est, limit_s, before, probes, commission=block, again=again)
+        fewest = _estimate.fewest_runs_by_part(before, probes)
 
         def finish(text: str) -> str:
-            return _resize_answer_taken(before, text, getattr(self, "_answer_refused", None))
+            return _resize_answer_taken(before, text, getattr(self, "_answer_refused", None), fewest)
 
         # The calls of every re-size together stay within MAX_RESIZE_CALLS, counted in the quest's record: an ask whose
         # answer is refused is asked once more with FI's reason, the second one too when the first needed no retry (a
@@ -3825,7 +3914,8 @@ class RunChecksMixin:
             checked = await self._small_run_checks(state, record)
             if checked is not None:
                 return checked
-            return self._unread_in_small_run(state, record, self.quest_root / "code" / _split_run.SIMULATE_NAME)  # type: ignore[attr-defined]
+            simulate = self.quest_root / "code" / _split_run.SIMULATE_NAME  # type: ignore[attr-defined]
+            return self._unread_in_small_run(state, record, simulate) or self._unused_in_small_run(state, simulate)
         if not record or not record.get("crashed"):
             return None
         if int(state.get("exec_reflect_iter") or 0) >= self.config.engine.exec_reflect_max_iterations:  # type: ignore[attr-defined]
@@ -3937,6 +4027,7 @@ class RunChecksMixin:
                                       exc)
             elif script == _ANALYSIS_FILE:
                 # the study's own analysis stopped on the small run's trials (small_run.analysis_split)
+                # (or read a result under a name no trial returned: small_run.names_not_returned)
                 message = ("FI ran the simulation on a small case before the study, then ran the study's analysis "
                            f"({script}) on the trials it recorded, as the study's own run will:\n"
                            + "\n".join(f"- {f.why}" for f in to_send)
@@ -4039,6 +4130,9 @@ class RunChecksMixin:
         reach = _small.never_value(calls, record, _small.sent(_small.read_record(self.quest_root)))  # type: ignore[attr-defined]
         # a result whose function can never give it a value is said by that fault, not again as "no value at the small settings"
         unreachable = {f.quantity for f in reach}
+        if own:
+            reach = [*reach, *_small.names_not_returned(protocol, record, got.reads, _analysis.EXPERIMENT_FILE),
+                     *_small.values_contradicted(got.contradicted, _analysis.EXPERIMENT_FILE)]
         return [*([split] if split is not None else []), *reach,
                 *_small.no_value([m for m in missing if m.get("id") not in unreachable])]
 
@@ -5181,6 +5275,7 @@ class RunChecksMixin:
             if not isinstance(ran_for, (int, float)) or isinstance(ran_for, bool):
                 return False
             now_s = int(limit_s - reserve) if deadline is None else min(int(limit_s - reserve), int(deadline))
+            now_s -= _better.held_s(self.quest_root)  # type: ignore[attr-defined]
             if now_s > ran_for + 1:
                 return False
             deadline = float(ran_for) if deadline is None else min(deadline, float(ran_for))
@@ -5265,8 +5360,10 @@ class RunChecksMixin:
         n, total = int(fit.get("settings_that_fit") or 1), int(fit.get("settings") or est.cells)
         return (f"the experiment's {total:,} settings would take {'at least ' if est.at_least else 'about '}"
                 f"{_estimate.plain_duration(est.seconds * _estimate.SAFETY)}{at_once}, more than the "
-                f"{_estimate.plain_duration(limit_s)} allowed, and only {n:,} of them fit"
-                + (", fewer than one in ten" if not fit or _estimate.few_fit(fit) else ""))
+                f"{_estimate.plain_duration(limit_s)} allowed, "
+                + ("because the longest of them takes that long, however many run at the same time"
+                   if fit.get("one_setting_s") else f"and only {n:,} of them fit"
+                   + (", fewer than one in ten" if not fit or _estimate.few_fit(fit) else "")))
 
     def _run_up_to_the_limit(self, runner: Any, est: _estimate.Estimate, limit_s: float, one_s: float | None, *, kind: str,
                              base: dict[str, Any] | None = None, planned: dict[str, Any] | None = None,
@@ -5356,6 +5453,8 @@ class RunChecksMixin:
         out = {"seconds_per_setting": round(per, 3), "at_least": bool(est.at_least), "settings": int(est.cells),
                "settings_that_fit": max(1, int(room / per)), "limit_s": float(limit_s), "margin": _estimate.SAFETY,
                "search": bool(search)}
+        if _estimate.one_setting_decides(est):
+            out["one_setting_s"] = round(float(est.seconds), 1)
         if kept_s > 0:
             out["kept_s"] = round(kept_s, 1)
         if once > 0:

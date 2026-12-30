@@ -321,7 +321,7 @@ def test_backslash_math_in_a_deck_becomes_native_powerpoint_equations(tmp_path: 
         with zipfile.ZipFile(out) as z:
             xml = "".join(z.read(n).decode("utf-8", "ignore") for n in z.namelist() if n.startswith("ppt/slides/slide"))
         assert ("<m:oMath" in xml) is expect_native, name
-        assert ((_BS + "(R_0=1.5") in xml) is (not expect_native), name
+        assert ("(R_0=1.5" in xml) is (not expect_native), name
 
 
 # ---------- --allow-local-files safety gate ----------

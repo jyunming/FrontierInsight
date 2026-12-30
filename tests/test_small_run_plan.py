@@ -541,6 +541,19 @@ def test_the_studys_own_analysis_that_runs_gives_no_fault(tmp_path: Path) -> Non
     assert asyncio.run(eng._small_run_analysis({}, {"metrics": []}, {"key": "k"}, search=False)) == []
 
 
+def test_the_studys_own_analysis_that_prints_what_the_trials_contradict_is_sent_back(tmp_path: Path) -> None:
+    eng = _stand(tmp_path)
+    _own_quest(tmp_path, 'import json\nprint("RESULT_JSON: " + json.dumps({"size=2": {"y": 0.0}, "size=3": {"y": 0.0}}))\n')
+    (tmp_path / small_run.TRIALS_PATH).write_text(json.dumps({"cells": [
+        {"cell": {"size": s}, "key": f"size={s}", "planned": 2, "ok": 2, "failed": 0,
+         "metrics": {"y": {"values": [4.0, 5.0], "trials": [0, 1]}}} for s in (2, 3)]}), encoding="utf-8")
+    protocol = {"metrics": [{"id": "y", "kind": "mean", "role": "result"}]}
+    for _ in range(2):  # the second time from the record kept for the same code
+        [fault] = asyncio.run(eng._small_run_analysis({}, protocol, {**small_run.read_record(tmp_path), "key": "k"}, search=False))
+        assert fault.send and fault.script == "experiment.py"
+        assert "`y` at size=2: printed 0, FI's record of the 2 trials there gives 4.5" in fault.why
+
+
 def test_a_search_studys_own_analysis_is_not_run_on_the_small_runs_trials(tmp_path: Path) -> None:
     """A search study's experiment.py reads FI's record of the search (its best design), which the small run does not make:
     run on the small run's trials it stopped on a missing file and a right script was sent back to be repaired."""

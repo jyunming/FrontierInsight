@@ -477,6 +477,39 @@ def copies_measured(ref: dict[str, Any], measured: list[tuple[float, float | Non
     return hits * 2 > len(measured)
 
 
+def formula_values(protocol: dict[str, Any] | None, cells: Any) -> set[str]:
+    """The declared results that FI's record of the trials (``cells``, as ``raw/trials.json`` holds them, or with each
+    quantity's values as a plain list) shows to *be* the value of the plan's formula for them: every value recorded, at every
+    setting, is the number FI works out from the formula there, to the rounding of the arithmetic. Only the record says this:
+    the plan's ``reference`` says what a result should be, of a measured one as of a theory value the code writes out. A
+    result with no value recorded, or with a value where the formula gives none, is not among them, and a limit
+    (``kind`` other than ``value``) is not what a number is."""
+    metrics = protocol.get("metrics") if isinstance(protocol, dict) else None
+    given, held = inputs(protocol), held_values(protocol)
+    out: set[str] = set()
+    for m in metrics if isinstance(metrics, list) else []:
+        if not isinstance(m, dict) or not m.get("id") or not _contract.own_formula(m) or shape_problem(m["reference"]):
+            continue
+        ref, ident, seen = normalized(m["reference"]), str(m["id"]), False
+        if ref["kind"] != "value":
+            continue
+        for c in cells if isinstance(cells, list) else []:
+            entry = (c.get("metrics") or {}).get(ident) if isinstance(c, dict) else None
+            values = entry.get("values") if isinstance(entry, dict) else entry
+            numbers = [v for v in map(_num, values if isinstance(values, list) else []) if v is not None]
+            if not numbers:
+                continue
+            setting = {**(c.get("cell") or {}), **(c["level"] if isinstance(c.get("level"), dict) else {})}
+            value = value_at(ref, setting, given)[0] if applies(ref, setting, held) else None
+            if value is None or not all(math.isclose(v, value, rel_tol=1e-9, abs_tol=1e-12) for v in numbers):
+                break
+            seen = True
+        else:
+            if seen:
+                out.add(ident)
+    return out
+
+
 def compute(protocol: dict[str, Any] | None, settings: list[dict[str, Any]], trial_names: set[str] | None = None,
             judged: list[dict[str, Any]] | None = None, labels: set[str] | None = None) -> dict[str, Any]:
     """The references of the plan's metrics at each of ``settings`` (each a mapping of setting names to values):

@@ -10,7 +10,7 @@ tables of every setting (core/results_by_setting.py) and to the values the write
 
 Only what FI can place is taken: a result the plan declares, that no trial gave a number for (one a trial names without a
 value, because it takes all the runs of a setting, is such a result), as a finite number under a key that names one of the
-settings that ran. A key can leave settings out (``R0=1.5`` for ``R0=1.5,N=500``) where only one setting that ran has the
+settings that ran. A key can leave settings out (``load=1.5`` for ``load=1.5,N=500``) where only one setting that ran has the
 values it gives, or only one of the sub-study that varies just the settings it names (:class:`_Settings`). One setting given
 two different numbers for a result keeps neither.
 """
@@ -57,7 +57,7 @@ _NEXT = re.compile(r",\s*(?=[A-Za-z_]\w*\s*=)")
 
 
 def _named(key: str) -> dict[str, str] | None:
-    """``{setting: value}`` of a key like ``R0=1.5,N=500``; ``None`` for a key that is anything else."""
+    """``{setting: value}`` of a key like ``load=1.5,N=500``; ``None`` for a key that is anything else."""
     pairs = [part.partition("=") for part in _NEXT.split(key.strip())]
     if any(not eq or not re.fullmatch(r"\s*[A-Za-z_]\w*\s*", name) for name, eq, _value in pairs):
         return None

@@ -35,6 +35,8 @@ import re
 from pathlib import Path
 from typing import Any
 
+from . import math_safe_cut as _math_safe
+
 BEGIN = "<!-- fi:attempts -->"
 END = "<!-- /fi:attempts -->"
 
@@ -110,12 +112,17 @@ def reason_phrase(reason: Any) -> str:
 
 
 def runs(quest_root: Path) -> dict[str, int]:
-    """The complete runs of the experiment in ``.fi/attempts.jsonl``: ``total``, ``discarded`` (every run but the last,
-    which is the one kept) and why each was (``process_error``, ``protocol_mismatch``, ``oracle_failure``,
+    """The complete runs of the experiment in ``.fi/attempts.jsonl``: ``total``, ``discarded`` (every run but the one kept:
+    the last, or the one put back after it, core/kept_run.py) and why each was (``process_error``, ``protocol_mismatch``, ``oracle_failure``,
     ``replaced``: it finished, and a later run took its place)."""
     from . import attempt_records as _attempts
 
-    records = [r for r in _attempts.read(Path(quest_root) / ".fi", _attempts.ATTEMPTS) if r.get("kind") == "run"]
+    records: list[dict[str, Any]] = []
+    for r in _attempts.read(Path(quest_root) / ".fi", _attempts.ATTEMPTS):
+        if r.get("kind") == "run":
+            records.append(r)
+        elif r.get("kind") == "run_put_back":  # that run is the kept one again: it counts last
+            records.sort(key=lambda x: x.get("record_id") == r.get("run_record_id"))
     counts = {key: 0 for key in _FAILED}
     counts["replaced"] = 0
     for record in records[:-1]:
@@ -749,7 +756,7 @@ def mark_last_review_final(quest_root: Path, review: Any) -> bool:
 def _quoted_point(point: str, cap: int | None) -> str:
     """One point of a review as it is quoted: no double quotes, no comment or placeholder marks (they would break FI's
     own markers), cut after a whole word at ``cap`` characters when given."""
-    one = _line(point.replace(chr(34), "'").replace("<!--", "").replace("-->", "").replace("{{", "").replace("}}", ""))
+    one = _line(_math_safe.no_placeholder(point.replace(chr(34), "'").replace("<!--", "").replace("-->", "")))
     if cap is not None and len(one) > cap:
         one = one[:cap].rsplit(" ", 1)[0].rstrip(" ,;:.") + "\u2026"
     return chr(34) + one + chr(34)
@@ -859,7 +866,8 @@ def _precision_sentence(missed: Any) -> str:
 def _failed_check_results(protocol: dict[str, Any], oracle: dict[str, Any]) -> list[str]:
     """The reported results that rest on a known-answer check, from the plan's own structure (never from words): the
     results whose id, or whose declared estimate, standard error or interval, is a name the check's ``measure`` reads,
-    and the derived quantities computed from one of them. Diagnostics and references are not reported results."""
+    and the derived quantities computed from one of them. Diagnostics and references are not reported results; a result the
+    plan compares with a formula is one (:func:`core.contract.settled_role`)."""
     from . import contract as _contract
     from . import oracle_forms as _forms
 
@@ -952,6 +960,7 @@ def _failed_checks_sentence(quest_root: Path) -> str:
     calculation, so none of them is confirmed. A check that names no reported result adds nothing here."""
     from . import accepted_checks as _accepted
     from . import frozen_protocol as _frozen
+    from . import oracle_check as _oracle
 
     record = _read_json(Path(quest_root) / "needs" / _accepted.ORACLE_RECORD)
     if not isinstance(record, dict) or record.get("status") != _accepted.WENT_ON:
@@ -968,7 +977,10 @@ def _failed_checks_sentence(quest_root: Path) -> str:
         if not ids:
             continue
         named = _check_words(oracle) or str(e.get("name"))
-        if e.get("unmeasured"):
+        if _oracle.missed_on_main_run(e):
+            what = (f"was {_oracle.main_run_words(e)} "
+                    f"({_accepted.conditions_text({k: v for k, v in e.items() if k != 'measure'})})")
+        elif e.get("unmeasured"):
             what = "could not be judged"
         elif e.get("disagreement"):
             what = "disagreed with the plan's own working of the expected value"

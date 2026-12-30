@@ -23,6 +23,7 @@ from typing import Any
 
 from . import contract as _contract
 from . import paper_values as _pv
+from . import reference_values as _reference_values
 from . import result_checks as _checks
 from . import results_by_setting as _rbs
 from . import topic_requirements as _req
@@ -244,10 +245,12 @@ def _from_quantities(req: dict[str, Any], plan: dict[str, Any], protocol: dict[s
     return items
 
 
-def _declared_results(protocol: dict[str, Any] | None) -> list[str]:
-    """The plan's results of role ``result``: the declared metrics and the quantities it works out from them."""
-    roles = _contract.raw_roles(protocol)
-    out = [i for i, role in roles.items() if role == "result"]
+def _declared_results(protocol: dict[str, Any] | None, cells: Any = None) -> list[str]:
+    """The plan's measured results (a probability that may sit on 0 or 1, ``physical_bound``, is one) and the quantities it
+    works out from them. Not one that FI's record of the trials (``cells``) shows to be the plan's own formula at every
+    setting (:func:`core.reference_values.formula_values`): there is nothing measured to look up."""
+    theory = _reference_values.formula_values(protocol, cells)
+    out = [i for i, role in _contract.raw_roles(protocol).items() if role in ("result", "physical_bound") and i not in theory]
     for d in (protocol.get("derived") if isinstance(protocol, dict) else None) or []:
         if isinstance(d, dict) and d.get("id") and d.get("role", "result") == "result" and str(d["id"]) not in out:
             out.append(str(d["id"]))
@@ -256,7 +259,7 @@ def _declared_results(protocol: dict[str, Any] | None) -> list[str]:
 
 def _from_plan(protocol: dict[str, Any] | None, held: _Held, context: str, degenerate: bool) -> list[Item]:
     items: list[Item] = []
-    for result in _declared_results(protocol)[:CAP]:
+    for result in _declared_results(protocol, getattr(held[0], "cells", None))[:CAP]:
         label = plain(_rbs.plain_label(protocol, result, result))
         sentence, why = _held(held, result, label, degenerate)
         items.append(Item(result, label, "", "", NOT_HELD, why) if why

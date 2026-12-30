@@ -363,7 +363,9 @@ MIN_IDENTICAL_TRIALS = 3
 def identical_results(cells: list[Any], *, declared: Iterable[str] | None = None,
                       ignore: Iterable[str] = (), whole_only: bool = False) -> list[tuple[str, str, int]]:
     """Pairs of results the run returned that are the same number (to floating-point rounding, :data:`COPY_TOLERANCE`) in
-    every trial of every setting, while each of them differs from one trial to another: ``[(a, b, trials)]``. Two estimators (or two arms of a comparison) that agree
+    every trial where both have a number, while each of them differs from one trial to another: ``[(a, b, trials)]``. A result
+    that is missing in some settings (no number, with a reason) is compared at the trials it has, and a pair needs a number at
+    exactly the same trials, at least :data:`MIN_IDENTICAL_TRIALS` of them. Two estimators (or two arms of a comparison) that agree
     trial by trial are not two findings: either the second is the first computed again, or they are equal by construction
     (an identity of the model), and a paper must not present "no difference between them" as something the study found.
     ``declared``: only the plan's declared results are compared (the whole run when none of them was returned);
@@ -374,34 +376,33 @@ def identical_results(cells: list[Any], *, declared: Iterable[str] | None = None
     left_out = {str(n) for n in ignore}
     if declared:
         left_out |= declared_only(declared, returned_names(cells))
-    columns: dict[str, list[float]] = {}
-    complete = True
-    count = None
+    columns: dict[str, dict[int, float]] = {}  # per result: {trial row: its number}, only the rows that have one
+    rows = 0
     for c in cells:
         if getattr(c, "level", None):
             continue
         for r in getattr(c, "rows", []):
             if r.get("status") != "ok":
                 continue
-            row = {str(name) if not at else f"{at}: {name}": float(v) for at, name, v in _in_run.flat("", r.get("values") or {})
-                   if _is_number(v) and str(name) not in left_out and not (whole_only and at)}
-            for n, v in row.items():
-                columns.setdefault(n, []).append(v)
-            count = (count or 0) + 1
-    if not count:
-        return []
-    names = sorted(n for n, v in columns.items() if len(v) == count and _varies(v))
+            for at, name, v in _in_run.flat("", r.get("values") or {}):
+                if _is_number(v) and str(name) not in left_out and not (whole_only and at):
+                    columns.setdefault(str(name) if not at else f"{at}: {name}", {})[rows] = float(v)
+            rows += 1
+    # A result honestly missing in some settings (no number, with a reason) still has the trials it was returned in: two
+    # results are a pair when they have a number at exactly the same trials and agree at all of them.
+    names = sorted(n for n, v in columns.items() if len(v) >= MIN_IDENTICAL_TRIALS and _varies(list(v.values())))
     if whole_only and declared:
         order = {str(d): i for i, d in enumerate(declared)}
         names.sort(key=lambda n: order.get(n, len(order)))  # stable: the plan's order, so the second declared is the copy
+    shape = {n: tuple(columns[n]) for n in names}
     out: list[tuple[str, str, int]] = []
     taken: set[str] = set()
     for i, a in enumerate(names):
         for b in names[i + 1:]:
-            if b in taken or count < MIN_IDENTICAL_TRIALS:
+            if b in taken or shape[a] != shape[b]:
                 continue
-            if all(abs(x - y) <= COPY_TOLERANCE * max(abs(x), abs(y)) for x, y in zip(columns[a], columns[b])):
-                out.append((a, b, count))
+            if all(abs(x - y) <= COPY_TOLERANCE * max(abs(x), abs(y)) for x, y in zip(columns[a].values(), columns[b].values())):
+                out.append((a, b, len(shape[a])))
                 taken.add(b)
     return out
 
@@ -446,8 +447,8 @@ def identical_results_note(pairs: list[tuple[str, str, int]]) -> str:
     """The plain observation of :func:`identical_results`, for run.log, the analysis and the writer; ``""`` for none."""
     if not pairs:
         return ""
-    said = "; ".join(f"`{a}` and `{b}` (in all {n} trials)" for a, b, n in pairs[:4])
-    return (f"These results were the same number in every trial, while each changed from trial to trial: {said}. Two "
+    said = "; ".join(f"`{a}` and `{b}` (in all {n} trials that gave a number)" for a, b, n in pairs[:4])
+    return (f"These results were the same number in every trial that gave a number, while each changed from trial to trial: {said}. Two "
             "results that agree trial by trial are one result written twice, or equal by construction of the model, so "
             "'no difference between them' is not a finding of the study: report that they are identical by design (or "
             "that one is computed from the other) and draw no conclusion about which is better.")

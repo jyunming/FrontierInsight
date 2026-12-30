@@ -12,8 +12,8 @@ $results
 For each number, say six things.
 
 1. What kind of number it is. Use one word:
-- result: a quantity the study measures and reports.
-- reference: a theory or exact value computed beside a measured number, to compare it with.
+- result: a quantity the study measures and reports, also when the plan compares it with a formula.
+- reference: a theory or exact value that is not measured, given beside a measured number to compare it with.
 - timing: a time the study measures as a result.
 - physical_bound: a number that by its nature may sit exactly at the end of its range (exactly 0 or exactly 1 at some settings).
 - diagnostic: a size of disagreement from a check, or a number kept only to check the code; not reported as a finding.

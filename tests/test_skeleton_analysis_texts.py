@@ -395,11 +395,13 @@ def test_the_code_request_carries_the_rule_of_a_declared_largest_only_when_the_p
 #: they are dcb660a7b200a3ee, e8875236f078c7d0; 037f63e3b96ad6f3, b400e623305feb14 on a cluster), and the rule that many values are computed with whole arrays (without it they are 721025f0d522311a,
 #: 37dc6b66db8cc5f7; de9bbd245ec655e9, c0cd7589f495994c on a cluster), and with one made-up study in every
 #: example (before it implement was 0d7b9f81b933fd59, eebc2d6213bb4d3a on a cluster, outline fa01183231dce8c8).
+#: Every pin of a text with a made-up example moved again when the examples became one overloaded queue (words only; before
+#: it implement was 42f14971c5747db6, protocols_plain d7eaf316b52b4ced, protocols_search fc44e1c16001741c).
 PINS_AT_DF4FF1AD = {
-    "implement": "42f14971c5747db6", "implement_cluster": "0a9b7a54061e89df", "implement_body": "a9f9af47f725d2d0",
-    "implement_body_cluster": "0fba00e25f066375", "outline": "6b0e42e876b49cd8", "reply": "71cdb845e7baa014",
-    "reply_cluster": "f1e703776014745e", "protocols_plain": "d7eaf316b52b4ced", "protocols_search": "fc44e1c16001741c",
-    "protocols_inside": "f5570eb218c7f7a9", "note": "34770fda2298471a", "protocols_cluster": "f0a83857eec01303",
+    "implement": "f58a301eb0a70bb1", "implement_cluster": "283fd18810492317", "implement_body": "7426fbb0e44098cd",
+    "implement_body_cluster": "ec317a8695818bd7", "outline": "6b0e42e876b49cd8", "reply": "71cdb845e7baa014",
+    "reply_cluster": "f1e703776014745e", "protocols_plain": "cdc6a6fe21c1a3cd", "protocols_search": "f83fb2a695364729",
+    "protocols_inside": "3937d45c4e9feb59", "note": "a7fc2a321c13e0f6", "protocols_cluster": "765bb530006ced98",
     "layout_prompt": "a8e42eea942bd234", "layout_prefilled": "3222bc6d76f04d56", "repair_problem": "75789d950a008886"}
 
 
@@ -431,8 +433,8 @@ def test_with_no_analysis_by_fi_the_methods_and_the_unpinned_texts_are_what_they
 #: ad67bf2b87522776), and again since it says where the record holds the check and the settings a design was found at (it
 #: was b795653314f13dec).
 MORE_PINS_AT_DF4FF1AD = {
-    "protocols_search_inside": "9788ac169ce35d92", "template_implement": "42f14971c5747db6",
-    "template_implement_body": "a9f9af47f725d2d0", "outline_template": "6b0e42e876b49cd8",
+    "protocols_search_inside": "c79c032d4ac0c87e", "template_implement": "f58a301eb0a70bb1",
+    "template_implement_body": "7426fbb0e44098cd", "outline_template": "6b0e42e876b49cd8",
     "repair_fi_frame": "2aca732a1c3b9c74", "reflect_prompt": "75f2e252f2d7d918"}
 
 

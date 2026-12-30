@@ -31,6 +31,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from generation import _tables as _pdf_tables
+
 from . import asked_results as _asked
 from . import asked_tables as _tables
 from . import file_figures as _figures
@@ -148,8 +150,14 @@ def _of_json(name: str, data: Any) -> list[Sheet]:
 
 
 def sheets(quest_root: Path | str) -> list[Sheet]:
-    """The tables in the result files the finished run wrote (:data:`WRITTEN`); none when FI has no list of them."""
+    """The tables in the result files the finished run wrote (:data:`WRITTEN`); none when FI has no list of them. The
+    columns of a result whose numbers the study's script got wrong (:func:`core.result_checks.replaced_names`), and a file
+    named after it, are not among them: FI's own tables hold its values."""
+    from .result_checks import replaced_names
+    from .typed_results import with_trial_keys
+
     root = Path(quest_root)
+    wrong = with_trial_keys(replaced_names(root))
     try:
         written = json.loads((root / WRITTEN).read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -158,7 +166,7 @@ def sheets(quest_root: Path | str) -> list[Sheet]:
     for rel in sorted(written) if isinstance(written, dict) else []:
         name = str(rel).replace("\\", "/")
         path = root / name
-        if not name.startswith(FOLDER) or "/raw/" in name or not path.is_file() or path.stat().st_size > 5_000_000:
+        if not name.startswith(FOLDER) or "/raw/" in name or path.stem in wrong or not path.is_file() or path.stat().st_size > 5_000_000:
             continue
         try:
             text = path.read_text(encoding="utf-8-sig")
@@ -168,6 +176,9 @@ def sheets(quest_root: Path | str) -> list[Sheet]:
                 out += _of_json(name[len(FOLDER):], json.loads(text))
         except (OSError, ValueError, csv.Error, RecursionError):
             continue
+    if wrong:
+        out = [Sheet(s.name, [c for c in s.columns if c not in wrong], [{k: v for k, v in r.items() if k not in wrong} for r in s.rows])
+               for s in out]
     return [s for s in out if s.rows and len(s.columns) > 1]
 
 
@@ -181,6 +192,39 @@ def _number(value: Any) -> float | None:
     except (TypeError, ValueError, OverflowError):
         return None
     return got if math.isfinite(got) else None
+
+
+def _unrounded(text: str) -> bool:
+    """Whether a cell is a number as a computer holds it (0.25149822478085104): it has a fraction, and more figures than FI
+    gives any number of a table (three, and three more where two would read the same)."""
+    figures = re.sub(r"[eE].*|\D", "", text).lstrip("0")
+    return "." in text and len(figures) > 6 and _number(text) is not None
+
+
+def _settled(sheet: Sheet, column: str, rows: list[dict[str, Any]]) -> list[float | None]:
+    """The numbers of ``column`` at ``rows``. Where the file itself shows the column to be one of its columns minus another
+    (in every row it has a number in, two different numbers in one at least), a cell is that difference as
+    :func:`core.paper_values.difference` works it out: 0 where the two are one number to the digits a float holds, and not
+    the rounding the study's code was left with. Any other column is as written, however small its numbers."""
+    from . import paper_values as _values
+
+    own = [_number(r.get(column)) for r in rows]
+    if not any(v and abs(v) <= 2 * _values.ROUNDING * max(abs(x) for c in sheet.columns if (x := _number(r.get(c))) is not None)
+               for v, r in zip(own, rows)):
+        return own  # no cell is as small as a rounding of a number beside it
+    whole = [r for r in sheet.rows if _number(r.get(column)) is not None]
+    held = {c: numbers for c in sheet.columns if c != column
+            and None not in (numbers := [_number(r.get(c)) for r in whole])}
+
+    def is_difference(a: str, b: str) -> bool:
+        pairs = list(zip(held[a], held[b]))
+        return any(_values.difference(x, y) for x, y in pairs) and all(
+            abs(_number(r.get(column)) - (x - y)) <= _values.ROUNDING * max(abs(x), abs(y)) for r, (x, y) in zip(whole, pairs))
+
+    pair = next(((a, b) for a in held for b in held if a != b and is_difference(a, b)), None)
+    if pair is None:
+        return own
+    return [v if v is None or _values.difference(_number(r.get(pair[0])), _number(r.get(pair[1]))) else 0.0 for v, r in zip(own, rows)]
 
 
 def _finer(texts: list[str], values: list[float | None], more: int) -> list[str]:
@@ -424,7 +468,7 @@ def build(choice: dict[str, Any], found: list[Sheet], protocol: dict[str, Any], 
         unit = unit or _unit(column, str(c.get("unit") or ""))
         heads.append(_asked._cell(heading(name, unit)))
         if kind == "number":
-            numbers.append((len(cells), unit, [_number(v) for v in values]))
+            numbers.append((len(cells), unit, _settled(sheet, column, rows)))
             cells.append([])
         elif kind == "flag":
             cells.append([_tables.NO_VALUE if v.lower() in _EMPTY else "yes" if v.lower() in ("true", "1", "1.0", "yes") else "no" for v in values])
@@ -436,9 +480,11 @@ def build(choice: dict[str, Any], found: list[Sheet], protocol: dict[str, Any], 
             if typed := [n for v in said.values() for n in _DIGITS.findall(v) if n not in known]:
                 return "", f"`words` of {column} types a number ({', '.join(typed)}) the study does not name"
             values = [said.get(v, v) for v in values]
+            if any(map(_unrounded, values)):  # numbers the study's code never rounded, beside words: "no estimate"
+                numbers.append((len(cells), unit, _settled(sheet, column, rows)))
             cells.append([_asked._cell(v[:-2] if re.fullmatch(r"-?\d+\.0", v) else v) or _tables.NO_VALUE for v in values])
     for (at, _unit_, _own), text in zip(numbers, _told_apart([(unit, own) for _at, unit, own in numbers])):
-        cells[at] = text
+        cells[at] = [new if _number(old) is not None else old for new, old in zip(text, cells[at])] if cells[at] else text
     notes = []
     for c, column, head in zip(columns, ids, heads):
         for other in c.get("also_as") or [] if isinstance(c.get("also_as"), list) else []:
@@ -611,9 +657,10 @@ def request(found: list[Sheet], commission: Any, protocol: dict[str, Any], made_
     results = [f"- {i}: {label or i}{f' ({unit})' if unit else ''}" for i, (label, unit) in _titles(plan).items()]
     again = ("\n## Your answer before, and what FI could not use of it\n" + before + "\n\n" + "\n".join(f"- {w}" for w in wrong)
              + "\n\nGive the whole answer again with these put right; leave out a table or a figure that cannot be made.\n") if wrong else ""
-    have = [" / ".join(line for line in t.split("\n") if line.startswith(("**Table", "| ")))[:600] for t in made_]
+    have = [f"({math.ceil(_pdf_tables.printed_lines(t))} lines) " + " / ".join(
+        line for line in t.split("\n") if line.startswith(("**Table", "| ")))[:600] for t in made_]
     return {"max_rows": str(MAX_ROWS), "max_columns": str(MAX_COLUMNS), "max_tables": str(MAX_TABLES), "again_block": again,
-            "max_body": str(_asked.MAX_BODY), "max_figures": str(_figures.MAX_FIGURES), "max_panels": str(_figures.MAX_PANELS), "max_lines": str(_figures.MAX_LINES),
+            "max_body": str(_asked.MAX_BODY), "max_page": str(_asked.ROOM), "max_figures": str(_figures.MAX_FIGURES), "max_panels": str(_figures.MAX_PANELS), "max_lines": str(_figures.MAX_LINES),
             "drawn_block": "\n".join(f"- F{n}: {c}" for n, c in enumerate(drawn or [], 1)) or "(none)",
             "asked_block": "\n".join(f"{n}. {a}" for n, a in enumerate(asked(commission), 1)) or "(nothing)",
             "made_block": "\n".join(f"- T{n}: {h}" for n, h in enumerate(have, 1)) or "(none)",

@@ -91,7 +91,7 @@ h2::before {
 }
 h3 {
   font-family: var(--sans); font-size: 8.6pt; font-weight: 700;
-  text-transform: uppercase; letter-spacing: 1.3px; color: var(--accent-2);
+  letter-spacing: 0.4px; color: var(--accent-2);
   margin: 12pt 0 4pt 0; break-after: avoid;
 }
 /* ---- Body ----------------------------------------------------------- */
@@ -129,8 +129,8 @@ figcaption::before { content: "Figure " counter(fig) ". "; color: var(--accent-2
 /* ---- Tables --------------------------------------------------------- */
 table { border-collapse: collapse; margin: 10pt auto; font-size: 9.2pt; width: auto; }
 thead th {
-  font-family: var(--mono); font-size: 8pt; text-transform: uppercase;
-  letter-spacing: 0.6px; color: var(--accent-2); background: #eef1ee;
+  font-family: var(--mono); font-size: 8pt;
+  letter-spacing: 0.2px; color: var(--accent-2); background: #eef1ee;
   border-bottom: 2px solid var(--accent); text-align: left; padding: 4pt 11pt;
 }
 td { padding: 3pt 11pt; border-bottom: 1px solid var(--hair); }

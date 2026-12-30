@@ -1299,11 +1299,17 @@ def case_names_cell(protocol: dict[str, Any] | None, case: Any, cell: Any) -> bo
     return _same_setting(cell, rest)
 
 
-def _delivered_rows(cell: dict[str, Any], names: list[str]) -> list[dict[str, float]]:
+def _delivered_rows(cell: dict[str, Any], names: list[str], whole: bool = True) -> list[dict[str, float]]:
     """The delivered run's trials of one setting as rows of ``names`` (a trial joined across the metrics by FI's own trial
-    number, never by position); a trial missing any of the names, or with a number that is not finite, is left out."""
+    number, never by position); a trial missing any of the names, or with a number that is not finite, is left out. With
+    ``whole`` off, every trial that has any of them, each with the numbers it has (an infinite one too). A name no trial
+    returned that is a setting of the cell is the cell's number, as the check itself reads it (core/trial_runner.py
+    ``_rows_with_case``)."""
     metrics = cell.get("metrics") if isinstance(cell.get("metrics"), dict) else {}
+    held = {n: float(v) for n in names if n not in metrics and isinstance(v := (cell.get("cell") or {}).get(n), (int, float))
+            and not isinstance(v, bool)}
     per: list[dict[Any, float]] = []
+    names = [n for n in names if n not in held]
     for n in names:
         m = metrics.get(n)
         values = m.get("values") if isinstance(m, dict) else None
@@ -1311,58 +1317,240 @@ def _delivered_rows(cell: dict[str, Any], names: list[str]) -> list[dict[str, fl
         if not isinstance(values, list) or not isinstance(ids, list) or len(values) != len(ids):
             return []
         per.append({t: float(v) for t, v in zip(ids, values)
-                    if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)})
-    shared = sorted(set.intersection(*(set(p) for p in per))) if per else []
-    return [{n: p[t] for n, p in zip(names, per)} for t in shared]
+                    if isinstance(v, (int, float)) and not isinstance(v, bool)
+                    and (math.isfinite(v) if whole else not math.isnan(v))})
+    kept = sorted((set.intersection if whole else set.union)(*(set(p) for p in per))) if per else []
+    return [{**held, **{n: p[t] for n, p in zip(names, per) if t in p}} for t in kept]
 
 
-def _delivered_answer(here: list[dict[str, Any]], mc: dict[str, Any], names: list[str], expected: float, limit: float,
-                      statistic: Any) -> dict[str, Any] | None:
+def _delivered_answer(here: list[dict[str, Any]], mc: dict[str, Any], names: list[str], measure: str, expected: float,
+                      limit: float, statistic: Any) -> dict[str, Any] | None:
     """What the delivered run's trials of one setting of a check (``here``: the cells its case names) make of it: ``value``,
     the verdict (``said``), its record (``mc``) and what the trials ``returned`` on average. ``None`` when they cannot judge
-    it: not exactly one cell, a failed trial, no more trials than the check was last judged on (``mc``), or fewer than a
-    check needs for one that had no time at some of its settings. ``statistic``: rows -> :func:`core.mc_error.statistic`."""
+    it: not exactly one cell, a failed trial or one whose numbers the check cannot stand on, no more trials with a value
+    than the check was last judged on (``mc``), or fewer than a check needs for one that had no time at some of its
+    settings. A trial that ran to the end without a value is not a failed trial (core/mc_error.py): the record says how
+    many there are. ``statistic``: rows -> :func:`core.mc_error.statistic`."""
     from . import mc_error as _mc
 
-    if len(here) != 1 or int(here[0].get("failed") or 0) or int(here[0].get("ok") or 0) <= int(mc.get("trials") or 0):
+    if len(here) != 1 or int(here[0].get("failed") or 0):
         return None
-    rows = _delivered_rows(here[0], names)
-    if len(rows) != int(here[0].get("ok") or 0) or (mc.get("read_as") == "settings" and len(rows) < _mc.MIN_TRIALS):
+    rows = _delivered_rows(here[0], names, whole=False)
+    stat = statistic(rows) if rows else None
+    if stat is None or stat.get("value") is None or _mc.unusable(rows, measure, stat["on"]):
         return None
-    stat = statistic(rows)
-    if stat is None or stat.get("value") is None:
+    if stat["trials"] <= int(mc.get("trials") or 0) or (mc.get("read_as") == "settings" and stat["trials"] < _mc.MIN_TRIALS):
         return None
     said = _mc.mean_verdict(stat, expected, limit)
+    stat["dropped"] = max(int(here[0].get("ok") or 0) - int(stat.get("trials") or 0), 0)
     new = _mc.record(stat, read_as="mean", verdict=said or "undecided", why="" if said else "delivered", failed=0,
                      started=int(here[0].get("planned") or len(rows)), judged_on=DELIVERED_RUN)
-    # Only the delivered measurement stays: what the gate's side run returned is replaced, not mixed in. Every metric
-    # is averaged over the same joined trials the check is judged on.
-    every = _delivered_rows(here[0], sorted(k for k in (here[0].get("metrics") or {}) if isinstance(k, str)))
-    if every and len(every) == len(rows):
+    return {"value": float(stat["value"]), "said": said, "mc": new, "returned": _delivered_means(here[0], len(rows))}
+
+
+def _delivered_means(cell: dict[str, Any], n: int) -> dict[str, float]:
+    """What the delivered run's trials of one setting returned on average, for a check judged on ``n`` of them. Only the
+    delivered measurement stays: what the gate's side run returned is replaced, not mixed in. Every metric is averaged
+    over the same joined trials the check is judged on."""
+    every = _delivered_rows(cell, sorted(k for k in (cell.get("metrics") or {}) if isinstance(k, str)))
+    if every and len(every) == n:
         returned = {k: math.fsum(r[k] for r in every) / len(every) for k in every[0]}
     else:  # a metric FI cannot join by trial number: each metric averaged over its own values, as before
         returned = {}
-        for k, m in (here[0].get("metrics") or {}).items():
+        for k, m in (cell.get("metrics") or {}).items():
             vals = [float(v) for v in (m.get("values") if isinstance(m, dict) else None) or []
                     if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)]
             if vals:
                 returned[k] = math.fsum(vals) / len(vals)
-    returned["n_trials"] = float(len(rows))
-    return {"value": float(stat["value"]), "said": said, "mc": new, "returned": returned}
+    returned["n_trials"] = float(n)
+    return returned
+
+
+def _main_run_at(cell: dict[str, Any], oracle: dict[str, Any], expected: float, limit: float, means: Any, proportions: Any,
+                 repeated: bool | None) -> dict[str, Any] | None:
+    """What the main run's trials of one setting (``cell``) say of a check, by the rule the gate judges it by: ``said``
+    (``"pass"``, ``"fail"``, ``None``: they do not settle it), ``value``, ``trials``, ``mc`` (``None`` for a study with no
+    randomness, whose one number has no error) and ``returned``. A mean is judged by :func:`core.mc_error.mean_verdict`,
+    a rule of every trial by its worst trial, the one number of a study that repeats nothing by the tolerance alone. Trials
+    that failed or whose numbers the check cannot stand on (``lost``, :func:`core.mc_error.unusable`) never leave a pass,
+    and settle nothing when they are more than the share FI calls a fault; those that ran to the end without a value are
+    not failed trials, and the record says how many there are (core/mc_error.py).
+    ``trials`` are the trials with a value, ``finished`` all that ran to the end. ``None`` when the trials do not hold
+    every name the measure reads."""
+    from . import mc_error as _mc
+
+    measure = case_of(oracle)[1]  # type: ignore[index]
+    names = [measure] if measure in (cell.get("metrics") or {}) else _mc.measure_names(measure)
+    rows = _delivered_rows(cell, names, whole=False) if names else []
+    if not rows:
+        return None
+    finished = max(int(cell.get("ok") or 0), len(rows))
+    started = finished + int(cell.get("failed") or 0)
+    if _mc.reads_a_mean(oracle):
+        stat = _mc.statistic(rows, measure, means, expected, limit, proportions, repeated=repeated)
+        if stat is None or stat.get("value") is None:
+            return None
+        value, returned = float(stat["value"]), _delivered_means(cell, len(rows))
+        used, read_as = int(stat.get("trials") or 0), "mean"
+        said = _mc.mean_verdict(stat, expected, limit)
+        if repeated is False and not stat.get("varies"):  # nothing random: the number is the setting's, whatever the count
+            said = "pass" if abs(value - expected) <= limit else "fail"
+    else:
+        values = _mc.per_trial_values(rows, measure)
+        at = _mc.worst(values, expected)
+        if at is None:
+            return None
+        value, returned = float(values[at]), dict(rows[at])  # type: ignore[arg-type]
+        used, read_as = sum(1 for v in values if v is not None), "every_trial"
+        stat = {"trials": used, "on": "trials",
+                "varies": any(v != values[at] for v in values if v is not None)}
+        said = "pass" if abs(value - expected) <= limit else "fail"
+    lost = started - finished + len(_mc.unusable(rows, measure, stat["on"]))
+    if said == "fail" and abs(value - expected) <= limit:
+        said = None
+    if lost and (said == "pass" or lost / started > _mc.FAULT_SHARE):
+        said = None
+    mc = None if repeated is False and not stat.get("varies") else _mc.record(
+        {**stat, "dropped": started - lost - used}, read_as=read_as, verdict=said or "undecided",
+        why="" if said else "delivered", failed=lost, started=started,
+        judged_on=DELIVERED_RUN)
+    return {"value": value, "said": said, "mc": mc, "returned": returned, "trials": used, "finished": finished, "lost": lost}
+
+
+def _main_run_says(oracle: dict[str, Any], protocol: dict[str, Any] | None, cells: list[dict[str, Any]],
+                   repeated: bool | None) -> dict[str, Any] | None:
+    """What the main run's own trials say of a check, over every setting it is measured at (:func:`settings_of`): the answer
+    (:func:`_main_run_at`) of the setting that says most against it, with ``settings`` when there are several and ``fewest``,
+    the trials run to the end at the setting with the fewest. A miss at one setting the run holds is a miss; ``"pass"`` needs every setting,
+    each delivered and met. ``None`` when the run holds none of them (a case at another numerical setting is no setting of
+    the run) or the check has no numbers."""
+    from . import mc_error as _mc
+    from .optimise import complete_case  # a late import: core.optimise imports this module
+
+    expected, limit, _mode = limit_of(oracle)
+    if case_of(oracle) is None or expected is None or limit is None:
+        return None
+    means, proportions = _mc.mean_names(protocol), _mc.proportion_names(protocol)
+    at = settings_of(oracle, protocol)
+    found: list[tuple[dict[str, Any], dict[str, Any]]] = []
+    for case in at:
+        here = [c for c in cells if case_names_cell(protocol, complete_case(protocol, case), c["cell"])]
+        got = _main_run_at(here[0], oracle, expected, limit, means, proportions, repeated) if len(here) == 1 else None
+        if got is not None:
+            found.append((case, got))
+    if not found:
+        return None
+    rank = {"pass": 0, None: 1, "fail": 2}
+    case, worst = max(found, key=lambda f: (rank[f[1]["said"]], abs(f[1]["value"] - expected)))
+    said = None if worst["said"] == "pass" and len(found) < len(at) else worst["said"]
+    several = several_values(oracle, protocol)
+    return {**worst, "said": said, "fewest": min(f[1]["finished"] for f in found), **({"settings": {
+        "count": len(at), "measured": len(found), "met": sum(1 for f in found if f[1]["said"] == "pass"),
+        "at": {k: case[k] for k in several}}} if several else {})}
+
+
+def main_run_words(check: Any, *, error: bool = True) -> str:
+    """How a known-answer check came out before the run and on the main run's own trials, when the two are told apart
+    (``before_run`` and ``main_run`` of its record or of its entry among the checks the study went on with,
+    :func:`rejudge_on_delivered`): ``met on the 80 trials before the run (0.58) but not met on the 300 trials of the main
+    run``; when the main run's own error still reaches the tolerance (:func:`_outside_the_band_it_was_met_on`) that is said
+    too, unless ``error`` is off. ``""`` for any other check."""
+    main = check.get("main_run") if isinstance(check, dict) else None
+    if not isinstance(main, dict):
+        return ""
+
+    def trials(n: Any, where: str, alone: str) -> str:
+        return f"on the {int(n)} trials {where}" if isinstance(n, int) and n > 1 else alone
+
+    before = check.get("before_run")
+    if not isinstance(before, dict):  # the main run's trials lie outside the tolerance and do not settle it
+        return (f"met before the run; the main run's {int(main.get('trials') or 0)} trials give {_fmt(main.get('value'))}, "
+                "outside the tolerance, and do not settle it")
+    first, then = ("met" if passed else "not met" for passed in (before.get("passed"), not before.get("passed")))
+    return (f"{first} {trials(before.get('trials'), 'before the run', 'before the run')} ({_fmt(before.get('value'))}) but "
+            f"{then} {trials(main.get('trials'), 'of the main run', 'in the main run')}"
+            + (f", whose own error (three standard errors, ±{fmt_digits(band, 2)}) still reaches the tolerance"
+               if error and main.get("settled") is False and (band := _num(main.get("band"))) is not None else ""))
+
+
+def missed_on_main_run(check: Any) -> bool:
+    """Whether a check (its record, or its entry among the checks the study went on with) was met before the run and is not
+    met on the main run's own trials: a result of the study itself does not reproduce its known value."""
+    before = check.get("before_run") if isinstance(check, dict) else None
+    return isinstance(before, dict) and before.get("passed") is True
+
+
+def _outside_the_band_it_was_met_on(j: dict[str, Any], says: dict[str, Any]) -> bool:
+    """Whether the main run's number (``says``) overturns a mean check met before the run (``j``) although its own Monte Carlo
+    band still reaches the tolerance: it lies outside the tolerance, and farther from the number the check was met on than
+    the band (three standard errors) that check was met with, on more trials than that check had and none lost. A check is
+    met only when that band fits inside the tolerance, so had its error been right, a correct simulation would land outside
+    the tolerance on more trials less than 3 times in 1000: the first sample was too small to show the spread (a rare
+    outcome it did not hold), and what it was met on does not stand against the trials the study reports. It is a finding
+    about the first sample, so a correct simulation can meet it too: rarely, but in a few of 100 when an outcome rarer than
+    one trial in a hundred carries most of the tolerance, or the true number lies at its edge. So every sentence about such a
+    miss says that the main run's own error still reaches the tolerance (:func:`main_run_words`). Only at the one setting
+    both were measured at."""
+    mc = mc_of(j) or {}
+    met_on, band, expected, limit = (_num(x) for x in (j.get("value"), mc.get("band"), j.get("expected"), j.get("limit")))
+    if (mc.get("verdict") != "pass" or mc.get("read_as") != "mean" or met_on is None or band is None or expected is None
+            or limit is None or says.get("lost") or (j.get("settings") or {}).get("at") != (says.get("settings") or {}).get("at")):
+        return False
+    return (says["trials"] > int(mc.get("trials") or 0) and abs(says["value"] - expected) > limit
+            and abs(says["value"] - met_on) > band)
+
+
+def _main_run_verdict(j: dict[str, Any], oracle: dict[str, Any], says: dict[str, Any], repeated: bool | None) -> str:
+    """What the main run (``says``, :func:`_main_run_says`) changes of a check already judged met or not met (``j``):
+    ``"miss"``, ``"met"``, ``"whole"`` (a rule met on part of its trials now holds on at least as many as were planned),
+    ``"open"`` (outside the tolerance, not settled) or ``""``: nothing. The clear miss of a check met before needs no more
+    trials than the gate had, since these are the trials the study reports; it is clear by the main run's own Monte Carlo
+    band, or by the band the check was met on (:func:`_outside_the_band_it_was_met_on`). A check not met before is met only
+    on more trials, and a rule of every trial broken once stays broken."""
+    from . import mc_error as _mc
+
+    passed, said, mc, before = j.get("passed_by_engine"), says["said"], mc_of(j) or {}, j.get("before_run")
+    if said is None and passed is True and before is None and _outside_the_band_it_was_met_on(j, says):
+        return "miss"
+    if said == "fail":
+        same = j.get("value") == says["value"] and (j.get("main_run") or {}).get("trials") == says["trials"]
+        return "miss" if passed is True or (missed_on_main_run(j) and not same) else ""
+    if said == "pass":
+        if passed is not True:
+            return "met" if isinstance(before, dict) or (_mc.reads_a_mean(oracle) and (
+                repeated is False or says["trials"] > int(mc.get("trials") or 0))) else ""
+        part = j.get("partial")
+        return "whole" if isinstance(part, dict) and says["fewest"] >= int(part.get("planned") or 0) else ""
+    expected, limit = _num(j.get("expected")), _num(j.get("limit"))
+    outside = (expected is not None and limit is not None and abs(says["value"] - expected) > limit
+               and says["trials"] >= _mc.MIN_TRIALS)  # fewer than a check needs say nothing of it
+    kept = {"trials": says["trials"], "value": says["value"], "settled": False}
+    return "open" if passed is True and before is None and outside and j.get("main_run") != kept else ""
 
 
 def rejudge_on_delivered(record: Any, trials: Any, protocol: dict[str, Any] | None, version: str,
                          design: dict[str, Any] | None = None) -> tuple[dict[str, Any] | None, list[str], list[str]]:
     """``(record, decided, reworded)``: ``needs/ORACLE_CHECK.json`` with each check that the trials of the gate could not
     decide for lack of time (``mc.why == "time"``), or that an earlier delivered run could not decide either
-    (``mc.why == "delivered"``), judged again on the delivered run's own trials (``trials``: ``raw/trials.json``); the
+    (``mc.why == "delivered"``), judged again on the delivered run's own trials (``trials``: ``raw/trials.json``), and each
+    check it had decided judged there too; the
     names of the checks now decided; and the names of the checks those trials still leave not decided, whose record now
     says so on the delivered run's trials. ``(None, [], [])`` when nothing changes. The record given is not changed.
 
-    A check is judged again only when FI can read everything from its own record: the code that measured it is the code
+    **A check the gate had decided** (met or not met) is judged again whatever it said, when the delivered run holds its
+    setting and the numbers its measure reads (:func:`_main_run_says`): the delivered trials are the study's results, so a
+    check met on the gate's trials and clearly not met on them (:func:`_main_run_verdict`) is a known value the study does
+    not reproduce (a real study: met on 80 trials that happened to hold none of the rare small outcomes, missed on the 300
+    it reported). Its
+    record keeps both (``before_run``, ``main_run``), it joins the checks the quest went on with, and the status becomes
+    ``went_on_failing`` (``warned`` stays): no stop and no new run. Trials that do not settle it leave the earlier verdict
+    with its own trial count; when their number lies outside the tolerance the record says so (``main_run`` with
+    ``settled: False``). It asks nothing of the code's version: what the study reports is what is compared.
+
+    **A check not decided yet** is judged again only when FI can read everything from its own record: the code that measured it is the code
     that ran now (``version`` is the entry's ``script_version``), the check is as it was (its fingerprint), its case names
-    exactly one setting of the delivered run (:func:`case_names_cell`), whose trials are more than the check was last
-    judged on and none failed, and its measure is a mean of metrics the protocol declares as means. The verdict is the one
+    exactly one setting of the delivered run (:func:`case_names_cell`), whose trials with a value are more than the check was
+    last judged on and none failed, and its measure is a mean of metrics the protocol declares as means. The verdict is the one
     the gate would have given on those trials (:func:`core.mc_error.statistic`, :func:`core.mc_error.mean_verdict`). A
     check still not decided stays not decided, recorded on the delivered trials with why ``delivered`` (its count and its
     words replace the side run's everywhere they are kept); a check that was undecided for another reason is not touched.
@@ -1382,7 +1570,8 @@ def rejudge_on_delivered(record: Any, trials: Any, protocol: dict[str, Any] | No
     from . import oracle_triage as _triage  # a late import: core.oracle_triage imports this module
     from .optimise import complete_case  # a late import: core.optimise imports this module
 
-    if not isinstance(record, dict) or record.get("status") != _accepted.WENT_ON or not isinstance(trials, dict):
+    status = record.get("status") if isinstance(record, dict) else None
+    if status not in ("ok", "warned", _accepted.WENT_ON) or not isinstance(trials, dict):
         return None, [], []
     attempts = record.get("attempts")
     last = attempts[-1] if isinstance(attempts, list) and attempts and isinstance(attempts[-1], dict) else None
@@ -1397,11 +1586,27 @@ def rejudge_on_delivered(record: Any, trials: Any, protocol: dict[str, Any] | No
     entries = {str(e.get("name") or "").strip().lower(): e for e in out.get("went_on") or [] if isinstance(e, dict)}
     done: list[str] = []
     reworded: list[str] = []
+    noted = False
+    prints = record.get("fingerprints") if isinstance(record.get("fingerprints"), dict) else {}
     for j in out_last.get("judged") or []:
         mc = mc_of(j)
         name = str(j.get("name") or "").strip()
         oracle, entry = named.get(name.lower()), entries.get(name.lower())
-        if (not j.get("undecided") or mc is None or mc.get("verdict") != "undecided"
+        if isinstance(j.get("passed_by_engine"), bool) and _num(j.get("value")) is not None:
+            # Judged met or not met by the gate, on the check as the protocol still has it.
+            if (oracle is None or prints.get(name, _triage.fingerprint(oracle)) != _triage.fingerprint(oracle)
+                    or limit_of(oracle)[:2] != (_num(j.get("expected")), _num(j.get("limit")))):
+                continue
+            says = _main_run_says(oracle, protocol, cells, repeated)
+            change = _main_run_verdict(j, oracle, says, repeated) if says is not None else ""
+            if change == "open":
+                j["main_run"] = {"trials": says["trials"], "value": says["value"], "settled": False}
+                noted = True
+            elif change:
+                _take_main_run(out, out_last, j, oracle, says, change, version, protocol)
+                done.append(name)
+            continue
+        if (status != _accepted.WENT_ON or not j.get("undecided") or mc is None or mc.get("verdict") != "undecided"
                 or mc.get("why") not in ("time", "delivered")
                 or mc.get("read_as") not in ("mean", "settings") or oracle is None or entry is None or not entry.get("undecided")):
             continue
@@ -1419,7 +1624,7 @@ def rejudge_on_delivered(record: Any, trials: Any, protocol: dict[str, Any] | No
             continue
         # Every setting the check is measured at (one for almost every check), each on its own delivered trials.
         found = [_delivered_answer([c for c in cells if case_names_cell(protocol, complete_case(protocol, at), c["cell"])],
-                                   mc, names, expected, limit,
+                                   mc, names, measure, expected, limit,
                                    lambda rows: _mc.statistic(rows, measure, means, expected, limit, proportions, repeated=repeated))
                  for at in settings_of(oracle, protocol)]
         if not found or any(f is None for f in found):
@@ -1478,17 +1683,77 @@ def rejudge_on_delivered(record: Any, trials: Any, protocol: dict[str, Any] | No
                 entry.pop(k, None)
             entry.update(measured=value, mc_words=words)
         done.append(name)
-    if not done and not reworded:
+    if not done and not reworded and not noted:
         return None, [], []
     if not out.get("set_aside"):
         out.pop("set_aside", None)
     if out.get("went_on"):
+        out["status"] = _accepted.WENT_ON
         out["summary"] = "; ".join(_accepted.gap(e) for e in out["went_on"])
+    elif status == "warned" and out.get("problems"):
+        pass  # the gate only warns: its problems are the record of what is not met
     else:  # every check the quest went on with is now a pass on the delivered run: nothing is left to go on with
         for k in ("went_on", "summary", "explained", "set_aside"):
             out.pop(k, None)
         out["status"] = "ok"
     return out, done, reworded
+
+
+def _take_main_run(out: dict[str, Any], out_last: dict[str, Any], j: dict[str, Any], oracle: dict[str, Any],
+                   says: dict[str, Any], change: str, version: str, protocol: dict[str, Any] | None) -> None:
+    """Write what the main run says of a check the gate had decided (``change``: :func:`_main_run_verdict`) into every copy of
+    its verdict in the record (``out``, its last attempt ``out_last``, the judged entry ``j``), so whoever reads the record
+    after the run reads one verdict: the number and trials it is now judged on, what it was before the run, its problem
+    sentence, and its place among the checks the quest went on with."""
+    from . import accepted_checks as _accepted
+
+    name, mc = str(j.get("name") or "").strip(), mc_of(j) or {}
+    before = j.get("before_run") or {"value": j.get("value"), "passed": j["passed_by_engine"],
+                                     "trials": int(mc.get("judged") or mc.get("trials") or 0) or None}
+    passed = change != "miss"
+    j.update(value=says["value"], passed_by_engine=passed, judged_on=DELIVERED_RUN)
+    for k in ("partial", "disputed_expected", "disputed_by", "before_run", "main_run"):
+        j.pop(k, None)
+    if before["passed"] is not passed:
+        settled = says["said"] is not None  # else a miss by the band it was met on: the main run's own error is said too
+        j.update(before_run=before, main_run={"trials": says["trials"], "value": says["value"], "settled": settled,
+                                              **({} if settled else {"band": (says.get("mc") or {}).get("band")})})
+    for holder in [j, *(c for c in out_last.get("checks") or []
+                        if isinstance(c, dict) and str(c.get("name") or "").strip().lower() == name.lower())]:
+        holder["value"] = says["value"]
+        holder.pop("mc", None)
+        holder.update({k: says[k] for k in ("mc", "settings") if says.get(k)})
+        if change == "miss" and says["said"] is None:  # clear by the band it was met on, which the record says
+            holder["mc"] = {**says["mc"], "verdict": "fail", "why": "", "outside_band_of": "the check before the run"}
+        if holder is not j:
+            holder["returned"] = says["returned"]
+    about = tuple(f"the {what} {name!r} " for what in ("oracle", "known-answer check"))
+    for holder in (out, out_last):
+        holder["problems"] = [p for p in holder.get("problems") or [] if not str(p).startswith(about)]
+        if not passed:
+            expected, limit, _mode = limit_of(oracle)
+            holder["problems"].append(
+                f"the known-answer check {name!r} was {main_run_words(j, error=False)}: {_fmt(says['value'])} where {_fmt(expected)} "
+                f"within {_fmt(limit)} is expected" + (f" ({how})" if (how := settings_words(j)) else "")
+                + "; the study's own result does not reproduce this known value")
+    rest = [e for e in out.get("went_on") or [] if not (isinstance(e, dict) and str(e.get("name") or "").strip().lower()
+                                                        == name.lower())]
+    if passed:
+        if isinstance(out.get("set_aside"), dict):
+            out["set_aside"].pop(name, None)
+        if isinstance(out.get("disputed"), list) and not (left := [n for n in out["disputed"] if n != name]):
+            out.pop("disputed")
+        elif isinstance(out.get("disputed"), list):
+            out["disputed"] = left
+    elif out.get("status") != "warned":
+        for entry in _accepted.offer([], [oracle], [j])[0]:
+            words = how_measured({**j, "mc": {k: v for k, v in (j.get("mc") or {}).items() if k != "judged_on"}})
+            rest.append({**{k: v for k, v in entry.items() if k != "mc_words"}, **({"mc_words": words} if words else {}),
+                         "before_run": before, "main_run": j["main_run"], "judged_on": DELIVERED_RUN,
+                         "by": _accepted.AUTOMATIC, "via": _accepted.AUTOMATIC, "script_version": version,
+                         "trial_basis": trial_basis(protocol)})
+    if rest or "went_on" in out:
+        out["went_on"] = rest
 
 
 def duplicate_names(oracles: list[dict[str, Any]], reported: dict[str, Any] | None = None) -> list[str]:
@@ -1589,6 +1854,13 @@ def analysis_note(judged_list: list[dict[str, Any]]) -> str:
             p = j["partial"]
             verdict = (f"passed on {int(p.get('judged') or 0)} of {int(p.get('planned') or 0)} trials; the rest were not "
                        "judged in the time allowed (say it was not checked in every trial)")
+        if told := main_run_words(j):
+            verdict = f"{verdict}: {told}"
+            if missed_on_main_run(j):
+                verdict = (f"NOT MET on the study's own trials ({told}). The study's result here does not reproduce its known "
+                           "value: wherever this number, or a finding that rests on it, is reported, say so in the same "
+                           "place, with the known value; never present the difference as a finding of the study without "
+                           "saying it, and never say that every check was met")
         verdict += "" if j.get("measured_by") == "engine" else " (the value is the script's own)"
         if j.get("flagged_by_reader"):
             verdict = (not_shown_words(str(j["flagged_by_reader"])) + "; do not say this check passed or that it "
@@ -1623,7 +1895,9 @@ def analysis_note(judged_list: list[dict[str, Any]]) -> str:
         return ""
     return (
         "[FI NOTE] Before the main run the engine checked the protocol's oracles against the expected values and "
-        "tolerances the protocol fixes:\n" + "\n".join(lines) + "\n"
+        "tolerances the protocol fixes" + (", and again on the main run's own trials where that run holds the check's "
+                                           "setting" if any(j.get("judged_on") for j in judged_list) else "")
+        + ":\n" + "\n".join(lines) + "\n"
         "These verdicts are the ones that count. If the results below also judge these oracles (a pass/fail flag, or the "
         "script's own copy of an expected value or tolerance), that copy can be out of date: use the engine's verdicts "
         "above and do not report the script's own (FI states them in the paper), and do not report an oracle as failed "

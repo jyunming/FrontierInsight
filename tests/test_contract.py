@@ -214,10 +214,11 @@ def test_a_role_the_plan_does_not_write_is_set_from_its_structure() -> None:
                     {"name": "third", "kind": "symmetry", "measure": "both"},
                     {"name": "limit", "kind": "special_case", "measure": "headline"}]}})
     assert [(r.id, r.role, r.measured_by) for r in c.results] == [
-        ("plain", "result", ()), ("curve", "reference", ()), ("check_value", "diagnostic", ("first", "second")),
-        ("both", "reference", ("third",)), ("said", "timing", ()), ("worded", "result", ()),
+        ("plain", "result", ()), ("curve", "result", ()), ("check_value", "diagnostic", ("first", "second")),
+        ("both", "result", ("third",)), ("said", "timing", ()), ("worded", "result", ()),
         ("headline", "result", ("limit",))]
-    assert any("no role for `plain`, `worded`, `headline`" in g for g in c.gaps) and not any("`curve`" in g for g in c.gaps)
+    # a formula says what a number is compared with, not what it is: the plan gives no role for `curve` and `both` either
+    assert any("no role for `plain`, `curve`, `both`, `worded`, `headline`" in g for g in c.gaps)
     assert any("`check_value` is the measure of the check `first`, `second`" in g for g in c.gaps)
     assert not C.is_routine_gap([g for g in c.gaps if "`check_value`" in g][0])
     assert all(C.is_routine_gap(g) for g in c.gaps if "no role" in g or "older plan" in g)

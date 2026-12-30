@@ -2,7 +2,7 @@
 
 The plan (``plan.md``) holds a ``protocol`` block in its design: the grid the experiment sweeps, how many runs each setting
 gets, the thresholds it applies, how randomness is seeded, how uncertainty is estimated and what would count as support.
-A quest whose topic named its numbers ("for R0 in {0.9, 1.5, 3.0} and N in {100, 1000, 5000}, 300 runs each") had
+A quest whose topic named its numbers ("for load in {0.9, 1.5, 3.0} and N in {100, 1000, 5000}, 300 runs each") had
 nothing that held the experiment to them: one run drew its grid at {0.8, 1.2, 2.0, 3.0} and was accepted with the top
 score, because no step compared the code with the topic and the only later check (:mod:`core.goal_coverage`) reads the
 topic's prose after the paper is written and is advice only.
@@ -15,7 +15,7 @@ This module holds the parts that need no model and no engine state:
 A difference is reported only on evidence that a person would accept, because a difference stops the quest:
 
 * a **grid** axis is a list, a tuple, a numeric range or a ``for`` loop over literals that the script names after the axis
-  (``R0_LIST`` or ``dose_values``, but not ``dose_response``), or, when no name says so, that shares at least half its
+  (``T0_LIST`` or ``dose_values``, but not ``dose_response``), or, when no name says so, that shares at least half its
   values with the axis. It differs when
   none of the matching lists holds exactly the protocol's values. A list assigned under ``if os.environ.get("FI_PILOT")``
   is the engine's smoke test, which discards its numbers, and is not read; a ``for`` loop in the ANALYSIS script of a
@@ -37,6 +37,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Any
 
+from . import optimise_search as _search
 from .goal_coverage import _generated, _literal, asked_numbers, code_numbers
 
 from .stop_power import READ
@@ -75,14 +76,14 @@ def _is_resample_count(name: str) -> bool:
     if tokens & _SAMPLING_RUN_WORDS and any(_STRONG_RESAMPLE.match(t) for t in tokens):
         return True
     return bool(tokens & _DRAW_ONLY) and any(_WEAK_RESAMPLE.match(t) for t in tokens)
-# Words that make a name a list of the axis's values (R0_LIST, dose_values) rather than something else about it
+# Words that make a name a list of the axis's values (T0_LIST, dose_values) rather than something else about it
 # (dose_response, temperature_history).
 _LIST_WORDS = {
     "list", "values", "value", "vals", "grid", "range", "levels", "level", "set", "array", "arr", "points", "sweep",
     "options", "settings", "candidates", "choices", "space", "axis", "all", "full", "main", "default",
 }
 # Words that make a list a set of positions, not values of any axis: REPRESENTATIVE_RUN_INDICES = [0, 1, 2] shares its
-# numbers with an axis of 1 and 2 initial infectives, and was read as that axis (two forced repairs in a real run).
+# numbers with an axis of 1 and 2 open lanes, and was read as that axis (two forced repairs in a real run).
 _INDEX_WORDS = {"indices", "index", "idx", "ids", "id", "seeds", "seed", "positions", "position", "rows", "cols", "columns"}
 _PILOT = "FI_PILOT"
 _NUMERIC_CALLS = ("linspace", "logspace", "geomspace", "arange", "range")
@@ -96,7 +97,7 @@ class Mismatch:
     name: str  # the axis, or the threshold, as the protocol names it
     expected: list[float]
     found: list[float] = field(default_factory=list)  # what the script holds under a matching name
-    where: str = ""  # "R0_LIST in experiment.py, line 166"; empty when the script holds no such list
+    where: str = ""  # "T0_LIST in experiment.py, line 166"; empty when the script holds no such list
     missing: list[float] = field(default_factory=list)  # protocol values the script does not contain at all
     part: str = "grid"  # where the protocol fixes the axis: "grid", or "in_each_run" (compared inside each run)
     from_loop: bool = False  # the list compared is a ``for`` loop's literal values, not a list the script assigns to a name
@@ -148,7 +149,7 @@ def _same_set(a: list[float], b: list[float]) -> bool:
 
 
 def _tokens(name: str) -> list[str]:
-    # R0_LIST, r0Values, N_values -> ["r0", "list"], ["r0", "values"] (camel case is split at a lower-to-upper step)
+    # T0_LIST, t0Values, N_values -> ["t0", "list"], ["t0", "values"] (camel case is split at a lower-to-upper step)
     spaced = re.sub(r"(?<=[a-z])(?=[A-Z])", "_", name)
     return [t for t in re.split(r"[^a-z0-9]+", spaced.lower()) if t]
 
@@ -404,7 +405,7 @@ def _read(scripts: dict[str, str], loops_in: set[str] | None = None) -> tuple[li
 
 
 def protocol_numbers(protocol: dict[str, Any] | None) -> list[tuple[float, str]]:
-    """Every number a protocol fixes, with where it sits: ``(0.9, "grid R0")``."""
+    """Every number a protocol fixes, with where it sits: ``(0.9, "grid load")``."""
     out: list[tuple[float, str]] = []
     if not isinstance(protocol, dict):
         return out
@@ -437,7 +438,7 @@ def _is_named_for(f: _Found, axis: str) -> bool:
 
 
 def _named_loosely(f: _Found, axis: str, want: list[float]) -> bool:
-    """A list whose name carries the axis's name and a list word (PRIMARY_R0_VALUES for R0) and that shares at least half
+    """A list whose name carries the axis's name and a list word (PRIMARY_T0_VALUES for T0) and that shares at least half
     of the axis's values: named after the axis, with a qualifier the strict rule does not know."""
     axis_tokens = _tokens(str(axis))
     tokens = set(_tokens(f.name))
@@ -540,6 +541,7 @@ def check(protocol: dict[str, Any] | None, scripts: dict[str, str], *, analysis_
         # gives too: an analysis that keeps a setting only with at least that many runs follows the plan (a live
         # quest's `MIN_RUNS = 10` beside 200 runs per setting was read as "the script sets 10 runs per setting").
         fewest = protocol.get("min_runs_per_setting")
+        most = float(_search.runs_range(_search.study_grid(protocol), runs)[1])  # (every part may give fewer than the study)
         counts = [
             f for f in scalars
             if set(_tokens(f.name)) & _RUN_WORDS and not _is_resample_count(f.name)
@@ -547,10 +549,10 @@ def check(protocol: dict[str, Any] | None, scripts: dict[str, str], *, analysis_
             and not (isinstance(fewest, (int, float)) and not isinstance(fewest, bool)
                      and set(_tokens(f.name)) & _FEWEST_WORDS and math.isclose(f.values[0], float(fewest)))
         ]
-        if counts and not any(math.isclose(f.values[0], float(runs)) for f in counts):
+        if counts and not any(math.isclose(f.values[0], most) for f in counts):
             first = counts[0]
             out.append(Mismatch(
-                "runs", "runs_per_setting", [float(runs)], sorted({f.values[0] for f in counts}),
+                "runs", "runs_per_setting", [most], sorted({f.values[0] for f in counts}),
                 f"{first.name} in {first.script}, line {first.line}",
             ))
 
@@ -678,7 +680,7 @@ _RANDOM_WORDS = re.compile(
     r"\bsampl(e|es|ed|ing)\b(?!\s+(interval|rate|time|step|point))|sampler|resampl|subsampl|gibbs|seed|bootstrap|"
     r"probabilit|likelihood|agent[- ]based|replicat|\bdraws?\b|shuffl|permut|jitter|poisson|gaussian|"
     r"distribution of (outcomes|results|runs)|fluctuat|uncertaint|ensemble|genetic (drift|algorithm)|evolutionary|"
-    r"anneal|swarm|dropout|variance|confidence interval|error bar|standard error|\bproportions?\b|outbreak|extinct",
+    r"anneal|swarm|dropout|variance|confidence interval|error bar|standard error|\bproportions?\b",
     re.IGNORECASE,
 )
 

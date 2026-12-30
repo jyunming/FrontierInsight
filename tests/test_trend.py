@@ -252,10 +252,10 @@ def test_a_typed_trend_key_is_filled_between_markers_and_turned_back_for_the_nex
     rec = _grid(lambda s, g: 1.0 - 0.4 * (s - 10) / 30)
     typed = "The score drops: {{trend:score over size @ group=a}} as stated."
     filled, hits = pv.fill(typed, rec)
-    assert not hits and "<!-- fi:v {{v:trend:score over size @ group=a}} -->from 0.9926 at size = 10 to 0.6033 at size = 40 (score at group = a falls: change " in filled
+    assert not hits and "<!-- fi:v {{v:trend:score over size @ group=a}} -->the score falls from 0.9926 at size = 10 to 0.6033 at size = 40 (change " in filled
     assert pv.to_placeholders(filled) == typed
     assert pv.keys_in(typed) == ["trend:score over size @ group=a"]
-    assert pv.without_marks(filled).startswith("The score drops: from 0.9926 at size = 10 to 0.6033")
+    assert pv.without_marks(filled).startswith("The score drops: the score falls from 0.9926 at size = 10 to 0.6033")
 
 
 def test_a_trend_key_places_no_quantity_for_the_check_of_asked_answers() -> None:
@@ -437,7 +437,7 @@ def test_a_trend_mark_in_running_text_is_one_sentence_and_in_a_list_it_keeps_the
     mark = "{{v:trend:score over size @ group=a}}"
     filled = pv.fill_values(f"The drop is steady. {mark} It is clear.\n\n- {mark}\n", rec)[0]
     prose, listed = (pv._MARK.findall(filled)[0][1], pv._MARK.findall(filled)[1][1])
-    assert prose.startswith("score falls from ") and prose.endswith(", for group = a.")
+    assert prose.startswith("The score falls from ") and prose.endswith(", for group = a.")
     assert ": " not in prose and "the last is 0.6" in prose
     assert listed.startswith("score over size at group = a: falls, from ") and not listed.endswith(".")
 
@@ -457,23 +457,25 @@ def test_the_sentence_form_is_used_only_where_the_mark_is_a_sentence_of_its_own(
     def one(text: str) -> str:
         return pv.without_marks(pv.fill_values(text, rec)[0])
 
-    for text in (f"The score drops: {mark} as stated.", f"Error (see {mark}).", f"We find that {mark}."):
+    for text in (f"The score goes {mark} as stated.", f"Error (see {mark}).", f"We find that {mark}."):
         out = one(text)
         assert " from 0.9926 at size = 10 to 0.6033 at size = 40 (score at group = a falls: change " in out, out
         assert "over size" not in out and "falls from" not in out and ".." not in out, out
-    ended = one(f"The score goes, over size: {mark} It is clear.")  # the writer left the sentence's stop to FI
+    ended = one(f"The score goes, over size, {mark} It is clear.")  # the writer left the sentence's stop to FI
     assert "interval; the last is 0.608 times the first, the means decrease at every step). It is clear." in ended, ended
     assert one(f"The score goes {mark} and stays there.").count(").") == 0
     for text in (f"Is it so? {mark}, as stated.", f"{mark} as stated."):  # it begins a sentence the writer's words go on
         begun = one(text)
-        assert "score falls from 0.9926" in begun and "at every step, for group = a" in begun and "a. " not in begun, begun
+        assert "The score falls from 0.9926" in begun and "at every step, for group = a" in begun and "a. " not in begun, begun
         assert begun.endswith("group = a, as stated." if "so?" in text else "group = a as stated."), begun
     alone = one(f"The drop is steady. {mark} It is clear.")
-    assert "steady. score falls from " in alone and alone.count("a. It is clear") == 1
+    assert "steady. The score falls from " in alone and alone.count("a. It is clear") == 1
+    after_colon = one(f"The drop, step by step: {mark}")  # a colon opens a clause of its own, which begins small
+    assert "step: the score falls from 0.9926" in after_colon and after_colon.endswith("for group = a."), after_colon
     typed = one(f"The drop is steady. {mark}")
     assert typed.endswith("for group = a.") and ".." not in one(f"{mark}.") and one(f"{mark}.").endswith("for group = a.")
-    assert one(f"{mark}\n").startswith("score falls from ")
-    assert one(f"**Finding.** {mark}").startswith("**Finding.** score falls from ")
+    assert one(f"{mark}\n").startswith("The score falls from ")
+    assert one(f"**Finding.** {mark}").startswith("**Finding.** The score falls from ")
 
 
 def test_the_later_check_of_the_marks_keeps_the_words_each_place_was_given() -> None:
@@ -544,3 +546,18 @@ def test_a_trend_key_written_in_a_markdown_table_cell_reads_its_escaped_part_as_
     escaped = _say(_errors(errs, STEPS), "error over steps @ \\| order")
     assert escaped.filled, escaped.hit
     assert (escaped.text, escaped.numbers) == (raw.text, raw.numbers)
+
+
+def test_a_change_that_is_the_rounding_of_each_shared_draw_is_no_change() -> None:
+    """Before: 1/3 against 1 - 1/1.5 on the same draws read as a rise of 5.6e-17."""
+    cells = [_cell({"size": 10}, score=[1 / 3] * 4), _cell({"size": 20}, score=[1 - 1 / 1.5] * 4)]
+    rec = pv.from_cells(cells)
+    rec.seeds = {c["key"]: {i: i for i in range(4)} for c in cells}
+    text = _say(rec, "score over size @ ").text
+    assert text.startswith("score over size: no change, from ") and "(change 0;" in text, text
+
+
+def test_the_writers_name_of_a_result_stands_in_a_list_too() -> None:
+    rec = _grid(lambda s, g: 1.0 - 0.4 * (s - 10) / 30, groups=("a",))
+    said = pv.without_marks(pv.fill_values("- {{trend:score over size @ group=a | as mean exam mark}}", rec)[0])
+    assert said.startswith("- mean exam mark over size at group = a: falls, from "), said

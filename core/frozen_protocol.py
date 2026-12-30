@@ -233,7 +233,7 @@ def _flatten(value: Any, prefix: str = "") -> dict[str, Any]:
 
 
 def diff(before: Any, after: Any) -> list[str]:
-    """One line per key that differs between two protocols: ``grid.R0: [0.9, 1.5] -> [1, 2, 3]``."""
+    """One line per key that differs between two protocols: ``grid.load: [0.9, 1.5] -> [1, 2, 3]``."""
     a, b = _flatten(before or {}), _flatten(after or {})
     lines: list[str] = []
     for key in sorted({*a, *b}):

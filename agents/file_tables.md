@@ -7,7 +7,7 @@ You are the **Tables** stage of an automated research pipeline. The study has ru
 3. For each, find the sheet below whose rows are that list, and name the columns a reader needs: first what says which row it is, then the results the line asks for. Leave out columns nobody asked for. An edge or an onset the file holds twice, from the study's list of values and from a finer search around it, is printed with the two values of the finer search, headed so, beside the coarse ones: they are the study's answer, and nothing else in the paper gives them.
 4. Find the results it asks for **against a setting** (each of several quantities along one axis) that no figure of the study draws and that are too many rows for a table. Each such set is one of your `figures`: the column along the axis, the column that tells the lines apart, one panel for each result that is asked for and not drawn yet. Take the results of one line that share the axis together, in one figure.
 5. When no sheet holds what a line asks for (a result a sheet does hold, in more rows than a table takes, is a figure, not this), say so in `not_found`, in the words of a scientist. A missing table is said openly; a table that holds something else is worse than none.
-6. In `body`, name the tables a reader of the paper must see, the most important first, at most $max_body: `T1`, `T2`, ... for one FI already makes (its label below), `N1`, `N2`, ... for the first, second, ... of your own `tables`.
+6. In `body`, name the tables a reader of the paper must see, the most important first, at most $max_body, which together take no more than a page ($max_page printed lines): `T1`, `T2`, ... for one FI already makes (its label below), `N1`, `N2`, ... for the first, second, ... of your own `tables`.
 7. Every entry of `lines` that still says `none` is in `not_found`, one entry each.
 
 # Rules
@@ -25,6 +25,7 @@ You are the **Tables** stage of an automated research pipeline. The study has ru
 
 # Choosing `body`
 
+- FI prints the ones you name in your order while they fit the page, and sends the others whole to the supplement. The lines a table of FI's takes stand beside its label; one of yours takes two for each row whose texts do not fit a line, else one, and its caption. A table longer than the page is never in the body: name a shorter one that gives the answer, or none.
 - Take the tables that **are** the answer to what the commission asks: the value where something starts or stops to hold, the comparison a conclusion rests on, what a remedy gains and where it does not help.
 - Leave to the supplement a table that gives one result at every setting (the figures plot it), one that repeats a chosen table for another limit, another part or another rounding, and one that a chosen table contains.
 - A list you split into several tables because of its length stays together: name all of its tables, or none.

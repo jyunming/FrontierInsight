@@ -285,12 +285,13 @@ def _rows(level, objectives, *, n0=0, feasible=None):
     return out
 
 
-def _write(root, rows, record, direction="maximise"):
+def _write(root, rows, record, direction="maximise", settings=None):
     (root / "results").mkdir(parents=True, exist_ok=True)
     (root / "raw").mkdir(parents=True, exist_ok=True)
     if record is not None:
         (root / "results" / "best_design.json").write_text(json.dumps(record), encoding="utf-8")
-    head = [{"event": "search", "objective": {"quantity": "q", "direction": direction, "unit": "u"}}] if direction else []
+    head = [{"event": "search", "objective": {"quantity": "q", "direction": direction, "unit": "u"},
+             **({"search_settings": settings} if settings else {})}] if direction else []
     (root / "raw" / "optimisation_ledger.jsonl").write_text("\n".join(json.dumps(r) for r in head + rows) + "\n", encoding="utf-8")
 
 
@@ -414,6 +415,82 @@ def test_the_recorded_search_as_it_is_draws_its_progress_and_says_the_check_did_
     out = af.search_figures(str(RECORD), str(tmp_path / "figs"))
     assert [o["status"] for o in out] == ["ok", "ok"] and af.exit_code(out) == 0
     assert "could not be checked" in af.said(out)
+
+
+def _many(levels, values=(1.0, 2.0, 3.0)):
+    """A record of a search over ``levels``, each searched on its own one after the other."""
+    rows = [r for k, level in enumerate(levels) for r in _rows(level, [v + k for v in values], n0=k * len(values))]
+    record = {"objective": {"quantity": "yield_pct", "direction": "maximise", "unit": "%"},
+              "best": {"design": {}, "objective": values[-1] + len(levels) - 1},
+              "compared": {"levels": [{"level": lv, "best": {"objective": values[-1] + k}} for k, lv in enumerate(levels)]}}
+    return rows, record
+
+
+def _spec(tmp_path, levels, **more):
+    rows, record = _many(levels, **more)
+    _write(tmp_path / "q", rows, record)
+    return af.progress_spec(af._read_record(str(tmp_path / "q")), ("Yield", "%"))
+
+
+def test_no_line_of_the_progress_runs_over_two_alternatives(tmp_path):
+    spec, status, _ = _spec(tmp_path, [{"mixer": "paddle", "heat": 20}, {"mixer": "rotor", "heat": 20}])
+    assert status == "ok" and spec["ylabel"] == "Yield, best so far (%)" and "All are at heat = 20." in spec["note"]
+    (panel,) = spec["panels"]
+    # each counted from its own first evaluation, and named only by what differs
+    assert [(one["label"], one["line"]) for one in panel["lines"]] == [
+        ("mixer = paddle", [(1.0, 1.0), (2.0, 2.0), (3.0, 3.0)]), ("mixer = rotor", [(1.0, 2.0), (2.0, 3.0), (3.0, 4.0)])]
+
+
+def test_many_alternatives_are_spread_over_the_fewest_panels_a_reader_can_tell_apart(tmp_path):
+    levels = [{"mixer": m, "heat": h, "speed": s} for m in ("a", "b") for h in (10, 20, 30) for s in range(6)]
+    spec, _, _ = _spec(tmp_path, levels)
+    assert len(spec["panels"]) == 6 and all(len(p["lines"]) == 6 for p in spec["panels"])
+    assert sum(len(p["lines"]) for p in spec["panels"]) == 36 and spec["panels"][0]["title"].count("=") >= 1
+    _s, status, why = _spec(tmp_path, [{"part": k} for k in range(9)])
+    assert status == "ok"  # nine values of one setting: a panel each
+    _s, status, why = _spec(tmp_path, [{"part": k} for k in range(13)])
+    assert status == "skipped" and "13 alternatives" in why
+
+
+def test_an_evaluation_that_failed_or_met_no_limit_still_counts(tmp_path):
+    rows, record = _many([{"mixer": "a"}, {"mixer": "b"}])
+    rows[1].update(status="failed", objective=None)  # the second evaluation of the first mixer
+    _write(tmp_path / "q", rows, record)
+    spec, _, _ = af.progress_spec(af._read_record(str(tmp_path / "q")))
+    assert spec["panels"][0]["lines"][0]["line"] == [(1.0, 1.0), (3.0, 3.0)]
+    # an alternative that only failed leaves the other's own count, and evaluations that failed at the end lengthen the line
+    for row in (*rows[:3], rows[5]):
+        row.update(status="failed", objective=None)
+    record["compared"]["levels"][0]["best"], record["compared"]["levels"][1]["best"] = None, {"objective": 3.0}
+    _write(tmp_path / "q", rows, record)
+    spec, status, _ = af.progress_spec(af._read_record(str(tmp_path / "q")))
+    assert status == "ok" and spec["panels"][0]["lines"][0]["line"] == [(1.0, 2.0), (2.0, 3.0), (3.0, 3.0)]
+    assert "No evaluation gave a result for: mixer = a." in spec["note"] and "alternative's search" in spec["xlabel"]
+    assert "No design met" not in spec["note"]  # whether one does is not known: none gave a value
+    # one of them ran and broke a limit: that is what is said
+    rows[1].update(status="ok", objective=2.0, feasible=False)
+    _write(tmp_path / "q", rows, record)
+    spec, _, _ = af.progress_spec(af._read_record(str(tmp_path / "q")))
+    assert "No design met every limit for: mixer = a." in spec["note"] and "No evaluation" not in spec["note"]
+    for row in rows:
+        row.update(status="failed", objective=None)
+    _write(tmp_path / "q", rows, record)
+    assert af.progress_spec(af._read_record(str(tmp_path / "q")))[1:] == (
+        "skipped", "No evaluation of the search gave a result, so the search's progress is not drawn.")
+    # only the last of three designs met every limit: three evaluations, drawn as the one point there is
+    _write(tmp_path / "q", _rows(None, [1.0, 2.0, 3.0], feasible=[False, False, True]),
+           {"objective": {"direction": "maximise"}, "best": {"design": {}, "objective": 3.0}})
+    spec, status, _ = af.progress_spec(af._read_record(str(tmp_path / "q")))
+    assert status == "ok" and spec["panels"][0]["lines"][0]["line"] == [(3.0, 3.0)]
+
+
+def test_starting_points_are_drawn_for_one_search_and_single_evaluations_are_no_progress(tmp_path):
+    rows = _rows(None, [1.0, 2.0]) + [dict(r, start=1) for r in _rows(None, [0.5, 1.5, 3.0], n0=2)]
+    _write(tmp_path / "q", rows, {"objective": {"direction": "maximise"}, "best": {"design": {}, "objective": 3.0}})
+    spec, _, _ = af.progress_spec(af._read_record(str(tmp_path / "q")))
+    assert len(spec["panels"][0]["lines"][0]["starts"]) == 2 and "thin line" in spec["note"]
+    _s, status, why = _spec(tmp_path, [{"mixer": "a"}, {"mixer": "b"}], values=(1.0,))
+    assert status == "skipped" and "one design only" in why
 
 
 # ---- fix round 2 ------------------------------------------------------------------------------------------------------------------
@@ -2262,3 +2339,40 @@ def test_fis_figure_of_a_zero_one_split_pick_marks_the_1_it_did_not_pick(tmp_pat
     lines = [line for line in ax.get_lines() if str(line.get_gid() or "").startswith("fi_extreme:")]
     assert [[float(y) for y in line.get_ydata()] for line in lines] == [[0.0, 0.0], [1.0]]
     assert [float(x) for x in lines[1].get_xdata()] == [100.0]
+
+
+# ---- the search's progress says at which numerical settings its values were measured -----------------------------------------------
+def _settled(tmp_path, search, check):
+    rows, record = _many([{"mixer": "a"}, {"mixer": "b"}])
+    _write(tmp_path / "q", rows, dict(record, search_settings=search, check_settings=check), settings=search)
+    return af.progress_spec(af._read_record(str(tmp_path / "q")), ("Yield", "%"))[0]
+
+
+def test_the_axis_says_so_when_a_search_call_runs_at_other_settings_than_the_check(tmp_path):
+    spec = _settled(tmp_path, {"grid": 100, "steps": 50}, {"grid": [200, 400], "steps": [50]})
+    assert spec["ylabel"] == "Yield, best so far (%), at the search's settings"
+    assert "measured at grid = 100;" in spec["note"] and "steps" not in spec["note"] and "results tables" in spec["note"]
+
+
+def test_the_axis_is_unchanged_when_the_search_runs_at_the_settings_of_the_check_or_none_are_recorded(tmp_path):
+    for search, check in (({"grid": 100}, {"grid": [100]}), ({"grid": 100}, {}), ({}, {"grid": [200]})):
+        spec = _settled(tmp_path, search, check)
+        assert spec["ylabel"] == "Yield, best so far (%)" and "measured at" not in spec["note"]
+    assert _spec(tmp_path, [{"mixer": "a"}, {"mixer": "b"}])[0]["ylabel"] == "Yield, best so far (%)"
+
+
+def test_the_legend_of_one_panel_is_outside_the_axes(tmp_path):
+    spec = _settled(tmp_path, {"grid": 100}, {"grid": [200]})
+    af.draw_progress(spec, str(tmp_path / "p.png"))
+    import matplotlib.pyplot as plt
+
+    seen = {}
+    real = plt.Figure.savefig
+    plt.Figure.savefig = lambda fig, *a, **k: (seen.update(fig=fig), fig.canvas.draw())[0]
+    try:
+        af.draw_progress(spec, str(tmp_path / "q.png"))
+    finally:
+        plt.Figure.savefig = real
+    fig = seen["fig"]
+    (ax,) = fig.axes
+    assert ax.get_legend() is None and fig.legends and fig.legends[0].get_visible()

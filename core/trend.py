@@ -88,10 +88,11 @@ def _mid(rec: _pv.Records, name: str) -> str:
     return label[0].lower() + label[1:] if label[1:2].islower() else label
 
 
-def _in_words(rec: _pv.Records, metric: str) -> str:
-    """The plan's label of a result, else its own name as words (``peak_load``: "peak load"), for a sentence of the paper."""
+def _in_words(rec: _pv.Records, metric: str, said: str = "") -> str:
+    """The plan's label of a result, else the writer's words for it (``| as``), else its own name as words (``peak_load``:
+    "peak load"), for a sentence of the paper."""
     label = rec.label(metric)
-    return label.replace("_", " ") if label == metric else label
+    return said or label.replace("_", " ") if label == metric else label
 
 
 def _numeric(values: list[Any]) -> bool:
@@ -183,9 +184,9 @@ def _reached(rec: _pv.Records, metric: str, where: dict[str, Pick], scope: dict[
         if gave:
             some.append((f"{gave[0]} of {gave[1]}" if gave[0] else "none", x))
     if len(some) > MAX_SCOPES_LISTED:
-        return f"; not every trial gave a value at {len(some)} values of {rec.label(axis)}"
+        return f"; not every trial gave a value at {len(some)} values of {_mid(rec, axis)}"
     return ("; trials that gave a value: " + ", ".join(
-        f"{n} at " + (f"{rec.label(axis)} = {x}" if i == 0 else str(x)) for i, (n, x) in enumerate(some))) if some else ""
+        f"{n} at " + (f"{_mid(rec, axis)} = {x}" if i == 0 else str(x)) for i, (n, x) in enumerate(some))) if some else ""
 
 
 def _change(rec: _pv.Records, metric: str, a: _Point, b: _Point) -> _Change:
@@ -204,7 +205,7 @@ def _change_of_means(rec: _pv.Records, metric: str, a: _Point, b: _Point) -> _Ch
     da, db = _pv._draw_values(rec, a.cells, metric), _pv._draw_values(rec, b.cells, metric)
     common = [k for k in da if k in db]
     if len(common) >= 2:
-        diffs = [db[k] - da[k] for k in common]
+        diffs = [_pv.difference(db[k], da[k]) for k in common]
         s = _tt.summary(diffs)
         half = _stats.t_quantile(0.975, len(diffs) - 1) * s["sd"] / math.sqrt(len(diffs))
         # A spread at the rounding of the numbers themselves is no spread.
@@ -215,7 +216,7 @@ def _change_of_means(rec: _pv.Records, metric: str, a: _Point, b: _Point) -> _Ch
         return _Change(s["mean"], s["mean"] - half, s["mean"] + half, f"paired over {len(diffs)} shared random draws",
                        exact=(f"each of the {len(diffs)} shared random draws changed by the same amount, so the change "
                               "has no spread and no 95% interval") if half == 0 else "", note=note)
-    diff = b.mean - a.mean
+    diff = _pv.difference(b.mean, a.mean)
     if a.n < 2 or b.n < 2:
         return _Change(diff, None, None, "each setting ran once" if a.n < 2 and b.n < 2 else "one setting ran once")
     va, vb = a.sd ** 2 / a.n, b.sd ** 2 / b.n
@@ -270,7 +271,7 @@ def _not_monotone(rec: _pv.Records, axis: str, points: list[_Point]) -> str:
     if len(points) < 3 or all(s <= 0 for s in steps) or all(s >= 0 for s in steps):
         return ""
     lo, hi = min(points, key=lambda p: p.mean), max(points, key=lambda p: p.mean)
-    return f", the means are not monotone (lowest at {rec.label(axis)} = {lo.x}, highest at {rec.label(axis)} = {hi.x})"
+    return f", the means are not monotone (lowest at {_mid(rec, axis)} = {lo.x}, highest at {_mid(rec, axis)} = {hi.x})"
 
 
 def _direction(rec: _pv.Records, metric: str, axis: str, points: list[_Point], prose: bool = False,
@@ -393,12 +394,14 @@ def trend_text(rec: _pv.Records, body: str, prose: bool = False, inside: bool = 
         raise _Unfilled("say what changes along what: trend:<result> over <axis> @ <other settings>")
     metric, _, axis_name = (s.strip() for s in head.partition(" over "))
     _need_result(rec, metric)
-    order = ""
+    order = own = ""
     for part in parts:
-        if part in (ORDER, ORDER_SIZE) and not order:
+        if part.partition(" ")[0] == _pv.AS and not own:
+            own = _pv.own_words(part)
+        elif part in (ORDER, ORDER_SIZE) and not order:
             order = part
         else:
-            raise _Unfilled(f"unknown part '{part}' (a trend takes at most one of: {ORDER}, {ORDER_SIZE})")
+            raise _Unfilled(f"unknown part '{part}' (a trend takes at most one of: {ORDER}, {ORDER_SIZE}; and | {_pv.AS} <words>)")
     axis = rec.real(axis_name)
     if axis not in rec.axes() or axis in rec.unread:
         raise _Unfilled(f"{axis_name} is not a setting of the record (its settings: {', '.join(rec.short(a) for a in rec.varied()) or 'none'})")
@@ -415,7 +418,8 @@ def trend_text(rec: _pv.Records, body: str, prose: bool = False, inside: bool = 
     unit = f"values of {rec.label(label_axes[0])}" if len(label_axes) == 1 else "settings"
     # One series placed inside a sentence of the writer's: what it is of and at which settings, for its brackets.
     held = ", ".join(f"{_mid(rec, a)} = {p.value}" for a, p in where.items() if p.kind == "value" and a in rec.varied())
-    subject = "" if prose or order or label_axes or not inside else _in_words(rec, metric) + (f" at {held}" if held else "")
+    subject = "" if prose or order or label_axes or not inside else _in_words(rec, metric, own) + (f" at {held}" if held else "")
+    heading = own if own and rec.label(metric) == metric else rec.label(metric)  # in a list or a table
     results: list[tuple[dict[str, Any], str, str, float | None]] = []
     skipped: list[dict[str, Any]] = []
     reached: list[str] = []  # beside ``results``: where trials gave no value
@@ -473,21 +477,26 @@ def trend_text(rec: _pv.Records, body: str, prose: bool = False, inside: bool = 
                       + (f"; the lowest order is {_pv.sig(low[3], 3)} at {at(low[0])}" if low else "")
                       + (f"; the error does not fall between neighbouring values at {len(falling)} of them, among them "
                          + "; ".join(at(s) for s in falling[:4]) if falling else "; at none of them does the error fail to fall"))
-        return (f"{rec.label(metric)} over {rec.label(axis)}, pairwise {detail}{left}", order_numbers, inputs)
+        return (f"{heading} over {rec.label(axis)}, pairwise {detail}{left}", order_numbers, inputs)
     ratios = [r[3] for r in results if r[3] is not None]
+    # Several series: in running text a sentence, in a list or a table a heading and what follows it.
+    several = f"{heading} over {rec.label(axis)}: {summary}"
+    if prose or inside:
+        words = _in_words(rec, metric, own)
+        several = f"{_pv.begins(words) if prose else words} {summary} along {_mid(rec, axis)}"
     if k == 1 and prose and not order:
         where_words = " and ".join(f"{_mid(rec, a)} = {v}" for a, v in {**apart, **results[0][0]}.items())
-        text = f"{_in_words(rec, metric)} {results[0][2]}" + (f", for {where_words}" if where_words else "") + reached[0] + "."
+        text = f"{_pv.begins(_in_words(rec, metric, own))} {results[0][2]}" + (f", for {where_words}" if where_words else "") + reached[0] + "."
     elif k == 1 and subject and not order:
         text = results[0][2][:-1] + reached[0] + ")"
     elif k == 1:
         where_words = at(results[0][0])
-        text = f"{rec.label(metric)} over {rec.label(axis)}" + (f" at {where_words}" if where_words else "") + f": {results[0][2]}{reached[0]}"
+        text = f"{heading} over {rec.label(axis)}" + (f" at {where_words}" if where_words else "") + f": {results[0][2]}{reached[0]}"
     elif k <= MAX_SCOPES_LISTED:
-        text = (f"{rec.label(metric)} over {rec.label(axis)}: {summary}. "
+        text = (f"{several}. "
                 + "; ".join(("At" if i == 0 else "at") + f" {at(s)}: {t}{reached[i]}" for i, (s, _w, t, _r) in enumerate(results)))
     else:
-        text = (f"{rec.label(metric)} over {rec.label(axis)}: {summary}"
+        text = (several
                 + (f"; the last over the first value is {_pv.sig(min(ratios), 3)} to {_pv.sig(max(ratios), 3)}" if ratios else "")
                 + (f"; not every trial gave a value at {sum(map(bool, reached))} of them" if any(reached) else ""))
     return text + left, ratios, inputs
@@ -513,14 +522,14 @@ def _form_value(rec: _pv.Records, metric: str, form: str, cells: list[dict[str, 
 
 def _form_name(form: str, metric: str, rec: _pv.Records | None = None) -> str:
     """The form of a result in words; with ``rec`` the plan's label of the result (text a person reads), else its id."""
-    metric = metric if rec is None else rec.label(metric)
+    metric = metric if rec is None else rec.in_sentence(metric)
     return {"mean": f"the mean of {metric}", "sd": f"the SD of {metric}", "rms": f"the root-mean-square of {metric}"}[form]
 
 
-def comparison_text(rec: _pv.Records, body: str) -> tuple[str, list[float], dict[str, Any]]:
+def comparison_text(rec: _pv.Records, body: str, prose: bool = False) -> tuple[str, list[float], dict[str, Any]]:
     """The key ``<result> <form> vs <other result> <form> @ <axis>=each, ...`` (without its ``comparison:`` prefix): the
     ratio of the first to the second inside each setting, over the settings. A mean goes against a mean and a spread (``sd``
-    or ``rms``) against a spread; an axis pooled with =all is refused."""
+    or ``rms``) against a spread; an axis pooled with =all is refused. The words are one clause; ``prose``: it begins a sentence."""
     head, where_text, parts = _split(body)
     if parts:
         raise _Unfilled("a comparison takes no | part")
@@ -567,9 +576,12 @@ def comparison_text(rec: _pv.Records, body: str) -> tuple[str, list[float], dict
                 inside += m.lower <= fb <= m.upper
     k = len(ratios)
     low, high = min(range(k), key=lambda i: ratios[i]), max(range(k), key=lambda i: ratios[i])
-    text = (f"{_form_name(a_form, a_name, rec)} divided by {_form_name(b_form, b_name, rec)}, setting by setting over {k} settings: "
-            f"{_pv.sig(ratios[low], 3)} to {_pv.sig(ratios[high], 3)} (lowest at {_names(rec, where_of[low])}, highest at "
-            f"{_names(rec, where_of[high])})")
+    first = _form_name(a_form, a_name, rec)
+    held = _pv._paper_setting_words(rec.apart(a_name, where), rec)
+    text = (f"{_pv.begins(first) if prose else first} divided by {_form_name(b_form, b_name, rec)}{_pv._closing(rec.in_sentence(b_name))} is "
+            f"{' to '.join(dict.fromkeys(_pv.sig(ratios[i], 3) for i in (low, high)))}, setting by setting over {k} settings ("
+            + (f"at {held}; " if held else "") + f"lowest at {_pv._paper_setting_words(where_of[low], rec)}, highest at "
+            f"{_pv._paper_setting_words(where_of[high], rec)})")
     if tested:
         text += (f"; {_form_name(b_form, b_name, rec)} lies inside the 95% interval of {_form_name(a_form, a_name, rec)} at {inside} of "
                  f"{tested} settings")

@@ -18,8 +18,10 @@ The grammar::
     <reducer>  min | max | range | max_abs | argmin | argmax | count_where:<word> (over the ``each`` axes);
                ``range:brief`` says how many settings gave a number where ``range`` names each
     vs         ``| vs ref`` or ``| vs <metric2>`` (a value the plan or each setting sets): the comparison itself, worded by
-               FI setting by setting, e.g. ``below <metric2> at all 5 values of sigma (0.914 to 0.927 times <metric2>)``;
-               "within" means the reference lies inside the measured value's 95% interval at that setting
+               FI setting by setting, e.g. ``below the <metric2> at all 5 values of sigma (at n = 20; 0.914 to 0.927 times
+               it)``, a whole sentence where the key stands by itself (:func:`stands`); "consistent with" means the reference
+               lies inside the measured value's 95% interval at that setting
+    as         ``| as <words>``, with ``| vs`` and in a trend: the name of a quantity the plan gives no reader's name
 
 A quantity the plan names and no trial returns, which the analysis works out across the settings (a threshold, a fit
 parameter: one value for the whole study), is placed as ``{{v:<metric>}}`` with no ``@``: FI reads it from the result it
@@ -31,7 +33,8 @@ one. Pooling is defined once: the trials of the matching settings are concatenat
 outcome, t interval otherwise, :mod:`core.trial_table`). An ``sd`` is never pooled over settings: the settings the code reads have
 different spreads, so one SD over several is the spread of none of them and the key is not filled (name one setting, or
 ``sd @ <axis>=each | range`` for the SD setting by setting). Only cells that share their random draws are pooled, over the
-draws.
+draws. A setting whose values are names (methods, materials) is never pooled where the value differs between them: a mean over
+the alternatives a study compares is no result of it (:func:`_refuse_mean_over_changing_axis`).
 
 A key FI cannot fill (an unknown metric, form or axis value, an axis left out, a record that lacks the data) renders
 ``not recorded`` and is reported as a :class:`Hit`; it is never filled with a guess. No number is read from the
@@ -49,6 +52,7 @@ import json
 import logging
 import math
 import re
+import sys
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable, NamedTuple
@@ -73,12 +77,20 @@ FORMS = ("mean", "mean_ci", "ci", "pm", "sd", "sd_ci", "se", "n", "count", "fail
 #: others are a spread, a count, a reference or a correlation. The paper places a quantity when a key renders its ``mean``.
 FORM_STATISTIC = {"mean": "mean", "mean_ci": "mean", "ci": "mean", "pm": "mean", "sd": "sd", "sd_ci": "sd", "se": "se",
                   "n": "count", "count": "count", "failed": "count", "ref": "reference", "corr": "corr", "corr_ci": "corr"}
+#: What a form gives for the trials of several settings put together: a count of successes ("280 of 903") is their share.
+_TOGETHER = {**FORM_STATISTIC, "count": "mean"}
+#: A statistic in the words of a reason.
+_STATISTIC_WORDS = {"mean": "mean", "sd": "SD", "se": "standard error", "corr": "correlation"}
 OPS = ("diff", "ratio", "rel_diff")
 #: The reducers whose result is a value of the quantity (its lowest, highest or widest); the others (``argmin``, ``argmax``,
 #: ``count_where``) give a setting or a count.
 VALUE_REDUCERS = ("min", "max", "range", "max_abs")
 REDUCERS = ("min", "max", "range", "max_abs", "argmin", "argmax", "count_where")
 VS = "vs"
+#: The words of the writer's for a quantity the plan gives no reader's name (``| as <words>``), printed where FI's text names it.
+AS = "as"
+#: The most characters of such words.
+MAX_AS = 80
 #: ``| range:brief``: a range for a table of FI's: over the settings the quantity was run at together with the ones the key
 #: names (a grid need not hold every combination), saying at how many of them it gave a number instead of naming each that gave none.
 RANGE_BRIEF = "brief"
@@ -121,11 +133,19 @@ _WORDS = ("zero", "one", "two", "three", "four", "five", "six", "seven", "eight"
 
 class _Unfilled(Exception):
     """A key the records cannot support; the message is the reason. ``fact`` is the reason without the words that tell the
-    writer how to change the key (what anyone else is told); ``""`` when the whole reason is the fact."""
+    writer how to change the key (what anyone else is told); ``""`` when the whole reason is the fact. ``pools``: the setting
+    whose values the key must not average over, when that is the reason (:func:`_instead` then finds the keys that fill)."""
 
-    def __init__(self, reason: str = "", fact: str = "") -> None:
+    def __init__(self, reason: str = "", fact: str = "", pools: str = "") -> None:
         super().__init__(reason)
         self.fact = fact
+        self.pools = pools
+
+
+def _not_there(here: str, why: _Unfilled, more: str = "") -> _Unfilled:
+    """``why`` as the reason of a key over several settings, one of which (``here``) has it."""
+    at = f"not computable at {here}: "
+    return _Unfilled(f"{at}{why}{more}", at + why.fact if why.fact else "", pools=why.pools)
 
 
 class _NoNumbers(_Unfilled):
@@ -152,6 +172,17 @@ def sig(x: float, digits: int = 4) -> str:
     exp = math.floor(math.log10(abs(rounded)))
     place = exp - (digits - 1)
     return _clean(f"{round(x, -place):.{max(0, -place)}f}")
+
+
+#: The digits a float holds, as a share of a number: two numbers no further apart are one number.
+ROUNDING = 10.0 ** -sys.float_info.dig
+
+
+def difference(a: float, b: float) -> float:
+    """``a - b``, and 0 when the two are one number to the digits a float holds (:data:`ROUNDING`): what is left of
+    the subtraction is then the rounding of how each was worked out (1/3 and 1 - 2/3 are 5.6e-17 apart), no result. The
+    size is read from ``a`` and ``b`` themselves, so a small difference of small numbers stays."""
+    return 0.0 if math.isclose(a, b, rel_tol=ROUNDING) else a - b
 
 
 def _shift(x: float, scale: float) -> float:
@@ -369,6 +400,7 @@ class Key:
     word: str = ""  # count_where:<word>; range:brief (how many settings gave a number, not which gave none)
     percent: bool = False
     form_arg: str = ""  # corr:<metric2>
+    said: str = ""  # | as <words>: the name of a quantity the plan gives none (:func:`own_words`)
     text: str = ""
 
 
@@ -381,6 +413,8 @@ class Hit:
     #: The reason without the writer's instruction (:class:`_Unfilled` ``fact``): why FI holds no value, as a reader other
     #: than the writer is told it; ``""`` when the reason is all fact (:meth:`fact_text`).
     fact: str = field(default="", compare=False, repr=False)
+    #: The setting whose values the key must not average over (:class:`_Unfilled` ``pools``); ``""`` for any other reason.
+    pools: str = field(default="", compare=False, repr=False)
 
     def text(self) -> str:
         return f"{placeholder(self.key)} is {NOT_RECORDED}: {self.reason}"
@@ -398,6 +432,9 @@ class Value:
     numbers: list[float] = field(default_factory=list)
     inputs: dict[str, Any] = field(default_factory=dict)
     bare: str = ""  # the value alone, with none of the words that qualify it: what goes inside math or code
+    #: FI's own words end the text (a bracket, or the words of the design the rows ran at): where the writer's next sentence
+    #: begins right after the mark, the sentence is FI's to close (:func:`closed`).
+    words_end: bool = field(default=False, compare=False, repr=False)
     #: The words that qualify the value, which FI writes after the math span the bare value stands in (never inside it):
     #: what a declared largest's value says beside it, its interval, its "at least" or the higher designs found.
     after: str = ""
@@ -452,6 +489,21 @@ def _grammar(text: str) -> str:
     return text.replace("\\|", "|")
 
 
+def own_words(part: str) -> str:
+    """The words of ``as <words>``: what FI prints for a quantity the plan gives no reader's name. They stand inside FI's own
+    mark, where no check of typed numbers looks, so that check's own reading refuses a number here (a whole number up to 10
+    in a formula, ``$1-1/R$``, is none)."""
+    from . import typed_numbers as _typed
+
+    words = " ".join(part.partition(" ")[2].split())
+    if not words or len(words) > MAX_AS or "--" in words:
+        raise _Unfilled(f"| {AS} takes the quantity's name in a few plain words (at most {MAX_AS} characters)")
+    typed = [n.token for n in _typed.numbers(f"{AS} {words}") if not _typed.allowed(n, frozenset())]
+    if typed:
+        raise _Unfilled(f"the words after | {AS} type a number ({', '.join(typed)}); name the quantity without it")
+    return words
+
+
 def parse(text: str) -> Key:
     """The key of a placeholder (``{{v:...}}`` or the text inside it); raises :class:`_Unfilled` with the reason."""
     body = text.strip()
@@ -470,6 +522,9 @@ def parse(text: str) -> Key:
             kw["percent"] = True
             continue
         word, _, rest = seg.partition(" ")
+        if word == AS:
+            kw["said"] = own_words(seg)
+            continue
         if word in OPS or word == VS:
             if kw.get("op"):
                 raise _Unfilled("at most one op")
@@ -500,6 +555,8 @@ def parse(text: str) -> Key:
             kw.update(reducer=name.strip(), word=arg2.strip())
             continue
         raise _Unfilled(f"unknown part '{seg}' (an op {', '.join(OPS)}, {VS}; a reducer {', '.join(REDUCERS)}; or %)")
+    if kw.get("said") and kw.get("op") != VS:
+        raise _Unfilled(f"| {AS} names a quantity in a text FI words (| {VS}, {TREND}); this key prints a number alone")
     if kw.get("op") == VS and (kw.get("reducer") or kw.get("percent")):
         raise _Unfilled("vs already gives the whole comparison in words; add no reducer and no %")
     if kw.get("op") == VS and kw.get("operand") == "where":
@@ -864,6 +921,39 @@ class Records:
         cannot hold when the plan gives it no label."""
         return _rbs.plain_label(self.protocol, name, self.short(name))
 
+    def in_sentence(self, name: str) -> str:
+        """What the paper calls a result or a setting inside a sentence of FI's: the plan's label without its unit or remark in
+        brackets (kept when another name of the plan would read the same without it), its first letter small when the plan
+        itself writes that word small somewhere (a person's name, an abbreviation or a symbol it never does); a name the plan
+        gives no label is its own words (``peak_load``: "peak load"). Never an identifier of the code."""
+        label = self.label(name)
+        if label in (name, self.short(name)):
+            return label.replace("_", " ")
+        bare = _BRACKET.sub("", label).strip()
+        others = {_BRACKET.sub("", self.label(n)).strip().casefold() for n in _named_by(self.protocol) if n != name}
+        said = bare if bare and bare.casefold() not in others else label
+        first = re.match(r"[^\W\d_][a-z][\w-]*", said)  # not a symbol (N, pH) or an abbreviation (ODE)
+        small = first.group(0)[0].lower() + first.group(0)[1:] if first else ""
+        if not small or not re.search(rf"(?<![\w-]){re.escape(small)}(?![\w-])", self._plan_text()):
+            return said
+        return small + said[len(small):]
+
+    def apart(self, metric: str, where: dict[str, Pick]) -> dict[str, Any]:
+        """The settings a key names one value of that set its result apart: those ``metric`` was run at several values of,
+        never one the whole study ran at one value."""
+        return {a: p.value for a, p in where.items()
+                if p.kind == "value" and a not in self.unread and len(self.values_of(metric, a)) > 1}
+
+    def _plan_text(self) -> str:
+        """The plan's protocol as prose: its texts of more than one word, without its names of the code."""
+        def texts(node: Any) -> list[str]:
+            if isinstance(node, str):
+                return [node] if " " in node.strip() else []
+            rows = node.values() if isinstance(node, dict) else node if isinstance(node, (list, tuple)) else ()
+            return [t for x in rows for t in texts(x)]
+
+        return self._once("plan_text", lambda: "\n".join(texts(self.protocol)))
+
     def real(self, name: str) -> str:
         """The axis a key's axis name stands for (its own name, or the short name FI gave it)."""
         for axis, short in self.aliases().items():
@@ -884,6 +974,16 @@ class Records:
 
     def varied(self) -> list[str]:
         return [k for k, vs in self.axes().items() if len(vs) > 1]
+
+    def names_alternatives(self, axis: str) -> bool:
+        """Whether the values of ``axis`` are names (two methods, four mixers, a correction on or off) and not points of a
+        scale: one of them in the record is a text that is no number, or true or false (the others may be numbers, or none: a
+        run without the correction). A study compares such values; it never samples them, so a mean over them is no result of it."""
+        from .plan_ledger import _is_number as _reads_as_number
+
+        def make() -> bool:
+            return any(isinstance(v, bool) or isinstance(v, str) and not _reads_as_number(v) for v in self.axes().get(axis, []))
+        return self._once(f"names_alternatives:{axis}", make)
 
     def extremes(self) -> dict[str, Any]:
         """FI's value of each result the plan declares largest or smallest (:func:`core.extremes.compute`), from these
@@ -908,6 +1008,17 @@ class Records:
             axes = self.axes()
             return [k for k in names if k in axes]
         return list(self._once("in_run_axes", make))
+
+
+#: What a label ends with in brackets: its unit, or a remark.
+_BRACKET = re.compile(r"\s*\([^()]*\)$")
+
+
+def _named_by(protocol: dict[str, Any] | None) -> set[str]:
+    """Every result and setting the plan has a label for."""
+    p = protocol if isinstance(protocol, dict) else {}
+    return ({str(k) for k in p["labels"]} if isinstance(p.get("labels"), dict) else set()) | {
+        str(m["id"]) for key in ("metrics", "derived") for m in p.get(key) or [] if isinstance(m, dict) and m.get("id")}
 
 
 def _unkeyable(name: str) -> bool:
@@ -1105,7 +1216,7 @@ def _check_where(rec: Records, where: dict[str, Pick], *, allow_each: bool = Tru
 def _pooled_inside(rec: Records, axis: str, values: list[Any]) -> _Unfilled:
     fact = (f"{rec.short(axis)} is compared inside each run: its values ({_values_said(values)}) are computed from the "
             f"same trials, so FI does not pool them (the same trials would be counted once per value)")
-    return _Unfilled(f"{fact}. Name one value of it, e.g. {rec.short(axis)}={values[0]}", fact)
+    return _Unfilled(f"{fact}. Name one value of it, e.g. {rec.short(axis)}={values[0]}", fact, pools=axis)
 
 
 def _matching(rec: Records, where: dict[str, Pick], metric: str) -> list[dict[str, Any]]:
@@ -1539,6 +1650,7 @@ def _measure(rec: Records, metric: str, form: str, arg: str, where: dict[str, Pi
             raise _Unfilled(f"{metric} is at the limit the study's code returns there, so it is a bound and has no interval; "
                             "use the value alone")
         base = _measure_cells(rec, metric, "mean", arg, cells)
+        _refuse_mean_over_changing_axis(rec, metric, form, arg, where, cells, base)
         return replace(base, bound=held, **({"kind": "plain"} if base.kind == "interval" else {}))
     got = _measure_cells(rec, metric, form, arg, cells)
     if form in ("mean", "mean_ci") and got.kind in ("plain", "interval"):
@@ -1549,6 +1661,7 @@ def _measure(rec: Records, metric: str, form: str, arg: str, where: dict[str, Pi
             got.gave = None  # one value at every setting that has one, and the run says why the others have none: no mean
         if got.gave and got.same:  # the same number in every trial that gave one
             got.note = f" (the same in the {got.gave[0]} of {got.gave[1]} {got.gave_by} that gave a value)"
+    _refuse_mean_over_changing_axis(rec, metric, form, arg, where, cells, got)  # last, so a refusal that names the cause comes first
     return got
 
 
@@ -1647,6 +1760,8 @@ def _measure_cells(rec: Records, metric: str, form: str, arg: str, cells: list[d
         raise _Unfilled(f"each of the {ran} settings ran once, so their values are not repeated draws and there is no interval")
     if len(xs) < 4:
         raise _Unfilled("too few paired " + ("draws" if shared else "trials") + " for an interval")
+    if abs(r) >= 1:
+        raise _Unfilled("the pairs lie on one line, so their correlation has no interval")
     z, half = math.atanh(r), 1.96 / math.sqrt(len(xs) - 3)
     return Measured(r, "interval", math.tanh(z - half), math.tanh(z + half),
                     "95% Fisher interval" + (f" over {len(xs)} different random draws, which the settings share" if shared else ""),
@@ -1658,11 +1773,12 @@ def _combine(key: Key, a: Measured, b: float) -> Measured:
         raise _Unfilled("the value is at the limit the study's code returns there, so it is a bound; a difference or a ratio "
                         "with it is not a value")
     if key.op == "diff":
-        return Measured(a.value - b)
+        return Measured(difference(a.value, b))
     if b == 0:
         raise _Unfilled("the value it is compared with is 0")
-    return Measured(a.value / b - 1 if key.op == "rel_diff" else a.value / b,
-                    "plain" if key.op == "rel_diff" else "ratio")
+    if key.op == "rel_diff":
+        return Measured(a.value / b - 1 if difference(a.value, b) else 0.0)
+    return Measured(a.value / b, "ratio")
 
 
 def _operand_value(rec: Records, metric: str, where: dict[str, Pick]) -> float:
@@ -1689,46 +1805,91 @@ def _operand(rec: Records, key: Key, where: dict[str, Pick]) -> float:
     return got.value
 
 
-def _refuse_mean_over_changing_axis(rec: Records, key: Key) -> None:
-    """A mean over ``axis=all`` is refused when FI's own record shows the value changes with that axis, so a mean over its
-    values describes none of them. It changes when two values of the axis have 95% intervals that do not overlap; with no
-    interval (one run each) only when no trial drew random numbers (``rec.drew`` is ``False``) and the values differ by more
-    than a relative 1e-9 (or 1e-12 absolute): differences between settings that drew random numbers may be noise, and a record that does not say
-    whether they drew keeps the disclosed pool."""
-    pooled = [a for a, p in key.where.items() if p.kind == "all"]
-    if not pooled:
+def _refuse_mean_over_changing_axis(rec: Records, metric: str, form: str, arg: str, where: dict[str, Pick],
+                                    cells: list[dict[str, Any]], got: Measured) -> None:
+    """A value over ``axis=all`` is refused where it is the result of none of the axis's values, by what FI's own record
+    says the axis is. Asked where the value is measured, so a comparison, a ratio or a range of such means is refused too.
+
+    Values that are names (:meth:`Records.names_alternatives`) are what the study compares: their trials are never put
+    together, whatever their numbers and however few one of them has. Only a value (the form's own: a mean, a correlation) that
+    reads the same at each of them stays, and without an interval, which would count the trials of all of them as repeats of one.
+
+    A swept number may be averaged over, so a mean over it is refused only when the record shows the value changes with it:
+    two values of the axis have 95% intervals that do not overlap; with no interval (one run each) only when no trial drew
+    random numbers (``rec.drew`` is ``False``) and the values differ by more than a relative 1e-9 (or 1e-12 absolute):
+    differences between settings that drew random numbers may be noise, and a record that does not say whether they drew keeps
+    the disclosed pool."""
+    statistic = _TOGETHER[form]
+    if statistic in ("count", "reference"):
         return
-    cells = _matching(rec, key.where, key.metric)
-    for axis in pooled:
+    # the names first: how a result changes along a number is only read from the trials of one of them
+    for axis in sorted((a for a, p in where.items() if p.kind == "all"), key=lambda a: not rec.names_alternatives(a)):
+        named = rec.names_alternatives(axis)
+        if not named and FORM_STATISTIC[form] != "mean":
+            continue
         groups: dict[Any, list[dict[str, Any]]] = {}
         for c in cells:
             groups.setdefault(freeze(c["cell"].get(axis)), []).append(c)
         if len(groups) < 2:
             continue
         found: list[tuple[float, float | None, float | None]] = []
+        at: list[Any] = []
         for group in groups.values():
-            values = _trials(group, key.metric)
+            values = _trials(group, metric)
             if not values:
                 continue  # a setting that gave no number says nothing about a change
+            mean, lo, hi = _tt.summary(values)["mean"], None, None
             try:
-                mean, lo, hi = _interval(rec, group, key.metric)[:3]
+                if not named:
+                    mean, lo, hi = _interval(rec, group, metric)[:3]
+                elif statistic != "mean":
+                    mean = _measure_cells(rec, metric, statistic, arg, group).value
             except _Unfilled:
-                mean, lo, hi = _tt.summary(values)["mean"], None, None
+                if named:
+                    continue  # no such value at that one
             found.append((mean, lo, hi))
+            at.append(group[0]["cell"].get(axis))
+        if len(found) < 2:
+            continue
+        name = rec.short(axis)
+        low, high = min(f[0] for f in found), max(f[0] for f in found)
+        if named:
+            same = _one_number(low, high) or sig(low) == sig(high)
+            # the same correlation at each of two names that lie apart is not the correlation of their trials together
+            other = same and statistic == "corr" and not (_one_number(got.value, low) or sig(got.value) == sig(low))
+            if same and not other and (got.kind != "interval" and form != "se" or got.same):
+                continue
+            said = [_setting_words({name: v}) for v in at]
+            word = _STATISTIC_WORDS[statistic]
+            what = metric if statistic == "mean" else f"the {word} of {metric}"
+            if other:
+                fact = (f"{what} is {sig(low)} at each {name}, and {sig(got.value)} over the trials of all of them "
+                        "together, which is the result of none of them")
+            elif same:
+                fact = f"{what} is {sig(low)} at each {name}, and the trials of different ones have no common interval"
+            elif len(found) <= _NAMED_OUTCOMES:
+                fact = (f"{what} is " + ", ".join(f"{sig(f[0])} at {w}" for f, w in zip(found, said))
+                        + f"; a {word} over them is the result of none of them")
+            else:
+                fact = (f"{what} goes from {sig(low)} to {sig(high)} over the {len(found)} values of {name}, which are "
+                        f"names; a {word} over them is the result of none of them")
+            raise _Unfilled(f"{fact}: name one value of {name}, or mark it =each", fact, pools=axis)
         for i, (x, xl, xu) in enumerate(found):
             for y, yl, yu in found[i + 1:]:
-                if math.isclose(x, y, rel_tol=1e-9, abs_tol=1e-12):
+                if _one_number(x, y):
                     continue  # the same value (a computed zero is not a change in the 15th place)
                 if None not in (xl, xu, yl, yu):
                     apart = xu < yl or yu < xl  # type: ignore[operator]
                 else:
                     apart = rec.drew is False
                 if apart:
-                    low, high = min(f[0] for f in found), max(f[0] for f in found)
-                    name = rec.short(axis)
-                    fact = (f"{key.metric} changes with {name} (from {sig(low, 4)} to {sig(high, 4)} over its values), "
+                    fact = (f"{metric} changes with {name} (from {sig(low, 4)} to {sig(high, 4)} over its values), "
                             f"so a mean over all of them describes none of them")
-                    raise _Unfilled(f"{fact}: give {name} one value, or mark it =each", fact)
+                    raise _Unfilled(f"{fact}: give {name} one value, or mark it =each", fact, pools=axis)
+
+
+def _one_number(x: float, y: float) -> bool:
+    return math.isclose(x, y, rel_tol=1e-9, abs_tol=1e-12)
 
 
 def _one(rec: Records, key: Key, where: dict[str, Pick]) -> Measured:
@@ -1857,7 +2018,7 @@ def _reduce(rec: Records, key: Key) -> tuple[Measured, str]:
             empty.append(combo)  # a range names the settings that gave a number and says which gave none
             continue
         except _Unfilled as why:
-            raise _Unfilled(f"not computable at {here}: {why}") from None
+            raise _not_there(here, why) from None
         kept.append(combo)
         settings.append(dict(zip(each, combo)))
     if not results:
@@ -2156,8 +2317,108 @@ def _extreme_value(rec: Records, key: Key) -> Measured | None:
     raise _Unfilled(f"{key.reducer} does not apply to the {kind} of several candidates")
 
 
-def _plural(k: int, unit: str) -> str:
-    return "at that setting" if k == 1 else f"at all {k} {unit}"
+#: How each kind of interval FI prints is named in the paper, by what :func:`_interval` says it is.
+_INTERVALS_SAID = (("Wilson", "of a share of the trials", "a Wilson interval"),
+                   ("different random draws", "of a mean over settings that share their random draws",
+                    "a Student t interval over the different draws"),
+                   ("t interval", "of a mean", "a Student t interval over the trials that gave a value"))
+#: The most settings and results whose intervals the analysis is given one by one.
+MAX_INTERVAL_LINES = 150
+
+
+def _printed_values(rec: Records) -> tuple[list[tuple[str, dict[str, Any], Measured]], bool]:
+    """``(rows, whole)``: each result the plan declares, at each setting that gave a value: ``(result, setting, value)``,
+    the value with the interval the paper's keys print (:func:`_measure`), or alone where there is none; ``whole`` is False
+    when there are more than :data:`MAX_INTERVAL_LINES`. A largest or a smallest is not here: its interval is another kind."""
+    declared = _tt.declared_results(rec.protocol)
+    rows: list[tuple[str, dict[str, Any], Measured]] = []
+    for metric in rec.metrics():
+        if metric not in declared or metric in rec.extremes():
+            continue
+        each = [a for a in rec.varied() if a not in rec.once_per_run(metric)]
+        for combo in _combinations(rec.carrying(metric), each):
+            if len(rows) >= MAX_INTERVAL_LINES:
+                return rows, False
+            setting = {a: v for a, v in zip(each, combo) if v is not None}
+            where = {a: Pick("value", setting[a]) if a in setting else Pick("all") for a in rec.varied()}
+            for form in ("mean_ci", "mean"):
+                try:
+                    rows.append((metric, setting, _measure(rec, metric, form, "", where)))
+                    break
+                except _Unfilled:
+                    continue
+    return rows, True
+
+
+def intervals_sentence(rec: Records | None) -> str:
+    """The sentence that says by which method the paper's intervals are made, read from the intervals the paper prints
+    (:func:`_printed_values`), so it names no method the study only planned; ``""`` when no result has one."""
+    if rec is None:
+        return ""
+    methods = [m.method for _name, _setting, m in _printed_values(rec)[0] if m.kind == "interval" and not m.same]
+    said = [f"that {of} is {what}" for kind, of, what in _INTERVALS_SAID
+            if any(kind in m and not (kind == "t interval" and "different random draws" in m) for m in methods)]
+    if not said:
+        return ""
+    return f"Of the {round(float(INTERVAL_LEVEL) * 100)}% intervals, " + (
+        said[0] if len(said) == 1 else ", ".join(said[:-1]) + " and " + said[-1]) + "."
+
+
+def analysis_intervals(rec: Records | None) -> str:
+    """What the analysis is told of the intervals: the ones the paper prints, setting by setting, with enough figures to
+    say on which side of an end a reference lies, and that they are the only ones. The study's own code also prints
+    intervals, by a method of its own; the analysis then found a value just outside where the paper's interval holds it,
+    and the paper said both. ``""`` when no result has an interval."""
+    if not (method := intervals_sentence(rec)):
+        return ""
+    assert rec is not None
+    rows, whole = _printed_values(rec)
+    def said(m: Measured) -> str:
+        value, ends = sig(m.value, 5), [sig(x, 5) for x in (m.lower, m.upper) if x is not None]
+        # ends that read as the value itself are the rounding of one number repeated, no interval
+        return value + (f" ({ends[0]} to {ends[1]})" if m.kind == "interval" and len(ends) == 2 and set(ends) != {value} else "")
+
+    lines = [f"- {name}" + (f" at {_setting_words(at)}" if at else "") + f": {said(m)}" for name, at, m in rows]
+    return ("The paper prints one interval for each result at each setting, computed from the trials. " + method + " They are "
+            "the only intervals of these results: quote these, and say from these alone whether a reference or a theory "
+            "value lies inside an interval, or whether an interval of a difference from such a value holds zero. An "
+            "interval of the same result in the script's output that was made another way is not in the paper: do not "
+            "quote it, name its method or rest a finding on it."
+            + ("\n" + "\n".join(lines) if whole else " (There are too many settings to list them here.)"))
+
+
+_ARTICLE = re.compile(r"(?:the|an?)\b", re.IGNORECASE)
+
+
+def begins(words: str) -> str:
+    """A quantity's name as a sentence of FI's begins with it. A name that begins with a small word takes "The" (a symbol or
+    a capital of the plan's stays as it is); one that holds a comma ("Peak load, all runs") is closed by one."""
+    if _ARTICLE.match(words):
+        words = words[0].upper() + words[1:]
+    elif re.match(r"[a-z]{2}", words):
+        words = "The " + words
+    return words + _closing(words)
+
+
+def _closing(words: str) -> str:
+    """The comma that closes a name holding one outside its math ("Peak load, all runs"), where the sentence goes on."""
+    return "," if "," in re.sub(r"\$[^$]*\$", "", words) else ""
+
+
+def _the(words: str) -> str:
+    """A quantity's name as FI's words compare with it: "the rated lifetime"."""
+    return f"the {words}" if words[:1].isalpha() and not _ARTICLE.match(words) else words
+
+
+def stopped(text: str, typed_stop: bool) -> str:
+    """FI's sentence with one full stop: its own, or none when the writer's (``typed_stop``) follows the mark."""
+    if typed_stop:
+        return text[:-1] if text.endswith(".") else text
+    return text if text.endswith((".", "!", "?")) else text + "."
+
+
+#: The most setting values that name where a comparison came out otherwise; past it their number is said.
+_NAMED_OUTCOMES = 4
 
 
 def _versus_instead(rec: Records, key: Key, why: str) -> str:
@@ -2170,10 +2431,19 @@ def _versus_instead(rec: Records, key: Key, why: str) -> str:
             "out of the paper, or say it in words with no number")
 
 
+def _versus_subject(rec: Records, key: Key) -> str:
+    """What a comparison is of, for the sentence it makes when it stands by itself."""
+    name = rec.in_sentence(key.metric)
+    form = _VS_WITH_INTERVAL.get(key.form, key.form)
+    return begins(f"the SD of {name}" if form == "sd" else
+                  f"the correlation of {name} with {rec.in_sentence(key.form_arg)}" if form == "corr" else name)
+
+
 def _versus(rec: Records, key: Key) -> tuple[str, list[float]]:
     """The words for ``| vs <reference>``: FI judges the measured value against the reference at each setting kept apart by
     =each, by that setting's own 95% interval (above: the whole interval over the reference; below: under it; otherwise the
-    reference is inside it), and counts the outcomes. Nothing is left to the writer's choice of word."""
+    reference is inside it), and counts the outcomes. Nothing is left to the writer's choice of word. The words go on "<the
+    value> is ..." and name the setting they hold for."""
     each = [a for a, p in key.where.items() if p.kind == "each"]
     key = replace(key, form=_VS_WITH_INTERVAL.get(key.form, key.form))
     pooled = [a for a, p in key.where.items() if p.kind == "all"]
@@ -2220,26 +2490,46 @@ def _versus(rec: Records, key: Key) -> tuple[str, list[float]]:
             else:
                 verdict = "above" if got.lower > ref else "below" if got.upper < ref else "within"
         except _Unfilled as why:
-            raise _Unfilled(f"not computable at {here}: {why}" + _versus_instead(rec, key, str(why))) from None
+            raise _not_there(here, why, _versus_instead(rec, key, str(why))) from None
         verdicts.append(verdict)
         if ref != 0 and not got.bound:
             ratios.append(got.value / ref)
-    name = "the plan's reference" if key.operand == "ref" else key.operand_metric
-    unit = f"values of {each[0]}" if len(each) == 1 else "settings"
+    # in the words of the paper: the quantity's own name, never an identifier of the code or how FI came by the value
+    name = "the reference value"
+    if key.operand != "ref":
+        named = rec.label(key.operand_metric) != key.operand_metric
+        name = _the(key.said if key.said and not named else rec.in_sentence(key.operand_metric))
     k = len(verdicts)
     count = {v: verdicts.count(v) for v in ("above", "within", "below")}
     said = {"above": "above", "below": "below", "within": "consistent with"}
     present = [v for v in ("above", "within", "below") if count[v]]
+    at = rec.apart(key.metric, key.where) | (dict(zip(each, combos[0])) if k == 1 else {})
+    held = f"at {_paper_setting_words(at, rec)}" if at else ""
+    notes = [held] if held and k > 1 else []
+    unit = f"values of {rec.in_sentence(each[0])}" if len(each) == 1 else "settings"
     if len(present) == 1:
         v = present[0]
-        head = f"{said[v]} {name}" + (" (inside the measured 95% interval)" if v == "within" else "") + f" {_plural(k, unit)}"
+        inside = " (inside the measured 95% interval)" if v == "within" else _closing(name)
+        head = f"{said[v]} {name}{inside}" + (f" at all {k} {unit}" if k > 1 else f" {held}" if held else "")
     else:
+        def which(v: str) -> str:
+            """The settings with this outcome: by name while they are few, else how many."""
+            its = [c for c, verdict in zip(combos, verdicts) if verdict == v]
+            if len(its) * len(each) > _NAMED_OUTCOMES:
+                return f"{count[v]}"
+            said_so = [_paper_setting_words(dict(zip(each, c)), rec) for c in its]
+            if len(each) == 1 and len(its) > 1 and all(c[0] is not None for c in its):  # "span = 2, 3 and 4 mm"
+                named, _, last = said_so[-1].rpartition(" = ")
+                return f"{named} = {', '.join(str(c[0]) for c in its[:-1])} and {last}"
+            return "; ".join(said_so)
+
         first, rest = present[0], present[1:]
-        head = (f"{said[first]} {name} at {count[first]} of {k} {unit}, "
-                + ", ".join(f"{said[v]} it at {count[v]}" for v in rest))
+        head = (f"{said[first]} {name}{_closing(name)} at {count[first]} of {k} {unit}, "
+                + ", ".join(f"{said[v]} it at {which(v)}" for v in rest))
     if len(ratios) == k:
         spread = sig(min(ratios), 3) if sig(min(ratios), 3) == sig(max(ratios), 3) else f"{sig(min(ratios), 3)} to {sig(max(ratios), 3)}"
-        head += f" ({spread} times it)"
+        notes.append(f"{spread} times it")
+    head += f" ({'; '.join(notes)})" if notes else ""
     return head, ([min(ratios), max(ratios)] if len(ratios) == k else [])
 
 
@@ -2452,15 +2742,12 @@ def _series_value(shown: str, rec: Records | None, prose: bool = False, typed_st
         if shown.startswith(TREND):
             text, numbers, inputs = _trend.trend_text(rec, body, prose, inside)
         else:
-            text, numbers, inputs = _trend.comparison_text(rec, body)
+            text, numbers, inputs = _trend.comparison_text(rec, body, prose)
         tail = _series_design_tail(rec, shown, body)
         if tail:  # which design the rows ran at, before the sentence's own stop
             text = text[:-1] + tail + "." if text.endswith(".") else text + tail
         if prose or inside:
-            if typed_stop:
-                text = text[:-1] if text.endswith(".") else text
-            elif not text.endswith((".", "!", "?")):
-                text += "."
+            text = stopped(text, typed_stop)
         return Value(shown, text, numbers=numbers, inputs=inputs)
     except _Unfilled as why:
         return Value(shown, NOT_RECORDED, Hit(shown, str(why)))
@@ -2482,6 +2769,11 @@ def _design_entries(rec: Records, key: Key) -> list[dict[str, Any]]:
         return []
     entries = [c.get(_optimise_search.DESIGN_FROM) for c in cells]
     return [e for e in entries if isinstance(e, dict) and key.metric in (e.get("results") or ())]
+
+
+def _words_end(text: str, tail: str) -> bool:
+    """Whether FI's own words end ``text``: the words of the design the rows ran at (``tail``) or a bracket."""
+    return bool(tail) or text.endswith(")")
 
 
 def _design_tail(rec: Records, key: Key, own_design: bool = False) -> str:
@@ -2605,12 +2897,18 @@ def _resolve(text: str, rec: Records | None, prose: bool = False, typed_stop: bo
             numbers = extreme.parts or [extreme.value] + ([extreme.lower, extreme.upper] if extreme.lower is not None else [])
             # inside math the number stands alone and what qualifies it (its interval, "at least", the higher designs
             # found) follows the math: a declared largest never reads as the largest found without its words
-            return Value(shown, out + _design_tail(rec, key, extreme.own_design), numbers=numbers, bare=bare,
+            tail = _design_tail(rec, key, extreme.own_design)
+            return Value(shown, out + tail, numbers=numbers, bare=bare, words_end=_words_end(out + tail, tail),
                          inputs=_inputs(rec, key) | ({"note": extreme.note.strip()} if extreme.note else {}),
                          after=out[len(bare):] if out.startswith(bare) else extreme.note)
         if key.op == VS:
             words, nums = _versus(rec, key)
-            return Value(shown, words + _design_tail(rec, key), numbers=nums, inputs=_inputs(rec, key))
+            words += _design_tail(rec, key)
+            if prose:
+                words = f"{_versus_subject(rec, key)} is {words}"
+            if prose or inside:
+                words = stopped(words, typed_stop)
+            return Value(shown, words, numbers=nums, inputs=_inputs(rec, key))
         if key.reducer:
             measured, how = _reduce(rec, key)
             tail = "%" if key.percent else ""
@@ -2628,19 +2926,58 @@ def _resolve(text: str, rec: Records | None, prose: bool = False, typed_stop: bo
             out += measured.note
             # the bare form (inside math) is the number alone: the design words go after it in the text only
             bare = out if how == "range" and measured.parts else fmt(measured, key.form, key.percent and measured.kind != "words", bare=True)
-            out += _design_tail(rec, key)
+            tail = _design_tail(rec, key)
+            out += tail
             return Value(shown, out, numbers=measured.parts or [measured.value], inputs=_inputs(rec, key), bare=bare,
+                         words_end=_words_end(out, tail),
                          after="" if how == "range" and measured.parts else bound_after(measured))
         measured = _one(rec, key, key.where)
-        if not key.op and not key.reducer and key.form in ("mean", "mean_ci", "ci", "pm"):
-            _refuse_mean_over_changing_axis(rec, key)  # after the value, so a refusal that names the cause comes first
         if key.form == "sd" and not key.op:  # a spread is written with its own interval, as a mean's is
             measured = _measure(rec, key.metric, "sd_ci", key.form_arg, key.where)
-        out = fmt(measured, key.form, key.percent) + measured.note + _design_tail(rec, key)
-        return Value(shown, out, numbers=[measured.value] + ([measured.lower, measured.upper] if measured.lower is not None else []),
+        tail = _design_tail(rec, key)
+        out = fmt(measured, key.form, key.percent) + measured.note + tail
+        return Value(shown, out, words_end=_words_end(out, tail), numbers=[measured.value] + ([measured.lower, measured.upper] if measured.lower is not None else []),
                      inputs=_inputs(rec, key), bare=fmt(measured, key.form, key.percent, bare=True), after=bound_after(measured))
     except _Unfilled as why:
-        return Value(shown, NOT_RECORDED, Hit(shown, str(why), why.fact))
+        return Value(shown, NOT_RECORDED, Hit(shown, str(why), why.fact, why.pools))
+
+
+def _instead(rec: Records, hit: Hit) -> Hit:
+    """``hit`` with the keys the writer can put in the place of one that averages over what it must not (:attr:`Hit.pools`),
+    each filled by FI first and shown with what it reads: the same key at each value of that setting while they are few, and
+    its range over them (with every other setting whose mean is refused kept apart too). One correction is then enough."""
+    shown, _, tail = _grammar(hit.key).partition("|")
+    head, _, _where_text = shown.partition("@")
+    key = _in_axis_names(rec, parse(hit.key))
+    if key.where.get(hit.pools, Pick("")).kind != "all":
+        return hit  # the other side of a comparison pools it
+    offered: list[str] = []
+
+    def offer(where: dict[str, Pick], head: str, tail: str) -> Value:
+        at = ", ".join(f"{rec.short(a)}={_text_of(p.value) if p.kind == 'value' else p.kind}" for a, p in where.items())
+        got = resolve(f"{head.strip()} @ {at}" + (f" | {tail.strip()}" if tail.strip() else ""), rec)
+        if got.filled and placeholder(got.key) not in " ".join(offered):
+            offered.append(f"{placeholder(got.key)} (reads: {got.text})")
+        return got
+
+    if key.form == "mean_ci":
+        offer(key.where, key.metric, tail)  # one value at all of them has no interval over them, and stays without it
+    at = rec.at_all([(a, p.value) for a, p in key.where.items() if p.kind == "value"], key.metric)
+    values = {json.dumps(c["cell"].get(hit.pools), default=str): c["cell"].get(hit.pools) for c in at}
+    if len(values) <= _NAMED_OUTCOMES:
+        for v in filter(_addressable, values.values()):
+            offer({**key.where, hit.pools: Pick("value", v)}, head, tail)
+    where = {**key.where, hit.pools: Pick("each")}
+    if not key.reducer and key.op != VS:
+        statistic = _TOGETHER[key.form]
+        head = head if key.form in _SCALAR else ":".join([key.metric, *([] if statistic == "mean" else filter(None, (statistic, key.form_arg)))])
+        tail = " | ".join([*(t.strip() for t in tail.split("|") if t.strip() not in ("", "%")), "range", *(["%"] if key.percent else [])])
+    for _ in key.where:
+        got = offer(where, head, tail)
+        if got.filled or not got.hit or where.get(got.hit.pools, Pick("")).kind != "all":
+            break
+        where[got.hit.pools] = Pick("each")
+    return replace(hit, reason=f"{hit.reason}. Put in its place: " + "; or ".join(offered)) if offered else hit
 
 
 # --- the paper -----------------------------------------------------------------------------------------------------
@@ -2679,7 +3016,8 @@ def own_sentence(text: str, start: int, end: int) -> tuple[bool, bool]:
 
 def stands(text: str, start: int, end: int) -> tuple[bool, bool, bool]:
     """How the mark at ``text[start:end]`` is written (:func:`resolve`): ``(a sentence of its own, the writer typed its full stop,
-    inside a sentence of the writer's)``; none of them in a list, a table or a heading. A mark that begins a sentence the
+    inside a sentence of the writer's)``; none of them in a list, a table or a heading. A mark after a colon ("The comparison
+    is: {{..}}") begins words of its own, as one that begins a sentence does. A mark that begins a sentence the
     writer's words go on (``{{..}}, as stated``) is worded as a sentence of its own, never "from ... to ...". The second is also
     true when the writer's words go on after the mark, so a stop is added only where the next sentence or line begins at once."""
     if not in_prose(text, start):
@@ -2691,13 +3029,45 @@ def stands(text: str, start: int, end: int) -> tuple[bool, bool, bool]:
     rest = after.lstrip(" \t")
     goes_on = not (not rest or (after[:1] in " \t" and rest[0].isupper()))
     before = text[text.rfind(chr(10), 0, start) + 1:start].rstrip().rstrip("*").rstrip()
-    begins = not before or before[-1] in ".!?"
-    return begins, goes_on, not begins
+    first = not before or before[-1] in ".!?:"
+    return first, goes_on, not first
+
+
+def closed(text: str, start: int, end: int, value: Value, rec: Records | None = None) -> Value:
+    """``value`` (the filling of the mark at ``text[start:end]``) with the full stop of the sentence it ends: FI's own words end
+    it (:attr:`Value.words_end`), the mark stands inside the writer's sentence and the next sentence begins right after it,
+    with no stop typed (:func:`stands`). A bare number is never closed, and neither is a value a unit follows (a unit the
+    plan declares, or one the result's own name ends with, as :func:`_with_unit` reads it), since a unit begins with a
+    capital as often as a sentence does."""
+    _first, goes_on, inside = stands(text, start, end)
+    if not (inside and not goes_on and value.words_end and value.hit is None) or value.text.endswith((".", "!", "?")):
+        return value
+    unit = _UNIT_AFTER.match(text, end)
+    name = re.search(r"\{\{v:\s*(\w+)", text[start:end])
+    if unit and ((name and name.group(1).lower().endswith("_" + unit.group(1).lower()))
+                 or unit.group(1) in _declared_units(rec.protocol if rec is not None else None)):
+        return value
+    return replace(value, text=value.text + ".")
+
+
+def _declared_units(block: Any) -> set[str]:
+    """Every word of a unit the plan declares, for a result, a setting or a constant (``"unit"``)."""
+    if isinstance(block, dict):
+        own = set(re.findall(r"[A-Za-z]+", str(block.get("unit") or ""))) if not isinstance(block.get("unit"), (dict, list)) else set()
+        return own.union(*(_declared_units(v) for v in block.values())) if block else own
+    return set().union(*(_declared_units(v) for v in block)) if isinstance(block, list) and block else set()
+
+
+#: A word of up to six letters right after a mark: a unit the writer typed (:func:`_with_unit` moves it beside the number).
+_UNIT_AFTER = re.compile(r"[ \u00a0]([A-Za-z]{1,6})(?![\w/^$*-])")
 
 
 def _said_once(text: str, start: int, value: Value) -> Value:
     """``value`` as it stands after the writer's words at ``text[:start]``: when they end with the very "at least" or "at
-    most" FI's own text begins with, FI's is left out, so the paper does not say it twice ("at least at least 67.62")."""
+    most" FI's own text begins with, FI's is left out, so the paper does not say it twice ("at least at least 67.62"). After a
+    colon on its own line a sentence of FI's begins with a small "the"; a paragraph of its own begins with a capital."""
+    if value.text.startswith("The ") and text[:start].rstrip(" \t").endswith(":"):
+        return replace(value, text="t" + value.text[1:])
     word = re.match(r"at (?:least|most) ", value.text)
     if word and re.search(r"\b" + word.group(0).strip() + r"\s+$", text[:start], re.IGNORECASE):
         return replace(value, text=value.text[word.end():])
@@ -2725,15 +3095,19 @@ def fill_values(markdown: str, rec: Records | None, plain: Any = None, span_of: 
     wrote it, keys and all, so a later round restores the keys (:func:`to_placeholders`) and the paper still names them."""
     values: list[Value] = []
 
+    def filled(key: str, *place: bool) -> Value:
+        value = resolve(key, rec, *place)
+        return replace(value, hit=_instead(rec, value.hit)) if rec is not None and value.hit and value.hit.pools else value
+
     def bare(m: re.Match[str]) -> str:
-        value = resolve(m.group(1), rec)
+        value = filled(m.group(1))
         values.append(value)
         return value.bare or value.text
 
     def fill_span(math: str) -> str:
-        filled = [resolve(k.group(1), rec) for k in _PLACEHOLDER.finditer(math)]
-        values.extend(filled)
-        return span_text(math, filled)
+        inside = [filled(k.group(1)) for k in _PLACEHOLDER.finditer(math)]
+        values.extend(inside)
+        return span_text(math, inside)
 
     # A {{calc:...}} turned into its key keeps the length a caller's ``plain`` offsets were taken at only when none is
     # typed, so the caller makes the keys first (core/paper_facts.py:render); here they are made for any other caller.
@@ -2753,7 +3127,7 @@ def fill_values(markdown: str, rec: Records | None, plain: Any = None, span_of: 
                 out += [text[pos:m.start()], bare(m)]
                 pos = m.end()
             continue
-        value = _said_once(text, m.start(), resolve(m.group(1), rec, *stands(text, m.start(), m.end())))
+        value = closed(text, m.start(), m.end(), _said_once(text, m.start(), filled(m.group(1), *stands(text, m.start(), m.end()))), rec)
         values.append(value)
         # A value put straight after a formula's closing "$" ("$x=${{v:...}}") is set off by a space: "$x=$0.96" is no
         # formula to pandoc, which reads a "$" before a digit as money, and the PDF then prints the dollar signs.
@@ -3074,9 +3448,10 @@ def _line_key(metric: str, form: str, where: dict[str, Any], short: dict[str, st
 
 
 def _sheet_value(rec: Records, metric: str, where: dict[str, Any], sets: frozenset[str] = frozenset(),
-                 no_interval: bool = False) -> tuple[str, float | None] | None:
+                 no_interval: bool = False) -> tuple[str, float | None, str]:
     """The first part of a line of the sheet, the key and its value, and the number it prints first (``None`` when it prints
-    none), by which a quantity's lowest and highest lines are ranked (:func:`_sheet_line` gives the whole line).
+    none), by which a quantity's lowest and highest lines are ranked (:func:`_sheet_line` gives the whole line). A key that
+    does not fill has no line (``""``); the last item is then the setting it must not average over (:attr:`Hit.pools`).
     ``no_interval``: the study holds no interval anywhere (one trial in every setting), so the mean is the key offered; the
     key fills with the note that a pooled mean is over different settings, one run each. A mixed study keeps ``:mean_ci``.
     A result the plan declares largest or smallest is offered with no form: FI's value of it is no mean, and its key prints
@@ -3087,9 +3462,9 @@ def _sheet_value(rec: Records, metric: str, where: dict[str, Any], sets: frozens
     key = _line_key(metric, "mean" if bare else "mean_ci", where, short)
     shown = resolve(key, rec)
     if shown.hit:
-        return None
+        return "", None, shown.hit.pools
     first = shown.numbers[0] if shown.numbers and math.isfinite(shown.numbers[0]) else None
-    return f"- {key} -> {shown.text}", first
+    return f"- {key} -> {shown.text}", first, ""
 
 
 def _sheet_line(rec: Records, metric: str, where: dict[str, Any], first: str, sets: frozenset[str] = frozenset()) -> str:
@@ -3149,7 +3524,7 @@ def _metric_lines(rec: Records, metric: str, axes: dict[str, list[Any]], varied:
             continue
         seen.add(json.dumps(where, default=str))
         got = _sheet_value(rec, metric, where, sets, no_interval)
-        if got:
+        if got[0]:
             lines.append((got[1], got[0], where))
     extremes: list[str] = []
     if lines:
@@ -3161,27 +3536,26 @@ def _metric_lines(rec: Records, metric: str, axes: dict[str, list[Any]], varied:
         ends = (ranked[0],) * 2 if len(ranked) == 1 else (min(ranked, key=lambda x: x[0]), max(ranked, key=lambda x: x[0]))
         extremes = [heading, *(whole(line) for line in ends)]
     pooled: list[tuple[str, str]] = []
+    # A pooled line has no value where it would average over the names a study compares or over a setting compared inside
+    # each run: it is then a line at each value of that setting. The line of one value of an axis is not split by a setting
+    # compared inside each run, which can have hundreds of values, and no line names more than two settings for this: a line for
+    # every combination of the names made a long study's list up to ten times as long.
+    inside = rec.in_run_axes()
+
+    def add(axis: str, pinned: dict[str, Any]) -> None:
+        where = {a: pinned.get(a, Pick("all")) for a in varied}
+        first, _number, over = _sheet_value(rec, metric, where, sets, no_interval)
+        if first:
+            pooled.append((axis, _sheet_line(rec, metric, where, first, sets)))
+        elif over in varied and over not in pinned and (not axis if over in inside else len(pinned) < 2 and rec.names_alternatives(over)):
+            for v in usable[over]:
+                add(axis, {**pinned, over: v})
+
     for axis in varied:
         for value in usable[axis]:
-            where = {a: (value if a == axis else Pick("all")) for a in varied}
-            got = _sheet_value(rec, metric, where, sets, no_interval)
-            if got:
-                pooled.append((axis, _sheet_line(rec, metric, where, got[0], sets)))
+            add(axis, {axis: value})
     if varied:
-        # A pooled line over the grid's axes: an axis compared inside each run is never pooled, so where this metric's
-        # cells hold more than one of its values it is pinned to each in turn (the refusal in _matching); a metric that
-        # is one number per run has no such axis in its cells and is pooled whole.
-        carrying = rec.carrying(metric)
-        inside = [a for a in varied if a in rec.in_run_axes()
-                  and len({json.dumps(c["cell"][a], default=str) for c in carrying if a in c["cell"]}) > 1]
-        combos: list[dict[str, Any]] = [{}]
-        for a in inside:
-            combos = [dict(base, **{a: v}) for base in combos for v in usable[a]]
-        for pin in combos:
-            where = {a: (pin[a] if a in pin else Pick("all")) for a in varied}
-            got = _sheet_value(rec, metric, where, sets, no_interval)
-            if got:
-                pooled.append(("", _sheet_line(rec, metric, where, got[0], sets)))
+        add("", {})
     return _Part(len(lines), lambda: [f"{metric}:"] + [whole(line) for line in lines], extremes, pooled)
 
 
@@ -3319,16 +3693,22 @@ whole number from 0 to 10 and the level of FI's own intervals as a quantile's pr
 parentheses and the functions <CALC_FUNCTIONS>.
 How to write a key: {{v:<value> @ <where>}}. The value is a quantity from the list below. <where> names every setting the
 study varied, each as name=<value it took> (one setting), name=all (the trials of all its settings together) or name=each (kept
-apart, for a smallest, largest or range). Add :<form> after the value for another form of it (default is the mean). Add | % to
-write a percent. Examples: {{v:coverage @ noise=0.05, n=all}}, {{v:coverage:mean_ci @ noise=0.05, n=20}},
+apart, for a smallest, largest or range). Where a setting's values are names (two methods, three mixers) and the value differs
+between them, name one of them or take name=each: a mean over them is the result of none of them. Add :<form> after the value
+for another form of it (default is the mean). Add | % to write a percent. Examples: {{v:coverage @ noise=0.05, n=all}}, {{v:coverage:mean_ci @ noise=0.05, n=20}},
 {{v:bias @ noise=each, n=each | range | %}}.
 If FI cannot fill a key (a value the study did not record, a setting it did not run, a varied setting left out), it is sent back
 to you. Write the key; FI computes the number, so never work one out yourself from the list.
 To say how a measured value compares with a theory or reference value, place {{v:<value>:<form> @ <axis>=each, ... | vs
-<theory value>}} (or | vs ref for the plan's reference; with no axis marked =each the key names one setting and the comparison is made there) as the comparison itself: FI writes the words ("below ... at all 5
-values of sigma (0.914 to 0.927 times ...)", or "consistent with" where the value's 95% interval holds it), setting by setting.
+<theory value>}} (or | vs ref for the plan's reference; with no axis marked =each the key names one setting and the comparison is made there) as the comparison itself: FI writes the words, setting by setting. As a sentence by itself, or after a
+colon, it reads "<value> is below <theory value> at all 5 values of sigma (at n = 20; 0.914 to 0.927 times it)."; after your own
+"... is" it goes on your sentence, from "below" on. It reads "consistent with" where the value's 95% interval holds it.
 Do not type above, below, larger, smaller, exceeds, within or equal for such a comparison; never set one pooled number beside
-another.
+another. That key is also the only place that says whether an interval holds a reference value, or a difference holds zero: add
+no sentence of your own that says so, or that a difference is resolved, barely resolved or not resolved.
+The reader does not know how these numbers and words got into the paper: write around a key as if you had typed what it reads
+as ("Across population sizes the mean is {{v:...}}"), and never say that FI, a tool or a record worded, filled in, computed or
+checked something.
 To say how a quantity changes along a setting (it rises, falls, or does not change; which step of a convergence series is
 irregular), place {{trend:<value> over <setting> @ <every other setting>=each or =<value>}} as a whole sentence by itself, with
 no words of yours in that sentence (FI writes "<value> rises from ... to ..., for ..."); add
@@ -3402,8 +3782,15 @@ def writer_block(rec: Records | None, asked: list[dict[str, str]] | None = None)
         return ""
     assert rec is not None
     varied = ", ".join(rec.short(a) for a in rec.varied()) or "none (one setting)"
+    named = [f"{m} ({rec.in_sentence(m)})" for m in rec.metrics() if rec.label(m) != m]
+    names = "" if len(named) == len(rec.metrics()) else (
+        "When FI words a comparison or a trend it names the quantity as the plan does"
+        + (f": {', '.join(named)}" if named else "") + ". The plan gives "
+        + ("the other quantities" if named else "the quantities") + f" no name a reader knows. In a key with | {VS} such a "
+        f"value, or a trend of one, add | {AS} <its name in a few plain words, no number>, for example {{{{v:rate @ load=each | "
+        f"{VS} rate_limit | {AS} light-load limit}}}}; FI prints those words for it.\n")
     head = (f"The study's quantities: {', '.join(rec.metrics())}. The settings it varied: {varied}"
-            + (f". Settings the simulation never reads, pooled by FI: {', '.join(rec.short(a) for a in rec.unread)}" if rec.unread else "") + ".")
+            + (f". Settings the simulation never reads, pooled by FI: {', '.join(rec.short(a) for a in rec.unread)}" if rec.unread else "") + ".\n" + names)
     rules = WRITER_RULES
     no_interval = not _any_interval(rec)
     if no_interval:
@@ -3458,7 +3845,7 @@ def verify_marks(markdown: str, rec: Records | None) -> MarkCheck:
     def fix(m: re.Match[str]) -> str:
         key, shown = m.group(1), m.group(2)
         out.checked += 1
-        value = _said_once(text, m.start(), resolve(placeholder(key), rec, *stands(text, m.start(), m.end())))
+        value = closed(text, m.start(), m.end(), _said_once(text, m.start(), resolve(placeholder(key), rec, *stands(text, m.start(), m.end()))), rec)
         if value.hit is not None:
             if shown.strip() != NOT_RECORDED:
                 out.unverified.append({"key": key, "text": shown, "why": value.hit.reason})

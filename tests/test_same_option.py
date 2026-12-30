@@ -133,6 +133,83 @@ def test_the_turn_must_make_the_one_the_other_at_two_settings_and_wherever_it_ch
     assert so.pair_is_one(a, other, [{"y": 0.4}, {"y": 0.9, "z": 1.0}, None]) == 0  # one returns more than the other
 
 
+# `form` is read and never used; the result changes with the draw, and with w where the source says so
+SIM_UNUSED = '''
+import random
+
+def run_trial(cell, trial, seed):
+    form = cell["form"]
+    return {"y": random.Random(seed).gauss(0.0, 1.0) * cell["w"]}
+'''
+GRID_NO_SIGN = {"form": ["a", "b"], "w": [0.5, 1.5, 2.5], "on": [True, False]}
+
+
+@pytest.mark.parametrize("grid", [GRID, GRID_NO_SIGN])
+def test_a_setting_that_is_read_and_never_used_is_found(tmp_path: Path, grid: dict[str, Any]) -> None:
+    got = _check(_quest(tmp_path, SIM_UNUSED), grid)
+    alike = {a["setting"]: a for a in got["alike"]}
+    assert set(alike) == set(grid) - {"w", "k"} and got["pairs"] == []  # a setting of numbers is not asked
+    assert alike["form"]["values"] == grid["form"] and alike["form"]["at"] == 6
+
+
+@pytest.mark.parametrize("source", [
+    SIM_DIFFERENT, SIM_CONSTANT, SIM_UNUSED.replace('cell["w"]', '(cell["w"] if form == "a" else 2.0)'),
+    SIM_UNUSED.replace('cell["w"]', '(cell["w"] + (form == "b" and cell["w"] > 2))'),  # used at one setting only
+    SIM_UNUSED.replace('cell["w"]', '(cell["w"] + (form == "b" and seed % 5 == 0))'),  # and for some draws only
+])
+def test_a_setting_that_changes_a_result_somewhere_or_results_that_never_change_say_nothing(tmp_path: Path, source: str) -> None:
+    grid = GRID if '"k"' in source else {**GRID_NO_SIGN, "w": [float(i) for i in range(1, 11)]}
+    assert "form" not in [a["setting"] for a in _check(_quest(tmp_path, source), grid)["alike"]]
+
+
+def test_the_settings_tried_take_every_value_of_the_others() -> None:
+    grid = {"rate": [0.1, 0.2, 0.3], "method": list("abcd"), "w": list(range(9))}
+    found = so.settings_that_compare(grid, "rate")
+    assert len(found) == so.CONFIRM and all(v == [0.1, 0.2, 0.3] for _c, v in found)
+    assert {c["method"] for c, _v in found[:4]} == set("abcd") and {c["w"] for c, _v in found} == set(range(9))
+
+
+def test_settings_of_sub_studies_are_used_where_the_setting_really_takes_both_values() -> None:
+    from core.optimise_search import study_grid
+
+    grid = study_grid({"grid": {"form": ["a", "b"], "w": [1, 2, 3], "k": [1, 2]}, "sub_studies": [
+        {"name": "both", "vary": ["form", "w"], "hold": {"k": 1}}, {"name": "one", "vary": ["k"], "hold": {"form": "a", "w": 3}}]})
+    cells = so.settings_that_compare(grid, "form")
+    assert sorted((c["w"], c["k"]) for c, _v in cells) == [(1, 1), (2, 1), (3, 1)]
+
+
+def _unused_gate(tmp_path: Path, comparisons: list[str], **state: Any) -> tuple[Any, Any]:
+    from tests.test_disclosure import _engine
+
+    eng = _engine(tmp_path)
+    eng._draft_protocol = lambda state: {"grid": GRID_NO_SIGN}  # type: ignore[assignment]
+    (tmp_path / "plan.md").write_text("# Plan\n\n## Method\nx\n", encoding="utf-8")
+    (tmp_path / "code").mkdir(exist_ok=True)
+    simulate = tmp_path / "code" / "simulate.py"
+    simulate.write_text(SIM_UNUSED, encoding="utf-8")
+    (tmp_path / small_run.RECORD).parent.mkdir(parents=True, exist_ok=True)
+    (tmp_path / small_run.RECORD).write_text(json.dumps({"same_option": {"alike": [
+        {"setting": "form", "values": ["a", "b"], "at": 6, "times": 20}]}}), encoding="utf-8")
+    return eng, eng._unused_in_small_run({"design": {"comparisons": comparisons}, "iteration": 0, "exec_reflect_iter": 0, **state},
+                                         simulate)
+
+
+def test_a_compared_setting_that_changes_nothing_goes_back_once(tmp_path: Path) -> None:
+    eng, sent = _unused_gate(tmp_path, ["form"])
+    message = sent["exec_result"]["stderr_tail"]
+    assert "with `form` at a and b" in message and "each of 20 times at 6 setting(s)" in message and "leave that setting's code as it is" in message
+    assert _unused_gate(tmp_path, ["form"])[1] is None, "sent back once in a quest"
+    assert "with `form` at a and b" in (tmp_path / "plan.md").read_text(encoding="utf-8")
+
+
+def test_another_setting_that_changes_nothing_is_one_line_in_the_plan(tmp_path: Path) -> None:
+    assert _unused_gate(tmp_path, [])[1] is None
+    assert "with `form` at a and b" in (tmp_path / "plan.md").read_text(encoding="utf-8")
+    other = tmp_path / "again"
+    other.mkdir()
+    assert _unused_gate(other, ["form"], iteration=1)[1] is None
+
+
 def test_a_number_too_large_for_a_float_is_no_setting_to_negate() -> None:
     assert so.signed_axes({"form": ["a", "b"], "k": [1.0, 10 ** 400], "w": [0.5]}, "form", set()) == ["w"]
 
@@ -196,6 +273,27 @@ def test_a_search_study_and_a_crashed_small_run_are_left_alone(tmp_path: Path) -
     eng = _engine(root)
     _Ex.runs = 0
     asyncio.run(so.disclose(eng, {}, sys.executable, {}, {"key": "k", "crashed": True}))
+    assert "same_option" not in small_run.read_record(root)
     eng._protocol_block = lambda state: {"grid": {"k": [1.0, 2.0]}}  # no label setting
     asyncio.run(so.disclose(eng, {}, sys.executable, {}, small_run.read_record(root)))
-    assert _Ex.runs == 0 and "same_option" not in small_run.read_record(root)
+    assert _Ex.runs == 0
+
+
+@pytest.mark.parametrize("form, found", [("0.5", ["form"]), ("float(cell['form'] == 'b')", []),
+                                         ("0.5 + (cell['form'] == 'b' and seed % 23 == 0)", [])])
+def test_a_study_of_one_setting_is_asked_with_many_draws(tmp_path: Path, form: str, found: list[str]) -> None:
+    # read and never used, used by one option, used for one draw in 23
+    source = ("import random\n\ndef run_trial(cell, trial, seed):\n    f = cell['form']\n"
+              f"    return {{'y': random.Random(seed).gauss({form}, 1.0)}}\n")
+    got = _check(_quest(tmp_path, source), {"form": ["a", "b", "c"]})["alike"]
+    assert [a["setting"] for a in got] == found and (not found or (got[0]["times"], got[0]["at"]) == (so.TIMES, 1))
+
+
+def test_a_setting_of_numbers_is_not_asked(tmp_path: Path) -> None:
+    source = SIM_UNUSED.replace('cell["form"]', 'cell["level"]')
+    assert _check(_quest(tmp_path, source), {"level": [0.1, 0.2], "w": [0.5, 1.5]})["alike"] == []
+
+
+def test_a_study_of_very_many_settings_is_not_listed(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(so, "MOST_LISTED", 17)
+    assert so.settings_that_compare(GRID, "form") == [] and so.settings_that_compare(GRID_NO_SIGN, "form")

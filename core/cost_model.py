@@ -127,7 +127,7 @@ def _probe_row(p: Any) -> dict[str, Any]:
             "first_s": p.first_s, "timed_trials": p.timed_trials}
 
 
-_SEARCH_TERMS = ("per_evaluation", "check_unit", "finer_check_unit", "scan", "wall_per_evaluation")
+_SEARCH_TERMS = ("per_evaluation", "check_unit", "finer_check_unit", "scan", "wall_per_evaluation", "search_start")
 
 
 def design_key(block: Any, simulate: Path | str | None = None) -> str:
@@ -152,7 +152,8 @@ def keep_measured(quest_root: Path | str, *, probes: list[Any] | None = None, es
                   at_once: int | None = None, limit_s: float | None = None, key: str = "", per_evaluation_s: float | None = None,
                   per_evaluation_at_least: bool = False, check_unit_s: float | None = None, check_unit_basis: str = MEASURED,
                   finer_unit_s: float | None = None, scan_s: float | None = None, plan: dict[str, Any] | None = None,
-                  design: str = "", finer_unit_basis: str = MEASURED, finer_unit_at_least: bool = False) -> bool:
+                  design: str = "", finer_unit_basis: str = MEASURED, finer_unit_at_least: bool = False,
+                  wall_per_evaluation_s: float | None = None, search_start_s: float | None = None) -> bool:
     """Add what the sizing measured to the quest's record (made if there is none). Adds only; never raises, since a
     missing record must not change a run. ``design`` (:func:`design_key`) ties the search terms to the design they were
     measured on: terms kept for another design are dropped first. ``probes`` are :class:`core.run_estimate.Probe`; ``est`` an ``Estimate``."""
@@ -186,6 +187,12 @@ def keep_measured(quest_root: Path | str, *, probes: list[Any] | None = None, es
         if per_evaluation_s:
             model.evaluation_timings.append(float(per_evaluation_s))
             model.terms["per_evaluation"] = Term(max(model.evaluation_timings), MEASURED, per_evaluation_at_least)
+            if model.terms.pop("search_start", None) is not None:  # priced with shared processes, and this price is newer
+                model.terms.pop("wall_per_evaluation", None)
+        if wall_per_evaluation_s and search_start_s:
+            # Processes that evaluate several designs: what a design of the search costs in all, and what is paid once.
+            model.terms["wall_per_evaluation"] = Term(float(wall_per_evaluation_s), MEASURED)
+            model.terms["search_start"] = Term(float(search_start_s), MEASURED)
         if check_unit_s:
             model.terms["check_unit"] = Term(float(check_unit_s), check_unit_basis, check_unit_basis != MEASURED)
         if finer_unit_s:
@@ -353,6 +360,7 @@ def from_legacy_record(quest_root: Path | str) -> CostModel | None:
             model.at_once = max(model.at_once, at_once)
             # wall seconds per evaluation as the search really ran (already includes the slowdown and the at-once share)
             model.terms["wall_per_evaluation"] = Term(1.0 / a["search_rate_per_s"], DERIVED)
+            model.terms.pop("search_start", None)
             if a.get("scan_s") is not None:
                 model.terms["scan"] = Term(a["scan_s"], DERIVED)
             break
@@ -417,7 +425,7 @@ def search_plan(model: CostModel, limit_s: float, *, planned_evaluations: int | 
 
     ``(limit - scan - check reserve - analysis reserve) / wall seconds per evaluation``
 
-    where one evaluation costs what it took alone (``per_evaluation``) times the measured slowdown divided by how many run
+    less what starting the search's processes takes when they stay open (``search_start``), where one evaluation costs what it took alone (``per_evaluation``) times the measured slowdown divided by how many run
     at once (a rate observed on the search itself, ``wall_per_evaluation``, wins), and the check reserve is the check's runs
     times one measured design at the finer settings (``finer_check_unit``; the search-design cost, flagged a lower bound,
     when that was not measured), at most half the time allowed. A slowdown that was not measured is not assumed: the check
@@ -466,7 +474,7 @@ def search_plan(model: CostModel, limit_s: float, *, planned_evaluations: int | 
         wanted = max(0.0, float(check_reserve_s))
     reserve = min(wanted, float(limit_s) / 2.0)  # as the run itself keeps for the check: never more than half the limit
     after = max(0.0, float(after_s or 0.0))
-    room = float(limit_s) - scan - reserve - analysis_s - after
+    room = float(limit_s) - scan - reserve - analysis_s - after - (model.seconds("search_start") or 0.0)
     n = max(0, int(room / wall)) if wall > 0 else 0
     if planned_evaluations is not None:
         n = min(n, int(planned_evaluations))

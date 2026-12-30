@@ -182,7 +182,7 @@ def test_the_plans_checks_become_unit_tests_that_run_the_simulation_like_fi(tmp_
     assert cl.oracle_tests({"oracles": [{"name": "no number", "check": "x"}]}) is None
 
 
-def test_a_random_simulations_test_uses_the_seed_fi_gives_trial_0() -> None:
+def test_a_random_simulations_test_uses_the_seeds_fi_gives_its_trials() -> None:
     oracle = {"name": "zero", "expected": 0, "tolerance": 0, "case": {"R0": 0.0, "n": 10}, "measure": "infected"}
     import ast
     import hashlib
@@ -192,7 +192,9 @@ def test_a_random_simulations_test_uses_the_seed_fi_gives_trial_0() -> None:
     seed_fn = next(n for n in ast.parse(text).body if isinstance(n, ast.FunctionDef) and n.name == "_seed")
     namespace: dict[str, Any] = {"hashlib": hashlib, "os": os}
     exec(compile(ast.Module(body=[seed_fn], type_ignores=[]), "tests", "exec"), namespace)
-    assert namespace["_seed"]({"R0": 0.0, "n": 10}) == tr.trial_seed(0, tr.cell_key({"R0": 0.0, "n": 10}), 0)
+    key = tr.cell_key({"R0": 0.0, "n": 10})
+    assert f'"key": "{key}"' in text
+    assert [namespace["_seed"](key, t) for t in range(3)] == [tr.trial_seed(0, key, t) for t in range(3)]
 
 
 # --- the check after the code is written -----------------------------------------------------------------------------
