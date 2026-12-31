@@ -51,6 +51,7 @@ from typing import Any
 
 from . import contract as _contract
 from . import optimise_search as _search
+from . import results_by_setting as _rbs
 from .latex_text import for_mathtext
 
 FILE = "setup_flow.png"
@@ -69,9 +70,11 @@ MAX_BOXES = 4
 MAX_LINES = 5
 #: The most lines one entry may wrap to.
 MAX_WRAP = 3
+#: The same for a setting: its values stand at the end of its entry, where a cut takes them away.
+SETTING_WRAP = 5
 #: The most lines and characters of the plan's sentence about its model (as many characters as fit in those lines).
-MODEL_WRAP = 8
-MODEL_CHARS = 220
+MODEL_WRAP = 12
+MODEL_CHARS = 330
 #: The most characters of one entry or title kept before it is measured (a few lines' worth; the rest ends "...").
 MAX_CHARS = 160
 
@@ -639,7 +642,8 @@ def _results(protocol: dict[str, Any]) -> tuple[list[Box], bool]:
     for d in protocol.get("derived") or []:
         if not isinstance(d, dict) or str(d.get("id")) not in ranks or str(d.get("id")) in declared:
             continue
-        label = _text(d["label"]) if isinstance(d.get("label"), str) and d["label"].strip() else _label(protocol, d["id"])
+        # its short title, as the paper's tables name it; its ``label`` is a sentence that defines it and was cut in the box
+        label = _rbs.plain_label(protocol, str(d["id"]), "") or (_text(d["label"]) if isinstance(d.get("label"), str) else "")
         titles["derived"] = ("Worked out from the runs", "derived")
         groups.setdefault("derived", []).append((ranks[str(d["id"])], label))
     # a group with a main result comes before one with none; what is worked out from the runs comes after what they give
@@ -672,7 +676,8 @@ def build(protocol: Any, steps_record: Any = None, layout_record: Any = None,
     columns = {"inputs": inputs, **({"computation": steps} if steps else {}), "results": results}
     # a title or entry is kept to a few lines' worth before anything measures it (a plan's label can be any length)
     columns = {col: [replace(b, title=_short(b.title), lines=[_short(ln, b.chars) for ln in b.lines],
-                             ranked=[(rank, _short(ln)) for rank, ln in b.ranked]) for b in boxes]
+                             ranked=[(rank, _short(ln)) for rank, ln in b.ranked],
+                             wrap=SETTING_WRAP if col == "inputs" else b.wrap) for b in boxes]
                for col, boxes in columns.items()}
     return Flow(columns, shape, dashed=dashed, cut=cut_in or cut_out or cut_steps,
                 runs_ran=_runs_line(protocol, runs_ran)[1] and any(b.title == "Held fixed" for b in inputs),

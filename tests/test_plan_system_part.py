@@ -363,6 +363,20 @@ def test_only_names_in_code_without_a_reader_name_are_asked_a_title() -> None:
         assert contract.check_title("valve_scan", bad), bad
 
 
+def test_a_numerical_setting_named_in_code_is_asked_a_title_too() -> None:
+    """The paper said "finer values of the numerical settings ode rtol and ode t end": 15 of 18 stored papers did."""
+    d = coded()
+    d["protocol"]["numerical_settings"] = {n: {"search": 1, "check": [2], "finer": "larger"} for n in ("n_steps", "mesh")}
+    d["protocol"]["grid"]["n_steps"] = [1]  # where FI writes it, at the study's one value
+    d["protocol"]["optimisation"] = {"numerical_settings": {"dt_max": {}, "n_seen": {}}}
+    d["protocol"]["labels"]["n_seen"] = "Steps looked at"
+    wanted = contract.titles_to_ask(d["protocol"])
+    assert [n for n, what in wanted.items() if what == "a numerical setting"] == ["n_steps", "dt_max"]
+    labelled = copy.deepcopy(d)
+    labelled["protocol"]["labels"].update({"n_steps": "Number of steps", "dt_max": "Largest time step"})
+    assert cp.without_answers(labelled) == cp.without_answers(d)
+
+
 def test_a_title_is_asked_in_the_roles_question_and_kept_as_the_plans_reader_name() -> None:
     answer = {**full(), "titles": {"valve_scan": "Scan of the valve opening", "level_group": "Water level"}}
     fake = Fake(roles=[answer], comparisons=[NO_COMPARE])

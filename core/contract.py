@@ -945,10 +945,19 @@ def is_code_name(name: Any) -> bool:
     return isinstance(name, str) and bool(_CODE_NAME.fullmatch(name)) and ("_" in name or any(c.isdigit() for c in name))
 
 
+def numerical_names(protocol: Any) -> list[str]:
+    """The plan's numerical settings, a measurement's and its search's (FI also holds a measurement's in its grid, each at
+    the one value of the study): the labels of these are titles."""
+    p = protocol if isinstance(protocol, dict) else {}
+    search = p.get("optimisation") if isinstance(p.get("optimisation"), dict) else {}
+    return list(dict.fromkeys(str(k) for part in (p, search) if isinstance(part.get("numerical_settings"), dict)
+                              for k in part["numerical_settings"]))
+
+
 def titles_to_ask(protocol: Any) -> dict[str, str]:
-    """The sub-studies and the groups of results (a result's ``family``) whose name is a name in code (:func:`is_code_name`)
-    and that have no reader name in ``protocol.labels`` yet, each with what it is: a figure or a paper would print the code
-    name. In the plan's order."""
+    """The sub-studies, the groups of results (a result's ``family``) and the numerical settings whose name is a name in
+    code (:func:`is_code_name`) and that have no reader name in ``protocol.labels`` yet, each with what it is: a figure or
+    a paper would print the code name. In the plan's order."""
     p = protocol if isinstance(protocol, dict) else {}
     labels = p.get("labels") if isinstance(p.get("labels"), dict) else {}
     out: dict[str, str] = {}
@@ -962,6 +971,9 @@ def titles_to_ask(protocol: Any) -> dict[str, str]:
         name = m.get("family") if isinstance(m, dict) else None
         if is_code_name(name) and name not in taken and not str(labels.get(name) or "").strip():
             out.setdefault(name, "a group of results")
+    for name in numerical_names(p):
+        if is_code_name(name) and not str(labels.get(name) or "").strip():
+            out.setdefault(name, "a numerical setting")
     return out
 
 

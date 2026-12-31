@@ -398,6 +398,46 @@ def test_a_long_legend_above_the_panels_does_not_take_their_height(tmp_path: Pat
     assert page.height - max(n.box[3] for n in names) < 20  # no room is kept for the legend that was replaced
 
 
+def test_a_panels_legend_is_not_set_over_the_figures_own_below_the_panels(tmp_path: Path) -> None:
+    """The figure has a legend of its own under its panels, and the last panel one more that has no room in it: both were set at
+    the same place, one printed over the other."""
+    fitz = pytest.importorskip("fitz")
+    root = _run(tmp_path, (
+        "fig, axes = plt.subplots(1, 2, figsize=(9, 4), layout='constrained')\n"
+        "at = [k / 4 for k in range(9)]\n"
+        "axes[0].plot(at, at, label='Width with the support'); axes[0].plot(at, at[::-1], label='Width without it')\n"
+        "fig.legend(*axes[0].get_legend_handles_labels(), loc='outside lower center')\n"
+        "for k in range(3):\n"
+        "    axes[1].plot(at * 9, [y * 1.5 + k / 9 for y in at for _ in at], 'o', label=f'Margin of part {k}')\n"
+        "axes[1].legend()\nfig.savefig('figures/f.png')\n"))
+    with fitz.open(root / "figures" / "paper" / "f.pdf") as doc:
+        boxes = [fitz.Rect(ln["bbox"]) for b in doc[0].get_text("dict")["blocks"] for ln in b.get("lines", [])
+                 if "".join(s["text"] for s in ln["spans"]).startswith(("Width", "Margin"))]
+    assert len(boxes) == 5
+    assert not [1 for i, a in enumerate(boxes) for b in boxes[i + 1:] if (a & b).get_area() > 1]
+
+
+def test_two_references_that_look_alike_keep_a_legend_in_each_panel(tmp_path: Path) -> None:
+    """A curve in one panel and short level lines (hlines) in the other, both thin and black: the one legend for both panels
+    listed two names beside the same line. Drawn in two looks they still share one legend."""
+    fitz = pytest.importorskip("fitz")
+
+    def legends(colour: str) -> int:
+        root = _run(tmp_path / colour, (
+            "fig, (a, b) = plt.subplots(1, 2, figsize=(9, 4), layout='constrained')\n"
+            "a.plot([0, 1, 2], [0, 1, 3], color='black', lw=1.2, label='Curve of the theory')\n"
+            f"b.hlines([1, 2], [0, 1], [1, 2], color='{colour}', lw=1.2, label='Level of the limit')\n"
+            "at = [0, 0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2]\n"
+            "for ax in (a, b):  # points all over the panel: a legend has no room in it\n"
+            "    ax.plot(at * 9, [y * 1.5 for y in at for _ in at], 'o', color='C0', label='Runs')\n    ax.legend()\n"
+            "fig.savefig('figures/f.png')\n"))
+        with fitz.open(root / "figures" / "paper" / "f.pdf") as doc:
+            return doc[0].get_text().count("Runs")
+
+    (tmp_path / "black").mkdir(), (tmp_path / "red").mkdir()
+    assert (legends("black"), legends("red")) == (2, 1)
+
+
 def test_a_map_has_no_grid_lines_over_it_unless_the_script_asks(tmp_path: Path) -> None:
     root = _run(tmp_path, (
         "import json\n"

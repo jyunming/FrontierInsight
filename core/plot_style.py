@@ -308,6 +308,28 @@ try:
     matplotlib.rcParams["axes.prop_cycle"] = cycler(linestyle={styles}) * cycler(color={cycle})
 except Exception:
     pass
+try:
+    # A line whose colour the script chose takes nothing of that cycle and does not move it on, as with a cycle of colours
+    # alone: the ninth of ten runs drawn in one colour came out dashed, and its reader looked for what the dash meant.
+    # Only that cycle: one the script set itself keeps its styles.
+    from matplotlib.axes import _base as _fi_base
+
+    # matplotlib 3.11 moved the cycle into a class of its own
+    _fi_plot_args = getattr(_fi_base, "_PropCycle", None) or _fi_base._process_plot_var_args
+    _fi_name = "getdefaults" if hasattr(_fi_plot_args, "getdefaults") else "_getdefaults"
+    if not hasattr(_fi_plot_args, "_fi_getdefaults"):
+        _fi_plot_args._fi_getdefaults = getattr(_fi_plot_args, _fi_name)
+        _fi_house_looks = list(matplotlib.rcParams["axes.prop_cycle"])
+
+        def _fi_defaults(self, *args, **kwargs):
+            given = next((a for a in (*args, *kwargs.values()) if isinstance(a, dict)), {{}})
+            if given.get("color") is not None and getattr(self, "_cycler_items", None) == _fi_house_looks:
+                return {{}}
+            return self._fi_getdefaults(*args, **kwargs)
+
+        setattr(_fi_plot_args, _fi_name, _fi_defaults)
+except Exception:
+    pass
 ''' + _RECORDER_SOURCE.replace("@@PAPER_SOURCE@@", _boot_paper_source()).replace("@@DASHES@@", styles)
 
 
@@ -2038,10 +2060,16 @@ _PAPER_SOURCE = '''\
                 except Exception:
                     return str(value)
 
+        def _fi_dash_drawn(artist):
+            # The dashes of a line, or of the first of a set of lines (hlines), before they are scaled by its width.
+            sets = getattr(artist, "_us_linestyles", None)
+            pattern = sets[0] if sets else artist._unscaled_dash_pattern
+            return "-" if pattern[1] is None else str([round(float(v), 2) for v in pattern[1]])
+
         def _fi_key_style(handle):
             # How a legend key draws its series: colour, line style and width, marker and its size, and alpha (fill,
             # edge, hatch, marker shape and size for a patch or a scatter). A container (error bars, bars) is drawn as
-            # its first piece.
+            # its first piece. A line without markers and a set of lines (hlines) look alike, whatever drew them.
             artist, depth = handle, 0
             while isinstance(artist, (tuple, list)) and depth < 4:
                 artist = next((a for a in artist if a is not None), None)
@@ -2051,6 +2079,11 @@ _PAPER_SOURCE = '''\
             try:
                 alpha = artist.get_alpha()
                 alpha = None if alpha is None else round(float(_fi_np.ravel(alpha)[0]), 3)
+                bare = str(artist.get_marker()) in ("None", "none", "", " ") if hasattr(artist, "get_marker") else (
+                    hasattr(artist, "_us_linestyles") and hasattr(artist, "get_segments"))
+                if bare and str(artist.get_linestyle()) not in ("None", "none", "", " "):
+                    return ("line", _fi_key_colour(artist.get_color()), _fi_dash_drawn(artist),
+                            round(float(_fi_np.ravel(artist.get_linewidth())[0]), 3), alpha)
                 if hasattr(artist, "get_marker"):
                     return ("line", _fi_key_colour(artist.get_color()), str(artist.get_linestyle()),
                             round(float(artist.get_linewidth()), 3), str(artist.get_marker()),
@@ -2126,6 +2159,10 @@ _PAPER_SOURCE = '''\
         def _fi_side(leg):
             # Where the figure's one legend went, in words.
             return ("above" if getattr(leg, "_outside_loc", None) == "upper" else "below") + " the panels"
+
+        def _fi_one_below(fig):
+            # Whether a figure legend the script made stands below the panels: another one set there is printed over it.
+            return any(leg.get_visible() and getattr(leg, "_outside_loc", None) == "lower" for leg in fig.legends)
 
         def _fi_figure_legend(fig, legends, loc, renderer, merge):
             # One legend for the figure at `loc` ("outside lower center", ...), in place of `legends`; a constrained
@@ -2238,7 +2275,7 @@ _PAPER_SOURCE = '''\
             if still and several and constrained:
                 shown = [ax.get_legend() for ax in panels]
                 groups = [_fi_legend_entries(leg) for leg in shown if leg is not None and leg.get_visible()]
-                if _fi_mergeable(groups):
+                if _fi_mergeable(groups) and not _fi_one_below(fig):
                     new = _fi_figure_legend(fig, [leg for _, _, leg in still], "outside lower center", renderer, True)
                     if new is not None:
                         # a panel whose own legend names the same series needs it no more (over empty axes it reads as data)
@@ -2286,7 +2323,7 @@ _PAPER_SOURCE = '''\
             columns = len({round(float(ax.get_position().x0), 2) for ax in panels})
             renderer = fig.canvas.get_renderer()
             shown = [leg for leg in (ax.get_legend() for ax in panels) if leg is not None and leg.get_visible()]
-            if constrained and _fi_mergeable([_fi_legend_entries(leg) for leg in shown]):
+            if constrained and not _fi_one_below(fig) and _fi_mergeable([_fi_legend_entries(leg) for leg in shown]):
                 new = _fi_figure_legend(fig, [leg for _, _, leg in under], "outside lower center", renderer, True)
                 if new is not None:  # its columns and its room are settled with the figure's other legends
                     return [{"panel": index, "to": _fi_side(new)} for index, _, _ in under], []

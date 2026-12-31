@@ -68,7 +68,7 @@ _OWN_PARTS = ("formulas", "figures", "answers", "dependents")
 #: What the roles and the figures questions also ask, each checked from FI's records apart from the part's own answer. One
 #: that cannot be used is asked again once (:data:`EXTRA_ASKS` asks in all) and then left out alone, with a note: it never
 #: makes the part itself unusable, so it never moves the plan's form and never stops a study.
-EXTRA_WORDS = {"titles": "a plain title for each sub-study and group of results named in code",
+EXTRA_WORDS = {"titles": "a plain title for each sub-study, group of results and numerical setting named in code",
                "shape": "whether each result is one number, a curve or a map",
                "bound": "the physical bound of each result",
                "capped": "the limit the study's code returns for a value beyond it, for each result",
@@ -812,12 +812,13 @@ def _along_words(protocol: dict[str, Any]) -> str:
 
 
 def _titles_text(protocol: dict[str, Any]) -> str:
-    """The roles question's paragraph asking a plain title for each sub-study and group named in code (``""`` when none)."""
+    """The roles question's paragraph asking a plain title for each sub-study, group and numerical setting named in code
+    (``""`` when none)."""
     wanted = _contract.titles_to_ask(protocol)
     if not wanted:
         return ""
     return ("\nThese names of the plan are written as names in code. Give each the plain title a scientist would write in a "
-            "paper (for example \"Scan of the inlet rate\", not \"inlet_scan\"), at most 80 characters and with no number in it "
+            "paper (for example \"Scan of the inlet rate\", not \"inlet_scan\"; \"Largest time step\", not \"dt_max\"), at most 80 characters and with no number in it "
             "(say \"at a fixed rate\", not \"at 2 L/min\"), under \"titles\" in the "
             "same JSON object beside \"results\": {\"<name>\": \"<title>\"}:\n"
             + "\n".join(f"- {n} ({what})" for n, what in wanted.items()) + "\n")
@@ -1121,8 +1122,8 @@ def without_answers(design: Any) -> Any:
         return design
     protocol = {k: v for k, v in design["protocol"].items()
                 if k not in (*_FI_KEYS, "named_results", "figure_declarations", "dependent_map", "system")}
-    if isinstance(protocol.get("labels"), dict):  # a sub-study's or a group's title is FI's answer too
-        groups = _contract.group_names(design["protocol"])
+    if isinstance(protocol.get("labels"), dict):  # such a title is FI's answer too
+        groups = _contract.group_names(design["protocol"]) | set(_contract.numerical_names(design["protocol"]))
         labels = {k: v for k, v in protocol["labels"].items() if k not in groups}
         if labels:
             protocol["labels"] = labels

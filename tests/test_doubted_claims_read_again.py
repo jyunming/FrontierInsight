@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from core import citation_support as cs
-from core.engine_base import _listed_once
+from core.engine_base import _listed_once, _unsupported_still_in
 
 CITED = "Marsh counts the cars that pass a toll booth in one year [1]."
 OPEN = "Her longest queue holds forty cars on a summer evening."
@@ -169,6 +169,20 @@ def test_another_fault_or_another_sentence_is_still_carried() -> None:
     for now in (_found("The booth is closed on every snowy day", "scope"), _found("Forty cars wait", passage=OPEN),
                 {**_found("The booth is closed on every snowy day"), "basis": "experiment", "fault": None}):
         assert len(_listed_once([now, *earlier], 1)) == 2
+
+
+def test_a_claim_that_only_lacked_its_quote_is_not_carried_over_a_later_check_that_backs_its_sentence() -> None:
+    """The check had found the claim right and gave no quote; the next one backed its sentence with the study's own results,
+    under other words, and the paper still listed the sentence as not supported."""
+    lacked = {**_found("The bridge law holds, and forty cars wait", passage=OPEN), "looked_up": True}
+    now = {**_found("The longest queue is forty cars", passage=OPEN), "basis": "experiment", "fault": None}
+    assert _unsupported_still_in(PAPER, [lacked], [now]) == []
+    # still carried: nothing said about its sentence, a sentence found wrong, one the check found unsupported itself, and
+    # one with another sentence that this check left out
+    assert len(_unsupported_still_in(PAPER, [lacked], [])) == 1
+    assert len(_unsupported_still_in(PAPER, [lacked], [{**now, "basis": "unsupported", "fault": "wording"}])) == 1
+    assert len(_unsupported_still_in(PAPER, [{**lacked, "looked_up": None}], [now])) == 1
+    assert len(_unsupported_still_in(PAPER, [{**lacked, "where": [*lacked["where"], {"passage": CITED}]}], [now])) == 1
 
 
 # --- which sources a sentence may rest on -------------------------------------------------------------------------------
