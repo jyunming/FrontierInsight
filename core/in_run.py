@@ -322,17 +322,59 @@ def _names(levels):
     return {n for n, _v in factors_of(levels)} or None
 
 
+def _read_by_factor(text, factors):
+    """The level whose own key (:func:`level_key`) is ``text``, or ``None``, read one factor at a time: a study that put four
+    lists in each run had 72,072 combinations, and writing the key of every one of them for each of the 12,000 numbers a run
+    returned took over an hour for a run of 35 seconds."""
+    if not factors:
+        return {} if not text else None
+    (name, values), rest = factors[0], factors[1:]
+    for value in values:
+        head = "{}={}".format(name, fmt(value))
+        if not text.startswith(head):
+            continue
+        left = text[len(head):]
+        if not rest:
+            if not left:
+                return {name: value}
+        elif left.startswith(","):
+            found = _read_by_factor(left[1:], rest)
+            if found is not None:
+                return {name: value, **found}
+    return None
+
+
+def _first_same(pairs, factors):
+    """The first level of ``factors`` whose values are those ``pairs`` writes, one factor at a time; ``None`` when one of them
+    is not a value of its factor."""
+    out = {}
+    for name, values in factors:
+        for value in values:
+            if _same_level_value(pairs[name], value):
+                out[name] = value
+                break
+        else:
+            return None
+    return out
+
+
 def _level_of(key, levels):
     """The level a returned key names, or ``None``: a dict of factor -> value. With one factor the key may be the value
     alone (``"bh"``, ``290.2``, ``"290.2"``). Any key may be written ``factor=value[,factor=value]``; one that names every
     factor is a combination of the run, one that names only some (``"pitch=74"``) is a value of just those, for a result that
     varies over those factors alone (:func:`read_returned`). With several factors a bare value names none of them."""
     text = str(key).strip()
-    for level in levels:
-        # FI's own key for the level first: a value that is a text with a comma in it ("mirror-symmetric, optimised")
-        # cannot be split back into its pairs, and every key of every level was refused.
-        if text == level_key(level):
+    factors = levels.factors if isinstance(levels, Levels) and levels else None  # all combinations: read factor by factor
+    # FI's own key for the level first: a value that is a text with a comma in it ("mirror-symmetric, optimised")
+    # cannot be split back into its pairs, and every key of every level was refused.
+    if factors:
+        level = _read_by_factor(text, factors)
+        if level is not None:
             return level
+    else:
+        for level in levels:
+            if text == level_key(level):
+                return level
     first = next(iter(levels), None)
     if isinstance(key, str) and first is not None and len(first) == 1:
         # Then the value alone, exactly as the run was given it: a text value may hold an equals sign itself
@@ -350,6 +392,8 @@ def _level_of(key, levels):
             return None  # one factor named twice ("pitch=0,pitch=74") is not a level; never keep just one of them
         if not pairs:
             return None
+        if factors:
+            return _first_same(pairs, [(n, values) for n, values in factors if n in pairs])
         if len(pairs) < len(names):
             for level in sub_levels(levels, set(pairs)):
                 if all(_same_level_value(pairs[n], level[n]) for n in level):
@@ -359,6 +403,8 @@ def _level_of(key, levels):
             if set(pairs) == set(level) and all(_same_level_value(pairs[n], level[n]) for n in level):
                 return level
         return None
+    if first is None or factors and len(factors) > 1:
+        return None  # with several factors a bare value names none of them
     for level in levels:
         if len(level) == 1:
             (only,) = level.values()
@@ -487,12 +533,12 @@ def read_returned(value, levels, entry):
         if not levels:
             bad.append(name)
             continue
-        keys = [level_key(level) for level in levels]
         if isinstance(v, (list, tuple)) and len(levels[0]) > 1:
             return None, _Refusal("{}() returned `{}` as a list, and a list is only read when one thing is compared inside the "
                           "run; with several, return a mapping keyed {} (one number for each value of the settings it "
                           "varies over)".format(entry, name, key_forms(levels)))
         if isinstance(v, (list, tuple)) and len(levels[0]) == 1:
+            keys = [level_key(level) for level in levels]
             if len(v) != len(levels) or not all(_number(x) for x in v):
                 return None, _Refusal("{}() returned `{}` as a list of {} item(s): a value per level of what each run compares "
                               "must be one number for each of the {} value(s) the run was given ({}), in that order"
@@ -655,11 +701,12 @@ def summary_cells(run_cell, run_key, planned, rows, levels):
     # of the lists, written for nothing.
     if levels and any(split(r.get("values"))[1] for r in good):
         recorded = record_levels(levels, rows)
+        per_value = {id(r): split(r.get("values"))[1] for r in good}  # each run taken apart once, not once per value
         first["compared_in_each_run"] = [level_key(level) for level in recorded]
         for level in recorded:
             lk = level_key(level)
             out.append(dict(head, cell=dict(run_cell, **level), key=record_key(run_key, lk), level=dict(level),
-                            metrics=metrics_of(lambda r, lk=lk: split(r.get("values"))[1].get(lk, {}))))
+                            metrics=metrics_of(lambda r, lk=lk: per_value[id(r)].get(lk, {}))))
     return out
 
 
@@ -689,17 +736,13 @@ def for_case(values, levels, named):
     factors compared inside the run, or none), the list of the number at each of them in the order the run was given them.
     The case does not pick the value of a factor it leaves out, so the check reads every one. A number that varies over
     only some of the factors (keyed ``pitch=74``) is read at the values of those, whatever the case says of the others."""
-    matching = levels_named(named, levels) if named else list(levels or [])
+    matching = levels_named(named, levels) if named else levels or []
     out = {}
     known = _names(levels)
     for name, v in (values or {}).items():
         if isinstance(v, dict):
             axes = axes_of_key(next(iter(v), ""), known)
-            keys = []
-            for lv in matching:
-                lk = level_key({n: lv[n] for n in lv if axes is None or n in axes})
-                if lk not in keys:
-                    keys.append(lk)
+            keys = list(dict.fromkeys(level_key({n: lv[n] for n in lv if axes is None or n in axes}) for lv in matching))
             out[name] = v.get(keys[0]) if (named and len(keys) == 1) else [v[k] for k in keys if k in v]
         else:
             out[name] = v

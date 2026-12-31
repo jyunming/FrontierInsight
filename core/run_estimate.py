@@ -1267,11 +1267,7 @@ def observations(probes: list[Probe],
 
 
 def _settings_text(obs: list[tuple[dict[str, Any], dict[str, float]]], limit: int = 6) -> str:
-    seen: list[str] = []
-    for cell, _v in obs:
-        key = ", ".join(f"{k} = {v}" for k, v in cell.items())
-        if key not in seen:
-            seen.append(key)
+    seen = list(dict.fromkeys(", ".join(f"{k} = {v}" for k, v in cell.items()) for cell, _v in obs))
     shown = "; ".join(seen[:limit])
     return shown + (f"; and {len(seen) - limit} more" if len(seen) > limit else "")
 

@@ -827,14 +827,15 @@ def record_cells(runs: list[CellRun]) -> list[CellRun]:
                            timed_out=run.timed_out, stderr=run.stderr, load_error=run.load_error,
                            rows=[{**r, "values": _in_run.split(r.get("values"))[0]} if r.get("status") == "ok" else dict(r)
                                  for r in run.rows]))
-        if not any(_in_run.split(r.get("values"))[1] for r in run.rows if r.get("status") == "ok"):
+        per_value = [_in_run.split(r.get("values"))[1] if r.get("status") == "ok" else {} for r in run.rows]  # once per run
+        if not any(per_value):
             continue  # the run returned no number per value: no value has a record (core/in_run.py summary_cells)
         for level in _in_run.record_levels(run.levels, run.rows):
             lk = _in_run.level_key(level)
             out.append(CellRun(key=_in_run.record_key(run.key, lk), cell={**run.cell, **level}, planned=run.planned,
                                returncode=run.returncode, timed_out=run.timed_out, load_error=run.load_error,
-                               rows=[{**r, "values": _in_run.split(r.get("values"))[1].get(lk, {})}
-                                     if r.get("status") == "ok" else dict(r) for r in run.rows]))
+                               rows=[{**r, "values": mine.get(lk, {})} if r.get("status") == "ok" else dict(r)
+                                     for r, mine in zip(run.rows, per_value)]))
     return out
 
 
