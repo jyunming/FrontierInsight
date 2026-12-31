@@ -1760,12 +1760,15 @@ def _claim_faults_from_sources(claims: list[dict[str, Any]], sources: dict[str, 
     return out
 
 
+def _passages(claim: dict[str, Any]) -> set[str]:
+    """The sentences the claim check stored for ``claim`` (``where``), spaces made single."""
+    return {" ".join(str(w.get("passage") or "").split()) for w in claim.get("where") or [] if isinstance(w, dict)} - {""}
+
+
 def _same_finding(earlier: dict[str, Any], now: dict[str, Any]) -> bool:
     """Whether ``now`` finds unsupported, for the same fault, every sentence ``earlier`` was about: one finding, in other
     words (the check words a claim anew each time), so it is listed once."""
-    def at(c: dict[str, Any]) -> set[str]:
-        return {" ".join(str(w.get("passage") or "").split()) for w in c.get("where") or [] if isinstance(w, dict)} - {""}
-    return (now.get("basis") == "unsupported" and bool(at(earlier)) and at(earlier) <= at(now)
+    return (now.get("basis") == "unsupported" and bool(_passages(earlier)) and _passages(earlier) <= _passages(now)
             and (earlier.get("fault"), earlier.get("about")) == (now.get("fault"), now.get("about")))
 
 
@@ -1784,8 +1787,11 @@ def _unsupported_still_in(paper_text: str, earlier: list[Any], claims: list[dict
     """The claims of an earlier check of this quest marked ``unsupported`` whose text, or a passage the check stored for
     it (:func:`_passage_stands`), the paper still holds word for word (spacing aside) and that ``claims`` (this check's)
     does not state again (:func:`_same_statement`): carried over, so a check that leaves a sentence out cannot clear it.
-    A sentence the writer changed is not carried (it is judged afresh)."""
+    A sentence the writer changed is not carried (it is judged afresh). Nor is a claim that only lacked its quote
+    (``looked_up``: the check itself had found it right) once this check backs each of its sentences: no check ever
+    found those wrong."""
     flat = " ".join(str(paper_text or "").split())
+    backed = {p for n in claims if isinstance(n, dict) and n.get("basis") in ("experiment", "citation") for p in _passages(n)}
     out: list[dict[str, Any]] = []
     for c in earlier or []:
         if not isinstance(c, dict) or c.get("basis") != "unsupported":
@@ -1794,6 +1800,8 @@ def _unsupported_still_in(paper_text: str, earlier: list[Any], claims: list[dict
         if not text or (text not in flat and not _passage_stands(c, flat)):
             continue
         if any(_same_statement(text, str(n.get("claim") or "")) for n in [*claims, *out] if isinstance(n, dict)):
+            continue
+        if c.get("looked_up") and _passages(c) and _passages(c) <= backed:
             continue
         out.append({**c, "claim": text,  "said": str(c.get("said") or "").strip(),
                     "evidence": f"{str(c.get('evidence') or '').strip()} (an earlier check found it unsupported; the "
