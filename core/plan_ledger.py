@@ -41,7 +41,11 @@ DIRECTIVE_TEXT = (
     '"effect": "<how large a change it makes to the headline result: a number with its unit, from a closed form '
     'or a limiting case worked out at the studied settings, when one gives it; in words only when none does>", '
     '"probe": "<one sentence: how a run could show whether it matters>"}`. A simplification whose size a closed form '
-    'gives is also a check in `oracles` or a result the simulation returns, so the run measures it. Every metric and key quantity has an entry in `definitions`. Take each definition from the '
+    'gives is also a check in `oracles` or a result the simulation returns, so the run measures it. What the topic leaves to '
+    'you and asks you to give the reason for (the values of a grid, a number of '
+    'repeats) is an entry too: `replaces` says what was chosen from what (the range the topic gives and the values taken), '
+    '`because` why these and not others, `effect` what lies between or outside them that the study cannot see. Every metric '
+    'and key quantity has an entry in `definitions`. Take each definition from the '
     "literature you found, quote it, and cite it: "
     '`{"metric": "<metric id>", "defined_as": "<one line>", "source": "[n]", "quote": "<the passage from that source that '
     'states the definition, word for word>", "differs": ""}`. If you define it differently from the quote, say so in '
