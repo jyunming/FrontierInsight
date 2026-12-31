@@ -196,7 +196,7 @@ def test_a_search_answer_with_an_unreadable_scan_axis_is_used_in_part(tmp_path: 
     used, the axis is left out alone and said in the plan."""
     eng = _engine(tmp_path, [])
     block = copy.deepcopy(BLOCK)
-    block["grid"] = {"fin_spacing": [2.0, 3.0, 4.0], "planted_axis": [1, 2]}
+    block["grid"] = {"fin_spacing": [2.0, 3.0, 4.0], "planted_axis": [{"from": 1}]}
     text = eng._keep_only_the_search(_plan_text(), {"study_type": "find_best_design", "protocol": {"optimisation": block}})
     kept = plan.raw_design_block(text)["protocol"]["optimisation"]
     assert kept["objective"] == BLOCK["objective"] and kept["evaluation_budget"] == BLOCK["evaluation_budget"]

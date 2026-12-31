@@ -1725,7 +1725,7 @@ class _Search:
                 mine = self.start_log[starts_before:]
                 self.stopped = ("budget" if self.used >= self.total else
                                 "share" if any(s["stopped_because"] == "budget" for s in mine) else "converged")
-            log.update(evaluations=self.used - used, stopped_because=self.stopped)
+            log.update(evaluations=self.used - used, starts=len(self.start_log) - starts_before, stopped_because=self.stopped)
         self.total = budget_after
         after = self._best_row()
         log.update(best_after=after["objective"] if after else None,
@@ -3281,11 +3281,24 @@ def build_comparison(outcomes, per, block):
     return out
 
 
+#: The most alternatives one sentence of the comparison names; the others are counted.
+_MOST_NAMED = 3
+
+
+def _levels_named(levels):
+    """The alternatives as one list: the first :data:`_MOST_NAMED` by name and how many more."""
+    names = [level_says(x) for x in levels[:_MOST_NAMED]]
+    more = len(levels) - len(names)
+    names += [f"{more} more"] if more else []
+    return names[0] if len(names) == 1 else "; ".join(names[:-1]) + " and " + names[-1]
+
+
 def second_statement(comparison, finer):
     """The second statement, "still ahead at finer settings", from the comparison's first (:func:`build_comparison`) and
     the check's record of every searched alternative's best design at the finer settings (``finer``: the check's
     ``alternatives`` entry, :mod:`core.optimum_check`; ``None`` when the check did not run). Returns the sentence to add
-    after the first one, or ``""`` when the first statement is not made (nothing was claimed to hold)."""
+    after the first one, or ``""`` when the first statement is not made (nothing was claimed to hold). The alternatives with
+    one reason are said together: a clause for each, every one with the same reason, filled a page of a paper."""
     if not isinstance(comparison, dict) or not comparison.get("statement_1"):
         return ""
     if not isinstance(finer, dict) or not finer.get("checked"):
@@ -3298,16 +3311,19 @@ def second_statement(comparison, finer):
     held = [x for x in against if x.get("ahead")]
     if against and len(held) == len(against):
         return "It is still ahead of every other alternative at finer settings."
-    parts = []
+    better = sorted((x for x in against if x.get("better_at_finer") and not x.get("ahead")),
+                    key=lambda x: abs(x.get("gap") or 0.0), reverse=True)
+    parts = [f"{level_says(x['level'])} reaches {_fmt(x.get('value'))}{unit} there, better than {lead}" for x in better[:_MOST_NAMED]]
+    if len(better) > _MOST_NAMED:
+        parts.append(f"{len(better) - _MOST_NAMED} more are better than it there too")
+    by_reason: dict[str, list[Any]] = {}
     for x in against:
-        if x.get("ahead"):
-            continue
-        name = level_says(x["level"])
-        if x.get("better_at_finer"):
-            parts.append(f"{name} reaches {_fmt(x.get('value'))}{unit} there, better than {lead}")
-        else:
-            parts.append(f"it is not shown ahead of {name} ({x.get('why') or 'not checked'})")
-    ahead = ", ".join(level_says(x["level"]) for x in held)
+        if not x.get("ahead") and not x.get("better_at_finer"):
+            by_reason.setdefault(str(x.get("why") or "not checked"), []).append(x["level"])
+    for why, levels in by_reason.items():
+        whom = "any other alternative" if len(levels) == len(against) > 1 else _levels_named(levels)
+        parts.append(f"it is not shown ahead of {whom} ({why})")
+    ahead = _levels_named([x["level"] for x in held]) if held else ""
     lead_in = f"At finer settings it is ahead of {ahead}; " if ahead else "At finer settings: "
     return lead_in + "; ".join(parts) + "."
 
@@ -3359,17 +3375,26 @@ def build_facts(outcomes, levels):
     return [*out, "Larger or joint changes were not tried as such."] if several else out
 
 
+def local_search(block, method=None):
+    """Which local search of FI's this plan's search runs: ``"cma"`` or ``"simplex"``; ``None`` for a method with none (every
+    combination, a scan, a library's) or a block that cannot be read."""
+    try:
+        probe = _Search(block, 0, method)
+    except (KeyError, TypeError, ValueError):
+        return None
+    if probe.method_used not in ("bounded_local", "global_then_local"):
+        return None
+    return "cma" if probe._cma_fits() else "simplex"
+
+
 def start_build(block, method=None):
     """For the time estimate, before any evaluation: what each starting point of a Nelder-Mead local search spends first.
     ``{"numbers": n, "evaluations": n + 1, "per_start": the plan's evaluations for each starting point}`` when the local
     search of this plan is a simplex (it first moves each of the design's numbers once); ``None`` for a CMA-ES, an
     exhaustive or a library method (they have no such build). The search's own record keeps the method it ran."""
-    try:
-        probe = _Search(block, 0, method)
-    except (KeyError, TypeError, ValueError):
+    if local_search(block, method) != "simplex":
         return None
-    if probe.method_used not in ("bounded_local", "global_then_local") or probe._cma_fits():
-        return None
+    probe = _Search(block, 0, method)
     return {"numbers": probe.space.dims, "evaluations": probe.space.dims + 1, "per_start": probe.per_start}
 
 

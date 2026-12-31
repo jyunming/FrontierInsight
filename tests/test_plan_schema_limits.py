@@ -125,9 +125,9 @@ def test_a_named_comparison_near_a_variable_that_takes_numbers_is_not_a_typo() -
     assert why and "misspelling of the design variable `solver_type`" in why
 
 
-def test_a_scan_over_numbers_that_are_neither_a_variable_nor_fixed_is_still_refused() -> None:
-    _, why = op.normalize({**BLOCK, "grid": {"unlisted": [1.0, 2.0]}})
-    assert why and "unlisted" in why and "optimisation.fixed" in why
+def test_a_scan_over_numbers_that_are_neither_a_variable_nor_fixed_is_held_by_fi_as_names_are() -> None:
+    fixed, why = op.normalize({**BLOCK, "grid": {"unlisted": [1.0, 2.0, 4.0]}})
+    assert why is None and fixed["fixed"]["unlisted"] == 2.0
 
 
 # 5. the same refusal twice stops the asking ----------------------------------------------------------------------------

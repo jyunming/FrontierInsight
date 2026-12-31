@@ -1029,8 +1029,8 @@ def protocol_fault(protocol: Any) -> tuple[dict[str, Any] | None, _reading.Fault
             return None, _fault("protocol.grid", (
                 "`protocol.optimisation` and a top-level `protocol.grid` cannot both be given: a search for the "
                 "best design puts the settings it compares, and a coarse scan run before it, in "
-                "`optimisation.grid` (a design variable, or a condition also listed under `optimisation.fixed` "
-                "with the value the search holds it at)"), "conflict", protocol.get("grid"))
+                "`optimisation.grid` (a design variable, or a condition the study is compared across)"), "conflict",
+                protocol.get("grid"))
         block, faults = optimisation_plan.block_faults(out["optimisation"])
         if block is None:
             return None, _fault(faults[0].path if faults else "protocol.optimisation",

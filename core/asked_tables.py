@@ -322,8 +322,9 @@ NO_SPREAD = "a value with no ± has no spread to show: its trials gave one value
 _DISTINCT = 5
 #: A table whose spread is fewer steps of its last place than this has its decimals grown when two values would print alike.
 _STEPS = 10
-#: The most decimals a value is written with beside its error: a finer error is written in full (``2e-12``) and the value stops.
-_MAX_DECIMALS = 10
+#: The most significant figures a value takes on to show its error's last place (those of the column's largest value). A finer
+#: error is said to be below the last place shown (``0.465991 ± <1e-6``): more figures than this say nothing to a reader.
+_MOST_FIGURES = 6
 
 
 def _written(values: list[float], halves: list[float] | tuple[()] = (), plain: list[float] | None = None) -> Any:
@@ -335,7 +336,8 @@ def _written(values: list[float], halves: list[float] | tuple[()] = (), plain: l
     last place, the decimals grow until the spread has two significant figures, up to :data:`_DISTINCT` significant figures
     of the largest, so that values near one another (0.9961, 1.0022) do not all print as 1.00. A table whose values already
     print apart keeps its decimals. The function has ``base`` (the decimals before that growth, ``None`` when it writes
-    three figures each or whole numbers) for :func:`_cell_text`."""
+    three figures each or whole numbers) and ``most`` (the decimals of :data:`_MOST_FIGURES` figures of the largest) for
+    :func:`_cell_text`."""
     from . import paper_values as _values
 
     sizes = [abs(v) for v in values if v]
@@ -343,7 +345,7 @@ def _written(values: list[float], halves: list[float] | tuple[()] = (), plain: l
     places = min(max(0, 2 - math.floor(math.log10(top))), 6)
     if top >= 1e6 or sum(1 for v in sizes if v < 0.5 * 10 ** -places) > len(sizes) / 4:
         write = lambda x: _values.sig(x, 3).replace("-", "−")  # noqa: E731
-        write.base = None  # type: ignore[attr-defined]
+        write.base = write.most = None  # type: ignore[attr-defined]
         return write
     whole = not halves and all(math.isclose(v, round(v), abs_tol=1e-9) for v in values)
     base = places
@@ -357,6 +359,7 @@ def _written(values: list[float], halves: list[float] | tuple[()] = (), plain: l
                 places = max(places, min(1 - math.floor(math.log10(spread)), cap))
     write = lambda x: f"{0.0 if abs(x) < 0.5 * 10 ** -places else x:.{0 if whole else places}f}".replace("-", "−")  # noqa: E731
     write.base = None if whole else base  # type: ignore[attr-defined]
+    write.most = _MOST_FIGURES - 1 - math.floor(math.log10(top))  # type: ignore[attr-defined]
     return write
 
 
@@ -371,13 +374,11 @@ def _half(write: Any, half: float) -> str:
 def _cell_text(write: Any, value: float, half: float | None) -> str:
     """One cell: the value, and ``± half-width`` when it has one. A value with a half-width is written to the place the
     half-width has (one significant figure of it at least), so the value and its error agree in their last place, and never
-    to fewer decimals than the table's (:func:`_written`). A half-width finer than :data:`_MAX_DECIMALS` decimals is written
-    in full (``2e-12``) beside the value at that many."""
-    from . import paper_values as _values
-
+    to fewer decimals than the table's (:func:`_written`). A half-width finer than the last place of
+    :data:`_MOST_FIGURES` figures is said to be below that place, and the value stops there."""
     if half is None:
         return write(value)
-    base = getattr(write, "base", None)
+    base, most = getattr(write, "base", None), getattr(write, "most", None)
     if not half > 0:
         return f"{write(value)} ± {_half(write, half)}"
     need = -math.floor(math.log10(half))
@@ -385,10 +386,11 @@ def _cell_text(write: Any, value: float, half: float | None) -> str:
         if not 1e-4 <= abs(value) < 1e6:
             return f"{write(value)} ± {_half(write, half)}"
         base = max(0, 2 - math.floor(math.log10(abs(value))))
-    decimals = max(base, min(need, _MAX_DECIMALS))
+        most = _MOST_FIGURES - 1 - math.floor(math.log10(abs(value)))
+    decimals = max(base, min(need, most))
     shown = f"{0.0 if abs(value) < 0.5 * 10 ** -decimals else value:.{decimals}f}".replace("-", "−")
     spread = f"{half:.{decimals}f}"
-    return f"{shown} ± {spread if float(spread) else _values.sig(half, 1)}"
+    return f"{shown} ± {spread if float(spread) else f'<1e-{decimals}' if decimals > 0 else '<1'}"
 
 
 class _Several(Exception):

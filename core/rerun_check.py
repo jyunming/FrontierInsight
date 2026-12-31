@@ -1431,11 +1431,13 @@ def _sample_of(quest_root: Path | str, copy: Path, protocol: Any, at_once: int |
 async def judge(executor: Any, python: Path | str, quest_root: Path | str, copy: Path, protocol: Any, timeout_s: float | None,
                 env: dict[str, str] | None, *, source: str = "", results_root: Path | str | None = None,
                 derived: str = "data/results/derived.json", disputed: list[str] | None = None, finding: str = "",
-                at_once: int | None = None) -> Verdict:
+                at_once: int | None = None, whole: bool = False) -> Verdict:
     """As :func:`_judge` (``at_once``: :func:`parallel`); the repaired files the gate judged (run or not), its verdict and the result record the rerun wrote,
     if any, are then kept in ``code/``'s own git history under ``refs/fi/rerun/<finding>``
     (:func:`core.code_project.keep_rerun`), so a later case can be replayed on the very repair the gate judged. Keeping it
-    never changes the verdict."""
+    never changes the verdict. ``whole``: nothing but this rerun can say which results the fault changes, so a sample of
+    the settings that shows a change is followed by the whole study when FI's record says it fits the time left; the
+    sample's answer stands when it does not fit or gives none."""
     seen: dict[str, Any] = {}
     verdict = None
     size = await asyncio.to_thread(_sample_of, quest_root, copy, protocol, at_once, results_root)
@@ -1464,6 +1466,20 @@ async def judge(executor: Any, python: Path | str, quest_root: Path | str, copy:
         tried.seconds += probe_s  # the time of the rerun's sample stage: the delivered code's run and the repaired one's
         if tried.status == "changed" or tried.crashed:
             verdict = tried  # a repaired code that does not run on the sample does not run on the whole study either
+            left = timeout_s - tried.seconds
+            if whole and tried.status == "changed" and left >= FLOOR_S and not await asyncio.to_thread(
+                    too_long, results_root or quest_root, at_once, left):
+                held = dict(seen)
+                every = await _judge(executor, python, quest_root, copy, protocol, left, env, source=source,
+                                     results_root=results_root, derived=derived, disputed=disputed, finding=finding,
+                                     seen=seen, at_once=at_once, varying=varying)
+                every.seconds += tried.seconds
+                if every.status == "changed":
+                    verdict = every
+                else:
+                    tried.seconds = every.seconds
+                    seen.clear()
+                    seen.update(held)
         else:
             timeout_s = timeout_s - tried.seconds
             seen.pop("derived", None)  # what is kept with the answer is the whole study's record, not the sample's

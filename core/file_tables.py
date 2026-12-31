@@ -201,6 +201,25 @@ def _unrounded(text: str) -> bool:
     return "." in text and len(figures) > 6 and _number(text) is not None
 
 
+def _list_written(text: str) -> str:
+    """A cell that is a list of numbers (the two ends of an interval), where one is as a computer holds it
+    (:func:`_unrounded`): each such number with three figures, and with up to three more where two that differ would read
+    the same. Any other number of the list, and any other cell, as it is."""
+    from . import paper_values as _values
+
+    held = re.fullmatch(r"([\[(]?)\s*(.*?)\s*([\])]?)", text)
+    parts = re.split(r"\s*[,;]\s*", held[2]) if held else []
+    numbers = [_number(p) for p in parts]
+    if len(parts) < 2 or None in numbers or not any(map(_unrounded, parts)):
+        return text
+    differ = len(set(numbers))
+    for digits in range(3, 7):
+        shown = [_values.sig(v, digits) if _unrounded(p) else p for v, p in zip(numbers, parts)]
+        if len(set(shown)) == differ:
+            break
+    return held[1] + ", ".join(shown).replace("-", "\u2212") + held[3]
+
+
 def _settled(sheet: Sheet, column: str, rows: list[dict[str, Any]]) -> list[float | None]:
     """The numbers of ``column`` at ``rows``. Where the file itself shows the column to be one of its columns minus another
     (in every row it has a number in, two different numbers in one at least), a cell is that difference as
@@ -479,7 +498,7 @@ def build(choice: dict[str, Any], found: list[Sheet], protocol: dict[str, Any], 
                 return "", f"`words` of {column} gives two of its values the same name"
             if typed := [n for v in said.values() for n in _DIGITS.findall(v) if n not in known]:
                 return "", f"`words` of {column} types a number ({', '.join(typed)}) the study does not name"
-            values = [said.get(v, v) for v in values]
+            values = [said.get(v, v if column in key else _list_written(v)) for v in values]  # what names a row stays whole
             if any(map(_unrounded, values)):  # numbers the study's code never rounded, beside words: "no estimate"
                 numbers.append((len(cells), unit, _settled(sheet, column, rows)))
             cells.append([_asked._cell(v[:-2] if re.fullmatch(r"-?\d+\.0", v) else v) or _tables.NO_VALUE for v in values])

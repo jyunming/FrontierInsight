@@ -113,7 +113,7 @@ def test_the_last_reviews_points_are_kept_only_when_the_paper_goes_out_as_that_r
     assert disclosure.last_review_points(root) == [
         "A reason.", "The abstract calls a curve roughly flat; the paper's own numbers fall.", "A second point."]
     (item,) = [i for i in paper_facts.required_items(root) if i.kind == paper_facts.LAST_REVIEW]
-    assert item.sentence.startswith("The final review raised these points, which no later round addressed")
+    assert item.sentence.startswith("The final review raised these points, and no later draft was written")
     assert "roughly flat" in item.sentence and "A second point" in item.sentence  # whole, for QUALITY.md
     assert "roughly flat" not in _filled("# T\n\n## Limitations\nOwn words.\n", root), "the paper carries none"
     _review(root, weaknesses=["Another."])  # the next round says its own: the record is not final any more

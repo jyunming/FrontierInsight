@@ -231,7 +231,7 @@ def test_a_kept_answer_is_reused_only_when_it_was_made_the_same_way(tmp_path) ->
     ran: list[bool] = []
 
     async def one(issue: Any, record: Any, state: Any, done: Any, budget: Any = None, strict: bool = False,
-                  timed_out: Any = None) -> Verdict:
+                  timed_out: Any = None, whole: bool = False) -> Verdict:
         ran.append(strict)
         return Verdict("unchanged")
 
@@ -252,6 +252,32 @@ def test_a_kept_answer_is_reused_only_when_it_was_made_the_same_way(tmp_path) ->
     assert cr.version(root / "code")
 
 
+def test_a_kept_answer_of_a_sample_does_not_place_a_finding_the_records_cannot_place(tmp_path) -> None:
+    """The study then runs again as a whole, once: an answer kept with the whole study tried is not asked again."""
+    from core.engine import Engine
+
+    engine = _engine(tmp_path)
+    _quest(engine)
+    ran: list[bool] = []
+
+    async def one(issue: Any, record: Any, state: Any, done: Any, budget: Any = None, strict: bool = False,
+                  timed_out: Any = None, whole: bool = False) -> Verdict:
+        ran.append(whole)
+        return Verdict("changed", metrics=["cover"], sampled=3)
+
+    engine._rerun_one = one  # type: ignore[method-assign,assignment]
+    engine._records_place = lambda *_a: True  # type: ignore[method-assign,assignment]
+    record = {"issues": {"F-9": dict(ISSUE)}}
+    plain = {**ISSUE, "id": "F-9"}
+    for _pass in range(2):
+        asyncio.run(Engine._rerun_shown(engine, [(plain, "")], record, {}))
+    assert ran == [False], "FI's records say which results it changes: a sample's answer is enough, and is kept"
+    engine._records_place = lambda *_a: False  # type: ignore[method-assign,assignment]
+    for _pass in range(2):
+        asyncio.run(Engine._rerun_shown(engine, [(plain, "")], record, {}))
+    assert ran == [False, True]
+
+
 def test_a_kept_answer_follows_every_file_of_the_study_and_only_a_measured_one_is_kept(tmp_path) -> None:
     from core.engine import Engine
 
@@ -261,7 +287,7 @@ def test_a_kept_answer_follows_every_file_of_the_study_and_only_a_measured_one_i
     status = ["unchanged"]
 
     async def one(issue: Any, record: Any, state: Any, done: Any, budget: Any = None, strict: bool = False,
-                  timed_out: Any = None) -> Verdict:
+                  timed_out: Any = None, whole: bool = False) -> Verdict:
         ran.append(status[0])
         return Verdict(status[0])
 

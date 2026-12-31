@@ -99,7 +99,7 @@ def test_what_the_scan_lacked_comes_back_when_the_scan_setting_is_asked_back(tmp
     eng = _engine(tmp_path, [])
     path = plan.plan_path(eng.quest_root)
     first = eng._keep_only_the_search(_held_plan([CONTROL]), {"study_type": "find_best_design", "protocol": {
-        "optimisation": {**_block(heat_load_W=[30, 40], air_speed_m_s=[1.0, 2.0, 3.0]), "fixed": {"heat_load_W": 40}}}})
+        "optimisation": {**_block(heat_load_W=[30, 40], air_speed_m_s=[1.0, "fast"]), "fixed": {"heat_load_W": 40}}}})
     design = plan.parse(first).design
     assert "controls" not in design["protocol"] and "reference" not in design["protocol"]["metrics"][0]
     assert "the control 'still air' was left out" in first and "the reference value of `base_rise` was left out" in first
@@ -118,7 +118,7 @@ def test_what_the_scan_lacked_comes_back_when_the_scan_setting_is_asked_back(tmp
 ANSWER = {"study_type": "find_best_design", "protocol": {"optimisation": {
     **_block(heat_load_W=[30, 40], air_speed_m_s=[1.0, 2.0, 3.0]), "fixed": {"heat_load_W": 40, "air_speed_m_s": 2.0}}}}
 FIRST = {"study_type": "find_best_design", "protocol": {"optimisation": {
-    **_block(heat_load_W=[30, 40], air_speed_m_s=[1.0, 2.0, 3.0]), "fixed": {"heat_load_W": 40}}}}
+    **_block(heat_load_W=[30, 40], air_speed_m_s=[1.0, "fast"]), "fixed": {"heat_load_W": 40}}}}
 
 
 def _first_merge(eng: Any) -> str:

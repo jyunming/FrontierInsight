@@ -1,5 +1,5 @@
-"""A first scan the plan's model wrote for a search, and that FI's reading of the block left out (a numeric condition of
-the scan that the block does not hold fixed, say), is asked back of the plan's model with the reader's exact reason,
+"""A first scan the plan's model wrote for a search, and that FI's reading of the block left out (a setting whose values
+are a mix of numbers and names, say), is asked back of the plan's model with the reader's exact reason,
 once, instead of being lost: the search would start without it, and what it was to compare would not be run. A scan
 that cannot be written still never stops the quest. No model is called: a stub answers."""
 from __future__ import annotations
@@ -16,25 +16,26 @@ from core import optimisation_plan as optim
 from core import plan
 from tests.test_plan_optimisation import EXTRA, HEAT_SINK, _engine
 
-# A numeric condition of the scan that the block does not hold under `fixed`: FI cannot know the value the search holds it at.
 SCAN = {"fin_spacing": [2.0, 4.0], "inlet_temperature_C": [20.0, 40.0]}
 
 
-def _with_scan(fixed_too: bool) -> dict[str, Any]:
+def _with_scan(readable: bool) -> dict[str, Any]:
     design = copy.deepcopy(HEAT_SINK)
     block = design["protocol"]["optimisation"]
     block["grid"] = dict(SCAN)
     block["search_method"] = "global_then_local"
-    if fixed_too:
+    if readable:
         block["fixed"] = {**block["fixed"], "inlet_temperature_C": 20.0}
+    else:
+        block["grid"]["inlet_temperature_C"] = [20.0, "warm"]  # a number and a name: FI cannot compare them
     return design
 
 
 async def _plan_step(tmp_path: Path, answers: list[str], design: dict[str, Any] | None = None) -> tuple[Any, list[str]]:
-    """The plan step on a stub model: the plan's draft is ``design`` (the scan with its condition not held fixed), and
+    """The plan step on a stub model: the plan's draft is ``design`` (the scan with a setting that cannot be read), and
     each request FI makes to complete the plan is answered from ``answers`` in turn."""
     asked: list[str] = []
-    draft = json.dumps({**(design or _with_scan(fixed_too=False)), "plan": EXTRA})
+    draft = json.dumps({**(design or _with_scan(readable=False)), "plan": EXTRA})
     pending = list(answers)
 
     async def chat(messages: list[dict[str, str]], **kw: Any) -> str:
@@ -56,8 +57,8 @@ async def _plan_step(tmp_path: Path, answers: list[str], design: dict[str, Any] 
     return eng, asked
 
 
-def test_the_reader_leaves_out_a_scan_whose_condition_is_not_held_and_says_why() -> None:
-    block, notes = optim.repair(_with_scan(fixed_too=False)["protocol"]["optimisation"])
+def test_the_reader_leaves_out_a_scan_setting_that_cannot_be_read_and_says_why() -> None:
+    block, notes = optim.repair(_with_scan(readable=False)["protocol"]["optimisation"])
     # only the setting that cannot be read is left out; the rest of the scan stays
     assert block is not None and block["grid"] == {"fin_spacing": SCAN["fin_spacing"]}
     assert any(optim.scan_setting_left_out(n) == "inlet_temperature_C" for n in notes), notes
@@ -66,11 +67,11 @@ def test_the_reader_leaves_out_a_scan_whose_condition_is_not_held_and_says_why()
 @pytest.mark.asyncio
 async def test_a_scan_left_out_is_asked_back_with_the_exact_reason_and_kept_when_the_answer_can_be_read(
         tmp_path: Path) -> None:
-    answer = json.dumps({"protocol": {"optimisation": _with_scan(fixed_too=True)["protocol"]["optimisation"]}})
+    answer = json.dumps({"protocol": {"optimisation": _with_scan(readable=True)["protocol"]["optimisation"]}})
     eng, asked = await _plan_step(tmp_path, [answer] * 3)
     ask = next((a for a in asked if "a part of it in the plan could not be read" in a), None)
     assert ask is not None, "the plan's model is asked for the scan it wrote"
-    assert "inlet_temperature_C" in ask and "neither a design variable nor a condition held fixed" in ask
+    assert "inlet_temperature_C" in ask and "not all numbers or all names" in ask
     design = plan.parse(plan.plan_path(eng.quest_root).read_text(encoding="utf-8")).design
     block = design["protocol"]["optimisation"]
     assert block["grid"] == SCAN and block["fixed"]["inlet_temperature_C"] == 20.0
@@ -79,7 +80,7 @@ async def test_a_scan_left_out_is_asked_back_with_the_exact_reason_and_kept_when
 
 @pytest.mark.asyncio
 async def test_an_answer_that_drops_a_setting_the_scan_already_had_gets_it_back(tmp_path: Path) -> None:
-    block = copy.deepcopy(_with_scan(fixed_too=True)["protocol"]["optimisation"])
+    block = copy.deepcopy(_with_scan(readable=True)["protocol"]["optimisation"])
     block["grid"] = {"inlet_temperature_C": SCAN["inlet_temperature_C"]}  # the readable `fin_spacing` left out
     eng, _asked = await _plan_step(tmp_path, [json.dumps({"protocol": {"optimisation": block}})] * 3)
     design = plan.parse(plan.plan_path(eng.quest_root).read_text(encoding="utf-8")).design
@@ -89,7 +90,7 @@ async def test_an_answer_that_drops_a_setting_the_scan_already_had_gets_it_back(
 @pytest.mark.asyncio
 async def test_an_answer_whose_parts_do_not_fit_the_settings_put_back_is_refused_and_asked_again_bounded(
         tmp_path: Path) -> None:
-    block = copy.deepcopy(_with_scan(fixed_too=True)["protocol"]["optimisation"])
+    block = copy.deepcopy(_with_scan(readable=True)["protocol"]["optimisation"])
     block["grid"] = {"inlet_temperature_C": SCAN["inlet_temperature_C"]}
     block["sub_studies"] = [{"name": "inlet", "vary": ["inlet_temperature_C"], "hold": {}}]  # leaves `fin_spacing` unrun
     eng, asked = await _plan_step(tmp_path, [json.dumps({"protocol": {"optimisation": block}})] * 6)
@@ -103,7 +104,7 @@ async def test_an_answer_whose_parts_do_not_fit_the_settings_put_back_is_refused
 
 @pytest.mark.asyncio
 async def test_a_scan_still_unreadable_is_asked_once_and_the_search_goes_on_without_it(tmp_path: Path) -> None:
-    still = json.dumps({"protocol": {"optimisation": _with_scan(fixed_too=False)["protocol"]["optimisation"]}})
+    still = json.dumps({"protocol": {"optimisation": _with_scan(readable=False)["protocol"]["optimisation"]}})
     eng, asked = await _plan_step(tmp_path, [still] * 6)
     scan_asks = [a for a in asked if "a part of it in the plan could not be read" in a]
     # asked once, and once more with the reason its answer was refused; a left-out scan never stops the quest

@@ -278,6 +278,48 @@ def _extremes_stand_in(root: Path, protocol: dict[str, Any] | None) -> str | Non
         return json.dumps(_extremes.document({"cells": []}, protocol), indent=1, default=str)
 
 
+#: The ``FI_*`` file variables the study's last analysis ran with, as FI set them (:func:`note_files_given`).
+FILES_GIVEN = Path(".fi") / "analysis_files.json"
+
+
+def _file_variables() -> tuple[str, ...]:
+    from .optimum_check import CHECK_ENV
+
+    return (*(var for var, _, _ in _RUN_FILES), CHECK_ENV, "FI_RAW_DIR")
+
+
+def note_files_given(root: Path, env: dict[str, str]) -> None:
+    """Keep which files the analysis about to run is given (``env``), for a script that later draws its figures again."""
+    try:
+        (root / FILES_GIVEN).parent.mkdir(parents=True, exist_ok=True)
+        (root / FILES_GIVEN).write_text(json.dumps({v: env[v] for v in _file_variables() if env.get(v)}), encoding="utf-8")
+    except OSError:
+        (root / FILES_GIVEN).unlink(missing_ok=True)
+
+
+def recorded_files(root: Path) -> dict[str, str]:
+    """The ``FI_*`` file variables the study's own analysis ran with (each only while its file is there): a script that draws
+    the figures again with the analysis's functions reads the same files, the record without the settings and values FI kept
+    from the analysis included. A study run before FI kept them gets the files by their usual names."""
+    from .optimum_check import CHECK_ENV, CHECK_PATH
+
+    try:
+        given = json.loads((root / FILES_GIVEN).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        given = None
+    if not isinstance(given, dict):
+        given = {**{var: rel.as_posix() for var, rel, _ in _RUN_FILES}, CHECK_ENV: CHECK_PATH.as_posix(),
+                 "FI_RAW_DIR": _trials.RAW_DIRNAME}
+        whole = root / given["FI_TRIALS"]
+        without = whole.with_name("trials.analysis.json")
+        if whole.is_file() and without.is_file() and without.stat().st_mtime >= whole.stat().st_mtime:
+            given["FI_TRIALS"] = without.relative_to(root).as_posix()
+    env = {v: str(given[v]) for v in _file_variables() if given.get(v) and (root / str(given[v])).exists()}
+    if Path(env.get("FI_TRIALS", "")).name == "trials.analysis.json":
+        env.pop("FI_RAW_DIR", None)  # the folder holds the whole record too, which the analysis was not given
+    return env
+
+
 def run_environment(root: Path, raw_dir: str = _trials.RAW_DIRNAME, *, stand_ins: bool = True,
                     protocol: dict[str, Any] | None = None) -> dict[str, str]:
     """The ``FI_*`` variables a finding test runs with, the ones the real run gives the code: the real file when the run

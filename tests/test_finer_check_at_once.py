@@ -65,11 +65,12 @@ SCENARIOS = {
     "array_odd": (lambda: _array_block([1, 3]), _sim_array),
     "array_one": (lambda: _array_block([1]), _sim_array),
 }
-# sha256 of the record the one-after-another version wrote for each scenario (same fake answers)
+# sha256 of the record the one-after-another version wrote for each scenario (same fake answers; the two of an array variable were
+# taken again when a sentence began to write its numbers with four figures, no other line of the record differing)
 SERIAL_HASH: dict[str, str] = {
     "scalars": "c83cee4e50f7ea004d99ba2b5002329a83416b85fbafd26d0090a90262bcf2a1",
-    "array_even": "a2ef77d775211f487e68aaec6d47ba4941ee8e5265a201e5af73dd7bac97c31b",
-    "array_odd": "ad21c5c4c6d250d284a3dc76f5c61d75226adaa1fcfaae3e18c2cafdd4d92579",
+    "array_even": "2b966d57f7e1cc639292b628423bd8b40ac1d28c6abd8d64cba891df8ea35ca7",
+    "array_odd": "8535e350f7840accd8fe2c159cef7d3b00f137c21bcf66d01f179919ec59ad0e",
     "array_one": "beac18c85f5aad89c8e5c8140bf2c871c5865fe4f9bfb41a20d0611588ed573b",
 }
 

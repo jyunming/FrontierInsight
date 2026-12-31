@@ -960,6 +960,7 @@ def _load_prompts() -> dict[str, string.Template]:
         "findings_in_paper",  # which statements of the paper an open finding about the code leaves without support
         "orders_in_paper",  # which statements of the paper give a result without what the commission orders to be said with it
         "notes_in_paper",  # which statements of the paper leave out how the program says the study was run
+        "review_in_paper",  # which statements of the paper a point of the last review, which no draft answered, leaves without support
         "write_correct",    # the sentences the last claim check found contradicted by the results: corrected, once
         "write_wording",    # the sentences the last review named as unreadable: written again, same numbers and citations
         "file_tables",      # the tables the commission asks for whose rows the study's own code wrote to its files
@@ -3232,7 +3233,7 @@ Rules for the block:
 - `search_method`: name a built-in one unless the topic asks for a library; a `scipy:` or `optuna:` method is used only when the quest's environment has that library. A coarse `grid` goes with `global_then_local`.
 - For a study with randomness, add `runs_per_evaluation` (runs per evaluation during the search) and `check_runs` (new runs for each design at the check).
 - Every setting of the scan is crossed with every other, unless `sub_studies` divides it, as in a measurement: alternatives that each have their own parameters are separate parts (each varies its own parameters and holds the rest), so they do not multiply one another. Leave `sub_studies` out when the scan is one part.
-- A setting of the scan that is a number and not a design variable is a condition: list it under `fixed` as well, with the value the search holds it at (a setting whose values are names needs no such entry).
+- A setting of the scan that is not a design variable is a condition the study is compared across. It needs no entry under `fixed`: FI holds the search at the middle one of its numbers, or at the first of its names, and shows that value there. Write it under `fixed` only when the search must be held at another of its values.
 - `in_each_run` holds only what the objective itself is computed over: the cases one design is judged across at once (several load cases, say), which the objective combines into one number. FI gives the simulation each list whole. It is not a setting of the scan, and it is not where alternatives are compared: two ways of computing the same number are an oracle check (`second_implementation`), and alternatives the study compares are settings of the scan, in parts of their own. Every evaluation runs every value in it, so each value adds to the time of every evaluation. A setting the study wants the best design at each value of (the best found at one value is reported for that value) does not belong here: it is a condition of the scan.
 
 Do not write `study_type: find_best_design` without an `optimisation` block (the quest stops until it has one), nor an `optimisation` block beside a top-level `grid` (that grid is then moved into the block as its coarse scan). A measurement leaves `optimisation` out.
@@ -7239,7 +7240,8 @@ def _fault_record(fault: Any) -> dict[str, Any]:
     return {"path": fault.path, "kind": fault.kind, "reason": fault.reason, "allowed": list(fault.allowed or []) or None,
             "as_written": fault.as_written, "required": bool(fault.required),
             **({"also": list(fault.also)} if getattr(fault, "also", ()) else {}),
-            **({"removable": True} if getattr(fault, "removable", False) else {})}
+            **({"removable": True} if getattr(fault, "removable", False) else {}),
+            **({"copies": list(fault.copies)} if getattr(fault, "copies", ()) else {})}
 
 
 def _fault_from_record(record: dict[str, Any]) -> Any:
@@ -7247,7 +7249,7 @@ def _fault_from_record(record: dict[str, Any]) -> Any:
     return _reading.Fault(record["path"], record["kind"], record["reason"],
                           tuple(record["allowed"]) if record.get("allowed") else None, record.get("as_written"),
                           bool(record.get("required")), tuple(record.get("also") or ()),
-                          bool(record.get("removable")))
+                          bool(record.get("removable")), tuple(record.get("copies") or ()))
 
 
 def _entries_as_written(protocol: Any, faults: Any, *, you: bool = False) -> str:

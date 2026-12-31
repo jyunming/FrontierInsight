@@ -1346,7 +1346,13 @@ class RunStageMixin:
         # A PDF saved again with nothing changed has the same bytes only with a fixed creation date; without it, a
         # redraw that changed nothing would look like one that did. The recorder writes each figure's record again; a
         # redrawn figure is no seed's, so the seeds' own lines (kept for the mean of the seeds) are left as they are.
-        env: dict[str, str] = {**scrub_secrets(), "SOURCE_DATE_EPOCH": "0"}
+        # The redraw may call the script's own drawing functions, which read the run's files by these names.
+        from .example_inputs import ENV_VAR as _INPUT_ENV, examples_dir, list_inputs
+        from .finding_repair import recorded_files
+
+        env: dict[str, str] = {**scrub_secrets(), "SOURCE_DATE_EPOCH": "0", **recorded_files(self.quest_root)}
+        if list_inputs(self.quest_root):
+            env[_INPUT_ENV] = str(examples_dir(self.quest_root))
         recorded = False
         try:
             env = {**env, "FI_FIGURE_RECORDS": str(records_dir), "FI_REPLOT": "1", "PYTHONPATH": os.pathsep.join(
@@ -1378,6 +1384,8 @@ class RunStageMixin:
 
     #: The most of the script that drew the figures the redraw is shown.
     _DRAWING_SCRIPT_CHARS = 100_000
+    #: The variables that name FI's records of the run (core/finding_repair.py ``recorded_files``).
+    _RECORD_VARIABLES = ("FI_TRIALS", "FI_EXTREMES", "FI_OPTIMISATION", "FI_BEST_DESIGN", "FI_OPTIMUM_CHECK")
 
     async def _replot_by_model(
         self, notes: list[str], env: dict[str, str], *, recorded: bool, records_dir: Path,
@@ -1515,6 +1523,9 @@ class RunStageMixin:
             script.write_text(code.rstrip() + "\n", encoding="utf-8")
             for stem in stems:
                 lines_file(stem, "redrawn").unlink(missing_ok=True)
+            # The run's own records the script is given to read: it changes none of them, whatever it writes.
+            named = [self.quest_root / env[v] for v in env if v in self._RECORD_VARIABLES]
+            held = {f: f.read_bytes() for f in {*named, *(f.with_name("trials.json") for f in named)} if f.is_file()}
             try:
                 result = await self.executor.execute(
                     [str(self.executor.python_path(self.quest_root)), str(script)],
@@ -1523,6 +1534,12 @@ class RunStageMixin:
             except BaseException:
                 self._restore_layout_backup()
                 raise
+            finally:
+                for f, was in held.items():
+                    if not f.is_file() or f.read_bytes() != was:
+                        f.parent.mkdir(parents=True, exist_ok=True)
+                        f.write_bytes(was)
+                        self._log.warning("[replot_layout] the redraw changed %s; FI's own copy was put back", f.name)
             # ``REPLOTTED: fig2.png`` and ``REPLOTTED: figures/fig2.png`` name the same figure.
             drawn = [Path(ln.split(":", 1)[1].strip().replace("\\", "/")).name
                      for ln in (result.stdout or "").splitlines() if ln.startswith("REPLOTTED:")]

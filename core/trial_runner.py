@@ -2783,6 +2783,9 @@ class TrialsRunner:
         # FI's own value of each result the plan declares largest or smallest, from the record the analysis reads, beside it;
         # the analysis draws it from there (code/fi_extremes.py). Written on every run, so it is never older than the record.
         _extremes.provide(analysis_env, self.quest_root, summary_path, protocol)
+        from .finding_repair import note_files_given
+
+        note_files_given(self.quest_root, analysis_env)
         # The analysis runs from a copy outside the quest folder too; what it writes under raw/, figures/, results/,
         # data/ (and FI's figure records) comes back, anything else is said in run.log and dropped.
         # The copy's raw trial record is the filtered one FI_TRIALS gives (the quest's own is not touched), so the folder

@@ -31,7 +31,7 @@ import itertools
 import json
 import math
 import re
-from typing import Any
+from typing import Any, Iterable
 
 from . import answer_reading as _reading
 from . import optimise_search as _optimise_search
@@ -615,16 +615,71 @@ def _grid_faults(grid: Any, variables: dict[str, dict[str, Any]], fixed: dict[st
                 add(f"{_P}.grid` `{axis}`: the settings to compare are all numbers or all names, not a mix")
         else:
             near = _near_a_variable(str(axis), variables)
-            if near and values and all(isinstance(v, str) for v in values):
+            typo = _near_a_number(str(axis), variables)
+            held = (_reading.join(f"{BLOCK}.fixed", str(axis)),)
+            if not _comparable(values):
+                add(f"{_P}.grid` scans `{axis}` at values that are not all numbers or all names: give the settings to "
+                    "compare as a list of numbers or a list of names")
+            elif near and all(isinstance(v, str) for v in values):
                 add(f"{_P}.grid` scans `{axis}`, which looks like a misspelling of the design variable "
                                 f"`{near}`: write `{near}`, or rename the comparison so it is not mistaken for it")
+            elif typo:
+                add(f"{_P}.grid` scans `{axis}`, which looks like a misspelling of the design variable `{typo}`: write "
+                    f"`{typo}`, or, when `{axis}` is another setting, also list it under `protocol.optimisation.fixed` with "
+                    "the value the search holds it at", also=held)
             else:
                 add(f"{_P}.grid` scans `{axis}`, which is neither a design variable nor a condition held "
                                 f"fixed: to compare the study across `{axis}`, also list it under "
-                                "`protocol.optimisation.fixed` with the value the search holds it at (a setting whose "
-                                "values are names needs no such entry)",
-                    also=(_reading.join(f"{BLOCK}.fixed", str(axis)),))
+                                "`protocol.optimisation.fixed` with the value the search holds it at", also=held)
     return problems
+
+
+def _comparable(values: Any) -> bool:
+    """Whether a scan can compare the study across ``values``: a list of numbers, or of names, not a mix."""
+    return isinstance(values, list) and bool(values) and (
+        all(_number(v) for v in values) or all(isinstance(v, str) and bool(v.strip()) for v in values))
+
+
+def middle(values: list[Any]) -> Any:
+    """The value a search holds a compared setting at when the plan names none: the middle one of numbers (the upper of the
+    two middle ones), the first of names (their order is the plan's own). Of 330 compared numbers whose held value stored
+    plans wrote themselves, 210 were held at this one and 33 at the first listed."""
+    return sorted(values)[len(values) // 2] if all(_number(v) for v in values) else str(values[0]).strip()
+
+
+def _searched_at(settings: dict[str, Any], name: str) -> Any:
+    """The value of the numerical setting ``name`` the search runs at (a plain number is that value)."""
+    entry = next((v for k, v in settings.items() if str(k) == name), None)
+    return entry.get("search") if isinstance(entry, dict) else entry
+
+
+def _only_a_copy(name: str, value: Any, block: dict[str, Any]) -> bool:
+    """Whether taking the setting ``name`` out of the scan, where it stands at the one ``value`` the search uses, loses nothing: no
+    part of the scan (``sub_studies``) varies it, and wherever a part or a known design names it, it is at that value."""
+    parts = [p for p in block.get("sub_studies") or [] if isinstance(p, dict)] if isinstance(block.get("sub_studies"), list) else []
+    if any(isinstance(p.get("vary"), list) and name in [str(a).strip() for a in p["vary"]] for p in parts):
+        return False
+    known = block.get("known_designs")
+    said = [p.get("hold") for p in parts] + [r.get("at") for r in (known if isinstance(known, list) else [known]) if isinstance(r, dict)]
+    return all(values_listed([v]) == values_listed([value])
+               for one in said if isinstance(one, dict) for k, v in one.items() if str(k) == name)
+
+
+def _held_at(axis: str, values: list[Any], subs: Any) -> Any:
+    """The value FI holds the compared setting ``axis`` at: for a number, the one a part of the scan holds it at
+    (``sub_studies[].hold``, the plan's own word on it), else :func:`middle`."""
+    for part in subs if isinstance(subs, list) and _number(values[0]) else []:
+        hold = part.get("hold") if isinstance(part, dict) else None
+        for name, value in hold.items() if isinstance(hold, dict) else []:
+            if str(name) == axis and _number(value) and value in values:
+                return value
+    return middle(values)
+
+
+def values_listed(lists: Iterable[Any]) -> set[str]:
+    """Every value the ``lists`` hold (one value counts as a list of one), each as a word two equal values share (1 and 1.0)."""
+    return {json.dumps(int(v) if isinstance(v, float) and v.is_integer() else v, default=str)
+            for one in lists for v in (one if isinstance(one, list) else [one])}
 
 
 def _near_a_variable(axis: str, variables: dict[str, dict[str, Any]]) -> str | None:
@@ -638,6 +693,13 @@ def _near_a_variable(axis: str, variables: dict[str, dict[str, Any]]) -> str | N
     if close:
         return close[0]
     return next((n for n in names if len(n) >= 3 and len(a) >= 3 and (n.lower() in a or a in n.lower())), None)
+
+
+def _near_a_number(axis: str, variables: dict[str, dict[str, Any]]) -> str | None:
+    """The design variable that takes numbers whose misspelling ``axis`` looks like (nearly the same letters), else ``None``: FI
+    does not hold such an axis on its own, since a typo of a design variable would become a condition of the study."""
+    names = [str(n) for n, v in (variables or {}).items() if isinstance(v, dict) and kind_of(v) != "choice"]
+    return next(iter(difflib.get_close_matches(axis, names, n=1, cutoff=0.85)), None)
 
 
 #: Between two problems in the one reason :func:`normalize` gives. The first problem comes first, as it always did, so a
@@ -925,18 +987,41 @@ def block_faults(block: Any) -> tuple[dict[str, Any] | None, list[_reading.Fault
 
     grid = out.get("grid")
     grid_ok = True
+    if isinstance(grid, dict) and isinstance(settings, dict):
+        # A numerical setting written in the scan too, with the one value the search uses, is the same statement twice: the
+        # copy in the scan goes. (All 53 such entries of the stored answers were so.)
+        held_names = {str(k) for k in fixed} if isinstance(fixed, dict) else set()
+        copies_of = {str(a) for a, v in grid.items() if str(a) in {str(k) for k in settings} - held_names - set(named)
+                     and values_listed([v]) == values_listed([_searched_at(settings, str(a))])
+                     and _only_a_copy(str(a), v, out)}
+        if copies_of:
+            grid = {a: v for a, v in grid.items() if str(a) not in copies_of}
+            if isinstance(out.get("sub_studies"), list):
+                out["sub_studies"] = _without_axes(out["sub_studies"], copies_of)
+            if out.get("known_designs") is not None:  # (one design may stand there without its list)
+                out["known_designs"] = [{**ref, "at": {k: v for k, v in ref["at"].items() if str(k) not in copies_of}}
+                                        if isinstance(ref, dict) and isinstance(ref.get("at"), dict) else ref
+                                        for ref in (out["known_designs"] if isinstance(out["known_designs"], list)
+                                                    else [out["known_designs"]])]
+            out["grid"] = grid
+            if not grid:
+                grid = None
+                del out["grid"]
+    fixed_written = fixed  # (what FI holds itself, below, is no second place the plan wrote a setting in)
     if isinstance(grid, dict) and names_known and (fixed is None or isinstance(fixed, dict)):
-        # A study compared across named alternatives (a family, a mode) is an outer comparison, not a search variable. The
-        # plan need not also list it as held fixed: FI does, at the first alternative named. FI then searches every
-        # alternative on its own (core/optimise_search.py ``compare``) and compares their best designs; the first one is
-        # the one the plan's own baseline and held conditions name.
+        # A setting the scan compares that is not a design variable is an outer comparison (a family, a mode, a level). The
+        # plan need not also list it as held fixed: FI does (:func:`_held_at`). A plan that had to write it in both places
+        # often did not, and a reader of one that did took the second place for a contradiction. FI searches every named
+        # alternative on its own (core/optimise_search.py ``compare``), and a number where the study asks for it
+        # (core/search_values.py).
         held = dict(fixed) if isinstance(fixed, dict) else {}
+        numerical = {str(k) for k in settings} if isinstance(settings, dict) else set()
         for axis, values in grid.items():
             values = values if isinstance(values, list) else [values]
-            if (str(axis) not in named and str(axis) not in {str(k) for k in held}
-                    and values and all(isinstance(v, str) and v.strip() for v in values)
-                    and not _near_a_variable(str(axis), variables)):
-                held[str(axis)] = values[0].strip()
+            if (str(axis) not in named and str(axis) not in {str(k) for k in held} and _comparable(values)
+                    and not (_near_a_number(str(axis), variables) or str(axis) in numerical if _number(values[0])
+                             else _near_a_variable(str(axis), variables))):
+                held[str(axis)] = _held_at(str(axis), values, out.get("sub_studies"))
         if held and held != (fixed if isinstance(fixed, dict) else {}):
             out["fixed"] = fixed = held
     if grid is not None:
@@ -969,7 +1054,7 @@ def block_faults(block: Any) -> tuple[dict[str, Any] | None, list[_reading.Fault
             read: dict[str, list[Any]] = {}
             grid_names = {str(k) for k in grid} if isinstance(grid, dict) else set()
             setting_names = {str(k) for k in settings} if isinstance(settings, dict) else set()
-            held_names = {str(k) for k in fixed} if isinstance(fixed, dict) else set()
+            held_names = {str(k) for k in fixed_written} if isinstance(fixed_written, dict) else set()
             for name, values in inside.items():
                 where = _at("in_each_run", str(name))
                 # Read as a measurement's `in_each_run` is: numbers, names or tuples, each value once.
@@ -989,19 +1074,30 @@ def block_faults(block: Any) -> tuple[dict[str, Any] | None, list[_reading.Fault
                     inside_ok = False
                     continue
                 if str(name) in named or str(name) in held_names or str(name) in grid_names or str(name) in setting_names:
-                    # Taking this copy out loses nothing only when the scan compares the same setting at the same values
-                    # (and it is nothing else): a held value or a scan of other values would drop part of the comparison.
-                    def _key(v: Any) -> str:
-                        return json.dumps(float(v) if _number(v) else v, default=str)
-
-                    scanned = grid.get(name) if isinstance(grid, dict) and str(name) in grid_names else None
-                    # (A scanned condition is also held under `fixed`, at the value the search holds it at: that pair is how
-                    # a scan is written, so a held value beside the same scan does not stop the copy being taken out.)
-                    copy_only = (isinstance(scanned, list) and {_key(v) for v in scanned} == {_key(v) for v in kept or []}
-                                 and str(name) not in named and str(name) not in setting_names)
-                    problems.append(_f(where, f"{_P}.in_each_run` `{name}` is also a design variable, a condition held fixed, "
-                                              "a numerical setting or a setting of the scan: it is one of them", "conflict",
-                                       values, removable=copy_only))
+                    # The reason says where else it stands and what is written there, and the request offers both ways out:
+                    # its other copies taken out (every evaluation goes through the values), or this one (the scan compares
+                    # them). Which one the study means is the plan's to say; the answer is used only when no value is lost
+                    # (``Engine._keep_only_the_search``).
+                    written_there = {"in_each_run": values}
+                    places = []
+                    for part, there in (("fixed", fixed_written), ("grid", grid)):
+                        if isinstance(there, dict) and str(name) in {str(k) for k in there}:
+                            written_there[part] = next(v for k, v in there.items() if str(k) == str(name))
+                            places.append(f"{_P}.{part}` ({_reading.shown(written_there[part], 120)})")
+                    copies = tuple(_at(part, str(name)) for part in written_there if part != "in_each_run")
+                    if str(name) in named:
+                        places.append(f"{_P}.design_variables`")
+                    if str(name) in setting_names:
+                        places.append(f"{_P}.numerical_settings`")
+                    free = str(name) not in named and str(name) not in setting_names
+                    everywhere = values_listed(written_there.values())
+                    scan_has_all = "grid" in written_there and values_listed([written_there["grid"]]) == everywhere
+                    problems.append(_f(where, f"{_P}.in_each_run` `{name}` also stands in {' and in '.join(places)}: every "
+                                              "evaluation goes through all the values listed in `in_each_run`, so the setting "
+                                              "cannot also be held, scanned or changed by the search", "conflict", written_there,
+                                       also=((_at("grid", str(name)),) if not scan_has_all else ())
+                                       + ((where,) if values_listed([values]) != everywhere else ()) if free else (),
+                                       removable=free, copies=copies if free else ()))
                     inside_ok = False
                     continue
                 read[str(name)] = list(kept or [])
@@ -1620,6 +1716,10 @@ def cell_of_names(block: dict[str, Any]) -> list[str]:
     return [str(k) for k in fixed] if isinstance(fixed, dict) else []
 
 
+#: How a request to the plan's model says what the reader does with a compared setting the plan does not hold (:func:`_held_at`).
+HELD_BY_FI = ("it needs no entry under `protocol.optimisation.fixed`: FI holds the search at the middle one of its numbers, or "
+              "at the first of its names, unless the plan holds it there at another of its values")
+
 #: What the reader requires of ``baseline.values``; the request to the plan's model and the reader's refusal both say it.
 BASELINE_VALUES_RULE = ("a mapping from each design variable's name to its value, for example "
                         '{"<design variable name>": <its value>}; a variable that is an array has its list as that value')
@@ -1662,8 +1762,7 @@ def scan_request(topic: str, problems: list[str], *, left_out: bool = False) -> 
         "its held value can start the search, so it makes the scan larger without helping the search.\n"
         "- A setting that matters for only some of the settings compared (for example a parameter of just one of the "
         "alternatives) multiplies all the others when it is a setting of the scan: give it a part of its own.\n"
-        "- A setting of the scan that is a number and not a design variable is a condition: it is also listed under "
-        "`protocol.optimisation.fixed`, with the value the search holds it at.\n"
+        "- A setting of the scan that is not a design variable is a condition: " + HELD_BY_FI + ".\n"
         + ("Write the part that was left out (`protocol.optimisation.grid` and `protocol.optimisation.sub_studies`, or "
            "`protocol.optimisation.in_each_run`) again so it can be read, with what the plan meant it to hold. "
            "`in_each_run` holds only what the objective is computed over (the cases one design is judged across at once), "
@@ -1751,8 +1850,8 @@ def ask_request(topic: str, problems: list[str], left_out: list[str] | None = No
         parts.append(SCALAR_NOTE)
     parts.append("Write the block under `protocol` (as `protocol.optimisation`), not at the top level of the design block. "
                  "If the plan has a plain `protocol.grid`, remove it: a plan cannot hold both a sweep and a search (a "
-                 "setting to compare goes in `protocol.optimisation.grid`: a design variable, or a condition listed under "
-                 "`protocol.optimisation.fixed` with the value the search holds it at; a condition whose values are names needs no entry there). "
+                 "setting to compare goes in `protocol.optimisation.grid`: a design variable, or a condition; "
+                 + HELD_BY_FI + "). "
                  "The rule FI applies: " + SCAN_PARTS_RULE + ". So the plan's own top-level `grid`, `sub_studies`, "
                  "`in_each_run` and `numerical_settings` are not kept beside the block (FI removes them): what they "
                  "compared is written again inside the block, where `sub_studies` entries vary settings of "

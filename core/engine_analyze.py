@@ -1417,10 +1417,22 @@ class AnalyzeStageMixin:
             return None
         return self._shown_fault_outcome(verdicts, record or {}, result, headline or [], declared, reach=reach, reruns=reruns)
 
+    def _records_place(self, record: dict[str, Any], issue: dict[str, Any], state: Any) -> bool:
+        """Whether FI's records alone say which results a finding changes (:meth:`core.shown_reach.Reach.effect`)."""
+        try:
+            state = state if isinstance(state, dict) else {}
+            reach = self._shown_fault_reach(_code_review.headline_names(state.get("design"), self._protocol_block(state)), state)
+            return reach is not None and reach.effect(record, issue, state.get("result_json")) is not None
+        except Exception as exc:  # noqa: BLE001 - a finding the records cannot place is one only a rerun can place
+            self._log.debug("[evidence_gate] %s could not be placed from FI's records (%r)", issue.get("id"), exc)
+            return False
+
     async def _rerun_shown(self, verdicts: list[tuple[dict[str, Any], str]], record: dict[str, Any],
                            state: Any, strict: bool = False) -> dict[str, Any]:
         """For each fault a failing test showed and nothing showed gone: what running the study with a repair of it says
-        (:class:`core.rerun_check.Verdict`), by finding id. An answer kept for this version of the code is not asked again."""
+        (:class:`core.rerun_check.Verdict`), by finding id. An answer kept for this version of the code is not asked again.
+        For a finding FI's records tie to no result, a change on a sample of the settings does not say which results it
+        changes, so the whole study is run then too (``whole`` of :func:`core.rerun_check.judge`)."""
         out: dict[str, Any] = {}
         version = _code_review.version(self.quest_root / "code")
         done: dict[str, Any] = {}  # the same repair of two findings is run once
@@ -1451,9 +1463,11 @@ class AnalyzeStageMixin:
                      "delivered": self._rerun_delivered(),
                      "finding": _reuse_key.digest_text(json.dumps({k: issue.get(k) for k in ("text", "test", "file", "line", "where", "note", "fix", "name")},
                                                                   sort_keys=True, default=str))}
+            whole = not strict and not await asyncio.to_thread(self._records_place, record, issue, state)
             mine = _reuse_key.rerun(self.quest_root, fid, test=test_rel, repairs=repairs, strict=strict, disputed=disputed, extra=extra)
             plain = mine if not strict else _reuse_key.rerun(self.quest_root, fid, test=test_rel, repairs=repairs, extra=extra)
             if (isinstance(kept, dict) and kept.get("status") in ("changed", "unchanged") and mine.complete
+                    and not (whole and kept.get("sampled") and not kept.get("whole"))  # a sample's answer, the whole study not tried
                     and (kept.get("key") == mine.key or (not strict and kept.get("stands_for") == plain.key))):
                 out[fid] = _rerun_check.Verdict(**{k: v for k, v in kept.items() if k in fields})
                 continue
@@ -1462,13 +1476,13 @@ class AnalyzeStageMixin:
             else:
                 runs += 1
                 try:
-                    out[fid] = await self._rerun_one(issue, record, state, done, budget, strict, timed_out)
+                    out[fid] = await self._rerun_one(issue, record, state, done, budget, strict, timed_out, whole)
                 except Exception as exc:  # noqa: BLE001 - a rerun that fails is "could not rerun", never a stop by itself
                     self._log.warning("[evidence_gate] the study could not be run again for %s (%s: %s)", fid,
                                       type(exc).__name__, exc)
                     out[fid] = _rerun_check.Verdict("could_not", f"{type(exc).__name__}: {exc}"[:200])
             if isinstance(saved, dict) and out[fid].mode != "not_asked":  # a request not made is asked again next time
-                saved["rerun"] = {**out[fid].record(), "version": version, "strict": strict,
+                saved["rerun"] = {**out[fid].record(), "version": version, "strict": strict, "whole": whole,
                                   "disputed": sorted(str(x) for x in issue.get("disputed") or []) if strict else [],
                                   "key": mine.key, "stands_for": plain.key}
             self._log_rerun(fid, out[fid])
@@ -1537,7 +1551,7 @@ class AnalyzeStageMixin:
 
     async def _rerun_one(self, issue: dict[str, Any], record: dict[str, Any], state: Any, done: dict[str, Any],
                          budget: list[float] | None = None, strict: bool = False,
-                         timed_out: dict[str, Any] | None = None) -> Any:
+                         timed_out: dict[str, Any] | None = None, whole: bool = False) -> Any:
         """Run the study on a copy of the code with a repair of one shown fault, as :func:`core.rerun_check.judge`. The repair is
         the last one FI tried for the finding that makes its own test pass, even one its own rules refused (kept in ``code/``'s
         history); a finding with none that fits the code as it is is asked for one repair, with the same prompt as the
@@ -1547,7 +1561,7 @@ class AnalyzeStageMixin:
         delivered number unwritten is "could not rerun". ``timed_out`` (shared by the findings of one check): once a rerun of the
         whole study did not finish in all the time a rerun is allowed, the whole study is not run again for another finding in
         that check, since a repair of another line would not make it shorter; that finding's answer is "could not rerun", which
-        says so, and it is judged as a finding no rerun answered."""
+        says so, and it is judged as a finding no rerun answered. ``whole``: as in :func:`core.rerun_check.judge`."""
         code = self.quest_root / "code"
         if str(getattr(self.config.execution, "sandbox", "venv")) == "docker":
             # the copy would run in a container that has none of the quest's data: no rerun, and no request spent on one
@@ -1614,7 +1628,7 @@ class AnalyzeStageMixin:
                     copy_dir = trial
                     source = "a repair asked for once more" if _round == 0 else "a repair asked for again after the first did not work"
                 key = _code_review.version(copy_dir)
-                if key in done:
+                if key in done and not (whole and done[key].sampled and f"{key} whole" not in done):
                     return done[key]
                 # The same repaired code already could not be run again in an earlier check (it crashed, or it did not finish in
                 # the whole time a rerun is allowed): that answer stands, and the study is not run again for it.
@@ -1674,7 +1688,7 @@ class AnalyzeStageMixin:
                     verdict = await _rerun_check.judge(self.executor, python, self.quest_root, copy_dir, protocol, left, env,
                                                        source=source, results_root=self.quest_root,
                                                        disputed=list(issue.get("disputed") or []) if strict else None,
-                                                       finding=str(issue.get("id") or ""), at_once=at_once)
+                                                       finding=str(issue.get("id") or ""), at_once=at_once, whole=whole)
                 if counts:
                     budget[0] -= time.monotonic() - began
                 if (counts and timed_out is not None and not timed_out and verdict.status == "could_not" and verdict.timed_out
@@ -1692,6 +1706,8 @@ class AnalyzeStageMixin:
                     copy_dir = None
                     continue
                 done[key] = verdict
+                if whole:
+                    done[f"{key} whole"] = verdict  # the whole study was tried: not again for another finding with this repair
                 return verdict
             return verdict
         finally:

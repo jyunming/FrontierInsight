@@ -44,16 +44,6 @@ def test_a_readable_block_with_parts_is_read_exactly_as_before() -> None:
     assert why is None and json.dumps(fixed) == PARTS_READ_BEFORE
 
 
-def test_a_scan_setting_that_is_not_held_and_a_part_that_does_not_hold_are_given_together() -> None:
-    block = _parts()
-    block["fixed"] = {"p": 10}  # `q` is scanned, neither a design variable nor held fixed
-    block["sub_studies"][0]["hold"] = {}  # and the part that varies `p` says nothing about `q`
-    _fixed, why = op.normalize(block)
-    problems = op.split_problems(why)
-    assert any("scans `q`" in p for p in problems)
-    assert any("`protocol.optimisation.sub_studies`" in p and "does not say the value it holds `q`" in p for p in problems)
-
-
 def test_a_part_is_read_beside_a_grid_that_has_a_problem_with_only_the_unreadable_axis_left_out() -> None:
     block = _parts()
     block["grid"] = {**block["grid"], "r": [{"x": 1}]}  # an axis that cannot be read

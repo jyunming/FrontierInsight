@@ -96,6 +96,25 @@ def test_the_checks_a_sentence_only_counts_are_listed_in_a_table_with_their_numb
     assert pf.checks_table(tmp_path / "nothing") == ""
 
 
+def test_the_check_of_a_limit_shows_the_quantity_beside_its_limit_not_zero_against_zero(tmp_path: Path) -> None:
+    """A paper's table read "measured 0, expected 0" for a limit that was kept: a reader took it for a check of nothing."""
+    root = _quest(tmp_path)
+    path = root / "needs" / "ORACLE_CHECK.json"
+    record = json.loads(path.read_text(encoding="utf-8"))
+
+    def row(returned: Any, value: float = 0.0, measure: str = "max(0, 40.0 - (frequency))") -> str:
+        for c in record["attempts"][0]["checks"]:
+            if c["name"] == FREQUENCY:
+                c.update(value=value, computed_as=measure, returned=returned)
+        path.write_text(json.dumps(record), encoding="utf-8")
+        return next(line for line in pf.checks_table(root).splitlines() if FREQUENCY in line)
+
+    assert "| 42.7 | at least 40 | 0.5 | met |" in row({"frequency": 42.7})
+    assert "| 31.5 | at most 40 | 0.5 | met |" in row({"frequency": 31.5}, measure="max(0, (frequency) - 40.0)")
+    for returned in ({}, None, {"frequency": float("nan")}, {"frequency": 38.0}):  # 38 does not give the judged 0
+        assert "| 0 | 0 | 0.5 | met |" in row(returned)
+
+
 # ---- 3: the judged number decides, never the plan's words -------------------------------------------------------------
 
 

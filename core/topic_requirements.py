@@ -28,6 +28,8 @@ import math
 import re
 from typing import Any
 
+from .optimisation_plan import HELD_BY_FI
+
 
 def _extreme(bound: Any, pick: Any) -> Any:
     """A design variable's ``low`` or ``high`` as one number: an array variable gives one per element, and the smallest low
@@ -932,9 +934,7 @@ def request(topic: str, gaps: list[dict[str, Any]], *, search: bool = False, req
     where = (
         "A setting to vary or compare is a key of `protocol.optimisation.grid` with every value the topic states (this "
         "plan is a search for the best design, so do NOT write a `protocol.grid`): either one of the design variables, or "
-        "a condition held fixed during the search, which you also list under `protocol.optimisation.fixed` with the value "
-        "the search holds it at (a condition whose values are names, such as a family or a mode, needs no `fixed` entry: "
-        "FI holds it at the first name listed). What the search itself finds (the best design) needs no setting: say in "
+        "a condition the study is compared across (" + HELD_BY_FI + "). What the search itself finds (the best design) needs no setting: say in "
         "`protocol.topic_map` that `optimisation` covers it. When every evaluation of one design goes through all of a "
         "setting's values together (one result across all of them), it is a key of `protocol.optimisation.in_each_run` "
         "with all its values instead. Every setting of the scan is crossed with every other, unless the block divides it "

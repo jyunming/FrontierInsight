@@ -29,14 +29,14 @@ recorded for the run (``.fi/analysis_answers.json``, :func:`write_answers`), the
 other. It has one form (the value, with ``| %`` for a percent); it has no settings to name.
 
 Naming every axis is deliberate: a key that left one out would render a pooled number that reads like a per-setting
-one. Pooling is defined once: the trials of the matching settings are concatenated (Wilson interval for a yes/no
+one. A key that leaves one out is filled only when one value could be meant (:func:`_with_every_axis`). Pooling is defined once: the trials of the matching settings are concatenated (Wilson interval for a yes/no
 outcome, t interval otherwise, :mod:`core.trial_table`). An ``sd`` is never pooled over settings: the settings the code reads have
 different spreads, so one SD over several is the spread of none of them and the key is not filled (name one setting, or
 ``sd @ <axis>=each | range`` for the SD setting by setting). Only cells that share their random draws are pooled, over the
 draws. A setting whose values are names (methods, materials) is never pooled where the value differs between them: a mean over
 the alternatives a study compares is no result of it (:func:`_refuse_mean_over_changing_axis`).
 
-A key FI cannot fill (an unknown metric, form or axis value, an axis left out, a record that lacks the data) renders
+A key FI cannot fill (an unknown metric, form or axis value, an axis left out where several values could be meant, a record that lacks the data) renders
 ``not recorded`` and is reported as a :class:`Hit`; it is never filled with a guess. No number is read from the
 analysis script's output except a plan metric no trial returns, by its exact name (above): the rest comes from the trials
 and the plan.
@@ -534,10 +534,9 @@ def parse(text: str) -> Key:
         body = body[2:]
     segments = [s.strip() for s in _grammar(body).split("|")]
     head, at, where = segments[0].partition("@")
-    if not at:
-        raise _Unfilled("no '@ <where>': every key says where in the settings it is")
     metric, form, arg = _metric_form(head)
-    kw: dict[str, Any] = {"metric": metric, "form": form, "where": _where(where), "form_arg": arg}
+    # with no '@' no axis is named: filled when one number only can be meant (:func:`_with_every_axis`)
+    kw: dict[str, Any] = {"metric": metric, "form": form, "where": _where(where) if at else {}, "form_arg": arg}
     for seg in segments[1:]:
         if seg == "%":
             kw["percent"] = True
@@ -1231,7 +1230,7 @@ def _check_where(rec: Records, where: dict[str, Pick], *, allow_each: bool = Tru
     missing = [a for a in rec.varied() if a not in where]
     if missing:
         raise _Unfilled(f"the key does not name every axis the study varies; missing: {', '.join(rec.short(a) for a in missing)} "
-                        "(say =<value>, =all or =each)")
+                        "(after its '@' say =<value>, =all or =each)")
 
 
 def _pooled_inside(rec: Records, axis: str, values: list[Any]) -> _Unfilled:
@@ -2415,6 +2414,9 @@ def intervals_sentence(rec: Records | None) -> str:
     return " ".join(made)
 
 
+_HOW_MANY = "; the supplement says for each how many there were."
+
+
 def _picks_sentence(rec: Records) -> str:
     """How a value picked among several candidates was found, said once, when FI prints such a value; ``""`` else."""
     kinds = {str(entry.get("kind") or "largest") for entry in rec.extremes().values() if isinstance(entry, dict)
@@ -2422,7 +2424,7 @@ def _picks_sentence(rec: Records) -> str:
     if not kinds:
         return ""
     return (f"Where a value is the {' or '.join(k for k in ('largest', 'smallest') if k in kinds)} of several candidates, the "
-            "candidate was picked on one sample and its value measured on another; the supplement says for each how many there were.")
+            "candidate was picked on one sample and its value measured on another" + _HOW_MANY)
 
 
 def bounds_sentence(rec: Records | None) -> str:
@@ -2430,7 +2432,10 @@ def bounds_sentence(rec: Records | None) -> str:
     a value for a result; ``""`` else."""
     if rec is None:
         return ""
-    return " ".join(s for s in (_picks_sentence(rec), _bound_words_sentence(rec)) if s)
+    picks, words = _picks_sentence(rec), _bound_words_sentence(rec)
+    if picks and words:  # where the number of candidates is told is said once
+        picks = picks.removesuffix(_HOW_MANY) + "."
+    return " ".join(s for s in (picks, words) if s)
 
 
 def _bound_words_sentence(rec: Records) -> str:
@@ -2652,25 +2657,47 @@ def _in_axis_names(rec: Records, key: Key) -> Key:
     return replace(key, where=back(key.where) or {}, operand_where=back(key.operand_where))
 
 
+def _settings_run(rec: Records, picks: list[tuple[str, Any]]) -> set[str]:
+    """The settings of the study at ``picks``: the values compared inside one setting's runs are that one setting."""
+    inside = {*rec.unread, *rec.in_run_axes()}
+    return {json.dumps({a: v for a, v in c["cell"].items() if a not in inside}, default=str, sort_keys=True)
+            for c in (rec.at_all(picks) if picks else rec.cells)}
+
+
 def _with_every_axis(rec: Records, key: Key) -> Key:
-    """``key`` with each axis it leaves out read as ``all`` when the quantity has one number only over them, at what the key
-    does name: then nothing is pooled and no other value could be meant (a summary the study keeps at one of the settings it
-    is about). With more than one number, or a reducer or a comparison, the key stays as it is and :func:`_check_where`
-    refuses it. A key that also names a value of an axis the quantity is not kept for is refused with the whole key that
-    works, so one correction is enough."""
+    """``key`` with the axes it leaves out filled in when one value only can be meant at what the key does name: the quantity
+    has the same number in every trial that gave one (a theory's value, computed again with every setting), or it was
+    measured at one setting only: the only one of the study at what the key names, or the only one where the quantity has
+    a number at all. Every other key stays as it is and :func:`_check_where` refuses it, as it does one with a reducer or a
+    comparison: a value of one setting would read as one of them all. A key that also names a value of an axis the quantity
+    is not kept for is refused with the whole key that works, so one correction is enough."""
     missing = [a for a in rec.varied() if a not in key.where]
     if not missing or key.reducer or key.op or key.metric not in rec.metrics() or \
             any(a not in rec.axes() or a in rec.unread for a in key.where):
         return key
     once = [a for a in rec.once_per_run(key.metric) if key.where.get(a, Pick("all")).kind == "value"]
     picks = [(a, p.value) for a, p in key.where.items() if p.kind == "value" and a not in once]
-    # a setting's copies under an axis nothing reads are one setting (as in _matching)
-    cells = {json.dumps({a: v for a, v in c["cell"].items() if a not in rec.unread}, default=str, sort_keys=True): c
-             for c in rec.at_all(picks, key.metric)}
-    numbers = [v for c in cells.values() for v in _tt._values(c["metrics"][key.metric])]
-    if len(numbers) != 1:
+
+    def settings(cells: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+        """The cells by setting: the copies under an axis nothing reads are one setting (as in _matching)."""
+        return {json.dumps({a: v for a, v in c["cell"].items() if a not in rec.unread}, default=str, sort_keys=True): c for c in cells}
+
+    def measured(cells: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+        return settings([c for c in cells if _tt._values(c["metrics"][key.metric])])
+    found = measured(rec.at_all(picks, key.metric))
+    numbers = [v for c in found.values() for v in _tt._values(c["metrics"][key.metric])]
+    if not numbers:
         return key
-    whole = replace(key, where={**key.where, **{a: Pick("all") for a in (*once, *missing)}})
+    count = key.form in ("n", "count", "failed")  # each setting has its own, whatever its numbers are
+    if len(found) == 1 and not once and len(_settings_run(rec, picks)) == 1:
+        only = next(iter(found.values()))["cell"]
+        filled = {a: Pick("value", only[a]) if a in only else Pick("all") for a in missing}
+    elif not count and (len(numbers) == 1 or len(found) > 1 and all(_one_number(numbers[0], v) for v in numbers)
+                        or not once and len(measured(rec.carrying(key.metric))) == 1):
+        filled = {a: Pick("all") for a in missing}  # the text then says how many of the settings gave a value
+    else:
+        return key
+    whole = replace(key, where={**key.where, **{a: Pick("all") for a in once}, **filled})
     if once:
         fact = f"{key.metric} is one number for each run, not kept for each value of {', '.join(rec.short(a) for a in once)}"
         said = ", ".join(f"{rec.short(a)}={p.kind if p.kind != 'value' else p.value}" for a, p in whole.where.items())

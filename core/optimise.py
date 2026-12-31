@@ -3208,6 +3208,9 @@ class OptimisationRunner:
         else:  # no scan, no record of this run's trials: an older file is never handed on
             (self.quest_root / Path(_trials.RAW_DIRNAME) / _extremes.FILE_NAME).unlink(missing_ok=True)
             analysis_env.pop(_extremes.ENV, None)
+        from .finding_repair import note_files_given
+
+        note_files_given(self.quest_root, analysis_env)
         self._steps.mark(_step_writes.SIMULATION)
         result = await self.executor.execute(cmd, cwd=cwd, timeout_s=timeout_s, env=analysis_env)
         self.analysis_s = result.duration_s

@@ -397,3 +397,82 @@ def test_a_moved_sentence_that_cannot_stand_is_corrected_where_it_stands(tmp_pat
     eng._write_supplement(_state(path, g1), 4)
     asyncio.run(eng._read_findings_in_paper(_state(path, g1)))
     assert calls == ["claim_check.findings"] * 2
+
+
+# ---- the points of the last review, which no draft follows (agents/review_in_paper.md) ----
+
+
+def _reviewed(root: Path, verdict: str = "revise",
+              point: str = "The coating is called reliable although both losses are one typed number.") -> None:
+    from core import disclosure
+
+    review = {"verdict": verdict, "weaknesses": [point], "blocking": ""}
+    disclosure.write_last_review(root, review)
+    disclosure.mark_last_review_final(root, review)
+
+
+def _point(**change: Any) -> dict[str, Any]:
+    return {"statements": [{"ids": [*_ids("so the coating is reliable"), *_ids("| coated")], "finding": "R1", "says": "the coating is reliable",
+                            "why": "the record holds one loss for both flow rates", "should_say": "The coated loss was the same at both flow rates",
+                            "sure": True, **change}]}
+
+
+def test_a_true_point_of_the_last_review_corrects_its_sentence(tmp_path: Path) -> None:
+    """Nearly every paper went out with points of its last review that no draft followed, some of them true."""
+    from core import disclosure
+
+    eng, path, g1, calls = _engine_with(tmp_path, [], [_point()])
+    _reviewed(eng.quest_root)
+    asked: list[str] = []
+    chat = eng._chat
+
+    async def seen(prompt: str, **kw: Any) -> str:
+        asked.append(prompt)
+        return await chat(prompt, **kw)
+
+    eng._chat = seen  # type: ignore[method-assign]
+    state = {**_state(path, g1), "result_json": {"coated_loss": 5.1}}
+    (claim,) = asyncio.run(eng._read_findings_in_paper(state))["claim_grounding"]["claims"]
+    assert calls == ["claim_check.review"] and "- R1: The coating is called reliable" in asked[0] and "coated_loss" in asked[0]
+    assert R.is_candidate(claim) and [p["passage"] for p in claim["where"]] == [SURE]
+    record = F.load(eng.quest_root, state["result_json"])
+    assert record["notes"] == {}, "FI's own table is FI's record: a reviewer's point adds nothing to it"
+    assert "A REVIEWER DOUBTED" in F.evidence_part(record) and "WHAT THE CODE MAKES" not in F.evidence_part(record)
+    assert "1 statement did not hold as written" in disclosure.review_reading_sentence(eng.quest_root)
+    asyncio.run(eng._read_findings_in_paper(state))
+    assert len(calls) == 1
+    # another review of the same paper raises another point: it is read, and the first one's claim is not kept
+    _reviewed(eng.quest_root, point="The two flow rates are not named.")
+    eng._chat = lambda *a, **k: asyncio.sleep(0, json.dumps({"statements": []}))  # type: ignore[method-assign]
+    assert asyncio.run(eng._read_findings_in_paper(state)) == {}
+    assert disclosure.review_reading_sentence(eng.quest_root).endswith("no statement had to change.")
+
+
+def test_a_review_of_an_earlier_draft_says_nothing_of_a_later_one(tmp_path: Path) -> None:
+    from core import disclosure
+
+    eng, path, g1, _calls = _engine_with(tmp_path, [], [_point(), *[RuntimeError("down")] * 3])
+    _reviewed(eng.quest_root)
+    asyncio.run(eng._read_findings_in_paper(_state(path, g1)))
+    assert "1 statement did" in disclosure.review_reading_sentence(eng.quest_root)
+    path.write_text(PAPER.replace("We ran two flow rates.", "Two flow rates were run."), encoding="utf-8")
+    assert asyncio.run(eng._read_findings_in_paper(_state(path, g1))) == {}  # the reading of the new draft fails
+    assert disclosure.review_reading_sentence(eng.quest_root) == "" and F.load(eng.quest_root, {})["reviewed"] == []
+    assert "A REVIEWER DOUBTED" not in F.evidence_part(F.load(eng.quest_root, {}))
+
+
+@pytest.mark.parametrize("answer", [_point(sure=False), _point(finding="R2"), {"statements": []}, _point(ids=_ids("| coated"))])
+def test_a_point_the_record_does_not_bear_out_changes_nothing(tmp_path: Path, answer: dict[str, Any]) -> None:
+    from core import disclosure
+
+    eng, path, g1, calls = _engine_with(tmp_path, [], [answer])
+    _reviewed(eng.quest_root)
+    assert asyncio.run(eng._read_findings_in_paper(_state(path, g1))) == {}
+    assert calls == ["claim_check.review"] and path.read_text(encoding="utf-8") == PAPER
+    assert disclosure.review_reading_sentence(eng.quest_root).endswith("no statement had to change.")
+
+
+def test_an_accepted_paper_is_not_read_against_its_review(tmp_path: Path) -> None:
+    eng, path, g1, calls = _engine_with(tmp_path, [], [])
+    _reviewed(eng.quest_root, "accept")
+    assert asyncio.run(eng._read_findings_in_paper(_state(path, g1))) == {} and not calls

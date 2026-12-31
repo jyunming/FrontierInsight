@@ -2173,6 +2173,37 @@ def test_a_key_that_leaves_out_a_setting_is_filled_when_only_one_number_could_be
     assert not pv.resolve("grade @ mixer=M1, size=2", rec).filled  # one number for each cut-off: which one is not said
 
 
+def _melting(point: dict[tuple[str, int], list[float]]) -> Any:
+    """A study over two mixers and three sizes, whose ``point`` is a number at the settings given only (nan elsewhere)."""
+    nan = float("nan")
+    return pv.from_cells([_own_settings({"point": point.get((m, s), [nan]), "grade": [float(s)]}, mixer=m, size=s)
+                          for m in ("M1", "M2") for s in (1, 2, 3)], {"grid": {"mixer": ["M1", "M2"], "size": [1, 2, 3]}})
+
+
+def test_a_key_with_no_settings_is_filled_when_the_quantity_was_measured_at_one_setting_only() -> None:
+    """A paper lost the sentences on a limit measured at one setting: the writer named no setting, and there was no other."""
+    rec = _melting({("M1", 2): [0.3141]})
+    assert pv.resolve("{{v:point}}", rec).text.startswith("0.3141")
+    assert pv.resolve("point @ mixer=M1", rec).text.startswith("0.3141")
+    assert not pv.resolve("point @ mixer=M2", rec).filled, "no number there: the one of another setting is not given for it"
+    several = pv.resolve("point", _melting({("M1", 2): [1.0, 2.0]})).text
+    assert several == "1.500 (2 of 7 trials gave a value)", "it is not read as the value of every setting"
+
+
+def test_a_key_with_no_settings_is_filled_when_every_setting_gives_the_same_number() -> None:
+    same = _melting({(m, s): [6.25] for m in ("M1", "M2") for s in (1, 2, 3)})
+    assert pv.resolve("{{v:point}}", same).text.startswith("6.25")
+    unlike = _melting({("M1", 1): [2.0, 2.0], ("M1", 2): [2.0, 2.0, 2.0]})
+    for form in ("n", "failed"):  # each setting has its own number of trials
+        assert not pv.resolve(f"point:{form}", unlike).filled and not pv.resolve(f"point:{form}", _melting({("M1", 2): [0.3141]})).filled
+
+
+@pytest.mark.parametrize("key", ["{{v:point}}", "{{v:grade}}", "point @ mixer=M1", "grade @ mixer=M2"])
+def test_a_key_that_leaves_out_a_setting_is_refused_when_several_numbers_could_be_meant(key: str) -> None:
+    got = pv.resolve(key, _melting({("M1", 2): [0.3141], ("M1", 3): [0.2718]}))
+    assert not got.filled and "does not name every axis" in got.hit.reason
+
+
 def test_a_key_with_two_faults_is_refused_with_the_whole_key_that_works() -> None:
     rec = _onset({2: 1.7})
     got = pv.resolve("onset @ mixer=M2, cutoff=5", rec)

@@ -775,6 +775,8 @@ class IdeasStageMixin:
                     kept_p = trial
                     items.append({"key": f"protocol.optimisation.{name}",
                                   "reason": f"the audit left `protocol.optimisation.{name}` out"})
+        kept_p, back = self._put_back_what_the_rest_needs(old_p, kept_p, new_in)
+        items.extend(back)
         refused: set[str] = set()
         # The keys with a fault that stops them are put back first, one read after another: a conflict between two keys
         # (a scan written beside a block that has its own) may be the other key's fault alone.
@@ -821,6 +823,16 @@ class IdeasStageMixin:
             for name, cause in self._put_back_the_plans_keys(old_p, kept_p, key, new_p.get(key)):
                 self._log.warning("[design_self_critique] the audit's `protocol.%s.%s` %s, so that change was not applied: "
                                   "the plan's own is kept as it was", key, name, cause)
+            for fault in faults:
+                # An entry the audit wrote again in a form that cannot be read (a compared setting, its held value) goes on
+                # as the plan had it, never out of the study (it stays among the faults, so the audit is asked once more).
+                # An entry of a list has no name to find the plan's own by.
+                steps, own = _reading.split(fault.path), _reading.value_at(old_p, fault.path, "protocol")
+                if (len(steps) > 3 and all(isinstance(s, str) for s in steps) and own is not None
+                        and _reading.value_at(kept_p, fault.path, "protocol") is None):
+                    trial = _reading.put_at(kept_p, fault.path, own, "protocol")
+                    if trial is not None and not new_in(_plan.read_protocol(trial).faults, trial):
+                        kept_p = trial
             items.append(say(key, faults, left_out(faults)))
         # A fault the plan's own reading did not have, left in the protocol as it is now, is the audit's change somewhere
         # else (a part it left as it was can no longer be read beside it): that change is put back, one key at a time.
@@ -837,6 +849,58 @@ class IdeasStageMixin:
                 if len(new_in(_plan.read_protocol(trial).faults, trial)) < len(stray):
                     kept_p = trial
                     items.append(say(key, stray))
+                    break
+            else:
+                break
+        return kept_p, items
+
+    @staticmethod
+    def _put_back_what_the_rest_needs(
+        old_p: dict[str, Any], kept_p: dict[str, Any], new_in: Any,
+    ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+        """``(protocol, items)``: a change of the audit that makes a part it did NOT change unreadable is put back, entry by
+        entry, instead of that part being left out. (A real audit took the held values of two settings the search compares
+        out of `fixed`; the two settings, as the plan had written them, could then not be read and went out of the study.)
+        ``new_in(faults, protocol)``: the faults the plan's own reading did not have. ``items``: what was not applied."""
+        def untouched(protocol: dict[str, Any]) -> dict[str, Any]:
+            found = {}
+            for fault in new_in(_plan.read_protocol(protocol).faults, protocol):
+                own = _reading.value_at(old_p, fault.path, "protocol")
+                if len(_reading.split(fault.path)) > 2 and own is not None \
+                        and own == _reading.value_at(protocol, fault.path, "protocol"):
+                    found[fault.path] = fault
+            return found
+
+        items: list[dict[str, Any]] = []
+        broken = untouched(kept_p)
+        while broken:
+            key = str(_reading.split(next(iter(broken)))[1])
+            old, new = old_p.get(key), kept_p.get(key)
+            if not isinstance(old, dict) or not isinstance(new, dict):
+                break
+            changed: list[str] = []
+            for part in sorted({*old, *new}, key=str):
+                at = _reading.join(f"protocol.{key}", str(part))
+                mine, theirs = old.get(part), new.get(part)
+                if mine == theirs:
+                    continue
+                if isinstance(mine, dict) and isinstance(theirs, dict):
+                    changed.extend(_reading.join(at, str(n)) for n in sorted({*mine, *theirs}, key=str)
+                                   if mine.get(n) != theirs.get(n))
+                changed.append(at)
+            for path in sorted(changed, key=lambda p: -len(_reading.split(p))):  # the smallest change first
+                own = _reading.value_at(old_p, path, "protocol")
+                trial = (_reading.remove_at(kept_p, path, "protocol") if own is None
+                         else _reading.put_at(kept_p, path, own, "protocol"))
+                if trial is None:
+                    continue
+                left = untouched(trial)
+                if len(left) < len(broken) and len(new_in(_plan.read_protocol(trial).faults, trial)) < len(
+                        new_in(_plan.read_protocol(kept_p).faults, kept_p)):
+                    gone = next(f for p, f in broken.items() if p not in left)
+                    items.append({"key": path, "reason": f"`{gone.path}`, which the audit did not change, could no longer be "
+                                                         f"read with it: {' '.join(str(gone.reason).split())}"[:300]})
+                    kept_p, broken = trial, left
                     break
             else:
                 break

@@ -100,46 +100,46 @@ async def test_a_search_that_was_never_completed_is_not_logged_as_completed(tmp_
 # --- a fix may be written at a place FI's own reason names, not only at the refused path --------------------------------
 
 def _scans_a_setting_that_is_not_held(tmp_path: Path) -> Any:
-    """A plan whose search block scans ``level``, which is neither a design variable nor held fixed: FI refuses the block
-    and keeps it whole beside its faults, as in the live quest."""
+    """A plan whose search block scans ``fin_counts``, which FI cannot tell from a typo of the design variable ``fin_count``:
+    FI refuses the block and keeps it whole beside its faults, as in the live quest."""
     from tests.test_plan_optimisation import BLOCK
     from tests.test_search_block_asked import _with_block
 
     eng, _asked, _paused = _setup(tmp_path, [])
     block = copy.deepcopy(BLOCK)
-    block["grid"] = {"fin_count": [10, 20], "level": [0.01, 0.05]}
+    block["grid"] = {"fin_count": [10, 20], "fin_counts": [0.01, 0.05]}
     path = plan.plan_path(eng.quest_root)
     path.write_text(_with_block(path.read_text(encoding="utf-8"), block), encoding="utf-8")
     return eng
 
 
-def _refused_for_level(tmp_path: Path) -> tuple[Any, str]:
+def _refused_for_fin_counts(tmp_path: Path) -> tuple[Any, str]:
     eng = _scans_a_setting_that_is_not_held(tmp_path)
     text = plan.plan_path(eng.quest_root).read_text(encoding="utf-8")
     from core import optimisation_plan as op
 
     block = copy.deepcopy(plan.raw_design_block(text)["protocol"]["optimisation"])
     faults = op.block_faults(block)[1]
-    assert [f.path for f in faults] == ["protocol.optimisation.grid.level"]
-    assert faults[0].also == ("protocol.optimisation.fixed.level",)
+    assert [f.path for f in faults] == ["protocol.optimisation.grid.fin_counts"]
+    assert faults[0].also == ("protocol.optimisation.fixed.fin_counts",)
     eng._keep_search_refused(block, faults, text)
     return eng, text
 
 
 def test_the_request_names_the_place_the_reason_tells_the_model_to_write(tmp_path: Path) -> None:
-    eng, _text_ = _refused_for_level(tmp_path)
+    eng, _text_ = _refused_for_fin_counts(tmp_path)
     request = eng._path_only_search_request(eng._search_refused())
-    assert "You may also write `protocol.optimisation.fixed.level`" in request
+    assert "You may also write `protocol.optimisation.fixed.fin_counts`" in request
 
 
 def test_a_fix_at_the_held_fixed_entry_the_reason_names_is_placed(tmp_path: Path) -> None:
-    eng, text = _refused_for_level(tmp_path)
-    answer = {"protocol": {"fixes": {"protocol.optimisation.fixed.level": 0.01}}}
+    eng, text = _refused_for_fin_counts(tmp_path)
+    answer = {"protocol": {"fixes": {"protocol.optimisation.fixed.fin_counts": 0.01}}}
     out = eng._keep_only_the_search(text, answer)
     assert out is not None
     block = plan.raw_design_block(out)["protocol"]["optimisation"]
-    assert block["fixed"]["level"] == 0.01 and block["fixed"]["heat_load_W"] == 40
-    assert block["grid"]["level"] == [0.01, 0.05]
+    assert block["fixed"]["fin_counts"] == 0.01 and block["fixed"]["heat_load_W"] == 40
+    assert block["grid"]["fin_counts"] == [0.01, 0.05]
 
 
 def test_the_held_fixed_entry_is_created_when_the_block_has_none(tmp_path: Path) -> None:
@@ -149,26 +149,26 @@ def test_the_held_fixed_entry_is_created_when_the_block_has_none(tmp_path: Path)
 
     eng, _asked, _paused = _setup(tmp_path, [])
     block = {k: v for k, v in copy.deepcopy(BLOCK).items() if k != "fixed"}
-    block["grid"] = {"level": [0.01, 0.05]}
+    block["grid"] = {"fin_counts": [0.01, 0.05]}
     path = plan.plan_path(eng.quest_root)
     text = _with_block(path.read_text(encoding="utf-8"), block)
     path.write_text(text, encoding="utf-8")
     eng._keep_search_refused(block, op.block_faults(block)[1], text)
-    placed = eng._keep_only_the_search(text, {"protocol": {"fixes": {"protocol.optimisation.fixed.level": 0.01}}})
+    placed = eng._keep_only_the_search(text, {"protocol": {"fixes": {"protocol.optimisation.fixed.fin_counts": 0.01}}})
     assert placed is not None
-    assert plan.raw_design_block(placed)["protocol"]["optimisation"]["fixed"] == {"level": 0.01}
+    assert plan.raw_design_block(placed)["protocol"]["optimisation"]["fixed"] == {"fin_counts": 0.01}
 
 
 def test_a_fix_with_no_value_never_takes_a_compared_setting_out(tmp_path: Path) -> None:
     """A model answered a refused scan with null at its path (meaning "take it out"): that would drop a compared setting
     the commission may require, so it is not used and the setting is asked about again."""
-    eng, text = _refused_for_level(tmp_path)
+    eng, text = _refused_for_fin_counts(tmp_path)
     with pytest.raises(ValueError, match="none of the asked paths"):
-        eng._keep_only_the_search(text, {"protocol": {"fixes": {"protocol.optimisation.grid.level": None}}})
+        eng._keep_only_the_search(text, {"protocol": {"fixes": {"protocol.optimisation.grid.fin_counts": None}}})
 
 
 def test_a_fix_at_an_unrelated_place_is_still_not_used(tmp_path: Path) -> None:
-    eng, text = _refused_for_level(tmp_path)
+    eng, text = _refused_for_fin_counts(tmp_path)
     with pytest.raises(ValueError, match="none of the asked paths"):
         eng._keep_only_the_search(text, {"protocol": {"fixes": {"protocol.optimisation.fixed.other": 1,
                                                                  "protocol.optimisation.evaluation_budget": {"starts": 1}}}})
@@ -200,59 +200,127 @@ def test_a_second_copy_of_a_setting_can_be_taken_out_and_the_setting_stays_compa
     copy four times and every answer was refused. A null for that copy now takes it out; the setting stays in ``grid``."""
     eng, text = _listed_twice(tmp_path)
     request = eng._path_only_search_request(eng._search_refused())
-    assert "Or write null to take this copy out" in request
+    assert "which takes this copy out" in request
     out = eng._keep_only_the_search(text, {"protocol": {"fixes": {
-        "protocol.optimisation.in_each_run.level": None, "protocol.optimisation.fixed.level": 0.01}}})
+        "protocol.optimisation.in_each_run.level": None}}})
     assert out is not None
     block = plan.raw_design_block(out)["protocol"]["optimisation"]
     assert "level" not in (block.get("in_each_run") or {})
-    assert block["grid"]["level"] == [0.01, 0.05] and block["fixed"]["level"] == 0.01
+    assert block["grid"]["level"] == [0.01, 0.05]
     from core import optimisation_plan as op
 
+    read, faults = op.block_faults(block)
+    assert faults == [] and read["fixed"]["level"] == 0.05, "the block is readable, and FI holds the setting itself"
+
+
+def _in_two_places(tmp_path: Path, **parts: Any) -> tuple[Any, str]:
+    """A search block with ``level`` gone through in every evaluation and standing in another part too (``parts``)."""
+    from tests.test_plan_optimisation import BLOCK
+    from tests.test_search_block_asked import _with_block
+    from core import optimisation_plan as op
+
+    eng, _asked, _paused = _setup(tmp_path, [])
+    block = copy.deepcopy(BLOCK)
+    block["in_each_run"] = {"level": [0.01, 0.05]}
+    block.update(copy.deepcopy(parts))
+    path = plan.plan_path(eng.quest_root)
+    path.write_text(_with_block(path.read_text(encoding="utf-8"), block), encoding="utf-8")
+    text = path.read_text(encoding="utf-8")
+    raw = copy.deepcopy(plan.raw_design_block(text)["protocol"]["optimisation"])
+    eng._keep_search_refused(raw, op.block_faults(raw)[1], text)
+    return eng, text
+
+
+IN_RUN, HELD, SCAN = (f"protocol.optimisation.{part}.level" for part in ("in_each_run", "fixed", "grid"))
+
+
+def _block_after(eng: Any, text: str, fixes: dict[str, Any]) -> dict[str, Any]:
+    from core import optimisation_plan as op
+
+    out = eng._keep_only_the_search(text, {"protocol": {"fixes": fixes}})
+    assert out is not None
+    block = plan.raw_design_block(out)["protocol"]["optimisation"]
     assert op.block_faults(block)[1] == [], "the block is readable"
+    return block
 
 
-def test_a_listing_that_would_drop_part_of_the_comparison_is_not_removable() -> None:
-    """Review case: ``in_each_run`` compares values the other listing does not hold (a held value, or a scan of other
-    values): a null must not take it out, so the fault is not removable."""
+def test_a_setting_held_and_gone_through_can_be_kept_in_either_place(tmp_path: Path) -> None:
+    """A live plan held a setting at one value and also went through all its values in every evaluation. The request named
+    only the second place and gave no way to take either copy out, so the model wrote the same list back and the planning
+    stopped. The request now says where else the setting stands and what is written there, and takes either way out."""
+    eng, text = _in_two_places(tmp_path, fixed={"level": 0.01})
+    request = eng._path_only_search_request(eng._search_refused())
+    assert "also stands in `protocol.optimisation.fixed` (0.01)" in request
+    assert f"write null for `{HELD}`" in request and f"write null for `{IN_RUN}`" in request and f"`{SCAN}`" in request
+    block = _block_after(eng, text, {HELD: None})
+    assert block["in_each_run"] == {"level": [0.01, 0.05]} and "level" not in (block.get("fixed") or {})
+    eng, text = _in_two_places(tmp_path / "scan", fixed={"level": 0.01})
+    block = _block_after(eng, text, {IN_RUN: None, SCAN: [0.01, 0.05]})
+    assert block["grid"]["level"] == [0.01, 0.05] and block["fixed"]["level"] == 0.01 and not block.get("in_each_run")
+
+
+def test_a_setting_scanned_and_gone_through_can_be_kept_in_each_evaluation(tmp_path: Path) -> None:
+    eng, text = _in_two_places(tmp_path, grid={"level": [0.01, 0.05]}, fixed={"level": 0.05})
+    block = _block_after(eng, text, {HELD: None, SCAN: None})
+    assert block["in_each_run"] == {"level": [0.01, 0.05]} and not block.get("grid") and not block.get("fixed")
+
+
+def test_taking_a_copy_out_never_loses_a_value_of_the_study(tmp_path: Path) -> None:
+    """Review case: a null is used only when the place that stays lists every value of the copy taken out."""
+    for n, (parts, fixes) in enumerate((
+            ({"fixed": {"level": 0.01}}, {IN_RUN: None}),
+            ({"fixed": {"level": 0.01}}, {IN_RUN: None, SCAN: [0.01]}),
+            ({"fixed": {"level": 0.01}}, {IN_RUN: None, HELD: None}),
+            ({"fixed": {"level": 0.2}}, {HELD: None}),
+            ({"fixed": {"level": 0.2}}, {HELD: 0.01, IN_RUN: None, SCAN: [0.01, 0.05]}),
+            ({"grid": {"fin_count": [10, 20], "level": [0.01, 0.2]}, "fixed": {"level": 0.01}}, {IN_RUN: None, SCAN: [0.01, 0.05]}),
+            ({"grid": {"fin_count": [10, 20], "level": [0.01, 0.2]}, "fixed": {"level": 0.01}}, {SCAN: None, HELD: None}),
+            ({"grid": {"fin_count": [10, 20], "level": [0.01]}, "fixed": {"level": 0.01}}, {IN_RUN: None}))):
+        eng, text = _in_two_places(tmp_path / str(n), **parts)
+        with pytest.raises(ValueError, match="no longer compares every value"):
+            eng._keep_only_the_search(text, {"protocol": {"fixes": fixes}})
+
+
+def test_a_place_that_lacks_a_value_of_the_other_can_be_given_it(tmp_path: Path) -> None:
+    """Review case: the scan had only some of the values each evaluation goes through; the way out FI offers (compare them in
+    the scan) must be one it takes."""
+    eng, text = _in_two_places(tmp_path, grid={"fin_count": [10, 20], "level": [0.01]}, fixed={"level": 0.01})
+    assert f"`{SCAN}` with every value that stood in either place" in eng._path_only_search_request(eng._search_refused())
+    assert _block_after(eng, text, {IN_RUN: None, SCAN: [0.01, 0.05]})["grid"]["level"] == [0.01, 0.05]
+    eng, text = _in_two_places(tmp_path / "held", fixed={"level": 0.2})
+    assert _block_after(eng, text, {HELD: None, IN_RUN: [0.01, 0.05, 0.2]})["in_each_run"] == {"level": [0.01, 0.05, 0.2]}
+
+
+def test_a_setting_the_search_changes_or_that_sets_its_accuracy_is_not_taken_out_with_null() -> None:
     from tests.test_plan_optimisation import BLOCK
     from core import optimisation_plan as op
 
-    for other in ({"fixed": {"level": 0.01}}, {"grid": {"fin_count": [10, 20], "level": [0.01]}},
-                  {"grid": {"fin_count": [10, 20], "level": [0.01, 0.2]}}):
-        block = copy.deepcopy(BLOCK)
-        block.update(copy.deepcopy(other))
-        block["in_each_run"] = {"level": [0.01, 0.05]}
-        faults = [f for f in op.block_faults(block)[1] if f.path == "protocol.optimisation.in_each_run.level"]
-        assert faults and not faults[0].removable, other
-    # the live shape: scanned in the grid, held under `fixed` (as a scan is written), and listed again inside each run
     block = copy.deepcopy(BLOCK)
-    block["grid"] = {"fin_count": [10, 20], "level": [0.01, 0.05]}
-    block["fixed"] = {**(block.get("fixed") or {}), "level": 0.01}
-    block["in_each_run"] = {"level": [0.05, 0.01]}
-    faults = [f for f in op.block_faults(block)[1] if f.path == "protocol.optimisation.in_each_run.level"]
-    assert faults and faults[0].removable
+    block["in_each_run"] = {"fin_count": [10, 20]}
+    fault = next(f for f in op.block_faults(block)[1] if f.path == "protocol.optimisation.in_each_run.fin_count")
+    assert not fault.removable and not fault.copies and "`protocol.optimisation.design_variables`" in fault.reason
 
 
 def test_a_fault_record_carries_its_further_places_and_removability() -> None:
     from core.answer_reading import Fault
     from core.engine_base import _fault_from_record, _fault_record
 
-    fault = Fault("a.b", "conflict", "r", also=("a.c",), removable=True)
+    fault = Fault("a.b", "conflict", "r", also=("a.c",), removable=True, copies=("a.d",))
     back = _fault_from_record(_fault_record(fault))
-    assert back.also == ("a.c",) and back.removable is True
+    assert back.also == ("a.c",) and back.removable is True and back.copies == ("a.d",)
 
 
 def test_a_copy_is_not_taken_out_when_the_same_answer_narrows_the_scan(tmp_path: Path) -> None:
     """Second-review case: the answer takes the in-run copy out and, in the same answer, scans fewer values: a value of the
-    study would be lost, so the answer is not used (in either order of the fixes)."""
-    eng, text = _listed_twice(tmp_path)
-    for fixes in ({"protocol.optimisation.in_each_run.level": None, "protocol.optimisation.grid.level": [0.01],
+    study would be lost. The scan was not asked about, so it stays as the plan had it (in either order of the fixes)."""
+    for n, fixes in enumerate(({"protocol.optimisation.in_each_run.level": None, "protocol.optimisation.grid.level": [0.01],
                    "protocol.optimisation.fixed.level": 0.01},
                   {"protocol.optimisation.fixed.level": 0.01, "protocol.optimisation.grid.level": [0.01],
-                   "protocol.optimisation.in_each_run.level": None}):
-        with pytest.raises(ValueError, match="no longer compares every value"):
-            eng._keep_only_the_search(text, {"protocol": {"fixes": fixes}})
+                   "protocol.optimisation.in_each_run.level": None})):
+        eng, text = _listed_twice(tmp_path / str(n))
+        out = eng._keep_only_the_search(text, {"protocol": {"fixes": fixes}})
+        assert out is not None
+        assert plan.raw_design_block(out)["protocol"]["optimisation"]["grid"]["level"] == [0.01, 0.05]
 
 
 def test_a_scanned_setting_is_held_at_one_of_its_scanned_values() -> None:

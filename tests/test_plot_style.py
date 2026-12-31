@@ -390,7 +390,8 @@ def _layout_records(tmp_path, probe: str):
     assert out.returncode == 0, out.stderr
 
     def layout(stem: str) -> list[dict]:
-        return json.loads((records / f"{stem}.json").read_text(encoding="utf-8"))["layout"]
+        record = json.loads((records / f"{stem}.json").read_text(encoding="utf-8"))
+        return record.get("layout_as_drawn", record["layout"])  # as the script drew it, before FI set a legend below
 
     return layout
 
@@ -434,6 +435,160 @@ def test_bootstrap_records_a_legend_drawn_over_the_lines_it_names(tmp_path) -> N
     (found,) = layout("covered")
     assert found["check"] == "legend_over_data" and found["legend"] == ["rising", "level"]
     assert found["line_px"] > 0
+    assert layout("clean") == []
+
+
+def test_a_y_label_longer_than_its_panel_is_set_on_several_lines_as_the_figure_is_saved(tmp_path) -> None:
+    """A figure's y label ran over its title and its legend: the panel was half as tall as the label is long. The script's
+    figure keeps the label as written: its paper copy dropped all but the first line of one set on more than four. (Four
+    inches: at three, the label in a wider font, as where the first fonts of the style are missing, needs five lines, more
+    than the panel's width allows.)"""
+    _layout_records(tmp_path, (
+        "import matplotlib.pyplot as plt, json\n"
+        "label = 'Mean settling speed of the grains / the speed in still water'\n"
+        "def end(name, layout, height, words):\n"
+        "    fig, ax = plt.subplots(figsize=(5, height), layout=layout)\n"
+        "    ax.plot([0, 1], [0, 1]); ax.set_ylabel(words); ax.set_xlabel('time'); fig.suptitle('Speed')\n"
+        "    seen, draw = [], fig.canvas.print_figure\n"
+        "    def printed(*args, **kwargs):\n"
+        "        out = draw(*args, **kwargs); fig.canvas.draw()\n"
+        "        seen.append((ax.get_ylabel(), ax.yaxis.label.get_window_extent().height / ax.get_window_extent().height))\n"
+        "        return out\n"
+        "    fig.canvas.print_figure = printed; fig.savefig(name + '.png')\n"
+        "    assert ax.get_ylabel() == words\n"
+        "    return seen[0]\n"
+        "got = {'long': end('long', 'constrained', 4, label), 'short': end('short', 'constrained', 4, 'Speed'),\n"
+        "       'tall': end('tall', 'constrained', 14, label)}\n"
+        "json.dump(got, open('got.json', 'w'))\n"
+    ))
+    got = json.loads(next(tmp_path.rglob("got.json")).read_text(encoding="utf-8"))
+    assert "\n" in got["long"][0] and got["long"][1] <= 1.1 and " ".join(got["long"][0].split()) == got["tall"][0]
+    assert "\n" not in got["short"][0] + got["tall"][0]
+
+
+def test_a_legend_larger_than_its_panel_does_not_make_the_panels_lower(tmp_path) -> None:
+    """The layout engine made the panels lower for a legend set inside one of them and larger than it, and again each time the
+    figure was drawn: three panels were strips a hundredth of the figure tall. The script's layout and legend stay its own."""
+    layout = _layout_records(tmp_path, (
+        "import matplotlib.pyplot as plt, json\n"
+        "def heights(name, words, place):\n"
+        "    fig, axes = plt.subplots(1, 3, figsize=(9, 3), layout='constrained')\n"
+        "    for ax in axes:\n"
+        "        for k in range(10): ax.plot([0, 1], [k, k + 1], label=f'the sieve of number {k}')\n"
+        "        ax.set_ylabel(words); ax.set_xlabel('time')\n"
+        "    leg = axes[-1].legend(fontsize='x-small', **place) if place is not None else None\n"
+        "    engine, seen, draw = fig.get_layout_engine(), [], fig.canvas.print_figure\n"
+        "    def printed(*args, **kwargs):\n"
+        "        out = draw(*args, **kwargs); seen.append([ax.get_position().height for ax in axes]); return out\n"
+        "    fig.canvas.print_figure = printed; fig.savefig(name + '.png')\n"
+        "    assert fig.get_layout_engine() is engine and axes[0].get_ylabel() == words and (leg is None or leg.get_in_layout())\n"
+        "    return min(seen[0])\n"
+        "long = 'Mean settling speed of the grains in every tank that was filled / the speed in still water'\n"
+        "json.dump({'none': heights('none', 'speed', None), 'inside': heights('inside', 'speed', {}),\n"
+        "           'long': heights('long', long, {}), 'beside': heights('beside', 'speed', {'bbox_to_anchor': (1, 1)})},\n"
+        "          open('got.json', 'w'))\n"
+    ))
+    got = json.loads(next(tmp_path.rglob("got.json")).read_text(encoding="utf-8"))
+    assert got["none"] > 0.5 and abs(got["inside"] - got["none"]) < 0.02 and got["long"] > 0.9 * got["none"]
+    assert not [f for f in layout("inside") + layout("long") if f["check"] == "panel_too_small"]
+
+
+def test_a_legend_over_the_data_is_set_below_the_panels_in_the_saved_picture_and_the_figure_is_not_changed(tmp_path) -> None:
+    """In real studies legends of eight entries lay over the lines they name. Each picture is saved with them below the panels
+    on a taller canvas, one legend when the panels draw each name alike; a clean picture is saved once, as it was."""
+    layout = _layout_records(tmp_path, (
+        "import matplotlib.pyplot as plt, json\n"
+        "def draw(name, n, alike):\n"
+        "    fig, axes = plt.subplots(1, 2, figsize=(10, 4), layout='constrained')\n"
+        "    for i, ax in enumerate(axes):\n"
+        "        for k in range(n): ax.plot([0, 1], [k, k + 1], label=f'sieve {k if alike or not i else n - k}')\n"
+        "        ax.set_ylabel('speed'); ax.legend()\n"
+        "    size, engine, legs = list(fig.get_size_inches()), fig.get_layout_engine(), [ax.get_legend() for ax in axes]\n"
+        "    fig.savefig(name + '.png')\n"
+        "    assert list(fig.get_size_inches()) == size and fig.get_layout_engine() is engine and not fig.legends\n"
+        "    assert [ax.get_legend() for ax in axes] == legs and all(leg.get_visible() for leg in legs)\n"
+        "    return plt.imread(name + '.png').shape[:2]\n"
+        "json.dump({'one': draw('one', 9, True), 'each': draw('each', 9, False), 'clean': draw('clean', 1, True)}, open('got.json', 'w'))\n"
+    ))
+    got = json.loads(next(tmp_path.rglob("got.json")).read_text(encoding="utf-8"))
+    records = {n: json.loads(next(tmp_path.rglob(f"{n}.json")).read_text(encoding="utf-8")) for n in ("one", "each", "clean")}
+    for name in ("one", "each"):
+        assert {f["check"] for f in layout(name)} >= {"legend_over_data"} and records[name]["layout"] == []
+        assert got[name][0] > 1.1 * got["clean"][0] and abs(got[name][1] - got["clean"][1]) <= 2
+        assert [len(ax["series"]) for ax in records[name]["axes"]] == [9, 9]
+    assert records["one"]["legend_box"] and not records["each"].get("legend_box")
+    assert "layout_as_drawn" not in records["clean"]
+
+
+def test_labels_and_titles_of_neighbouring_panels_do_not_run_into_each_other_in_the_saved_picture(tmp_path) -> None:
+    """Three panels whose titles and x labels are each wider than their panel: a model's redraw was asked to part them, and
+    failed. FI sets each on as many lines as its panel's width needs, and a legend below stays clear of the labels."""
+    layout = _layout_records(tmp_path, (
+        "import matplotlib.pyplot as plt\n"
+        "fig, axes = plt.subplots(1, 3, figsize=(13, 4), layout='constrained')\n"
+        "label = 'Share of the coarse grains in the tank at the start of the run'\n"
+        "for i, ax in enumerate(axes):\n"
+        "    for k in range(8): ax.plot([0, 1], [k, k + 1], label=f'sieve {k if i else 9 - k}')\n"
+        "    ax.set_title(f'Settling speed in still water, tank {i}'); ax.set_xlabel(label); ax.legend()\n"
+        "fig.savefig('three.png')\n"
+        "assert all(ax.get_xlabel() == label and '\\n' not in ax.get_title() for ax in axes)\n"
+    ))
+    assert {f["check"] for f in layout("three")} >= {"label_overlap", "legend_over_data"}
+    record = json.loads((tmp_path / "records" / "three.json").read_text(encoding="utf-8"))
+    assert record["layout"] == [] and "\n" not in record["axes"][0]["xlabel"] + record["axes"][0]["title"]
+    for ax in record["axes"]:  # under the panel by the height of its tick labels and of two lines of the label at least
+        assert ax["place"][1] - ax["legend_box"]["y1"] > 0.1
+
+
+def test_a_legend_the_script_set_below_stays_clear_of_labels_set_on_more_lines(tmp_path) -> None:
+    _layout_records(tmp_path, (
+        "import matplotlib.pyplot as plt\n"
+        "fig, axes = plt.subplots(1, 2, figsize=(7, 3), layout='constrained')\n"
+        "for i, ax in enumerate(axes):\n"
+        "    ax.plot([0, 1], [i, 1], label=f'line {i}')\n"
+        "    ax.set_xlabel('A long axis label with many words that overlap the next panel')\n"
+        "    ax.legend(loc='upper center', bbox_to_anchor=(0.5, -0.23))\n"
+        "fig.savefig('below.png')\n"
+    ))
+    record = json.loads((tmp_path / "records" / "below.json").read_text(encoding="utf-8"))
+    assert record["layout_as_drawn"] and record["layout"] == []
+    boxes = [record["legend_box"]] * 2 if record.get("legend_box") else [ax["legend_box"] for ax in record["axes"]]
+    for ax, box in zip(record["axes"], boxes):
+        assert ax["place"][1] - box["y1"] > 0.25  # tick labels and at least three lines of the label between them
+
+
+def test_legends_with_titles_of_their_own_stay_two_and_a_name_without_an_ending_is_saved_again_too(tmp_path) -> None:
+    layout = _layout_records(tmp_path, (
+        "import matplotlib.pyplot as plt, json, os\n"
+        "fig, axes = plt.subplots(1, 2, figsize=(10, 4), layout='constrained')\n"
+        "for ax, title in zip(axes, ('Washed', 'Unwashed')):\n"
+        "    ax.plot([0, 1], [.5, .5], label='grains'); ax.legend(title=title, loc='center')\n"
+        "open('x', 'w').write('another file'); fig.savefig('x')\n"
+        "assert open('x').read() == 'another file' and os.path.exists('x.png')\n"
+        "fig.savefig('y', format='png'); assert open('y', 'rb').read(4)[1:] == b'PNG' and not os.path.exists('y.png')\n"
+    ))
+    assert "legend_over_data" in {f["check"] for f in layout("x")}
+    record = json.loads(next((tmp_path / "records").glob("x.json")).read_text(encoding="utf-8"))
+    assert json.loads((tmp_path / "records" / "y.json").read_text(encoding="utf-8"))["layout"] == []
+    assert record["layout"] == [] and not record.get("legend_box") and all(ax.get("legend_box") for ax in record["axes"])
+
+
+def test_a_legend_drawn_over_a_reference_line_is_measured(tmp_path) -> None:
+    """A paper's figure had its legend across two dashed levels (axhline): they were no line of the data to FI."""
+    layout = _layout_records(tmp_path, (
+        "import matplotlib.pyplot as plt\n"
+        "fig, axes = plt.subplots(1, 3, figsize=(12.6, 4), sharey=True, layout='constrained')\n"
+        "for ax in axes:\n"
+        "    ax.plot([1, 2, 3], [1, 1, 1], label='measured')\n"
+        "    for y in (1.2, 1.4, 1.6, 1.8): ax.axhline(y, linestyle='--', label=f'level {y}')\n"
+        "axes[-1].legend(); fig.savefig('covered.png')\n"
+        # a legend beside the reference line it names
+        "fig2, ax2 = plt.subplots()\n"
+        "ax2.axhline(0.1, label='level'); ax2.axvline(0.1); ax2.set_xlim(0, 1); ax2.set_ylim(0, 1)\n"
+        "ax2.legend(loc='upper right'); fig2.savefig('clean.png')\n"
+    ))
+    (found,) = layout("covered")
+    assert found["check"] == "legend_over_data" and found["line_px"] > 0 and "level 1.6" in found["legend"]
     assert layout("clean") == []
 
 
@@ -1090,6 +1245,39 @@ def test_a_log_axis_with_hardly_a_label_gets_readable_ticks(tmp_path) -> None:
     assert own == ["low", "high"]
     assert len(linear) >= 3
     assert data["limits"]
+
+
+def test_the_labels_of_a_log_axis_do_not_run_into_each_other(tmp_path) -> None:
+    """On a narrow panel matplotlib labels the ticks between the powers of ten of a log axis over each other. The axis gets
+    as many labels as fit; a wide panel with the same range is left as matplotlib draws it, and labels a script's own
+    formatter writes over each other are left and reported."""
+    pytest.importorskip("matplotlib")
+    boot_dir = write_boot(tmp_path, "latex")
+    records = tmp_path / "records"
+    records.mkdir()
+    probe = (
+        "import json, matplotlib; matplotlib.use('Agg'); import matplotlib.pyplot as plt\n"
+        "from matplotlib.ticker import FuncFormatter\n"
+        "def draw(name, width, own=False):\n"
+        "    fig, ax = plt.subplots(figsize=(width, 2)); ax.plot([20, 40, 90], [1, 2, 3]); ax.set_xscale('log')\n"
+        "    if own: ax.xaxis.set_minor_formatter(FuncFormatter(lambda v, _p: '%.4f' % v))\n"
+        "    fig.savefig(name); fig.canvas.draw(); lo, hi = ax.get_xlim()\n"
+        "    ticks = ax.xaxis.get_major_ticks() + ax.xaxis.get_minor_ticks()\n"
+        "    drawn = [t.label1 for t in ticks if lo <= t.get_loc() <= hi and t.label1.get_text()]\n"
+        "    boxes = sorted((t.get_window_extent().x0, t.get_window_extent().x1) for t in drawn)\n"
+        "    return [len(boxes), int(sum(b[0] < a[1] for a, b in zip(boxes, boxes[1:]))), bool(getattr(ax.xaxis, '_fi_ticked', 0))]\n"
+        "print(json.dumps([draw('narrow.png', 1.8), draw('wide.png', 9), draw('own.png', 1.8, True)]))"
+    )
+    env = {**os.environ, "FI_FIGURE_RECORDS": str(records),
+           "PYTHONPATH": os.pathsep.join(p for p in (str(boot_dir), os.environ.get("PYTHONPATH", "")) if p)}
+    out = subprocess.run([sys.executable, "-c", probe], env=env, cwd=tmp_path, capture_output=True, text=True, timeout=180)
+    assert out.returncode == 0, out.stderr
+    narrow, wide, own = json.loads(out.stdout.strip().splitlines()[-1])
+    assert narrow[0] >= 2 and narrow[1:] == [0, True], narrow
+    assert wide[0] >= 3 and wide[1:] == [0, False], wide
+    assert own[1] > 0 and not own[2], own
+    layout = {n: json.loads((records / f"{n}.json").read_text(encoding="utf-8"))["layout"] for n in ("narrow", "wide", "own")}
+    assert [n for n, found in layout.items() if any(f["check"] == "label_overlap" for f in found)] == ["own"], layout
 
 
 def test_marks_put_along_the_axis_are_all_recorded_and_said(tmp_path) -> None:

@@ -108,6 +108,27 @@ def test_unrounded_numbers_beside_words_get_the_figures_of_any_other_column(tmp_
         "| anchor | 1 | \u22120.002 | not run | 20261229 |", "| anchor | 2 | n/a | 6.08 | 3 |"]
 
 
+@pytest.mark.parametrize("held, cell", [
+    ("0.19674350162017046, 0.27306999054639064", "0.197, 0.273"), ("[-0.0344437037; -0.01598089930484]", "[\u22120.0344, \u22120.0160]"),
+    ("0.99012345678, 0.99023456789", "0.9901, 0.9902"), ("0.12345678912, 0.12345678912", "0.123, 0.123"),
+    ("0, 0.15635997697", "0, 0.156"), ("1.2345678901, 123456789", "1.23, 123456789"), ("0.25, 0.5", "0.25, 0.5"), ("20261229, 3", "20261229, 3"),
+    ("10.1117/1.3263702, 2.12345678", "10.1117/1.3263702, 2.12345678"), ("ran 0.19674350162017046 s, then stopped",) * 2])
+def test_a_list_of_numbers_in_one_cell_gets_the_figures_of_any_other_cell(held, cell):
+    """The two ends of an interval stood in one cell as the study's code held them, with 17 digits each."""
+    assert F._list_written(held) == cell
+
+
+def test_an_interval_the_file_keeps_as_a_list_is_a_readable_cell(tmp_path):
+    text, why = _build(tmp_path, {"sheet": "g.json", "row": ["mixer"], "caption": "The gap", "columns": [
+        {"column": "mixer", "name": "Mixer", "kind": "label"}, {"column": "ci", "name": "Interval", "kind": "label"}]},
+        files={"g.json": '[{"mixer": "paddle", "ci": [0.19674350162017046, 0.27306999054639064]}, {"mixer": "anchor", "ci": null}]'})
+    assert why == "" and text.split("\n")[4:] == ["| paddle | 0.197, 0.273 |", "| anchor | n/a |"]
+    named, why = _build(tmp_path / "named", {"sheet": "k.json", "row": ["at"], "caption": "The gap", "columns": [
+        {"column": "at", "name": "Place", "kind": "label"}, {"column": "gap", "name": "Gap", "kind": "number"}]},
+        files={"k.json": '[{"at": [0.12345678912, 5], "gap": 1}, {"at": [0.12345678913, 5], "gap": 2}]'})
+    assert why == "" and "| 0.12345678912, 5 | 1 |" in named and "| 0.12345678913, 5 | 2 |" in named, "what names a row stays whole"
+
+
 def test_the_two_ends_of_a_narrow_interval_do_not_read_the_same(tmp_path):
     text, why = _build(tmp_path, {
         "sheet": "e.csv", "row": ["mixer"], "caption": "The edges", "columns": [

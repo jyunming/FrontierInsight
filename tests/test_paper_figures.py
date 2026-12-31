@@ -177,6 +177,8 @@ def test_an_axis_label_longer_than_its_axis_is_set_on_two_lines(tmp_path: Path) 
     paper = _record(root, "long_label")["paper"]
     assert paper["labels_wrapped"] == ["observed SD / linearised SE of the fitted slope"]
     page = _pdf_text(root / "figures" / "paper" / "long_label.pdf")
+    said = [line.text for line in page.lines if "observed" in line.text or "slope" in line.text]
+    assert len(said) >= 2 and not any("observed" in t and "slope" in t for t in said)
     assert all(-0.5 <= line.box[1] and line.box[3] <= page.height + 0.5 for line in page.lines)
 
 
@@ -206,13 +208,26 @@ def test_a_legend_over_the_data_is_moved_off_it_in_the_paper_copy(tmp_path: Path
         "fig.savefig('figures/covered.png')\n"
     ))
     record = _record(root, "covered")
-    assert [f["check"] for f in record["layout"]] == ["legend_over_data"]  # the slide copy as the script drew it
+    assert [f["check"] for f in record["layout_as_drawn"]] == ["legend_over_data"] and record["layout"] == []
     paper = record["paper"]
     assert paper["legend_moved"] and paper["legend_moved"][-1]["to"] in ("best", "below the axes")
     assert paper["layout"] == []
     page = _pdf_text(root / "figures" / "paper" / "covered.pdf")
     assert {"run 0", "run 1", "run 2"} <= {line.text.strip() for line in page.lines} | set(
         " ".join(line.text for line in page.lines).split("  "))
+
+
+def test_a_legend_over_reference_lines_is_moved_off_them_in_the_paper_copy(tmp_path: Path) -> None:
+    root = _run(tmp_path, (
+        "fig, axes = plt.subplots(1, 3, figsize=(12.6, 4), sharey=True, layout='constrained')\n"
+        "for ax in axes:\n"
+        "    ax.plot([1, 2, 3], [1, 1, 1], label='measured')\n"
+        "    for y in (1.2, 1.4, 1.6, 1.8): ax.axhline(y, linestyle='--', label=f'level {y}')\n"
+        "axes[-1].legend()\n"
+        "fig.savefig('figures/levels.png')\n"
+    ))
+    paper = _record(root, "levels")["paper"]
+    assert paper["legend_moved"] and paper["layout"] == []
 
 
 def test_a_figure_legend_set_below_the_canvas_is_kept_on_the_page(tmp_path: Path) -> None:

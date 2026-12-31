@@ -384,7 +384,7 @@ def test_a_variable_named_twice_keeps_both_versions_even_when_the_first_cannot_b
 
 def test_a_scan_part_named_after_others_left_out_keeps_its_own_number():
     block = _block(fixed={"load": 1})
-    block["grid"] = {"colour_mm": [1, 2], "load": [1, 2]}
+    block["grid"] = {"colour_mm": [{"from": 1}], "load": [1, 2]}
     block["sub_studies"] = [{"name": "only_colour", "vary": ["colour_mm"]},
                             {"name": "loads", "vary": ["load"], "hold": {"unknown": 1}}]
     paths = optim.read_block(block).paths()

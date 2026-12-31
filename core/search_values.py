@@ -16,6 +16,7 @@ import json
 import string
 from typing import Any
 
+from .optimisation_plan import middle
 from .optimise_search import compared_axes
 
 FILE = "search_values.json"
@@ -104,8 +105,8 @@ def read(answer: Any, asked: dict[str, list[Any]]) -> dict[str, dict[str, str]]:
 
 def moved(design: dict[str, Any], names: list[str]) -> dict[str, Any]:
     """``design`` with a search at each value of the settings ``names`` (``search_at_each``). One that every evaluation went
-    through is taken out of ``in_each_run`` and scanned, held in ``fixed`` at the middle of its values as the scan needs of a
-    condition. Its ``method`` says so too: the code is written from it."""
+    through is taken out of ``in_each_run`` and scanned, held in ``fixed`` at the value FI holds a compared
+    setting at. Its ``method`` says so too: the code is written from it."""
     out = copy.deepcopy(design)
     block = out["protocol"]["optimisation"]
     whole = block.get("in_each_run") if isinstance(block.get("in_each_run"), dict) else {}
@@ -115,7 +116,7 @@ def moved(design: dict[str, Any], names: list[str]) -> dict[str, Any]:
         values = whole.pop(name)
         block["grid"] = {**(block.get("grid") or {}), name: values}
         block["fixed"] = {**(block.get("fixed") or {}),
-                          name: sorted(values)[len(values) // 2] if _numbers(values) else values[0]}
+                          name: middle(values) if _numbers(values) else values[0]}
         for part in block.get("sub_studies") or []:  # each part of the scan compares it too
             if isinstance(part, dict) and isinstance(part.get("vary"), list) and name not in part["vary"]:
                 part["vary"].append(name)

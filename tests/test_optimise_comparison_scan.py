@@ -17,11 +17,11 @@ from core import optimise_search as osearch
 from tests.test_optimise_runner import BLOCK, _block, _ledger, _protocol, _quest, _run
 
 
-def test_a_scan_may_compare_a_condition_the_plan_holds_fixed_and_must_say_the_value_it_is_held_at() -> None:
+def test_a_scan_may_compare_a_condition_the_plan_holds_fixed_or_one_fi_holds_itself() -> None:
     fixed, why = op.normalize({**BLOCK, "grid": {"scale": [0.5, 1.0, 2.0], "x": [-1.0, 1.0]}})
     assert fixed is not None, why
-    _, why = op.normalize({**BLOCK, "grid": {"unlisted": [1.0, 2.0]}})
-    assert why and "unlisted" in why and "optimisation.fixed" in why
+    fixed, why = op.normalize({**BLOCK, "grid": {"unlisted": [1.0, 2.0]}})
+    assert fixed is not None and fixed["fixed"]["unlisted"] == 2.0, why
     _, why = op.normalize({**BLOCK, "grid": {"scale": [1.0, "wide"]}})
     assert why and "all numbers or all names" in why
     _, why = op.normalize({**BLOCK, "grid": {"x": [99.0]}})
