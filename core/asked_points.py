@@ -23,6 +23,12 @@ FILE = Path(".fi") / "asked_points.json"
 #: What a point says before a condition of the commission's ``failure``.
 AGAINST = "the paper says in words whether this happened, and how large it was where it did: "
 
+#: What stands before the commission's scope, the last point: what it asks to be varied, compared or stated is asked for
+#: nowhere else (five of five papers never gave the reason for their grid, which their scope asked for).
+SCOPE = ("the study did what its scope asks, or the paper says in words which part it did not do, and the paper states what "
+         "the scope asks the study to state (a choice and its reason); the machine, the time allowed and the length or format "
+         "of the paper are no part of this point: ")
+
 #: The point FI adds for the figures no sentence of the draft names (:func:`unnamed_figures`).
 FIGURES = "every figure of the paper is named in its text, beside what it shows of the question"
 
@@ -43,6 +49,27 @@ def points(data: dict[str, Any]) -> list[str]:
                 verify = " ".join(str(item.get("verify") or "").split())
                 out.append(head + " ".join(str(item["condition"]).split()) + (f" (checked by: {verify})" if verify else ""))
     return out
+
+
+def scope_point(data: dict[str, Any]) -> list[str]:
+    """The commission's scope as one more point for the finished draft; ``[]`` when it has none."""
+    scope = data.get("scope")
+    return [SCOPE + " ".join(scope.split())] if isinstance(scope, str) and scope.strip() else []
+
+
+def reasons(protocol: Any) -> str:
+    """Why the plan chose what it did, in its own words (its ``simplifications`` and its precision target), one line each, for
+    the step that adds what the paper leaves out: the record of the run holds what was chosen, never why. ``"(none)"``."""
+    protocol = protocol if isinstance(protocol, dict) else {}
+    entries = protocol.get("simplifications")
+    lines = []
+    for e in entries if isinstance(entries, list) else []:
+        if isinstance(e, dict) and str(e.get("replaces") or "").strip() and str(e.get("because") or "").strip():
+            lines.append(f"- {' '.join(str(e['replaces']).split())}: {' '.join(str(e['because']).split())}")
+    precision = protocol.get("precision")
+    if isinstance(precision, dict) and str(precision.get("reason") or "").strip():
+        lines.append(f"- the precision aimed for: {' '.join(str(precision['reason']).split())}")
+    return "\n".join(lines) or "(none)"
 
 
 def numbered(items: list[str]) -> str:

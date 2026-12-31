@@ -944,6 +944,26 @@ class Records:
         cannot hold when the plan gives it no label."""
         return _rbs.plain_label(self.protocol, name, self.short(name))
 
+    def sign(self, name: str) -> str:
+        """The symbol the plan's label of a setting ends with (``Pump speed $v$ (mm/s)``: ``$v$``), when no other name of the
+        plan has it; ``""``."""
+        def of(n: str) -> str:
+            m = _SIGN.fullmatch(_BRACKET.sub("", self.label(n)).strip())
+            return m.group(1) if m else ""
+        own = of(name)
+        return own if own and all(of(n) != own for n in _named_by(self.protocol) if n != name) else ""
+
+    def named_once(self, text: str) -> str:
+        """A sentence of FI's with each setting named in full where it is first met and by its symbol after that ("at pump
+        speed $v$ = 1, below it at $v$ = 2"): the whole label beside every value made one comparison run over three lines."""
+        for name in self.varied():
+            if sign := self.sign(name):
+                words = _BRACKET.sub("", self.label(name)).strip()[:-len(sign)]
+                first, *again = re.split(rf"(?<![\w-]){re.escape(words)}(?={re.escape(sign)})", text, flags=re.I)
+                if again:
+                    text = text[:len(first) + len(words)] + again[0] + "".join(again[1:])
+        return text
+
     def in_sentence(self, name: str) -> str:
         """What the paper calls a result or a setting inside a sentence of FI's: the plan's label without its unit or remark in
         brackets (kept when another name of the plan would read the same without it), its first letter small when the plan
@@ -1035,6 +1055,7 @@ class Records:
 
 #: What a label ends with in brackets: its unit, or a remark.
 _BRACKET = re.compile(r"\s*\([^()]*\)$")
+_SIGN = re.compile(r"[^$]*[^\W\d_]{2}[^$]*\s(\$[^$]+\$)")  # words, then one symbol
 
 
 def _named_by(protocol: dict[str, Any] | None) -> set[str]:
@@ -2660,13 +2681,14 @@ def _versus(rec: Records, key: Key) -> tuple[str, list[float]]:
             return "; ".join(said_so)
 
         first, rest = present[0], present[1:]
-        head = (f"{said[first]} {name}{_closing(name)} at {count[first]} of {k} {unit}, "
+        where = which(first)  # by name while they are few, as the others are
+        head = (f"{said[first]} {name}{_closing(name)} at {f'{where} of {k} {unit}' if where.isdigit() else where}, "
                 + ", ".join(f"{said[v]} it at {which(v)}" for v in rest))
     if len(ratios) == k:
         spread = sig(min(ratios), 3) if sig(min(ratios), 3) == sig(max(ratios), 3) else f"{sig(min(ratios), 3)} to {sig(max(ratios), 3)}"
         notes.append(f"{spread} times it")
     head += f" ({'; '.join(notes)})" if notes else ""
-    return head, ([min(ratios), max(ratios)] if len(ratios) == k else [])
+    return rec.named_once(head), ([min(ratios), max(ratios)] if len(ratios) == k else [])
 
 
 def _inputs(rec: Records, key: Key) -> dict[str, Any]:

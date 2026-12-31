@@ -499,7 +499,7 @@ def trend_text(rec: _pv.Records, body: str, prose: bool = False, inside: bool = 
         text = (several
                 + (f"; the last over the first value is {_pv.sig(min(ratios), 3)} to {_pv.sig(max(ratios), 3)}" if ratios else "")
                 + (f"; not every trial gave a value at {sum(map(bool, reached))} of them" if any(reached) else ""))
-    return text + left, ratios, inputs
+    return rec.named_once(text + left), ratios, inputs
 
 
 # --- a result against another result, inside each setting ------------------------------------------------------------

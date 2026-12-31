@@ -59,6 +59,14 @@ def test_a_paper_with_no_placeholder_is_read_by_the_old_rules() -> None:
     assert mapping == {3: 1, 1: 2, 2: 3} and dropped == []
 
 
+def test_a_bracket_right_after_a_citation_is_a_citation():
+    """A real paper said "[3][6]": the second number was left as it was while the sources were numbered again, so it named the
+    next source of the list and the source meant was not listed."""
+    out, mapping, dropped = _renumber_citations("One [5] and two [2][4][1]. An index m[1][4] stays, and so does (x)[3].", 5)
+    assert out == "One [1] and two [2][3][4]. An index m[1][4] stays, and so does (x)[3]."
+    assert mapping == {5: 1, 2: 2, 4: 3, 1: 4} and dropped == []
+
+
 def test_finalize_lists_the_cited_sources_in_order_of_first_use() -> None:
     md = "# T\n\n## Intro\nBeta {{cite:2}}, alpha {{cite:1}}, a page {{cite:W1}}, none {{cite:8}}.\n"
     text, ordered, dropped = _finalize_paper_sources(md, LIT, "researcher")

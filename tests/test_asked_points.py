@@ -128,6 +128,26 @@ async def test_the_draft_stays_when_nothing_is_missing_or_a_call_fails(tmp_path,
     assert (said in str(left) and left) if said else left == []
 
 
+def test_the_scope_is_a_point_and_the_plans_reasons_are_listed():
+    assert A.scope_point({"scope": "Fins from 2 to 9 mm;\n say why these."}) == [A.SCOPE + "Fins from 2 to 9 mm; say why these."]
+    assert A.scope_point({}) == A.scope_point({"scope": " "}) == A.scope_point({"scope": ["2 mm"]}) == []
+    plan = {"simplifications": [{"id": "X1", "replaces": "every length from 2 to 9 mm", "because": "each takes\nan hour"},
+                                {"id": "X2", "replaces": "radiation"}, "a word"], "precision": {"reason": "half a kelvin is seen"}}
+    assert A.reasons(plan) == "- every length from 2 to 9 mm: each takes an hour\n- the precision aimed for: half a kelvin is seen"
+    assert A.reasons(None) == A.reasons({"simplifications": "none", "precision": 0.1}) == "(none)"
+
+
+async def test_the_reason_for_a_choice_the_scope_asks_for_is_told_from_the_plan(tmp_path):
+    missing = json.dumps([{"point": 1, "missing": []}, {"point": 2, "missing": []}, {"point": 3, "missing": ["why these lengths"]}])
+    added = json.dumps({"edits": [{"point": 3, "after": "The flat fin is warmer.", "add": "Three lengths were run because each takes an hour."}]})
+    eng, asked = _engine(tmp_path, [missing, NONE, added], {**DATA, "scope": "Fins from 2 to 9 mm; the study says why it took these lengths."})
+    eng._protocol_block = lambda state, **_kw: {"simplifications": [{"replaces": "every length from 2 to 9 mm", "because": "each takes an hour"}]}
+    text = await eng._add_what_was_asked(dict(STATE), DRAFT)
+    assert "The flat fin is warmer. Three lengths were run because each takes an hour." in text
+    assert f"3. {A.SCOPE}Fins from 2 to 9 mm; the study says why it took these lengths." in asked[0][1]
+    assert "- every length from 2 to 9 mm: each takes an hour" in asked[2][1] and "- point 3: why these lengths" in asked[2][1]
+
+
 async def test_a_study_without_a_commission_is_not_asked(tmp_path):
     eng, asked = _engine(tmp_path, [], data=None)
     assert await eng._add_what_was_asked(dict(STATE), DRAFT) == DRAFT and not asked

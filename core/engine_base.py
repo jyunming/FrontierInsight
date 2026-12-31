@@ -4028,7 +4028,9 @@ def _renumber_citations(
     citations, so left alone: brackets in inline code or math, a bracket
     followed by "(" (a link), one right after a name or another bracket (an
     index: "pixels[2,3]", "m[1][4]"), and one holding a 0 or a year-sized
-    number ("[0, 1]", "[1990–2020]").
+    number ("[0, 1]", "[1990–2020]"). A bracket right after a citation is one
+    too: "[3][6]" kept its second number while the sources were numbered
+    again, and then named another source.
 
     Returns the new text, the map from old number to new, and the labels
     that were taken out."""
@@ -4043,7 +4045,7 @@ def _renumber_citations(
                 found.append((m.start(), m.end(), labels, bad))
     else:
         for m in _CITATION_BRACKET_RE.finditer(body):
-            before = body[m.start() - 1:m.start()]
+            before = "" if found and found[-1][1] == m.start() else body[m.start() - 1:m.start()]
             if (body[m.end():m.end() + 1] == "(" or (before.isalnum() or before in "_])" and before != "")
                     or any(s <= m.start() < e for s, e in spans)):
                 continue

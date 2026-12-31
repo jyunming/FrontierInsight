@@ -2270,9 +2270,18 @@ def test_a_comparison_by_itself_is_a_sentence_that_names_what_where_and_against_
 
 def test_a_comparison_names_the_settings_that_came_out_otherwise():
     mixed = _said("{{v:flow @ speed=each, load=high | vs flow_eq_raw}}", _pumps())
-    assert "at 1 of 3 values of Pump speed $v$, below it at pump speed $v$ = 2 and 3 (at load = high; " in mixed, mixed
+    assert "consistent with the flow eq raw at pump speed $v$ = 1, below it at $v$ = 2 and 3 (at load = high; " in mixed, mixed
     one = _said("{{v:flow @ speed=2, load=high | vs flow_eq_raw}}", _pumps())
     assert one == "Flow, all runs, is below the flow eq raw at pump speed $v$ = 2, load = high (0.200 times it)."
+
+
+def test_a_sentence_names_a_setting_in_full_once_and_by_its_symbol_after_that():
+    rec = _pumps()
+    said = "It rises along pump speed $v$ from 1 at Pump speed $v$ = 1 to 2 at pump speed $v$ = 3 (at load = high)."
+    assert rec.named_once(said) == "It rises along pump speed $v$ from 1 at $v$ = 1 to 2 at $v$ = 3 (at load = high)."
+    assert rec.named_once("At pump speed $v$ = 1.") == "At pump speed $v$ = 1."
+    rec.protocol = {**rec.protocol, "labels": {**rec.protocol["labels"], "flow": "Volume $v$"}}
+    assert rec.named_once(said) == said, "a symbol two names share says neither"
 
 
 def test_a_spread_is_named_as_one_and_the_verdict_does_not_hang_on_the_place():

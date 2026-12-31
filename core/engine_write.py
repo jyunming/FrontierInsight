@@ -1572,7 +1572,7 @@ class WriteStageMixin:
             data = self._commission_data() if self._commissioned() else {}  # type: ignore[attr-defined]
         except (OSError, ValueError):
             data = {}
-        asked = _asked_points.points(data)
+        asked = _asked_points.points(data) + _asked_points.scope_point(data)
         (self.quest_root / _asked_points.FILE).unlink(missing_ok=True)  # an earlier draft's
         if not markdown.strip():
             return markdown
@@ -1628,6 +1628,7 @@ class WriteStageMixin:
                 literature_block=_format_lit_from_state(
                     state, audience=self.config.output.audience, mark_thin=True, **self._lit_kwargs(state)),
                 values_sheet=self._patch_record_block(state), supplement=supplement, tables=tables.strip()[:60000] or "(none)",
+                reasons=_asked_points.reasons(self._protocol_block(state)),
                 paper_block=markdown), node="write.add")
             answer = _asked_points.parse_additions(reply)
             if answer is None:

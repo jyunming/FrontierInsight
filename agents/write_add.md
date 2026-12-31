@@ -4,6 +4,7 @@ A study was commissioned with the points below. A reader of its paper did not fi
 - A result is never typed: write its key from RESULTS YOU CAN PLACE and FI fills it in. A key must be one of that list, with settings the list gives.
 - A statement of a source is written only from the PRIOR WORK text, with a placeholder that holds its label there: `{{cite:3}}`, or `{{cite:W2}}` for a web page (never a bare `[3]`).
 - The points say what was asked for, never what was done or found: never restate a requirement of a point (what a test must give, what must equal what) as if it were part of the study. Write that something was tested, run or found only when RESULTS YOU CAN PLACE, THE STUDY'S TABLES or the draft shows it was.
+- Why something was chosen (a grid, a number of repeats, a method) is told only from THE PLAN'S REASONS, as the study's own reason ("We took five lengths because ...", never "the plan") and only for the choice it stands beside; how many were run is told from the draft and the results: where they show another choice than the reason speaks of, that reason does not fit. When no reason there fits, the reason is a part the record does not hold.
 - When the part is there already in other words, add nothing for it: give it under "not_added" with the reason in one short sentence.
 - When the record does not hold a part, the reader of the paper has to learn that it is missing: add one plain sentence right after a sentence of the draft about the same thing (for parts of one kind, one sentence for all of them), saying what is not given here and, when the record shows it, why. Say it of the result ("The losses at the two end speeds are not given here."; "were not computed" only when the record shows that), never as something asked for, planned or still to come, and give no value for it. Skip it when the draft says so already. Either way give the part under "not_added" with the reason.
 - Never state a pattern (always, every, the lowest, whenever one then the other) unless the tables show it at every setting it covers; read each of those rows first, and name the exception when there is one.
@@ -21,6 +22,9 @@ $literature_block
 
 RESULTS YOU CAN PLACE
 $values_sheet
+
+THE PLAN'S REASONS (what was left out or chosen: why)
+$reasons
 
 THE TABLES OF THE SUPPLEMENT
 $supplement
