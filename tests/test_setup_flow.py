@@ -541,6 +541,19 @@ def test_what_is_worked_out_from_the_runs_is_counted_when_there_is_no_box_left_f
     assert _box(record, "and 2 more result groups")["entries"] == ["Group 3", "Worked out from the runs"]
 
 
+def test_no_entry_of_the_figure_is_cut_when_the_plan_has_a_short_name_for_it(tmp_path: Path) -> None:
+    """27 of 40 figures ended an entry in "...": a derived result stood with the sentence that defines it, not its title."""
+    long = "Width of the range in which the pump holds its flow, found by bisection on the recorded runs of every setting it was run at"
+    plan = {**GRID_PLAN, "labels": {**(GRID_PLAN.get("labels") or {}), "mode": "Way the two pumps are joined and switched"},
+            "grid": {**GRID_PLAN["grid"], "mode": ["one after another", "side by side", "one alone", "switched by load"]},
+            "derived": [{"id": "w", "label": long, "title": "Width of the steady range", "inputs": ["m1"]}]}
+    record = setup_flow.draw(_quest(tmp_path, plan), [])
+    assert _box(record, "Worked out from the runs")["entries"] == ["Width of the steady range"]
+    assert not [ln for b in record["boxes"] for ln in b["lines"] if ln.endswith("...")]
+    untitled = {**plan, "derived": [{"id": "w", "label": "Width of the range", "inputs": ["m1"]}]}
+    assert _box(setup_flow.draw(_quest(tmp_path / "b", untitled), []), "Worked out from the runs")["entries"] == ["Width of the range"]
+
+
 def test_the_model_is_said_in_the_plans_sentence_beside_step_cards_that_do_not_name_the_simulation(tmp_path: Path) -> None:
     """Step cards are parts with a worked example: a plan's may be two helpers, and the figure then named no simulation."""
     record = setup_flow.draw(_quest(tmp_path, QUEUE_PLAN), [])
