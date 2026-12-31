@@ -442,7 +442,7 @@ def _runs_on_fixed_inputs(oracle: dict[str, Any], protocol: dict[str, Any] | Non
     from . import oracle_check as _oracle
 
     # A check at several settings runs on its own inputs when none of them is a setting of the study.
-    return all(_is_no_setting(case, p) for case in _oracle.settings_of(oracle, p) or [oracle["case"]])
+    return all(_is_no_setting(case, p) for case in _oracle.readings_of(oracle, p) or [oracle["case"]])
 
 
 def _is_no_setting(case: dict[str, Any], p: dict[str, Any]) -> bool:

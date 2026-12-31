@@ -2017,7 +2017,7 @@ EACH value is returned as a mapping of each value to its number (`"power": {"bon
 of one number per value in the order the run was given them; every value is there (null where it does not exist, with
 the reason under `"why_missing"`). $key_rule
 A check of FI's against a known answer calls the same function on its own case, with `FI_CELL_KIND` set to `check` (never
-`FI_ORACLE`); the case is given the same lists as any cell.
+`FI_ORACLE`); the case is given the same lists as any cell, each cut to the values the case names of it.
 In FI_TRIALS each setting is followed by one record per value (its `cell` and `key` name the value too, as in
 `"key": "m=20,procedure=bh"`, with `"level"`): a number per value is in the value's own record and a number per run in the
 setting's own, each once. The analysis reports each from where it is, and never counts a number per run once per value.

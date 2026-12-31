@@ -76,7 +76,13 @@ same PR that adds, splits or renames one.
   own matching settings when its case gives a setting the study varies a list of its values or `"every"` (`several_values`;
   `values_not_run`: listed values outside the study, measured too and asked about once;
   `settings_problem`: a case FI cannot place, which `computable(oracles, protocol)` leaves out as the plan's to fix; none of
-  it for a search). Every reader that runs a check or works a number out of its case takes the settings from there
+  it for a search). A list in a case for a factor of `in_each_run` is no such setting: one run is given exactly those values
+  (`trial_runner._case_run`, the one place that says what a run on a case is given and how its numbers per value are read;
+  `listed_values`, `readings`), and a number it returns per value is judged at each of them, the farthest being the check
+  (`_one_of_settings` again); a reader that compares the check with a number takes `readings_of(oracle, protocol)`, one case
+  per value, and `measured_case` returns the case of the run and the value the number is of. A case that names an equation of
+  the plan by its id is run at the equation's example inputs (`example_inputs`, merged in by `settings_of`).
+  Every reader that runs a check or works a number out of its case takes the settings from there
   (`trial_runner.measure_oracles`, `code_layout`'s test file, `second_impl`, `improve_speed`, `reference_values`,
   `degenerate_results`); `trial_runner._one_of_settings` makes them one check, the setting farthest from the expected value,
   met only when every one was measured and met, with `settings` (`count`, `measured`, `met`, `at`, and `unread`: settings the

@@ -3177,6 +3177,17 @@ _OPENED: ContextVar[set[str] | None] = ContextVar("fi_checks_opened", default=No
 _CASE_READS: ContextVar[list[dict[str, Any]] | None] = ContextVar("fi_case_reads", default=None)
 
 
+#: While one check is measured: the names its runs gave a number per value of, whether the run was made for this check or its
+#: trials were read from those another check ran.
+_PER_VALUE: ContextVar[set[str] | None] = ContextVar("fi_per_value", default=None)
+
+
+def _note_per_value(values: dict[str, Any]) -> None:
+    seen = _PER_VALUE.get()
+    if seen is not None:
+        seen.update(n for n, v in values.items() if isinstance(v, dict))
+
+
 def unused_settings(rows: Any, case: Any, protocol: Any = None) -> tuple[list[str], list[str]]:
     """``(unread, defaults)`` of a check's case, from FI's own record of what each run asked for (:func:`read_facts`).
     ``unread``: the settings the case names that the code never asked for (not even to test with ``in``). ``defaults``: the
@@ -3455,7 +3466,7 @@ async def _case_trials(seen: set[str], *args: Any, **kw: Any) -> tuple[list[dict
     rows, why, failed, ran = await run_case_trials(*args, **kw)
     for row in rows:
         seen.update(row)
-    return _rows_with_case(rows, kw.get("cell")), why, failed, ran
+    return _rows_with_case(rows, {**(kw.get("cell") or {}), **(kw.get("at") or {})}), why, failed, ran
 
 
 async def run_case(executor: Any, python: Path | str, quest_root: Path, module: Path | str, *, cell: dict[str, Any],
@@ -3464,17 +3475,20 @@ async def run_case(executor: Any, python: Path | str, quest_root: Path, module: 
                    per_trial: bool = False,
                    in_each_run: dict[str, list[Any]] | None = None,
                    paired: bool = False, log: Any = None, kind: str = "check",
-                   per_value: Collection[str] = (), narrow: bool = True) -> tuple[dict[str, Any] | None, str]:
+                   per_value: Collection[str] = (), narrow: bool = True, at: dict[str, Any] | None = None,
+                   once: dict[bool, Any] | None = None) -> tuple[dict[str, Any] | None, str]:
     """The ENGINE calls the simulation function itself on one case (``run_trial`` at trial ``trial``, 0 unless asked,
     with the seed FI gives that trial of that cell, or ``run_cell``; :func:`oracle_entry` says which): ``(the metrics it
     returned, "")``, or ``(None, why)``. This is how an oracle is measured without asking the script for the number.
 
     With values compared inside each run (``in_each_run``), the run is given them as in the study, except that a factor the
-    case names is given only the value the case names (:func:`narrowed_to_case`), with the
+    case names is given only the value the case names, or the values it lists (:func:`narrowed_to_case`), with the
     study's seed for the case's setting (and a number the case names that the study does not compare, :func:`case_inside`);
     a number per value is then read at the value the case names, or kept as the list of the number at every value
     the case allows when it names only some of the factors compared inside each run (or none): a factor it leaves out is
-    not picked for it (:func:`core.in_run.for_case`).
+    not picked for it (:func:`core.in_run.for_case`). ``at``: of the values the case lists, the one the numbers per value
+    are read at (:func:`readings`); the run is the same whichever it is, and ``once`` keeps it between the calls that read
+    the same run at another of them.
 
     ``paired``: the study runs trial ``t`` of every setting on one seed (common random numbers), so the case's trial
     gets that seed too (:func:`trial_seed` with ``key=""``), the one the reported trial had."""
@@ -3483,31 +3497,32 @@ async def run_case(executor: Any, python: Path | str, quest_root: Path, module: 
         return await _run_case(executor, python, quest_root, module, cell=dict(cell), timeout_s=timeout_s, env=env,
                                thresholds=thresholds, trial=trial, oracle=oracle, per_trial=per_trial,
                                seed_key="" if paired else None, log=log, kind=kind)
-    inside = case_inside(inside, cell)
-    setting = {k: v for k, v in cell.items() if k not in inside}
-    named = {k: v for k, v in cell.items() if k in inside}
-    whole = inside
-    inside = narrowed_to_case(inside, named) if narrow else inside   # the case's value, not a list to pick it from
-    levels = _in_run.level_cells(inside)
-    if named and not _in_run.levels_named(named, levels):
-        shown = ", ".join(f"{k}={_fmt(v)}" for k, v in named.items())
+    run = _case_run(inside, cell, narrow=narrow, at=at)
+    if not run.given_all:
+        shown = ", ".join(f"{k}={_fmt(v)}" for k, v in cell.items() if k in inside)
         return None, (f"the case sets {shown}; each run compares {', '.join(inside)} inside it, and no value each run is "
-                      f"given has that ({', '.join(_in_run.level_key(lv) for lv in levels[:6])})")
-    got, why = await _run_case(executor, python, quest_root, module, cell={**setting, **inside}, timeout_s=timeout_s,
-                               env=env, thresholds=thresholds, trial=trial, oracle=oracle, per_trial=per_trial,
-                               levels=levels, seed_key="" if paired else cell_key(setting), log=log, kind=kind)
+                      f"given has that ({', '.join(_in_run.level_key(lv) for lv in run.levels[:6])})")
+    if once is not None and narrow in once:
+        got, why = once[narrow]
+    else:
+        got, why = await _run_case(executor, python, quest_root, module, cell={**run.setting, **run.inside}, timeout_s=timeout_s,
+                                   env=env, thresholds=thresholds, trial=trial, oracle=oracle, per_trial=per_trial,
+                                   levels=run.levels, seed_key="" if paired else cell_key(run.setting), log=log, kind=kind)
+        if once is not None:
+            once[narrow] = (got, why)
     if got is None:
-        if narrow and inside != whole and _levels_unreadable(why):
+        if narrow and run.narrowed and _levels_unreadable(why):
             # the code names the values itself rather than reading the list it is given: ask it as the study does
             return await run_case(executor, python, quest_root, module, cell=cell, timeout_s=timeout_s, env=env,
                                   thresholds=thresholds, trial=trial, oracle=oracle, per_trial=per_trial,
                                   in_each_run=in_each_run, paired=paired, log=log, kind=kind, per_value=per_value,
-                                  narrow=False)
+                                  narrow=False, at=at, once=once)
         return None, why
-    wrong = _in_run.unplaced(got, levels, named, per_value)
+    _note_per_value(got)
+    wrong = _in_run.unplaced(got, run.levels, run.more_given, per_value)
     if wrong:
         return None, wrong
-    return _in_run.for_case(got, levels, named), why
+    return _in_run.for_case(got, run.read, run.picked), why
 
 
 async def _run_case(executor: Any, python: Path | str, quest_root: Path, module: Path | str, *, cell: dict[str, Any],
@@ -3545,32 +3560,90 @@ def _levels_unreadable(why: Any) -> bool:
     return str(why).startswith(f"{_in_run.LevelsRefused.__name__}:")
 
 
+def _wanted(given: Any) -> list[Any]:
+    """The values a case names of one factor: those of a list, or the one value."""
+    return list(given) if isinstance(given, (list, tuple)) else [given]
+
+
 def narrowed_to_case(inside, named):
     """What a run on a check's case is given to compare inside it: ``inside`` (factor -> its values) with each factor the
-    case names cut down to the value the case names (the run's own spelling of it), the factors it leaves out whole. A run
+    case names cut down to the value the case names, or to the values it lists (the run's own spelling and order of them),
+    the factors it leaves out whole. A run
     that is given only the value the case names cannot return a number that belongs to another, so FI does not ask the
-    simulation to pick the value out of a list. A value the run is not given is left as it is (the case is refused
-    later, :func:`core.in_run.levels_named`). A case that names none of the factors changes nothing."""
+    simulation to pick the value out of a list. A value the run is not given leaves the factor as it is (the case is refused
+    later, :func:`_case_run`). A case that names none of the factors changes nothing."""
     out = {k: list(v) for k, v in (inside or {}).items()}
-    for name, wanted in (named or {}).items():
-        same = [x for x in out.get(name, []) if _in_run._same_level_value(wanted, x)]
-        if same:
-            out[name] = same[:1]
+    for name, given in (named or {}).items():
+        same = [next((x for x in out.get(name, []) if _in_run._same_level_value(w, x)), None) for w in _wanted(given)]
+        if same and None not in same:
+            out[name] = [x for x in out[name] if any(x is s for s in same)]
     return out
 
 
 def case_inside(inside: dict[str, list[Any]], cell: dict[str, Any]) -> dict[str, list[Any]]:
-    """The values a run on a check's case compares inside it: the study's, with each number the case names that the
-    study does not compare added at the end. A factor whose values are numbers can be run at any number, so a check of a
-    limiting case (a value near zero, say) runs on the simulation itself; a choice the study does not have is not added
-    (the simulation has no such alternative), so it is refused as before."""
+    """The values a run on a check's case compares inside it: the study's, with each number the case names (alone or in a
+    list) that the study does not compare added at the end. A factor whose values are numbers can be run at any number, so a
+    check of a limiting case (a value near zero, say) runs on the simulation itself; a choice the study does not have is not
+    added (the simulation has no such alternative), so it is refused as before."""
     out = {k: list(v) for k, v in inside.items()}
-    for k, v in cell.items():
-        values = out.get(k)
-        if (values and _in_run._number(v) and all(_in_run._number(x) for x in values)
-                and not any(_in_run._same_level_value(v, x) for x in values)):
-            out[k] = [*values, v]
+    for k, given in cell.items():
+        for v in _wanted(given) if out.get(k) else []:
+            if (_in_run._number(v) and all(_in_run._number(x) for x in out[k])
+                    and not any(_in_run._same_level_value(v, x) for x in out[k])):
+                out[k].append(v)
     return out
+
+
+def listed_values(in_each_run: Any, case: Any) -> dict[str, list[Any]]:
+    """The factors compared inside each run for which a check's case gives a list of values: ``{factor: those values}``, as the
+    run is given them. Exactly these are compared in the check's run. ``{}`` when the case lists none, or lists one the run
+    cannot be given (the case is then refused where it is run)."""
+    inside = {str(k): list(v) for k, v in (in_each_run or {}).items()}
+    listed = {k: v for k, v in (case or {}).items() if k in inside and isinstance(v, (list, tuple))}
+    run = _case_run(inside, listed) if listed else None
+    return {k: run.inside[k] for k in listed} if run is not None and run.given_all else {}
+
+
+def readings(in_each_run: Any, case: Any, measure: Any) -> list[dict[str, Any]]:
+    """The values a check with this case and ``measure`` is read at: every combination of the values its case lists for what
+    each run compares (:func:`listed_values`). They are one run, and the check holds only when it holds at each of them.
+    ``[{}]`` when the case lists none, and when the measure takes a number per value as a whole (``max(share)``, ``sum(share)``):
+    that is one number of the run."""
+    listed = listed_values(in_each_run, case)
+    return list(_in_run.level_cells(listed)) if listed and not _forms.takes_whole_lists(measure) else [{}]
+
+
+@dataclass(frozen=True)
+class _CaseRun:
+    """A run on a check's case, with values compared inside it (:func:`_case_run`)."""
+
+    setting: dict[str, Any]        # the settings of the case that no run compares inside it (what its seed is of)
+    inside: dict[str, list[Any]]   # what the run is given to compare
+    levels: Any                    # the same, every combination
+    read: Any                      # of those, the ones the case names
+    picked: dict[str, Any]         # the one value a number per value is read at, for each factor that has one
+    more_given: dict[str, Any]     # the case's value of each factor the run is given more values of than the case names
+    narrowed: bool                 # the run is given fewer values than the study compares
+    given_all: bool                # every value the case names can be given
+
+
+def _case_run(in_each_run: dict[str, list[Any]], cell: dict[str, Any], *, narrow: bool = True,
+              at: dict[str, Any] | None = None) -> _CaseRun:
+    """What a run on a check's case is given and how its numbers per value are read. A factor the case names is given only the
+    value or the values it names (``narrow`` off: every value, for a code that names the values itself). A number per value is
+    read at the case's value; where the case lists several, at the one ``at`` picks, or, without it, at all of them."""
+    whole = case_inside(in_each_run, cell)
+    named = {k: v for k, v in cell.items() if k in whole}
+    given_all = all(_wanted(v) and all(any(_in_run._same_level_value(w, x) for x in whole[k]) for w in _wanted(v))
+                    for k, v in named.items())
+    cut = narrowed_to_case(whole, named)
+    inside = cut if narrow else whole
+    picked = {k: (at or {}).get(k, cut[k][0]) for k in named if given_all and (len(cut[k]) == 1 or k in (at or {}))}
+    return _CaseRun(
+        setting={k: v for k, v in cell.items() if k not in whole}, inside=inside, levels=_in_run.level_cells(inside),
+        read=_in_run.level_cells(cut), picked=picked,
+        more_given={k: picked.get(k, cut[k][0]) for k in named if inside[k] != cut[k]},
+        narrowed=inside != whole, given_all=given_all)
 
 
 async def run_case_trials(executor: Any, python: Path | str, quest_root: Path, module: Path | str, *,
@@ -3579,7 +3652,7 @@ async def run_case_trials(executor: Any, python: Path | str, quest_root: Path, m
                           budget_s: float | None = None, paired: bool = False,
                           store: dict[str, dict[str, dict[str, Any]]] | None = None,
                           per_value: Collection[str] = (), narrow: bool = True, parts: int = 1, up_to: int | None = None,
-                          ) -> tuple[list[dict[str, Any]], str, list[str], int]:
+                          at: dict[str, Any] | None = None) -> tuple[list[dict[str, Any]], str, list[str], int]:
     """The trials ``trials`` of ``run_trial`` on one case, in ONE process (or up to ``parts`` processes side by side, at
     least two trials to each, each given every k-th trial: a trial's numbers come from its own seed, so they are the same
     in any process), each with the
@@ -3587,8 +3660,9 @@ async def run_case_trials(executor: Any, python: Path | str, quest_root: Path, m
     that setting (trial 0 gets the seed :func:`run_case` gives it; ``paired``: the seed the paired study gives trial
     ``t`` of every setting, ``key=""``): ``(the values of each trial that finished, in order; why the first trial gave
     none ("" when it did); why each later trial failed; how many trials were started)``. ``budget_s``: no trial is
-    started that would not end within it (:func:`_run_batch`). With values compared inside each run (``in_each_run``)
-    each trial's values are read as :func:`run_case` reads them.
+    started that would not end within it (:func:`_run_batch`); with 0 none is started, and only those in ``store`` are read.
+    With values compared inside each run (``in_each_run``) each trial's values are read as :func:`run_case` reads them
+    (``at``: at which of the values the case lists).
 
     ``up_to``: the processes that run ``trials`` go on with the trials after them, up to this number, while their trials
     have taken less time than loading the simulation did, and those are given back too. Without it a check of trials that
@@ -3606,21 +3680,13 @@ async def run_case_trials(executor: Any, python: Path | str, quest_root: Path, m
     side can stop at different places; a trial started past the first gap stays in ``store``, and is read from it when it
     is asked for."""
     inside = {str(k): list(v) for k, v in (in_each_run or {}).items()}
-    levels: list[dict[str, Any]] | None = None
-    narrowed = False
-    named: dict[str, Any] = {}
+    run = _case_run(inside, cell, narrow=narrow, at=at) if inside else None
+    levels = run.levels if run is not None else None
     given, key = dict(cell), cell_key(cell)
-    if inside:
-        inside = case_inside(inside, cell)
-        setting = {k: v for k, v in cell.items() if k not in inside}
-        named = {k: v for k, v in cell.items() if k in inside}
-        whole = inside
-        inside = narrowed_to_case(inside, named) if narrow else inside   # the case's value, not a list to pick it from
-        levels = _in_run.level_cells(inside)
-        narrowed = inside != whole
-        if named and not _in_run.levels_named(named, levels):
+    if run is not None:
+        if not run.given_all:
             return [], "the case names a value each run compares that the run is not given", [], 0
-        given, key = {**setting, **inside}, cell_key(setting)
+        given, key = {**run.setting, **run.inside}, cell_key(run.setting)
     if paired:
         key = ""
     base = int((env or {}).get("FI_REPLICATE_SEED") or 0)
@@ -3634,7 +3700,8 @@ async def run_case_trials(executor: Any, python: Path | str, quest_root: Path, m
                            sort_keys=True, default=str) if store is not None else ""
     stored = dict(store.get(store_key) or {}) if store is not None else {}
     todo = [p for p in plan if str(p["trial"]) not in stored]
-    wanted = sum(1 for p in todo if p["trial"] in asked)  # the first of ``todo``; the rest are the trials after them
+    # (the first of ``todo``; the rest are the trials after them)
+    wanted = sum(1 for p in todo if p["trial"] in asked) if budget_s is None or budget_s > 0 else 0
     result: Any = None
     if wanted:
         # At least two trials to a process: a process costs its start (and its copy of code/). Each process starts its
@@ -3671,21 +3738,22 @@ async def run_case_trials(executor: Any, python: Path | str, quest_root: Path, m
         started += 1
         if row.get("status") == "ok":
             got = dict(row.get("values") or {})
-            wrong = _in_run.unplaced(got, levels, named, per_value) if levels else ""
+            _note_per_value(got)
+            wrong = _in_run.unplaced(got, levels, run.more_given, per_value) if run is not None else ""
             if wrong:
                 return [], wrong, [], started  # no trial is read at a value it may not be of
-            values.append(_in_run.for_case(got, levels, named) if levels else got)
+            values.append(_in_run.for_case(got, run.read, run.picked) if run is not None else got)
             continue
         if p["trial"] == plan[0]["trial"]:
             # The first trial of a check is the one a single-trial check judges: said as before. One that fails first in a
             # later batch is a failed trial like any other, with the trials after it kept.
             why = str(row.get("reason") or "run_trial() failed")
-            if narrow and narrowed and _levels_unreadable(why):
+            if run is not None and narrow and run.narrowed and _levels_unreadable(why):
                 # the code names the values itself rather than reading the list it is given: ask it as the study does
                 return await run_case_trials(executor, python, quest_root, module, cell=cell, trials=trials,
                                              timeout_s=timeout_s, env=env, thresholds=thresholds, in_each_run=in_each_run,
                                              budget_s=budget_s, paired=paired, store=store, per_value=per_value, narrow=False,
-                                             parts=parts, up_to=up_to)
+                                             parts=parts, up_to=up_to, at=at)
             if p["trial"] == 0:
                 return [], why, [], started
         failed.append(str(row.get("reason") or "run_trial() failed"))
@@ -3887,7 +3955,7 @@ async def _measure_mean(executor: Any, python: Path | str, quest_root: Path, mod
                         in_each_run: dict[str, list[Any]] | None, means: Collection[str], paired: bool,
                         most_trials: int, store: dict[str, Any] | None = None, proportions: Collection[str] = (),
                         repeated: bool | None = None, per_value: Collection[str] = (), parts: int = 1,
-                        ) -> tuple[dict[str, Any] | None, str, bool] | None:
+                        at: dict[str, Any] | None = None) -> tuple[dict[str, Any] | None, str, bool] | None:
     """An oracle whose number is a mean over trials (:func:`core.mc_error.reads_a_mean`), decided on trials of
     ``run_trial`` (core/mc_error.py): a first batch, then more trials, sized from their spread, until three standard
     errors put the mean inside or outside the tolerance, ``budget_s`` is spent or ``most_trials`` are run (then it is not
@@ -3897,7 +3965,7 @@ async def _measure_mean(executor: Any, python: Path | str, quest_root: Path, mod
     ``(check or None, problem or "", whether the case could not be run at all)``, or ``None`` when its measure is not a
     number per trial of the names ``run_trial`` returns (then it is measured as any other check, which says what is
     wrong). A number that is the same in every trial of a first batch of at least ``MIN_TRIALS`` is judged at once on
-    trial 0's number."""
+    trial 0's number. ``at``: at which of the values the case lists its numbers per value are read (:func:`readings`)."""
     name = str(oracle["name"]).strip()
     expected, limit, _mode = _oracle.limit_of(oracle)
     most = max(1, int(most_trials))
@@ -3907,11 +3975,12 @@ async def _measure_mean(executor: Any, python: Path | str, quest_root: Path, mod
     rows, why, failed, ran = await _case_trials(seen, 
         executor, python, quest_root, module, cell=case, trials=list(range(min(_mc.PILOT_TRIALS, most))),
         timeout_s=timeout_s, env=env, thresholds=thresholds, in_each_run=in_each_run,
-        budget_s=budget_s, paired=paired, store=store, per_value=per_value, parts=parts,
+        budget_s=budget_s, paired=paired, store=store, per_value=per_value, parts=parts, at=at,
         up_to=most if _oracle._num(oracle.get("tolerance")) else None)
     if not rows:
         return None, why, True
-    if _reads_only_case(measure, case, seen):
+    bound = {**case, **(at or {})}
+    if _reads_only_case(measure, bound, seen):
         return None  # measured as one run, which says it takes nothing from the simulation
     used = _mc.measure_names(measure, _mc.returned_names(rows))
     if not used or not all(any(_scalar(r.get(n)) for r in rows) for n in used):
@@ -3930,7 +3999,7 @@ async def _measure_mean(executor: Any, python: Path | str, quest_root: Path, mod
             executor, python, quest_root, module, cell=case,
             trials=list(range(ran, ran + min((_mc.GROWTH - 1) * len(rows), most - len(rows)))),
             timeout_s=max(1, int(math.ceil(left)) + 1), env=env, thresholds=thresholds, in_each_run=in_each_run,
-            budget_s=left, paired=paired, store=store, per_value=per_value, parts=parts, up_to=ran + most - len(rows))
+            budget_s=left, paired=paired, store=store, per_value=per_value, parts=parts, at=at, up_to=ran + most - len(rows))
         rows, failed, ran = rows + more, failed + more_failed, ran + more_ran
         if not more:
             break
@@ -3948,7 +4017,7 @@ async def _measure_mean(executor: Any, python: Path | str, quest_root: Path, mod
             and not (stat.get("unmoved") and expected is not None and _mc.mean_verdict(stat, expected, limit) is None)):
         # The check's own number did not move: judged at once on trial 0's number, as a deterministic check is (the first
         # trial with a value, when trial 0 has none).
-        check, problem = _check_from(name, measure, first, case)
+        check, problem = _check_from(name, measure, first, bound)
         bad = _mc.unusable(rows, measure, stat["on"])
         lost = [*failed, *bad]
         verdict, why_failed = _mc.failed_share_verdict(len(lost), ran, None)
@@ -3974,7 +4043,7 @@ async def _measure_mean(executor: Any, python: Path | str, quest_root: Path, mod
                 fresh, _why, more_failed, more_ran = await _case_trials(seen, 
                     executor, python, quest_root, module, cell=case, trials=list(range(ran, ran + n)),
                     timeout_s=max(1, int(math.ceil(left)) + 1), env=env, thresholds=thresholds,
-                    in_each_run=in_each_run, budget_s=left, paired=paired, store=store, per_value=per_value, parts=parts,
+                    in_each_run=in_each_run, budget_s=left, paired=paired, store=store, per_value=per_value, parts=parts, at=at,
                     up_to=ran + most - len(rows))
                 failed, ran = failed + more_failed, ran + more_ran
             alone = _mc.statistic(fresh, measure, means, expected, limit, proportions, repeated=repeated) if fresh else None
@@ -4001,7 +4070,7 @@ async def _measure_mean(executor: Any, python: Path | str, quest_root: Path, mod
         more, _why, more_failed, more_ran = await _case_trials(seen, 
             executor, python, quest_root, module, cell=case, trials=list(range(ran, ran + extra)),
             timeout_s=max(1, int(math.ceil(left)) + 1), env=env, thresholds=thresholds, in_each_run=in_each_run,
-            budget_s=left, paired=paired, store=store, per_value=per_value, parts=parts, up_to=ran + most - len(rows))
+            budget_s=left, paired=paired, store=store, per_value=per_value, parts=parts, at=at, up_to=ran + most - len(rows))
         rows, failed, ran = rows + more, failed + more_failed, ran + more_ran
         if not more:
             why_open = "time"
@@ -4042,7 +4111,7 @@ async def _measure_every(executor: Any, python: Path | str, quest_root: Path, mo
                          budget_s: float, env: dict[str, str] | None, thresholds: dict[str, Any] | None,
                          in_each_run: dict[str, list[Any]] | None, paired: bool,
                          most_trials: int, store: dict[str, Any] | None = None, per_value: Collection[str] = (),
-                         parts: int = 1) -> tuple[dict[str, Any] | None, str, bool] | None:
+                         parts: int = 1, at: dict[str, Any] | None = None) -> tuple[dict[str, Any] | None, str, bool] | None:
     """A rule every trial keeps (core/mc_error.py), judged on a first batch of ``run_trial`` trials (trial 0 among them,
     with the seed :func:`run_case` gives it, so it is never weaker than trial 0 alone): the trial furthest from the
     expected value decides. Same return as :func:`_measure_mean`. Trials that all give the same number are judged as
@@ -4059,10 +4128,11 @@ async def _measure_every(executor: Any, python: Path | str, quest_root: Path, mo
     rows, why, failed, ran = await _case_trials(seen, 
         executor, python, quest_root, module, cell=case, trials=list(range(pilot)),
         timeout_s=timeout_s, env=env, thresholds=thresholds, in_each_run=in_each_run,
-        budget_s=budget_s, paired=paired, store=store, per_value=per_value, parts=parts)
+        budget_s=budget_s, paired=paired, store=store, per_value=per_value, parts=parts, at=at)
     if not rows:
         return None, why, True
-    if _reads_only_case(measure, case, seen):
+    bound = {**case, **(at or {})}
+    if _reads_only_case(measure, bound, seen):
         return None  # measured as one run, which says it takes nothing from the simulation
     used = _mc.measure_names(measure, _mc.returned_names(rows))
     if not used or not all(any(_scalar(r.get(n)) for r in rows) for n in used):
@@ -4070,7 +4140,7 @@ async def _measure_every(executor: Any, python: Path | str, quest_root: Path, mo
     if expected is None or limit is None or len(_mc.unusable(rows, measure)) == len(rows):
         # nothing to judge by, or numbers in every trial and none the check can use: said on one trial, as before
         one = next((r for r, v in zip(rows, _mc.per_trial_values(rows, measure)) if v is not None), rows[0])
-        return (*_check_from(name, measure, one, case), False)
+        return (*_check_from(name, measure, one, bound), False)
 
     def judge() -> tuple[dict[str, Any] | None, str, str | None, str, list[float | None], bool]:
         values = _mc.per_trial_values(rows, measure)
@@ -4078,8 +4148,8 @@ async def _measure_every(executor: Any, python: Path | str, quest_root: Path, mo
         if not finite:  # no trial has a value (yet)
             return None, "", None, "", values, False
         varies = any(abs(v - finite[0]) > 1e-15 + 1e-12 * abs(finite[0]) for v in finite[1:])
-        at = _mc.worst(values, float(expected)) if varies else next(i for i, v in enumerate(values) if v is not None)
-        got, said = _check_from(name, measure, rows[at], case)  # type: ignore[index]
+        worst = _mc.worst(values, float(expected)) if varies else next(i for i, v in enumerate(values) if v is not None)
+        got, said = _check_from(name, measure, rows[worst], bound)  # type: ignore[index]
         if got is None or got.get("value") is None:
             return got, said, None, "", values, varies
         verdict = "pass" if abs(float(got["value"]) - float(expected)) <= float(limit) else "fail"
@@ -4093,11 +4163,12 @@ async def _measure_every(executor: Any, python: Path | str, quest_root: Path, mo
         # it, so the checks after this one keep the time they had.
         left = min(budget_s * _mc.PILOT_SHARE, budget_s - (time.monotonic() - started))
         more: list[dict[str, Any]] = []
-        if left >= 0.5:
+        if left >= 0.5 or at:  # (the trials run to read another of the case's values are read whatever the time)
+            left = left if left >= 0.5 else 0.0
             more, _why, more_failed, more_ran = await _case_trials(seen, 
                 executor, python, quest_root, module, cell=case, trials=list(range(ran, most)),
                 timeout_s=max(1, int(math.ceil(left)) + 1), env=env, thresholds=thresholds, in_each_run=in_each_run,
-                budget_s=left, paired=paired, store=store, per_value=per_value, parts=parts)
+                budget_s=left, paired=paired, store=store, per_value=per_value, parts=parts, at=at)
             rows, failed, ran = rows + more, failed + more_failed, ran + more_ran
         check, problem, verdict, why_failed, values, varies = judge()
         if check is not None and ran < most:
@@ -4312,7 +4383,9 @@ def _one_of_settings(oracle: dict[str, Any], names: list[str],
     measured = told([j.get("value") is not None for j in judged])
     check["settings"] = {
         "count": len(runs), "measured": measured, "met": told([j.get("passed_by_engine") is True for j in judged]),
-        "at": {k: runs[at][0][k] for k in names}, **({"unread": never} if never else {})}
+        # (with the value inside the run it is of, when the check was read at several there)
+        "at": {**{k: runs[at][0][k] for k in names}, **((given[at] or {}).get("settings") or {}).get("at", {})},
+        **({"unread": never} if never else {})}
     if open_on_time and ranked[at][0] < 4:
         check["mc"] = _mc.record({}, read_as="settings", verdict="undecided", why="time", failed=0, started=0,
                                  settings=len(runs), measured=measured)
@@ -4368,7 +4441,8 @@ async def _measure_oracles(executor: Any, python: Path | str, quest_root: Path, 
     share of the time, and a case's calls are told the names, they have when all the checks run (the processes the others
     leave free may give an open check more trials in that time).
 
-    A check whose case gives settings several values (:func:`core.oracle_check.settings_of`, read with ``protocol``) is
+    A check whose case lists values of what each run compares is one run on exactly those, read at each of them
+    (:func:`readings`). A check whose case gives settings several values (:func:`core.oracle_check.settings_of`, read with ``protocol``) is
     measured at each of its settings and gives one check: the setting farthest from the expected value
     (:func:`_one_of_settings`). Its settings share the time the check has: on trials each has an equal part of the check's
     part; called once each, they have ``timeout_s`` of time in which any of them runs (side by side where ``at_once``
@@ -4468,12 +4542,38 @@ async def _measure_oracles(executor: Any, python: Path | str, quest_root: Path, 
                 got_problems[:] = [f"{p} ({_oracle.unread_words(unread)})" for p in got_problems]
 
     async def measure_inner(index: int, oracle: dict[str, Any], whole: bool) -> None:
-        out: tuple[list[dict[str, Any]], list[str], list[bool]] = ([], [], [False])
-        results[index] = out
+        """:func:`measure_at` at each of the values the check's case lists for what each run compares (:func:`readings`;
+        almost every check has one reading). They are one run, read at each value, and make one check, the value farthest from
+        the expected one (:func:`_one_of_settings`); the first reading has the check's time, the next what is left of it. A
+        check that reads only numbers the run gives once is read once."""
         own = _oracle.case_of(oracle)
         if own is None:
+            results[index] = ([], [], [False])
             return
         case, measure = own
+        values = readings(in_each_run, case, measure)
+        names = [str(measure), *_forms.names(measure, across=True)]
+        once: dict[bool, Any] = {}
+        began_at = time.monotonic()
+        read: list[tuple[dict[str, Any], tuple[list[dict[str, Any]], list[str], list[bool]]]] = []
+        seen: set[str] = set()
+        token = _PER_VALUE.set(seen)
+        try:
+            for at in values:
+                await measure_at(index, oracle, whole, at, once, time.monotonic() - began_at if read else None)
+                read.append((at, results[index]))
+                if not results[index][0] or not seen.intersection(names):
+                    return  # it could not be run or read there, or is one number of the run: the same at every value
+        finally:
+            _PER_VALUE.reset(token)
+        if len(values) > 1:
+            results[index] = _one_of_settings(oracle, list(values[0]), [({**case, **at}, *got) for at, got in read])
+
+    async def measure_at(index: int, oracle: dict[str, Any], whole: bool, at: dict[str, Any], once: dict[bool, Any],
+                         used_s: float | None) -> None:
+        out: tuple[list[dict[str, Any]], list[str], list[bool]] = ([], [], [False])
+        results[index] = out
+        case, measure = _oracle.case_of(oracle)  # type: ignore[misc]
         name = str(oracle["name"]).strip()
         how = on_trials(oracle)
         told = dict(cenv) if whole else {**cenv, _oracle.CHECK_READS_ENV: json.dumps(reads[_case_key(case)])}
@@ -4486,10 +4586,12 @@ async def _measure_oracles(executor: Any, python: Path | str, quest_root: Path, 
             # trials, so a share that grew with the time saved side by side (what is left over the checks still to
             # start) gave the last check to start nearly all of the limit, and a real study's checks took longer side by
             # side than one at a time. The time saved is the cases' overlap.
-            share = max(1.0, min(timeout_s / max(total, 1) / settings_n[of_check[index]], timeout_s - (time.monotonic() - began)))
+            # (``used_s``: what the check's earlier readings of the same run took of its part)
+            part, left_s = timeout_s / max(total, 1) / settings_n[of_check[index]], timeout_s - (time.monotonic() - began)
+            share = max(1.0, min(part, left_s)) if used_s is None else max(0.0, min(part - used_s, left_s))
             kw = dict(oracle=oracle, case=case, measure=measure, timeout_s=timeout_s, budget_s=share, env=told,
                       thresholds=thresholds, in_each_run=in_each_run, paired=paired, most_trials=most,
-                      store=store, per_value=per_value, parts=parts)
+                      store=store, per_value=per_value, parts=parts, at=at)
             got = (await _measure_mean(executor, python, quest_root, module, means=means, proportions=proportions,
                                        repeated=repeated, **kw)
                    if how == "mean"
@@ -4513,7 +4615,7 @@ async def _measure_oracles(executor: Any, python: Path | str, quest_root: Path, 
         clock = clocks.setdefault(of_check[index], [0.0, 0, 0.0]) if settings_n[of_check[index]] > 1 else [0.0, 0, 0.0]
         now = time.monotonic()
         left = timeout_s - clock[0] - (now - clock[2] if clock[1] else 0.0)
-        if left < timeout_s and left <= 1:
+        if left < timeout_s and left <= 1 and not once:
             values, why = None, TimeLimit("this check ran out of time before this setting")
         else:
             if not clock[1]:
@@ -4522,7 +4624,7 @@ async def _measure_oracles(executor: Any, python: Path | str, quest_root: Path, 
             try:
                 values, why = await run_case(executor, python, quest_root, module, cell=case, timeout_s=max(1, int(left)),
                                              env=told, thresholds=thresholds, oracle=oracle, in_each_run=in_each_run,
-                                             paired=paired, log=log, per_value=per_value)
+                                             paired=paired, log=log, per_value=per_value, at=at, once=once)
             finally:
                 clock[1] -= 1
                 if not clock[1]:
@@ -4534,7 +4636,7 @@ async def _measure_oracles(executor: Any, python: Path | str, quest_root: Path, 
                 unrun[name] = why
             out[2][0] = out[2][0] or isinstance(why, TimeLimit)
             return
-        check, problem = _check_from(name, measure, values, case)
+        check, problem = _check_from(name, measure, values, {**case, **at})
         if check is not None:
             out[0].append(check)
         if problem:

@@ -67,7 +67,7 @@ def test_one_wrong_setting_among_right_ones_is_not_met(tmp_path: Path, at_once: 
     assert judged[0]["settings"] == {"count": 6, "measured": 6, "met": 5, "at": {"mixer": "drum", "load": 5}}
     said = oracle_check.problems([check], {"checks": got, "engine_measured": True}, 0)
     assert "the farthest of 6 settings, at mixer=drum, load=5" in said[0]
-    assert oracle_check.measured_case(check, judged[0]) == {"mixer": "drum", "load": 5}
+    assert oracle_check.measured_case(check, judged[0], PROTOCOL) == ({"mixer": "drum", "load": 5}, {})
 
 
 def test_every_setting_right_is_met_and_the_record_says_how_many(tmp_path: Path) -> None:

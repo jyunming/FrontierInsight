@@ -883,7 +883,7 @@ class ImproveStageMixin:
                 continue  # FI runs a case itself only under the trial contract, for a check it measured
             if (j.get("mc") or {}).get("read_as") == "mean":
                 continue  # already decided on many trials, with their Monte Carlo error: more seeds would add nothing
-            case, measure = _oracle.measured_case(cases.get(name) or oracle, j), own[1]
+            (case, in_run_at), measure = _oracle.measured_case(cases.get(name) or oracle, j, protocol), own[1]
             # Per check: which function FI calls depends on the check (a one-trial check, or a number of the setting).
             try:
                 random_trials = _trial_runner.oracle_entry_for(seed_path, oracle) == "run_trial" and (
@@ -896,7 +896,7 @@ class ImproveStageMixin:
                     values, _why = await _trial_runner.run_case(
                         self.executor, py, self.quest_root, rel, cell=cell, timeout_s=timeout, env=case_env,
                         thresholds=thresholds, trial=trial_no, oracle=oracle, in_each_run=_in_run.of_study(protocol),
-                        paired=_mc_error.paired(protocol, self.quest_root), log=self._log)
+                        paired=_mc_error.paired(protocol, self.quest_root), log=self._log, at=in_run_at)
                 except Exception as e:  # noqa: BLE001 -- a look that could not be had never stops a quest
                     self._log.warning("[oracle] an extra run of %r's case could not be made: %r", name, e)
                     return None
