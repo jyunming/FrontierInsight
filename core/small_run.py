@@ -603,7 +603,8 @@ def _whole(record: dict[str, Any]) -> bool:
 
 def shape_faults(protocol: dict[str, Any] | None, record: dict[str, Any]) -> list[Fault]:
     """A number the plan declares one per run that a trial of the small run returned per value of what each run compares
-    inside it (:func:`core.in_run.shape_problem`): exact whatever the sample, sent back."""
+    inside it (:func:`core.in_run.shape_problem`). Sent back once the plan's model, asked again, still says so
+    (``RunChecksMixin._settings_the_plan_left_out``)."""
     found: dict[str, str] = {}
     for s in _settings_of(record):
         values = s.get("values") if isinstance(s.get("values"), dict) else {}
@@ -953,11 +954,14 @@ def never_value(calls: list[dict[str, Any]], record: dict[str, Any], ledger: dic
 
 def sent(record: dict[str, Any]) -> dict[str, Any]:
     """The faults sent back so far in this quest: ``{"faults": [key, ...], "count": send-backs made}``, and ``returned``
-    when a :func:`never_value` fault was sent to the simulation: ``{key: the names the trials returned then}``."""
+    when a :func:`never_value` fault was sent to the simulation: ``{key: the names the trials returned then}``, and
+    ``asked_again``: the numbers the plan's model was asked about again (``RunChecksMixin._settings_the_plan_left_out``)."""
     got = record.get(SENT) if isinstance(record.get(SENT), dict) else {}
     out: dict[str, Any] = {"faults": [str(k) for k in got.get("faults") or []], "count": int(got.get("count") or 0)}
     if isinstance(got.get("returned"), dict):
         out["returned"] = {str(k): [str(n) for n in v] for k, v in got["returned"].items() if isinstance(v, list)}
+    if isinstance(got.get("asked_again"), list):
+        out["asked_again"] = [str(n) for n in got["asked_again"]]
     return out
 
 

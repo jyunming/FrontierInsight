@@ -20,6 +20,7 @@ For each number, say six things.
 A number marked in brackets above already has its kind; give it anyway.
 
 2. Which of the settings above it may change with. List the settings you expect could change this number. Use the names exactly as written above. Write [] when it changes with none.
+A setting marked "one run is given all of these values" needs a second look: ask how many numbers one run gives under this name. When it gives one for each of those values, and they differ (the yield of a crop at each of several rainfalls), list the setting. When it gives a single number for all of them (a slope fitted through them, the largest over them), or the name already says which value it is for (`yield_dry` beside `yield_wet`), leave the setting out.
 
 3. Whether each run returns it. Use "each_run" when the simulation returns this number for every run it makes. Use "afterwards" when the study computes it after the runs, from the numbers the runs returned (a width, a threshold, a fitted slope, a count of settings, a total time).
 

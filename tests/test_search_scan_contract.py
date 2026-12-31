@@ -132,7 +132,7 @@ def test_the_requests_show_the_scans_settings_and_its_names_are_declared() -> No
     p = _protocol()
     assert _parts._settings_lines(p).splitlines() == [
         '- material: ["steel", "timber"]', "- span: [10, 20, 30]", "- thickness: [2, 4]",
-        '- load_case: ["static", "gust"] (every run goes through all of these together)']
+        '- load_case: ["static", "gust"] (one run is given all of these values)']
     assert {"material", "span", "thickness", "steel", "timber", "load_case"} <= _contract._declared_names(p)
     # A scan that is not a mapping gives the request for formulas no name (not its letters).
     broken = {**p, "optimisation": {**p["optimisation"], "grid": "span"}, "derived": [{"id": "sag_gain", "formula": "sag / zz"}]}

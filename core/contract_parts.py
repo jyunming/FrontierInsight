@@ -47,6 +47,7 @@ from typing import Any, Awaitable, Callable
 from . import capped_values as _capped
 from . import contract as _contract
 from . import dependent_map as _dependents
+from . import in_run as _in_run
 from . import metric_spec as _metric_spec
 from . import oracle_forms as _forms
 from . import plan as _plan
@@ -110,7 +111,7 @@ def _settings_lines(p: dict[str, Any]) -> str:
     for key in ("grid", "in_each_run"):
         found = (_contract.search_in_each_run(p) or p.get(key)) if key == "in_each_run" else _contract.settings_between_runs(p)[0]
         for name, values in found.items() if isinstance(found, dict) else []:
-            lines.append(f"- {name}: {json.dumps(values)}" + (" (every run goes through all of these together)" if key == "in_each_run" else ""))
+            lines.append(f"- {name}: {json.dumps(values)}" + (" (one run is given all of these values)" if key == "in_each_run" else ""))
     return "\n".join(lines) or "- (the study varies no setting)"
 
 
@@ -1035,9 +1036,10 @@ def _questions_lines(questions: dict[str, dict[str, str]] | None) -> str:
 
 
 def _apply_roles(p: dict[str, Any], answer: dict[str, Any]) -> dict[str, Any]:
-    """The model's role, what each result may change with ("may change with": a superset, read by no check) and whether
-    each run returns it. A role the plan's structure gives (a violation-kind check) wins, and a result the plan compares
-    with a formula is never the ``reference`` itself (:func:`core.contract.settled_role`)."""
+    """The model's role, what each result may change with ("may change with": a superset; the small run
+    holds the shape of what a run returned to it) and whether each run returns it. A role the plan's structure gives (a
+    violation-kind check) wins, and a result the plan compares with a formula is never the ``reference`` itself
+    (:func:`core.contract.settled_role`)."""
     _by, violation = _contract.oracle_measures(p)
     metrics = []
     for m in p.get("metrics") or []:
@@ -1111,6 +1113,19 @@ def strip_fi_keys(design: Any) -> Any:
             protocol[key] = [{k: v for k, v in r.items() if k not in ("asked", "as_planned", "for_question")} if isinstance(r, dict) else r
                              for r in protocol[key]]
     return design if protocol == design["protocol"] else {**design, "protocol": protocol}
+
+
+async def changes_inside_a_run(design: dict[str, Any], names: list[str], ask: Callable[[str], Awaitable[str]],
+                               parse: Callable[[str], Any], templates: dict[str, string.Template]) -> dict[str, list[str]]:
+    """What the plan's model says when the ``roles`` part is asked afresh (its first answer not shown, nor what the code
+    gave): for each of ``names``, the settings one run is given all the values of that it lists as ones the number may change
+    with. ``{}`` when the answer cannot be used."""
+    inside = _in_run.of_study(design.get("protocol")) or {}
+    out = await ask_parts(strip_fi_keys(without_answers(design)), ask, parse, templates, only=("roles",))
+    if not (out.parts.get("roles") or {}).get("valid"):
+        return {}
+    said = {str(m.get("id")): m.get("depends_on") or [] for m in out.design["protocol"]["metrics"] if isinstance(m, dict)}
+    return {n: found for n in names if (found := [s for s in inside if s in said.get(n, [])])}
 
 
 def without_answers(design: Any) -> Any:

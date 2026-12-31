@@ -2805,6 +2805,8 @@ def _resize_request(why: str, est: Any, limit_s: float, protocol: Any, probes: A
 #: The source and the approver of the change FI makes to a frozen protocol when the study did not fit the time allowed.
 _FIT_SOURCE = "FI: the study did not fit the time allowed"
 _FIT_APPROVER = "FI: the study did not fit the time allowed; the plan was rewritten once to fit the time FI measured"
+_LEFT_OUT_SOURCE = "FI: the plan left out settings a result may change with"
+_LEFT_OUT_APPROVER = ("FI: the plan left out settings a result may change with; the plan's model, asked again, named them")
 _FLAT_SOURCE = "FI: the search's objective did not move, or moved only between a few values, across the design space"
 _FLAT_APPROVER = ("FI: the search's objective did not move, or moved only between a few values, across the design space; "
                   "the plan was rewritten once, after results were seen")
