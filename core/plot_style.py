@@ -2385,22 +2385,32 @@ _PAPER_SOURCE = '''\
                     t.set_text(chr(10).join(out))
 
         def _fi_wrap_labels(fig, panels, renderer, x=True, over=1.1):
-            # An axis label longer than its axis (`over` times), or cut by the canvas edge, is set on two
-            # (or three) lines. With `x` off, the y labels alone.
+            # An axis label longer than its axis (`over` times), cut by the canvas edge or running into the label of
+            # the panel beside it is set on two (or three) lines, and so is the same label under the other panels.
+            # With `x` off, the y labels alone.
             wrapped = []
             fb = fig.bbox
-            for ax in panels:
-                box = ax.get_window_extent(renderer)
-                for label, along_x in ((ax.xaxis.label, True), (ax.yaxis.label, False))[0 if x else 1:]:
-                    text = label.get_text()
-                    if not label.get_visible() or not text.strip() or "\\n" in text:
-                        continue
-                    ext = label.get_window_extent(renderer)
-                    length, room = (ext.width, box.width) if along_x else (ext.height, box.height)
-                    # Cut along its own length only: more lines make a label shorter and take more room the other way.
-                    cut = ((ext.x0 < fb.x0 - 0.5 or ext.x1 > fb.x1 + 0.5) if along_x
-                           else (ext.y0 < fb.y0 - 0.5 or ext.y1 > fb.y1 + 0.5))
-                    if length <= over * room and not cut:
+            for along_x in ((True, False) if x else (False,)):
+                drawn = []
+                for ax in panels:
+                    label = ax.xaxis.label if along_x else ax.yaxis.label
+                    if label.get_visible() and label.get_text().strip():
+                        ext, box = label.get_window_extent(renderer), ax.get_window_extent(renderer)
+                        # (where it starts and ends along its own length, the same across it, its axis' length)
+                        drawn.append((label, *((ext.x0, ext.x1, ext.y0, ext.y1, box.width) if along_x
+                                               else (ext.y0, ext.y1, ext.x0, ext.x1, box.height))))
+                # Cut along its own length only: more lines make a label shorter and take more room the other way.
+                first, last = (fb.x0, fb.x1) if along_x else (fb.y0, fb.y1)
+                long = set()
+                for label, start, end, low, high, room in drawn:
+                    apart = 0.5 * label.get_fontsize() * fig.dpi / 72.0
+                    if (end - start > over * room or start < first - 0.5 or end > last + 0.5
+                            or any(other is not label and start < e + apart and s < end + apart and low < h and lo < high
+                                   for other, s, e, lo, h, _room in drawn)):
+                        long.add(label.get_text())
+                for label, start, end, _low, _high, room in drawn:
+                    text, length = label.get_text(), end - start
+                    if text not in long or "\\n" in text:
                         continue
                     new = _fi_wrap(text, 2 if length <= 2 * room else 3)
                     if new == text:

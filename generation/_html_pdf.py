@@ -221,7 +221,7 @@ def render_paper_html_pdf(
 
         # FI's fact markers would print as text inside math or code.
         md_text = formulas_before_digits(literal_angle_brackets(
-            _paper_facts.without_marks(paper_md.read_text(encoding="utf-8"))))
+            _paper_facts.for_reader(paper_md.read_text(encoding="utf-8"))))
     except OSError as e:
         return None, f"could not read {paper_md}: {e}"
     # Both themes number figures, so the writer's "**Figure 2.**" comes off.

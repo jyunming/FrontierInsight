@@ -217,3 +217,11 @@ def test_checked_figure_rule_names_the_drawn_quantity_and_the_mark_standing_alon
     docs = (root / "docs" / "capabilities-reference.md").read_text(encoding="utf-8")
     assert "the paper places none of a figure's marks" in docs and "the shortest sentence" not in docs
 
+
+def test_the_writer_is_not_told_to_say_what_a_source_does_not_do(write_md_text: str) -> None:
+    # agents/citation_check.md: "That the shown text does not mention it proves nothing"; the writer's own example of such a
+    # sentence was refused by that check, and the sentence was taken out of the paper
+    intro = write_md_text[write_md_text.index("- **Introduction**"):write_md_text.index("- **Model and methods**")]
+    assert "neither {{cite:" not in intro and "only where its own text says so" in intro
+    check = (WRITE_MD.parent / "citation_check.md").read_text(encoding="utf-8")
+    assert "That the shown text does not mention it proves nothing" in check

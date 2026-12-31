@@ -135,6 +135,36 @@ def test_an_interval_over_settings_that_share_draws_is_not_the_naive_pooled_one(
     assert math.isclose(float(se.text), np.std(per_draw, ddof=1) / math.sqrt(50), rel_tol=5e-3)
 
 
+def test_the_words_are_explained_only_in_a_text_whose_values_have_them():
+    # two results of one run share its draws, so the records alone say "shared"; a paper that averages no two of the settings
+    # prints no "shared draws", and an explanation of them there told of an average nobody made
+    cells, seeds = _cells(shared=True)
+    rec = pv.from_cells(cells)
+    rec.seeds = seeds
+    once = "the settings averaged ran on the same sets of random numbers"
+    assert once in pv.intervals_sentence(rec, "Over the settings x is {{v:" + KEY + "}}.")
+    assert once in pv.intervals_sentence(rec, f"Over the settings x is {pv.resolve(KEY, rec).text}.")
+    assert once not in pv.intervals_sentence(rec, "At n of 5, x is {{v:x:mean_ci @ n=5}}.")
+    assert once not in pv.intervals_sentence(rec, "")
+
+
+def test_the_run_paragraph_explains_them_for_the_paper_it_goes_into(tmp_path):
+    from core import paper_facts as pf
+
+    cells, seeds = _cells(shared=True)
+    (tmp_path / "raw").mkdir()
+    (tmp_path / "raw" / "trials.json").write_text(json.dumps({"cells": cells}), encoding="utf-8")
+    once = "the settings averaged ran on the same sets of random numbers"
+    said = "Over the settings x is {{v:" + KEY + "}}."
+    assert once not in pf.block_text(tmp_path, "run_facts", markdown=said)      # no seed on record yet: independent trials
+    rows = [{"event": "trial", "cell": k, "trial": t, "seed": sd, "status": "ok"} for k, per in seeds.items() for t, sd in per.items()]
+    (tmp_path / "raw" / "ledger.jsonl").write_text("\n".join(json.dumps(r) for r in rows), encoding="utf-8")
+    assert once in pf.block_text(tmp_path, "run_facts", markdown=said)
+    assert once not in pf.block_text(tmp_path, "run_facts", markdown="At n of 5, x is {{v:x:mean_ci @ n=5}}.")
+    # in an equation the value is printed bare
+    assert once not in pf.block_text(tmp_path, "run_facts", markdown="So $x = {{v:" + KEY + "}}$ over the settings.")
+
+
 def test_settings_with_their_own_draws_are_pooled_as_before():
     cells, seeds = _cells(shared=False)
     rec = pv.from_cells(cells)

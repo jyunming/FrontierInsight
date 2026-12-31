@@ -1409,9 +1409,9 @@ def test_a_spread_passes_the_right_sd_and_fails_a_planted_wrong_one_and_waits_fo
     assert few["sd_small"] is True and mc.mean_verdict(few, 0.0, 0.1) is None, "no sd() is decided on under 30 trials"
     enough = mc.statistic(_trials(30, spread=40.0), measure, (), 0.0, 0.1, (), repeated=True)
     assert "sd_small" not in enough and mc.mean_verdict(enough, 0.0, 0.1) == "fail"
-    # The sd of a number that never moves in a random study says nothing, and is not decided on an error of 0.
+    # The sd of a number that never moves in a random study is 0: the check is missed, however many trials more.
     flat = mc.statistic([{**r, "est": 5.0} for r in _trials(60)], measure, (), 0.0, 0.1, (), repeated=True)
-    assert flat["se"] is None and mc.mean_verdict(flat, 0.0, 0.1) is None
+    assert flat["se"] == 0.0 and mc.mean_verdict(flat, 0.0, 0.1) == "fail"
 
 
 def test_an_exact_invariant_written_with_mean_passes_and_a_broken_one_fails() -> None:
@@ -1659,3 +1659,25 @@ def test_a_few_trials_with_one_failed_are_not_decided_by_the_band_for_so_few(tmp
     _c, problems, judged, found = _plain(_synth(tmp_path, FAR_OFF_ONE_FAILS), [check], timeout_s=60, most_trials=4)
     (j,) = judged
     assert j["mc"]["verdict"] == "undecided" and j["mc"]["failed_trials"] == 1, j["mc"]
+
+
+def test_the_spread_of_a_number_that_never_changes_is_zero_and_is_judged() -> None:
+    """A random simulation whose trials all give one number (its seed is set again in each trial): the spread is 0, and a
+    check that expects one is missed, whether the number it is held against moves or not. More trials cannot say more."""
+    def verdict(rows: list[dict[str, float]], measure: str, expected: float, limit: float) -> str | None:
+        stat = mc.statistic(rows, measure, ["x", "err"], expected, limit, [], repeated=True)
+        assert stat is not None
+        return mc.mean_verdict(stat, expected, limit)
+
+    def same(n: int, x: float = 4.27) -> list[dict[str, float]]:
+        return [{"x": x, "err": 1.0 + 0.001 * (i % 7)} for i in range(n)]
+
+    assert verdict(same(29), "abs(sd(x) / 1.0 - 1)", 0.0, 0.1) is None, "too few trials for any spread"
+    assert verdict(same(30), "abs(sd(x) / 1.0 - 1)", 0.0, 0.1) == "fail"
+    assert verdict(same(30), "abs(sd(x) / mean(err) - 1)", 0.0, 0.1) == "fail"
+    assert verdict(same(30), "sd(x)", 0.0, 0.01) == "pass"
+    # Nothing but 0 may be an outcome that has not come yet: missed once no rate the trials leave open gives the spread.
+    assert verdict(same(30, 0.0), "sd(x)", 0.3, 0.05) is None
+    assert verdict(same(400, 0.0), "sd(x)", 0.3, 0.05) == "fail"
+    two = [{"x": 0.0, "err": 0.0} for _ in range(30)]  # each with a rate of its own
+    assert verdict(two, "sd(x) - sd(err)", 0.1, 0.02) is None

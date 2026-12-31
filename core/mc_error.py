@@ -59,6 +59,7 @@ judges with them. The first rule is that a check the trials cannot decide is nev
 from __future__ import annotations
 
 import ast
+import itertools
 import json
 import math
 import random
@@ -460,7 +461,9 @@ def pooled_summary(rows: list[dict[str, Any]], measure: str, expected: Any = Non
     protocol declares a proportion, its Wilson interval mapped through the formula (:func:`statistic`'s rule for
     a 0/1 outcome); else a bootstrap over whole trials (so results that go together in a trial stay together) with a fixed seed, never 0 for a random study: when every trial gives the
     same value the check is a constant (an exact invariant such as ``abs(mean(d))`` with ``d`` always 0, decided on that
-    value), except that an ``sd()`` of one is not decided. ``sd_small`` marks fewer than :data:`SD_MIN_TRIALS` trials with an
+    value), an ``sd()`` of such a value too: it is 0, and more trials would only say so again. While that value is 0 or 1 in
+    every trial, an outcome that has not come yet would look the same: the miss waits until every rate the trials leave
+    possible gives a spread outside the tolerance (``unmoved``). ``sd_small`` marks fewer than :data:`SD_MIN_TRIALS` trials with an
     sd(). ``None`` when the measure takes nothing over trials or no trial has its names."""
     measure = str(measure or "").strip()
     form = _forms.across_form(measure)
@@ -566,10 +569,21 @@ def pooled_summary(rows: list[dict[str, Any]], measure: str, expected: Any = Non
         unsure = alike and (_outside(out, expected, limit) or (named and limit != 0))
         return wilson(0, n)[1] / BAND_SE * (abs(centre) or 1.0) if unsure else 0.0
 
+    # The spreads taken of a value that is the same in every trial: each is 0.
+    no_spread = [a for a, (op, _arg) in form.aliases.items() if op == "sd" and _same(min(own[a]), max(own[a]))]
+    yet = [a for a in no_spread if random_study and own[a][0] in (0.0, 1.0)]
+    if yet and _outside(out, expected, limit):
+        # Each such number has a rate of its own: every combination of the rates its trials leave possible.
+        steps = max(2, int(1000 ** (1 / len(yet))))
+        reach_of = [[math.sqrt(r * (1 - r)) for i in range(steps)
+                     for r in [wilson(0, len(own[a]))[1] * i / (steps - 1)]] for a in yet]
+        found = [v for spreads in itertools.product(*reach_of) if (v := _forms.evaluate(
+            form.text, {**everyone, **dict(zip(yet, spreads))}).value) is not None]
+        if found:
+            out["unmoved"] = [min(found), max(found)]
     if flat:
-        # Every trial gives the same value: a constant, decided on that value, as a check that does not move is. Only a
-        # spread of it says nothing in a random study.
-        out["se"] = None if sd_used and random_study else constant()
+        # Every trial gives the same value: a constant, decided on that value, as a check that does not move is.
+        out["se"] = constant()
         return out
     rng = random.Random(BOOTSTRAP_SEED)
     seen: list[float] = []
@@ -580,7 +594,7 @@ def pooled_summary(rows: list[dict[str, Any]], measure: str, expected: Any = Non
             seen.append(v)
     se = _spread(seen) if len(seen) >= 2 else None
     # An error of exactly 0 from a random study decides nothing, but a ratio that is the same in every trial is a constant.
-    still = form.ratios and (se or 0.0) <= 1e-12 * abs(centre)
+    still = (form.ratios or no_spread) and (se or 0.0) <= 1e-12 * abs(centre)
     out["se"] = constant() if still else se if se else None
     return out
 
@@ -767,7 +781,8 @@ def mean_verdict(stat: dict[str, Any], expected: float | None, limit: float | No
     if said == "fail" and stat.get("unmoved"):
         # Every trial of a random simulation gave 0, or every one gave 1: such a number shows no spread of its own, and a
         # right rate of 0.95 gives twenty ones in a row in a third of its first batches. The miss is shown once the range
-        # of rates that gives such a run of trials lies outside the tolerance too; until then more trials are run.
+        # of rates that gives such a run of trials lies outside the tolerance too; until then more trials are run. The
+        # same for the spread of such a number (:func:`pooled_summary`).
         shown = binomial_verdict({**stat, "interval": stat["unmoved"]}, float(expected), float(limit))
         return said if shown == "fail" else None
     return said

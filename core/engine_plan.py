@@ -2314,23 +2314,30 @@ class PlanStageMixin:
                   "check did not find")
         return design, plan_sha
 
-    def _unread_parts(self, design: Any) -> dict[str, str]:
+    def _unread_parts(self, design: Any, *, said: bool = False) -> dict[str, str]:
         """``{part: the sentence of plan.md that says it could not be read}`` for each protocol part that changes what is
         measured (:data:`core.plan.ASKED_PARTS`: the settings to sweep, the metrics, the runs per setting, the precision)
         that the plan's own notes say could not be read and that the design block still lacks. Only structured parts and
-        the notes FI wrote about them: no prose of the plan is read. A search for the best design has no separate sweep."""
+        the notes FI wrote about them: no prose of the plan is read. A search for the best design keeps its sweep and what
+        divides it inside its own block (:data:`core.optimisation_plan.BLOCK_OWN_PARTS`), and the reader refuses them beside
+        it: they are not asked for. ``said``: what each run was to compare inside it is listed all the same while the block
+        has none, for the sentence the paper needs."""
         path = _plan.plan_path(self.quest_root)
         if not isinstance(design, dict) or not path.is_file():
             return {}
         protocol = design.get("protocol") if isinstance(design.get("protocol"), dict) else {}
         found: dict[str, str] = {}
+        inside: set[str] = set()
+        if _optim.study_type_of(design) == "find_best_design":
+            inside = set(_optim.BLOCK_OWN_PARTS)
+            block = protocol.get("optimisation")
+            if said and not (isinstance(block, dict) and block.get("in_each_run")):
+                inside.discard("in_each_run")
         for line in path.read_text(encoding="utf-8").splitlines():
             if _plan.ASK_MARK not in line:
                 continue
             for part in _plan.ASKED_PARTS:
-                if f"`protocol.{part}`" in line and part not in protocol and part not in found:
-                    if part == "grid" and _optim.study_type_of(design) == "find_best_design":
-                        continue
+                if f"`protocol.{part}`" in line and part not in protocol and part not in found and part not in inside:
                     found[part] = line.strip().lstrip("-").strip()
         return found
 
@@ -2817,7 +2824,7 @@ class PlanStageMixin:
             # Nobody is asked here: what each run was to compare inside it and could not be read is still not silently
             # dropped (repair_protocol has taken it out of the protocol already).
             if self._runs_code(state) and _frozen.load(self.quest_root) is None:
-                self._in_each_run_not_done(self._unread_parts(design).get("in_each_run"), asked_again=False)
+                self._in_each_run_not_done(self._unread_parts(design, said=True).get("in_each_run"), asked_again=False)
             return design, plan_sha
         passages = self._literature_passages(state)
         iteration = int(state.get("iteration", 0) or 0)
@@ -2889,10 +2896,9 @@ class PlanStageMixin:
                                     if part in left else "now in the plan") + ".")
             # What each run was meant to compare inside it and could not be used, even when asked again, is a requirement of
             # the study not done: kept for the writer (core/topic_requirements.py::write_note), so the paper says it.
-            if "in_each_run" in {*asked, *before}:
-                self._in_each_run_not_done(left.get("in_each_run"), asked_again=True)
-            elif "in_each_run" not in left:
-                self._note_not_done([], kind="in_each_run")  # a plan written anew that no longer lacks it
+            # A plan written anew that no longer lacks it clears the item.
+            self._in_each_run_not_done(self._unread_parts(design, said=True).get("in_each_run"),
+                                       asked_again="in_each_run" in {*asked, *before})
             # What is still wrong with the ledger parts is said under *What the topic asks for*, and kept for the writer.
             gaps = [f"`protocol.{part}` is incomplete: {why}" for part, why in left.items() if part in _LEDGER_PARTS]
             self._note_the_ledger_for_the_writer(design, gaps)
