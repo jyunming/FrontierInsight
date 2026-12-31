@@ -398,6 +398,27 @@ def test_a_long_legend_above_the_panels_does_not_take_their_height(tmp_path: Pat
     assert page.height - max(n.box[3] for n in names) < 20  # no room is kept for the legend that was replaced
 
 
+def test_two_references_that_look_alike_keep_a_legend_in_each_panel(tmp_path: Path) -> None:
+    """A curve in one panel and short level lines (hlines) in the other, both thin and black: the one legend for both panels
+    listed two names beside the same line. Drawn in two looks they still share one legend."""
+    fitz = pytest.importorskip("fitz")
+
+    def legends(colour: str) -> int:
+        root = _run(tmp_path / colour, (
+            "fig, (a, b) = plt.subplots(1, 2, figsize=(9, 4), layout='constrained')\n"
+            "a.plot([0, 1, 2], [0, 1, 3], color='black', lw=1.2, label='Curve of the theory')\n"
+            f"b.hlines([1, 2], [0, 1], [1, 2], color='{colour}', lw=1.2, label='Level of the limit')\n"
+            "at = [0, 0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2]\n"
+            "for ax in (a, b):  # points all over the panel: a legend has no room in it\n"
+            "    ax.plot(at * 9, [y * 1.5 for y in at for _ in at], 'o', color='C0', label='Runs')\n    ax.legend()\n"
+            "fig.savefig('figures/f.png')\n"))
+        with fitz.open(root / "figures" / "paper" / "f.pdf") as doc:
+            return doc[0].get_text().count("Runs")
+
+    (tmp_path / "black").mkdir(), (tmp_path / "red").mkdir()
+    assert (legends("black"), legends("red")) == (2, 1)
+
+
 def test_a_map_has_no_grid_lines_over_it_unless_the_script_asks(tmp_path: Path) -> None:
     root = _run(tmp_path, (
         "import json\n"

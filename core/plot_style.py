@@ -308,6 +308,25 @@ try:
     matplotlib.rcParams["axes.prop_cycle"] = cycler(linestyle={styles}) * cycler(color={cycle})
 except Exception:
     pass
+try:
+    # A line whose colour the script chose takes nothing of that cycle and does not move it on, as with a cycle of colours
+    # alone: the ninth of ten runs drawn in one colour came out dashed, and its reader looked for what the dash meant.
+    from matplotlib.axes._base import _process_plot_var_args as _fi_plot_args
+
+    if not hasattr(_fi_plot_args, "_fi_getdefaults"):
+        _fi_plot_args._fi_getdefaults = _fi_plot_args._getdefaults
+
+        def _fi_defaults(self, *args, **kwargs):
+            given = next((a for a in (*args, *kwargs.values()) if isinstance(a, dict)), {{}})
+            looks = getattr(self, "_cycler_items", None)
+            keys = set(looks[0]) if looks else set(getattr(self, "_prop_keys", None) or ())
+            if given.get("color") is not None and keys == {{"color", "linestyle"}}:
+                return {{}}
+            return self._fi_getdefaults(*args, **kwargs)
+
+        _fi_plot_args._getdefaults = _fi_defaults
+except Exception:
+    pass
 ''' + _RECORDER_SOURCE.replace("@@PAPER_SOURCE@@", _boot_paper_source()).replace("@@DASHES@@", styles)
 
 
@@ -2038,10 +2057,16 @@ _PAPER_SOURCE = '''\
                 except Exception:
                     return str(value)
 
+        def _fi_dash_drawn(artist):
+            # The dashes of a line, or of the first of a set of lines (hlines), before they are scaled by its width.
+            sets = getattr(artist, "_us_linestyles", None)
+            pattern = sets[0] if sets else artist._unscaled_dash_pattern
+            return "-" if pattern[1] is None else str([round(float(v), 2) for v in pattern[1]])
+
         def _fi_key_style(handle):
             # How a legend key draws its series: colour, line style and width, marker and its size, and alpha (fill,
             # edge, hatch, marker shape and size for a patch or a scatter). A container (error bars, bars) is drawn as
-            # its first piece.
+            # its first piece. A line without markers and a set of lines (hlines) look alike, whatever drew them.
             artist, depth = handle, 0
             while isinstance(artist, (tuple, list)) and depth < 4:
                 artist = next((a for a in artist if a is not None), None)
@@ -2051,6 +2076,11 @@ _PAPER_SOURCE = '''\
             try:
                 alpha = artist.get_alpha()
                 alpha = None if alpha is None else round(float(_fi_np.ravel(alpha)[0]), 3)
+                bare = str(artist.get_marker()) in ("None", "none", "", " ") if hasattr(artist, "get_marker") else (
+                    hasattr(artist, "_us_linestyles") and hasattr(artist, "get_segments"))
+                if bare and str(artist.get_linestyle()) not in ("None", "none", "", " "):
+                    return ("line", _fi_key_colour(artist.get_color()), _fi_dash_drawn(artist),
+                            round(float(_fi_np.ravel(artist.get_linewidth())[0]), 3), alpha)
                 if hasattr(artist, "get_marker"):
                     return ("line", _fi_key_colour(artist.get_color()), str(artist.get_linestyle()),
                             round(float(artist.get_linewidth()), 3), str(artist.get_marker()),

@@ -1339,9 +1339,32 @@ def test_bootstrap_tells_lines_apart_past_the_colours_and_leaves_a_small_figure_
     assert data["same_image"] is True
 
 
+def test_a_line_whose_colour_the_script_chose_takes_no_dash_of_the_cycle(tmp_path) -> None:
+    """Ten runs drawn in one colour: the ninth and tenth came out dashed, and nothing said what a dash meant."""
+    pytest.importorskip("matplotlib")
+    boot_dir = write_boot(tmp_path, "briefing")
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join(p for p in (str(boot_dir), os.environ.get("PYTHONPATH", "")) if p)}
+    probe = (
+        "import json, matplotlib; matplotlib.use('Agg'); import matplotlib.pyplot as plt\n"
+        "fig, ax = plt.subplots()\n"
+        "for k in range(10):\n    ax.step([0, 1], [k, k], color='C0')\n"
+        "ax.plot([0, 1], [0, 1], 'k')\nax.plot([0, 1], [0, 1], color='black', ls='--')\n"
+        "own = [str(l._unscaled_dash_pattern) for l in ax.lines]\n"
+        "auto = [ax.plot([0, 1], [0, 1])[0] for k in range(9)]\n"
+        "colours = matplotlib.rcParams['axes.prop_cycle'].by_key()['color'][:9]\n"
+        "print(json.dumps({'own': own, 'colours': [l.get_color() for l in auto] == colours, "
+        "'auto': [l._unscaled_dash_pattern[1] is None for l in auto]}))\n"
+    )
+    out = subprocess.run([sys.executable, "-c", probe], env=env, capture_output=True, text=True, timeout=120)
+    assert out.returncode == 0, out.stderr
+    data = json.loads(out.stdout.strip().splitlines()[-1])
+    assert data["own"][:11] == ["(0, None)"] * 11 and "None" not in data["own"][11]
+    assert data["colours"] and data["auto"] == [True] * 8 + [False], "the lines after them begin the cycle, as with colours alone"
+
+
 def test_a_dash_the_cycle_gave_is_no_choice_of_the_script_to_the_recorder(tmp_path) -> None:
-    """12 runs of one hand-set colour, the label on the first only, are one series over all 12 runs (the 9th on are dashed by
-    the cycle); and a flat series drawn 9th is a flat series, not a reference line."""
+    """12 runs of one hand-set colour, the label on the first only, are one series over all 12 runs; and a flat series drawn
+    9th (dashed by the cycle) is a flat series, not a reference line."""
     axes = _recorded_axes(tmp_path, (
         "fig, a = plt.subplots()\nx = np.linspace(0, 1, 20)\n"
         "for i in range(12):\n    a.plot(x, 1 + i * x, color='#1f77b4', label='runs' if i == 0 else None)\n"))
