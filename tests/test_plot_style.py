@@ -440,7 +440,9 @@ def test_bootstrap_records_a_legend_drawn_over_the_lines_it_names(tmp_path) -> N
 
 def test_a_y_label_longer_than_its_panel_is_set_on_several_lines_as_the_figure_is_saved(tmp_path) -> None:
     """A figure's y label ran over its title and its legend: the panel was half as tall as the label is long. The script's
-    figure keeps the label as written: its paper copy dropped all but the first line of one set on more than four."""
+    figure keeps the label as written: its paper copy dropped all but the first line of one set on more than four. (Four
+    inches: at three, the label in a wider font, as where the first fonts of the style are missing, needs five lines, more
+    than the panel's width allows.)"""
     _layout_records(tmp_path, (
         "import matplotlib.pyplot as plt, json\n"
         "label = 'Mean settling speed of the grains / the speed in still water'\n"
@@ -455,7 +457,7 @@ def test_a_y_label_longer_than_its_panel_is_set_on_several_lines_as_the_figure_i
         "    fig.canvas.print_figure = printed; fig.savefig(name + '.png')\n"
         "    assert ax.get_ylabel() == words\n"
         "    return seen[0]\n"
-        "got = {'long': end('long', 'constrained', 3, label), 'short': end('short', 'constrained', 3, 'Speed'),\n"
+        "got = {'long': end('long', 'constrained', 4, label), 'short': end('short', 'constrained', 4, 'Speed'),\n"
         "       'tall': end('tall', 'constrained', 14, label)}\n"
         "json.dump(got, open('got.json', 'w'))\n"
     ))
