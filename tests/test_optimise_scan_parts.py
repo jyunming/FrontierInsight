@@ -75,8 +75,8 @@ def test_values_every_evaluation_goes_through_together_reach_each_design_and_are
     assert why is None, why
     assert osearch.cell_of(block, {"x": 1.0, "y": 0.0})["case"] == [1, 2, 3], "each evaluation gets the whole list"
     assert "case" not in osearch.scan_grid(block), "the trial runner gives the scan's cells the list, not as a setting"
-    for bad, words in (({"case": [1]}, "two or more values"), ({"x": [1, 2]}, "it is one of them"),
-                       ({"scale": [1, 2]}, "it is one of them"), ("all", "must map")):
+    for bad, words in (({"case": [1]}, "two or more values"), ({"x": [1, 2]}, "also stands in"),
+                       ({"scale": [1, 2]}, "also stands in"), ("all", "must map")):
         _, why = op.normalize({**BLOCK, "in_each_run": bad})
         assert why and words in why, (bad, why)
 

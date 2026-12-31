@@ -927,12 +927,13 @@ def test_two_numerical_settings_run_at_different_counts_are_each_counted(tmp_pat
                     "could_not_run": ["gap_mm=3.0 at step_mm=0.025: did not finish in time"] * 3},
         "tol": _setting([_OK], verdict="converged")}}
     root = _quest(tmp_path, _TWO, record)
-    assert rc._run_sentence(root, _TWO) == (
-        "The study's settings were run again with finer values of one numerical setting at a time (5 settings for "
-        "`step_mm`, 8 for `tol`). Not every headline result was shown converged. With finer values of `step_mm`, `width` "
-        "could not be shown converged at 1 of the 5 settings run again (a number was missing at one level or more). "
-        "With finer values of `step_mm`, 3 of the 8 settings chosen could not be run again (recorded reason: did not "
-        "finish in time).")
+    assert rc.run_sentence(root, _TWO) == (
+        "Settings of the study were run again with finer values of step mm and tol, one at a time, and not every headline "
+        "result was shown converged (without a number at one value or more: width).")
+    table = rc.check_table(root, _TWO)
+    assert "could not be run again (recorded reason: did not finish in time)." in table.split("\n")[0], table
+    assert "| 5 of 8 | width | a number was missing at one level or more at 1; converged at 1 |" in table, table
+    assert "| 8 | width | converged |" in table, table
 
 
 def test_a_setting_that_could_not_run_beside_one_that_ran(tmp_path: Path) -> None:
@@ -990,10 +991,9 @@ def test_results_not_converged_under_two_numerical_settings_are_named_once(tmp_p
         "step_mm": _setting([_off("gap_mm=1.0", 0.3), _off("gap_mm=2.0", 0.2)]),
         "tol": _setting([_off("gap_mm=1.0", 0.4)])}}
     root = _quest(tmp_path, _TWO, record)
-    assert rc._run_sentence(root, _TWO) == (
-        "Of the study's settings, 8 were run again with finer values of the numerical settings `step_mm` and `tol`, one at "
-        "a time. Not every headline result was shown converged. With finer values of `step_mm` and `tol`, `width` was "
-        "not converged at up to 2 of the 8 settings run again.")
+    said = rc._run_sentence(root, _TWO)
+    assert "(not converged at one setting or more: `width`)" in said and said.count("`width`") == 1, said
+    assert rc.check_table(root, _TWO).count("| width | not converged |") == 2
 
 
 def test_many_results_are_named_up_to_three(tmp_path: Path) -> None:
@@ -1019,9 +1019,28 @@ def test_settings_are_counted_for_each_kind_of_result_apart(tmp_path: Path) -> N
     assert "could not be shown converged" not in said, "a result shown off is not also said to be only missing"
 
 
+def test_a_numerical_setting_that_changed_nothing_or_did_not_run_is_said_beside_the_table(tmp_path: Path) -> None:
+    """No result failed, and the check is still not whole: the paper says why. A count or a number of trials the record does
+    not hold is never printed as one, and a bar in a result's name does not break the table."""
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    bar = {**_OK, "result": "left|right"}
+    idle = _quest(tmp_path / "a", _TWO, {"status": "gaps", "settings": {
+        "step_mm": _setting([bar], verdict="converged"), "tol": _setting([_OK], verdict="no_effect")}})
+    assert "(the finer values of tol changed no result, so they checked nothing)" in rc.run_sentence(idle, _TWO)
+    old = {**_setting([_OK], verdict="converged")}
+    old.pop("settings_run", None)
+    cut = _quest(tmp_path / "b", _TWO, {"status": "gaps", "settings": {
+        "step_mm": {**old, "trials": 4}, "tol": {**_setting([_OK], run=5, chosen=8, verdict="converged"), "not_run": 3}}})
+    assert "(not every setting chosen could be run again with finer values of tol)" in rc.run_sentence(cut, _TWO)
+    table = rc.check_table(cut, _TWO)
+    assert "| not recorded |" in table and "Every value ran" not in table, table
+    assert "left\\|right" in rc.check_table(idle, _TWO)
+
+
 def test_the_sentence_stays_short_with_many_numerical_settings(tmp_path: Path) -> None:
-    """A clause for each numerical setting, each with the same note, ran to over a thousand characters; the settings
-    with one outcome are said together, the note once, and past two outcomes all are said in one sentence."""
+    """A clause for each numerical setting ran to over a thousand characters, and a paper's Run paragraph to 400 words: the
+    paper names the results not shown converged, and the table has the outcome for each numerical setting."""
     nan = float("nan")
     names = [f"knob_{k}" for k in range(6)]
     protocol = {"grid": {"gap_mm": [1.0, 2.0, 3.0, 4.0]},
@@ -1036,13 +1055,18 @@ def test_the_sentence_stays_short_with_many_numerical_settings(tmp_path: Path) -
                     "could_not_run": [f"gap_mm=9.0 at {n}=0.05: did not finish in time"] * (k % 3)}
     root = _quest(tmp_path, protocol, {"status": "gaps", "settings": found})
     said = rc._run_sentence(root, protocol)
-    assert len(said) <= 800, (len(said), said)
-    assert said.count("(a number was missing at one level or more)") == 1, said
-    # Said together, the results and the numerical settings are a union: no count, and "one or more of" them.
-    assert ("With finer values of one or more of `knob_0`, `knob_1`, `knob_2` and 3 more, `out_0`, `out_1`, `out_2` and 6 "
-            "more were not converged and ") in said, said
-    assert "settings run again" not in said.split("were not converged")[1].split(".")[0], said
-    assert "result(s)" not in said, said
+    assert len(said) <= 500, (len(said), said)
+    assert "finer values of 6 numerical settings, one at a time" in said and "`out_0`, `out_1`, `out_2` and 6 more" in said, said
+    assert "The table" not in said, "a table that is not in the paper is not pointed to"
+    table = rc.check_table(root, protocol)
+    assert all(f"| knob {k} | " in table for k in range(6)), table
+    assert "lost 5 4" in table and "out 8" in table, "every result is in the table"
+    # the paper names the supplement once the table stands there
+    from core import asked_results
+    path = root / asked_results.MORE_FILE
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(asked_results.for_supplement([table]), encoding="utf-8")
+    assert 'settings" (in the supplement) gives the outcome' in rc._run_sentence(root, protocol)
 
 
 def test_reasons_are_fixed_phrases_never_the_reasons_own_text(tmp_path: Path) -> None:

@@ -25,6 +25,7 @@ One Python script. It reads ONLY the saved files listed above (relative to the w
 - Do not run the simulation, do not recompute a result, do not change a number. If a figure needs a number that is not in a saved file, leave that figure as it is.
 - Save each figure over its existing file name, `matplotlib.use("Agg")`, with `bbox_inches="tight"`. The house style is applied automatically; do not set colours or fonts of your own.
 - A figure holds at most 3 panels side by side in one row.
+- A legend set outside the panels takes its room from them, down to strips too narrow to read. Set it below the panels, in several columns, one for the whole figure when every panel draws the same names alike, and make the canvas taller by the height the legend takes (`fig.set_size_inches`), so every panel keeps the size it had.
 - Print one line per figure you drew, `REPLOTTED: <file name>`. A note this redraw cannot carry out (it is about the paper's text, a caption, or the order of the figures in the paper, not about how a figure is drawn) gets one line, `NOT_DRAWN: <its number>: <the note in one sentence>` (the number it has in the list above). Print nothing else on stdout.
 
 Reply with exactly one fenced Python block.

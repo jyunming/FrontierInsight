@@ -622,6 +622,32 @@ def test_a_sample_that_shows_no_change_runs_the_whole_study(tmp_path: Path, monk
     assert [len(a) for a in asked] == [3, 3, 10]
 
 
+def test_a_change_on_a_sample_is_followed_by_the_whole_study_when_only_the_rerun_can_place_the_finding(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A study stopped with no paper because FI's records tied a shown fault to no result, although the study run again on a
+    sample said which two results moved: a sample compared nothing at the other settings. The whole study says it. The
+    sample's answer stands when FI's record says the whole study does not fit, and when the whole study gives no answer."""
+    root = _delivered_ten(tmp_path)
+    asked = _spy(monkeypatch)
+    moved = _repaired(root, tmp_path, "c1", SIM.replace("* 1.0", "* 1.5"))
+    v = asyncio.run(rerun_check.judge(_executor(), sys.executable, root, moved, TEN, 120, None, at_once=4, whole=True))
+    assert (v.status, v.mode, v.sampled, v.metrics) == ("changed", "whole study", 0, ["y"]), v
+    assert [len(a) for a in asked] == [3, 3, 10]
+    asked.clear()
+    monkeypatch.setattr(rerun_check, "too_long", lambda *_a: "it would take too long")
+    v = asyncio.run(rerun_check.judge(_executor(), sys.executable, root, moved, TEN, 120, None, at_once=4, whole=True))
+    assert (v.status, v.mode, v.sampled) == ("changed", rerun_check.SAMPLE_MODE, 3) and [len(a) for a in asked] == [3, 3], v
+    monkeypatch.setattr(rerun_check, "too_long", lambda *_a: "")
+    real = rerun_check._judge
+
+    async def no_whole(*a: Any, **k: Any) -> Verdict:
+        return await real(*a, **k) if k.get("sample") else Verdict("could_not", "ran out of time", seconds=7.0, timed_out=True)
+
+    monkeypatch.setattr(rerun_check, "_judge", no_whole)
+    v = asyncio.run(rerun_check.judge(_executor(), sys.executable, root, moved, TEN, 120, None, at_once=4, whole=True))
+    assert (v.status, v.sampled, v.metrics) == ("changed", 3, ["y"]) and v.seconds > 7, v
+
+
 def test_the_analysis_reads_the_delivered_numbers_of_the_settings_not_sampled() -> None:
     """The record the analysis reads after a sample: the sampled settings (and the records of the values their runs compared
     inside them) replaced, every other setting as delivered, a record the repaired run no longer gives dropped."""

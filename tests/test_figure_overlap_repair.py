@@ -321,7 +321,7 @@ async def test_a_redraw_that_gives_nothing_usable_leaves_the_run_as_it_was(
 
 # --- the execute node, end to end ---------------------------------------------------
 
-# One figure with a legend over its lines, and a result the redraw must not move.
+# One figure with a legend over its lines (FI sets that legend below the panel as the figure is saved) ...
 COVERED = """\
 import json, os
 import matplotlib
@@ -336,7 +336,9 @@ ax.legend(loc="center")
 fig.savefig("figures/limit.png")
 print("RESULT_JSON: " + json.dumps({"slope": 1.0}))
 """
-OUTSIDE = COVERED.replace('ax.legend(loc="center")', 'ax.legend(loc="upper left", bbox_to_anchor=(1.02, 1.0))')
+# ... and one with its title over the panel's, which is the script's to mend; a result the redraw must not move.
+TITLED = COVERED.replace('ax.legend(loc="center")', 'ax.set_title("Two lines"); fig.suptitle("Two lines of the study over one stretch of time", y=0.97)')
+APART = TITLED.replace("y=0.97", "y=1.08")
 CLEAN = COVERED.replace('ax.legend(loc="center")', 'ax.legend(loc="upper left")').replace("[0.5, 0.5]", "[0.05, 0.05]")
 
 
@@ -366,27 +368,40 @@ async def _drive(eng: Engine, script: str, redraw: str | None, tmp_path: Path) -
 
 
 @pytest.mark.asyncio
-async def test_a_legend_over_the_data_is_redrawn_once_and_the_result_is_untouched(tmp_path: Path) -> None:
+async def test_a_legend_over_the_data_does_not_cost_a_second_run(tmp_path: Path) -> None:
+    """The study was run again, for hours in a long one, to move a legend; FI saves the figure with it below the panel."""
     pytest.importorskip("matplotlib")
     eng = _engine(tmp_path)
-    state, chat, ran = await _drive(eng, COVERED, OUTSIDE, tmp_path)
+    state, chat, ran = await _drive(eng, COVERED, None, tmp_path)
+
+    assert chat.await_count == 0 and ran == ["experiment.py"] and not state.get("figure_overlap_repaired")
+    record = state["figure_records"]["limit.png"]
+    assert record["layout"] == [] and [f["check"] for f in record["layout_as_drawn"]] == ["legend_over_data"]
+    assert record["legend_box"]["y1"] < record["axes"][0]["place"][1]  # under the panel
+
+
+@pytest.mark.asyncio
+async def test_a_title_over_a_panel_title_is_redrawn_once_and_the_result_is_untouched(tmp_path: Path) -> None:
+    pytest.importorskip("matplotlib")
+    eng = _engine(tmp_path)
+    state, chat, ran = await _drive(eng, TITLED, APART, tmp_path)
 
     assert chat.await_count == 1
     assert ran == ["experiment.py", "experiment.py"]  # the script, and the redrawn script
     assert state["figure_overlap_repaired"] is True
     assert state["result_json"] == {"slope": 1.0}
     assert state["figure_records"]["limit.png"]["layout"] == []
-    assert (eng.quest_root / "code" / "experiment.py").read_text(encoding="utf-8") == OUTSIDE
+    assert (eng.quest_root / "code" / "experiment.py").read_text(encoding="utf-8") == APART
 
 
 @pytest.mark.asyncio
 async def test_a_redraw_that_still_overlaps_is_not_asked_for_again(tmp_path: Path) -> None:
     pytest.importorskip("matplotlib")
     eng = _engine(tmp_path)
-    state, chat, ran = await _drive(eng, COVERED, COVERED, tmp_path)
+    state, chat, ran = await _drive(eng, TITLED, TITLED, tmp_path)
 
     assert chat.await_count == 1 and ran == ["experiment.py", "experiment.py"]
-    assert [f["check"] for f in state["figure_records"]["limit.png"]["layout"]] == ["legend_over_data"]
+    assert [f["check"] for f in state["figure_records"]["limit.png"]["layout"]] == ["title_overlap"]
 
 
 @pytest.mark.asyncio
@@ -401,7 +416,7 @@ async def test_a_run_with_clean_figures_costs_nothing_extra(tmp_path: Path) -> N
 
 
 # A line figure, which the seeds redraw as their mean, and a scatter, which they
-# do not: both have a legend over their data.
+# do not: both have their title over the panel's.
 SEEDED = """\
 import json, os, random
 import matplotlib
@@ -414,12 +429,12 @@ noise = [random.random() * 0.02 for _ in range(3)]
 fig, ax = plt.subplots()
 ax.plot([0, 0.5, 1], [0.0 + noise[0], 0.5 + noise[1], 1.0 + noise[2]], label="rising")
 ax.plot([0, 0.5, 1], [0.5 + 0 * n for n in noise], label="level")
-ax.legend(loc="center")
+ax.set_title("Two lines"); fig.suptitle("Two lines of the study over one stretch of time", y=0.97)
 fig.savefig("figures/lines.png")
 fig2, ax2 = plt.subplots()
 ax2.scatter([0.1, 0.5, 0.9], [0.1, 0.5 + noise[0], 0.9], label="runs")
 ax2.set_xlim(0, 1); ax2.set_ylim(0, 1)
-ax2.legend(loc="center")
+ax2.set_title("The runs"); fig2.suptitle("The runs of the study over one stretch of time", y=0.97)
 fig2.savefig("figures/points.png")
 print("RESULT_JSON: " + json.dumps({"slope": 1.0 + noise[0]}))
 """
@@ -432,11 +447,11 @@ async def test_only_a_figure_the_seeds_do_not_redraw_is_sent_back(tmp_path: Path
     primary run's own, and is the one reported."""
     pytest.importorskip("matplotlib")
     eng = _engine(tmp_path, replicates=3)
-    state, chat, ran = await _drive(eng, SEEDED, SEEDED.replace('ax2.legend(loc="center")', 'ax2.legend(loc="upper left")'), tmp_path)
+    state, chat, ran = await _drive(eng, SEEDED, SEEDED.replace('fig2.suptitle("The runs of the study over one stretch of time", y=0.97)', ""), tmp_path)
 
     assert chat.await_count == 1
     prompt = chat.await_args.args[0]
-    assert "figures/points.png: the legend (runs) is drawn over the lines or points it labels" in prompt
+    assert 'figures/points.png: the figure title "The runs of the study over one stretch of time" is drawn over the panel title' in prompt
     assert "figures/lines.png: " not in prompt  # (the script itself names the file, without a colon)
     assert ran.count("replot_figures.py") == 2  # once after each pass: the lines are the engine's
     assert state["figure_overlap_repaired"] is True

@@ -395,6 +395,40 @@ def method_name(method: Any) -> str:
     return "a search method chosen for this study"
 
 
+#: The local searches of FI's own search (:func:`core.optimise_search.local_search`), by the names the field gives them.
+_LOCAL_NAMES = {"cma": "a CMA-ES (covariance matrix adaptation evolution strategy)", "simplex": "a Nelder-Mead simplex"}
+
+
+def ran_as(best: dict[str, Any], block: dict[str, Any] | None) -> str:
+    """The method the search ran with; for FI's own search, by the names the field gives its parts and with the designs it
+    began from (``optimise_search._Search._global_then_local`` and ``_starting_points``): a reader cannot repeat "a local
+    search", and a writer who is told no name takes the one the plan's text gives. Evaluations added after the first result
+    begin with a simplex from the best design, whichever method ran before (``_Search._round``). :func:`method_name` alone
+    when no local search began."""
+    used, ev = str((best.get("method") or {}).get("used") or ""), best.get("evaluations") or {}
+    starts = best.get("starts")
+    if not isinstance(block, dict) or not starts:
+        return method_name(used)
+    local = _search.local_search(block, used) if used in _METHOD_NAMES else None
+    levels = [x for x in (best.get("compared") or {}).get("levels") or [] if isinstance(x, dict)]
+    # The rounds of a continued search that ran, and the starts before them (not known of a record without the count).
+    added = [r for r in best.get("continued") or [] if isinstance(r, dict) and int(r.get("evaluations") or 0) > 0]
+    first = len(starts) - sum(int(r["starts"]) for r in added) if all("starts" in r for r in added) else 0
+    said = method_name(used)
+    if local and used == "global_then_local" and len(levels) < 2:
+        said = ("a coarse scan of the designs" if ev.get("scan") else "differential evolution over the whole range of the designs"
+                ) + f", then {_LOCAL_NAMES[local]} from the best of them"
+    elif local:
+        named = " designs the plan names and" if best.get("references") else ""
+        others = "the best designs of the coarse scan or designs" if ev.get("scan") else "designs"
+        said = f"{_LOCAL_NAMES[local]} that began at the baseline" + (
+            f" and, with evaluations left, at{named} {others} spread over the ranges" if first > max(len(levels), 1) else "")
+        said += ", for each alternative on its own" if len(levels) > 1 else ""
+    if added and local != "simplex":
+        said += f", and {_LOCAL_NAMES['simplex']} from the best design with the evaluations added after the first result"
+    return said
+
+
 def _plain(text: Any) -> str:
     """``text`` with every method id in it replaced by its plain name."""
     out = str(text or "")
@@ -944,6 +978,11 @@ def account_parts(quest_root: Path) -> tuple[list[str], str]:
         return [], ""
     try:
         said = search_account(root, block)
+        if said:
+            best = _read_json(root / _optimise.BEST_PATH) or {}
+            said = [f"What looked for the best design was {ran_as(best, block)}, and no other search method, whatever the plan or the "
+                    "study's code names. " + ("Besides the designs the plan names, it" if best.get("references") else "It")
+                    + " was given no other design to begin from.", *said]
         if (root / _optimise.BEST_PATH).is_file() and (known := _better.said(root, block, _fmt)[0]):
             said = [*said, known]
     except Exception as e:  # noqa: BLE001 -- a record FI cannot read loses only the account
@@ -1075,10 +1114,10 @@ def _label(quest_root: Path, name: str) -> str:
         return name
 
 
-def _search_short(ev: dict[str, Any], method: dict[str, Any], alternatives: int) -> str:
+def _search_short(ev: dict[str, Any], method: str, alternatives: int) -> str:
     """How the search ran, in the paper: the method, the evaluations and why it stopped, with what went wrong with its
     objective. The budgets, the starting points and what each run was given are in the supplement."""
-    said = f"**How the search ran.** {_capitalised(method_name(method.get('used')))}; {ev.get('search')} "
+    said = f"**How the search ran.** {_capitalised(method)}; {ev.get('search')} "
     said += (f"evaluations in all over {alternatives} alternatives, each searched with a budget of its own." if alternatives > 1 else
              f"of {ev.get('budget')} evaluations allowed were used; it stopped because {_STOPPED.get(str(ev.get('stopped_because')), ev.get('stopped_because'))}.")
     return " ".join([said, *(f"{_capitalised(x)}." for x in (flat_went_on(ev), stepped_went_on(ev)) if x)])
@@ -1227,7 +1266,7 @@ def section(quest_root: Path, block: dict[str, Any] | None = None, *, heading_le
     method = best.get("method") or {}
     compared_all = best.get("compared")
     alts = [x for x in (compared_all.get("levels") or []) if isinstance(x, dict)] if isinstance(compared_all, dict) else []
-    search = (f"**How the search ran.** Method: {method_name(method.get('used'))}"
+    search = (f"**How the search ran.** Method: {ran_as(best, block)}"
               + (f" ({method_name(method.get('requested'))} was asked for, but {_plain(method.get('why'))})"
                  if method.get("why") else "")
               + (f"; {ev.get('search')} evaluations in all over {len(alts)} alternatives, each with a budget of its own ("
@@ -1261,7 +1300,7 @@ def section(quest_root: Path, block: dict[str, Any] | None = None, *, heading_le
     if account:
         search += " " + " ".join(account)
     if short:
-        search = _search_short(ev, method, len(alts))
+        search = _search_short(ev, ran_as(best, block), len(alts))
     lines += [search, ""]
     known, left_out = _better.said(quest_root, block, _fmt) if block else ("", [])
     if known:

@@ -31,7 +31,7 @@ def test_a_part_that_leaves_a_value_unrun_loses_the_parts_not_the_search() -> No
 
 def test_what_each_evaluation_goes_through_is_read_as_a_measurement_s() -> None:
     for bad, words in (({"case": [1, 1]}, "same value twice"), ({"case": [1, "a"]}, "mixes names and numbers"),
-                       ({"mesh": [0.5, 0.25]}, "numerical setting")):
+                       ({"mesh": [0.5, 0.25]}, "numerical_settings`")):
         _, why = op.normalize({**BLOCK, "in_each_run": bad})
         assert why and words in why and why.startswith("`protocol.optimisation.in_each_run"), (bad, why)
     block, why = op.normalize({**BLOCK, "in_each_run": {"case": ["a", "b"]}})
@@ -84,28 +84,28 @@ def test_code_run_py_scans_the_parts_and_gives_each_cell_what_it_goes_through(tm
 
 
 def test_one_scan_setting_that_cannot_be_read_is_left_out_not_the_scan_and_its_parts() -> None:
-    # `level` is a number the scan compares, but the plan does not say the value the search holds it at
-    bad = _parts(grid={**PARTS["grid"], "level": [0.3, 0.6]})
+    # `level` is a setting the scan compares, but its values are a number and a name
+    bad = _parts(grid={**PARTS["grid"], "level": [0.3, "high"]})
     _, why = op.normalize(bad)
-    assert why and "scans `level`" in why, "the plan itself is still refused: it must say the held value"
+    assert why and "scans `level`" in why, "the plan itself is still refused"
     repaired, notes = op.repair(bad)
     assert repaired is not None and repaired["grid"] == PARTS["grid"], "the other settings of the scan stay"
     assert [s["name"] for s in repaired["sub_studies"]] == ["spread", "offset"], "and so do its parts"
-    assert any("`level`" in n and "left out" in n and "protocol.optimisation.fixed" in n for n in notes), notes
+    assert any("`level`" in n and "left out" in n and "all numbers or all names" in n for n in notes), notes
     # a part that varies only the setting left out goes with it; the others stay
-    alone = _parts(grid={**PARTS["grid"], "level": [0.3, 0.6]},
+    alone = _parts(grid={**PARTS["grid"], "level": [0.3, "high"]},
                    sub_studies=[*PARTS["sub_studies"], {"name": "level", "vary": ["level"], "hold": {"kind": "spread"}}])
     repaired, notes = op.repair(alone)
     assert repaired is not None and [s["name"] for s in repaired["sub_studies"]] == ["spread", "offset"], notes
     # what stays of a part is exact: the setting is taken out of its vary and hold, nothing is added
-    both = _parts(grid={**PARTS["grid"], "level": [0.3, 0.6]},
+    both = _parts(grid={**PARTS["grid"], "level": [0.3, "high"]},
                   sub_studies=[{"name": "spread", "vary": ["spread", "level"], "hold": {"kind": "spread", "offset": 0.0, "level": 0.3}},
                                PARTS["sub_studies"][1]])
     repaired, _notes = op.repair(both)
     assert repaired is not None and repaired["sub_studies"][0]["vary"] == ["spread"]
     assert repaired["sub_studies"][0]["hold"] == {"kind": "spread", "offset": 0.0}
     # known positive: a scan of that one setting alone is left out whole, as before
-    only, _notes = op.repair({**BLOCK, "grid": {"level": [0.3, 0.6]}})
+    only, _notes = op.repair({**BLOCK, "grid": {"level": [0.3, "high"]}})
     assert only is not None and "grid" not in only
     # and a design variable's own scan values that cannot be used still cost the whole scan, as before
     outside, _notes = op.repair({**BLOCK, "grid": {"x": [0.0, 9.0], "y": [0.0, 1.0]}})

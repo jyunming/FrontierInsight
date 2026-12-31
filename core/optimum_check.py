@@ -123,6 +123,10 @@ def _number(value: Any) -> bool:
 
 
 def _fmt(value: Any) -> str:
+    if isinstance(value, list):  # a design variable that is an array: as the paper's section on the best design prints it
+        from . import best_design_report as _report
+
+        return _report._fmt(value)
     if isinstance(value, float):
         if value.is_integer() and abs(value) < 1e15:
             return str(int(value))
@@ -886,7 +890,7 @@ def _record(block, search_record, info, base, cands, probes, *, rows, finished, 
             if interval is None:
                 measure = None
                 why_not = ("a study with randomness needs at least two fresh runs of each design to tell an improvement "
-                           "from chance (`check_runs` of at least 2)")
+                           "from chance")
             else:
                 measure = interval["ci_lower"]
         if bar is None and not why_not:
@@ -1245,7 +1249,7 @@ def _record(block, search_record, info, base, cands, probes, *, rows, finished, 
                             test = _stats.paired_permutation_test(diffs) if len(diffs) >= 2 else None
                             if test is None:
                                 measure, why = None, ("a study with randomness needs at least two fresh runs of each "
-                                                      "design to tell a difference from chance (`check_runs` of at least 2)")
+                                                      "design to tell a difference from chance")
                             else:
                                 measure = test["ci_lower"]
                         if measure is not None and measure > bar + tiny:

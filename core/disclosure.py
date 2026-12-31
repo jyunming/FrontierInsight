@@ -786,12 +786,25 @@ def wording_repair_sentence(quest_root: Path) -> str:
             "with the same numbers and citations, so a point about a sentence's wording may no longer stand.")
 
 
+def review_reading_sentence(quest_root: Path) -> str:
+    """What came of reading the finished paper against the final review's points (``Engine._read_findings_in_paper``), or ``""``
+    when it was not read so. A statement found unsupported was corrected, or is among the statements listed as unsupported."""
+    record = _read_json(Path(quest_root) / ".fi" / "findings_in_paper.json")
+    answer = record.get("answer") if isinstance(record, dict) else None
+    if not isinstance(answer, dict) or "review" not in answer:
+        return ""
+    found = len(record.get("reviewed") or [])
+    return "FI then had the paper read against these points and the study's record: " + (
+        f"{found} statement{'s' if found != 1 else ''} did not hold as written; each was corrected, or is listed as not supported."
+        if found else "no statement had to change.")
+
+
 def last_review_sentence(points: list[str], note: str = "") -> str:
     """The sentence for the quality report: every point, whole, quoted (they are the reviewer's, FI does not say they are
     right), then ``note`` (what FI did about some of them) when there is one."""
     if not points:
         return ""
-    said = ("The final review raised these points, which no later round addressed: "
+    said = ("The final review raised these points, and no later draft was written: "
             + "; ".join(_quoted_point(p, None) for p in points) + ".")
     return f"{said} {note}" if note else said
 
@@ -1207,7 +1220,8 @@ def run_record(quest_root: Path, *, topic: str = "", duration_s: float | None = 
     parts.append(_no_numbers_sentence(quest_root))
     parts.append(_objections_sentence(_read_json(quest_root / OBJECTIONS_RECORD)))
     parts.append(unresolved_sentence(_read_json(quest_root / OBJECTIONS_RECORD)))
-    parts.append(last_review_sentence(last_review_points(quest_root), wording_repair_sentence(quest_root)))
+    parts.append(last_review_sentence(last_review_points(quest_root), " ".join(
+        s for s in (wording_repair_sentence(quest_root), review_reading_sentence(quest_root)) if s)))
     parts = [p for p in parts if p]
     return f"{_RECORD_LEAD} " + " ".join(parts) if parts else ""
 

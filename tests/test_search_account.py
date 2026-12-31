@@ -318,15 +318,52 @@ def test_the_prompts_get_the_sentences_the_section_carries(tmp_path: Path) -> No
     account = _account(root)
     assert account and account in _how_the_search_ran(root)
     note = report.account_note(root)
-    assert note.startswith(account) and note.endswith(report.PLAN_TEXT_NOTE)
+    method, said = note.split(account)
+    assert method.startswith("What looked for the best design was ") and said.strip() == report.PLAN_TEXT_NOTE
     assert report.write_note(root).endswith("\n\n" + note)
+
+
+@pytest.mark.parametrize("numbers, name", [(2, "a Nelder-Mead simplex"), (9, "a CMA-ES (covariance matrix adaptation evolution strategy)")])
+def test_the_local_search_is_named_to_the_writer_and_the_reader(numbers: int, name: str) -> None:
+    """A plan said "differential evolution"; the search that ran was another, no text named it, and the paper gave the plan's."""
+    from core import optimisation_plan
+
+    block, why = optimisation_plan.normalize({
+        "design_variables": [{"name": "w", "kind": "continuous", "shape": [numbers], "low": 0.0, "high": 1.0}],
+        "objective": {"quantity": "drag", "direction": "minimise"}, "baseline": {"values": {"w": [0.5] * numbers}, "source": "x"},
+        "evaluation_budget": {"starts": 2, "per_start": 50}, "search_method": "global_then_local", "fixed": {}, "numerical_settings": {}})
+    assert block is not None, why
+
+    def said(used: str, starts: int = 1, block: Any = block, levels: int = 0, continued: Any = (), **evaluations: Any) -> str:
+        return report.ran_as({"method": {"used": used}, "starts": [{"start": 0}] * starts, "evaluations": evaluations,
+                              "continued": list(continued),
+                              "compared": {"levels": [{"level": {"a": i}} for i in range(levels)]}}, block)
+
+    assert said("global_then_local") == f"differential evolution over the whole range of the designs, then {name} from the best of them"
+    assert said("global_then_local", scan=9) == f"a coarse scan of the designs, then {name} from the best of them"
+    assert said("bounded_local") == f"{name} that began at the baseline"
+    # the alternatives of a comparison begin at the same designs: no stage over the whole range comes first
+    assert said("global_then_local", starts=2, levels=2) == f"{name} that began at the baseline, for each alternative on its own"
+    assert said("global_then_local", starts=3, levels=2, scan=9) == (
+        f"{name} that began at the baseline and, with evaluations left, at the best designs of the coarse scan or designs spread "
+        "over the ranges, for each alternative on its own")
+    assert said("scipy:differential_evolution") == "the differential_evolution method of SciPy"
+    assert name not in said("exhaustive") + said("global_then_local", block=None) + said("global_then_local", starts=0)
+    for used in ("bounded_local", "exhaustive", "scipy:differential_evolution"):  # what is added begins with a simplex
+        assert said(used, continued=[{"evaluations": 50, "starts": 1}], starts=2).count("Nelder-Mead simplex") == 1
+    # a round that could not run adds no method, and the start a round added is not one the search began from
+    if numbers == 9:
+        assert said("bounded_local", continued=[{"evaluations": 0}], added_budget=50) == f"{name} that began at the baseline"
+    for more in ({"evaluations": 50, "starts": 1}, {"evaluations": 50}):
+        assert "spread over the ranges" not in said("bounded_local", starts=2, continued=[more])
+    assert "spread over the ranges" in said("bounded_local", starts=3, continued=[{"evaluations": 50, "starts": 1}])
 
 
 @pytest.mark.parametrize("outcome", ["asked_again", None])
 def test_the_plan_text_line_only_when_fi_adopted_the_search_block(tmp_path: Path, outcome: str | None) -> None:
     root = _study(tmp_path, outcome=outcome)
     note = report.account_note(root)
-    assert note == _account(root), "the account, with no line about the plan's text"
+    assert note.endswith(_account(root)), "the account, with no line about the plan's text"
     assert report.PLAN_TEXT_NOTE not in report.write_note(root)
 
 

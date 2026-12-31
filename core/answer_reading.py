@@ -50,6 +50,7 @@ class Fault:
     required: bool = False
     also: tuple[str, ...] = ()  # further places a fix for this fault may write (what FI's reason tells the model to do)
     removable: bool = False  # a second copy of something listed elsewhere too: a fix of null takes this copy out
+    copies: tuple[str, ...] = ()  # where the other copies stand: a fix of null at one of these takes that copy out
 
     def __post_init__(self) -> None:
         if self.kind not in KINDS:
@@ -265,11 +266,20 @@ def ask_line(fault: Fault) -> str:
                  else f" As written: {shown(fault.as_written)}.")
     if fault.allowed:
         line += " Allowed: " + ", ".join(f"`{a}`" for a in fault.allowed) + "."
-    if fault.also:
+    if fault.also and not fault.removable:
         line += " You may also write " + ", ".join(f"`{a}`" for a in fault.also) + "."
     if fault.removable:
-        line += (" Or write null to take this copy out, if the study should compare it only in the scan (each value in a "
-                 "separate setting) and not inside each evaluation.")
+        # Two ways out, and only the study's author can say which one it means; each says every path it writes.
+        line += " Choose one of the two."
+        if fault.copies:
+            line += (" If every evaluation should go through all these values: write null for "
+                     + " and null for ".join(f"`{c}`" for c in fault.copies) + ", which takes that copy out, and "
+                     + ("this list with every value that stood in either place." if fault.path in fault.also
+                        else "nothing for this path."))
+        elsewhere = [a for a in fault.also if a != fault.path]
+        line += (" If the study should compare them in the scan instead, each value in a separate setting: write null for "
+                 f"`{fault.path}`, which takes this copy out"
+                 + (", and " + " and ".join(f"`{a}`" for a in elsewhere) + " with every value that stood in either place" if elsewhere else "") + ".")
     return line
 
 

@@ -7,7 +7,7 @@ that conflict, and the quest paused asking a person to try another model, which 
 rules.
 
 The rule now: the settings a search compares go in the block's own scan (``protocol.optimisation.grid``): a design
-variable, or a condition listed in ``protocol.optimisation.fixed`` with the value the search holds it at. The reader of the
+variable, or a condition the study is compared across (FI holds the search at one of its values). The reader of the
 topic counts what the block compares as covered, the request says where to write it, and when the bounded asks still leave a
 gap the outcome is the honest stop (no paper), never a pause. No real model is called: a stub answers."""
 from __future__ import annotations
@@ -64,17 +64,17 @@ def test_a_sweep_beside_a_search_is_refused_with_the_place_to_write_it_instead()
     protocol["grid"] = _comparison()
     fixed, why = plan.normalize_protocol(protocol)
     assert fixed is None
-    assert "cannot both be given" in why and "optimisation.grid" in why and "optimisation.fixed" in why
+    assert "cannot both be given" in why and "optimisation.grid" in why
 
 
-def test_a_condition_the_search_compares_must_say_the_value_it_is_held_at() -> None:
+def test_a_condition_the_search_compares_needs_no_second_entry_for_the_value_it_is_held_at() -> None:
     protocol = copy.deepcopy(DESIGN["protocol"])
     protocol["optimisation"]["grid"] = {"setting_not_held": [1.0, 2.0]}
     fixed, why = plan.normalize_protocol(protocol)
-    assert fixed is None and "setting_not_held" in why and "optimisation.fixed" in why
+    assert fixed is not None and fixed["optimisation"]["fixed"]["setting_not_held"] == 2.0, why
     protocol["optimisation"]["fixed"] = {**protocol["optimisation"]["fixed"], "setting_not_held": 1.0}
     fixed, why = plan.normalize_protocol(protocol)
-    assert fixed is not None, why
+    assert fixed is not None and fixed["optimisation"]["fixed"]["setting_not_held"] == 1.0, why
     protocol["optimisation"]["grid"] = {"setting_not_held": [1.0, "wide"]}
     assert plan.normalize_protocol(protocol)[0] is None, "all numbers or all names, as every other sweep"
 
@@ -161,15 +161,16 @@ def _plan_with(grid_place: str) -> str:
 
 
 @pytest.mark.asyncio
-async def test_an_answer_with_the_sweep_beside_the_search_is_refused_once_then_the_block_is_asked_for(tmp_path: Path) -> None:
+async def test_an_answer_with_the_sweep_beside_the_search_is_read_as_the_searchs_own_scan(tmp_path: Path) -> None:
     eng, asked, paused = _setup(tmp_path, [_plan_with("top"), _plan_with("block")])
     design, sha = eng._design_from_plan()
     out, _sha = await eng._ask_plan_for_the_topic({"topic": "t"}, design, sha, REQ)
     assert paused == []
-    assert len(asked) >= 2 and "protocol.optimisation.grid" in asked[0], "the ask names the place the settings go"
-    # The sweep written beside the search is read as the search's own scan (so a plan never holds both); that scan names a
-    # setting the search neither varies nor holds fixed, and the reader's exact reason goes back to the model.
-    assert "neither a design variable nor a condition held fixed" in asked[1], "the first answer was refused, and the model was told exactly why"
+    # The sweep written beside the search is read as the search's own scan (so a plan never holds both), and FI holds the
+    # search at one value of each setting itself: the first answer is used. (It was refused once for lack of the held values.)
+    # The later asks are about what the topic asks for beside those settings.
+    assert "protocol.optimisation.grid" in asked[0], "the ask names the place the settings go"
+    assert "Your last answer was not used" not in asked[1] and "**A coarse scan first:**" in asked[1]
     assert set(_comparison()) <= set(out["protocol"]["optimisation"]["grid"]), "the plan covers what the topic asked"
     assert "grid" not in out["protocol"]
 

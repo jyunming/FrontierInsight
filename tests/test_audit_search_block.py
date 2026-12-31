@@ -12,6 +12,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from core import audit_open_items as ao
+from core import optimisation_plan as optim
 from core import plan
 from core.config import (
     Config, EngineConfig, ExecutionConfig, KnowledgeConfig, OutputConfig, ProviderConfig,
@@ -253,3 +254,63 @@ async def test_a_proposal_that_is_not_a_search_block_is_kept_open_with_that_reas
     assert item["path"] == "protocol.optimisation"
     assert "not a valid search block" in item["reason"] and "must be a mapping" in item["reason"]
     assert "kept as it was" in item["reason"]
+
+
+def _compared_design() -> dict:
+    """The search's design compared at three air speeds, held at one of them while the search runs."""
+    design = _search_design()
+    design["protocol"]["optimisation"]["grid"] = {"fin_count": [10, 20], "air_speed_m_s": [1.0, 2.0, 4.0]}
+    return design
+
+
+def test_a_change_that_leaves_an_unchanged_setting_unreadable_is_put_back(tmp_path: Path) -> None:
+    """The audit narrows a design variable's range so the scan's values of it, as the plan had them, no longer lie inside:
+    the scan would go out of the study. The change is put back instead; the audit's other changes are made."""
+    before = _compared_design()
+    amended = copy.deepcopy(before)
+    amended["protocol"]["optimisation"]["fixed"] = {"heat_load_W": 60, "air_speed_m_s": 2.0}
+    next(v for v in amended["protocol"]["optimisation"]["design_variables"] if v["name"] == "fin_count")["low"] = 15
+    amended["protocol"]["optimisation"]["baseline"] = NEW_BASELINE
+    out, not_applied = _engine(tmp_path)._hold_audit_repairs_to_the_schema(before, amended)
+    block = out["protocol"]["optimisation"]
+    assert block["grid"] == before["protocol"]["optimisation"]["grid"]
+    assert block["fixed"] == {"heat_load_W": 60, "air_speed_m_s": 2.0} and block["baseline"] == NEW_BASELINE
+    assert block["design_variables"] == before["protocol"]["optimisation"]["design_variables"]
+    assert [n["key"] for n in not_applied] == ["protocol.optimisation.design_variables"]
+    assert "`protocol.optimisation.grid.fin_count`, which the audit did not change" in not_applied[0]["reason"]
+    assert not not_applied[0].get("part"), "nothing for the audit to write again"
+
+
+def test_a_held_value_the_audit_takes_out_costs_the_study_no_compared_setting(tmp_path: Path) -> None:
+    """A real audit took the held value of two compared settings out of `fixed` ("a setting cannot be both compared and
+    fixed"), and they went out of the study, which ran at one value of each. FI holds them itself now: both stay compared."""
+    before = _compared_design()
+    amended = copy.deepcopy(before)
+    amended["protocol"]["optimisation"]["fixed"] = {"heat_load_W": 60}
+    out, not_applied = _engine(tmp_path)._hold_audit_repairs_to_the_schema(before, amended)
+    block, faults = optim.block_faults(out["protocol"]["optimisation"])
+    assert not faults and not_applied == []
+    assert block["grid"] == before["protocol"]["optimisation"]["grid"]
+    assert block["fixed"] == {"heat_load_W": 60, "air_speed_m_s": 2.0}
+
+
+def test_a_setting_the_audit_also_takes_out_of_the_scan_goes(tmp_path: Path) -> None:
+    before = _compared_design()
+    amended = copy.deepcopy(before)
+    amended["protocol"]["optimisation"]["fixed"] = {"heat_load_W": 40}
+    amended["protocol"]["optimisation"]["grid"] = {"fin_count": [10, 20]}
+    out, _not_applied = _engine(tmp_path)._hold_audit_repairs_to_the_schema(before, amended)
+    assert out["protocol"]["optimisation"]["grid"] == {"fin_count": [10, 20]}
+    assert out["protocol"]["optimisation"]["fixed"] == {"heat_load_W": 40}
+
+
+def test_a_setting_the_audit_wrote_so_it_cannot_be_read_stays_as_the_plan_had_it(tmp_path: Path) -> None:
+    """The scan's values, or the held value written as the whole list (a real answer to FI's request)."""
+    for n, (part, value) in enumerate((("grid", [[1.0]]), ("grid", [1.0, "fast"]), ("fixed", [1.0, 2.0, 4.0]))):
+        before = _compared_design()
+        amended = copy.deepcopy(before)
+        amended["protocol"]["optimisation"][part]["air_speed_m_s"] = value
+        out, not_applied = _engine(tmp_path / str(n))._hold_audit_repairs_to_the_schema(before, amended)
+        assert out["protocol"]["optimisation"]["grid"]["air_speed_m_s"] == [1.0, 2.0, 4.0], value
+        assert out["protocol"]["optimisation"]["fixed"]["air_speed_m_s"] == 2.0, value
+        assert not_applied, "said, and kept as an open item"

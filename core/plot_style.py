@@ -990,14 +990,16 @@ try:
                 if box[2] <= box[0] or box[3] <= box[1]:
                     return 0.0, 0
             if hasattr(artist, "get_xydata"):
-                if artist.get_transform() != ax.transData:
+                # A line at one value of an axis (axhline, axvline) is placed on the data in that direction only.
+                place = artist.get_transform()
+                if not any(place.contains_branch_seperately(ax.transData)):
                     return 0.0, 0
                 xy = np.asarray(artist.get_xydata(), dtype=float)
                 if len(xy) > 20000:
                     xy = xy[:: -(-len(xy) // 20000)]
                 if len(xy) == 0:
                     return 0.0, 0
-                pts = ax.transData.transform(xy)
+                pts = place.transform(xy)
                 joined = str(artist.get_linestyle()) not in ("None", "none", "", " ")
                 marked = str(artist.get_marker()) not in ("None", "none", "", " ")
                 length = _fi_length_inside(pts[:-1], pts[1:], box) if joined and len(pts) > 1 else 0.0
@@ -1048,7 +1050,7 @@ try:
             # the labels that show text.
             lo, hi = sorted(axis.get_view_interval())
             texts = []
-            for tick in axis.get_major_ticks():
+            for tick in list(axis.get_major_ticks()) + list(axis.get_minor_ticks()):  # a log axis labels both
                 if lo <= tick.get_loc() <= hi:
                     for label in (tick.label1, tick.label2):
                         if label.get_visible() and label.get_text().strip():
@@ -1294,44 +1296,241 @@ try:
 
 @@PAPER_SOURCE@@
 
-        def _fi_label_log_axes(fig):
-            # A log or symlog axis inside one decade labels one tick or none: a reader cannot take a value off it.
-            # Such an axis (fewer than three labels, none set by the script) gets ticks at 1, 2 and 5 times the powers of
-            # ten it covers, in plain numbers, as many as stay apart.
+        def _fi_label_log_axes(fig, renderer=None):
+            # A log or symlog axis inside one decade labels one tick or none, so a reader cannot take a value off it; on a
+            # narrow panel its labels can run into each other. Such an axis (fewer than three labels, or labels that
+            # collide, none set by the script) gets ticks at 1, 5 and 2 times the powers of ten it covers, as many as stay
+            # apart at the size they are drawn. Returns whether an axis was given new ticks.
+            changed = False
             for ax in fig.get_axes():
-                for axis, limits in ((ax.xaxis, ax.get_xlim()), (ax.yaxis, ax.get_ylim())):
+                for name, axis, limits in (("x", ax.xaxis, ax.get_xlim()), ("y", ax.yaxis, ax.get_ylim())):
                     if axis.get_scale() not in ("log", "symlog") or not axis.get_visible():
                         continue
-                    if (type(axis.get_major_formatter()).__name__ not in _FI_DEFAULT_FORMATTERS
-                            or type(axis.get_major_locator()).__name__ == "FixedLocator"):
+                    ticked = getattr(axis, "_fi_ticked", False)
+                    if not ticked and (type(axis.get_major_formatter()).__name__ not in _FI_DEFAULT_FORMATTERS
+                                       or type(axis.get_minor_formatter()).__name__ not in
+                                       _FI_DEFAULT_FORMATTERS | {"NullFormatter"}
+                                       or type(axis.get_major_locator()).__name__ == "FixedLocator"):
                         continue
                     lo, hi = sorted(float(v) for v in limits)
                     ticks = list(axis.get_major_ticks()) + list(axis.get_minor_ticks())
                     axis.get_ticklabels(which="both")
-                    if sum(lo <= tick.get_loc() <= hi and bool(tick.label1.get_text()) for tick in ticks) >= 3:
-                        continue
                     if not any(tick.label1.get_visible() for tick in ticks):
                         continue
+                    if renderer is None:
+                        renderer = _fi_draw(fig)
+                    boxes = [text.get_window_extent(renderer) for text in _fi_axis_texts(ax, axis)]
+                    if len(boxes) >= (2 if ticked else 3) and not any(
+                            _fi_share(one, other) > 0.02 for i, one in enumerate(boxes) for other in boxes[i + 1:]):
+                        continue
                     top = max(abs(lo), abs(hi))
-                    powers = range(int(_fi_math.floor(_fi_math.log10(top))) - 6, int(_fi_math.ceil(_fi_math.log10(top))) + 1)
-                    places = [0.0] + [sign * step * 10.0 ** k for k in reversed(powers) for step in (1, 5, 2)
+                    low = lo if axis.get_scale() == "log" else top * 1e-6
+                    powers = range(int(_fi_math.floor(_fi_math.log10(low))), int(_fi_math.ceil(_fi_math.log10(top))) + 1)
+                    places = [0.0] + [sign * step * 10.0 ** k for step in (1, 5, 2) for k in reversed(powers)
                                       for sign in (1, -1)]
                     scale = axis.get_transform().transform
                     ends = [float(v) for v in scale([lo, hi])]
+                    # Panels that share the axis share its ticks: they must stay apart on the smallest of them.
+                    shared = getattr(ax, "get_shared_%s_axes" % name)().get_siblings(ax)
+                    side = "width" if name == "x" else "height"
+                    length = min(getattr(one.get_window_extent(renderer), side) for one in shared) or 1.0
+                    label = ticks[0].label1
+                    font, turn = label.get_fontproperties(), _fi_math.radians(label.get_rotation())
+                    along, across = abs(_fi_math.cos(turn)), abs(_fi_math.sin(turn))
+                    if name == "y":
+                        along, across = across, along
+                    gap = 0.4 * renderer.points_to_pixels(font.get_size_in_points())
                     kept = []
                     for value in places:
                         if not lo <= value <= hi or (value <= 0 and axis.get_scale() == "log"):
                             continue
                         at = (float(scale([value])[0]) - ends[0]) / ((ends[1] - ends[0]) or 1.0)
-                        if all(abs(at - other) >= 0.12 for _v, other in kept):
-                            kept.append((value, at))
+                        wide, high = renderer.get_text_width_height_descent(f"{value:g}", font, False)[:2]
+                        half = (wide * along + high * across) / 2 / length
+                        if all(abs(at - other) >= max(0.12, half + room + gap / length) for _v, other, room in kept):
+                            kept.append((value, at, half))
                     if len(kept) < 2:
                         continue
-                    values = sorted(v for v, _at in kept)
+                    values = sorted(one[0] for one in kept)
                     axis.set_ticks(values, labels=[f"{v:g}" for v in values])
                     axis.set_minor_formatter(_fi_mpl.ticker.NullFormatter())
-                    axis._fi_ticked = True  # FI's own ticks: a redraw gets them back the same way
+                    axis._fi_ticked = changed = True  # FI's own ticks: a redraw gets them back the same way
                     (ax.set_xlim if axis is ax.xaxis else ax.set_ylim)(limits)
+            return changed
+
+        def _fi_wrap_titles(panels, renderer):
+            # A panel's title wider than the panel, set on as many lines as its width needs.
+            for ax in panels:
+                room = ax.get_window_extent(renderer).width
+                for title in _fi_all_titles(ax):
+                    if not title.get_text().strip() or title.get_window_extent(renderer).width <= room:
+                        continue
+                    lines = []
+                    for word in _fi_words(" ".join(title.get_text().split())):
+                        title.set_text(lines[-1] + " " + word if lines else word)
+                        if lines and title.get_window_extent(renderer).width <= room:
+                            lines[-1] = title.get_text()
+                        else:
+                            lines.append(word)
+                    title.set_text(chr(10).join(lines))
+
+        def _fi_wrap_ylabels(fig, renderer, every=False):
+            # A y label longer than its panel is set on several lines, unless that makes a panel lower or much narrower: a layout
+            # engine makes room for the lines from the panels, and a figure it can no longer set out is drawn as strips. Returns the
+            # labels changed, each with its text as the script wrote it.
+            panels = _fi_panels(fig)
+            # `every`: the x labels and the panels' titles too, for a figure whose panels' texts run into each other.
+            texts = [ax.yaxis.label for ax in panels]
+            if every:
+                texts += [one for ax in panels for one in (ax.xaxis.label, *_fi_all_titles(ax))]
+            written = [(label, label.get_text()) for label in texts]
+            before = [ax.get_window_extent(renderer).frozen() for ax in panels]  # an axes gives its live box
+            try:
+                _fi_wrap_labels(fig, panels, renderer, x=every, over=1.0 if every else 1.1)
+                if every:
+                    _fi_wrap_titles(panels, renderer)
+                changed = [(label, text) for label, text in written if label.get_text() != text]
+                if not changed:
+                    return []
+                renderer = _fi_draw(fig)
+                now = [ax.get_window_extent(renderer) for ax in panels]
+                if every or all(a.height >= 0.95 * b.height and a.width >= 0.75 * b.width for a, b in zip(now, before)):
+                    return changed
+            except Exception:
+                pass
+            for label, text in written:
+                label.set_text(text)
+            _fi_draw(fig)
+            return []
+
+        def _fi_overhanging_legends(fig, renderer):
+            # The legends set inside a panel (at a place of the panel itself, not beside it) that are larger than it.
+            if fig.get_layout_engine() is None:
+                return []
+            out = []
+            for ax in _fi_panels(fig):
+                leg = ax.get_legend()
+                if leg is None or not leg.get_visible() or not leg.get_in_layout() or leg._bbox_to_anchor is not None:
+                    continue
+                box, room = leg.get_window_extent(renderer), ax.get_window_extent(renderer)
+                if box.height > room.height or box.width > room.width:
+                    out.append(leg)
+            return out
+
+        _FI_LEGEND_FAULTS = ("legend_over_data", "legend_overlap", "panel_too_small")
+
+        def _fi_save_set_out(fig, fname, cropped, started, args, kwargs, every=False, under=()):
+            # Sets the panels out, saves the figure and measures the picture: what savefig returned, the seconds it took, and
+            # the layout findings (None when not measured). The figure's layout and labels are then as they were.
+            wrapped, large, engine = [], [], None
+            try:
+                if cropped or fig.get_layout_engine() is not None:
+                    renderer = _fi_draw(fig)
+                    # A layout engine makes room for a legend that is larger than its panel by making the panel smaller, and
+                    # the legend stands out by more the next time the figure is drawn: every drawing, FI's own too, left lower
+                    # panels, down to strips. The panels are set out without such a legend.
+                    large = _fi_overhanging_legends(fig, renderer)
+                    if large:
+                        for leg in large:
+                            leg.set_in_layout(False)
+                        renderer = _fi_draw(fig)
+                    # A y label longer than its panel runs over the figure's title and its legend. It is set on several lines
+                    # where the room for them is made: by the layout, or by the crop.
+                    wrapped = _fi_wrap_ylabels(fig, renderer, every)
+                    for _ in range(2 if under else 0):  # each below its panel's labels as they are now
+                        for leg in under:
+                            _fi_hang(fig, leg.axes, leg, fig.canvas.get_renderer())
+                        _fi_draw(fig)
+                    # The panels stay where they are now while the figure is cropped, saved and measured.
+                    engine = fig.get_layout_engine()
+                    if engine is not None:
+                        fig.set_layout_engine("none")
+            except Exception:
+                pass
+            for leg in large:
+                leg.set_in_layout(True)
+            # A tight crop keeps an axis label that runs past the canvas edge: the crop is the widened box
+            # (see _fi_overflow_box), since savefig's own tight box leaves that label out.
+            if cropped:
+                try:
+                    pad = float(kwargs.get("pad_inches", _fi_mpl.rcParams["savefig.pad_inches"]))
+                    box = _fi_overflow_box(fig, _fi_draw(fig))
+                    kwargs["bbox_inches"] = _fi_mpl.transforms.Bbox.from_extents(
+                        box.x0 - pad, box.y0 - pad, box.x1 + pad, box.y1 + pad)
+                    kwargs["pad_inches"] = 0
+                except Exception:
+                    pass
+            try:
+                result = _fi_savefig(fig, fname, *args, **kwargs)
+                saved_in = _fi_time.perf_counter() - started
+                # Measuring draws the figure once more, so a figure that was slow to save is not measured.
+                layout = _fi_layout(fig, cropped) if _fi_records and saved_in < 10 else None
+                return result, saved_in, layout
+            finally:
+                # The layout and the labels go back: the record and the paper copy are made from the figure as the script wrote
+                # it (a label set on the lines a low panel needed lost all but its first in the paper copy).
+                if engine is not None:
+                    fig.set_layout_engine(engine)
+                for label, text in wrapped:
+                    label.set_text(text)
+
+        def _fi_faults(found, kinds):
+            return [f for f in found or [] if f.get("check") in kinds or "different panels" in str(f.get("where"))]
+
+        def _fi_save_mended(fig, fname, cropped, args, kwargs, faults):
+            # The figure saved again, over the same file, with its legends below the panels and a canvas taller by what they take
+            # (when a legend is at fault), and with each label and title no wider than its panel (when those of two panels run into
+            # each other): from a copy, so the script's figure is not changed. Returns the copy and its layout
+            # findings; raises when there is none, and the caller puts the first picture back.
+            sizes = [t.get_fontsize() for leg in _fi_legends(fig) if leg.get_visible() for t in leg.get_texts()]
+            every = any(f.get("check") not in _FI_LEGEND_FAULTS for f in faults)
+            copy = _fi_copy_maker(fig)()
+            # A legend the script set at a place of its own may be under the labels that get more lines: it is set below them.
+            placed = any(leg.get_visible() and leg._bbox_to_anchor is not None for leg in _fi_legends(fig))
+            if not sizes or not placed and all(f.get("check") not in _FI_LEGEND_FAULTS for f in faults):
+                if not every:
+                    raise ValueError("no legend")
+                copy.set_layout_engine("constrained")
+                return copy, _fi_save_set_out(copy, fname, cropped, _fi_time.perf_counter(), args, kwargs, True)[2]
+            copy.set_layout_engine("constrained")
+            width, height = (float(v) for v in copy.get_size_inches())
+            paper_pt = _FI_PAPER["legend_pt"]
+            # A script makes a long legend small to fit it over the plot; below the panels it has the room to be read.
+            _FI_PAPER["legend_pt"] = max(max(sizes), 0.6 * float(_fi_mpl.rcParams["font.size"]))
+            try:
+                _moved, under, tall = _fi_legends_out(copy, _fi_panels(copy), width)
+                if under:  # each under its own axes: the tallest is what a row of panels gives up
+                    renderer = copy.canvas.get_renderer()
+                    rows = _fi_grid(_fi_panels(copy))[0]
+                    tall = rows * (max(leg.get_window_extent(renderer).height for leg in under) / copy.dpi + 0.05)
+                copy.set_size_inches(width, min(height + tall, 2 * height))
+                for ax in _fi_all_axes(copy):  # one the figure's legend replaced is no legend of the panel's any more
+                    if ax.get_legend() is not None and not ax.get_legend().get_visible():
+                        ax.legend_ = None
+            finally:
+                _FI_PAPER["legend_pt"] = paper_pt
+            # What still takes the panels' height (a title of four lines, a legend that was below already) gets it from the canvas.
+            renderer, rows, short = _fi_draw(copy), _fi_grid(_fi_panels(copy))[0], 0.0
+            for ax in _fi_panels(copy):
+                if ax.get_subplotspec() is not None:
+                    least = 1.1 * _FI_PAPER["panel_min_share"] * ax.get_subplotspec().get_position(copy).height * height
+                    short = max(short, least - ax.get_window_extent(renderer).height / copy.dpi)
+            if short > 0:
+                copy.set_size_inches(width, min(float(copy.get_size_inches()[1]) + rows * short, 2 * height))
+            found = _fi_save_set_out(copy, fname, cropped, _fi_time.perf_counter(), args, kwargs, every, under)[2]
+
+            def squeezed(ax):
+                # Held to the room its place had on the script's canvas: what the canvas grew by is the legends'.
+                spec = ax.get_subplotspec()
+                if spec is not None:
+                    cell = spec.get_position(copy)
+                    box = ax.get_window_extent()
+                    least = _FI_PAPER["panel_min_share"] * copy.dpi
+                    return box.height < least * cell.height * height or box.width < least * cell.width * width
+                return False
+            if found and not any(squeezed(ax) for ax in _fi_panels(copy)):
+                found = [f for f in found if f.get("check") != "panel_too_small"]
+            return copy, found
 
         def _fi_recording_savefig(self, fname, *args, **kwargs):
             started = _fi_time.perf_counter()
@@ -1345,36 +1544,44 @@ try:
                 pass
             # Read before the crop below rewrites bbox_inches: a tight crop keeps every label.
             cropped = kwargs.get("bbox_inches", _fi_mpl.rcParams["savefig.bbox"]) == "tight"
-            # A tight crop keeps an axis label that runs past the canvas edge: the crop is the widened box
-            # (see _fi_overflow_box), since savefig's own tight box leaves that label out.
-            if cropped:
+            result, saved_in, layout = _fi_save_set_out(self, fname, cropped, started, args, dict(kwargs))
+            # A legend over the data, panels that lost their room to one, or labels of two panels over each other: the picture is
+            # saved again, mended, and stays only when nothing of that is left. `shown` is the figure the file holds.
+            shown, as_drawn = self, None
+            faults = _fi_faults(layout, _FI_LEGEND_FAULTS)
+            if saved_in < 5 and faults:
+                was = path = None
                 try:
-                    pad = float(kwargs.get("pad_inches", _fi_mpl.rcParams["savefig.pad_inches"]))
-                    box = _fi_overflow_box(self, _fi_draw(self))
-                    kwargs["bbox_inches"] = _fi_mpl.transforms.Bbox.from_extents(
-                        box.x0 - pad, box.y0 - pad, box.x1 + pad, box.y1 + pad)
-                    kwargs["pad_inches"] = 0
+                    path = _fi_os.fspath(fname)
+                    if not kwargs.get("format") and not _fi_os.path.splitext(path)[1]:  # matplotlib gives it an ending
+                        path += "." + str(_fi_mpl.rcParams["savefig.format"])
+                    with open(path, "rb") as handle:
+                        was = handle.read()
+                    copy, again = _fi_save_mended(self, fname, cropped, args, dict(kwargs), faults)
+                    if again is not None and len(again) < len(layout) and not _fi_faults(again, _FI_LEGEND_FAULTS):
+                        shown, as_drawn, layout, was = copy, layout, again, None
                 except Exception:
                     pass
-            result = _fi_savefig(self, fname, *args, **kwargs)
-            saved_in = _fi_time.perf_counter() - started
+                if was is not None:
+                    with open(path, "wb") as handle:
+                        handle.write(was)
             record = plot = name = None
             if _fi_records:
                 try:
                     name = _fi_os.path.basename(_fi_os.fspath(fname))
-                    record = {"file": name, "axes": [{**_fi_axes(ax), **_fi_where(ax)} for ax in self.get_axes()]}
+                    record = {"file": name, "axes": [{**_fi_axes(ax), **_fi_where(ax)} for ax in shown.get_axes()]}
                     # The words printed on the figure outside any panel (its title, a note), as the panels' are.
                     try:
-                        record["texts"] = _fi_texts([getattr(self, "_suptitle", None)] + list(self.texts))[:12]
+                        record["texts"] = _fi_texts([getattr(shown, "_suptitle", None)] + list(shown.texts))[:12]
                         # the axis labels the whole figure shares (fig.supxlabel, fig.supylabel), for panels that write none
                         for key, side in (("shared_xlabel", "_supxlabel"), ("shared_ylabel", "_supylabel")):
-                            for words in _fi_texts([getattr(self, side, None)])[:1]:
+                            for words in _fi_texts([getattr(shown, side, None)])[:1]:
                                 record[key] = words
                         # every entry of the figure's own legend (never cut: each is read for the numbers it prints)
-                        for words in _fi_texts([t for leg in getattr(self, "legends", []) for t in leg.get_texts()]):
+                        for words in _fi_texts([t for leg in getattr(shown, "legends", []) for t in leg.get_texts()]):
                             if words not in record["texts"]:
                                 record["texts"].append(words)
-                        box = _fi_figure_legend_box(self)
+                        box = _fi_figure_legend_box(shown)
                         if box is not None:
                             record["legend_box"] = box
                     except Exception:
@@ -1382,14 +1589,13 @@ try:
                     # A failure here leaves the key out: a record without "tick_pt" was
                     # not measured, one with null draws no tick labels.
                     try:
-                        record["tick_pt"] = _fi_tick_pt(self)
+                        record["tick_pt"] = _fi_tick_pt(shown)
                     except Exception:
                         pass
-                    # Measuring draws the figure once more, so a figure that was slow to
-                    # save is not measured.
-                    layout = _fi_layout(self, cropped) if saved_in < 10 else None
                     if layout is not None:
                         record["layout"] = layout
+                    if as_drawn is not None:  # what FI mended by setting the legends below the panels
+                        record["layout_as_drawn"] = as_drawn
                     # Each seed's lines, for the engine to redraw a figure as the
                     # mean over the seeds. A redrawn figure is no seed's: FI's own redraw
                     # leaves none, and the model's leaves its lines under a name of their
@@ -2178,14 +2384,14 @@ _PAPER_SOURCE = '''\
                             out.append(word)
                     t.set_text(chr(10).join(out))
 
-        def _fi_wrap_labels(fig, panels, renderer):
-            # An axis label longer than its axis, or cut by the canvas edge, is set on two
-            # (or three) lines.
+        def _fi_wrap_labels(fig, panels, renderer, x=True, over=1.1):
+            # An axis label longer than its axis (`over` times), or cut by the canvas edge, is set on two
+            # (or three) lines. With `x` off, the y labels alone.
             wrapped = []
             fb = fig.bbox
             for ax in panels:
                 box = ax.get_window_extent(renderer)
-                for label, along_x in ((ax.xaxis.label, True), (ax.yaxis.label, False)):
+                for label, along_x in ((ax.xaxis.label, True), (ax.yaxis.label, False))[0 if x else 1:]:
                     text = label.get_text()
                     if not label.get_visible() or not text.strip() or "\\n" in text:
                         continue
@@ -2194,14 +2400,14 @@ _PAPER_SOURCE = '''\
                     # Cut along its own length only: more lines make a label shorter and take more room the other way.
                     cut = ((ext.x0 < fb.x0 - 0.5 or ext.x1 > fb.x1 + 0.5) if along_x
                            else (ext.y0 < fb.y0 - 0.5 or ext.y1 > fb.y1 + 0.5))
-                    if length <= 1.1 * room and not cut:
+                    if length <= over * room and not cut:
                         continue
                     new = _fi_wrap(text, 2 if length <= 2 * room else 3)
                     if new == text:
                         continue
                     label.set_text(new)
                     ext = label.get_window_extent(renderer)
-                    if (ext.width if along_x else ext.height) > 1.1 * room:
+                    if (ext.width if along_x else ext.height) > over * room:
                         # Lines of about equal length by their letters are not equal as drawn (a formula is written longer than
                         # it is), and the longest ran into the next panel's label: filled word by word as measured instead.
                         lines = []
@@ -2282,7 +2488,8 @@ _PAPER_SOURCE = '''\
                         out.append(word)
                 return chr(10).join(out)
             where = [index for index, ax in enumerate(panels) if any(leg is ax.get_legend() for leg in shown)]
-            if _fi_mergeable([_fi_legend_entries(leg) for leg in shown]):
+            titles = {" ".join(leg.get_title().get_text().split()) for leg in shown}
+            if len(titles) == 1 and _fi_mergeable([_fi_legend_entries(leg) for leg in shown]):
                 for leg in shown:
                     for text in leg.get_texts():
                         text.set_text(fitted(text.get_text(), 0.4 * width * fig.dpi))
@@ -2452,6 +2659,12 @@ _PAPER_SOURCE = '''\
             if more_wrapped:
                 wrapped += more_wrapped
                 renderer = under_the_labels(_fi_draw(fig))
+            try:
+                # The panels have their final width: the labels of a log axis are thinned to what fits it.
+                if _fi_label_log_axes(fig, renderer):
+                    renderer = under_the_labels(_fi_draw(fig))
+            except Exception:
+                pass
             # Anything still off the canvas (text placed outside the axes by hand) is kept by a tight crop, as is
             # everything when the layout is not a constrained one; the canvas is then narrowed (and shortened) by
             # what the crop adds, so the saved copy is no wider than the paper width and no taller than the cap.

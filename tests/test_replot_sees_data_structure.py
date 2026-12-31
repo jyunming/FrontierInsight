@@ -42,7 +42,7 @@ def _quest(tmp_path: Path) -> Any:
     return eng
 
 
-def _replot(eng: Any, scripts: list[str]) -> tuple[Any, list[str]]:
+def _replot(eng: Any, scripts: list[str], seen: list[Any] | None = None) -> tuple[Any, list[str]]:
     """Run the layout step with a model that answers ``scripts`` in turn; each script is run for real."""
     prompts: list[str] = []
 
@@ -51,6 +51,8 @@ def _replot(eng: Any, scripts: list[str]) -> tuple[Any, list[str]]:
         return f"```python\n{scripts[min(len(prompts), len(scripts)) - 1]}\n```"
 
     async def execute(cmd: list[str], **kw: Any) -> Any:
+        if seen is not None:
+            seen.append(kw.get("env"))
         proc = subprocess.run([sys.executable, cmd[-1]], cwd=str(kw["cwd"]), capture_output=True, text=True)
         return SimpleNamespace(returncode=proc.returncode, stdout=proc.stdout, stderr=proc.stderr, duration_s=0.1,
                                timed_out=False)
@@ -98,6 +100,43 @@ def test_a_redraw_that_fails_twice_tells_the_person_it_was_not_applied(tmp_path:
     from core.engine import _auto_accepts
     snap = {"verdict": "accept", "review_status": "ok", "must_flag_hits": []}
     assert _auto_accepts(snap) and not _auto_accepts({**snap, "layout_not_redrawn": ["x"]})
+
+
+def test_a_redraw_with_the_scripts_own_functions_reads_the_runs_files_as_the_analysis_did(tmp_path: Path) -> None:
+    """A real redraw called the script's own drawing function, which reads FI's file of declared extremes by the name the
+    run gave it; the redraw was run without that name, failed twice, and the figures stayed as they were."""
+    eng = _quest(tmp_path)
+    root = eng.quest_root
+    files = {"FI_TRIALS": "raw/trials.json", "FI_EXTREMES": "raw/extremes.json", "FI_OPTIMISATION": "raw/optimisation_ledger.jsonl",
+             "FI_BEST_DESIGN": "results/best_design.json", "FI_OPTIMUM_CHECK": "needs/OPTIMUM_CHECK.json"}
+    for name in files.values():
+        if "OPTIMUM" not in name:  # not written by this run: no name for it
+            (root / name).parent.mkdir(exist_ok=True)
+            (root / name).write_text("{}", encoding="utf-8")
+    seen: list[dict[str, str]] = []
+    script = "open('figures/fig1.png', 'wb').write(b'new')\nopen('raw/trials.json', 'w').write('1')\nprint('REPLOTTED: fig1.png')"
+    out, _ = _replot(eng, [script], seen)
+    assert (root / "raw" / "trials.json").read_text(encoding="utf-8") == "{}"  # the run's record is never the redraw's to change
+    assert out["layout_missed"] == []
+    given = {k: v for k, v in seen[0].items() if k in files or k == "FI_RAW_DIR"}
+    assert given == {**{k: v for k, v in files.items() if k != "FI_OPTIMUM_CHECK"}, "FI_RAW_DIR": "raw"}
+
+
+def test_a_redraw_reads_the_record_the_analysis_was_given_not_the_whole_one(tmp_path: Path) -> None:
+    """A setting FI left out of the analysis would come back into the figure with the whole record."""
+    from core.finding_repair import note_files_given, recorded_files
+
+    for name in ("trials.json", "trials.analysis.json"):
+        (tmp_path / "raw" / "seed0").mkdir(parents=True, exist_ok=True)
+        (tmp_path / "raw" / "seed0" / name).write_text("{}", encoding="utf-8")
+        (tmp_path / "raw" / name).write_text("{}", encoding="utf-8")
+    assert recorded_files(tmp_path) == {"FI_TRIALS": "raw/trials.analysis.json"}  # an older study
+    given = {"FI_TRIALS": "raw/seed0/trials.analysis.json", "FI_RAW_DIR": "raw/seed0"}
+    note_files_given(tmp_path, {**given, "FI_EXTREMES": "raw/gone.json", "OTHER": "x"})
+    # the folder holds the whole record too, so it is not named
+    assert recorded_files(tmp_path) == {"FI_TRIALS": given["FI_TRIALS"]}
+    note_files_given(tmp_path, {"FI_TRIALS": "raw/seed0/trials.json", "FI_RAW_DIR": "raw/seed0"})
+    assert recorded_files(tmp_path) == {"FI_TRIALS": "raw/seed0/trials.json", "FI_RAW_DIR": "raw/seed0"}
 
 
 def test_the_review_card_file_says_the_request_was_not_applied(tmp_path: Path) -> None:

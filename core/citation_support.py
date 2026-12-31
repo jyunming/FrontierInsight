@@ -862,9 +862,20 @@ def standing_in(sentence: str, remove: set[str]) -> str:
         out, last = sentence[:first[0]] + _STAND_IN.capitalize(), first[1]
         lists = [one for one in lists if one[0].start() >= last]
     for one in lists:
-        if _leads_to(sentence, one[0].start(), one[-1].end()) and all(x in remove for m in one for x in labels_in(m.group(1))):
+        if _leads_to(sentence, one[0].start(), one[0].end()) and all(x in remove for m in one for x in labels_in(m.group(1))):
             out, last = out + sentence[last:one[0].start()] + _STAND_IN, one[-1].end()
-    return rewrite_brackets(out + sentence[last:], remove=remove)
+    return _PAIR_OF_STAND_INS.sub(_one_stand_in, rewrite_brackets(out + sentence[last:], remove=remove))
+
+
+#: Both halves of a pair ("neither [2] nor [3]") with their stand-ins: one name for the two, which says no more than the
+#: pair did ("no earlier work" would speak of all of it).
+_PAIR_OF_STAND_INS = re.compile("|".join(rf"\b({a})\s+{_STAND_IN}(?:\s+{b}\s+{_STAND_IN}\b|\b(?!\s+{b}\b))" for a, b in _PAIRS.items()), re.IGNORECASE)
+
+
+def _one_stand_in(m: re.Match[str]) -> str:
+    first = next(g for g in m.groups() if g)
+    said = "two earlier works" if first.lower() == "both" else f"{first.lower()} of two earlier works"
+    return said[0].upper() + said[1:] if first[0].isupper() else said
 
 
 def uncut(sentence: str) -> str:

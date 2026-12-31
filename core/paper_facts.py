@@ -54,6 +54,7 @@ from __future__ import annotations
 
 import functools
 import json
+import math
 import logging
 import re
 import statistics
@@ -654,7 +655,8 @@ def required_items(quest_root: Path | str) -> list[Item]:
     points = _disclosure.last_review_points(root)
     if points:
         add(LAST_REVIEW, "final review points",
-            _disclosure.last_review_sentence(points, _disclosure.wording_repair_sentence(root)), key="points")
+            _disclosure.last_review_sentence(points, " ".join(s for s in (
+                _disclosure.wording_repair_sentence(root), _disclosure.review_reading_sentence(root)) if s)), key="points")
     return items
 
 
@@ -1608,8 +1610,9 @@ def _cells_run(root: Path) -> str:
 
 
 def _run_time_sentences(root: Path, wall: float | None, least: float | None,
-                        reader: dict[str, Any] | None, settings: str) -> list[str]:
-    """The measured run time as whole short sentences, from the same records as the ``{{run_time}}`` fact."""
+                        reader: dict[str, Any] | None, settings: str, summed: bool = True) -> list[str]:
+    """The measured run time as whole short sentences, from the same records as the ``{{run_time}}`` fact. ``summed``: say
+    what the trials' own computation adds up to (not beside the time of one setting, which says it better)."""
     stage, others = _run_facts.run_stage(root)
     if wall is None:
         if least is None:
@@ -1637,7 +1640,7 @@ def _run_time_sentences(root: Path, wall: float | None, least: float | None,
         explore = (others.get("explore") or {}).get("wall_s")
         if isinstance(explore, (int, float)) and not isinstance(explore, bool):
             out.append(f"The exploring run took {_plain(float(explore))}.")
-    if reader is not None and reader["at_once"] != 1 and reader["least"] is not None:
+    if summed and reader is not None and reader["at_once"] != 1 and reader["least"] is not None:
         sum_said = ("The trials and the search add up to" if _search_seconds(root)
                     else "The trials' own computation adds up to")
         out.append(f"{sum_said} {_disclosure._plain_seconds(reader['least'])}.")
@@ -1991,6 +1994,26 @@ def _table_number(value: Any) -> str:
     return rf"${digits}\times 10^{{{int(power)}}}$"
 
 
+def _limits_measured(record: Any) -> dict[str, tuple[float, str, Any]]:
+    """``{check: (the quantity as measured, "at least <limit>" | "at most <limit>", the check's own number)}`` for the checks of the last attempt that
+    judge how far a quantity falls beyond a limit (:func:`core.mc_error.shortfall_of`). Their own number is 0 whenever the
+    limit is kept, which says nothing of the quantity. A check whose returned number does not give its judged one is left out."""
+    from . import mc_error as _mc
+
+    out: dict[str, tuple[float, str, Any]] = {}
+    attempts = record.get("attempts") if isinstance(record, dict) else None
+    last = attempts[-1] if isinstance(attempts, list) and attempts and isinstance(attempts[-1], dict) else {}
+    for c in last.get("checks") or []:
+        found = _mc.shortfall_of(str(c.get("computed_as") or "")) if isinstance(c, dict) else None
+        got = (c.get("returned") or {}).get(found[0]) if found is not None and isinstance(c.get("returned"), dict) else None
+        if not isinstance(got, (int, float)) or isinstance(got, bool) or not math.isfinite(got):
+            continue
+        _name, limit, side = found
+        if _same_number(max(0.0, limit - got if side == "at_least" else got - limit), c.get("value")):
+            out[str(c.get("name"))] = (float(got), f"{side.replace('_', ' ')} {_table_number(limit)}", c.get("value"))
+    return out
+
+
 def checks_table(quest_root: Path | str) -> str:
     """The table of the known-answer checks FI judged before the main run: each check with the number
     FI measured, the one expected, the tolerance and the outcome; ``""`` when :func:`checks_sentences` names every number
@@ -2000,7 +2023,9 @@ def checks_table(quest_root: Path | str) -> str:
     from . import oracle_check as _oracle
 
     root = Path(quest_root)
-    judged = [j for j in _oracle.last_judged(_read(root, "needs/ORACLE_CHECK.json")) or [] if str(j.get("name") or "").strip()]
+    record = _read(root, "needs/ORACLE_CHECK.json")
+    judged = [j for j in _oracle.last_judged(record) or [] if str(j.get("name") or "").strip()]
+    limits = _limits_measured(record)
     from . import known_values as _known_values
 
     orders = _ordered_checks(root)  # a person's order is always in the table, run or not
@@ -2034,7 +2059,11 @@ def checks_table(quest_root: Path | str) -> str:
                 f" (at {got} of its {_plural(str(n), 'setting')})" if n else "")
 
     def numbers(j: dict[str, Any]) -> str:
-        """Measured and expected; two that differ by more than the tolerance never read as the same number."""
+        """Measured and expected; two that differ by more than the tolerance never read as the same number. A check of a
+        limit shows the quantity beside its limit, not how far it falls beyond it."""
+        limit = limits.get(str(j["name"]))
+        if limit is not None and _same_number(j.get("value"), limit[2]):
+            return f"{_table_number(limit[0])} | {limit[1]}"
         shown = [_table_number(j.get(k)) for k in ("value", "expected")]
         if shown[0] == shown[1] and j.get("passed_by_engine") is False:
             shown = [_check_number(j.get(k)) for k in ("value", "expected")]
@@ -2291,8 +2320,9 @@ def run_facts_text(quest_root: Path | str, *, fallback_s: Any = None) -> str:
         parts.append(finer)
     wall, least = measured_run_time(root, fallback_s)
     _each, settings, _failed = _trial_counts(root)
-    parts += _run_time_sentences(root, wall, least, _run_facts.reader_run(root), settings)
-    if per_setting := _setting_time_sentence(root):
+    per_setting = _setting_time_sentence(root)
+    parts += _run_time_sentences(root, wall, least, _run_facts.reader_run(root), settings, summed=not per_setting)
+    if per_setting:
         parts.append(per_setting)
     if parts:
         # A search for the best design: its account is in FI's section of the paper (core/best_design_report.py), named

@@ -54,7 +54,7 @@ def _three_problems() -> dict[str, Any]:
     block = copy.deepcopy(RICH)
     block["constraints"] = [{"quantity": "d", "limit": "< other_setting"}]
     block["numerical_settings"] = {"m": {"search": 0}}
-    block["grid"] = {"a": [0.2], "w": [1, 2]}
+    block["grid"] = {"a": [0.2], "w": [1, "x"]}
     block.pop("in_each_run")
     return block
 
@@ -79,12 +79,11 @@ def test_three_independent_problems_are_all_given() -> None:
 
 def test_one_problem_gives_the_reason_it_always_gave() -> None:
     block = copy.deepcopy(RICH)
-    block["grid"] = {"a": [0.2], "w": [1, 2]}
+    block["grid"] = {"a": [0.2], "w": [1, "x"]}
     block.pop("in_each_run")
     _, why = op.normalize(block)
-    assert why == ("`protocol.optimisation.grid` scans `w`, which is neither a design variable nor a condition held fixed: "
-                   "to compare the study across `w`, also list it under `protocol.optimisation.fixed` with the value the "
-                   "search holds it at (a setting whose values are names needs no such entry)")
+    assert why == ("`protocol.optimisation.grid` scans `w` at values that are not all numbers or all names: give the "
+                   "settings to compare as a list of numbers or a list of names")
     assert op.split_problems(why) == [why]
     _, why = op.normalize({**RICH, "objective": {"quantity": "gain"}})
     assert why.startswith("`protocol.optimisation.objective.direction` must be exactly one of minimise, maximise")
@@ -102,7 +101,7 @@ def test_a_part_that_cannot_be_read_skips_only_the_checks_that_need_it() -> None
     assert "`n`" in problems[0] and problems[1].startswith("`protocol.optimisation.constraints` entry 1")
     # a design variable with no name: the checks by name cannot be made, the others still are
     block["design_variables"][1] = {"low": 1, "high": 9}
-    block["grid"] = {"w": [1, 2]}
+    block["grid"] = {"w": [1, "x"]}
     block["baseline"] = {"values": {"zz": 1}, "source": "the topic"}
     block["constraints"] = [{"quantity": "d", "limit": "bad"}]
     problems = op.problems_of(block)
@@ -110,7 +109,7 @@ def test_a_part_that_cannot_be_read_skips_only_the_checks_that_need_it() -> None
     assert not any(".grid`" in p for p in problems)
     # a scan that cannot be read: the parts that divide it wait for it, and say nothing of it
     block = copy.deepcopy(RICH)
-    block["grid"] = {"w": [1, 2]}
+    block["grid"] = {"w": [1, "x"]}
     block["sub_studies"] = [{"name": "s", "vary": ["w"], "hold": {}}]
     problems = op.problems_of(block)
     assert len(problems) == 1 and ".grid` scans `w`" in problems[0]
@@ -183,7 +182,7 @@ async def test_the_model_is_sent_every_problem_in_the_next_request(tmp_path: Pat
     block["design_variables"] = [{"name": "a", "low": 0, "high": 1, "kind": "continuous"}]
     block["baseline"] = {"values": {"a": 0.5}, "source": "the topic"}
     block.pop("in_each_run", None)
-    block["grid"] = {"a": [0.2], "w": [1, 2]}
+    block["grid"] = {"a": [0.2], "w": [1, "x"]}
 
     def change(design: dict[str, Any]) -> dict[str, Any]:
         design.pop("optimisation", None)

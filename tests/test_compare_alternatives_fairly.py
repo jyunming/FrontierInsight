@@ -243,6 +243,22 @@ def test_only_a_finer_check_that_holds_against_every_alternative_writes_the_seco
     assert osearch.second_statement({"statement_1": False}, both) == ""
 
 
+def test_alternatives_with_one_reason_are_said_together_in_the_second_statement() -> None:
+    """A paper repeated one clause for each of 29 alternatives, a page of the same reason."""
+    comparison = {"statement_1": True, "leader": {"n": 0}, "unit": ""}
+    why = "the numerical error could not be estimated"
+    said = osearch.second_statement(comparison, {"checked": True, "against": [
+        {"level": {"n": i}, "ahead": False, "why": why} for i in range(1, 30)]})
+    assert said == f"At finer settings: it is not shown ahead of any other alternative ({why})."
+    mixed = osearch.second_statement(comparison, {"checked": True, "against": [
+        {"level": {"n": 1}, "ahead": True}, {"level": {"n": 2}, "ahead": False, "why": "not run"},
+        *({"level": {"n": i}, "ahead": False, "why": why} for i in range(3, 10)),
+        *({"level": {"n": i}, "ahead": False, "better_at_finer": True, "value": float(i), "gap": -float(i)} for i in range(10, 15))]})
+    assert mixed.startswith("At finer settings it is ahead of n = 1; n = 14 reaches 14 there, better than n = 0; n = 13 reaches")
+    assert "2 more are better than it there too" in mixed and "n = 11" not in mixed and "n = 10" not in mixed
+    assert "not shown ahead of n = 2 (not run)" in mixed and f"n = 3; n = 4; n = 5 and 4 more ({why})" in mixed
+
+
 # --- part 3: the finer check recomputes every searched alternative -------------------------------------------------------
 
 

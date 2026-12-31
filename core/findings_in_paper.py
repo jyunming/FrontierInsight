@@ -16,6 +16,10 @@ abstract gave the result as sure. An order counts only with words that stand in 
 It is read once more for what the study's program says of how it was run (core/program_notes.py;
 ``agents/notes_in_paper.md``): the writer is given those sentences and says them in one draft and leaves them out in the
 next, so whether the paper tells them is asked of the finished paper.
+
+The points of the last review, which no draft follows, are read the same way (``agents/review_in_paper.md``): almost every
+paper went out with some, and of those that were true most could be mended by words. A point changes a sentence only when
+the reader, shown the study's record, finds the statement cannot stand; a point about one of FI's own tables changes nothing.
 """
 
 from __future__ import annotations
@@ -38,7 +42,7 @@ from . import supplement as _supplement
 #: The reader's answer about one paper, under ``.fi/``.
 RECORD = "findings_in_paper.json"
 #: The readings of the finished paper, and the list of the record each one's finds are kept in.
-READINGS = {"findings": "found", "orders": "ordered", "notes": "run_as"}
+READINGS = {"findings": "found", "orders": "ordered", "notes": "run_as", "review": "reviewed"}
 #: What stands before the words a sentence has to say too, by reading.
 _BY = {"orders": "The person who ordered the study orders this to be said with such a result",
        "notes": "The program that ran the study says of how it was run"}
@@ -158,6 +162,8 @@ def read(reply: dict[str, Any], places: dict[str, Any], titles: dict[str, str], 
             where = [p for p in _paper_scope.read_places(s.get("ids"), places) if p["passage"]]
             instead = " ".join(_refuted._with_latex(str(s.get("should_say") or ""), " ".join(p["passage"] for p in where)).split())
             prose = [p for p in where if p["id"] not in titles]
+            if reading == "review" and not prose:
+                continue  # FI's own tables are FI's record: a reviewer's point adds nothing to them
             nothing = instead.strip(" .").lower() in ("", "nothing")
             if not why or not where or (ordered and nothing):
                 continue
@@ -175,6 +181,8 @@ def read(reply: dict[str, Any], places: dict[str, Any], titles: dict[str, str], 
                     "claim": _plain(prose[0]["passage"]) if is_limit or not says else says,
                     "basis": "unsupported", "fault": "wording", "about": "study", "keys": [], "citation_index": None,
                     "quote": "", "evidence": evidence, "said": told, "where": prose, "finding": str(s["finding"]).strip()})
+            if reading == "review":
+                continue
             if instead := (f"Not shown by the results: {says}" if says else "") if nothing else instead:
                 for title in dict.fromkeys(titles[p["id"]] for p in where if p["id"] in titles):
                     if title and instead not in notes.setdefault(title, []):
@@ -242,12 +250,18 @@ def evidence_part(record: dict[str, Any]) -> str:
     asked = [f"- {line}" for line in record.get("ordered") or []]
     lines = [f"- {line}" for line in record.get("found") or []]
     run_as = [f"- {line}" for line in record.get("run_as") or []]
+    reviewed = [f"- {line}" for line in record.get("reviewed") or []]
     said = ("WHAT WAS ORDERED TO BE SAID WITH SOME RESULTS (a reader of the order and the paper; a sentence that says it with the "
             "result is `experiment`, and one that gives such a result without it is `unsupported`, fault `wording`):\n" + "\n".join(asked)) if asked else ""
     if run_as:
         said += ("\n\n" if said else "") + (
             "HOW THE STUDY WAS RUN, WHERE THE PAPER DID NOT TELL IT (a reader of what the program says and the paper; a sentence "
             "that tells it is `experiment`, and one that tells the step in another way is `unsupported`, fault `wording`):\n" + "\n".join(run_as))
+    if reviewed:
+        said += ("\n\n" if said else "") + (
+            "WHAT THE RECORD SHOWS OF SOME STATEMENTS A REVIEWER DOUBTED (a reader of the record and the paper; a sentence that says "
+            "no more than what is still supported is `experiment`, and one that still makes the statement is `unsupported`, fault "
+            "`wording`):\n" + "\n".join(reviewed))
     if not lines:
         return said
     return (said + "\n\n" if said else "") + ("WHAT THE CODE MAKES OF SOME RESULTS (a reader of the code and the paper; it decides over the numbers of the "

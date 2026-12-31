@@ -3316,7 +3316,9 @@ class PlanStageMixin:
             asked = [str(f.get("path")) for f in refused.get("faults") or [] if isinstance(f, dict)]
             also = [str(a) for f in refused.get("faults") or [] if isinstance(f, dict) for a in f.get("also") or []]
             removable = {str(f.get("path")) for f in refused.get("faults") or [] if isinstance(f, dict) and f.get("removable")}
-            removed_copies: dict[str, Any] = {}
+            copies = {str(c) for f in refused.get("faults") or [] if isinstance(f, dict) for c in f.get("copies") or []}
+            took_out: set[str] = set()  # the settings that stood in two places and had a copy taken out
+            beside: list[str] = []  # the further places this answer wrote (or took a copy out of)
             placed = 0
             for path, value in fixes.items():
                 # Only a path that was asked about (or a part inside one) is placed: nothing else of the block changes. A
@@ -3324,17 +3326,19 @@ class PlanStageMixin:
                 if not _reading.split(str(path)):
                     self._log.warning("[plan] the fix for `%s` was not used: FI cannot read that path in full", path)
                     continue
-                is_also = str(path) in also
+                is_also = str(path) in also or str(path) in copies
+                if value is not None and str(path) in copies and str(path) not in (*also, *asked):
+                    self._log.warning("[plan] the fix for `%s` was not used: that copy can only be taken out", path)
+                    continue
                 if not is_also and not any(str(path) == a or str(path).startswith((a + ".", a + "[")) for a in asked):
                     self._log.warning("[plan] the fix for `%s` was not used: it was not asked about", path)
                     continue
-                if value is None and str(path) in removable:
-                    # A second copy of a setting the scan also compares: the plan's model chooses to compare it in the scan
-                    # only. Checked again on the final block below (the same answer may change the scan too).
-                    copy = _reading.value_at(wrapped, str(path))
+                if value is None and (str(path) in removable or str(path) in copies):
+                    # One of the places a setting stands in twice: the plan's model chooses which one it is for. Checked
+                    # again on the final block below (the same answer may change the other place too).
                     at = _reading.remove_at(wrapped, str(path))
-                    if at is not None:  # recorded only once it was really taken out
-                        removed_copies[str(path)] = copy
+                    if at is not None:
+                        took_out.add(str(_reading.split(str(path))[-1]))
                 elif value is None:
                     # An empty fix would take a part of the study out (a compared setting the commission may require): FI
                     # never drops a part on the model's word; the part stays as written and is asked about again.
@@ -3346,21 +3350,26 @@ class PlanStageMixin:
                     self._log.warning("[plan] the fix for `%s` was not used: the search block has no such place", path)
                     continue
                 wrapped, placed = at, placed + 1
+                if is_also:
+                    beside.append(str(path))
             if not placed:
                 raise ValueError("none of the asked paths was written: give each as `{\"fixes\": {\"<path>\": <the part>}}` "
                                  "under `protocol`, with the path exactly as named")
             block = wrapped["protocol"]["optimisation"]
-            for path, values in removed_copies.items():
-                # The copy was taken out because the scan compares the same values: the scan as this answer leaves it must
-                # still compare every one of them, or a value of the study would be lost.
-                name = str(_reading.split(path)[-1])
-                scan = block.get("grid") if isinstance(block.get("grid"), dict) else {}
-                kept = next((v for k, v in scan.items() if str(k) == name), None)
-                key = lambda v: json.dumps(float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else v,
-                                           default=str)
-                if not isinstance(kept, list) or not isinstance(values, list) or                         {key(v) for v in values} - {key(v) for v in kept}:
-                    raise ValueError(f"`{path}` was taken out, but the scan no longer compares every value it listed: keep "
-                                     f"the copy, or keep all of {json.dumps(values, default=str)} in `protocol.optimisation.grid.{name}`")
+            for name in sorted(took_out):
+                # A setting that stood in two places now stands in one: that place, as this answer leaves it, must list every
+                # value written in either, or a value of the study would be lost.
+                written = [_reading.value_at({"protocol": {"optimisation": held_block}}, _reading.join(f"{_optim.BLOCK}.{p}", name))
+                           for p in ("in_each_run", "grid", "fixed")]
+                before = _optim.values_listed(v for v in written if v is not None)
+                now_listed = [next((v for k, v in block[p].items() if str(k) == name), None) for p in ("in_each_run", "grid")
+                              if isinstance(block.get(p), dict)]
+                if not any(isinstance(kept, list) and before <= _optim.values_listed([kept]) for kept in now_listed):
+                    raise ValueError(f"a copy of `{name}` was taken out, but the study no longer compares every value it had: "
+                                     f"keep all of {', '.join(sorted(before))} in `{_optim.BLOCK}.in_each_run.{name}` or in "
+                                     f"`{_optim.BLOCK}.grid.{name}`")
+            if took_out:  # a part left with nothing in it is a part the block does not have
+                block = {k: v for k, v in block.items() if not (k in ("fixed", "grid", "in_each_run") and v == {})}
         self._answer_block = block  # kept as written, so a refusal sends it back as the base of the next request
         old_protocol = old.get("protocol") if isinstance(old.get("protocol"), dict) else {}
         old_block = old_protocol.get("optimisation")
@@ -3407,6 +3416,16 @@ class PlanStageMixin:
                 if changed:
                     put_back.append("the scan's " + ", ".join(f"`{k}`" for k in changed))
                 merged["grid"] = {**merged["grid"], **old_block["grid"]}
+            for path in beside if fixes is not None else []:
+                # A place FI's own request named beside the unreadable one stands as the answer wrote it, not as the plan had it.
+                part, name = (str(s) for s in _reading.split(path)[-2:])
+                now = {k: v for k, v in (merged.get(part) or {}).items() if str(k) != name}
+                now.update({k: v for k, v in (block.get(part) or {}).items() if str(k) == name})
+                merged[part] = now
+                if not now:
+                    del merged[part]
+                if merged.get(part) == block.get(part):
+                    put_back = [p for p in put_back if p != part]
             if put_back:
                 self._log.warning("[plan] the plan's model also changed what the plan already said about %s; FI kept the "
                                   "plan's own", ", ".join(put_back))

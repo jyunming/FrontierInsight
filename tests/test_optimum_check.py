@@ -574,7 +574,7 @@ def test_with_randomness_one_fresh_run_is_not_a_test_of_the_improvement() -> Non
     record, rows = _rows(block, [(0, {"x": 0.0, "y": 0.0}, 10.16, {}), (0, {"x": 1.0, "y": 0.0}, 9.16, {})])
     check = oc.check_sync(block, record, rows, sim, noisy=True, check_runs=1)
     assert check["checks"]["improvement"]["status"] == "not_checked"
-    assert check["verdict"] == "unverified" and "check_runs" in check["says"]
+    assert check["verdict"] == "unverified" and "at least two fresh runs" in check["says"]
 
 
 def test_best_designs_that_all_failed_at_the_finest_level_are_not_called_infeasible() -> None:
@@ -1381,3 +1381,9 @@ def test_run_here_the_runs_again_are_as_many_as_the_check_asks() -> None:
     check = oc.check_sync(block, record, rows, sim, noisy=True, check_runs=1, error_name="f_error")
     fresh = check["search_best"]["fresh"]
     assert fresh["runs"] == 2 and len(set(fresh["values"])) == 2
+
+
+def test_a_design_with_an_array_variable_is_said_with_the_figures_of_the_papers_section() -> None:
+    """A sentence of the check gave each number of an array variable twelve digits; the section on the best design gave four."""
+    said = oc._describe({"weights": [0.844399444057, 0.0, [6.0, -3.13572347525]], "gap": 0.123456789, "kind": "cup"})
+    assert said == "weights = [0.8444, 0, [6, -3.136]], gap = 0.1235, kind = cup"

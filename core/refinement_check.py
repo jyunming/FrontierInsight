@@ -1178,27 +1178,12 @@ def _where_read(ran: dict[str, dict[str, Any]], plain: bool = False) -> list[str
     return out
 
 
-def _at(members: list[tuple[str, int, int | None]], several: bool) -> str:
-    """`` at <k> of the <n> settings run again`` for one list of results (``(numerical setting, settings with such a
-    result, settings run)``; ``across`` for several results, whose settings are counted together; ``up to`` when the
-    numerical settings differ); ``""`` when the counts run are not one number."""
-    runs = {run for _n, _k, run in members}
-    if len(runs) != 1 or None in runs:
-        return ""
-    ks = {k for _n, k, _run in members}
-    return (f" {'across' if several else 'at'} {'' if len(ks) == 1 else 'up to '}{max(ks)} of the {next(iter(runs))} "
-            "settings run again")
-
-
 def _not_converged(ran: dict[str, dict[str, Any]]) -> list[str]:
-    """One sentence for each outcome (which results were not converged, which could not be shown converged), the
-    numerical settings with that outcome said together, each result named once by its own name, with the study settings
-    where results of that kind were found counted for each kind apart. Past :data:`_MOST_OUTCOMES` outcomes, one
-    sentence for all of them, with no count (the results and the numerical settings are then a union)."""
-    groups: dict[tuple[tuple[str, ...], tuple[str, ...]], list[tuple[str, int, int, int | None]]] = {}
+    """For the one numerical setting that ran (:func:`check_table` has several): which results were not converged and which
+    could not be shown converged, each named once by its own name, with how many of the settings run again it was found at."""
+    out: list[str] = []
     for n, s in ran.items():
-        bad = [r for r in s.get("results") or [] if isinstance(r, dict)
-               and r.get("status") not in ("converged", "undecided")]
+        bad = [r for r in s.get("results") or [] if isinstance(r, dict) and r.get("status") not in ("converged", "undecided")]
         if not bad or s.get("verdict") in ("converged", "no_effect"):
             continue
         off_rows = [r for r in bad if r.get("status") != "lost"]
@@ -1207,28 +1192,14 @@ def _not_converged(ran: dict[str, dict[str, Any]]) -> list[str]:
         # result missing a number wherever it failed is said could not be shown converged.
         lost_rows = [r for r in bad if r.get("status") == "lost" and _headline(r.get("result")) not in off]
         lost = list(dict.fromkeys(_headline(r.get("result")) for r in lost_rows))
-        groups.setdefault((tuple(off), tuple(lost)), []).append(
-            (n, len({str(r.get("setting")) for r in off_rows}), len({str(r.get("setting")) for r in lost_rows}),
-             _count(s.get("settings_run"))))
-    merged = len(groups) > _MOST_OUTCOMES
-    if merged:
-        off = tuple(dict.fromkeys(x for o, _lost in groups for x in o))
-        lost = tuple(dict.fromkeys(x for _off, lo in groups for x in lo if x not in off))
-        groups = {(off, lost): [m for members in groups.values() for m in members]}
-    out: list[str] = []
-    noted = False
-    for (off, lost), members in groups.items():
-        said = []
-        if off:
-            said.append(f"{_names(list(off), _MOST_NAMED)} {'was' if len(off) == 1 else 'were'} not converged"
-                        + ("" if merged else _at([(n, k, run) for n, k, _l, run in members], len(off) > 1)))
-        if lost:
-            said.append(f"{_names(list(lost), _MOST_NAMED)} could not be shown converged"
-                        + ("" if merged else _at([(n, k, run) for n, _o, k, run in members], len(lost) > 1))
-                        + ("" if noted else f" {_MISSING}"))
-            noted = True
-        where = _names([m[0] for m in members], _MOST_NAMED)
-        out.append(f"With finer values of {'one or more of ' if merged else ''}{where}, {' and '.join(said)}.")
+        run = _count(s.get("settings_run"))
+
+        def at(rows: list[dict[str, Any]], names: list[str]) -> str:
+            return "" if run is None else (f" {'across' if len(names) > 1 else 'at'} {len({str(r.get('setting')) for r in rows})} of the "
+                                           f"{run} settings run again")
+        said = [f"{_names(off, _MOST_NAMED)} {'was' if len(off) == 1 else 'were'} not converged{at(off_rows, off)}"] if off else []
+        said += [f"{_names(lost, _MOST_NAMED)} could not be shown converged{at(lost_rows, lost)} {_MISSING}"] if lost else []
+        out.append(f"With finer values of {_code(n)}, {' and '.join(said)}.")
     return out
 
 
@@ -1296,23 +1267,118 @@ def _not_run(found: dict[str, dict[str, Any]], chosen: int) -> list[str]:
             for (said, why), names in groups.items()]
 
 
+#: What :func:`check_table` is called in the paper.
+TABLE_NAME = "Results at finer numerical settings"
+
+
+def _outcome(rows: list[dict[str, Any]], few: list[dict[str, Any]]) -> str:
+    """What the settings run again showed of one result, with the number of settings of each outcome when they differ (a
+    setting where the result was compared at several values counts once, by the worst)."""
+    kinds = ("not converged", "a number was missing at one level or more", "change not told from the scatter of the trials",
+             "too few trials have a value of it to compare", "converged")
+    at: dict[str, int] = {}
+    for r in rows:
+        status = r.get("status")
+        kind = (4 if status == "converged" else 1 if status == "lost" else 0 if status != "undecided" else 3 if r in few else 2)
+        at[str(r.get("setting"))] = min(kind, at.get(str(r.get("setting")), 4))
+    counts = {k: list(at.values()).count(k) for k in sorted(set(at.values()))}
+    return kinds[next(iter(counts))] if len(counts) == 1 else "; ".join(f"{kinds[k]} at {n}" for k, n in counts.items())
+
+
+def _ran_of(found: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    return {n: s for n, s in found.items() if s.get("verdict") != "not_run"}
+
+
+def check_table(quest_root: Path, protocol: dict[str, Any] | None) -> str:
+    """The table of FI's check of the study at finer numerical settings: for each numerical setting its values, how many of the
+    study's settings were run again, and what they showed of each result; its caption says on which trials and settings the
+    results were compared and why some could not be run. ``""`` unless the check ran for several numerical settings and
+    something was not shown converged: the paper's sentence then says it all (:func:`run_sentence`)."""
+    got = _facts(quest_root, protocol)
+    if got is None or got[0] in ("other", "not_run", "none_run") or got[2].get("status") == "converged":
+        return ""
+    found = {str(n): s for n, s in (got[2].get("settings") or {}).items() if isinstance(s, dict)}
+    ran = _ran_of(found)
+    if len(ran) < 2:
+        return ""
+    lines = []
+    for n, s in found.items():
+        done, of = _count(s.get("settings_run")), _count(s.get("settings_chosen"))
+        head = (f"{_code(n)} | {', '.join(f'{v:.10g}' if isinstance(v, (int, float)) else str(v) for v in s.get('levels') or []) or '-'} | "
+                + ("not recorded" if done is None else f"{done}{f' of {of}' if of and of > done else ''}"))
+        rows = [r for r in s.get("results") or [] if isinstance(r, dict)]
+        if n not in ran or not rows:
+            lines.append(f"| {head} | - | {'no result to compare' if n in ran else 'not run'} |")
+            continue
+        if s.get("verdict") == "no_effect":
+            lines.append(f"| {head} | all | no result changed, so nothing was checked |")
+            continue
+        few, by = _undecided_of(s)[0], {}
+        for name in dict.fromkeys(_headline(r.get("result")) for r in rows):
+            by.setdefault(_outcome([r for r in rows if _headline(r.get("result")) == name], few), []).append(name)
+        lines += [f"| {head} | {'; '.join(map(_code, names))} | {outcome} |" for outcome, names in by.items()]
+    trials = {"trials": min(_count(s.get("trials")) or 0 for s in ran.values()),
+              "most_trials": max(_count(s.get(k)) or 0 for s in ran.values() for k in ("trials", "most_trials"))}
+    notes = [f"Every value ran with the same {_trials_said(trials)} trials (the same random seeds)."
+             if trials["trials"] else "",
+             _compared_on(ran).strip(), *_where_read(ran), *_unmoved(ran)]
+    recorded = [(x, n) for n, s in found.items() for x in s.get("could_not_run") or []]
+    if recorded:
+        notes.append(f"Some of the settings chosen could not be run again{_why(recorded)}.")
+    return _in_a_readers_words(
+        f"**Table {{n}}.** {TABLE_NAME}, one numerical setting at a time: what the settings of the study that were run again "
+        f"showed of each result. {' '.join(x for x in notes if x)}".rstrip()
+        + "\n\n| Numerical setting | Values | Settings run again | Result | Outcome |\n|---|---|---|---|---|\n"
+        + "\n".join(lines), protocol, cell=True)
+
+
+def _short_sentence(quest_root: Path, found: dict[str, dict[str, Any]], table: str) -> str:
+    """What the check found when :func:`check_table` gives the detail: each result not shown converged once, by name, and where
+    the table is, once it stands in the paper or its supplement."""
+    from . import asked_results as _asked
+    from . import supplement as _supplement
+
+    title, body = _asked.title_of(table), Path(quest_root) / _asked.FILE
+    where = _asked.IN_SUPPLEMENT if title in _supplement.more_tables(quest_root) else ""
+    stands = bool(where) or body.is_file() and title in body.read_text(encoding="utf-8")
+    ran = _ran_of(found)
+    rows = [r for s in ran.values() if s.get("verdict") != "no_effect" for r in s.get("results") or [] if isinstance(r, dict)]
+    off, lost, unclear = (list(dict.fromkeys(_headline(r.get("result")) for r in rows if test(r.get("status")))) for test in (
+        lambda x: x not in ("converged", "lost", "undecided"), lambda x: x == "lost", lambda x: x == "undecided"))
+    lost = [n for n in lost if n not in off]
+    unclear = [n for n in unclear if n not in off + lost]
+    said = [f"{words} {_names(names, _MOST_NAMED)}" for names, words in (
+        (off, "not converged at one setting or more:"), (lost, "without a number at one value or more:"),
+        (unclear, "not decided from the trials run again:")) if names]
+    if idle := [n for n, s in ran.items() if s.get("verdict") == "no_effect"]:
+        said.append(f"the finer values of {_names(idle, _MOST_NAMED)} changed no result, so they checked nothing")
+    if not said and (missed := [n for n, s in found.items() if s.get("verdict") == "not_run" or _count(s.get("not_run"))]):
+        said.append(f"not every setting chosen could be run again with finer values of {_names(missed, _MOST_NAMED)}")
+    which = _names(list(ran), _MOST_NAMED) if len(ran) <= _MOST_NAMED else f"{len(ran)} numerical settings"
+    return (f"Settings of the study were run again with finer values of {which}, one at a time, and not every {_what(ran)} was shown "
+            f"converged{' (' + '; '.join(said) + ')' if said else ''}."
+            + (f" The table \"{TABLE_NAME}\"{where} gives the outcome for each." if stands else ""))
+
+
 def run_sentence(quest_root: Path, protocol: dict[str, Any] | None) -> str:
     """:func:`_run_sentence` in a reader's words."""
     return _in_a_readers_words(_run_sentence(quest_root, protocol), protocol)
 
 
-def _in_a_readers_words(text: str, protocol: dict[str, Any] | None) -> str:
+def _in_a_readers_words(text: str, protocol: dict[str, Any] | None, *, cell: bool = False) -> str:
     """``text`` with each name of the code, in code marks, by its label in the plan (its unit in brackets left out), one
-    with no label with spaces in it."""
+    with no label with spaces in it (``cell``: inside a table, where a bar is escaped)."""
     labels = (protocol or {}).get("labels")
     labels = labels if isinstance(labels, dict) else {}
 
     def words(m: re.Match[str]) -> str:
         label = labels.get(m[1])
         if not (isinstance(label, str) and label.strip()):
-            return m[1].replace("_", " ")
+            label = m[1].replace("_", " ")
+            return label.replace("|", r"\|") if cell else label
         label = re.sub(r"\s*\([^()]*\)$", "", label.strip()) or label.strip()
-        return label[0].lower() + label[1:] if label[1:2].islower() else label
+        label = label[0].lower() + label[1:] if label[1:2].islower() else label
+        return re.sub(r"(?<!\\)\|", r"\\|", " ".join(label.split())) if cell else label
 
     return re.sub(r"`([^`]+)`", words, text)
 
@@ -1341,7 +1407,9 @@ def _run_sentence(quest_root: Path, protocol: dict[str, Any] | None) -> str:
             return f"{_STUDY_CHECK_SAID} found no setting of the study to run again."
         recorded = [(x, n) for n, s in found.items() for x in s.get("could_not_run") or []]
         return f"{_STUDY_CHECK_SAID} could not run any of the {chosen} settings it chose again{_why(recorded)}."
-    ran = {n: s for n, s in found.items() if s.get("verdict") != "not_run"}
+    ran = _ran_of(found)
+    if table := check_table(quest_root, protocol):
+        return _short_sentence(quest_root, found, table)
     opening = " ".join([_opening(ran) + _compared_on(ran), *_where_read(ran), *_unmoved(ran)])
     what = _what(ran)
     if record.get("status") == "converged":

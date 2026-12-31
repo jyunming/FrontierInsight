@@ -285,12 +285,24 @@ def test_a_table_of_clearly_different_values_keeps_its_digits() -> None:
 
 def test_a_value_is_written_to_the_place_of_an_error_finer_than_the_tables_decimals() -> None:
     write = at._written([1.0, 0.5], [1e-9])
-    assert at._cell_text(write, 1.0000001, 1e-9) == "1.000000100 ± 0.000000001"
     assert at._cell_text(write, 0.5, 2e-4) == "0.5000 ± 0.0002"
-    assert at._cell_text(write, 0.5, 3e-13) == "0.5000000000 ± 3e-13", "an error past ten places is written in full"
+    assert at._cell_text(write, 1.00012, 2e-5) == "1.00012 ± 0.00002"
     many = at._written([1.0, 1e-4, 1e-6, 1e-8], [2e-4])  # three figures each: the error's place still holds
     assert at._cell_text(many, 0.5, 2e-4) == "0.5000 ± 0.0002"
     assert at._cell_text(many, 1e-8, 2e-4) == many(1e-8) + " ± " + at._half(many, 2e-4), "a value outside the plain range keeps its own form"
+
+
+@pytest.mark.parametrize("value, half, cell", [
+    (1.0000001, 1e-9, "1.00000 ± <1e-5"), (0.4659906018, 3e-11, "0.46599 ± <1e-5"), (0.5, 9.4e-6, "0.50000 ± 0.00001"),
+    (0.0, 1e-12, "0.00000 ± <1e-5")])
+def test_an_error_far_below_what_a_reader_needs_is_said_to_be_below_the_last_place(value: float, half: float, cell: str) -> None:
+    """A table printed ``1.0000000000 ± 1e-11`` in every row of its column."""
+    assert at._cell_text(at._written([1.0, 0.5], [1e-9]), value, half) == cell
+
+
+def test_an_error_far_below_a_value_written_with_three_figures_is_said_the_same_way() -> None:
+    many = at._written([1.0, 1e-4, 1e-6, 1e-8], [2e-4])
+    assert at._cell_text(many, 0.0123456789, 4e-13) == "0.0123457 ± <1e-7"
 
 
 def test_values_that_already_print_apart_keep_their_decimals() -> None:
