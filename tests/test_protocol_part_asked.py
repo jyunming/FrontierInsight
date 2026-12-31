@@ -189,3 +189,26 @@ async def test_the_question_for_a_part_shows_what_the_commission_fixes(tmp_path:
     assert len(model.asked) == 1
     assert "Scope: fin spacing 2, 2.5, 3 and 4 mm" in model.asked[0] and "- the temperature at each of the four spacings" in model.asked[0]
     assert "list exactly those" in model.asked[0]
+
+
+@pytest.mark.asyncio
+async def test_a_search_is_not_asked_for_the_parts_its_own_block_keeps(tmp_path: Path) -> None:
+    """A plan that is a search and wrote a sweep's parts beside its block: the reader refuses them there whatever they hold,
+    so asking for them could only be refused again."""
+    eng = _engine(tmp_path, [])
+    model = Model(eng, [], copy.deepcopy(HEAT_SINK))
+    await eng._node_plan({"topic": TOPIC, "iteration": 0})
+    path = plan.plan_path(eng.quest_root)
+    notes = [f"- `protocol.{part}` was left out of the plan because it could not be checked (no list); {plan.ASK_MARK} it "
+             "before the experiment runs." for part in ("sub_studies", "in_each_run")]
+    path.write_text(path.read_text(encoding="utf-8") + "\n" + "\n".join(notes) + "\n", encoding="utf-8")
+    design, sha = eng._design_from_plan()
+    assert "optimisation" in design["protocol"] and eng._unread_parts(design) == {}
+    await eng._ask_plan_for_the_parts({"topic": TOPIC, "iteration": 0}, design, sha)
+    assert model.asked == []
+    # What each run was to compare is still said to be missing, for the paper.
+    said = eng._topic_covered_read()["not_done"]
+    assert [e["kind"] for e in said] == ["in_each_run"] and "written again" not in said[0]["sentence"]
+    # The same notes in a plan that is no search are asked for as before.
+    sweep = {**design, "study_type": "measure", "protocol": {k: v for k, v in design["protocol"].items() if k != "optimisation"}}
+    assert set(eng._unread_parts(sweep)) == {"sub_studies", "in_each_run"}

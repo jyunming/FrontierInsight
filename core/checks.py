@@ -227,7 +227,8 @@ CHECKS: tuple[Check, ...] = (
     Check('code_review_headline_missing', 'core.code_review', 'resolve_headline',
           'evidence_gate', 'model_judge', 'note',
           'Reader says the main quantity is missing from the code and no result is named like it: the paper '
-          'says it was not computed; quest goes on (reading only).'),
+          'says it was not computed, or, for a quantity the plan wrote in words, only what no result holds; quest goes '
+          'on (reading only).'),
     Check('code_review_open_findings', 'core.code_review', 'write_note',
           'write', 'model_judge', 'note',
           "Findings still open after repairs, and quantities not computed, are said in the paper "

@@ -1255,7 +1255,7 @@ class PaperGenerator:
             # FI's fact markers stay in the engine's copy (the next render reads them) and go from the reader's.
             if dst.resolve() != art.paper_md.resolve():
                 text = art.paper_md.read_text(encoding="utf-8")
-                plain = _paper_facts.without_marks(text)
+                plain = _paper_facts.for_reader(text)
                 if plain == text:
                     shutil.copy2(art.paper_md, dst)
                 else:
@@ -1684,7 +1684,7 @@ class PaperGenerator:
 
         try:
             # FI's fact markers are HTML comments: inside math or code pandoc prints them as text.
-            md_text = _paper_facts.without_marks(paper_md.read_text(encoding="utf-8"))
+            md_text = _paper_facts.for_reader(paper_md.read_text(encoding="utf-8"))
         except OSError as e:
             md_text = None
             _log.warning("paper.pdf: could not read paper.md (%r)", e)

@@ -2503,11 +2503,12 @@ class AnalyzeStageMixin:
                     self.quest_root, self.quest_root / "code", state.get("result_json"))):
             # A second model found the study's main quantity missing from the code, the repairs did not add it, and no
             # result of the run is named like it. That rests on one reading and a match of names (a quantity the results
-            # hold under other words is not found by it), so it does not end the quest (core/stop_power.py): the paper
-            # says that the quantity was not computed (core/code_review.py::write_note).
+            # hold under other words is not found by it), so it does not end the quest (core/stop_power.py): the writer
+            # is told what was not found, and that it was not computed only when its name could be looked up
+            # (core/code_review.py::write_note).
             self._log.warning(
                 "[evidence_gate] a second model found the study's main quantity missing from the code, and no result is "
-                "named like it (%s); this is %s, so the paper says it is not computed and the quest goes on",
+                "named like it (%s); this is %s, so the writer is told of it and the quest goes on",
                 "; ".join(_missing_headline)[:200], _stop_power.source_words(_stop_power.READ))
         if isinstance(exec_result, dict) and exec_result and not state.get("no_simulation_resolved") and (
                 _constant := _code_review.resolve_logic(self.quest_root, self.quest_root / "code", state.get("result_json"))):

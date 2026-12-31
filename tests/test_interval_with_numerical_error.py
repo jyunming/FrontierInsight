@@ -125,7 +125,7 @@ def test_a_value_the_same_in_every_trial_reaches_to_the_two_sides_it_lies_betwee
     assert {"y_low", "y_high"} <= {r["metric"] for r in trial_table.rows(root)}  # the paper names the two sides
     assert (row["ci_lower"], row["ci_upper"]) == (3.0, 4.0) and trial_table.TO_SIDES in row["method"]
     text = paper_values.fill("{{v:y:mean_ci @ a=1}}", paper_values.load(root))[0]
-    assert "4.0 (95% CI 3.0 to 4.0; 5 trials)" in text
+    assert "4.0 (3.0 to 4.0 with its numerical error; the same in all 5 trials)" in text
     # said once for the paper, not beside every number
     assert "between two steps includes the gap between them." in paper_values.intervals_sentence(paper_values.load(root))
 
@@ -155,3 +155,34 @@ def test_a_change_beyond_the_gaps_that_face_each_other_is_shown(tmp_path: Path) 
     rec = paper_values.load(_between(tmp_path, [4.0] * 3, [3.0] * 3, [4.0] * 3, (5.2, 5.2, 6.2)))
     text = trend.trend_text(rec, "y over a @ b=x")[0]
     assert "rises" in text and "+1.2 (1.2 to 3.2)" in text
+
+
+def _alike(tmp_path: Path, per_setting: dict[float, list[float]], errors: dict[str, float]) -> paper_values.Records:
+    (tmp_path / "raw").mkdir(parents=True)
+    cells = [_cell(f"a={a:g},b=x", a, values) for a, values in per_setting.items()]
+    (tmp_path / "raw" / "trials.json").write_text(json.dumps({"cells": cells}), encoding="utf-8")
+    record = {"settings": {"dt": {"results": [{"setting": k, "result": "y", "error": e} for k, e in errors.items()]}}}
+    (tmp_path / refinement_check.RECORD).parent.mkdir(parents=True, exist_ok=True)
+    (tmp_path / refinement_check.RECORD).write_text(json.dumps(record), encoding="utf-8")
+    rec = paper_values.load(tmp_path)
+    assert rec is not None
+    return rec
+
+
+def test_a_number_alike_in_every_trial_has_a_numerical_error_and_no_confidence_interval(tmp_path: Path) -> None:
+    rec = _alike(tmp_path / "one", {1.0: [0.9] * 40, 2.0: [2.0, 2.4, 1.6, 2.0]}, {"a=1,b=x": 0.05})
+    assert paper_values.resolve("y:mean_ci @ a=1", rec).text == (
+        "0.900 (0.850 to 0.950 with its numerical error; the same in all 40 trials)")
+    assert paper_values.resolve("y:pm @ a=1", rec).text == "0.900 ± 0.050 (numerical error)"
+    refused = paper_values.resolve("y:ci @ a=1", rec)
+    assert not refused.filled and "not a confidence interval" in refused.hit.reason
+    assert "95% CI" in paper_values.resolve("y:mean_ci @ a=2", rec).text, "trials that differ still have one"
+
+
+def test_settings_that_each_hold_one_number_have_no_interval_over_them(tmp_path: Path) -> None:
+    # What a solver leaves over is of the machine's rounding: a mean of it, never "95% CI ...; 80 trials".
+    rest = _alike(tmp_path / "rest", {1.0: [3e-16] * 40, 2.0: [-1e-16] * 40}, {})
+    assert paper_values.resolve("y:mean_ci @ a=all", rest).text == "1.000e-16 (mean over 2 settings)"
+    # Two different numbers have no mean, and a third setting where nothing was measured does not change that.
+    two = _alike(tmp_path / "two", {1.0: [0.9] * 40, 2.0: [0.7] * 40, 3.0: []}, {})
+    assert not paper_values.resolve("y:mean_ci @ a=all", two).filled

@@ -553,6 +553,32 @@ def test_a_headline_computed_differently_never_stops_as_not_computed_and_a_missi
     assert cr.resolve_headline(root, code, result) == [rec["problems"][0]["text"]]
 
 
+def test_a_quantity_the_plan_wrote_in_words_is_not_said_to_be_not_computed_on_a_reader_s_word(tmp_path: Path) -> None:
+    # Live: a quantity the plan wrote in words was called missing, the results held it under another name, and the writer was
+    # told that it was not computed. A name that can be looked up (a declared result, or written as one) is still said so.
+    root, code = _record(tmp_path, missing=1, logic=False)
+    rec = cr.load(root)
+    words = {"id": "R1", "kind": "dependent variable", "status": "missing", "headline": True, "fid": "F-h",
+             "name": "wall temperature T(x)", "note": "only the last value is returned",
+             "text": "the dependent variable wall temperature T(x) is computed and reported in the result"}
+    named = {**words, "id": "R2", "fid": "F-n", "name": "heat_flux",
+             "text": "the dependent variable heat_flux is computed and reported in the result"}
+    rec["problems"] = [words, named, *[p for p in rec["problems"] if p["kind"] == "metric"]]
+    cr.save(root, rec)
+    note = cr.write_note(root, code)
+    said, unseen = note.split("The plan names these quantities in words", 1)
+    assert "heat_flux" in said and "metric_0" in said and "wall temperature" not in said
+    assert "wall temperature T(x) (only the last value is returned)" in unseen and "do not say that it was not computed" in unseen
+    block = cr.findings_block(root, code)
+    first, second = block.split("**Not computed.**", 1)
+    assert "wall temperature T(x) (only the last value is returned)" in first
+    assert "wall temperature" not in second and "heat_flux" in second
+    assert "listed as not found may be one of the study's results" in cr.review_block(root, code)
+    rec["problems"] = [words]
+    cr.save(root, rec)
+    assert "**Not computed.**" not in cr.findings_block(root, code) and "still not met" not in cr.write_note(root, code)
+
+
 def test_the_note_names_every_kind_of_open_finding_not_only_the_missing_quantities(tmp_path: Path) -> None:
     root, code = _record(tmp_path)
     note = cr.write_note(root, code)

@@ -1908,7 +1908,8 @@ def differing_quantities(quest_root: Path, code_dir: Path) -> list[dict[str, Any
 
 def resolve_headline(quest_root: Path, code_dir: Path, result: Any) -> list[str]:
     """After a run: of the headline requirements a reader still called missing, those the run's results do not hold
-    either (the paper says that they are not computed: a reading never ends the quest). The ones the results do hold are recorded as a disagreement between the
+    either (the paper says that they are not computed, or, for one the plan wrote in words, that it was not found:
+    :func:`only_read`; a reading never ends the quest). The ones the results do hold are recorded as a disagreement between the
     reader and the results (the reader was wrong, and the paper is not told they were not computed). Only a requirement
     the reader called missing: one it called computed differently from the plan is computed, by its own reading, so it
     never stops the quest as "not computed" (the paper says it is not as the plan defines it, and FI leaves its values out
@@ -2182,6 +2183,13 @@ def _where(v: dict[str, Any], *, line: bool) -> str:
     return f" (in {v['file']}" + (f", line {v['line']}" if line and v.get("line") else "") + ")"
 
 
+def only_read(v: dict[str, Any]) -> bool:
+    """Whether a quantity called missing rests on the reader's word alone: a dependent variable the plan wrote in words, not
+    as a result's name, so no look in the results can say that it is not there (they may hold it under other words). A
+    declared result, or a name of one, is looked up (:func:`resolve_headline`)."""
+    return v.get("status") == MISSING and v.get("kind") == "dependent variable" and not names_a_key(v.get("name"))
+
+
 def write_note(quest_root: Path, code_dir: Path) -> str:
     """For the write prompt: what the code does not compute and what is still flagged, to be said plainly in the
     discussion. ``""`` when nothing. A requirement not met, a plan that contradicts itself and what is still flagged are
@@ -2191,13 +2199,20 @@ def write_note(quest_root: Path, code_dir: Path) -> str:
     settled. Those are in the quality report (:func:`findings_block`), and the claim check and the review still read them."""
     f = open_findings(quest_root, code_dir)
     notes: list[str] = []
-    missing, different = f["missing"], f["different"]
+    missing, different = [v for v in f["missing"] if not only_read(v)], f["different"]
+    unseen = [v for v in f["missing"] if only_read(v)]
     if missing or different:
         names = _listed([f"{v['text']} ({'not computed' if v['status'] == MISSING else 'computed differently from the plan'})"
                          for v in [*missing, *different]], NOTE_CAP)
         notes.append("A second model compared the code with what the plan requires, and the code was sent back to be "
                      f"repaired; these requirements are still not met: {names}. Say so plainly (in the discussion): a "
                      "quantity listed as not computed was not computed, and do not write a value, a figure or a claim for it.")
+    if unseen:
+        listed = _listed([str(v.get("name") or v["text"]) + (f" ({v['note']})" if v.get("note") else "") for v in unseen], NOTE_CAP)
+        notes.append("The plan names these quantities in words, and a second model did not find them, or a part of them, in the "
+                     f"code: {listed}. It can be wrong, and FI cannot look them up by name. Where one of the study's results is "
+                     "such a quantity, report that result and do not say that it was not computed; for what no result holds, say "
+                     "in the discussion that the study reports no value for it, and write none.")
     if f["conflicts"]:
         listed = _listed([f"{v['text']}" + (f" ({v['note']})" if v.get("note") else "") for v in f["conflicts"]], NOTE_CAP)
         notes.append("A second model found that the PLAN contradicts itself: two of its parts define one thing differently "
@@ -2249,10 +2264,14 @@ def findings_block(quest_root: Path, code_dir: Path) -> str:
                 for v in items]
 
     points: list[str] = []
-    if f["missing"]:
+    if unseen := [v for v in f["missing"] if only_read(v)]:
+        points.append("**Not found, or only in part, by the second model.** The plan names these quantities in words, so the "
+                      "results cannot be searched for them; they may stand there under another name: "
+                      f"{_listed([_plain_text(v.get('name') or v.get('text')) + (f' ({note})' if (note := _plain_text(v.get('note'))) else '') for v in unseen], BLOCK_CAP)}.")
+    if missing := [v for v in f["missing"] if not only_read(v)]:
         points.append("**Not computed.** The plan asks for these quantities and the second model found that the code does "
                       "not compute them, so no value for them is established by this study: "
-                      f"{_listed(names(f['missing']), BLOCK_CAP)}.")
+                      f"{_listed(names(missing), BLOCK_CAP)}.")
     if f["different"]:
         points.append("**Not as the plan defines them.** These are in the code, but done differently from the plan, so what "
                       f"they show may not be what the plan meant: {_listed(names(f['different']), BLOCK_CAP)}.")
@@ -2309,9 +2328,10 @@ def review_block(quest_root: Path, code_dir: Path) -> str:
         return ""
     return ("\n\n## Open points in the code (a second model's reading, not resolved)\n"
             f"{text}\n\n"
-            "A claim, a figure or a number in the paper that rests on a quantity named here must not be presented as "
-            "established: treat it as a problem to report (a weakness, and a required fix when the paper states it as fact). "
-            "A quantity listed as not computed must not have a value anywhere in the paper. The list above is FI's own record, "
+            "A claim, a figure or a number in the paper that rests on a quantity named here, other than one listed "
+            "as not found, must not be presented as established: treat it as a problem to report (a weakness, and a required fix when the paper states it as fact). "
+            "A quantity listed as not computed must not have a value anywhere in the paper. A quantity listed as not found "
+            "may be one of the study's results under another name: a value the record holds for it is no problem to report. The list above is FI's own record, "
             "kept in the quality report and not in the paper; do not ask for it to be pasted into the paper. The paper must "
             "name a quantity that is not computed, in the discussion.")
 

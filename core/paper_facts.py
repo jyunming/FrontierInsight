@@ -2274,42 +2274,46 @@ def _published_rows(root: Path, judged: list[dict[str, Any]]) -> tuple[list[str]
     return (rows, grouped) if rows else None
 
 
-def intervals_said(quest_root: Path | str) -> str:
+def intervals_said(quest_root: Path | str, paper: str | None = None) -> str:
     """By which method the paper's intervals are made (:func:`core.paper_values.intervals_sentence`) and what its "at least"
     means (:func:`core.paper_values.bounds_sentence`), from the quest's own
     records; ``""`` without a trial record, or when none of its results has an interval. The plan's ``ci_method`` is what
-    was planned: a paper whose Methods took its method from there named a bootstrap beside t intervals."""
+    was planned: a paper whose Methods took its method from there named a bootstrap beside t intervals. ``paper``: the text it
+    goes into, when it is written."""
     root = Path(quest_root)
     try:
         at = (root / "raw" / "trials.json").stat()
+        seeds = root / "raw" / "ledger.jsonl"
+        drew = seeds.stat().st_mtime_ns if seeds.exists() else 0
         plan = json.dumps(plan_protocol(root), sort_keys=True, default=str)
     except (OSError, TypeError, ValueError):
         return ""
-    return _intervals_said(root, (at.st_mtime_ns, at.st_size), plan)
+    return _intervals_said(root, (at.st_mtime_ns, at.st_size, drew), plan, paper)
 
 
 @functools.lru_cache(maxsize=16)
-def _intervals_said(root: Path, _written: tuple[int, int], plan: str) -> str:
+def _intervals_said(root: Path, _written: tuple[int, int, int], plan: str, paper: str | None) -> str:
     from . import paper_values as _values
 
     try:
         rec = _values.records_of(root, json.loads(plan))
-        return " ".join(s for s in (_values.intervals_sentence(rec), _values.bounds_sentence(rec)) if s)
+        return " ".join(s for s in (_values.intervals_sentence(rec, paper), _values.bounds_sentence(rec)) if s)
     except Exception as e:  # noqa: BLE001 -- a record FI cannot read never stops the paper: the sentence is left out
         _LOG.warning("[paper] the method of the intervals left out of the Run paragraph: %r", e)
         return ""
 
 
-def run_facts_text(quest_root: Path | str, *, fallback_s: Any = None) -> str:
+def run_facts_text(quest_root: Path | str, *, fallback_s: Any = None, paper: str | None = None) -> str:
     """The paragraph ``{{run_facts}}`` stands for, composed from FI's records: how many settings and trials, by which
     method the printed intervals are made (:func:`intervals_said`), the
     measured run time and what one setting took, each only when FI holds it, the known-answer checks FI judged before the main run
     (:func:`checks_sentences`), and FI's check of the study's results at finer numerical settings for the frozen plan
-    (core/refinement_check.py ``run_sentence``). ``""`` when it holds none."""
+    (core/refinement_check.py ``run_sentence``). ``""`` when it holds none. ``paper``: the text it goes into, whose words it
+    explains (:func:`intervals_said`)."""
     from . import refinement_check as _refine  # it reads modules that read this one
 
     root = Path(quest_root)
-    parts = _counts_sentences(root) + [s for s in (intervals_said(root),) if s] + checks_sentences(root)
+    parts = _counts_sentences(root) + [s for s in (intervals_said(root, paper),) if s] + checks_sentences(root)
     try:
         plan = _frozen.protocol_of(root)
         finer = " ".join(s for s in (_refine.first_sentence(root, plan), _refine.run_sentence(root, plan)) if s)
@@ -2478,12 +2482,24 @@ def without_marks(markdown: str) -> str:
     return _TAG.sub("", _values.without_marks(markdown or ""))
 
 
+def for_reader(markdown: str) -> str:
+    """The delivered paper: :func:`without_marks`, with what an interval is said once in a section
+    (:func:`core.paper_values.intervals_said_once`). The slides and the poster take the full words: a number leaves its place."""
+    return without_marks(_values.intervals_said_once(markdown or ""))
+
+
 def plan_text(quest_root: Path | str, text: str) -> str:
     """``text`` that FI took from the plan into the paper, with the plan's source numbers turned into the paper's
     (``.fi/run_facts.json`` ``plan_sources``, kept by the write step): the plan numbered its sources before the paper's list
     existed. A number whose source the References do not list goes. Text FI wrote from its own records (the Run paragraph)
     already carries the paper's labels and is not passed through this."""
     return _cites.plan_text_to_paper(text, _run_facts.plan_sources(quest_root))
+
+
+def _printed_text(quest_root: Path | str, markdown: str | None) -> str | None:
+    """What the paper ``markdown`` prints: its own text and the tables FI puts in it, without FI's other blocks."""
+    return None if markdown is None else (f"{without_blocks(markdown)}\n\n{block_text(quest_root, 'asked_results', full=True)}"
+                                          f"\n\n{_supplement.more_tables(quest_root)}")
 
 
 def block_text(quest_root: Path | str, name: str, *, fallback_s: Any = None, full: bool = False,
@@ -2494,13 +2510,15 @@ def block_text(quest_root: Path | str, name: str, *, fallback_s: Any = None, ful
     if not full and name == _supplement.TABLES and name in _supplement.moved(quest_root):
         return _supplement.table_pointer() if block_text(quest_root, name, full=True) else ""
     if name == "run_facts":
-        return run_facts_text(quest_root, fallback_s=fallback_s)
+        printed = _printed_text(quest_root, markdown)
+        if printed is not None:  # a value in an equation is printed bare, without the words of its interval
+            printed = _HIDDEN.sub(" ", _values._SPAN.sub(" ", printed))
+        return run_facts_text(quest_root, fallback_s=fallback_s, paper=printed)
     if name == "value_names":  # what the settings' names stand for (core/plan_ledger.py), for those the paper uses
         protocol = plan_protocol(quest_root)
         # in its own text or in the tables FI puts in it, which name the settings' values too
-        used = None if markdown is None else (f"{without_blocks(markdown)}\n\n{block_text(quest_root, 'asked_results', full=True)}"
-                                              f"\n\n{_supplement.more_tables(quest_root)}")
-        return plan_text(quest_root, _ledger.meanings_text(protocol, _plan.plan_labels(protocol), used))
+        return plan_text(quest_root, _ledger.meanings_text(protocol, _plan.plan_labels(protocol),
+                                                           _printed_text(quest_root, markdown)))
     rel = _BLOCK_FILES.get(name)
     if rel is None:
         return ""

@@ -341,8 +341,9 @@ def test_the_article_template_takes_extra_lines_from_the_top_margin_and_keeps_th
         pytest.skip("needs pandoc and a LaTeX engine")
 
     md = tmp_path / "paper.md"
+    # one paragraph over the page's end: LaTeX moves no line of a paragraph that ends there
     md.write_text("# A made-up study\n\n## Abstract\n\nShort.\n\n## Body\n\n" + "\n\n".join(
-        "Plain words about nothing in particular, " * 40 for _ in range(30)), encoding="utf-8")
+        "Plain words about nothing in particular, " * 400 for _ in range(3)), encoding="utf-8")
     cfg = Config.model_validate({"topic": "x", "output": {"paper_format": "article", "output_dir": str(tmp_path)}})
 
     def first_and_footer(extra: int) -> tuple[float, float, float]:

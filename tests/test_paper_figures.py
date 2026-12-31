@@ -182,6 +182,23 @@ def test_an_axis_label_longer_than_its_axis_is_set_on_two_lines(tmp_path: Path) 
     assert all(-0.5 <= line.box[1] and line.box[3] <= page.height + 0.5 for line in page.lines)
 
 
+def test_an_axis_label_that_runs_into_the_next_panels_label_is_set_on_two_lines(tmp_path: Path) -> None:
+    # each label a little longer than its axis: allowed alone, but beside each other they read as one line
+    root = _run(tmp_path, (
+        "def draw(name, label):\n"
+        "    fig, axes = plt.subplots(1, 3, figsize=(10, 3.6), sharey=True)\n"
+        "    for ax in axes:\n"
+        "        ax.plot([0, 20], [0, 1]); ax.set_xlabel(label)\n"
+        "    fig.savefig(f'figures/{name}.png')\n"
+        "draw('beside', 'Elapsed time (mean service times, h)')\n"
+        "draw('apart', 'Elapsed time (h)')\n"
+    ))
+    assert _record(root, "beside")["paper"]["labels_wrapped"] == ["Elapsed time (mean service times, h)"] * 3
+    said = [line.text.strip() for line in _pdf_text(root / "figures" / "paper" / "beside.pdf").lines if "Elapsed" in line.text]
+    assert said and not any("Elapsed" in t and "h)" in t for t in said), said
+    assert _record(root, "apart")["paper"]["labels_wrapped"] == []
+
+
 def test_a_one_panel_figure_prints_at_half_width_without_its_title(tmp_path: Path) -> None:
     root = _run(tmp_path, (
         "fig, ax = plt.subplots(figsize=(6, 5))\n"

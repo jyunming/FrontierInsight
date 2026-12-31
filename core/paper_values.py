@@ -313,8 +313,8 @@ def gave_words(gave: tuple[int, int], by: str = "trials") -> str:
     return f"{gave[0]} of {gave[1]} {by} gave a value"
 
 
-#: The ``method`` of an interval that no random draw stands behind: a value of a study without randomness, with the error
-#: the code gave for it (a grid step, a refinement). It is never called a confidence interval.
+#: The ``method`` of an interval that no random draw stands behind: a value of a study without randomness, or one that is the
+#: same in every trial, with the error the code gave or FI measured for it (a grid step, a refinement). It is never called a confidence interval.
 NUMERICAL_ERROR = "numerical error"
 
 
@@ -360,16 +360,19 @@ def fmt(m: Measured, form: str = "mean", percent: bool = False, bare: bool = Fal
             return f"{v}{tail}"
         if form == "ci":
             return f"{lo}{tail} to {hi}{tail}"
-        if form == "pm" and m.symmetric:
-            return f"{v}{tail} ± {interval_places(0.0, -(m.upper - m.value) * scale, (m.upper - m.value) * scale)[2]}{tail}"
         if form == "pm":
-            return f"{lo}{tail} to {hi}{tail}"
+            said = f" ({NUMERICAL_ERROR})" if m.method == NUMERICAL_ERROR else ""  # beside a bare ± a reader takes a 95% interval
+            if m.symmetric:
+                return f"{v}{tail} ± {interval_places(0.0, -(m.upper - m.value) * scale, (m.upper - m.value) * scale)[2]}{tail}{said}"
+            return f"{lo}{tail} to {hi}{tail}{said}"
         # what "shared draws" are, and that an interval takes in the gap its value was found in, is said once
         # (:func:`intervals_sentence`): beside every number the words were longer than the results
         trials = (f"; {m.n} trial{'' if m.n == 1 else 's'}" if m.n else
-                  f"; {m.draws} shared draws" if m.draws else "")
+                  f"; {m.draws} {SHARED_DRAWS}" if m.draws else "")
         if m.gave:
             trials = f"; {gave_words(m.gave, m.gave_by)}" if m.n in (None, 0, m.gave[0]) else f"{trials}; {gave_words(m.gave, m.gave_by)}"
+        elif m.method == NUMERICAL_ERROR and m.n:
+            trials = f"; the same in all {m.n} trials"
         over = f"mean over {m.settings} settings; " if m.settings > 1 and not bare else ""
         if m.method == NUMERICAL_ERROR:
             return f"{v}{tail} ({over}{lo}{tail} to {hi}{tail} with its {NUMERICAL_ERROR}{trials})"
@@ -1460,15 +1463,21 @@ def _sides(cells: list[dict[str, Any]], metric: str) -> tuple[float, float]:
 
 def _setting_values(cells: list[dict[str, Any]], metric: str) -> list[float] | None:
     """The one value per setting when ``metric`` is the same in every trial of every setting in ``cells`` (at least two
-    trials each, so a value that was only measured once is never taken for one), else ``None``. A value like that is
-    set by the setting, not measured in it: a theory line, a reference, an input echoed back."""
+    trials each, so a value that was only measured once is never taken for one; a setting where nothing gave a value is
+    passed over), else ``None``. A value like that is set by the setting, not measured in it: a theory line, a reference, an input echoed back."""
     values: list[float] = []
-    for c in cells:
-        got = _tt._values(c["metrics"][metric]) if metric in c["metrics"] else []
+    given = [_tt._values(c["metrics"][metric]) if metric in c["metrics"] else [] for c in cells]
+    for got in filter(None, given):
         if len(got) < 2 or not all(math.isclose(v, got[0], rel_tol=1e-9, abs_tol=1e-12) for v in got):
             return None
         values.append(got[0])
     return values or None
+
+
+def _no_draw_behind(cells: list[dict[str, Any]], metric: str) -> bool:
+    """Whether every setting in ``cells`` that has a value of ``metric`` gives exactly one in all its trials."""
+    given = [_tt._values(c["metrics"][metric]) for c in cells if metric in c["metrics"]]
+    return all(math.isclose(v, got[0], rel_tol=1e-12) for got in given for v in got)
 
 
 def _differs_between_settings(cells: list[dict[str, Any]], metric: str) -> bool:
@@ -1751,6 +1760,16 @@ def _measure_cells(rec: Records, metric: str, form: str, arg: str, cells: list[d
             if form == "ci":
                 raise _Unfilled(f"{metric} is {same}, so its trials give no interval")
             return Measured(mean, "interval", lo, hi, words, n, symmetric=symmetric, draws=draws, same=exact or "plain", note=f" ({same})")
+        if "Wilson" not in words and _no_draw_behind(cells, metric):
+            # Every setting gives one number in all its trials: no random draw is behind the interval, only the error FI
+            # measured of the number (or the step it was found within). "95% CI, 400 trials" would name a sampling interval
+            # there is not.
+            if form != "ci" and not all(math.isclose(v, values[0], rel_tol=1e-12) for v in values):
+                return Measured(mean)  # the settings differ by the rounding of the machine alone: a residual of 1e-16
+            if form == "ci":
+                raise _Unfilled(f"{metric} is the same in every trial: what lies around it is its {NUMERICAL_ERROR}, not a "
+                                "confidence interval; use mean_ci, which says so")
+            return Measured(mean, "interval", lo, hi, NUMERICAL_ERROR, n, symmetric=symmetric)
         return Measured(mean, "interval", lo, hi, words, n, symmetric=symmetric, draws=draws)
     if form == "se":
         _mean, _lo, _hi, _words, _n, _sym, se, _draws = _interval(rec, cells, metric)
@@ -2395,10 +2414,23 @@ def _printed_values(rec: Records) -> tuple[list[tuple[str, dict[str, Any], Measu
     return rows, True
 
 
-def intervals_sentence(rec: Records | None) -> str:
+#: The words of an interval over settings that ran on the same draws (:func:`fmt`), which the paper says once what they mean.
+SHARED_DRAWS = "shared draws"
+
+
+def says_shared_draws(text: str, rec: Records | None) -> bool:
+    """Whether a value of ``text`` (filled, or still a key) counts "shared draws"."""
+    return SHARED_DRAWS in without_marks(text) or rec is not None and any(
+        SHARED_DRAWS in resolve(key, rec).text for key in keys_in(text))
+
+
+def intervals_sentence(rec: Records | None, paper: str | None = None) -> str:
     """What the paper says once of its intervals: by which method they are made, read from the intervals the paper prints
     (:func:`_printed_values`), so it names no method the study only planned; that the interval of a value found between two
-    steps takes in the gap between them; and what "shared draws" are. ``""`` when there is nothing to say."""
+    steps takes in the gap between them; and what "shared draws" are. ``""`` when there is nothing to say.
+
+    ``paper`` is the text the sentence goes into: the words are explained only where a value of it has them. Records in
+    which settings share draws are not enough: two results of one run share its draws and no value averages them."""
     if rec is None:
         return ""
     methods = [m.method for _name, _setting, m in _printed_values(rec)[0] if m.kind == "interval" and not m.same]
@@ -2409,7 +2441,7 @@ def intervals_sentence(rec: Records | None) -> str:
         said[0] if len(said) == 1 else ", ".join(said[:-1]) + " and " + said[-1]) + "."] if said else []
     if any(any(_tt.sides(m)) for c in rec.cells for m in c["metrics"].values()):
         made.append("The interval of a value a run finds between two steps includes the gap between them.")
-    if rec.share_draws(rec.cells):
+    if rec.share_draws(rec.cells) and (paper is None or says_shared_draws(paper, rec)):
         made.append('"Shared draws": the settings averaged ran on the same sets of random numbers, and each set counts once.')
     return " ".join(made)
 
@@ -3562,6 +3594,49 @@ def _with_unit(m: re.Match[str]) -> str:
     if after and name and bracket and text.endswith(")") and name.group(1).lower().endswith("_" + m.group(4).lower()):
         return f"{number}{after}{bracket}{rest}"
     return text + after
+
+
+#: An interval as :func:`fmt` writes it: what it is a mean over, its kind, its two ends, and the trials behind it.
+_INTERVAL_WORDS = re.compile(r"\((?P<over>mean over \d+ settings; )?(?P<kind>\d+(?:\.\d+)?% (?:Wilson |chi-square |Fisher )?CI) "
+                             r"(?P<ends>[^\s;()]+ to [^\s;()]+)(?P<trials>; [^()]+)?\)")
+#: What a writer says of an interval or of a number of runs that is not FI's: what stands after it is said in full again.
+_TYPED_INTERVAL = re.compile(r"\bCI\b|\bintervals?\b|\d\s+(?:trials|runs|simulations)\b")
+#: A heading, where what was said of an interval is said again, and a mark.
+_HEADING_OR_MARK = re.compile(r"^#{1,6} [^\n]*$|" + _MARK.pattern, re.S | re.M)
+
+
+def intervals_said_once(markdown: str) -> str:
+    """A filled paper as it is read: in each section an interval says its kind ("95% Wilson CI") and the trials behind it
+    only where they are not those of the interval before it. With both beside every number, up to 70 times in a paper, the
+    results could hardly be found. A table row or a caption is read alone and keeps its words. FI's own copy keeps them all."""
+    text, last = markdown or "", {"kind": "", "trials": "", "end": 0}
+
+    def one(m: re.Match[str]) -> str:
+        if m.group(0).startswith("#"):
+            last.update(kind="", trials="")
+            return m.group(0)
+        line = text[text.rfind("\n", 0, m.start()) + 1:m.start()].lstrip()
+        block = text[text.rfind("\n\n", 0, m.start()) + 1:m.start()].lstrip()
+        if line.startswith("|") or block.startswith(("![", "**Figure", "**Table", "Figure ", "Table ")):
+            return m.group(0)
+        if _TYPED_INTERVAL.search(text, last["end"], m.start()):
+            last.update(kind="", trials="")  # the writer speaks of another interval, or of other runs, in between
+        last["end"] = m.end()
+        found = list(_INTERVAL_WORDS.finditer(m.group(2)))
+        if len(found) != 1:
+            if "%" in m.group(2) and " to " in m.group(2) or NUMERICAL_ERROR in m.group(2):
+                last.update(kind="", trials="")  # an interval worded in another way stands between
+            return m.group(0)
+        said, words = found[0], ""
+        if said["kind"] != last["kind"]:
+            words = said["kind"] + " "
+        trials = said["trials"] or ""
+        short = f"({said['over'] or ''}{words}{said['ends']}{trials if trials != last['trials'] else ''})"
+        last.update(kind=said["kind"], trials=trials)
+        a, b = m.start(2) - m.start(), m.end(2) - m.start()
+        return m.group(0)[:a] + m.group(2)[:said.start()] + short + m.group(2)[said.end():] + m.group(0)[b:]
+
+    return _HEADING_OR_MARK.sub(one, text)
 
 
 def without_marks(markdown: str) -> str:
