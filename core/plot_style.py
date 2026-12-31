@@ -311,16 +311,16 @@ except Exception:
 try:
     # A line whose colour the script chose takes nothing of that cycle and does not move it on, as with a cycle of colours
     # alone: the ninth of ten runs drawn in one colour came out dashed, and its reader looked for what the dash meant.
+    # Only that cycle: one the script set itself keeps its styles.
     from matplotlib.axes._base import _process_plot_var_args as _fi_plot_args
 
     if not hasattr(_fi_plot_args, "_fi_getdefaults"):
         _fi_plot_args._fi_getdefaults = _fi_plot_args._getdefaults
+        _fi_house_looks = list(matplotlib.rcParams["axes.prop_cycle"])
 
         def _fi_defaults(self, *args, **kwargs):
             given = next((a for a in (*args, *kwargs.values()) if isinstance(a, dict)), {{}})
-            looks = getattr(self, "_cycler_items", None)
-            keys = set(looks[0]) if looks else set(getattr(self, "_prop_keys", None) or ())
-            if given.get("color") is not None and keys == {{"color", "linestyle"}}:
+            if given.get("color") is not None and getattr(self, "_cycler_items", None) == _fi_house_looks:
                 return {{}}
             return self._fi_getdefaults(*args, **kwargs)
 

@@ -1352,7 +1352,9 @@ def test_a_line_whose_colour_the_script_chose_takes_no_dash_of_the_cycle(tmp_pat
         "own = [str(l._unscaled_dash_pattern) for l in ax.lines]\n"
         "auto = [ax.plot([0, 1], [0, 1])[0] for k in range(9)]\n"
         "colours = matplotlib.rcParams['axes.prop_cycle'].by_key()['color'][:9]\n"
-        "print(json.dumps({'own': own, 'colours': [l.get_color() for l in auto] == colours, "
+        "ax.set_prop_cycle(color=['red', 'blue'], linestyle=['--', ':'])\n"
+        "set_by_it = [str(ax.plot([0, 1], [0, 1], color='black')[0]._unscaled_dash_pattern) for k in range(2)]\n"
+        "print(json.dumps({'own': own, 'set_by_it': set_by_it, 'colours': [l.get_color() for l in auto] == colours, "
         "'auto': [l._unscaled_dash_pattern[1] is None for l in auto]}))\n"
     )
     out = subprocess.run([sys.executable, "-c", probe], env=env, capture_output=True, text=True, timeout=120)
@@ -1360,6 +1362,7 @@ def test_a_line_whose_colour_the_script_chose_takes_no_dash_of_the_cycle(tmp_pat
     data = json.loads(out.stdout.strip().splitlines()[-1])
     assert data["own"][:11] == ["(0, None)"] * 11 and "None" not in data["own"][11]
     assert data["colours"] and data["auto"] == [True] * 8 + [False], "the lines after them begin the cycle, as with colours alone"
+    assert "None" not in "".join(data["set_by_it"]) and len(set(data["set_by_it"])) == 2, "a cycle the script set keeps its styles"
 
 
 def test_a_dash_the_cycle_gave_is_no_choice_of_the_script_to_the_recorder(tmp_path) -> None:
