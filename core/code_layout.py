@@ -834,14 +834,25 @@ def _seed(key, trial=0):
     return int(hashlib.sha256(f"{{base}}|{{key}}|{{trial}}".encode("utf-8")).hexdigest()[:8], 16)
 
 
+def _named(text):
+    # The values a result is named by ("a=1, b=0.5"), however the numbers and the spaces are written.
+    def number(v):
+        try:
+            return float(v)
+        except ValueError:
+            return v.strip()
+
+    return {{k.strip(): number(v) for k, _, v in (("=" + p if "=" not in p else p).rpartition("=") for p in str(text).split(","))}}
+
+
 def _plain(value, one=None):
     # One number for each value a run compares inside it: the one this reading is of (``one``: its place in the run's list and
     # its keys), that number when there is one, else the list of them.
     value = value.tolist() if hasattr(value, "tolist") else value
     if one and isinstance(value, dict):
-        key = next((k for k in value if str(k) in one["keys"]), None)
-        if key is not None:
-            return value[key]
+        keys = [_named(k) for k in one["keys"]]
+        key = next((k for k in value if _named(k) in keys), None)
+        return None if key is None else value[key]  # a name for other values says nothing about this one
     value = list(value.values()) if isinstance(value, dict) else value
     if one and isinstance(value, list) and len(value) == one["of"]:
         return value[one["index"]]

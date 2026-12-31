@@ -278,6 +278,14 @@ def test_a_number_that_varies_over_some_of_the_listed_factors_is_read_at_each_va
         assert [s.startswith("ok") for s in said] == [wrong is None] * 2, output
 
 
+def test_a_value_missing_among_named_ones_does_not_pass_in_the_delivered_file(tmp_path: Path) -> None:
+    check = _check({"gap": [1.0, 3.0]}, "y", 0.0)
+    for n, named in enumerate(("{'gap=1': 0.0, 'gap=9': 0.0}", "{'gap=1': 0.0}")):
+        root = _root(tmp_path / str(n), f"def run_trial(cell, trial_id, seed):\n    return {{'y': {named}}}\n")
+        said, output = _delivered(root, {"in_each_run": {"gap": INSIDE["gap"]}, "oracles": [check]})
+        assert [s.split()[0].rstrip(":") for s in said] == ["FAIL"], output
+
+
 def test_a_formula_of_a_whole_list_and_one_of_its_numbers_has_no_verdict(tmp_path: Path) -> None:
     judged, _problems = _measure(tmp_path, [_check({"gap": [1.0, 3.0]}, "max(lost) - lost", 0.0)])
     assert judged[0]["value"] is None and not judged[0].get("passed_by_engine")
