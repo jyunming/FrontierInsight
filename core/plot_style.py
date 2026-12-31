@@ -2157,6 +2157,10 @@ _PAPER_SOURCE = '''\
             # Where the figure's one legend went, in words.
             return ("above" if getattr(leg, "_outside_loc", None) == "upper" else "below") + " the panels"
 
+        def _fi_one_below(fig):
+            # Whether a figure legend the script made stands below the panels: another one set there is printed over it.
+            return any(leg.get_visible() and getattr(leg, "_outside_loc", None) == "lower" for leg in fig.legends)
+
         def _fi_figure_legend(fig, legends, loc, renderer, merge):
             # One legend for the figure at `loc` ("outside lower center", ...), in place of `legends`; a constrained
             # layout makes room for it. Merged, a name the legends share is listed once (they draw it alike).
@@ -2268,7 +2272,7 @@ _PAPER_SOURCE = '''\
             if still and several and constrained:
                 shown = [ax.get_legend() for ax in panels]
                 groups = [_fi_legend_entries(leg) for leg in shown if leg is not None and leg.get_visible()]
-                if _fi_mergeable(groups):
+                if _fi_mergeable(groups) and not _fi_one_below(fig):
                     new = _fi_figure_legend(fig, [leg for _, _, leg in still], "outside lower center", renderer, True)
                     if new is not None:
                         # a panel whose own legend names the same series needs it no more (over empty axes it reads as data)
@@ -2316,7 +2320,7 @@ _PAPER_SOURCE = '''\
             columns = len({round(float(ax.get_position().x0), 2) for ax in panels})
             renderer = fig.canvas.get_renderer()
             shown = [leg for leg in (ax.get_legend() for ax in panels) if leg is not None and leg.get_visible()]
-            if constrained and _fi_mergeable([_fi_legend_entries(leg) for leg in shown]):
+            if constrained and not _fi_one_below(fig) and _fi_mergeable([_fi_legend_entries(leg) for leg in shown]):
                 new = _fi_figure_legend(fig, [leg for _, _, leg in under], "outside lower center", renderer, True)
                 if new is not None:  # its columns and its room are settled with the figure's other legends
                     return [{"panel": index, "to": _fi_side(new)} for index, _, _ in under], []
