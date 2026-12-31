@@ -300,6 +300,29 @@ def test_the_article_template_forces_no_page_break_when_the_page_is_already_full
     assert r"\ifdim\dimen@<\z@\else\vfil\penalty-10000\fi" in macro, "room below zero: nothing forced"
 
 
+@pytest.mark.parametrize("fmt", ["article", "generic"])
+def test_a_long_file_name_goes_on_in_the_next_line_and_not_past_the_margin(tmp_path: Path, fmt: str) -> None:
+    """The sentence FI adds under the tables ran past the right margin in 34 of 84 papers: a name of a file is one word."""
+    fitz = pytest.importorskip("fitz")
+    if find_pandoc(REPO) is None or find_pdf_engine(REPO) is None:
+        pytest.skip("needs pandoc and a LaTeX engine")
+    body = ("The tables of every setting the study computed, each value with its interval and reference, are in the supplement "
+            "(`paper/supplement.md`; every number also in `paper/results_by_setting.csv`).")
+    md = tmp_path / "paper.md"
+    md.write_text(f"# A made-up study\n\n## Abstract\n\nShort.\n\n## The file `data/a_b.csv`\n\n{body}\n\n{'word ' * 60}\n", encoding="utf-8")
+    out = tmp_path / "out"
+    out.mkdir()
+    cfg = Config.model_validate({"topic": "x", "output": {"paper_format": fmt, "output_dir": str(tmp_path)}})
+    pdf, skip = PaperGenerator(cfg)._compile_pdf(md, out)
+    assert skip is None, skip.summary if skip else ""
+    with fitz.open(pdf) as doc:
+        lines = [(ln["bbox"][2], "".join(s["text"] for s in ln["spans"])) for page in doc
+                 for b in page.get_text("dict")["blocks"] for ln in b.get("lines", [])]
+    edge = max(x for x, text in lines if text.strip().startswith("word word") and "/" not in text)
+    assert [text for x, text in lines if x > edge + 5] == []
+    assert any("data/a_b.csv" in text for _x, text in lines)
+
+
 # ---------------------------------------------------------------------------
 # The redo of a last page of a few lines
 
