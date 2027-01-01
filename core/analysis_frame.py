@@ -1538,7 +1538,8 @@ def _extreme_values(quest_root):
     ``{id: {group: entry}}`` in the shape RESULT_JSON prints it; ``{}`` without the file. ``value`` is the number FI reports: the
     picked candidate's own value (``how: split``, with its 95% interval) or the bound of "at least" / "at most", beside the point
     that bound comes from, which was picked on the same data; for a result 0 or 1 in every run (``how: count``) its value, with
-    ``runs`` and ``runs_at_value`` (how many runs gave it) and no interval."""
+    ``runs`` and ``runs_at_value`` (how many runs gave it) and no interval; for one candidate with no recorded error (``how:
+    no_interval``) its value alone."""
     name = os.environ.get("FI_EXTREMES")
     if not name:
         return {}
@@ -1561,12 +1562,12 @@ def _extreme_values(quest_root):
                 groups[label] = {"value": None, "why": g.get("why") or "no candidate"}
                 continue
             one = {"how": g["how"], "m": g.get("m"),
-                   "value": g["value"] if g["how"] in ("split", "count") else g.get("bound")}
+                   "value": g["value"] if g["how"] in ("split", "count", "no_interval") else g.get("bound")}
             if g["how"] == "split":
                 one.update(ci_lower=g.get("low"), ci_upper=g.get("high"))
             elif g["how"] == "count":  # 0 or 1 in every run: its value and how many runs gave it
                 one.update(runs=g.get("n_runs"), runs_at_value=g.get("n_at_value"))
-            else:
+            elif g["how"] != "no_interval":
                 one[g["how"]] = g.get("bound")
                 one["point_picked_on_the_same_data"] = g["value"]
             if says is not None:

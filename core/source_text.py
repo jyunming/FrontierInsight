@@ -33,6 +33,17 @@ import re
 from dataclasses import dataclass
 from typing import Any, Callable, Iterable
 
+#: Control characters other than white space; group 1 when they stand between two word characters (then they part them).
+_CONTROL_RE = re.compile(r"(?<=\w)([\x00-\x08\x0e-\x1b\x7f-\x84\x86-\x9f]+)(?=\w)|[\x00-\x08\x0e-\x1b\x7f-\x84\x86-\x9f]+")
+
+
+def readable(text: str) -> str:
+    """``text`` as it can be read and quoted. A control character a PDF left in place of a mark it had no letter for
+    ("\\x01MSE\\x02" for "(MSE)") is no text: nobody can read or copy it. Both what a model is shown of a source and the
+    lookup of the passage it copies are read this way, so the copy of a true passage is found."""
+    return _CONTROL_RE.sub(lambda m: " " if m.group(1) else "", text)
+
+
 #: The two markers' words. Plain words a model reads as a boundary; each fenced block adds its own key to both
 #: (:func:`markers`), so the markers in a prompt read ``<<<FI SOURCE TEXT BEGIN 1a2b3c4d5e6f>>>``.
 BEGIN = "<<<FI SOURCE TEXT BEGIN>>>"

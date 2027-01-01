@@ -45,7 +45,12 @@ them a value taken over several settings would not say which setting it comes fr
 candidate's value shown elsewhere. Candidates left out for an error not recorded are always said beside the value (:func:`unrecorded_words`): one of
 them may be the highest, or hold the best selection value.
 
-No candidate with a recorded error gives no value, with the reason: never a number.
+**No recorded error.** One candidate and no error recorded for it (``how: no_interval``): nothing is picked, so its value is
+that candidate's own, said with no interval (:func:`no_interval_words`: also when it is the mean of several runs of one
+design, and how many runs gave no value). So is a value the study's analysis worked out for a
+setting from its runs together (``derived`` in the record the paper's readers hand in; the candidate is then marked
+``worked_out``): it is the one value FI holds there, and no run of a count (below). Two or more candidates and no recorded error at all give no value, with
+the reason: which of them is the largest is a difference no error supports.
 
 **A result that is 0 or 1 in every run** (``how: count``). When FI's own records say so, the result is a count, not an
 estimate: the metric's ``range`` is the physical range 0..1 (``physical: true``, the roles answer FI writes into the
@@ -92,6 +97,8 @@ ERROR_SUFFIX = "_error"
 DESIGN_SUFFIX = "_design"
 LEVEL = 0.95
 ALPHA = 0.05
+#: What every reader says beside a value given without an interval (``how: no_interval``).
+NO_INTERVAL = "no interval: no error above 0 is recorded for it"
 #: What a setting's record (``raw/trials.json``) says when its runs were given no seed: the study draws no random numbers.
 NO_RANDOM = "no_random"
 
@@ -295,7 +302,8 @@ def _drawable(text):
 
 def _candidates(cells, spec, axes, never):
     """Every candidate of the records ``cells`` (all carrying ``spec['id']``): ``{"at", "runs", "value", "se",
-    "select", "design", "design_from"}``; ``se`` None when its error is not recorded."""
+    "select", "design", "design_from"}``; ``se`` None when its error is not recorded; ``"worked_out": True`` for a
+    value the analysis worked out from the setting's runs together."""
     ident, exact = spec["id"], spec["exact"]
     out = []
     for c in cells:
@@ -335,6 +343,7 @@ def _candidates(cells, spec, axes, never):
                 "select": None if any(x is None for x in sels) else sum(sels) / n,
                 "design": {**read, **rows[0][4]},
                 **({"design_from": c["design_from"]} if isinstance(c.get("design_from"), dict) else {}),
+                **({"worked_out": True} if metrics[ident].get("derived") else {}),
             })
     return out
 
@@ -348,6 +357,12 @@ def _runs_at(candidates, value):
     return sum(len(c.get("runs") or []) for c in candidates if c.get("value") == value)
 
 
+def _gone(missing):
+    """What an entry keeps of the runs that gave no value (``missing``, :func:`_missing`): nothing when every run gave one."""
+    return ({"missing": [dict(x) for x in missing], "n_missing": sum(len(x.get("runs") or []) for x in missing)}
+            if missing else {})
+
+
 def _count(candidates, kind, select_by, missing=None):
     """The entry of a counted result (``how: count``, see the module docstring) over ``candidates``: the largest (smallest)
     candidate value, or the picked candidate's; how many runs gave it; no error is read. ``missing`` (``[{"at", "runs"}]``,
@@ -355,8 +370,7 @@ def _count(candidates, kind, select_by, missing=None):
     there are any, so the words never count only the runs that gave one as every run."""
     pick = max if kind == "largest" else min
     entry = {"kind": kind, "m": len(candidates), "unrecorded": [], "candidates": [dict(c) for c in candidates]}
-    gone = ({"missing": [dict(x) for x in missing], "n_missing": sum(len(x.get("runs") or []) for x in missing)}
-            if missing else {})
+    gone = _gone(missing)
     if not candidates:
         why = ("none of the %d runs gave a value" % gone["n_missing"]) if gone.get("n_missing") else "no run gave a value"
         return {**entry, "value": None, "low": None, "high": None, "how": None, "why": why,
@@ -386,17 +400,23 @@ def _count(candidates, kind, select_by, missing=None):
 def judge(candidates, kind="largest", select_by=None, exact=False, counted=False, missing=None, limits=None, numerical=False):
     """The rule of the module docstring on one list of candidates: the entry FI reports. ``select_by`` None (or no
     candidate with a selection value) gives the at-least (at-most) rule; ``counted`` (a result 0 or 1 in every run and
-    every candidate, :func:`compute`) gives the count, which reads no error and says the runs ``missing`` that gave no
-    value; ``numerical``: the errors are bounds, not standard errors (:func:`quantiles`). A bound never lies past ``limits``, the ends of the result's physical range: "at least -2.4" of a length says
+    every candidate, :func:`compute`) gives the count, which reads no error, unless a candidate is ``worked_out``; the runs
+    ``missing`` that gave no value are kept in the entry; ``numerical``: the errors are bounds, not standard errors (:func:`quantiles`). A bound never lies past ``limits``, the ends of the result's physical range: "at least -2.4" of a length says
     less than what is known of it."""
-    if counted:
+    if counted and not any(c.get("worked_out") for c in candidates):  # worked out from the runs together: no run to count
         return _count(candidates, kind, select_by, missing)
     sign = 1.0 if kind == "largest" else -1.0
     judged = [c for c in candidates if c["se"] is not None]
     unrecorded = [_short(c) for c in candidates if c["se"] is None]
     m = len(judged)
     entry = {"kind": kind, "m": m, "unrecorded": unrecorded, "candidates": [dict(c) for c in candidates],
-             **({"numerical": True} if numerical else {})}
+             **({"numerical": True} if numerical else {}), **_gone(missing)}
+    if len(candidates) == 1 and not judged:  # nothing was picked, so the value is its own; no error, so no interval
+        w = candidates[0]
+        return {**entry, "m": 1, "unrecorded": [], "value": w["value"], "low": None, "high": None, "how": "no_interval",
+                "n_runs": len(w["runs"]),
+                "winner": {k: w[k] for k in ("at", "setting", "runs", "value", "se", "select", "design", "design_from") if k in w},
+                "beyond": [], "not_separated": [], "same_data": False}
     if not judged:
         why = ("no candidate has a recorded error (`<id>_error`, above 0, or the metric declared exact), so FI cannot say "
                "which is the " + kind) if candidates else "no run gave a value"
@@ -582,13 +602,13 @@ def point_words(entry, number=None, where=None, design=None, leads=False):
 
 def unrecorded_words(entry):
     """The candidates left out of the judging because their error is not recorded, in words ("2 of 3 candidates had no
-    recorded error and were not judged"); ``""`` when there are none. Said wherever FI's value is, so "one candidate" or a
+    recorded error above 0 and were not judged"); ``""`` when there are none. Said wherever FI's value is, so "one candidate" or a
     split pick never reads as the study's whole choice: a candidate left out may hold the best selection value."""
     n = len(entry.get("unrecorded") or [])
     if not n:
         return ""
     total = n + int(entry.get("m") or 0)
-    return f"{n} of {total} candidates had no recorded error and were not judged"
+    return f"{n} of {total} candidates had no recorded error above 0 and were not judged"
 
 
 def zero_one_text(x):
@@ -596,8 +616,18 @@ def zero_one_text(x):
     return f"{float(x):g}" if _finite(x) else "?"
 
 
+def no_interval_words(*entries):
+    """What a value with no interval is (``how: no_interval``), the one text every reader prints beside it: "no interval: no
+    error above 0 is recorded for it", then, when they hold, "; the mean of its 3 runs" and "; 4 of the 5 runs gave no value".
+    With several ``entries`` (the values of a table or a range) the same of all of them."""
+    runs = [0 if any(c.get("worked_out") for c in e.get("candidates") or []) else int(e.get("n_runs") or 0) for e in entries]
+    mean = ("" if max(runs, default=0) < 2 else f"; the mean of its {runs[0]} runs" if len(runs) == 1 else
+            "; where one design ran more than once, the mean of its runs")
+    return NO_INTERVAL + mean + _missing_said({k: sum(int(e.get(k) or 0) for e in entries) for k in ("n_missing", "n_runs")})
+
+
 def _missing_said(entry, whose=""):
-    """The runs of a counted result that gave no value, "; 1 of the 3 runs gave no value" (``whose`` "the group's"); ``""``
+    """The runs of a counted result, or behind a value with no interval, that gave no value, "; 1 of the 3 runs gave no value" (``whose`` "the group's"); ``""``
     when every run gave one."""
     gone = int(entry.get("n_missing") or 0)
     if not gone:
@@ -698,6 +728,8 @@ def says(entry, ident="", digits=4):
         return f"{name}has no value: {entry.get('why') or 'no candidate'}"
     if entry["how"] == "count":
         return f"{name}{zero_one_text(entry['value'])} ({count_words(entry)})"
+    if entry["how"] == "no_interval":
+        return f"{name}{f(entry['value'])} ({no_interval_words(entry)}): one candidate, no selection, at {place(entry['winner'])}"
     if entry["how"] == "split":
         head = _picked_from(entry) or ("one candidate, no selection" if int(entry.get("m") or 0) == 1
                                        else "the candidate picked on a separate sample")
@@ -734,10 +766,10 @@ def compute(summary, protocol):
     """FI's value of every declared largest or smallest of ``protocol`` from ``summary`` (a ``raw/trials.json`` record,
     or its list of cells): ``{id: {"kind", "over", "by", "notes", "groups": {key: entry}}}``. ``by`` is the settings
     that tell the groups apart; each entry holds ``where`` (their values), ``value``, ``low``, ``high``, ``how``
-    (``split`` / ``at_least`` / ``at_most`` / ``count``, or None with ``why``), ``m``, ``winner``, ``beyond`` (the
+    (``split`` / ``at_least`` / ``at_most`` / ``count`` / ``no_interval``, or None with ``why``), ``m``, ``winner``, ``beyond`` (the
     candidates past the split winner, or past a counted pick), ``not_separated``, ``unrecorded`` and every candidate; a
     ``count`` also ``n_runs`` and ``n_at_value`` (the runs that gave a value, and those at its value), with ``select_by``
-    ``top``, ``n_at_top`` and ``picked``, and ``missing`` / ``n_missing`` when some runs gave no value. The metric entry
+    ``top``, ``n_at_top`` and ``picked``; every entry ``missing`` / ``n_missing`` when some runs gave no value. The metric entry
     holds ``counted`` (True) only for a counted result. Pure."""
     cells = _cells(summary)
     never = {"names": _design_names(protocol),
@@ -763,10 +795,13 @@ def compute(summary, protocol):
             members.setdefault(key, (where, []))[1].append(c)
         found = {key: (where, _candidates(group, spec, axes, never)) for key, (where, group) in members.items()}
         numerical = bool(records) and all(c.get(NO_RANDOM) is True for c in records)
-        counted = bool(spec.get("zero_one")) and _all_zero_one(records, ident, [c for _w, cs in found.values() for c in cs])
+        # the runs alone say whether the result is a count: a value the analysis worked out for another setting is no run
+        counted = bool(spec.get("zero_one")) and _all_zero_one(
+            [c for c in records if not c["metrics"][ident].get("derived")], ident,
+            [c for _w, cs in found.values() for c in cs if not c.get("worked_out")])
         for key, (where, candidates) in found.items():
             entry = judge(candidates, spec["kind"], spec["select_by"], spec["exact"], counted,
-                          _missing(members[key][1], ident, axes) if counted else None, spec.get("limits"), numerical)
+                          _missing(members[key][1], ident, axes), spec.get("limits"), numerical)
             groups[key] = {"where": where, **entry}
         out[ident] = {"kind": spec["kind"], "over": spec["over"], "select_by": spec["select_by"],
                       "exact": spec["exact"], **({"counted": True} if counted else {}),
@@ -1001,6 +1036,18 @@ def series(metric_entry, x, where=None):
     return out
 
 
+#: After the name of the points drawn beside a line of bounds: values with no interval (:func:`on_one_line`).
+NO_INTERVAL_SIDE = " (no interval)"
+
+
+def on_one_line(points):
+    """``(line, beside)``: the points of one line, and those drawn beside it as points of their own. Among bounds ("at
+    least") a value with no interval is no point of the line, whose mark and name would say of it what FI does not know."""
+    if any(g["how"] in ("at_least", "at_most") for _x, g in points):
+        return [p for p in points if p[1]["how"] != "no_interval"], [p for p in points if p[1]["how"] == "no_interval"]
+    return points, []
+
+
 def _axes(settings, values, flat):
     """The two lists in matplotlib's order: the setting along the horizontal axis, or the value there when ``flat``."""
     return (values, settings) if flat else (settings, values)
@@ -1064,8 +1111,8 @@ def _said_by_axis(ax, metric, words, flat):
 def draw(ax, metric, x, path=None, where=None, value_on=None, **style):
     """Draw FI's value of the declared extreme ``metric`` along the setting ``x`` on the matplotlib axes ``ax``, from
     FI's file (``path``, else ``FI_EXTREMES``): a value picked on a separate sample with its 95% interval; an "at least"
-    as its bound, drawn as an upward triangle (a downward one for "at most"); a counted result (0 or 1 in every run) as
-    plain points. One line for each value of the other settings; ``where`` (``{setting: value}``) keeps only the lines
+    as its bound, drawn as an upward triangle (a downward one for "at most"); a counted result (0 or 1 in every run) and a
+    value with no recorded error as plain points, beside the line when it is one of bounds. One line for each value of the other settings; ``where`` (``{setting: value}``) keeps only the lines
     at those values (a panel for one value of another setting), and a setting, value or combination of values the
     file does not hold raises KeyError naming what it holds. Each line is named by :func:`line_name`
     without the settings ``where`` fixes (they are the panel's), unless two calls draw on one axes, and several lines of one
@@ -1090,8 +1137,8 @@ def draw(ax, metric, x, path=None, where=None, value_on=None, **style):
     lines = series(entry, x, where)
     short = _said_by_axis(ax, metric, entry.get("labels") or {}, flat) and len(lines) > 1 and not given
     for label, points in lines.items():
+        points, beside = on_one_line(points)
         xs = [p[0] for p in points]
-        split = [p[1] for p in points if p[1]["how"] == "split"]
         # a setting the call fixed is the panel's, not a line's: it is no part of a line's name, unless a second call sets
         # another line of the result on these axes (see _told_apart)
         rest = {a: v for a, v in (points[0][1].get("where") or {}).items() if a != x}
@@ -1102,12 +1149,13 @@ def draw(ax, metric, x, path=None, where=None, value_on=None, **style):
         if short and name.startswith(own := _drawable((entry.get("labels") or {}).get(metric, metric)) + " (") and name.endswith(")"):
             name = name[len(own):-1]
         name, named = _told_apart(ax, metric, name, full, lines)
-        if all(p[1]["how"] == "count" for p in points):  # a counted result: its values, no bound and no interval
+        if all(p[1]["how"] in ("count", "no_interval") for p in points):  # its values, with no bound and no interval
             line = ax.plot(*_axes(xs, [g["value"] for _x, g in points], flat), marker="o", label=name, **style)[0]
             named(line)
-        elif split and len(split) == len(points):
+        elif all(p[1]["how"] in ("split", "no_interval") for p in points):
             ys = [g["value"] for _x, g in points]
-            err = [[g["value"] - g["low"] for _x, g in points], [g["high"] - g["value"] for _x, g in points]]
+            ends = [(g["low"], g["high"]) if g["how"] == "split" else (math.nan, math.nan) for _x, g in points]  # nan: no bar
+            err = [[y - low for y, (low, _high) in zip(ys, ends)], [high - y for y, (_low, high) in zip(ys, ends)]]
             made = ax.errorbar(*_axes(xs, ys, flat), **{"xerr" if flat else "yerr": err}, marker="o", capsize=3, label=name, **style)
             line = made.lines[0]
             named(made)
@@ -1120,6 +1168,12 @@ def draw(ax, metric, x, path=None, where=None, value_on=None, **style):
             named(line, side)
         line.set_gid(GID_PREFIX + metric)
         drawn.append(line)
+        if beside:
+            alone = ax.plot(*_axes([p[0] for p in beside], [g["value"] for _x, g in beside], flat), marker="o", linestyle="none",
+                            color=line.get_color(), label=name + NO_INTERVAL_SIDE)[0]
+            named(alone, NO_INTERVAL_SIDE)
+            alone.set_gid(GID_PREFIX + metric)
+            drawn.append(alone)
         marks = higher_points(points)
         if marks:  # a design found with a confirmed value past the pick: marked, so the pick never reads as the best found
             word = HIGHER_LABEL if entry.get("kind") == "largest" else HIGHER_LABEL.replace("higher", "lower", 1)

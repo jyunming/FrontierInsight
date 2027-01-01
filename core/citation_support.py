@@ -24,7 +24,9 @@ end. This module is the check that runs last, on the text that will be delivered
    source that does say it (its quote is looked up in that source), reword the sentence to what the source does say,
    drop the citation (the sentence rests on the paper's own result), or drop the sentence. A fix is read once more by
    the reader before it stands; anything the reply leaves unresolved or the reader does not confirm is settled by a rule
-   that needs no model (:func:`fallback`). A citation is never kept unsupported and the paper is never stopped for this.
+   that needs no model (:func:`settle`). A citation is never kept unsupported and the paper is never stopped for this.
+   A sentence that rule leaves bare because its source was read and does not say it is taken out when the claim check's
+   second reading, after this check, answers that no source it asks about says it either (:func:`rests_on_nothing`).
 
 The orchestrator :func:`check_paper` is pure over its callbacks (the two model calls, the saving of the record, the
 quote test), so it is tested with scripted replies. Every model call is counted in the record BEFORE it is made, so a
@@ -37,12 +39,14 @@ import bisect
 import hashlib
 import json
 import re
+from collections import Counter
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable
 
 from . import paper_patch as _pp
 from .knowledge import _content_stems
 from .passages import rank_by_relevance
+from .source_text import readable
 
 #: Where the engine keeps the record of this check (under ``.fi/``), the paper's ledger of it, and its receipt.
 FILE = "citation_check.json"
@@ -268,6 +272,9 @@ class Source:
     # found, a retracted one, one FI holds only the first part of), which is shown as an excerpt.
     whole_limit: int | None = None
 
+    def __post_init__(self) -> None:
+        self.text = readable(self.text)  # what a prompt shows of it is what a passage is looked up in
+
     def whole(self) -> bool:
         """Whether the reader and the repair are shown this source's whole text: a supplied paper within its limit."""
         return self.whole_limit is not None and bool(self.text.strip()) and len(self.text) <= self.whole_limit
@@ -393,6 +400,20 @@ def own_here(own: Any, sentence: str) -> Any:
 def _has_number(text: str, token: str) -> bool:
     flat = text.replace(",", "")
     return token in flat or (token.startswith("0.") and token[1:] in flat)
+
+
+#: A capital letter right before a percentage ("B16%"): nobody writes a label so, a PDF set a sign ("~", ">") as that letter.
+_SIGN_AS_LETTER_RE = re.compile(r"(?<![^\W_])([A-Z])\d+(?:\.\d+)?\s?%(?!\w)")
+
+
+def source_numbers(text: str) -> set[str]:
+    """The numbers a source states, read as those of a sentence are (:func:`_numbers`): no citation bracket, and no number
+    that is part of a name ("batch B12", "PM2.5"). Where the source itself shows, more than once, that its PDF set a sign as
+    a letter (:data:`_SIGN_AS_LETTER_RE`), the number after that letter is one it states ("a loss of B3.4 grains")."""
+    for letter, times in Counter(_SIGN_AS_LETTER_RE.findall(text)).items():
+        if times > 1:
+            text = re.sub(rf"(?<![^\W_]){letter}(?=\d)", "~", text)
+    return set(_numbers(text))
 
 
 #: A part of a sentence with fewer content words than this before its bracket names no claim of its own (", [2]" or
@@ -652,6 +673,10 @@ class Result:
     counts: dict[str, int]
     changed: bool
     judge_failed: bool = False
+    # Sentences left in the paper with no citation because the reader found that their source does not say them and no fix
+    # could stand, and which hold no result of the study: the claim check that reads the paper after this decides whether
+    # they stay.
+    unsourced: list[str] = field(default_factory=list)
 
     @property
     def clean(self) -> bool:
@@ -1047,6 +1072,10 @@ async def check_paper(
         if pid in problems:
             bad_sites.setdefault(site.key, []).append(label)
     plans: dict[str, dict[str, Any]] = {}  # sentence key -> {action, text, add, source, quote}
+    # Sentences a source may still say, though their citation goes: a call about them failed or left them out, or named a
+    # passage FI could not find, which says nothing of the source.
+    unsettled = {site.key for pid, site, _lb in pairs
+                 if pid in problems and (judge_failed or (judged.get(pid) or {}).get("supported") is not False)}
     if bad_sites and not judge_failed:
         targets = []
         for sk, labels in bad_sites.items():
@@ -1072,6 +1101,9 @@ async def check_paper(
         refused = False
         for t in targets:
             site = by_key[t["id"]]
+            f = fixes.get(t["id"])
+            if not f or (f.get("quote") and f.get("source") in sources and post_problem(f["quote"], sources[f["source"]], quote_ok)):
+                unsettled.add(site.key)
             plan, why = _judge_fix(site, t, fixes.get(t["id"]), sources, own_here(own_numbers, site.text), quote_ok, quote_short,
                                    quote_min_chars, filled=bool(_FI_VALUE_RE.search(paper)))
             if plan:
@@ -1108,6 +1140,8 @@ async def check_paper(
                 v = verified.get(f"{sk}>{lb}")
                 if not v or not v["supported"] or post_problem(v["quote"], sources[lb], quote_ok):
                     ok = False
+                if not v or (v["supported"] and post_problem(v["quote"], sources[lb], quote_ok)):
+                    unsettled.add(sk)
             if not ok:
                 plans.pop(sk, None)
 
@@ -1124,6 +1158,7 @@ async def check_paper(
 
     # From the last sentence to the first: one that refers back to the sentence before it may itself be gone by then.
     gone: list[tuple[int, int]] = []
+    unsourced: list[str] = []
     for sk, labels in sorted(bad_sites.items(), key=lambda one: -by_key[one[0]].start):
         site = by_key[sk]
         plan = plans.get(sk)
@@ -1197,6 +1232,11 @@ async def check_paper(
                 note = note or "the next sentence, which referred back to it, was taken out with it"
         if not new_text:
             gone.append((site.start, cut_end))
+        elif (fell_back and plan["action"] == "drop_citation" and site.kind == "prose" and not labels_in_text(new_text)
+                and sk not in unsettled
+                and not any(n in own_here(own_numbers, site.text) for n in _numbers(site.text))
+                and keeps_shape(site, "") and referrer_end(paper, site, gone) == (site.end, "")):
+            unsourced.append(" ".join(new_text.split()))
         edits.append((site.start, cut_end, new_text))
         plan.update(final=new_text, fell_back=fell_back, note=note)
         plans[sk] = plan
@@ -1226,7 +1266,23 @@ async def check_paper(
                     rows.append(Row(plan["final"], lb, src.title, src.kind(), "supported", passage=v.get("quote", ""),
                                     action=f"added by {plan['action']}"))
     return Result(new_paper, rows, count_rows([r for r in rows if not r.action.startswith("added")]),
-                  new_paper != paper, judge_failed)
+                  new_paper != paper, judge_failed, unsourced)
+
+
+def rests_on_nothing(claims: list[dict[str, Any]], unsourced: list[str], keyed: Callable[[str], str] = str) -> list[dict[str, Any]]:
+    """``claims`` (the claim check's, read after this check) with fault ``no_source`` on those about a sentence of
+    ``unsourced`` (:attr:`Result.unsourced`) that the second reading found in none of the sources it was asked about
+    (``not_said``), so the sentence is not delivered as a bare statement. Before this check the claim check leaves every
+    cited sentence to it, so only the reading after it can say so. A sentence goes whole, so it stays when any claim about
+    it is something else: backed, about what the study itself did, or never answered by that reading."""
+    bare = {" ".join(keyed(s).split()) for s in unsourced}
+    said = [{" ".join(str(w.get("passage") or "").split()) for w in c.get("where") or [] if isinstance(w, dict)} - {""}
+            for c in claims]
+    nothing = [bool(c.get("not_said")) and c.get("basis") == "unsupported" and c.get("fault") in ("wording", None)
+               and c.get("about") != "study" for c in claims]
+    bare -= {s for passages, none in zip(said, nothing) if not none for s in passages}
+    return [{**c, "fault": "no_source"} if none and passages and passages <= bare else c
+            for c, passages, none in zip(claims, said, nothing)]
 
 
 def labels_in_text(sentence: str) -> list[str]:
@@ -1295,7 +1351,7 @@ def _judge_fix(
     before, new_numbers = set(_numbers(site.text)), _numbers(new)
     # What the new wording may say of a source: every number of the retrieved text it cites ("a clip with a 70 nm target
     # [8]"), though the study runs at one of them too.
-    said = {n for lb in labels_in_text(new) if lb in sources for n in _numbers(sources[lb].text)} if filled else set()
+    said = {n for lb in labels_in_text(new) if lb in sources for n in source_numbers(sources[lb].text)} if filled else set()
     if (not set(results) <= set(new_numbers)
             or any(n in own_numbers and n not in (before if filled else results) and n not in said for n in new_numbers)):
         return None, "the new wording changes a result of the study"

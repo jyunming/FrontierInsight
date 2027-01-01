@@ -237,3 +237,36 @@ def test_the_write_step_keeps_the_record_of_a_study_that_has_none(tmp_path, capl
     engine = SimpleNamespace(quest_root=root, _log=logging.getLogger("fi.test"), _protocol_block=lambda _state: PLAN)
     WriteStageMixin._keep_worked_out(engine, _result(), {})
     assert "n_shapes" in worked_out.by_setting(root) and not caplog.records
+
+
+def test_a_declared_smallest_the_analysis_worked_out_is_one_value_in_the_table_the_text_and_the_list(tmp_path):
+    """The table of every setting was empty and the key of the text read "not recorded", while the analysis had the value."""
+    root = _quest(tmp_path)
+    plan = {**PLAN, "metrics": [({**m, "kind": "smallest", "over": ["design"]} if m["id"] == "n_shapes" else m) for m in PLAN["metrics"]]}
+    worked_out.keep(root, _result(), plan)
+    table = {t.value: t for t in rbs.from_quest(root, plan)[1].tables}["n_shapes"]
+    assert len(table.rows) == 6 and "no n and no interval" in table.caption and "over `design`" not in table.caption
+    row = next(r for r in table.rows if r[:2] == ["3", "sand"])
+    assert row[-2:] == ["–", "3"]
+    rec = pv.load(root, plan)
+    assert pv.resolve("n_shapes @ water=3, soil=sand", rec).text == "3 (no interval: no error above 0 is recorded for it)"
+    assert "n_shapes" in rec.fillable() and "No value FI can place" not in pv.sheet(rec)
+
+
+def test_a_declared_smallest_returned_at_some_settings_and_worked_out_at_others_has_every_row(tmp_path):
+    root = _quest(tmp_path)
+    plan = {**PLAN, "metrics": [({**m, "kind": "smallest", "over": ["run"]} if m["id"] == "n_shapes" else m) for m in PLAN["metrics"]]}
+    path = root / "raw" / "trials.json"
+    record = json.loads(path.read_text(encoding="utf-8"))
+    record["cells"][0]["metrics"] |= {"n_shapes": {"values": [5.0, 6.0], "trials": [0, 1]},
+                                      "n_shapes_error": {"values": [0.1, 0.1], "trials": [0, 1]}}
+    path.write_text(json.dumps(record), encoding="utf-8")
+    rest = {_key(w, s): w for w in (1, 2, 3) for s in ("clay", "sand")}  # FI's own analysis gave one at every setting
+    (root / worked_out.DERIVED).parent.mkdir(parents=True, exist_ok=True)
+    (root / worked_out.DERIVED).write_text(json.dumps({"derived": {"n_shapes": {"status": "ok", "by_setting": rest}}}), encoding="utf-8")
+    rows, built = rbs.from_quest(root, plan)
+    table = {t.value: t for t in built.tables}["n_shapes"]
+    assert len(table.rows) == 6 and sorted({r[-3] for r in table.rows}) == ["2", "–"]
+    assert "worked out from the runs of the setting together; no interval: no error above 0 is recorded for it" in {r[-1] for r in table.rows}
+    # FI's table of what the trials returned holds no value the analysis worked out
+    assert len([r for r in rows if r["metric"] == "n_shapes"]) == 1

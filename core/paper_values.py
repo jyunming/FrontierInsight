@@ -2230,13 +2230,20 @@ def _extreme_measured(entry: dict[str, Any], kind: str, many: bool, percent: boo
     (:func:`core.extremes.count_words`, which says a pick on ``select_by`` itself), never a bound. When no trial drew random
     numbers (``rec.drew`` is ``False``) the interval is the value's numerical error and is called that: "95% CI" beside one
     computed value read as a sampling interval the study cannot have; and a bound over several candidates follows the value
-    measured instead of standing for it (:func:`_measured_leads`)."""
+    measured instead of standing for it (:func:`_measured_leads`). One candidate with no recorded error is its value, said to have
+    no interval."""
     if entry.get("how") is None:
         raise _Unfilled(f"FI has no value of it there: {entry.get('why') or 'no candidate'}")
+    if entry["how"] == "no_interval":  # printed as any other value FI holds with no interval, and said to have none
+        kind = None if rec is None else "exact" if metric in rec.whole_numbers() else _exact_kind(rec, metric, [], [entry["value"]])
+        return Measured(entry["value"], kind or "plain", note=f" ({_extremes.no_interval_words(entry)})",
+                        brief_note=f" ({_extremes.NO_INTERVAL.partition(':')[0]})")
     if entry["how"] == "count":
         shown = _extremes.zero_one_text(entry["value"] * (100.0 if percent else 1.0)) + ("%" if percent else "")
         return Measured(entry["value"], "words", words=shown, note=f" ({_extremes.count_words(entry)})")
     left = _extremes.unrecorded_words(entry)
+    if entry["how"] == "split" and (entry.get("winner") or {}).get("se") == 0 and not _extremes.pick_words(entry):
+        return Measured(entry["value"], "exact")  # one value the plan declares exact: an interval of no width is none
     if entry["how"] == "split":
         # what the value is (one candidate picked from several, so never a mean over them), the higher designs found and
         # the candidates left out, in one parenthesis: the writer's next words never read as the last design's
@@ -2322,6 +2329,8 @@ def _extreme_value(rec: Records, key: Key) -> Measured | None:
         return entry["groups"][group_keys[0]] if len(group_keys) == 1 else _extremes.union(entry, group_keys)
 
     if not key.reducer:
+        if key.form in ("ci", "pm") and one_of(keys).get("how") == "no_interval":
+            raise _Unfilled(f"{key.metric} has {_extremes.no_interval_words(one_of(keys))}; use the value alone")
         return _extreme_measured(one_of(keys), kind, len(keys) > 1, key.percent, rec, key.metric)
     top = "max" if kind == "largest" else "min"
     if key.reducer == "count_where":
@@ -2352,7 +2361,7 @@ def _extreme_value(rec: Records, key: Key) -> Measured | None:
             empty = [k for k, g in zip(keys, groups) if g.get("how") is None]
             raise _Unfilled(f"FI has no value of {key.metric} at {'; '.join(empty)}")
         leads = [_measured_leads(g, rec) for g in groups]
-        xs = [g["value"] if g["how"] in ("split", "count") or first else g["bound"] for g, first in zip(groups, leads)]
+        xs = [g["value"] if g["how"] in ("split", "count", "no_interval") or first else g["bound"] for g, first in zip(groups, leads)]
         # a count (a result 0 or 1 in every run) is no bound: only "at least" / "at most" settings are counted as bounds
         bounds = sum(1 for g, first in zip(groups, leads) if g["how"] in ("at_least", "at_most") and not first)
         word = "at least" if kind == "largest" else "at most"
@@ -2361,6 +2370,9 @@ def _extreme_value(rec: Records, key: Key) -> Measured | None:
         # value: the bound words count only the settings whose value is a bound
         said = ([f"{word}, " + ("in each setting" if bounds == len(groups) else f"in {bounds} of the {len(groups)} settings")]
                 if bounds else [])
+        if alone := [g for g in groups if g["how"] == "no_interval"]:
+            said += [("in each setting" if len(alone) == len(groups) else f"in {len(alone)} of the {len(groups)} settings")
+                     + f", {_extremes.no_interval_words(*alone)}"]
         if any(leads):
             said += [("in each setting" if all(leads) else f"in {sum(leads)} of the {len(groups)} settings")
                      + f", the {kind} measured over its candidates"]
@@ -3755,7 +3767,7 @@ def _metric_lines(rec: Records, metric: str, axes: dict[str, list[Any]], varied:
                   usable: dict[str, list[Any]], sets: frozenset[str], no_interval: bool = False) -> _Part:
     """One quantity's part of the sheet (:class:`_Part`).
     The lowest and highest lines are those whose printed value is lowest and highest (a tie: the first in record order; a
-    line that prints no number never ranks). For a result the plan declares largest or smallest, the heading says the lines
+    line that prints no number never ranks, nor does a declared extreme's value with no interval). For a result the plan declares largest or smallest, the heading says the lines
     are FI's value of it, each one candidate's own value or a bound over several, never a mean: ranked by the trials' mean,
     a setting whose picked candidate sits under its other runs would be shown as the highest."""
     lines: list[tuple[float | None, str, dict[str, Any]]] = []
@@ -3776,10 +3788,19 @@ def _metric_lines(rec: Records, metric: str, axes: dict[str, list[Any]], varied:
     if lines:
         ranked = [line for line in lines if line[0] is not None] or lines[:1]
         entry = rec.extremes().get(metric)
-        heading = (f"{metric}: lowest and highest of FI's value of this declared {entry.get('kind') or 'largest'} (each line "
-                   "is one candidate's own value or a bound over several candidates, not an average of them)"
-                   if entry is not None else f"{metric}: lowest and highest mean")
-        ends = (ranked[0],) * 2 if len(ranked) == 1 else (min(ranked, key=lambda x: x[0]), max(ranked, key=lambda x: x[0]))
+        judged = ranked if entry is None else [line for line in ranked if (extreme_at(rec, metric, line[2]) or {}).get("how") != "no_interval"]
+        if entry is None:
+            heading = f"{metric}: lowest and highest mean"
+        elif judged:
+            heading = (f"{metric}: lowest and highest of FI's value of this declared {entry.get('kind') or 'largest'} (each line "
+                       "is one candidate's own value or a bound over several candidates, not an average of them"
+                       + (f"; {len(ranked) - len(judged)} of the {len(ranked)} settings have a value with no interval and are not ranked"
+                          if len(judged) < len(ranked) else "") + ")")
+        else:  # no setting's value is known to be the lowest: two lines still show how its keys are written
+            heading = (f"{metric}: the first and the last of {len(ranked)} settings, each one candidate's own value with no interval "
+                       "(so do not say which setting has the lowest or the highest)")
+        ends = ((ranked[0], ranked[-1]) if not judged else (judged[0],) * 2 if len(judged) == 1
+                else (min(judged, key=lambda x: x[0]), max(judged, key=lambda x: x[0])))
         extremes = [heading, *(whole(line) for line in ends)]
     pooled: list[tuple[str, str]] = []
     # A pooled line has no value where it would average over the names a study compares or over a setting compared inside
@@ -3810,6 +3831,21 @@ def _planned(rec: Records, names: list[str]) -> list[str]:
     metrics = rec.protocol.get("metrics") if isinstance(rec.protocol, dict) else None
     ids = [str(m.get("id")) for m in metrics if isinstance(m, dict) and m.get("id")] if isinstance(metrics, list) else []
     return [m for m in dict.fromkeys(ids) if m in names]
+
+
+def _no_key_lines(rec: Records, parts: dict[str, _Part]) -> str:
+    """Which quantities of the sheet have no key that fills (:meth:`Records.fillable`), each with why, so the writer builds no
+    sentence on one: the list of the study's quantities names it, and "any other key can be placed" offers it. ``""`` when each has one."""
+    why: dict[str, list[str]] = {}
+    for metric, part in parts.items():
+        if part.settings or part.pooled or rec._fills(metric):
+            continue
+        at = next((c["cell"] for c in rec.carrying(metric)), {})
+        where = {a: at.get(a, Pick("all")) for a in rec.axes()}
+        hit = resolve(_line_key(metric, "mean", where, rec.aliases()), rec).hit
+        why.setdefault(hit.fact_text() if hit else "no key can name its settings", []).append(metric)
+    return "".join(f"No value FI can place, at any setting, so write no key and no sentence that needs one: {', '.join(names)} "
+                   f"({reason}).\n" for reason, names in why.items())
 
 
 def _keys(lines: list[str]) -> int:
@@ -3906,7 +3942,8 @@ def sheet(rec: Records | None, max_lines: int = SHEET_MAX_LINES, max_shown: int 
                             listed.add(line)
                             body.append(line)
                             room -= 1
-        return head + "\n" + "\n".join(body) + "\n" + _answers_block(rec) + _set_by_setting_line(rec, varied) + SHEET_GRAMMAR
+        return (head + "\n" + "\n".join(body) + "\n" + _answers_block(rec) + _set_by_setting_line(rec, varied)
+                + _no_key_lines(rec, parts) + SHEET_GRAMMAR)
     pooled = list(dict.fromkeys(line for m in names for _, line in parts[m].pooled))  # a line pinned to one value can also be the line of that value's own axis
     if full_n + _keys(pooled) > max_lines:
         body = (["Too many settings to list; the pooled lines and each value's extremes:"] + pooled
@@ -3915,7 +3952,8 @@ def sheet(rec: Records | None, max_lines: int = SHEET_MAX_LINES, max_shown: int 
         body = ([line for m in names for line in parts[m].full()]
                 + ["Pooled (the trials of the other axes together; an sd is not pooled over settings, so a pooled line shows no SD):"]
                 + pooled)
-    return head + "\n" + "\n".join(body) + "\n" + _answers_block(rec) + _set_by_setting_line(rec, varied) + SHEET_GRAMMAR
+    return (head + "\n" + "\n".join(body) + "\n" + _answers_block(rec) + _set_by_setting_line(rec, varied)
+            + _no_key_lines(rec, parts) + SHEET_GRAMMAR)
 
 
 # --- what the prompts say -------------------------------------------------------------------------------------------

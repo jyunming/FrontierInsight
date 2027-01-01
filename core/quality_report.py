@@ -273,7 +273,7 @@ def _first_said(item: dict[str, Any]) -> str:
 _TAKEN_OUT_BECAUSE = {
     "number": "that stated a number the claim check did not find in the run's results",
     "scope": "that stated a true value of the run under the wrong setting, label or interval",
-    "no_source": "that rested on a source that backs nothing (held as its title only, or retracted)",
+    "no_source": "that rested on a source that backs nothing (held as its title only, retracted, or read and found not to say it)",
     "unread": "whose claim check verdict could not be read after asking once more",
     "": "that stated a number the claim check did not find in the run's results",
 }

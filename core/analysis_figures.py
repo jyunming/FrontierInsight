@@ -1609,7 +1609,7 @@ def _extreme_figure(ident: str, entry: dict[str, Any], out_dir: str) -> dict[str
     _remove(out_dir, file)
     groups = [g for g in (entry.get("groups") or {}).values() if isinstance(g, dict) and g.get("how")]
     if not groups:
-        return _outcome(fid, file, "skipped", "FI has no value of `%s` to draw: no candidate has a recorded error." % ident)
+        return _outcome(fid, file, "skipped", "FI has no value of `%s` to draw: no candidate has a recorded error, so none can be picked." % ident)
     by = [a for a in entry.get("by") or [] if isinstance(a, str)]
     x = next((a for a in by if all(_plain_number((g.get("where") or {}).get(a)) for g in groups)), by[0] if by else None)
     series: dict[str, list[tuple[Any, dict[str, Any]]]] = {}
@@ -1624,22 +1624,29 @@ def _extreme_figure(ident: str, entry: dict[str, Any], out_dir: str) -> dict[str
     cats = [] if numeric else _distinct(p[0] for points in series.values() for p in points)
     plt, fig, (ax,) = _new_figure(1)
     marks: list[tuple[Any, float]] = []
+    named_beside = False  # some points stand beside a line of bounds under a name of their own
     try:
         for label, points in series.items():
             if numeric:
                 points.sort(key=lambda p: float(p[0]))
             else:  # in the axis' own order of its categories, so a line never runs back and forth across the axis
                 points.sort(key=lambda p: cats.index(p[0]))
+            beside = []  # among bounds, a value with no interval is a point of its own: the line would call it a bound
+            if any(g["how"] in ("at_least", "at_most") for _x, g in points):
+                beside = [p for p in points if p[1]["how"] == "no_interval"]
+                points = [p for p in points if p[1]["how"] != "no_interval"]
             xs = [p[0] if numeric else cats.index(p[0]) for p in points]
             marks += [(at, c["value"]) for at, (_x, g) in zip(xs, points) for c in g.get("beyond") or []
                       if isinstance(c, dict) and _plain_number(c.get("value"))]
             name = label or words.get(ident, ident)
-            if all(g["how"] == "count" for _x, g in points):  # 0 or 1 in every run: its values, no bound
+            if all(g["how"] in ("count", "no_interval") for _x, g in points):  # its values, with no bound and no interval
                 line, = ax.plot(xs, [g["value"] for _x, g in points], marker="o", label=name)
                 line.set_gid(EXTREME_GID + ident)
-            elif all(g["how"] == "split" for _x, g in points):
+            elif all(g["how"] in ("split", "no_interval") for _x, g in points):
+                ends = [(g["low"], g["high"]) if g["how"] == "split" else (math.nan, math.nan) for _x, g in points]  # nan: no bar
                 made = ax.errorbar(xs, [g["value"] for _x, g in points],
-                                   yerr=[[g["value"] - g["low"] for _x, g in points], [g["high"] - g["value"] for _x, g in points]],
+                                   yerr=[[g["value"] - low for (_x, g), (low, _h) in zip(points, ends)],
+                                         [high - g["value"] for (_x, g), (_l, high) in zip(points, ends)]],
                                    marker="o", capsize=3, label=name)
                 made.lines[0].set_gid(EXTREME_GID + ident)
             else:
@@ -1647,6 +1654,11 @@ def _extreme_figure(ident: str, entry: dict[str, Any], out_dir: str) -> dict[str
                 line, = ax.plot(xs, ys, marker="^" if kind == "largest" else "v",
                                 label=name + (" (at least)" if kind == "largest" else " (at most)"))
                 line.set_gid(EXTREME_GID + ident)
+            if beside:
+                named_beside = True
+                alone, = ax.plot([p[0] if numeric else cats.index(p[0]) for p in beside], [g["value"] for _x, g in beside],
+                                 marker="o", linestyle="none", color=line.get_color(), label=name + " (no interval)")
+                alone.set_gid(EXTREME_GID + ident)
         if marks:  # a design found with a confirmed value past the pick: marked, so the pick never reads as the best found
             word = EXTREME_HIGHER_LABEL if kind == "largest" else EXTREME_HIGHER_LABEL.replace("higher", "lower", 1)
             mark, = ax.plot([m[0] for m in marks], [m[1] for m in marks], marker="o", linestyle="none",
@@ -1657,7 +1669,7 @@ def _extreme_figure(ident: str, entry: dict[str, Any], out_dir: str) -> dict[str
             ax.set_xticklabels([str(c) for c in cats])
         ax.set_xlabel(words.get(x, x) if x else "setting")
         ax.set_ylabel("%s (%s found)" % (words.get(ident, ident), kind))
-        if 1 < len(series) <= 6 or (marks and len(series) <= 6):
+        if 1 < len(series) <= 6 or ((marks or named_beside) and len(series) <= 6):
             ax.legend()
         os.makedirs(out_dir, exist_ok=True)
         fig.savefig(os.path.join(out_dir, file))

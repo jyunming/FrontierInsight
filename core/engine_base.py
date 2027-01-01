@@ -1214,7 +1214,7 @@ def _format_lit_excerpt(
     budget = _LIT_EXCERPT_CHARS if budget is None else budget
     # What a model read off the source's figures is excerpted apart from the source's own text and always shown under
     # its label: a passage picked for relevance must never carry a reading without the words saying what it is.
-    content, readings = _split_figure_readings(content)
+    content, readings = _split_figure_readings(_source_text.readable(content))
     # A quarter of the budget, or all the source's own text leaves unused.
     readings_budget = min(len(readings), max(budget // 4, budget - len(content))) if readings.strip() else 0
     if readings_room is not None:  # a supplied paper: its readings have their own room (core/engine_base.py::_caps_for)
@@ -1690,7 +1690,8 @@ def _title_only_sentences(
 # The claim check's closed choices (agents/claim_check.md): a claim's basis, and what is wrong with an unsupported one.
 _CLAIM_BASES = ("experiment", "citation", "unsupported")
 _CLAIM_MODEL_FAULTS = ("number", "scope", "wording")
-# FI's own faults: ``no_source``, a claim whose source can back nothing (held as its title only, retracted); ``unread``, a
+# FI's own faults: ``no_source``, a claim whose source can back nothing (held as its title only, retracted) or was read by
+# the citation check and does not say it (``citation_support.rests_on_nothing``); ``unread``, a
 # claim whose basis or fault could not be read after the one ask (it counts as unsupported and its sentence goes).
 _CLAIM_FAULTS = (*_CLAIM_MODEL_FAULTS, "no_source", "unread")
 # The faults whose sentence is taken out of the paper; a ``wording`` claim stays as written and QUALITY.md lists it.
@@ -3775,20 +3776,18 @@ def _claim_result_units(group: str, path: str, value: Any, room: int, *, top: bo
     return out
 
 
-#: Stands for a hyphen at the end of a line in a source FI looks a quote up in (:func:`_quote_lookup`).
-_LINE_END_HYPHEN = "\x01"
+#: Stand for a hyphen and for a longer dash at the end of a line in a source FI looks a quote up in (:func:`_quote_lookup`).
+_LINE_END_HYPHEN, _LINE_END_DASH = "\x01", "\x02"
 
 
-#: Control characters other than white space; group 1 when they stand between two word characters (then they part them).
-_CONTROL_RE = re.compile(r"(?<=\w)([\x00-\x08\x0e-\x1b\x7f-\x84\x86-\x9f]+)(?=\w)|[\x00-\x08\x0e-\x1b\x7f-\x84\x86-\x9f]+")
-
-
-def _normalized_text(text: str, line_end_hyphen: str = "") -> str:
+def _normalized_text(text: str, line_end_hyphen: str = "", line_end_dash: str = "-") -> str:
     """Lower case, one space between words, straight dashes, no quote marks,
-    and words a PDF hyphenated across lines joined again (or ``line_end_hyphen`` where they were cut). A control character
-    a PDF left in place of a mark it had no letter for ("\\x01MSE\\x02" for "(MSE)") is no text: nobody can read or quote it."""
-    text = _CONTROL_RE.sub(lambda m: " " if m.group(1) else "", unicodedata.normalize("NFKC", text or ""))
-    text = re.sub(r"(\w)-\s*\n\s*(\w)", rf"\1{line_end_hyphen}\2", text)
+    and words a PDF hyphenated across lines joined again (or ``line_end_hyphen`` where they were cut). A longer dash at the
+    end of a line is the text's own, never a cut in a word, so it stays (or is ``line_end_dash``) without the line break.
+    What no one can read is left out (:func:`core.source_text.readable`)."""
+    text = _source_text.readable(unicodedata.normalize("NFKC", text or ""))
+    text = re.sub(r"(\w)[-\u2010]\s*\n\s*(\w)", rf"\1{line_end_hyphen}\2", text)
+    text = re.sub(r"(\w)[\u2012-\u2015\u2212]\s*\n\s*(\w)", rf"\1{line_end_dash}\2", text)
     text = re.sub(r"[‘’‚‛“”„\"'`´]", "", text.lower())
     text = re.sub(r"[‐-―−]", "-", text)
     return " ".join(text.split())
@@ -3796,7 +3795,7 @@ def _normalized_text(text: str, line_end_hyphen: str = "") -> str:
 
 def _quote_in_source(quote: str, source: str) -> bool:
     """Whether ``quote`` is words ``source`` has, as written: compared in lower case, with spacing, dashes and quote
-    marks made uniform and a hyphen at the end of a line read as any of the ways it can be printed (:func:`_printed_as`). Parts an ellipsis
+    marks made uniform and a hyphen or a dash at the end of a line read as any of the ways it can be printed (:func:`_printed_as`). Parts an ellipsis
     joins are looked for one by one, and together they must be long enough to mean something
     (:data:`_QUOTE_MIN_CHARS`).
 
@@ -3817,17 +3816,18 @@ def _quote_parts(quote: str) -> list[str]:
 
 
 def _printed_as(part: str) -> str:
-    """The pattern of ``part`` in a source normalized with :data:`_LINE_END_HYPHEN`. The source does not say what a hyphen
+    """The pattern of ``part`` in a source normalized with :data:`_LINE_END_HYPHEN` and :data:`_LINE_END_DASH`. The source does not say what a hyphen
     at the end of a line is, so a quote may have it each way it can be printed: a word cut there ("tran-" / "sitions", as
     "transitions" or "tran- sitions"), a word's own hyphen ("in-phase"), or one before a space ("one- and two-sided").
-    Two letters are joined over it, never two digits: "10-" / "20" is not 1020."""
+    Two letters are joined over it, never two digits: "10-" / "20" is not 1020. Nothing is joined over a longer dash: it
+    joins two words ("cause\u2013" / "effect"), printed with or without a space after it."""
     out: list[str] = []
     for i, c in enumerate(part):
         if c == " " and i and part[i - 1] == "-":
             continue  # taken with its hyphen
         if c == "-":
             space = part[i + 1:i + 2] == " "
-            out.append(f"(?:-{' ' if space else ''}|{_LINE_END_HYPHEN})")
+            out.append(f"(?:-{' ' if space else ''}|[{_LINE_END_HYPHEN}{_LINE_END_DASH}])")
             continue
         out.append(re.escape(c))
         if c.isalpha() and part[i + 1:i + 2].isalpha():
@@ -3843,7 +3843,7 @@ def _quote_lookup(quote: str, source: str) -> str:
     parts = _quote_parts(quote)
     if not parts:
         return "absent"
-    haystack = _normalized_text(source, _LINE_END_HYPHEN)
+    haystack = _normalized_text(source, _LINE_END_HYPHEN, _LINE_END_DASH)
     if not all(p in haystack or re.search(_printed_as(p), haystack) for p in parts):
         return "absent"
     return "short" if sum(len(p) for p in parts) < _QUOTE_MIN_CHARS else ""

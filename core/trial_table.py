@@ -434,6 +434,9 @@ def how_words(entry: dict[str, Any]) -> str:
     (:func:`core.extremes.count_words`)."""
     if entry.get("how") == "count":
         return _extremes.count_words(entry)
+    if entry.get("how") == "no_interval":
+        worked = all(c.get("worked_out") for c in entry.get("candidates") or [{}])
+        return f"{'worked out from the runs of the setting together' if worked else 'one candidate, no selection'}; {_extremes.no_interval_words(entry)}"
     left = _extremes.unrecorded_words(entry)
     tail = f"; {left}" if left else ""
     numerical = entry.get("numerical") is True  # no random numbers: the error is how far the value can be off
@@ -474,7 +477,7 @@ def extreme_rows(extremes: dict[str, Any]) -> list[dict[str, Any]]:
                    "status": "", "extreme": g.get("how") or "", "m": g.get("m")}
             if g.get("how") == "split":
                 row.update(ci_lower=g["low"], ci_upper=g["high"])
-            elif g.get("how") == "count":  # its value, with how many runs gave it in the method words: no interval
+            elif g.get("how") in ("count", "no_interval"):  # its value, with what it is in the method words: no interval
                 pass
             elif g.get("how") in ("at_least", "at_most"):
                 row.update(bound=g["bound"], shown=f"{_extremes.bound_text(g['how'], g['bound'], lambda x, d: _num(x), 6)}"

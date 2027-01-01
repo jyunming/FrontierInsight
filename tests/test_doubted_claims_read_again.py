@@ -11,6 +11,8 @@ import re
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from core import citation_support as cs
 from core.engine_base import _listed_once, _unsupported_still_in
 
@@ -203,3 +205,42 @@ def test_a_retracted_or_unread_source_is_never_offered() -> None:
     sources = {"1": _source("1", "Marsh", retracted=True), "2": _source("2", "Dole", ""),
                "3": cs.Source(label="3", title="Work 3", text=f"FI holds only the record of this work: Rowe. {OPEN}", record_only=True)}
     assert cs.second_reading(PAPER, [OPEN], "1", sources)[2] == []
+
+
+def test_a_sentence_the_citation_check_left_bare_is_taken_out_when_this_reading_finds_nothing_for_it_either(tmp_path: Path) -> None:
+    """A cited sentence is left to the check of the citations. When that found no source for it, its citation went and the
+    sentence stayed; old code then listed it in the paper as not supported. A bare sentence the second reading finds in a
+    source stays."""
+    fi = tmp_path / ".fi"
+    fi.mkdir()
+    (fi / "citation_check.json").write_text(json.dumps({"unsourced": [OPEN, FALSE]}), encoding="utf-8")
+    claims, _second = _run(tmp_path, [_claim(OPEN), _claim(FALSE)], _shown)
+    by = {c["claim"]: c for c in claims}
+    assert by[OPEN.rstrip(".")]["basis"] == "citation" and by[OPEN.rstrip(".")]["fault"] is None
+    assert by[FALSE.rstrip(".")]["fault"] == "no_source"
+    from tests.test_claim_check import _engine
+
+    eng = _engine(tmp_path)
+    path = tmp_path / "paper" / "paper.md"
+    eng._state_unsupported_claims({"paper_md": str(path), "claim_grounding": {"claims": claims, "status": "ok"}})  # type: ignore[arg-type]
+    left = path.read_text(encoding="utf-8")
+    assert OPEN in left and FALSE not in left
+    record = json.loads((fi / "unsupported_claims.json").read_text(encoding="utf-8"))
+    assert record["claims"] == [] and FALSE in json.dumps(record), "QUALITY.md lists what was taken out"
+
+
+def _down(_line: str) -> dict[str, Any]:
+    raise RuntimeError("provider down")
+
+
+@pytest.mark.parametrize("answer", [
+    _down, lambda _line: {"supported": None},  # no reading: the call failed, or its reply left the sentence out
+    lambda _line: {"supported": True, "quote": "the longest queue held 40 cars in all", "why": ""},  # a passage FI cannot find
+    lambda _line: {"supported": False, "quote": "", "why": "own study"},
+], ids=["call failed", "left out", "passage not found", "own study"])
+def test_a_bare_sentence_stays_when_the_second_reading_did_not_say_that_no_source_says_it(tmp_path: Path, answer: Any) -> None:
+    (tmp_path / ".fi").mkdir()
+    (tmp_path / ".fi" / "citation_check.json").write_text(json.dumps({"unsourced": [OPEN]}), encoding="utf-8")
+    claims, second = _run(tmp_path, [_claim(OPEN)], answer)
+    assert len(second) == 1 and claims[0]["basis"] == "unsupported" and claims[0]["fault"] == "wording"
+    assert not claims[0].get("not_said")

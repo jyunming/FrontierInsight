@@ -1007,7 +1007,7 @@ def test_a_declared_largest_says_the_candidates_left_out_for_no_recorded_error()
     spec = {"id": "peak_yield", "kind": "largest", "over": ["run"], "estimand": "e", "unit": "u"}
     got = pv.resolve("{{v:peak_yield @ temperature=300}}", pv.from_cells(cells, {"grid": {"temperature": [300]}, "metrics": [spec]}))
     assert got.text.startswith("at least 0.98"), got.text
-    assert "one candidate judged" in got.text and "1 of 2 candidates had no recorded error" in got.text, got.text
+    assert "one candidate judged" in got.text and "1 of 2 candidates had no recorded error above 0" in got.text, got.text
 
 
 def _split_records(second: float) -> pv.Records:
@@ -1042,7 +1042,7 @@ def test_range_and_argmax_on_a_declared_largest_say_how_it_was_found_and_the_can
     spec = {"id": "peak_yield", "kind": "largest", "over": ["run"], "estimand": "e", "unit": "u"}
     rec = pv.from_cells(cells, {"grid": {"temperature": [300, 350]}, "metrics": [spec]})
     top = pv.resolve("{{v:peak_yield @ temperature=each | max}}", rec)
-    left = "2 of 4 candidates had no recorded error and were not judged"
+    left = "2 of 4 candidates had no recorded error above 0 and were not judged"
     assert left in top.text, top.text
     spread = pv.resolve("{{v:peak_yield @ temperature=each | range}}", rec)
     assert spread.text == f"0.9835 to 3.983 (at least, in each setting; {left})", spread.text
@@ -1587,7 +1587,7 @@ def test_a_split_pick_beside_unjudged_candidates_counts_both_on_one_basis() -> N
     got = pv.resolve("{{v:peak_yield @ temperature=300}}",
                      _picked(picks=(1, 3, 2, 0), values=(0.41, 0.45, 0.43, 0.44), errors=[0.01, 0.01, 0.0, 0.0]))
     assert got.text == ("0.450 (95% CI 0.430 to 0.470) (the candidate picked on a separate sample, one of 2 judged "
-                        "candidates; 2 of 4 candidates had no recorded error and were not judged)"), got.text
+                        "candidates; 2 of 4 candidates had no recorded error above 0 and were not judged)"), got.text
 
 
 def _two_temperatures(kind: str = "largest") -> pv.Records:
@@ -1907,7 +1907,7 @@ def test_a_range_over_split_picks_says_the_candidates_that_returned_no_selection
                    settings=(300, 350))
     got = pv.resolve("{{v:peak_yield @ temperature=each | range}}", left)
     assert got.text == ("0.4500 to 0.4500 (in each setting, the candidate picked on a separate sample; 2 of the 6 judged "
-                        "candidates returned no selection value; 2 of 8 candidates had no recorded error and were not "
+                        "candidates returned no selection value; 2 of 8 candidates had no recorded error above 0 and were not "
                         "judged)"), got.text
     # a picked setting beside a bound one: the count is of the picked setting's candidates, and says so
     cells = [dict(c, metrics=dict(c["metrics"])) for c in rec.cells]
@@ -2333,3 +2333,85 @@ def test_two_quantities_that_differ_only_in_the_bracket_of_their_names_are_told_
 def test_the_settings_that_came_out_otherwise_carry_their_unit():
     rec = _pumps({"flow": "Flow", "speed": "Pump speed (mm/s)", "load": "Load"})
     assert "below it at pump speed = 2 and 3 mm/s (at load = high; " in _said("{{v:flow @ speed=each, load=high | vs flow_eq_raw}}", rec)
+
+
+def _smallest_cost(values: dict, error: float | None = None, derived: bool = False) -> pv.Records:
+    """A plan that declares the least cost of a route the smallest over routes, at a few loads; ``values``: load -> the runs' values."""
+    cells = [{"cell": {"load": n}, "key": f"load={n}", "metrics": {
+        "least_cost": {"values": vs, "trials": list(range(len(vs))), **({"derived": True} if derived else {})},
+        **({"least_cost_error": {"values": [error] * len(vs), "trials": list(range(len(vs)))}} if error else {}),
+        "trips": {"values": [3.0, 4.0], "trials": [0, 1]}}} for n, vs in values.items()]
+    spec = {"id": "least_cost", "kind": "smallest", "over": ["design"], "estimand": "e", "unit": "u", "exact": False}
+    return pv.from_cells(cells, {"grid": {"load": list(values)}, "metrics": [spec]})
+
+
+@pytest.mark.parametrize("derived", [True, False])
+def test_a_declared_smallest_with_one_value_and_no_error_gives_the_value_and_says_it_has_no_interval(derived: bool) -> None:
+    """The table printed the value while the text of the same paper read "not recorded", so its sentence was taken out."""
+    from core import asked_tables as at
+
+    rec = _smallest_cost({10: [42.6025], 20: [317.9566]}, derived=derived)
+    got = pv.resolve("{{v:least_cost @ load=10}}", rec)
+    assert got.text == "42.60 (no interval: no error above 0 is recorded for it)" and got.numbers == [42.6025]
+    assert at._number(rec, "least_cost", {"load": 10}) == (42.6025, None, "")  # the table reads the same value
+    text, _values = pv.fill_values("It costs {{v:least_cost @ load=10}} against {{v:least_cost @ load=20}}.", rec)
+    assert pv.without_marks(text) == "It costs 42.60 (no interval) against 318.0 (no interval)."
+    assert "no interval: no error above 0 is recorded for it" in pv.bounds_list("{{v:least_cost @ load=10}}", rec)
+    assert "- {{v:least_cost @ load=10}} -> 42.60 (no interval" in pv.sheet(rec)
+    asked = pv.resolve("{{v:least_cost:ci @ load=10}}", rec)  # the ends of an interval there is none of
+    assert not asked.filled and "use the value alone" in asked.hit.reason
+    spread = pv.resolve("{{v:least_cost @ load=each | range}}", rec)
+    assert spread.text == "42.60 to 318.0 (in each setting, no interval: no error above 0 is recorded for it)"
+
+
+def test_no_smallest_is_named_between_values_whose_errors_are_not_recorded() -> None:
+    rec = _smallest_cost({10: [5.1], 20: [5.2]}, derived=True)
+    for key in ("load=all", "load=each | min", "load=each | argmin"):
+        got = pv.resolve("{{v:least_cost @ %s}}" % key, rec)
+        assert not got.filled and "cannot say which is the smallest" in got.hit.reason, key
+    for op in ("| vs 4", "| minus load=20"):
+        assert not pv.resolve("{{v:least_cost @ load=10 %s}}" % op, rec).filled
+    runs = pv.resolve("{{v:least_cost @ load=10}}", _smallest_cost({10: [5.1, 5.2]}))  # two runs, no error
+    assert not runs.filled and "cannot say which is the smallest" in runs.hit.reason
+    judged = pv.resolve("{{v:least_cost @ load=10}}", _smallest_cost({10: [5.1, 5.2]}, error=0.1))
+    assert judged.text.startswith("at most ")
+
+
+def test_the_sheet_says_which_quantity_has_no_value_to_place_and_why() -> None:
+    """The list of the study's quantities named it and no line said it has no value, so the writer built its first sentence on it."""
+    told = [line for line in pv.writer_block(_smallest_cost({10: [5.1, 5.2], 20: [6.1, 6.0]})).splitlines()
+            if line.startswith("No value FI can place")]
+    assert len(told) == 1 and "need" in told[0] and ": least_cost (" in told[0] and "cannot say which is the smallest" in told[0]
+    assert "No value FI can place" not in pv.writer_block(_smallest_cost({10: [5.1], 20: [6.1]}))
+
+
+def test_a_whole_number_found_without_an_error_is_printed_as_the_record_holds_it() -> None:
+    assert pv.resolve("{{v:least_cost @ load=10}}", _smallest_cost({10: [3.0], 20: [14281.0]}, derived=True)).text.startswith("3 (")
+
+
+def test_one_value_declared_exact_has_no_interval_of_no_width() -> None:
+    rec = pv.from_cells([{"cell": {"load": 10}, "key": "load=10", "metrics": {"least_cost": {"values": [5.1], "trials": [0]}}}],
+                        {"grid": {"load": [10, 20]}, "metrics": [{"id": "least_cost", "kind": "smallest", "over": ["design"], "exact": True}]})
+    assert pv.resolve("{{v:least_cost @ load=10}}", rec).text == "5.1"
+    # an error the run did record keeps its interval, however narrow
+    assert "95% CI" in pv.resolve("{{v:least_cost @ load=10}}", _smallest_cost({10: [1.0], 20: [2.0]}, error=1e-18)).text
+
+
+def test_the_list_ranks_no_setting_whose_value_has_no_interval() -> None:
+    """More settings than the list holds: it shows the ends of each quantity, and called a value that cannot be judged the lowest."""
+    def shown(values, error=None, judged=()):
+        rec = _smallest_cost(values, error=error)
+        if judged:
+            rec = pv.from_cells([{**c, "metrics": {k: m for k, m in c["metrics"].items() if k != "least_cost_error" or c["cell"]["load"] in judged}}
+                                 for c in rec.cells], rec.protocol)
+        lines = pv.sheet(rec).splitlines()
+        at = next(i for i, line in enumerate(lines) if line.startswith("least_cost: "))
+        return lines[at], [line.split("load=")[1].split("}")[0] for line in lines[at + 1:at + 3]]
+
+    many = {n: [float(200 - n)] for n in range(1, 200)}
+    heading, ends = shown(many)
+    assert "the first and the last of 199 settings" in heading and "do not say which" in heading and ends == ["1", "199"]
+    heading, ends = shown(many, error=0.1)
+    assert "lowest and highest of FI's value" in heading and "not ranked" not in heading and ends == ["199", "1"]
+    heading, ends = shown(many, error=0.1, judged=(50, 60, 70))
+    assert "196 of the 199 settings have a value with no interval and are not ranked" in heading and ends == ["70", "50"]
