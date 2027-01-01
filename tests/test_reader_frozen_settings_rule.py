@@ -25,7 +25,7 @@ def _rendered() -> str:
     plan = calls[0]["plan"]
     return string.Template(PROMPT.read_text(encoding="utf-8")).substitute(
         topic="a decay rate", requirements=json.dumps([{k: r[k] for k in ("id", "kind", "text")} for r in reqs]), plan=plan,
-        open_items="(none)", code="(code)", previous="", small_run="(none)")
+        open_items="(none)", code="(code)", previous="", small_run="(none)", fi_files="(none)")
 
 
 def test_the_reader_is_told_the_frozen_settings_are_the_plans_definition() -> None:

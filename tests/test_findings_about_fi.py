@@ -9,6 +9,7 @@ from typing import Any
 from core import analysis_frame as af
 from core import code_findings as cf
 from core import code_review
+from core import optimise_search
 from core import skeleton as sk
 
 DERIVE = (
@@ -40,6 +41,15 @@ def test_a_place_in_a_frame_or_a_file_fi_writes_is_fis(tmp_path: Path) -> None:
     assert cf.in_fi_lines(code, "simulate.py", _line(SIMULATE, "SETTINGS"))
     assert cf.in_fi_lines(code, "simulate.py", _line(SIMULATE, "def run_trial"))
     assert cf.in_fi_lines(code, "experiment.py", 2) and cf.in_fi_lines(code, "experiment.py", None)
+
+
+def test_the_list_for_the_reader_holds_the_files_fi_wrote_and_no_other(tmp_path: Path) -> None:
+    code = _code(tmp_path)
+    (code / "fi_search.py").write_text(Path(optimise_search.__file__).read_text(encoding="utf-8"), encoding="utf-8")
+    (code / "fi_analysis.py").write_text("x = 1\n", encoding="utf-8")  # the study's own, in spite of its name
+    assert cf.fi_files(code) == "`experiment.py`, `fi_search.py`"
+    (code / "experiment.py").write_text("print('the study wrote this')\n", encoding="utf-8")
+    assert cf.fi_files(code) == "`fi_search.py`"
 
 
 def test_a_place_in_the_studys_own_function_or_one_that_cannot_be_resolved_is_not(tmp_path: Path) -> None:
