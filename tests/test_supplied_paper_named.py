@@ -3,6 +3,7 @@ about tanks: a file's name stands for no paper whose own record can be shown. No
 from __future__ import annotations
 
 import logging
+import time
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -87,7 +88,16 @@ async def test_a_dropped_paper_is_cited_as_the_work_it_is_and_checked_for_retrac
     (f"{TITLE}\nMaarten van der Meer1" + BODY, _work("10.1000/two.outlets", TITLE, "van der Meer", given="Maarten")),
     (f"{TITLE}\nAnn Hill" + BODY, {**OWN, "title": ["Two outlets drain in <i>step</i>"], "subtitle": ["Effects on the flow"]}),
     (f"{TITLE}\nAnn Hill" + BODY, {**OWN, "title": ["&lt;title&gt;" + TITLE + "&lt;/title&gt;"]}),
-    (f"{TITLE}\nAnn Hill" + BODY, {**OWN, "title": ["RETRACTED: " + TITLE]})])
+    (f"{TITLE}\nAnn Hill" + BODY, {**OWN, "title": ["RETRACTED: " + TITLE]}),
+    (f"Contents lists available at ScienceDirect\nTank Letters\njournal homepage: www.tanks.example\n{TITLE}\nAnn Hill" + BODY,
+     {**OWN, "container-title": ["Tank Letters"]}),
+    (f"Tank Flows, 18, 1\u20139, 2011\n\u00a9 Author(s) 2011. This work is distributed under\nthe Creative Commons Attribution 4.0 License.\n"
+     f"{TITLE}\nAnn Hill" + BODY, {**OWN, "container-title": ["Tank Flows"]}),
+    (f"Published as a conference paper at TANKCONF 2011\n{TITLE}\nAnn Hill" + BODY, OWN),
+    (f"---\nsource: a library\ntitle: {TITLE}\nauthors: Ann Hill\n---\n10.1000/two.outlets" + BODY, OWN),
+    # a page whose side column comes first, with its own "how to cite"
+    (f"EDITED BY\nDee Poe, Tank College\nCITATION\nHill A and Moore B (2011)\n{TITLE}. J. Tanks\n10.1000/two.outlets\n{TITLE}\nAnn Hill" + BODY, OWN),
+    (f"{TITLE}\nAnn Hill\n*S Supporting Information\nSupporting information for this article is\navailable online." + BODY, OWN)])
 async def test_the_title_and_first_author_are_recognised_however_a_text_prints_them(text: str, work: dict[str, Any]) -> None:
     if work["author"][0]["family"] == "van der Meer":
         work = {**work, "author": [{"given": "Maarten", "family": "van der Meer"}]}
@@ -115,6 +125,19 @@ OTHER = _work("10.1000/other", "A rule of thumb for outlets", "Hill", "Reed")
     (f"Tank notes of May\nWe read 'Two outlets drain in step: effects on the flow' by Ann Hill." + BODY, [OWN]),
     (f"Reading list\n{TITLE}\nAnn Hill\n10.1000/two.outlets\n\nA rule of thumb for outlets\nAnn Hill\n10.1000/other" + BODY, [OWN, OTHER]),
     (f"{TITLE}\nAnn Hill" + BODY, [OWN, {**OWN, "DOI": "10.1000/talk"}]),  # a talk and an article of one title
+    *((f"{head}\n{TITLE}\nAnn Hill, Bo Moore{line}" + BODY, [OWN]) for head in (
+        "ERRATUM\nJ. Tanks 4 (2012) 10", "CORRECTION\nOpen Access", "RETRACTION NOTE\nJ. Tanks 4, 10", "Addendum", "Discussion of",
+        "Closure to", "Expression of concern", "Referee report", "Paper review", "Online Appendix", "Reading list", "References\n",
+        "Electronic Supplementary Material (ESI) for Journal of Tanks.\nThis journal is \u00a9 The Tank Society 2011",
+        "Supplementary Information\nhttps://doi.org/10.1000/two.outlets", "Pumps that fill from below without a valve\nRelated article")
+      for line in ("", "\n10.1000/two.outlets")),
+    *((f"Letters\n{TITLE}\nAnn Hill, Bo Moore\n{line}\n10.1000/two.outlets" + BODY, [OWN]) for line in (
+        "SUPPLEMENTARY INFORMATION", "In the format provided by the\nauthors and unedited", "Supplementary Figure 1", "Erratum",
+        "A thesis submitted for the degree of Doctor")),
+    *((f"{TITLE}{part}\nAnn Hill{line}" + BODY, [{**OWN, "author": [{"given": "Ivan Ann", "family": "Hill"}]}]) for part in (
+        " 2", ". V", " II", "\n2.", "\nII. Narrow tanks") for line in ("", "\n10.1000/two.outlets")),
+    (f"{TITLE}\nAnn Hill\n10.1000/two.outlets" + BODY, [{**OWN, "subtitle": ["Part one: wide outlets"]}]),
+    (f"{TITLE}\nAnn Hill\nData: 10.1000/two.outlets" + BODY, [{**OWN, "type": "dataset"}]),
     ("Ann Hill" + BODY, [OWN]), ("Outlet flow\nAnn Hill" + BODY, [_work("10.1000/short", "Outlet flow", "Hill")])])
 async def test_a_record_not_shown_to_be_this_paper_is_never_taken(text: str, works: list[dict[str, Any]]) -> None:
     meta, why = await _meta(text, works)
@@ -145,8 +168,14 @@ async def test_nothing_of_a_text_that_is_no_paper_is_sent_and_of_a_paper_only_it
     asked: list[httpx.Request] = []
     meta, why = await _meta("Call the workshop about the tank in May\nAnn Hill, ann@tanks.example\n" + "Order the valves. " * 20, [OWN], asked)
     assert not asked and "does not read as a paper" in why and meta["title"] == "hill_2011.txt"
-    await _meta(f"ann@tanks.example\n{TITLE}\nann@tanks.example\nTank Institute" + BODY, [], asked)
-    assert [r.url.params["query.bibliographic"] for r in asked] == [TITLE]
+    for text in ("---\ntitle: Budget of the tank project\n---\n" + "Call Bo. " * 20, "Title: Talk with ann@tanks.example about pumps" + BODY,
+                 "Notes with Bo Moore on the merger\nIntroduction of the plan: " + "buy. " * 20):
+        await _meta(text, [OWN], asked)
+    assert not asked
+    for line in ("ann@tanks.example", "C:\\Users\\ann\\Tank plan\\draft v3.docx", "file:///C:/Users/ann/plan.html", "/home/ann/plan",
+                 "Printed by: ann on TANKPC"):
+        await _meta(f"{line}\n{TITLE}\nann@tanks.example\nTank Institute" + BODY, [], asked)
+    assert [r.url.params["query.bibliographic"] for r in asked] == [TITLE] * 5
 
 
 @pytest.mark.asyncio
@@ -159,16 +188,24 @@ async def test_a_source_the_commission_titled_gets_its_identifier_only_when_it_i
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("given", [{}, {"doi": "10.1000/two.outlets"}])
-async def test_a_file_s_name_given_as_the_title_by_the_commission_is_still_only_a_file_s_name(given: dict[str, str]) -> None:
+@pytest.mark.parametrize("name, file", [("hill_2011.txt", "s1.txt"), ("hill_2011", "s1.txt"), ("hill 2011", "s1.txt"), ("hill_2011.docx", "s1.txt"),
+                                        ("my tank paper", "my-tank-paper.txt")])
+async def test_a_file_s_name_given_as_the_title_by_the_commission_is_still_only_a_file_s_name(name: str, file: str, given: dict[str, str]) -> None:
     """A commission gave each source the name of its file as the title: the References printed those names as titles."""
-    data = {"sources": [{"title": "hill_2011.txt", "file": "sources/s1.txt", **given}]}
-    lit = commission.given_sources([_file(PAPER, "s1.txt", path="inputs/papers/s1.txt")], data)
-    assert lit[0]["metadata"]["title_from_file"] is True and lit[0]["metadata"]["title"] == "hill_2011.txt"
+    data = {"sources": [{"title": name, "file": f"sources/{file}", **given}]}
+    lit = commission.given_sources([_file(PAPER, file, path=f"inputs/papers/{file}")], data)
+    assert lit[0]["metadata"]["title_from_file"] is True and lit[0]["metadata"]["title"] == name
     out, why = await named_works.fill_in(lit, transport=_library([OWN]))
     meta = commission.given_sources(out, data)[0]["metadata"]  # a later pass keeps what was found
     assert not why and (meta["title"], meta["doi"], "title_from_file" in meta) == (TITLE, "10.1000/two.outlets", False)
     stored = {**lit[0], "metadata": {k: v for k, v in lit[0]["metadata"].items() if k != "title_from_file"}}
     assert commission.given_sources([stored], data)[0]["metadata"]["title_from_file"] is True  # a study stored before
+
+
+def test_a_file_named_after_its_paper_keeps_the_title_the_commission_gives() -> None:
+    data = {"sources": [{"title": TITLE, "file": f"sources/{TITLE.replace(':', '')}.txt"}]}
+    lit = commission.given_sources([_file(PAPER, "s1.txt", path=f"inputs/papers/{TITLE.replace(':', '')}.txt")], data)
+    assert lit[0]["metadata"]["title"] == TITLE and "title_from_file" not in lit[0]["metadata"]
 
 
 @pytest.mark.asyncio
@@ -179,6 +216,46 @@ async def test_two_files_of_one_work_stay_two_sources_and_the_numbers_stay() -> 
     assert [m["title"] for _n, m, _e in _labelled_sources(out)] == [TITLE, "notes.txt", "b.txt"]
     assert [n for n, _m, _e in _labelled_sources(out)] == [n for n, _m, _e in _labelled_sources(files)]
     assert any("b.txt" in w and "another source of the study already is" in w for w in why)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("second", [{}, {"doi": "10.1000/two.outlets"}])
+async def test_a_preprint_given_by_its_id_and_the_article_stay_two_sources(second: dict[str, str]) -> None:
+    """The first was named by the identifier it came with, and the second, the same work, then vanished from the list."""
+    preprint = {**OWN, "DOI": "10.48550/arXiv.2601.00001"}
+    files = [_file(PAPER, "a.txt", arxiv_id="2601.00001"), _file("Notes of ours. " * 20, "n.txt"), _file("10.1000/two.outlets\n" + PAPER, "b.txt", **second)]
+    out, why = await named_works.fill_in(files, transport=_library([OWN, preprint]))
+    assert [m["title"] for _n, m, _e in _labelled_sources(out)] == [TITLE, "n.txt", "b.txt"]
+    assert any("b.txt" in w and "another source of the study already is" in w for w in why)
+
+
+@pytest.mark.asyncio
+async def test_a_supplement_given_with_the_paper_leaves_the_paper_its_name() -> None:
+    files = [_file("Supplementary Information\n" + PAPER, "s.txt"), _file(PAPER, "p.txt")]
+    out, _why = await named_works.fill_in(files, transport=_library([OWN]))
+    assert [m["title"] for _n, m, _e in _labelled_sources(out)] == ["s.txt", TITLE]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("setting, value", [("SSL_CERT_FILE", "C:/none/ca.pem"), ("HTTPS_PROXY", "foo://proxy:1"), ("HTTPS_PROXY", "proxy:8080:x")])
+async def test_a_client_that_cannot_be_made_stops_nothing(monkeypatch: pytest.MonkeyPatch, setting: str, value: str) -> None:
+    monkeypatch.setenv(setting, value)
+    out, why = await named_works.fill_in([_file(PAPER)])  # no transport: the client reads the machine's settings, and fails
+    assert out == [_file(PAPER)] and "could not be reached" in why[0]
+
+
+@pytest.mark.parametrize("again", ["\n", ".", "1 \n", "citation 2011 "])
+def test_an_odd_text_is_read_in_no_time(again: str) -> None:
+    text = again * (65536 // len(again))
+    began = time.perf_counter()
+    assert named_works.shown_in(text, OWN, printed=True) == "" and named_works._title_to_ask(text) == ""
+    assert time.perf_counter() - began < 5
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("title", ["Flow in A/B/A tanks with two outlets", "Waves created by a falling tank lid"])
+async def test_a_title_that_looks_a_little_like_a_path_or_a_machine_s_line_is_still_asked_for(title: str) -> None:
+    assert (await _meta(f"{title}\nAnn Hill" + BODY, [{**OWN, "title": [title]}]))[0]["title"] == title
 
 
 @pytest.mark.asyncio

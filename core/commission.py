@@ -654,16 +654,25 @@ def given_sources(literature: list[Any], data: dict[str, Any]) -> list[Any]:
             # References would print the DOI over the arXiv id the commission gives)
             dropped = {"title_from_file"} | ({"doi", "arxiv_id"} if {"doi", "arxiv_id"} & cited.keys() else set())
             title: dict[str, Any] = {"title": str(src["title"])}
-            if _a_file_name(src["title"]):
-                found = not (meta.get("title_from_file") or _a_file_name(meta.get("title")))
+            file, text = src.get("file"), entry.get("content")
+            if _a_file_name(src["title"], file, text):
+                found = not (meta.get("title_from_file") or _a_file_name(meta.get("title"), file, text))
                 title = {"title": meta["title"]} if found else {**title, "title_from_file": True}
             entry = {**entry, "metadata": {**{k: v for k, v in meta.items() if k not in dropped}, **title, **cited}}
         out.append(entry)
     return out
 
 
-def _a_file_name(title: Any) -> bool:
-    return Path(str(title or "").strip()).suffix.lower() in (".pdf", ".md", ".txt", ".rst")
+def _a_file_name(title: Any, file: Any, text: Any) -> bool:
+    """Whether a ``title`` only names the file, and its ``text`` does not print it: it is the name of the commission's own
+    ``file``, with or without its ending, or one word with an underscore or an ending ("hill_2011", "hill_2011.docx"), or a
+    name and a year ("hill 2011")."""
+    def plain(words: Any) -> str:
+        return re.sub(r"[\W_]+", "", str(words or "")).casefold()
+
+    said, own = str(title or "").strip(), Path(str(file or ""))
+    return plain(said) not in plain(str(text or "")[:4000]) and (plain(said) in {plain(own.name), plain(own.stem)} or re.fullmatch(
+        r"\S*_\S*|\S+\.[A-Za-z]{2,5}|[^\W\d_]+(?:[ -]et[ -]al\.?)?[ -]?(?:1[6-9]|20)\d\d[a-z]?", said) is not None)
 
 
 def _cited_as(src: dict[str, Any]) -> dict[str, Any]:

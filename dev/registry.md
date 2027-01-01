@@ -910,8 +910,9 @@ same PR that adds, splits or renames one.
   the missing ones from the record of that identifier (`_answers`), only when the record's title is the source's; one with
   no identifier (a file with only its name: `title_from_file`) is identified by `_what_they_are` from the first 4,000
   characters of its text, by an identifier printed there (`_printed_identifiers`), else by a Crossref title search
-  (`_title_to_ask`, `retractions.search_title`), and a record is taken only when `shown_in` finds its title and first
-  author printed there. Called by `IdeasStageMixin._fill_in_the_references`, before the works the commission names, and
+  (`_title_to_ask`, `retractions.search_title`), and a record is taken only when `shown_in` finds that the text opens with
+  its title and first author (`_opens_with`: above the title only what a page prints there; a supplement, a notice, a thesis
+  or a further part is refused). A commission's title that only names the file is marked by `commission._a_file_name`. Called by `IdeasStageMixin._fill_in_the_references`, before the works the commission names, and
   again for papers dropped at the pause after the literature.
 - `core/source_text.py` — retrieved text is data, not instructions. `fence` puts every block of retrieved text a
   prompt carries (the prior-work blocks `engine._format_lit` / `_format_lit_from_state`, analyze's title list, the

@@ -79,6 +79,10 @@ _OWN_SOURCES = frozenset({"local_paper", "user_supplied"})
 _HEADER_RE = re.compile(r"(?i)contents lists available|published as a|available online|journal homepage|arxiv|preprint|"
                         r"^page \d|downloaded from|all rights reserved|copyright")
 _MIN_TITLE_WORDS = 4
+#: What Crossref calls a work a title is looked up for: its records of datasets, figures and readers' recommendations of a
+#: paper carry the paper's title too, and would fill the few places of an answer.
+TEXT_TYPES = ("journal-article", "proceedings-article", "posted-content", "book", "book-chapter", "edited-book", "monograph",
+              "report", "dissertation")
 #: Title lookups per literature pass, so a folder of hundreds of papers cannot hold a quest up.
 _MAX_TITLE_LOOKUPS = 40
 NO_TITLE_MATCH = "no DOI found for this paper by its title"
@@ -369,8 +373,10 @@ def _record_matches(item: dict[str, Any], title: str, author: str, year: int | N
 
 
 async def search_title(client: httpx.AsyncClient, query: str, fields: str) -> tuple[list[dict[str, Any]], str, bool]:
-    """The five Crossref records nearest to a title, with ``fields``, and the rest of what :func:`_works` says."""
-    items, why, unreachable = await _works(client, {"query.bibliographic": query, "rows": "5", "select": fields})
+    """The five Crossref records of a work (:data:`TEXT_TYPES`) nearest to a title, with ``fields``, and the rest of what
+    :func:`_works` says."""
+    items, why, unreachable = await _works(client, {
+        "query.bibliographic": query, "filter": ",".join(f"type:{t}" for t in TEXT_TYPES), "rows": "5", "select": fields})
     return items or [], why, unreachable
 
 
