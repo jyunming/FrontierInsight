@@ -596,3 +596,61 @@ def test_a_table_of_both_kinds_of_error_names_the_results_with_a_numerical_one()
     assert "95% confidence interval, and for Best the numerical error" in said, said
     assert "confidence" not in at._after_the_sign(both[:1], ["best"], str)
     assert "numerical" not in at._after_the_sign(both[1:], ["yield"], str)
+
+
+def test_a_largest_of_one_run_with_no_recorded_error_is_given_and_no_best_setting_is_picked() -> None:
+    cells = [{"cell": {"mixer": m, "speed": s, "step": 0.05}, "metrics": {"yield": {"values": [v]}}}
+             for m, s, v in (("M1", 1, 50.0), ("M1", 2, 51.0), ("M2", 1, 40.0), ("M2", 2, 43.0))]
+    protocol = {**PROTOCOL, "metrics": [{"id": "yield", "label": "Yield (%)", "kind": "largest", "over": ["run"]}]}
+    table = {"shows": ["yield"], "rows": ["mixer"], "columns": "speed", "at": {"step": 0.05}}
+
+    def made(**more: object) -> str:
+        given = {**protocol, "tables": [{**table, **more}]}
+        return at.tables(pv.from_cells(cells, protocol), given)[0][0]
+
+    text = made()
+    assert "| M1 | 50 | 51 |" in text or "| M1 | 50.0 | 51.0 |" in text, text
+    assert "For Yield (%), a value with no ± has no interval: no error above 0 is recorded for it." in text
+    made_, why, _seen = at.tables(pv.from_cells(cells, protocol), {**protocol, "tables": [{**table, "from": "highest"}]})
+    # which speed gives the largest is a difference no error supports, and the record does hold numbers
+    assert not made_ and "which one is the largest or smallest is not known" in why[0] and "holds no number" not in why[0], why
+
+
+def _largest_along_speed(runs: dict[int, list[float]], errors: dict[int, float] | None = None, **more: object) -> tuple[list[str], list[str]]:
+    """The table of the highest yield along the speed, or with ``more`` another one; ``runs``: speed -> the value of each run."""
+    cells = [{"cell": {"mixer": "M1", "speed": s}, "metrics": {
+        "yield": {"values": vs}, **({"yield_error": {"values": [errors[s]] * len(vs)}} if s in (errors or {}) else {})}} for s, vs in runs.items()]
+    plan = {"grid": {"mixer": ["M1"], "speed": [1, 2, 3]},
+            "metrics": [{"id": "yield", "label": "Yield (%)", "kind": "largest", "over": ["run"]}],
+            "tables": [{"shows": ["yield"], "rows": ["mixer"], "columns": "speed", "at": {}, "from": "highest", **more}]}
+    return at.tables(pv.from_cells(cells, plan), plan)[:2]
+
+
+def test_no_highest_is_named_where_other_settings_have_values_that_cannot_be_judged() -> None:
+    """Two runs with no error give a setting no value of its own; the one left was then printed as the highest, below both of them."""
+    made, why = _largest_along_speed({1: [50.0], 2: [60.0, 61.0], 3: [70.0, 71.0]})
+    assert not made and "no error" not in why[0] and "recorded an error above 0" in why[0], (made, why)
+    made, _why = _largest_along_speed({1: [50.0]})  # the only value there is: nothing to pick
+    assert "50 at 1" in made[0], made
+
+
+def test_a_highest_is_picked_among_the_settings_with_an_error_and_the_others_are_said_to_be_left_out() -> None:
+    """One value with no error took the whole table away, while the key of the same pick was filled and counted what it left out."""
+    made, _why = _largest_along_speed({1: [50.0], 2: [60.0], 3: [70.0]}, {2: 0.2, 3: 0.2})
+    assert "| M1 | 70.0 ± 0.4 at 3 |" in made[0], made
+    assert "1 value has no recorded error above 0 and is not judged, so it may be higher." in made[0]
+    made, _why = _largest_along_speed({1: [50.0], 2: [60.0, 61.0], 3: [70.0]}, {3: 0.2})
+    assert "70.0 ± 0.4 at 3" in made[0] and "2 values have no recorded error above 0 and are not judged, so a higher one may be" in made[0]
+    made, _why = _largest_along_speed({1: [50.0], 2: [60.0], 3: [70.0]}, {1: 0.2, 2: 0.2, 3: 0.2})
+    assert "70.0 ± 0.4 at 3" in made[0] and "not judged" not in made[0]
+
+
+def test_a_value_with_no_recorded_error_is_explained_once_and_not_as_a_result_that_did_not_vary() -> None:
+    plain = {"from": "", "columns": "speed"}
+    made, _why = _largest_along_speed({1: [50.0], 2: [60.0]}, {2: 0.2}, **plain)
+    assert at.NO_SPREAD not in made[0] and made[0].count("has no interval: no error above 0 is recorded for it.") == 1, made
+    limits = {"shows": [], "from": "smallest", "conditions": [[{"metric": "yield", "at_least": 55}]]}
+    made, _why = _largest_along_speed({1: [50.0], 2: [60.0]}, **limits)
+    assert "no error above 0 is recorded for some values, so how sure an entry is cannot be said" in made[0], made
+    made, _why = _largest_along_speed({1: [50.0], 2: [60.0]}, {1: 0.2, 2: 0.2}, **limits)
+    assert "how sure an entry is" not in made[0]

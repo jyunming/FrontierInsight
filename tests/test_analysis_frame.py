@@ -1441,6 +1441,22 @@ def test_result_json_gives_a_zero_one_largest_as_a_count_never_a_bound(tmp_path:
     assert got["size=200"]["value"] == 0.0 and got["size=200"]["runs_at_value"] == 2
 
 
+def test_result_json_gives_a_largest_with_no_recorded_error_as_its_value_alone(tmp_path: Path, monkeypatch) -> None:
+    from core import extremes
+
+    (tmp_path / "raw").mkdir()
+    cells = [{"cell": {"size": 100}, "key": "size=100", "metrics": {"peak_yield": {"values": [0.75], "trials": [0]}}}]
+    (tmp_path / "raw" / "trials.json").write_text(json.dumps({"cells": cells}), encoding="utf-8")
+    extremes.write(tmp_path / "raw" / "trials.json", {"grid": {"size": [100, 200]},
+                                                      "metrics": [{"id": "peak_yield", "kind": "largest", "over": ["run"]}]})
+    monkeypatch.setenv("FI_EXTREMES", "raw/extremes.json")
+    start = af.EXPERIMENT.index("def _extreme_values(quest_root):")
+    space = {"os": os, "json": json}
+    exec(af.EXPERIMENT[start:af.EXPERIMENT.index("\ndef ", start + 1)], space)
+    got = space["_extreme_values"](str(tmp_path))["peak_yield"]["size=100"]
+    assert {k: got[k] for k in got if k != "says"} == {"how": "no_interval", "m": 1, "value": 0.75}, got
+
+
 def test_result_json_says_a_split_pick_is_one_of_its_candidates(tmp_path: Path, monkeypatch) -> None:
     from core import extremes
 

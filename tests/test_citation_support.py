@@ -1082,3 +1082,40 @@ def test_a_work_held_by_its_library_record_is_read_for_the_credit_and_refused_fo
     assert "12" in cs.pre_problem(number, "4", src, cs.OwnNumbers())
     for name, mark in (("citation_check_record", "`library record only`"), ("write", "`[not read]`"), ("write_patch", "`[not read]`")):
         assert mark in (Path(__file__).parents[1] / "agents" / f"{name}.md").read_text(encoding="utf-8"), name
+
+
+# --- a passage across the end of a line, and a mark the PDF had no letter for ---------------------------------------
+
+
+def test_a_passage_with_a_dash_at_the_end_of_a_line_is_found_and_its_words_are_never_run_together() -> None:
+    from core.engine_base import _quote_in_source
+
+    source = "Most of the sand–\nclay layers stay whole after the rain, over 10–\n20 m of depth, in a cross-\nbedded slope."
+    for quote in ("Most of the sand–clay layers stay whole", "Most of the sand-clay layers stay whole",
+                  "Most of the sand– clay layers stay whole", "over 10–20 m of depth", "in a cross-bedded slope"):
+        assert _quote_in_source(quote, source), quote
+    for quote in ("Most of the sandclay layers stay whole", "Most of the sand clay layers stay whole",
+                  "Most of the sand–silt layers stay whole", "over 1020 m of depth, in"):
+        assert not _quote_in_source(quote, source), quote
+
+
+def test_what_a_prompt_shows_of_a_source_is_what_a_passage_is_looked_up_in() -> None:
+    """A PDF left a control character where it had no letter for a minus. A reader shown it copies "mm1", which no lookup
+    finds; shown the text as the lookup reads it, its copy is found."""
+    from core.engine_base import _format_lit_excerpt, _quote_in_source
+
+    raw = "The known factor is k = 7.3 mm\x021 and the crust is thin."
+    shown = _format_lit_excerpt(raw, "A film")
+    assert shown == "The known factor is k = 7.3 mm 1 and the crust is thin." == _src("1", "A film", raw).text
+    assert _quote_in_source("k = 7.3 mm 1 and the crust", raw) and not _quote_in_source("k = 7.3 mm1 and the crust", raw)
+
+
+def test_the_numbers_of_a_source_hold_no_reference_and_no_name_and_those_after_a_sign_set_as_a_letter() -> None:
+    sign = "Only B16% of it dried, then B25 %. "
+    for text in ("a loss of ~3.4 grains", "(3.4)", "it is 3.4.", "12,345 or 3.4, each", sign + "a loss of B3.4 grains"):
+        assert "3.4" in cs.source_numbers(text), text
+    # a part of another number; a name; a letter that one percentage, or a web address, does not show to be a sign
+    for text in ("13.45", "3.45", "1.3.4", "34", "PM3.4 dust", "a loss of B3.4 grains", "about B16% in batch B3.4",
+                 "at q=C3%BCr and q=C4%BCr, in batch C3.4", sign + "a loss of D3.4 grains", sign + "in AB3.4"):
+        assert "3.4" not in cs.source_numbers(text), text
+    assert cs.source_numbers("as other bakers report [12], of batch B12, in 1,200 runs") == {"1200"}

@@ -177,3 +177,81 @@ def test_a_fixer_may_not_drop_a_sentence_that_carries_the_study_s_own_result() -
     result, _asked, _rec = _run(paper, sources, verdict=lambda s, lb: False,
                                 fixes=lambda sid, sentence: drop, own=["95"])
     assert "95%" in result.paper
+
+
+def _reworded(text: str, new: str, source: str, own: list[str]) -> str:
+    """Why FI refuses the new wording of a sentence of a paper whose results FI fills in; ``""`` when it may stand."""
+    site = cs.find_sites(text + "\n")[0]
+    fix = {"action": "reword", "source": "1", "quote": "", "text": new}
+    return cs._judge_fix(site, {"labels": ["1"], "kept": []}, {**fix, "source": ""}, {"1": _src("1", source)},
+                         cs.own_here(cs.OwnNumbers(own), text), lambda q, s: q in s, filled=True)[1]
+
+
+def test_a_new_wording_may_state_a_number_of_the_source_that_the_study_holds_too() -> None:
+    """The source's PDF set "about 3.4" as "B3.4". The study's own plan names 3.4 as well, so the number was taken for a
+    result of the study put into a sentence about another work."""
+    old = "Those authors note that at this loss no crust can form [1]."
+    new = "Those authors note that at a loss of about 3.4 grains per plate no crust can form [1]."
+    source = "Only B16% of the plates and B27% of the jars cracked; with a loss of B3.4 grains per plate no crust can form"
+    assert _reworded(old, new, source, ["3.4"]) == ""
+    # the source holds the number only inside another one: it is the study's, and the source does not say it
+    refused = "the new wording changes a result of the study"
+    assert _reworded(old, new, source.replace("B3.4", "B13.45"), ["3.4"]) == refused
+    # nor as the number of a reference, nor in the name of a batch
+    for other in ("no crust can form, as other bakers report [34]", "no crust can form on batch B34"):
+        assert _reworded(old, new.replace("3.4", "34"), other, ["34"]) == refused
+    # a result FI filled in stays exactly as it is, whatever the source says
+    value = "<!-- fi:v {{v:loss}} -->2.9<!-- /fi:v -->"
+    held = f"Our loss is {value} grains, against the loss of that work [1]."
+    assert _reworded(held, "Our loss is 3.4 grains, against the loss of that work [1].", source,
+                     ["3.4", "2.9"]) == refused
+
+
+BARE = "Those authors note that the crust keeps the rain out [1]."
+
+
+def _left(sentence: str = BARE, *, verdict=lambda s, lb: False, fixes=None, own=(), after: str = " The plates were dried.",
+          source: str = " the plates were weighed every hour. "):
+    return _run(f"# T\n\nWe dried plates in an oven. {sentence}{after}\n", {"1": _src("1", source)}, verdict=verdict, own=own,
+                fixes=fixes or (lambda sid, s: {"action": "reword", "source": "", "quote": "", "text": "It is dry [1]."}))[0]
+
+
+def test_a_sentence_left_without_its_source_is_named_for_the_reading_after_the_check() -> None:
+    bare = BARE.replace(" [1]", "")
+    result = _left()
+    assert bare in result.paper and result.unsourced == [bare]
+    # not the paper's own statement (the repair says so), nor one with a result of the study, nor one the next sentence needs
+    assert _left(fixes=lambda sid, s: {"action": "drop_citation"}).unsourced == []
+    assert _left("Our loss of 4.25 is that of the crust in earlier work [1].", own=["4.25"]).unsourced == []
+    assert _left(after=" It holds for 30 plates.").unsourced == []
+    # nor one whose source the reader found to say it, with a passage FI could not find: that says nothing of the source
+    assert _left(verdict=lambda s, lb: "words the source never had" if s == BARE else False).unsourced == []
+    # nor one the repair moved with a passage FI could not find
+    assert _left(fixes=lambda sid, s: {"action": "cite_other", "source": "1", "quote": "words the source never had"}).unsourced == []
+    # nor one a call about it failed or left out: the repair, or the last look at a new wording that said the right thing
+    def down(*_a):
+        raise RuntimeError("provider down")
+    assert _left(fixes=down).unsourced == [] and _left(fixes=lambda sid, s: {"action": "?"}).unsourced == []
+    assert _left(verdict=lambda s, lb: False if s == BARE else down()).unsourced == []
+    # nor one a rule settled without a reading of its source
+    assert _left("Those authors note that 35.5 plates crack [1].").unsourced == []
+    # a citation that stands leaves nothing bare
+    assert _left(verdict=lambda s, lb: "the plates were weighed every hour").unsourced == []
+
+
+def test_a_bare_sentence_nothing_backs_is_taken_out_and_one_the_later_reading_backs_stays() -> None:
+    from core.engine_base import _CLAIM_FAULTS_TAKEN_OUT
+
+    bare, other = BARE.replace(" [1]", ""), "The plates were dried."
+    def claim(passage: str, **more) -> dict:
+        return {"claim": passage, "basis": "unsupported", "fault": "wording", "not_said": True, "where": [{"passage": passage}], **more}
+    claims = [claim(bare), claim(other), {**claim(bare), "where": [{"passage": bare}, {"passage": other}]}, {**claim(bare), "where": []}]
+    faults = [c["fault"] for c in cs.rests_on_nothing(claims, [bare])]
+    assert faults == ["no_source", "wording", "wording", "wording"]
+    # a sentence goes whole, so anything else said about it keeps it: backed, about the study, or not answered by the reading
+    for more in ({"basis": "citation", "fault": None}, {"basis": "experiment", "fault": None}, {"about": "study"}, {"fault": "scope"},
+                 {"not_said": False}):
+        kept = [claim(bare), claim(bare, **more)]
+        assert cs.rests_on_nothing(kept, [bare]) == kept, more
+    assert "no_source" in _CLAIM_FAULTS_TAKEN_OUT and claims[0]["fault"] == "wording", "the caller's claims are not changed"
+    assert [c["fault"] for c in cs.rests_on_nothing(claims, [])] == [c["fault"] for c in claims]

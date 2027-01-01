@@ -2040,6 +2040,8 @@ class WriteStageMixin:
             lambda passage: bool(_paper_facts.untraced_typed(passage, plan_of_typed, topic_of_typed, self.quest_root)))
         # A claim resting on a retracted or title-only source is now ``no_source`` and is not asked again.
         claims = await self._read_doubted_again(claims, doubted, paper_raw, sources)
+        # A sentence the citation check left without its citation, which this reading found in no source either.
+        claims = _cs.rests_on_nothing(claims, self._citation_record().get("unsourced") or [], _paper_facts.to_placeholders)
         read_now = claims[:fresh]
         # (with ``only``, the claims kept from the last check were listed once by it: they are held to the new ones alone)
         claims = _listed_once(claims, fresh) if only is None else \
@@ -2101,7 +2103,9 @@ class WriteStageMixin:
         the passages nearest to it (``agents/citation_check.md`` with ``citation_check_unmarked.md``). A claim is backed
         only by a passage FI finds in the source; one that only lacked its quote (``looked_up``) also when the reader says
         it tells what this study did, which the check itself had found right. Any other claim stays as it was, marked
-        ``read_again`` so that it is not asked about once more. What the check found wrong about this study is not asked."""
+        ``read_again`` so that it is not asked about once more, and ``not_said`` when the reader answered for each source it
+        was asked about that it does not say it (not that the sentence tells what this study did, nor with a passage FI
+        cannot find: neither says a thing of the sources). What the check found wrong about this study is not asked."""
         asked = [i for i in doubted if (c := claims[i]).get("basis") == "unsupported" and not c.get("read_again")
                  and c.get("about") != "study" and c.get("fault") in ("wording", "number", None)]
         if not asked or not sources:
@@ -2163,8 +2167,10 @@ class WriteStageMixin:
                 elif c.get("looked_up") and any(v["why"].lower().startswith("own study") for _label, v in got):
                     out[i] = {**c, "basis": "citation", "fault": None, "said": ""}
                 elif got:
-                    out[i] = {**c, "read_again": True, **({"said": "the text of its source, read once more, does not show it"}
-                                                          if c.get("looked_up") else {})}
+                    not_said = (len(got) == sum(1 for j, _label in pairs.values() if j == i)
+                                and not any(v["supported"] or v["why"].lower().startswith("own study") for _label, v in got))
+                    out[i] = {**c, "read_again": True, **({"not_said": True} if not_said else {}),
+                              **({"said": "the text of its source, read once more, does not show it"} if c.get("looked_up") else {})}
                     continue
                 else:
                     continue
@@ -2925,12 +2931,7 @@ class WriteStageMixin:
         paper = _paper_facts.without_unconfirmed(path.read_text(encoding="utf-8"))
         sha = _cs.paper_hash(paper)
         record_path = self.fi_dir / _cs.FILE
-        try:
-            previous = json.loads(record_path.read_text(encoding="utf-8")) if record_path.is_file() else {}
-        except (OSError, ValueError):
-            previous = {}
-        if not isinstance(previous, dict):
-            previous = {}
+        previous = self._citation_record()
         if previous.get("final_sha") == sha and previous.get("order") is not None:
             # This paper is what an earlier pass of the check left (a resume after the record was written, or the same
             # paper shown again). Nothing is asked again; what the state would have held is put back: the sources in the
@@ -3103,6 +3104,7 @@ class WriteStageMixin:
         # Everything a resume needs to put the state back is in the record BEFORE the paper is written.
         record.update(
             final_sha=_cs.paper_hash(final), changed=bool(result.changed), summary=summary, done=False,
+            unsourced=result.unsourced,
             order=[_literature_key(i, n) for n, i in enumerate(new_literature)],
             receipt={"status": "pass" if result.clean else "unknown",
                      "error": "" if result.clean else (record.get("judge_error") or f"{c['unchecked']} citation(s) were not judged"),
@@ -3122,6 +3124,14 @@ class WriteStageMixin:
             f", {c['unchecked']} could not be checked" if c["unchecked"] else "",
             f"; read by {reader}" + (" (the model that wrote the paper)" if same else ""))
         return await self._settle_citation_check(state, path, record, save, out, new_literature, started=started)  # type: ignore[return-value]
+
+    def _citation_record(self) -> dict[str, Any]:
+        """The record of the last citation check (``.fi/citation_check.json``); empty when there is none FI can read."""
+        try:
+            rec = json.loads((self.fi_dir / _cs.FILE).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+        return rec if isinstance(rec, dict) else {}
 
     def _citation_record_save(self, record_path: Path, rec: dict[str, Any]) -> None:
         try:

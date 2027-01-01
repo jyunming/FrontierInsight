@@ -94,7 +94,7 @@ def test_a_split_pick_says_the_candidates_left_out_for_no_recorded_error():
                "pick_value": _metric([6.0, 5.5, 9.0])}
     e = _one_group(_protocol(select_by="pick_value"), [_cell({"temperature": 300}, metrics)])
     assert e["how"] == "split" and e["value"] == pytest.approx(5.00)
-    assert "1 of 3 candidates had no recorded error and were not judged" in extremes.says(e)
+    assert "1 of 3 candidates had no recorded error above 0 and were not judged" in extremes.says(e)
 
 
 def test_split_names_none_when_no_candidate_is_separated():
@@ -135,7 +135,7 @@ def test_a_returned_error_of_zero_counts_only_when_the_metric_is_exact():
     assert len(e["unrecorded"]) == 2
     # the two left out are said, so "one candidate" never reads as the study's only one
     assert "one candidate judged, no selection" in extremes.says(e)
-    assert extremes.unrecorded_words(e) == "2 of 3 candidates had no recorded error and were not judged"
+    assert extremes.unrecorded_words(e) == "2 of 3 candidates had no recorded error above 0 and were not judged"
     assert extremes.unrecorded_words(e) in extremes.says(e)
     exact = _one_group(_protocol(exact=True), cells)
     assert extremes.unrecorded_words(exact) == "" and "not judged" not in extremes.says(exact)
@@ -268,7 +268,7 @@ class _Axes:
         return [_Line()]
 
     def errorbar(self, xs, ys, yerr=None, **kw):
-        self.calls.append(("errorbar", list(xs), list(ys), kw))
+        self.calls.append(("errorbar", list(xs), list(ys), {**kw, "yerr": yerr}))
 
         class _Made:
             lines = [_Line()]
@@ -712,7 +712,7 @@ def test_a_candidate_with_no_recorded_error_is_never_the_point_nor_counted_among
     assert both["winner"]["at"] == {"temperature": 300, "material": "B"}
     assert extremes.point_words(both) == ("from the candidate at temperature = 300, material = B, which gives 0.6000; 2 of "
                                           "the 4 candidates are not shown to fall below 0.5910")
-    assert "1 of 5 candidates had no recorded error and were not judged" in extremes.says(both)
+    assert "1 of 5 candidates had no recorded error above 0 and were not judged" in extremes.says(both)
 
 
 def test_the_computed_values_are_what_they_were():
@@ -1032,7 +1032,7 @@ def test_pick_words_count_the_judged_candidates_that_returned_no_selection_value
     left_out = _picked([0.2, 0.4, 0.9, None], errors=[0.0006, 0.0006, 0.0006, 0.0])
     assert left_out["m"] == 3 and extremes.unselected_words(left_out) == ""
     assert extremes.pick_words(left_out) == "the candidate picked on a separate sample, one of 3 judged candidates"
-    assert extremes.unrecorded_words(left_out) == "1 of 4 candidates had no recorded error and were not judged"
+    assert extremes.unrecorded_words(left_out) == "1 of 4 candidates had no recorded error above 0 and were not judged"
 
 
 def test_pick_words_are_empty_for_one_candidate_a_bound_and_no_value():
@@ -1064,7 +1064,7 @@ def test_says_of_a_split_pick_counts_its_candidates_as_pick_words_does():
     assert said.startswith("`peak_yield` 1.001 (95% interval 0.9999 to 1.002): the candidate picked on a separate sample, "
                            "one of 3 judged candidates, at "), said
     assert said.endswith("; 1 of the 3 judged candidates returned no selection value; 1 of 4 candidates had no recorded "
-                         "error and were not judged"), said
+                         "error above 0 and were not judged"), said
     # one candidate (its runs pooled): nothing was picked, so no words say it was
     pooled = _picked([0.2, 0.4, 0.9, 0.3], designs=(3.0, 3.0, 3.0, 3.0))
     assert pooled["m"] == 1 and "one of" not in extremes.says(pooled)
@@ -1212,3 +1212,108 @@ def test_a_bound_never_lies_past_the_end_of_the_physical_range():
     assert run([90.0, 60.0], physical, "smallest")[0][0] == 90.0
     assert run([0.0], {"min": 0, "max": 90})[0][0] < 0, "a range the plan only expects is no end"
     assert run([-5.0], physical)[0][0] < -5.0, "a value past the end keeps its own bound: the range check says it"
+
+
+def test_one_candidate_with_no_recorded_error_is_its_own_value_with_no_interval():
+    """Nothing is picked from one candidate, so its value is known; its error is not, so no interval and no bound is said."""
+    e = _one_group(_protocol(), [_cell({"temperature": 300}, {"peak_yield": _metric([7.5])})])
+    assert (e["how"], e["value"], e["low"], e["high"]) == ("no_interval", 7.5, None, None) and "bound" not in e
+    assert extremes.says(e, "peak_yield") == (
+        "`peak_yield` 7.5 (no interval: no error above 0 is recorded for it): one candidate, no selection, at temperature=300 (run 0)")
+    # an error of 0 of a metric not declared exact is no recorded error either
+    zero = {"peak_yield": _metric([7.5]), "peak_yield_error": _metric([0.0])}
+    assert _one_group(_protocol(), [_cell({"temperature": 300}, zero)])["how"] == "no_interval"
+
+
+def test_no_value_is_picked_between_settings_whose_errors_are_not_recorded():
+    cells = [_cell({"temperature": t}, {"peak_yield": _metric([v])}) for t, v in ((300, 7.5), (350, 7.6))]
+    entry = extremes.compute({"cells": cells}, _protocol())["peak_yield"]
+    assert [g["how"] for g in entry["groups"].values()] == ["no_interval", "no_interval"]
+    over = extremes.union(entry)
+    assert over["how"] is None and over["value"] is None and len(over["unrecorded"]) == 2
+
+
+def test_a_worked_out_zero_or_one_is_not_counted_as_runs():
+    """A value the analysis worked out from a setting's runs together is no run: "1 in the one run" would be false."""
+    plan = _protocol()
+    plan["metrics"][0]["range"] = {"min": 0, "max": 1, "physical": True}
+    value = {"peak_yield": {"values": [1.0], "trials": [0], "derived": True}}
+    e = _one_group(plan, [_cell({"temperature": 300}, value)])
+    assert e["how"] == "no_interval" and e["candidates"][0]["worked_out"] is True
+    del value["peak_yield"]["derived"]
+    assert _one_group(plan, [_cell({"temperature": 300}, value)])["how"] == "count"  # a run's own 0 or 1 is still a count
+
+
+def test_draw_gives_a_value_with_no_recorded_error_as_a_plain_point_and_never_as_a_bound(tmp_path):
+    def drawn(values, errors):
+        """One run with no recorded error at 300; at 350 these runs and their errors."""
+        at_350 = {"peak_yield": _metric(values), **({"peak_yield_error": _metric(errors)} if errors else {})}
+        cells = [_cell({"temperature": 300}, {"peak_yield": _metric([1.0])}), _cell({"temperature": 350}, at_350)]
+        (tmp_path / "trials.json").write_text(json.dumps({"cells": cells}), encoding="utf-8")
+        ax = _Axes()
+        extremes.draw(ax, "peak_yield", x="temperature", path=str(extremes.write(tmp_path / "trials.json", _protocol())))
+        calls[:] = ax.calls
+        return ax.calls[0]
+
+    calls = []
+    kind, xs, ys, kw = drawn([1.5], None)
+    assert (kind, xs, ys, kw["marker"]) == ("plot", [300, 350], [1.0, 1.5], "o") and "at least" not in kw["label"]
+    kind, xs, ys, kw = drawn([1.5], [0.1])  # beside a value with an interval: a point with no bar
+    assert kind == "errorbar" and ys == [1.0, 1.5] and math.isnan(kw["yerr"][0][0]) and kw["yerr"][0][1] == pytest.approx(Z975 * 0.1)
+    kind, xs, ys, kw = drawn([1.5, 1.4], [0.1, 0.1])  # on a line named "at least" it would claim a bound
+    assert kind == "plot" and xs == [350] and "at least" in kw["label"]
+    kind, xs, ys, kw = calls[1]  # so it stands beside the line, under a name of its own
+    assert (kind, xs, ys, kw["linestyle"]) == ("plot", [300], [1.0], "none") and kw["label"].endswith("(no interval)")
+
+
+def test_a_value_with_no_interval_says_that_it_is_a_mean_and_how_many_runs_gave_none():
+    def words(**returned):
+        return extremes.no_interval_words(_one_group(_protocol(), [_cell({"temperature": 300}, {k: _metric(v) for k, v in returned.items()})]))
+
+    none = "no interval: no error above 0 is recorded for it"
+    assert words(peak_yield=[7.5]) == words(peak_yield=[7.5], peak_yield_error=[0.0]) == none  # an error of 0 is recorded: not denied
+    assert words(peak_yield=[7.0, 8.0, 9.0], peak_yield_design=[1, 1, 1]) == none + "; the mean of its 3 runs"
+    assert words(peak_yield=[math.nan, None, 7.5]) == none + "; 2 of the 3 runs gave no value"
+
+
+def test_a_worked_out_value_at_one_setting_takes_no_count_from_the_others():
+    plan = _protocol()
+    plan["metrics"][0]["range"] = {"min": 0, "max": 1, "physical": True}
+    runs = _cell({"temperature": 300}, {"peak_yield": _metric([1.0, 1.0, 1.0])})
+    for worked in (1.0, 0.5):
+        other = _cell({"temperature": 350}, {"peak_yield": {"values": [worked], "trials": [0], "derived": True}})
+        entry = extremes.compute({"cells": [runs, other]}, plan)["peak_yield"]
+        first, second = entry["groups"].values()
+        assert extremes.count_words(first) == "1 in all 3 runs, 3 candidates" and second["how"] == "no_interval"
+        assert extremes.union(entry)["how"] is None  # "1 in all 4 runs" would count a value no run gave
+
+
+def test_a_point_left_out_of_a_line_of_bounds_is_not_said_to_be_drawn_by_it():
+    """The line draws the bound alone; reading the other setting as drawn said that the figure shows the starting design."""
+    from core import results_by_setting as rbs
+
+    plain = _cell({"temperature": 300}, {"peak_yield": _metric([5.0])})
+    bound = _cell({"temperature": 350}, {"peak_yield": _metric([6.0, 6.1]), "peak_yield_error": _metric([0.1, 0.1])})
+    for cell, at in ((plain, "start"), (bound, "best")):
+        cell["design_from"] = {"at": at, "results": ["peak_yield"]}
+    entry = extremes.compute({"cells": [plain, bound]}, _protocol())["peak_yield"]
+    drawn = rbs._extreme_line_groups(entry, "peak_yield", "peak_yield (at least)")
+    assert [g["how"] for g in drawn] == ["at_least"] and [w["at"] for w in rbs._winners(drawn)] == ["best"]
+    beside = rbs._extreme_line_groups(entry, "peak_yield", "peak_yield (no interval)")
+    assert [w["at"] for w in rbs._winners(beside)] == ["start"]  # the points beside the line are said to be drawn by theirs
+    alone = extremes.compute({"cells": [plain]}, _protocol())["peak_yield"]  # a line of such points draws them
+    assert [w["at"] for w in rbs._winners(rbs._extreme_line_groups(alone, "peak_yield", "peak_yield"))] == ["start"]
+
+
+def test_the_table_says_which_row_has_no_number_of_runs():
+    """One setting's runs give 0 or 1, another's value was worked out from them: not "each row gives how many runs gave it" alone."""
+    from core import results_by_setting as rbs
+
+    plan = _protocol()
+    plan["metrics"][0]["range"] = {"min": 0, "max": 1, "physical": True}
+    runs = _cell({"temperature": 300}, {"peak_yield": _metric([1.0, 1.0, 1.0])})
+    other = _cell({"temperature": 350}, {"peak_yield": {"values": [0.5], "trials": [0], "derived": True}})
+    for cells, said in (([runs, other], True), ([runs], False)):
+        entry = extremes.compute({"cells": cells}, plan)["peak_yield"]
+        table, _rows = rbs._extreme_table("peak_yield", entry, plan)
+        assert ("a row with – under runs" in table.caption) is said and any(r[1] == "–" for r in table.rows) is said

@@ -889,6 +889,9 @@ def statistics(
             if g.get("how") is None:
                 unsupported.append({"id": f"{spec['id']} @ {label}", "reason": str(g.get("why") or "no candidate")})
                 continue
+            if g["how"] == "no_interval":  # a value, and no estimate with an interval
+                unsupported.append({"id": f"{spec['id']} @ {label}", "reason": _extremes.no_interval_words(g)})
+                continue
             # "at least" / "at most": the estimate is the bound FI reports; the point it comes from was picked on the same
             # data, so it is kept under that name and never as the estimate
             bound = g["how"] in ("at_least", "at_most")

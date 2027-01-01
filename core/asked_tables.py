@@ -46,7 +46,7 @@ RESULTS = "results"  # the columns are the results
 SIDES = {"at_least": ("≥", operator.ge), "at_most": ("≤", operator.le), "above": (">", operator.gt), "below": ("<", operator.lt)}
 NO_VALUE, NOT_RUN, NO_ERROR, EMPTY = "n/a", "n/r", "n/e", "–"
 _NOTES = {NO_VALUE: "the run gave no number", NOT_RUN: "not run",
-          NO_ERROR: "no run recorded the error of its value, so which one is the largest or smallest is not known"}
+          NO_ERROR: "no run recorded an error above 0 for its value, so which one is the largest or smallest is not known"}
 #: How many characters a line of a table holds in the paper's smallest table size, and what each column adds to its text.
 _LINE, _GAP = 130.0, 2.4
 
@@ -455,11 +455,26 @@ def _after_the_sign(entries: list[tuple[str, dict[str, Any]]], shows: list[str],
     return f"after ± is {interval}, and for {' and '.join(title(m) for m in exact)} the numerical error, how far the value can be off"
 
 
-def _judged_notes(rec: Any, entries: list[tuple[str, dict[str, Any]]]) -> list[str]:
-    """What a caption says of the cells that hold such values: how each was picked, what a bound is, what stands in brackets."""
+def _no_error(entry: dict[str, Any] | None) -> bool:
+    """Whether FI's own value of a largest or smallest at one setting has no recorded error: a value with no interval, or none
+    at all because several candidates have no error to judge them by."""
+    return entry is not None and (entry.get("how") == "no_interval" or entry.get("how") is None and bool(entry.get("unrecorded")))
+
+
+def _no_number(rec: Any, metrics: list[str]) -> str:
+    """Why a table has no number to show: none is recorded, or the recorded ones have no error to pick the largest by."""
+    if any(_no_error(g) for m in metrics for g in (rec.extremes().get(m) or {}).get("groups", {}).values()):
+        return "no run recorded an error above 0 for its values, so which one is the largest or smallest is not known"
+    return "the study's record holds no number for it"
+
+
+def _judged_notes(rec: Any, entries: list[tuple[str, dict[str, Any]]], title: Any) -> list[str]:
+    """What a caption says of the cells that hold such values: how each was picked, what a bound is, what stands in brackets,
+    and why a value of a result (``title``: its name) has no interval."""
     from . import extremes as _rule
     from . import paper_values as _values
 
+    alone = [(m, e) for m, e in entries if e.get("how") == "no_interval"]
     kinds = " or ".join(sorted({str(e.get("kind") or "largest") for _m, e in entries}))
     bounds = {b for _m, e in entries if (b := _values.bound_only(rec, e))}
     past = {str(e.get("kind") or "largest") for _m, e in entries if _past(e) is not None}
@@ -467,7 +482,9 @@ def _judged_notes(rec: Any, entries: list[tuple[str, dict[str, Any]]]) -> list[s
             if any(_rule.pick_words(e) for _m, e in entries) else []) + [
         f"{_capped.SIGN[b]} marks a one-sided {round(_rule.LEVEL * 100)}% bound on the {'largest' if b == _capped.AT_LEAST else 'smallest'} "
         "of several candidates" for b in sorted(bounds)] + [
-        f"in brackets, a {'higher' if k == 'largest' else 'lower'} value measured for another candidate" for k in sorted(past)]
+        f"in brackets, a {'higher' if k == 'largest' else 'lower'} value measured for another candidate" for k in sorted(past)] + (
+        [f"for {' and '.join(dict.fromkeys(title(m) for m, _e in alone))}, a value with no ± has "
+         f"{_rule.no_interval_words(*(e for _m, e in alone))}"] if alone else [])
 
 
 def _number(rec: Any, metric: str, where: dict[str, Any]) -> tuple[float | None, float | None, str]:
@@ -481,7 +498,9 @@ def _number(rec: Any, metric: str, where: dict[str, Any]) -> tuple[float | None,
         return None, None, NO_VALUE if ran else NOT_RUN
     if (own := _judged(rec, metric, where)) is not None:
         if own.get("how") is None:
-            return None, None, NO_ERROR if own.get("unrecorded") else NO_VALUE
+            return None, None, NO_ERROR if _no_error(own) else NO_VALUE
+        if own["how"] == "no_interval":
+            return own["value"], None, ""
         if own["how"] != "split":
             return own["bound"] if _values.bound_only(rec, own) else own["value"], None, ""
         half = max(own["high"] - own["value"], own["value"] - own["low"])
@@ -616,6 +635,7 @@ def _built(rec: Any, table: dict[str, Any], shows: list[str], protocol: dict[str
     got: list[tuple[dict[str, Any], list[tuple[float | None, float | None, str, str]]]] = []
     limited: set[tuple[str, str]] = set()  # (result, side) of each cell held at the study's limit
     own: list[tuple[str, dict[str, Any]]] = []  # the cells of a declared largest or smallest
+    bare = False  # whether a value has no ± and is not one with no recorded error, which the notes on those values explain
     judged: dict[tuple[int, int], dict[str, Any]] = {}  # (row, column) -> the same, for what stands beside the value
     for combo in combos:
         cells = []
@@ -625,6 +645,7 @@ def _built(rec: Any, table: dict[str, Any], shows: list[str], protocol: dict[str
             value, half, why = _number(rec, of, where)
             side = _side(rec, of, where) if value is not None else ""  # a value at the study's own limit is a bound
             entry = _judged(rec, of, where) if value is not None else None
+            bare = bare or value is not None and half is None and not side and not _no_error(entry)
             if entry is not None:
                 own.append((of, entry))
                 judged[len(got), len(cells)] = entry
@@ -660,12 +681,12 @@ def _built(rec: Any, table: dict[str, Any], shows: list[str], protocol: dict[str
     notes += [f"{mark}: {words}" for mark, words in _NOTES.items() if mark in used]
     if any(half is not None for _r, cells in got for _v, half, _w, _s in cells):
         notes.append(_after_the_sign(own, shows, lambda m: _title(protocol, rec, m)))
-        if any(value is not None and half is None and not side for _r, cells in got for value, half, _w, side in cells):
+        if bare:
             notes.append(NO_SPREAD)
     limit_note = _capped.caption(protocol, limited, lambda m: _title(protocol, rec, m))
     if limit_note:
         notes.append(limit_note.rstrip("."))
-    notes += _judged_notes(rec, own)
+    notes += _judged_notes(rec, own, lambda m: _title(protocol, rec, m))
     caption = (f"**Table {_asked.NUMBER}.** {_asked._cell(said)}{f', at {_asked._cell(held)}' if held else ''}."
                + "".join(f" {n[:1].upper()}{n[1:]}." for n in notes))
     left = [_asked._cell(_title(protocol, rec, a)) for a in rows]
@@ -722,7 +743,8 @@ def _extremes(rec: Any, table: dict[str, Any], protocol: dict[str, Any]) -> str:
     pick = min if table["from"] == "lowest" else max
     got = []  # (the row, per result: (value, half-width, where) or None)
     ran_at: list[list[Any]] = []
-    gaps = False
+    gaps = bare = False  # bare: as in :func:`_built`
+    unjudged = 0  # the values left out because no error is recorded for them
     limited: set[tuple[str, str]] = set()  # (result, side) of each cell held at the study's limit
     own: list[tuple[str, dict[str, Any]]] = []  # the values shown of a declared largest or smallest
     for combo in _rows_of(table):
@@ -731,11 +753,18 @@ def _extremes(rec: Any, table: dict[str, Any], protocol: dict[str, Any]) -> str:
             found = [(v, *_number(rec, metric, {**table["at"], **combo, axis: v})) for v in sorted(table["axes"][axis])]
             ran = [f for f in found if f[3] != NOT_RUN]
             ran_at.append([f[0] for f in ran])
-            held = [f for f in ran if f[1] is not None]
-            gaps = gaps or len(held) < len(ran)
+            # which setting's value is the lowest is picked as FI picks among candidates (core/extremes.py): one with no
+            # recorded error is not judged, and said to be left out, unless it is the only value there is
+            valued = [f for f in ran if f[1] is not None or f[3] == NO_ERROR]
+            gaps = gaps or len(valued) < len(ran)
+            judged = [f for f in valued if not _no_error(_judged(rec, metric, {**table["at"], **combo, axis: f[0]}))]
+            held = [f for f in (judged if len(valued) > 1 else valued) if f[1] is not None]
             if not held:
-                cells.append(NO_VALUE if ran else NOT_RUN)
+                cells.append(NO_ERROR if valued else NO_VALUE if ran else NOT_RUN)
                 continue
+            if len(valued) > 1:
+                unjudged += len(valued) - len(judged)
+            bare = bare or any(f[2] is None and f in judged for f in held)
             best = pick(f[1] for f in held)
             ties = [f for f in held if _values.sig(f[1], 6) == _values.sig(best, 6)]
             side = next((s for f in ties if (s := _side(rec, metric, {**table["at"], **combo, axis: f[0]}))), "")
@@ -759,15 +788,19 @@ def _extremes(rec: Any, table: dict[str, Any], protocol: dict[str, Any]) -> str:
     held_at, notes = _held(rec, table, protocol, [a for a in table["at"] if a in varied])
     notes += (['"p to q": every value sampled from p to q'] if any(isinstance(c, tuple) and " to " in c[2] for _r, cells in got for c in cells) else [])
     notes += _sampled(ran_at, len(table["axes"][axis])) + (["values with no number are left out"] if gaps else [])
+    if unjudged:
+        side = "lower" if table["from"] == "lowest" else "higher"
+        notes.append(f"1 value has no recorded error above 0 and is not judged, so it may be {side}" if unjudged == 1 else
+                     f"{unjudged} values have no recorded error above 0 and are not judged, so a {side} one may be among them")
     if any(isinstance(c, tuple) and c[1] for _r, cells in got for c in cells):
         notes.append(_after_the_sign(own, shows, lambda m: _title(protocol, rec, m)))
-        if any(isinstance(c, tuple) and not c[1] and not c[3] for _r, cells in got for c in cells):
+        if bare and any(isinstance(c, tuple) and not c[1] and not c[3] for _r, cells in got for c in cells):
             notes.append(NO_SPREAD)
     notes += [f"{mark}: {words}" for mark, words in _NOTES.items() if any(mark == c for _r, cells in got for c in cells)]
     limit_note = _capped.caption(protocol, limited, lambda m: _title(protocol, rec, m))
     if limit_note:
         notes.append(limit_note.rstrip("."))
-    notes += _judged_notes(rec, own)
+    notes += _judged_notes(rec, own, lambda m: _title(protocol, rec, m))
     name = _asked._cell(_title(protocol, rec, axis))
     caption = (f"**Table {_asked.NUMBER}.** The {table['from']} value along {name}, and every sampled value it is taken at"
                f"{f', at {_asked._cell(held_at)}' if held_at else ''}." + "".join(f" {n[:1].upper()}{n[1:]}." for n in map(_asked._cell, notes)))
@@ -804,6 +837,8 @@ def _from_which(rec: Any, table: dict[str, Any], protocol: dict[str, Any], worse
         for metric, side, limit in rules:
             value, _half, why = _number(rec, metric, where)
             ran = ran or why != NOT_RUN
+            if value is not None and _no_error(_judged(rec, metric, where)):
+                alone.add(metric)
             if value is None or not SIDES[side][1](value, limit):
                 out.append(metric)
             elif _side(rec, metric, where) == (_capped.AT_LEAST if side in ("at_most", "below") else _capped.AT_MOST):
@@ -817,6 +852,7 @@ def _from_which(rec: Any, table: dict[str, Any], protocol: dict[str, Any], worse
         error = _values._numerical(_cells_at(rec, rule[0], where), rule[0]).get("numerical_error") if value is not None else None
         return bool(error) and abs(value - rule[2]) <= error
 
+    alone: set[str] = set()  # the results with a value that has no recorded error, which then meets or misses a limit as it stands
     unsure: set[str] = set()  # the results a value held at the study's limit could not show to meet a limit
     blank: list[str] = []  # the results with no number at a value a cell names as failing
     names: dict[str, str] = {}  # the results a cell names, by the letter the caption explains
@@ -893,6 +929,9 @@ def _from_which(rec: Any, table: dict[str, Any], protocol: dict[str, Any], worse
     if unsure:
         notes.append("a value known only as a bound (" + ", ".join(_title(protocol, rec, m) for m in sorted(unsure))
                      + ") counts as not meeting a limit the true value could be beyond")
+    if alone:
+        notes.append(f"for {' and '.join(_title(protocol, rec, m) for m in sorted(alone))}, no error above 0 is recorded for some values, "
+                     "so how sure an entry is cannot be said")
     if names:
         notes.append("in brackets, what fails there: " + ", ".join(f"({k}) {_title(protocol, rec, m)}" for m, k in names.items()))
     if past:
@@ -973,7 +1012,7 @@ def _made(rec: Any, protocol: Any) -> tuple[list[tuple[dict[str, Any], str]], li
             if text:
                 out.append(({**table, "rank": 1}, text))
             else:
-                wrong.append(f"{of}: the study's record holds no number for it")
+                wrong.append(f"{of}: {_no_number(rec, table['shows'])}")
             continue
         groups = [table["shows"]] if table["columns"] == RESULTS else [[m] for m in table["shows"]]
         for shows in groups:
@@ -990,7 +1029,7 @@ def _made(rec: Any, protocol: Any) -> tuple[list[tuple[dict[str, Any], str]], li
                 wrong.append(f"the table of {', '.join(shows)}: {e}")
                 continue
             if not text:
-                wrong.append(f"the table of {', '.join(shows)}: the study's record holds no number for it")
+                wrong.append(f"the table of {', '.join(shows)}: {_no_number(rec, held)}")
                 continue
             seen.update(held)
             numbers = None if table["columns"] == RESULTS else _numbers_of(rec, table, held[0])

@@ -2173,9 +2173,10 @@ def test_fis_figure_of_a_declared_largest_places_every_series_on_one_set_of_cate
 
     cells = []
     for stage, method, err in (("early", "plain", 0.0), ("early", "tuned", 0.01), ("late", "plain", 0.01), ("late", "tuned", 0.01)):
+        runs = 1 if err else 2  # two runs and no recorded error: no value
         cells.append({"cell": {"stage": stage, "method": method}, "key": f"stage={stage},method={method}",
-                      "metrics": {"peak_growth": {"values": [1.0], "trials": [0]},
-                                  "peak_growth_error": {"values": [err], "trials": [0]}}})
+                      "metrics": {"peak_growth": {"values": [1.0] * runs, "trials": list(range(runs))},
+                                  "peak_growth_error": {"values": [err] * runs, "trials": list(range(runs))}}})
     (tmp_path / "raw").mkdir()
     (tmp_path / "raw" / "trials.json").write_text(json.dumps({"cells": cells}), encoding="utf-8")
     protocol = {"grid": {"stage": ["early", "late"], "method": ["plain", "tuned"]},
@@ -2389,3 +2390,20 @@ def test_the_legend_of_one_panel_is_outside_the_axes(tmp_path):
     fig = seen["fig"]
     (ax,) = fig.axes
     assert ax.get_legend() is None and fig.legends and fig.legends[0].get_visible()
+
+
+def test_fi_s_figure_draws_a_value_with_no_recorded_error_as_a_point_with_no_bar(tmp_path, monkeypatch):
+    from core import extremes
+
+    monkeypatch.delenv("FI_EXTREMES", raising=False)
+    (tmp_path / "raw").mkdir()
+    plan = {"grid": {"dose": [1.0, 2.0]}, "metrics": [{"id": "peak_growth", "kind": "largest", "over": ["run"]}]}
+    for errors in (None, [0.1]):
+        at_2 = {"peak_growth": {"values": [1.5]}, **({"peak_growth_error": {"values": errors}} if errors else {})}
+        cells = [{"cell": {"dose": 1.0}, "key": "dose=1.0", "metrics": {"peak_growth": {"values": [1.0]}}},
+                 {"cell": {"dose": 2.0}, "key": "dose=2.0", "metrics": at_2}]
+        (tmp_path / "raw" / "trials.json").write_text(json.dumps({"cells": cells}), encoding="utf-8")
+        extremes.write(tmp_path / "raw" / "trials.json", plan)
+        (out,) = af.extreme_figures(str(tmp_path), str(tmp_path / "figs"))
+        assert out["status"] == "ok", out
+        assert (tmp_path / "figs" / "fi_extreme_peak_growth.png").is_file()

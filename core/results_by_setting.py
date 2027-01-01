@@ -584,6 +584,13 @@ def _tally(values: list[float]) -> str:
     return f"It runs from {at(shown[0])} to {at(shown[-1])}; its median over the settings is {_sig(statistics.median(values))}."
 
 
+def _worked_out_alone(entry: dict[str, Any]) -> bool:
+    """Whether every value of a declared largest or smallest is one the study's analysis worked out for a setting (no trial
+    returned one): FI picked nothing there, and it has the table of any other worked-out result."""
+    found = [c for g in (entry.get("groups") or {}).values() for c in g.get("candidates") or []]
+    return bool(found) and all(c.get("worked_out") for c in found)
+
+
 def _extreme_table(value: str, entry: dict[str, Any], protocol: dict[str, Any] | None) -> tuple[Table, list[dict[str, Any]]]:
     """The table of a result the plan declares largest or smallest: one row per group, FI's own value over its candidates
     (core/extremes.py), and the rows of the CSV. Never a mean over the runs, which for runs at different designs is the
@@ -594,7 +601,8 @@ def _extreme_table(value: str, entry: dict[str, Any], protocol: dict[str, Any] |
     rows: list[dict[str, Any]] = []
     for key, g in (entry.get("groups") or {}).items():
         where = dict(g.get("where") or {})
-        runs = sum(len(c.get("runs") or []) for c in g.get("candidates") or [])
+        worked = g.get("how") == "no_interval" and all(c.get("worked_out") for c in g["candidates"])  # of no one run
+        runs = None if worked else sum(len(c.get("runs") or []) for c in g.get("candidates") or [])
         count = g.get("how") == "count"
         if g.get("how") == "split":
             shown = format_pm(g["value"], g["low"], g["high"])
@@ -602,9 +610,11 @@ def _extreme_table(value: str, entry: dict[str, Any], protocol: dict[str, Any] |
             shown = _extremes.zero_one_text(g["value"])
         elif g.get("how") in ("at_least", "at_most"):
             shown = f"{_extremes.bound_text(g['how'], g['bound'], _sig)} (point {_sig(g['value'])})"
+        elif g.get("how") == "no_interval":
+            shown = _sig(g["value"])
         else:
             shown = "no value"
-        body.append([*(_axis_text(where.get(a, "")) for a in by), str(runs), shown,
+        body.append([*(_axis_text(where.get(a, "")) for a in by), "–" if worked else str(runs), shown,
                      _trial_table.how_words(g) or str(g.get("why") or "")])
         rows.append({"value": value, "metric": value, "setting": key, **where, "n": runs, "mean": g.get("value"),
                      "sd": None, "ci_lower": None if count else g.get("low"), "ci_upper": None if count else g.get("high"),
@@ -619,8 +629,12 @@ def _extreme_table(value: str, entry: dict[str, Any], protocol: dict[str, Any] |
     if entry.get("counted"):  # 0 or 1 in every run and every candidate: a count, no error read
         caption = (f"@NAME@: the {entry.get('kind') or 'largest'} over {over}, computed by FI from every run's value, never "
                    "a mean over runs. It is 0 or 1 in every run, so each row gives its value and how many runs gave it"
+                   + (" (a row with – under runs: one value the study's analysis worked out)" if any(r[len(by)] == "–" for r in body) else "")
                    + (" (with a separate selection sample, the picked candidate's value and its group's count)"
                       if entry.get("select_by") else "") + ".")
+    if any(g.get("how") == "no_interval" for g in (entry.get("groups") or {}).values()):
+        caption += (" A row said to have no interval has one candidate and no error above 0 recorded for it: its value is that "
+                    "candidate's own.")
     notes = " ".join(entry.get("notes") or [])
     caption += (" " + notes) if notes else ""
     spec = next((m for m in (protocol or {}).get("metrics") or [] if isinstance(m, dict) and m.get("id") == value), {})
@@ -674,7 +688,7 @@ def build(summarised: list[dict[str, Any]], protocol: dict[str, Any] | None, fil
     rows: list[dict[str, Any]] = []
     where = {s.label: dict(s.setting) for s in found.settings}
     for value, metric in quantities:
-        if extremes and value in extremes:
+        if extremes and value in extremes and not _worked_out_alone(extremes[value]):
             table, extra = _extreme_table(value, extremes[value], protocol)
             tables.append(table)
             rows.extend(extra)
@@ -1232,11 +1246,14 @@ def from_quest(quest_root: Path, protocol: dict[str, Any] | None,
 
     # with what the analysis worked out for a setting from several of its runs, which no trial returns
     kinds = _metric_spec.proportion_ids(protocol), _trial_table.declared_results(protocol)
-    summarised = _trial_table.summaries(_paper_values.with_derived(cells, quest_root), *kinds)
+    with_worked_out = _paper_values.with_derived(cells, quest_root)
+    summarised = _trial_table.summaries(with_worked_out, *kinds)
     returned = _trial_table.summaries(cells, *kinds)
     protocol = _without_left_out(protocol, Path(quest_root))
     extremes = _trial_table.extremes_of(cells, protocol)
-    built = build(summarised, protocol, _grid_keys.code_files(Path(quest_root) / "code"), judged, labels, extremes)
+    # the tables read the same record as the paper's values, so what the analysis worked out of a declared extreme is in them
+    shown = extremes if with_worked_out is cells else _trial_table.extremes_of(with_worked_out, protocol)
+    built = build(summarised, protocol, _grid_keys.code_files(Path(quest_root) / "code"), judged, labels, shown)
     if built is not None:
         note = design_note(Path(quest_root))
         if note:
@@ -1296,13 +1313,14 @@ def _extreme_line_groups(entry: dict[str, Any], ident: str, label: str) -> list[
     """The groups of FI's file of the extremes (``entry``, one declared extreme) that the line labelled ``label`` drew, as
     FI's own two drawers label a line: ``fi_extremes.draw`` (core/extremes.py ``line_name``; ``<id> (<the other settings>)``
     in a study drawn before it) and FI's figure of the extreme (core/analysis_figures.py ``_extreme_figure``: ``<the other
-    settings>``, or ``<id>`` alone), each with " (at least)" or " (at most)" after it when the value is a bound. The setting along x is not in the record, so each setting
+    settings>``, or ``<id>`` alone), each with " (at least)" or " (at most)" after it when the value is a bound, or " (no interval)" for the points beside such a line. The setting along x is not in the record, so each setting
     of the groups is tried as x, as both drawers group them (core/extremes.py ``series``). FI's own label compared with
     FI's own labels; ``None`` when none matches (a label the study's script gave the helper itself)."""
     from . import extremes as _extremes
 
     own = label
-    for end in (" (at least)", " (at most)"):
+    beside = own.endswith(_extremes.NO_INTERVAL_SIDE)  # the points drawn beside a line of bounds
+    for end in (" (at least)", " (at most)", _extremes.NO_INTERVAL_SIDE):
         if own.endswith(end):
             own = own[: -len(end)]
             break
@@ -1322,7 +1340,7 @@ def _extreme_line_groups(entry: dict[str, Any], ident: str, label: str) -> list[
             for name in names | {_extremes.plain_text(n) for n in names}:  # a formula matplotlib cannot set is drawn in plain words
                 drawn.setdefault(name, []).append(g)
         if own in drawn:
-            return drawn[own]
+            return [g for _x, g in _extremes.on_one_line([(None, g) for g in drawn[own]])[1 if beside else 0]]
     return None
 
 

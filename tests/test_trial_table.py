@@ -299,7 +299,7 @@ def test_a_precision_target_on_an_at_least_bound_uses_the_distance_the_bound_is_
 
 def test_the_method_words_of_a_declared_largest_say_the_candidates_left_out_for_no_recorded_error() -> None:
     entry = {"how": "at_least", "m": 1, "unrecorded": [{"runs": [1]}]}
-    assert "1 of 2 candidates had no recorded error and were not judged" in trial_table.how_words(entry)
+    assert "1 of 2 candidates had no recorded error above 0 and were not judged" in trial_table.how_words(entry)
     assert "not judged" not in trial_table.how_words({"how": "at_least", "m": 1, "unrecorded": []})
 
 
@@ -442,7 +442,7 @@ def test_how_words_of_a_split_pick_count_all_its_candidates_and_name_the_judged_
     assert entry["how"] == "split" and entry["m"] == 3 and len(entry["unrecorded"]) == 1
     assert trial_table.how_words(entry) == ("the candidate picked on a separate sample (`pick_value`), 95% interval of its "
                                             "own value; 4 candidates; 1 of the 3 judged candidates returned no selection "
-                                            "value; 1 of 4 candidates had no recorded error and were not judged")
+                                            "value; 1 of 4 candidates had no recorded error above 0 and were not judged")
     # with no candidate left out the words are unchanged
     plain = {"how": "split", "m": 3, "select_by": "pick_value", "unrecorded": [], "beyond": []}
     assert trial_table.how_words(plain) == ("the candidate picked on a separate sample (`pick_value`), 95% interval of its "
@@ -473,3 +473,21 @@ def test_a_bound_row_prints_its_bound_on_its_safe_side_and_its_point_as_it_is(tm
     assert (float(f"{bound:.6g}") > bound) if kind == "largest" else (float(f"{bound:.6g}") < bound), bound
     assert row["shown"] == shown, row["shown"]
     assert shown in trial_table.markdown([row])
+
+
+def test_a_largest_with_no_recorded_error_is_tabulated_alone_and_meets_no_precision_target(tmp_path: Path) -> None:
+    (tmp_path / "raw").mkdir()
+    cells = [{"cell": {"temperature": 300}, "key": "temperature=300", "metrics": {"peak_yield": {"values": [7.5], "trials": [0]}}}]
+    (tmp_path / "raw" / "trials.json").write_text(json.dumps({"cells": cells}), encoding="utf-8")
+    plan = {"grid": {"temperature": [300, 350]},
+            "metrics": [{"id": "peak_yield", "kind": "largest", "over": ["run"], "estimand": "e", "unit": "u"}]}
+    (row,) = trial_table.rows(tmp_path, protocol=plan)
+    assert (row["mean"], row["ci_lower"], row["status"]) == (7.5, None, "")
+    assert row["method"] == "one candidate, no selection; no interval: no error above 0 is recorded for it"
+    assert "| 7.5 |" in trial_table.markdown([row])
+    assert trial_table.per_setting_precision(tmp_path, "peak_yield", 100.0, protocol=plan) is None  # never met without an error
+    from core import metric_spec
+
+    got = metric_spec.statistics([{"peak_yield": 7.5}], plan, quest_root=tmp_path)
+    assert not got["estimates"] and got["unsupported"] == [
+        {"id": "peak_yield @ temperature=300", "reason": "no interval: no error above 0 is recorded for it"}]
