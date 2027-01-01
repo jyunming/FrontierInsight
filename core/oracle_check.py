@@ -248,7 +248,7 @@ def values_not_run(oracle: dict[str, Any], protocol: Any) -> dict[str, list[Any]
 
 def example_inputs(oracle: dict[str, Any], protocol: Any) -> dict[str, Any]:
     """The inputs a check of one of the plan's equations is made at: a check whose ``case`` names the equation by its id
-    (``{"check_of": "E3"}``, under a name that is no setting of the study) and gives not one of its inputs is made at the
+    (``{"check_of": "E3"}``, under a name that is no setting of the study) and gives none of its inputs another value is made at the
     equation's own worked example, whose inputs the plan states by name (``protocol.model.equations[].example.inputs``). Without
     them the simulation took the study's own values, and a right one missed the expected value. Only for a check that the
     example's own output, as FI computes it, meets: a check at other inputs is left as the plan wrote it. ``{}`` for any other."""
@@ -274,8 +274,10 @@ def example_inputs(oracle: dict[str, Any], protocol: Any) -> dict[str, Any]:
         reads = _forms.names(measure)
         returned = [output] if isinstance(output, dict) else [{measure: output}, *([{reads[0]: output}] if len(reads) == 1 else [])]
         if any(_forms.passes_on({**oracle, "measure": measure}, r, oracle.get("case")) for r in returned):
-            inputs = equations[row["id"]]["example"]["inputs"]
-            return {str(k).strip(): v for k, v in inputs.items() if _forms._kept(str(k).strip()) in row["inputs"]}
+            inputs = {str(k).strip(): v for k, v in equations[row["id"]]["example"]["inputs"].items()
+                      if _forms._kept(str(k).strip()) in row["inputs"]}
+            # a case that gives one of them another value is not made at the example
+            return {} if any(k in inputs and not _is_value(v, inputs[k]) for k, v in own[0].items()) else inputs
     return {}
 
 

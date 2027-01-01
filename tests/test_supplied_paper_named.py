@@ -179,6 +179,18 @@ async def test_nothing_of_a_text_that_is_no_paper_is_sent_and_of_a_paper_only_it
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("mark", ["CONFIDENTIAL", "For internal\nuse only", "Not for external distribution", "機密文件"])
+async def test_of_a_file_that_says_it_is_not_to_be_passed_on_nothing_is_sent(mark: str) -> None:
+    asked: list[httpx.Request] = []
+    text = f"{TITLE}\nAnn M. Hill\n{mark}\nhttps://doi.org/10.1000/two.outlets" + BODY
+    meta, why = await _meta(text, [OWN], asked)
+    assert not asked and "confidential" in why and meta["title"] == "hill_2011.txt"
+    named = {"content": text, "metadata": {"source": "local_paper", "title": TITLE}}
+    _out, rows = await retractions.check_literature([named, _file(PAPER, "plan for the tank merger_CONFIDENTIAL.txt")], transport=_library([OWN], asked))
+    assert not asked and all("confidential" in r["why"] for r in rows) and len(rows) == 2
+
+
+@pytest.mark.asyncio
 async def test_a_source_the_commission_titled_gets_its_identifier_only_when_it_is_that_title() -> None:
     titled = [{"content": PAPER, "metadata": {"source": "user_supplied", "title": t}} for t in (TITLE.upper(), "A rule of thumb for outlets")]
     for entry, doi in zip(titled, ("10.1000/two.outlets", None)):
@@ -200,6 +212,12 @@ async def test_a_file_s_name_given_as_the_title_by_the_commission_is_still_only_
     assert not why and (meta["title"], meta["doi"], "title_from_file" in meta) == (TITLE, "10.1000/two.outlets", False)
     stored = {**lit[0], "metadata": {k: v for k, v in lit[0]["metadata"].items() if k != "title_from_file"}}
     assert commission.given_sources([stored], data)[0]["metadata"]["title_from_file"] is True  # a study stored before
+
+
+def test_a_source_held_without_a_title_takes_the_commission_s() -> None:
+    lit = [{"content": PAPER, "metadata": {"source": "user_supplied", "path": "inputs/papers/hill_2011.txt"}}]
+    got = commission.given_sources(lit, {"sources": [{"title": "hill_2011.txt", "file": "sources/hill_2011.txt"}]})
+    assert got[0]["metadata"]["title"] == "hill_2011.txt" and got[0]["metadata"]["title_from_file"] is True
 
 
 def test_a_file_named_after_its_paper_keeps_the_title_the_commission_gives() -> None:

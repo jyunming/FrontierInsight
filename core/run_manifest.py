@@ -628,15 +628,16 @@ def _grouped_segments(mapping: dict[str, Any], grid: dict[str, list[Any]] | None
     ``skip`` (two or more) is a name the grid gives as a value of one and the same factor, else the key itself. The keys are
     read together once, not once for each of them: a result can have tens of thousands of keys side by side."""
     hits: dict[Any, tuple[str, Any]] = {}
+    axis = None
     if grid and len(mapping) - sum(k in mapping for k in skip) >= 2:
         for k in mapping:
             if k in skip:
                 continue
             hit = _value_named(k, grid, {}) if isinstance(k, str) else None
-            if hit is None or any(axis != hit[0] for axis, _v in hits.values()):
+            if hit is None or axis not in (None, hit[0]):
                 hits = {}
                 break
-            hits[k] = hit
+            axis, hits[k] = hit[0], hit
 
     def segment(key: Any) -> Any:
         hit = (hits.get(key) or _value_named(key, grid or {}, {})) if hits and isinstance(key, str) else None

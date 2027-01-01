@@ -656,7 +656,7 @@ def given_sources(literature: list[Any], data: dict[str, Any]) -> list[Any]:
             title: dict[str, Any] = {"title": str(src["title"])}
             file, text = src.get("file"), entry.get("content")
             if _a_file_name(src["title"], file, text):
-                found = not (meta.get("title_from_file") or _a_file_name(meta.get("title"), file, text))
+                found = meta.get("title") and not (meta.get("title_from_file") or _a_file_name(meta.get("title"), file, text))
                 title = {"title": meta["title"]} if found else {**title, "title_from_file": True}
             entry = {**entry, "metadata": {**{k: v for k, v in meta.items() if k not in dropped}, **title, **cited}}
         out.append(entry)

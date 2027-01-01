@@ -606,12 +606,15 @@ async def fill_in(
               and not (meta.get("authors") and meta.get("year") and (meta.get("venue") or not meta.get("doi")))}
     texts = {i: str(entries[i].get("content") or "") for i, meta in supplied.items()
              if not _identifier(meta) and not meta.get("doi") and (meta.get("title_from_file") or not meta.get("authors"))}
+    private = [i for i, text in texts.items() if _retractions.says_private(text, supplied[i].get("title"))]
+    why = [f"{supplied[i].get('title') or ''}: {_retractions.PRIVATE}" for i in private]
+    texts = {i: text for i, text in texts.items() if i not in private}
     if not wanted and not texts:
-        return entries, []
+        return entries, why
     answers = await _answers([*wanted.values(), *(d for t in texts.values() for d in _printed_identifiers(t))], transport)
     if answers is None:
-        return entries, [f"the lookup took longer than {LOOKUP_SECONDS} s"]
-    out, why = list(entries), []
+        return entries, [*why, f"the lookup took longer than {LOOKUP_SECONDS} s"]
+    out = list(entries)
 
     def another_is(i: int, *keys: str) -> bool:
         """Whether another source, as it stands now, has this identifier or title: one work is one entry of the References,

@@ -352,6 +352,11 @@ def test_what_the_case_itself_names_stands() -> None:
     assert got == [{"check_of": "E2", "noise": 0.3, "ratio": 0.75, "length": 5.0, "mill": "a"}]
 
 
+def test_a_case_that_gives_an_input_another_value_is_not_made_at_the_example() -> None:
+    case = {"check_of": "E2", "length": 10}
+    assert oracle_check.settings_of(_check(case, "spread", 0.075, 1e-4), STUDY) == [case]
+
+
 def test_an_equation_the_plan_gives_no_usable_example_for_gives_none() -> None:
     for example in (None, {"untestable": "no closed form"}, {"inputs": {"noise": "large"}, "expected_formula": "1"}):
         study = {"model": {"equations": [{**EQUATIONS[1], "example": example}]}}

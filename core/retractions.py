@@ -79,6 +79,12 @@ _OWN_SOURCES = frozenset({"local_paper", "user_supplied"})
 _HEADER_RE = re.compile(r"(?i)contents lists available|published as a|available online|journal homepage|arxiv|preprint|"
                         r"^page \d|downloaded from|all rights reserved|copyright")
 _MIN_TITLE_WORDS = 4
+#: What a document that is not to be passed on says of itself. Of such a text nothing is sent to a library, not even its
+#: title; a published paper that happens to use the words only keeps the name it was given.
+_PRIVATE_RE = re.compile(r"(?i)\bconfidential\b|\bproprietary (?:and|information|document)\b|\bcompany (?:private|secret)\b|\btrade secrets?\b|"
+                         r"\binternal (?:use|memo|document)\b|\bnot for (?:\w+ )?(?:distribution|circulation|release)\b|"
+                         r"\bdo not (?:distribute|circulate|forward)\b|機密|机密|內部(?:使用|文件)|禁止外傳|不得外傳")
+PRIVATE = "it says that it is confidential or for internal use, so nothing of it was sent to look it up"
 #: What Crossref calls a work a title is looked up for: its records of datasets, figures and readers' recommendations of a
 #: paper carry the paper's title too, and would fill the few places of an answer.
 TEXT_TYPES = ("journal-article", "proceedings-article", "posted-content", "book", "book-chapter", "edited-book", "monograph",
@@ -336,6 +342,11 @@ def _first_author(meta: dict[str, Any]) -> str:
     return _norm_title(a)
 
 
+def says_private(*texts: Any) -> bool:
+    """Whether a supplied document says at its start, or in its name, that it is not to be passed on (:data:`_PRIVATE_RE`)."""
+    return any(_PRIVATE_RE.search(re.sub(r"[\s_]+", " ", str(t or "")[:4000])) for t in texts)
+
+
 def _own_titles(meta: dict[str, Any], content: str) -> list[str]:
     """The titles a person's paper may go by: its metadata title (a local file's is its file name); only when it has
     none, the first line of its text (unless that is a page header)."""
@@ -414,7 +425,9 @@ async def _dois_for_own_papers(
             asked = 0
             for i, meta, content in wanted:
                 titles = _own_titles(meta, content)
-                if stopped:
+                if says_private(content, meta.get("title")):
+                    out[i] = ("", PRIVATE)
+                elif stopped:
                     out[i] = ("", stopped)
                 elif not titles:
                     out[i] = ("", "this paper has no title to look up")
