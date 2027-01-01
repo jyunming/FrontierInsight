@@ -1939,16 +1939,13 @@ class PaperGenerator:
                 template, fmt,
             )
 
-        # Headroom for the first-run package-fetch warm-up. Tectonic's
-        # first invocation downloads CTAN packages into
-        # `%LOCALAPPDATA%/TectonicProject/Tectonic/` (~30 s); MiKTeX's
-        # first compile after a fresh install does the same. 300 s
-        # comfortably covers both; bumped to 360 s when tectonic is
-        # the picked engine in case the user is on a slow corporate
-        # network.
-        timeout_s = 360 if engine_name == "tectonic" else 300
+        # Covers a first compile, which downloads CTAN packages (~30 s, longer on a slow network), and a machine whose
+        # cores are all busy; only a hung engine reaches it.
+        from generation._html_pdf import PDF_LIMIT_S
+
+        minutes = PDF_LIMIT_S // 60
         try:
-            r = self._run_pandoc(cmd, out_dir, timeout_s)
+            r = self._run_pandoc(cmd, out_dir, PDF_LIMIT_S)
         except FileNotFoundError:
             msg = "pandoc invocation failed; paper.pdf skipped"
             _log.warning(msg)
@@ -1970,12 +1967,12 @@ class PaperGenerator:
             # The engine and everything it started are stopped (``_run_pandoc``). The
             # paper is then made by the browser, marked not typeset, like any other
             # LaTeX failure, so a hung engine still leaves a paper and a page count.
-            why = f"{engine_name} did not finish within {timeout_s} s"
+            why = f"{engine_name} did not finish within {minutes} min"
             _log.warning("paper.pdf: %s; the paper is not typeset", why)
             pdf = self._try_html_pdf_fallback(paper_md, out_dir, pandoc_exe, why=why)
             if pdf is not None:
                 return pdf, None
-            msg = f"{engine_name} timeout (>{timeout_s}s); paper.pdf skipped"
+            msg = f"{engine_name} timeout (>{minutes} min); paper.pdf skipped"
             _log.warning(msg)
             self._note("none", typeset=False, reason=why)
             return None, _PdfSkipReason(
@@ -1983,11 +1980,10 @@ class PaperGenerator:
                 summary=msg,
                 how_to_fix=(
                     f"The {engine_name} compile took longer than "
-                    f"{timeout_s}s. The first-ever compile on a fresh "
-                    f"install can download CTAN packages (~30 s); a slow "
-                    f"corporate VPN amplifies this. Try again — the second "
-                    f"compile is usually fast. If it consistently times "
-                    f"out, raise the timeout in `generation/paper.py:_compile_pdf`."
+                    f"{minutes} minutes; a paper usually takes seconds. The "
+                    f"LaTeX engine was stuck (a window waiting for an answer, "
+                    f"a download that never ended) or the computer was "
+                    f"overloaded. Try again as below once the computer is free."
                 ),
             )
 
