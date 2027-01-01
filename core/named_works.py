@@ -606,7 +606,7 @@ async def fill_in(
               and not (meta.get("authors") and meta.get("year") and (meta.get("venue") or not meta.get("doi")))}
     texts = {i: str(entries[i].get("content") or "") for i, meta in supplied.items()
              if not _identifier(meta) and not meta.get("doi") and (meta.get("title_from_file") or not meta.get("authors"))}
-    private = [i for i, text in texts.items() if _retractions.says_private(text, supplied[i].get("title"))]
+    private = [i for i, text in texts.items() if _retractions.says_private(supplied[i], text)]
     why = [f"{supplied[i].get('title') or ''}: {_retractions.PRIVATE}" for i in private]
     texts = {i: text for i, text in texts.items() if i not in private}
     if not wanted and not texts:

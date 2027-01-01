@@ -179,7 +179,7 @@ async def test_nothing_of_a_text_that_is_no_paper_is_sent_and_of_a_paper_only_it
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("mark", ["CONFIDENTIAL", "For internal\nuse only", "Not for external distribution", "機密文件"])
+@pytest.mark.parametrize("mark", ["CONFIDENTIAL", "For internal\nuse only", "INTERNAL ONLY", "Please do not share", "Not for external distribution", "機密文件"])
 async def test_of_a_file_that_says_it_is_not_to_be_passed_on_nothing_is_sent(mark: str) -> None:
     asked: list[httpx.Request] = []
     text = f"{TITLE}\nAnn M. Hill\n{mark}\nhttps://doi.org/10.1000/two.outlets" + BODY
@@ -188,6 +188,9 @@ async def test_of_a_file_that_says_it_is_not_to_be_passed_on_nothing_is_sent(mar
     named = {"content": text, "metadata": {"source": "local_paper", "title": TITLE}}
     _out, rows = await retractions.check_literature([named, _file(PAPER, "plan for the tank merger_CONFIDENTIAL.txt")], transport=_library([OWN], asked))
     assert not asked and all("confidential" in r["why"] for r in rows) and len(rows) == 2
+    path_says = {"content": PAPER, "metadata": {"source": "user_supplied", "title": TITLE, "path": "inputs/papers/tank_Confidential.txt"}}
+    await named_works.fill_in([path_says], transport=_library([OWN], asked))
+    assert not asked and IdeasStageMixin._supplied_and_known([path_says, {**named, "metadata": {**named["metadata"], "source": "user_supplied"}}])[0] == []
 
 
 @pytest.mark.asyncio

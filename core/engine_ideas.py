@@ -148,10 +148,12 @@ class IdeasStageMixin:
 
     @staticmethod
     def _supplied_and_known(merged: list[Any]) -> tuple[list[tuple[str, str]], set[str]]:
-        """The supplied sources as ``(title, whole text)``, and the title and DOI of every work of the literature."""
+        """The supplied sources as ``(title, whole text)``, and the title and DOI of every work of the literature. Without
+        those that say they are not to be passed on: the identifiers of their reference lists would be looked up."""
         metas = [(e.get("metadata") or {}, e) for e in merged if isinstance(e, dict)]
         # the whole text: a long source's entry holds only its first part, and its reference list stands at the end
-        return ([(str(m.get("title") or ""), _item_content(e)) for m, e in metas if m.get("source") == "user_supplied"],
+        return ([(str(m.get("title") or ""), text) for m, e in metas if m.get("source") == "user_supplied"
+                 and not _retractions.says_private(m, text := _item_content(e))],
                 {str(m[k]) for m, _e in metas for k in ("title", "doi") if m.get(k)})
 
     async def _works_by_record(self, merged: list[Any]) -> list[Any]:

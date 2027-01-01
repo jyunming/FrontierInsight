@@ -81,9 +81,9 @@ _HEADER_RE = re.compile(r"(?i)contents lists available|published as a|available 
 _MIN_TITLE_WORDS = 4
 #: What a document that is not to be passed on says of itself. Of such a text nothing is sent to a library, not even its
 #: title; a published paper that happens to use the words only keeps the name it was given.
-_PRIVATE_RE = re.compile(r"(?i)\bconfidential\b|\bproprietary (?:and|information|document)\b|\bcompany (?:private|secret)\b|\btrade secrets?\b|"
-                         r"\binternal (?:use|memo|document)\b|\bnot for (?:\w+ )?(?:distribution|circulation|release)\b|"
-                         r"\bdo not (?:distribute|circulate|forward)\b|機密|机密|內部(?:使用|文件)|禁止外傳|不得外傳")
+_PRIVATE_RE = re.compile(r"(?i)\bconfidential\b(?! (?:patient )?data\b)|\bproprietary (?:and|information|document)\b|\bcompany (?:private|secret)\b|\btrade secrets?\b|"
+                         r"\binternal (?:use|memo|document|only)\b|\bnot for (?:\w+ )?(?:distribution|circulation|release)\b|"
+                         r"\bdo not (?:distribute|circulate|forward|share|disclose)\b|機密|机密|內部(?:使用|文件)|禁止外傳|不得外傳")
 PRIVATE = "it says that it is confidential or for internal use, so nothing of it was sent to look it up"
 #: What Crossref calls a work a title is looked up for: its records of datasets, figures and readers' recommendations of a
 #: paper carry the paper's title too, and would fill the few places of an answer.
@@ -342,9 +342,11 @@ def _first_author(meta: dict[str, Any]) -> str:
     return _norm_title(a)
 
 
-def says_private(*texts: Any) -> bool:
-    """Whether a supplied document says at its start, or in its name, that it is not to be passed on (:data:`_PRIVATE_RE`)."""
-    return any(_PRIVATE_RE.search(re.sub(r"[\s_]+", " ", str(t or "")[:4000])) for t in texts)
+def says_private(meta: dict[str, Any], content: Any) -> bool:
+    """Whether a supplied document says at its start, in its title or in its file's name that it is not to be passed on
+    (:data:`_PRIVATE_RE`)."""
+    return any(_PRIVATE_RE.search(re.sub(r"[\s_]+", " ", str(t or "")[:4000]))
+               for t in (content, meta.get("title"), Path(str(meta.get("path") or "")).name))
 
 
 def _own_titles(meta: dict[str, Any], content: str) -> list[str]:
@@ -425,7 +427,7 @@ async def _dois_for_own_papers(
             asked = 0
             for i, meta, content in wanted:
                 titles = _own_titles(meta, content)
-                if says_private(content, meta.get("title")):
+                if says_private(meta, content):
                     out[i] = ("", PRIVATE)
                 elif stopped:
                     out[i] = ("", stopped)
