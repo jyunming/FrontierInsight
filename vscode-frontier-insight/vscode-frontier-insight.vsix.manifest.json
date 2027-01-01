@@ -1,5 +1,5 @@
 {
-  "vsix_sha256": "b10ee008c68afb2990fc6a8392183e72109bf1a514c4864858598803f8a0cbce",
+  "vsix_sha256": "0feab1a0361f0d750a6f3ec7ae30360ee5578d48e65de1c23fdd5fac8a84f548",
   "files": {
     "[Content_Types].xml": {
       "sha256": "fba48761c26671d8e4c0bcb18f1d6eb609741f3c3d2518ae1bfaf6d6e4c2702c",
@@ -42,8 +42,8 @@
       "bytes": 3626
     },
     "extension/out/bridge.js": {
-      "sha256": "851fe0b85e37fa59878bb5b5c2e384aab861f03a387b7b5c667d7be4b31edfd4",
-      "bytes": 40902
+      "sha256": "71b6768fe1774f8861b75dad5a7a274943381896dab99888c5e9d635762c2faa",
+      "bytes": 41046
     },
     "extension/out/extension.js": {
       "sha256": "35ac713a0dfd743c3a1b946cf77be279cef9427f88d7ee7904c6538fb05c4d49",
@@ -54,12 +54,12 @@
       "bytes": 2087
     },
     "extension/out/lm-messages.js": {
-      "sha256": "69b26fe7e3b4dddb3fae0658ece52925ce1b320ea95597e9f68ea6005da5f070",
-      "bytes": 16742
+      "sha256": "865a0f0a79ddc4bbf81ebad921854690df67b4f8cc00fea29cc2fa36f55e8b35",
+      "bytes": 17145
     },
     "extension/out/persistent-bridge.js": {
-      "sha256": "2d3fba0cde0617c4ddcf2bcac2d87b2a654180060c5696607849ba2242ba7cb6",
-      "bytes": 28170
+      "sha256": "99c76d7fb8964ad85ef98ae44fc97d7c4946883a538c2f1c6c51b4b5b97eaa2a",
+      "bytes": 28322
     },
     "extension/out/probe.js": {
       "sha256": "83f33fe220bbf749d6d1e1413e8773cf0e0c98718a6726348b6950024b988bd4",
