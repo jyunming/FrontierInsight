@@ -39,7 +39,7 @@ import hashlib
 import itertools
 import json
 from collections import Counter
-from collections.abc import Collection
+from collections.abc import Callable, Collection
 from contextvars import ContextVar
 import math
 import os
@@ -5213,20 +5213,35 @@ def _sorted_values(counts: Counter) -> list[float]:
     return sorted(float(k) for k, n in counts.items() for _ in range(max(int(n), 0)))
 
 
+def _first_left(at: int, step: int, size: int, used_up: Callable[[int], bool], past: dict[int, int]) -> int:
+    """The first position from ``at`` on, going by ``step``, that is not used up (outside ``0..size`` when none is).
+    ``past`` keeps, for one list and one direction, where to go on from a used-up position, so that equal or close values,
+    of which a record of counts or 0/1 outcomes is full, are not passed one by one again for every value of the list."""
+    while 0 <= at < size:
+        if at in past:
+            past[at] = past.get(past[at], past[at])
+            at = past[at]
+        elif used_up(at):
+            past[at] = at + step
+            at += step
+        else:
+            break
+    return at
+
+
 def _missing_in(values: list[Any], pool: list[float]) -> int:
     """:func:`_missing_exact` against the :func:`_sorted_values` of the counts, which it leaves as they are."""
     import bisect
 
     used: set[int] = set()
+    past: dict[int, int] = {}
     missing = 0
     for x in values:
         if isinstance(x, bool) or not isinstance(x, (int, float)) or not math.isfinite(float(x)):
             continue
         v = float(x)
         tol = max(abs(v) * _VALUE_REL_TOL, 1e-12)
-        i = bisect.bisect_left(pool, v - tol)
-        while i in used:
-            i += 1
+        i = _first_left(bisect.bisect_left(pool, v - tol), 1, len(pool), used.__contains__, past)
         if i < len(pool) and pool[i] <= v + tol:
             used.add(i)
         else:
@@ -5438,26 +5453,24 @@ def _not_among(values: list[Any], recorded: Counter) -> list[float]:
     if not pending:
         return []
     extra = []
+    past: dict[int, dict[int, int]] = {-1: {}, 1: {}}
+
+    def used_up(j: int) -> bool:
+        return base[keys[j]] <= used.get(keys[j], 0)
+
     for x in sorted(pending, key=_half_step):
         value, half = float(x), _half_step(x)
         if not math.isfinite(value):
             extra.append(value)
             continue
-        # The nearest value left on each side: the recorded values in order, those used up passed over. A value used up
-        # that is already too far means every one past it is too (the distance grows faster than the float32 margin).
+        # The nearest value left on each side: the recorded values in order, those used up passed over. When it is too far,
+        # every one past it is too (the distance grows faster than the float32 margin).
         i = bisect.bisect_left(floats, value)
         best: tuple[float, int] | None = None
         for step, start in ((-1, i - 1), (1, i)):
-            j = start
-            while 0 <= j < len(floats):
-                near = _near(floats[j], value, half)
-                if base[keys[j]] > used.get(keys[j], 0):
-                    if near and (best is None or abs(floats[j] - value) < best[0]):
-                        best = (abs(floats[j] - value), j)
-                    break
-                if not near:
-                    break
-                j += step
+            j = _first_left(start, step, len(floats), used_up, past[step])
+            if 0 <= j < len(floats) and _near(floats[j], value, half) and (best is None or abs(floats[j] - value) < best[0]):
+                best = (abs(floats[j] - value), j)
         if best is not None:
             used[keys[best[1]]] = used.get(keys[best[1]], 0) + 1  # the nearest value left: the same choice as a search of every value
         else:

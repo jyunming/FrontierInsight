@@ -56,9 +56,9 @@ def test_a_study_with_more_combinations_than_fi_lists_is_accounted_for_quickly(s
     record, listed = study
     grid = rm.metric_grid(PROTOCOL, "wear", record)
     assert optimise_search.grid_size(grid) > optimise_search.MAX_LISTED_SETTINGS and len(record) > 5000
-    began = time.perf_counter()
+    began = time.process_time()
     assert _found(record, {"by_setting": listed}) == []
-    assert time.perf_counter() - began < 60
+    assert time.process_time() - began < 60
 
 
 PLACE = _key(shape="flat", size=2, speed=0.7, load=9)
@@ -159,3 +159,75 @@ def test_a_result_of_a_plan_of_very_many_settings_is_not_taken_for_a_setting_tha
     assert settings.place(whole, ()) == _key(**ran)
     assert settings.place(_key(shape="flat", size=2), ()) is None      # the plan has others of that shape and size
     assert settings.place(_key(shape="flat", size=3), ()) is None
+
+
+def test_repeated_and_close_values_are_held_to_the_record_without_passing_them_again_for_each() -> None:
+    """A record of 0/1 outcomes, and a pooled list printed with two digits: each value of the list used to step over every
+    recorded value already taken, 200,000 of them three minutes long."""
+    n = 10_000
+    plan = {"grid": {"load": list(range(20))}, "runs_per_setting": n,
+            "metrics": [{"id": "hit", "kind": "proportion"}, {"id": "depth", "kind": "mean", "given": "hit"}]}
+    record = {f"load={i}": {"hit": Counter({"1": n // 2, "0": n // 2}), "depth": Counter({"1": n // 2, "0": n // 2})}
+              for i in range(20)}
+
+    def told(ones: int) -> list[Any]:
+        return trial_runner.given_values_not_run(
+            plan, record, {"summary": {"depth_values": [1.0] * ones, "hit_count": n * 10, "hit_total": n * 20}})
+
+    rng = random.Random(3)
+    values = [rng.random() for _ in range(30_000)]
+    wear = Counter(trial_runner._value_key(v) for v in values)
+    rounded = [round(v, 2) for v in values]
+    began = time.process_time()
+    assert told(n * 10) == [] and len(told(n * 10 + 1)) == 1
+    assert trial_runner._not_among(rounded, wear) == [] and trial_runner._not_among([*rounded, 0.5], wear) != []
+    assert time.process_time() - began < 30
+
+
+def test_a_list_takes_each_recorded_value_once_whatever_repeats() -> None:
+    def one_by_one(values: list[float], pool: list[float]) -> int:
+        left, missing = sorted(pool), 0
+        for v in values:
+            tol = max(abs(v) * trial_runner._VALUE_REL_TOL, 1e-12)
+            near = next((p for p in left if v - tol <= p <= v + tol), None)
+            missing += near is None
+            if near is not None:
+                left.remove(near)
+        return missing
+
+    def nearest_left(values: list[float], pool: list[float]) -> list[float]:
+        left, extra = sorted(pool), []
+        for v in sorted(values, key=trial_runner._half_step):
+            exact = v if v in left else None
+            near = [p for p in left if trial_runner._near(p, v, trial_runner._half_step(v))]
+            if exact is None and not near:
+                extra.append(v)
+            else:
+                left.remove(exact if exact is not None else min(near, key=lambda p: (abs(p - v), p)))
+        return extra
+
+    rng = random.Random(8)
+    for _ in range(1500):
+        few = [rng.choice([0.0, 1.0, 2.0, 0.5]) + rng.choice([0.0, 0.0, 4e-7, -3e-7, 8e-7]) for _ in range(rng.randint(1, 5))]
+        pool = [rng.choice(few) for _ in range(rng.randint(0, 14))]
+        values = [rng.choice(few) for _ in range(rng.randint(0, 14))]
+        assert trial_runner._missing_in(values, sorted(pool)) == one_by_one(values, pool)
+        fine = [round(rng.random(), 3) for _ in range(rng.randint(0, 14))]
+        coarse = [round(rng.choice(fine or [0.3]) + rng.choice([0, 0, 0.004]), 2) for _ in range(rng.randint(0, 14))]
+        coarse = [v for v in coarse if v not in fine]  # a value the record has as it is is matched before the others
+        assert trial_runner._not_among(coarse, Counter(map(trial_runner._value_key, fine))) == nearest_left(coarse, fine)
+
+
+@pytest.mark.parametrize("mean", ["of the longer list", "left out", "of the trials"])
+def test_a_trial_s_own_value_given_twice_never_counts_as_a_trial(study, mean: str) -> None:
+    """A list that repeats one of its setting's values is read as drawn from the trials (a resample), never as the trials:
+    with no mean, or the longer list's, the setting lacks its trials; the trials' own mean is not that of the list beside it."""
+    record, listed = study
+    mine = copy.deepcopy(listed[PLACE])
+    mine["wear_values"].append(max(mine["wear_values"]))
+    if mean == "of the longer list":
+        mine["wear"] = sum(mine["wear_values"]) / 4
+    elif mean == "left out":
+        del mine["wear"]
+    found = _found(record, {"by_setting": {**listed, PLACE: mine}})
+    assert any(PLACE in f for f in found), (mean, found)
