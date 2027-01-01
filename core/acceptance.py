@@ -276,19 +276,22 @@ def shown(record: dict[str, Any] | None) -> dict[str, Any]:
     level's first, then the ones above it, at most :data:`MAX_GAPS`; never the "waiting for your decision" gap, which
     is the decision being made, and neither are the gaps an accept leaves), how many more there are, the question, its
     answers and the record's fingerprint (:func:`evidence_sha256`). Nothing is repeated."""
-    from .evidence import INFO, LEVELS
+    from .evidence import INFO, LEVELS, NO_EXPERIMENT, NO_EXPERIMENT_CLAIM
 
     unknown = not isinstance(record, dict) or bool(record.get("assessment_failed"))
     fingerprint = evidence_sha256(record)
     record = record if isinstance(record, dict) else {}
     status = str(record.get("status") or "not_executed")
     blind = list(INFO.get(status, INFO[LEVELS[0]])["known_blind_spots"])
+    reached = INFO.get(status, {}).get("assurance_claim") or "The experiment has not produced results."
     if unknown:
         # The assessment itself failed (or there is none): nothing is claimed, and the run may well have produced results.
         blind = ["The evidence could not be worked out (see .fi/run.log), so nothing here says how far the result was "
                  "checked."]
     elif status == "not_executed":
         blind = ["The experiment has not produced results, so nothing is shown about them."]
+        if NO_EXPERIMENT in (record.get("gaps") or []):
+            reached, blind = NO_EXPERIMENT_CLAIM, ["FI's checks of an experiment do not apply to this study."]
     all_gaps = record.get("all_gaps") if isinstance(record.get("all_gaps"), dict) else {}
     ordered: list[str] = []
     start = LEVELS.index(status) + 1 if status in LEVELS else 0
@@ -298,13 +301,12 @@ def shown(record: dict[str, Any] | None) -> dict[str, Any]:
     # The decision being made is not one of its own gaps (nor an earlier accept's).
     ordered = [g for g in ordered if g.strip()
                and g.strip() not in (WAITING_GAP, NO_PERSON_GAP, NOT_CHECKED_GAP, EARLIER_QUESTION_GAP)
-               and not g.strip().startswith(PARTLY_GAP)]
+               and not g.strip().startswith(PARTLY_GAP) and g != NO_EXPERIMENT]
     seen: set[str] = set()
     not_guaranteed, _ = _unique(blind, MAX_NOT_GUARANTEED, seen)
     gaps, more = _unique(ordered, MAX_GAPS, seen)
     return {
-        "reached": ("" if unknown else
-                    INFO.get(status, {}).get("assurance_claim") or "The experiment has not produced results."),
+        "reached": "" if unknown else reached,
         "not_guaranteed": not_guaranteed,
         "gaps": gaps,
         "more_gaps": more,

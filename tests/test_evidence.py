@@ -1083,3 +1083,16 @@ def test_only_a_plain_statement_that_no_code_is_shared_counts_for_a_second_imple
     for said in ("shares no assumptions with that part of the model", "shares no data, only the simulation code is reused",
                  "shares nothing but the grid"):
         assert not oc._NOT_SHARED_RE.search(said), said
+
+
+def test_a_study_with_no_experiment_is_not_told_that_its_experiment_failed(tmp_path: Path) -> None:
+    """A literature review's report opened with "the experiment has not produced results (it has not run, or it failed)"."""
+    from core import acceptance
+
+    got = evidence.assess(_quest(tmp_path, audits=False), {"no_simulation_resolved": True, "survey_mode_resolved": True}, settings=ON)
+    assert got["status"] == "not_executed"
+    for words in (evidence.summary_line(got), evidence.summary_line(got, technical=True), json.dumps(acceptance.shown(got))):
+        assert "no experiment was run" in words.lower() and "failed" not in words and "not produced" not in words, words
+    assert evidence.summary_line(got) == evidence.NO_EXPERIMENT_CLAIM
+    ran_nothing = evidence.summary_line(evidence.assess(_quest(tmp_path / "b", audits=False), {}, settings=ON))
+    assert "it failed" in ran_nothing  # known positive: an experiment that should have run
