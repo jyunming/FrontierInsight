@@ -564,3 +564,11 @@ def test_the_speed_up_call_has_the_time_of_a_call_that_returns_a_changed_simulat
     assert ProviderConfig(name="claude_cli").node_cli_timeout_s["improve"] == 900.0
     named = ProviderConfig(name="claude_cli", node_cli_timeout_s={"plan": 1800.0, "implement": 1800.0})
     assert named.node_cli_timeout_s["improve"] == 900.0 and named.node_cli_timeout_s["plan"] == 1800.0
+
+
+def test_the_reading_that_lists_every_claim_of_the_paper_has_the_time_of_the_other_long_readings() -> None:
+    """A CLI that gives no sign of life before its answer is whole is stopped at the step's own limit, and the base 300 s was
+    less than that answer takes."""
+    p = ProviderConfig(name="codex_cli")
+    assert p.node_cli_timeout_s["claim_check"] == p.node_cli_timeout_s["citation_check"] == 900.0
+    assert p.node_http_timeout_s["claim_check"] == p.node_http_timeout_s["citation_check"] == 600.0

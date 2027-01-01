@@ -48,6 +48,14 @@ _THEMES: dict[str, Path] = {
 }
 
 
+#: The longest one program that makes the paper's PDF (LaTeX, pandoc, the browser) may take. It only ends one that hangs:
+#: a paper compiles in seconds, and on a machine whose every core was busy the same paper was not done in 300 s.
+PDF_LIMIT_S = 1800
+#: The same for a render that is only a trial (the pages counted, a formula tried, a paper that already has its PDF set
+#: again): a study makes several, so an engine that hangs every time must not cost the limit above each time.
+PDF_TRIAL_LIMIT_S = 300
+
+
 def _run(cmd: list[str], *, timeout: float, cwd: str | None = None) -> "subprocess.CompletedProcess[str]":
     """Run pandoc or the headless browser. A timeout stops it and every process it
     started (the browser's helpers would otherwise keep its output open, and the
@@ -190,7 +198,7 @@ def render_paper_html_pdf(
     browser: tuple[str, str],
     css_path: Path | None = None,
     log: logging.Logger | None = None,
-    timeout_s: float = 180.0,
+    timeout_s: float = PDF_LIMIT_S,
     author_line: tuple[str, ...] = (),
     not_typeset: str | None = None,
 ) -> tuple[Path | None, str]:

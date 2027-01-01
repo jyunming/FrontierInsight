@@ -167,7 +167,7 @@ def test_a_latex_timeout_leaves_a_browser_made_paper_marked_not_typeset(tmp_path
     pdf, skip = gen._compile_pdf(md, out)
     assert skip is None and pdf is not None and pdf.read_bytes().startswith(b"%PDF")
     record = gen.last_render
-    assert record["typeset"] is False and "did not finish within 300 s" in record["reason"]
+    assert record["typeset"] is False and "did not finish within 30 min" in record["reason"]
     assert banners and "did not finish" in banners[0]
 
 
@@ -195,3 +195,40 @@ def test_a_latex_timeout_still_gives_the_page_check_a_count(tmp_path: Path, monk
     scratch.mkdir()
     pdf, why, record = gen.compile_for_page_count(md, scratch)
     assert pdf is not None and why == "" and record["typeset"] is False
+
+
+def test_latex_has_time_to_finish_on_a_machine_whose_cores_are_all_busy(tmp_path: Path, monkeypatch) -> None:
+    """A paper that compiles in 4 s was not done in 300 s beside another study, and no PDF was delivered."""
+    limits: list[float] = []
+
+    def slow(cmd, **kw):  # noqa: ANN001, ANN003
+        limits.append(kw["timeout"])
+        raise subprocess.TimeoutExpired(cmd=cmd, timeout=kw["timeout"])
+
+    gen, md, _banners = _generator_with_a_browser(tmp_path, monkeypatch, slow)
+    (tmp_path / "out").mkdir()
+    gen._compile_pdf(md, tmp_path / "out")
+    assert limits and 900 <= limits[0] <= 3600  # long enough for a loaded machine, and still an end for a hung engine
+
+
+def test_a_trial_of_the_pdf_keeps_a_short_limit_so_a_hung_engine_does_not_cost_half_an_hour_each_time(
+        tmp_path: Path, monkeypatch) -> None:
+    """The pages are counted several times in a study, and each count with a hung engine would take the whole long limit."""
+    limits: list[float] = []
+
+    def hung(cmd, **kw):  # noqa: ANN001, ANN003
+        limits.append(kw["timeout"])
+        raise subprocess.TimeoutExpired(cmd=cmd, timeout=kw["timeout"])
+
+    gen, md, banners = _generator_with_a_browser(tmp_path, monkeypatch, hung)
+    (tmp_path / "scratch").mkdir()
+    gen.compile_for_page_count(md, tmp_path / "scratch")
+    assert limits == [300] and "did not finish within 5 min" in banners[0]
+
+    from types import SimpleNamespace
+
+    from core.engine_write import WriteStageMixin
+
+    eng = SimpleNamespace(fi_dir=tmp_path / "fi", quest_root=tmp_path)
+    WriteStageMixin._render_in_scratch(eng, gen.config, md)  # type: ignore[arg-type]  # the trial of the formulas
+    assert limits == [300, 300]

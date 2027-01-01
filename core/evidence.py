@@ -445,7 +445,9 @@ def assess(
     exec_result = state.get("exec_result") or {}
     executed = bool(state.get("result_json")) and bool(exec_result.get("results_produced", exec_result.get("returncode", 0) == 0))
     if not executed:
-        gaps["executed"].append("the experiment has not produced results (it has not run, or it failed)")
+        by_design = bool(state.get("no_simulation_resolved") or state.get("survey_mode_resolved"))
+        gaps["executed"].append(NO_EXPERIMENT if by_design
+                                else "the experiment has not produced results (it has not run, or it failed)")
 
     # internally reconciled
     audits_ok, audit_gaps = _audit_gaps(quest_root)
@@ -1145,6 +1147,9 @@ def upgrade(record: Any) -> Any:
     return upgraded
 
 
+#: The gap of a study that runs no experiment by design (a literature review, or one that only reads the data it is given).
+NO_EXPERIMENT = "no experiment was run: this study works from its sources and the data it was given"
+NO_EXPERIMENT_CLAIM = NO_EXPERIMENT[0].upper() + NO_EXPERIMENT[1:] + "."
 _NOT_EXECUTED_CLAIM = "The experiment has not produced results (it has not run, or it failed)."
 
 
@@ -1190,10 +1195,14 @@ def summary_line(record: dict[str, Any], *, technical: bool = False) -> str:
         if technical:
             return f"{NOT_ASSESSED}; {reason}"
         return f"The evidence was not assessed ({reason}); no level is claimed. This does not mean the experiment did not run."
+    if technical and gaps[:1] == [NO_EXPERIMENT]:
+        return f"{status}; {NO_EXPERIMENT}"
     if technical:
         tail = f"; to reach {record.get('next_level')}: {gaps[0]}" + (f" (+{len(gaps) - 1} more)" if len(gaps) > 1 else "") if gaps else ""
         return f"{status}{tail}"
     claim = INFO.get(status, {}).get("assurance_claim") or _NOT_EXECUTED_CLAIM
+    if status == "not_executed" and gaps[:1] == [NO_EXPERIMENT]:
+        claim, gaps = NO_EXPERIMENT_CLAIM, []
     tail = f" Next: {gaps[0]}" + (f" (+{len(gaps) - 1} more)" if len(gaps) > 1 else "") if gaps else ""
     # The mark of an accept no person made, said on every surface even when another gap comes first.
     if record.get("accepted_by") == "automatic" and (not gaps or gaps[0] != _acceptance.NO_PERSON_GAP):

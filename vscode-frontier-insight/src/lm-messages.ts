@@ -305,6 +305,14 @@ export class ThinkingCollector {
     total = 0;
     /** Reasoning parts that arrived with no text in them (a GPT model's reasoning comes encrypted only). */
     emptyParts = 0;
+    private toldAt = Date.now();
+    /** Whether to tell FI now that the model is still working (at most every 10 s): FI ends a call that sends it
+     *  nothing, and reasoning is not part of the answer, so an empty `lm_chunk` goes in its place. */
+    tellStillWorking(now: number = Date.now()): boolean {
+        if (now - this.toldAt < 10_000) return false;
+        this.toldAt = now;
+        return true;
+    }
     add(fragment: string, keepChars: number = LM_DONE_MAX_BYTES): void {
         if (!fragment) this.emptyParts++;
         this.total += fragment.length;

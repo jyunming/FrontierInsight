@@ -703,6 +703,7 @@ export class Bridge {
                         // the answer); the whole text rides on lm_done.
                         thinkingBuf += thought;
                         thinkingAll.add(thought);
+                        if (thinkingAll.tellStillWorking()) this.send({ type: "lm_chunk", id: req.id, delta: "" });
                     } else if (kind === "tool") {
                         // FI doesn't request tool calls; the model
                         // shouldn't emit any. Log if it happens so we

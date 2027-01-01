@@ -46,6 +46,7 @@ from generation._figure_captions import (
     numbers_off_figure_captions,
 )
 from generation._headings import strip_heading_numbers
+from generation._html_pdf import PDF_LIMIT_S, PDF_TRIAL_LIMIT_S
 from generation._keywords import extract_keywords
 from generation._pdf_engine import find_pdf_engine as _find_pdf_engine_impl
 from generation._unicode_fonts import find_fonts
@@ -1244,6 +1245,8 @@ class PaperGenerator:
         self._glyphs: list[dict] = []
         self._glyphs_not_set: list[str] = []
         self._code_font: str | None = None
+        # The longest one program that makes the PDF may take (``PDF_TRIAL_LIMIT_S`` for a render that is only a trial).
+        self.limit_s = PDF_LIMIT_S
 
     def generate(self, art: QuestArtifacts, out_dir: Path) -> dict[str, Path]:
         kinds = set(self.config.output.kinds)
@@ -1440,7 +1443,7 @@ class PaperGenerator:
             paper_md, out_dir / "paper.pdf",
             pandoc_path=pandoc_exe, browser=browser, log=_log,
             author_line=_author_line(self.config.output),
-            not_typeset=why,
+            not_typeset=why, timeout_s=self.limit_s,
         )
         if pdf is not None:
             self._note("html_fallback", typeset=False, rc=rc, reason=why)
@@ -1545,6 +1548,7 @@ class PaperGenerator:
         forced = PaperGenerator(self.config.model_copy(update={
             "output": self.config.output.model_copy(update={"html_pdf_fallback": True}),
         }))
+        forced.limit_s = PDF_TRIAL_LIMIT_S
         pdf, skip = forced._compile_pdf(paper_md, scratch)
         return pdf, skip.summary if skip is not None else "", dict(forced.last_render or {})
 
@@ -1615,7 +1619,7 @@ class PaperGenerator:
                     paper_md, out_dir / "paper.pdf",
                     pandoc_path=pandoc_exe, browser=browser,
                     css_path=theme_css_path("briefing"), log=_log,
-                    author_line=_author_line(self.config.output),
+                    author_line=_author_line(self.config.output), timeout_s=self.limit_s,
                 )
                 if pdf is not None:
                     self._note("html_briefing", typeset=True)
@@ -1939,16 +1943,11 @@ class PaperGenerator:
                 template, fmt,
             )
 
-        # Headroom for the first-run package-fetch warm-up. Tectonic's
-        # first invocation downloads CTAN packages into
-        # `%LOCALAPPDATA%/TectonicProject/Tectonic/` (~30 s); MiKTeX's
-        # first compile after a fresh install does the same. 300 s
-        # comfortably covers both; bumped to 360 s when tectonic is
-        # the picked engine in case the user is on a slow corporate
-        # network.
-        timeout_s = 360 if engine_name == "tectonic" else 300
+        # Covers a first compile, which downloads CTAN packages (~30 s, longer on a slow network), and a machine whose
+        # cores are all busy; only a hung engine reaches it.
+        minutes = self.limit_s // 60
         try:
-            r = self._run_pandoc(cmd, out_dir, timeout_s)
+            r = self._run_pandoc(cmd, out_dir, self.limit_s)
         except FileNotFoundError:
             msg = "pandoc invocation failed; paper.pdf skipped"
             _log.warning(msg)
@@ -1970,12 +1969,12 @@ class PaperGenerator:
             # The engine and everything it started are stopped (``_run_pandoc``). The
             # paper is then made by the browser, marked not typeset, like any other
             # LaTeX failure, so a hung engine still leaves a paper and a page count.
-            why = f"{engine_name} did not finish within {timeout_s} s"
+            why = f"{engine_name} did not finish within {minutes} min"
             _log.warning("paper.pdf: %s; the paper is not typeset", why)
             pdf = self._try_html_pdf_fallback(paper_md, out_dir, pandoc_exe, why=why)
             if pdf is not None:
                 return pdf, None
-            msg = f"{engine_name} timeout (>{timeout_s}s); paper.pdf skipped"
+            msg = f"{engine_name} timeout (>{minutes} min); paper.pdf skipped"
             _log.warning(msg)
             self._note("none", typeset=False, reason=why)
             return None, _PdfSkipReason(
@@ -1983,11 +1982,10 @@ class PaperGenerator:
                 summary=msg,
                 how_to_fix=(
                     f"The {engine_name} compile took longer than "
-                    f"{timeout_s}s. The first-ever compile on a fresh "
-                    f"install can download CTAN packages (~30 s); a slow "
-                    f"corporate VPN amplifies this. Try again — the second "
-                    f"compile is usually fast. If it consistently times "
-                    f"out, raise the timeout in `generation/paper.py:_compile_pdf`."
+                    f"{minutes} minutes; a paper usually takes seconds. The "
+                    f"LaTeX engine was stuck (a window waiting for an answer, "
+                    f"a download that never ended) or the computer was "
+                    f"overloaded. Try again as below once the computer is free."
                 ),
             )
 
