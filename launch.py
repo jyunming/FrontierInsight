@@ -2878,11 +2878,13 @@ async def _run_generators(
             # A last page of a few lines moves back onto the page before when the
             # text area is a line or three taller; text over an edge or over
             # other text is set again with every table a size smaller.
+            from generation._html_pdf import PDF_TRIAL_LIMIT_S
             from generation._visual_check import paper_repairs, recompile_paper
 
             taller, smaller_tables = paper_repairs(feedback)
             source = written.get("paper_md") or art.paper_md
             generator = PaperGenerator(cfg)
+            generator.limit_s = PDF_TRIAL_LIMIT_S  # the paper has its PDF: a hung engine costs minutes here
             pdf, skip, _ = await asyncio.to_thread(
                 recompile_paper,
                 lambda **repairs: generator._compile_pdf(Path(source), art.quest_root, **repairs),

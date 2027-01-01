@@ -957,3 +957,38 @@ async def test_an_answer_whose_parts_keep_arriving_is_not_cut_off_for_its_length
     finally:
         await client.aclose()
         await server.stop()
+
+
+@pytest.mark.asyncio
+async def test_an_answer_that_never_ends_is_stopped_and_an_empty_part_says_the_model_still_works() -> None:
+    """The extension sends an empty part while a model only reasons, which is a sign of life and no part of the answer. Parts
+    for ever are still ended, at four times the limit, in words the retry reads."""
+    server = _MockBridgeServer()
+    tasks: list[Any] = []
+
+    def handler(msg: dict[str, Any], w) -> list[dict[str, Any]]:
+        ends = msg["messages"][0]["content"] == "ends"
+
+        async def write() -> None:
+            for n in range(1000):
+                await asyncio.sleep(0.1)
+                if ends and n == 8:
+                    w.write((json.dumps({"type": "lm_chunk", "id": msg["id"], "delta": "a"}) + "\n").encode())
+                    w.write((json.dumps({"type": "lm_done", "id": msg["id"]}) + "\n").encode())
+                    return
+                w.write((json.dumps({"type": "lm_chunk", "id": msg["id"], "delta": ""}) + "\n").encode())
+
+        tasks.append(asyncio.ensure_future(write()))
+        return []
+
+    port = await server.start(handler)
+    client = VSCodeBridgeClient(port=port, cli_timeout_s=0.5)
+    try:
+        assert await client.chat([{"role": "user", "content": "ends"}]) == "a"
+        with pytest.raises(BridgeError, match=r"bridge stalled \(the answer was not whole within 2s\)"):
+            await asyncio.wait_for(client.chat([{"role": "user", "content": "x"}]), timeout=20)
+    finally:
+        for t in tasks:
+            t.cancel()
+        await client.aclose()
+        await server.stop()

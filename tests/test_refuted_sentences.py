@@ -691,3 +691,36 @@ def test_a_table_row_of_the_corrected_statement_is_read_again_with_it(tmp_path: 
     asked = _readings(eng, path, None, {"claims": [_backed(FIXED2), _backed(row)]})
     asyncio.run(eng._correct_refuted_sentences(_state(path, g1)))  # type: ignore[arg-type]
     assert asked == [None, [FIXED2, row]] and FIXED2 in path.read_text(encoding="utf-8")
+
+
+def test_a_whole_reading_cut_off_at_the_model_s_output_limit_is_followed_by_the_short_one(tmp_path: Path) -> None:
+    """The longest reply is the one the model's output limit cuts off; that error is not a failed call, and it went past
+    the short reading straight to putting every correction back."""
+    from core.provider import ModelAnswerTruncated
+
+    eng, path, g1, _calls = _setup(tmp_path, [STRONG_CLAIM()], [_reply((1, FIXED), (2, CONCL_FIXED))])
+    asked = _readings(eng, path, None, {"claims": [_backed(FIXED), _backed(CONCL_FIXED)]})
+    short = eng._node_claim_check
+
+    async def check(state: dict[str, Any], only: Any = None) -> dict[str, Any]:
+        if only is None:
+            raise ModelAnswerTruncated("the model's answer was cut off at its output limit")
+        return await short(state, only)
+
+    eng._node_claim_check = check  # type: ignore[method-assign]
+    out = _run(eng, path, g1)
+    assert asked == [[FIXED, CONCL_FIXED]] and out["claim_check_failed"] == ""
+    assert FIXED in path.read_text(encoding="utf-8")
+
+
+def test_a_passage_put_back_keeps_everything_the_last_check_found_in_it(tmp_path: Path) -> None:
+    """The corrected passage's reading holds nothing of the old one: a number in it found in no result was no longer listed
+    once the passage was back, so it was neither taken out nor named in the quality report."""
+    other = _claim("The sink is stable up to 7 m/s", STRONG2, fault="number", about=None)
+    claims = [STRONG_CLAIM(), _claim("The sink stays stable for every airflow value", STRONG2), other]
+    eng, path, g1, _calls = _setup(tmp_path, claims, [_reply((1, FIXED), (2, FIXED2), (3, CONCL_FIXED))])
+    _readings(eng, path, None, {"claims": [_backed(FIXED), _backed(CONCL_FIXED), _claim(FIXED2, FIXED2)]})
+    out = _run(eng, path, g1)
+    text = path.read_text(encoding="utf-8")
+    assert FIXED in text and STRONG2 in text and FIXED2 not in text
+    assert sorted(out["claim_grounding"]["unsupported"]) == sorted([claims[1]["claim"], other["claim"]])

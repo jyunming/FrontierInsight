@@ -15,7 +15,7 @@ from .engine_base import (  # noqa: F401
     _CODE_REEXECUTES, _ModelAnswerProblem, _NO_SIM_WRITE_NOTE, _PAGE_LIMIT_HIT, _PAPER_PROMPT_CHARS, _REFINE_POINT_RE,
     _REFINE_WHY_RE, _SKILLS_IN_CODE, _SKILL_MOUNTS_FILE, _SOURCE_LIST_HEADING_RE, _SURVEY_WRITE_NOTE, _TEXT_ONLY_HITS,
     _TRIM_ROUNDS, _UNANSWERED_NOTE_HIT, _accepted, _analysis_frame, _apply_title_only_rule, _attempts, _audit_log,
-    _audit_open, _best_report, _cite_labels, _citing_sentences, _claim_choice, _claim_choice_problem, _claim_code_block, _claims_elsewhere,
+    _audit_open, _best_report, _cite_labels, _citing_sentences, _claim_choice, _claim_choice_problem, _claim_code_block, _claims_elsewhere, _left_unjudged,
     _claim_faults_from_sources, _claim_keys, _claim_method_block, _claim_results_block, _claim_source_block,
     _code_project, _code_review, _cs, _disclosure, _discover_skill_names, _equation_tests, _experiment_deps,
     _extension_values, _figure_caption_text, _figure_claims, _figure_facts, _figure_label_findings, _figure_layout_notes, _figure_list_for_prompt, _figure_plan, _figures_drawn,
@@ -2015,11 +2015,16 @@ class WriteStageMixin:
         # this check does not list it: leaving a sentence out is not a judgement of it (a reply that judges it again decides).
         fresh = len(claims)
         earlier = (state.get("claim_grounding") or {}).get("claims") or []
+        kept: list[dict[str, Any]] = []
         if only is not None:
             said_now = {c["claim"] for c in claims}
-            claims.extend(c for c in _claims_elsewhere(earlier, only, paper_text, _paper_facts.to_placeholders(paper_raw))
-                          if c.get("claim") not in said_now)
-        elif kept := _unsupported_still_in(paper_text, earlier, claims):
+            papers = (paper_text, _paper_facts.to_placeholders(paper_raw))
+            elsewhere = [c for c in _claims_elsewhere(earlier, only, *papers) if c.get("claim") not in said_now]
+            kept = _left_unjudged(earlier, claims, elsewhere, *papers)
+            claims.extend(elsewhere)
+        else:
+            kept = _unsupported_still_in(paper_text, earlier, claims)
+        if kept:
             claims.extend(kept)
             self._log.info("[claim_check] %d sentence(s) an earlier check found unsupported are still in the paper unchanged "
                            "and this check did not judge them again: they stay unsupported", len(kept))
@@ -2657,7 +2662,14 @@ class WriteStageMixin:
             self._check_stop_off = True
             try:
                 for only in ([None, texts] if after is None else [texts]):
-                    again = await self._node_claim_check({**state, "claim_grounding": grounding}, only)  # type: ignore[arg-type]
+                    try:
+                        again = await self._node_claim_check({**state, "claim_grounding": grounding}, only)  # type: ignore[arg-type]
+                    except _ModelAnswerProblem as e:  # a whole reading cut off at the model's output limit, or withheld
+                        if only is not None:
+                            raise
+                        self._log.warning("[claim_check] the corrected paper could not be read whole (%s: %s); the "
+                                          "corrected passages are read alone", type(e).__name__, str(e)[:200])
+                        continue
                     if not again.get("claim_check_failed") and (again.get("claim_grounding") or {}).get("status") == "ok":
                         break
             finally:
@@ -2701,6 +2713,12 @@ class WriteStageMixin:
                 again_claims = [c for c in second.get("claims") or []
                                 if not any(_refuted.about(c, g, _same_statement) for g in gone)]
                 again_claims += [claims[i] for i in {i for p in places if p.id in put_back for i in p.claims}]
+                # ... and whatever else the last check said of a passage that is back (a number in it found in no result).
+                listed = {str(c.get("claim") or "") for c in again_claims}
+                back = [by_id[i].text for i in put_back]
+                again_claims += [c for c in grounding.get("claims") or [] if isinstance(c, dict)
+                                 and str(c.get("claim") or "") not in listed
+                                 and any(_refuted.about(c, t, _same_statement) for t in back)]
                 unsupported = [str(c["claim"]) for c in again_claims if c.get("basis") == "unsupported"]
                 mixed = {**second, "claims": again_claims, "total": len(again_claims),
                          "grounded": len(again_claims) - len(unsupported), "unsupported": unsupported}
@@ -2716,7 +2734,7 @@ class WriteStageMixin:
                                        corrected=len(final), put_back=len(put_back), places=list(outcome.values()),
                                        after=after)
             self._log.info("[claim_check] %d passage(s) of the paper (sentences the study's results contradict) were "
-                           "corrected, %d put back as they were (the second reading still found them unsupported)",
+                           "corrected, %d put back as they were (the second reading did not find them supported)",
                            len(final), len(put_back))
             return out  # type: ignore[return-value]
         except BaseException as e:  # noqa: BLE001 -- nothing is changed unless every part could be made
@@ -4200,6 +4218,7 @@ class WriteStageMixin:
     def _render_in_scratch(self, config: Any, paper_path: Path, *, for_pages: bool = False) -> tuple[Path | None, str, dict[str, Any]]:
         """The draft rendered in ``.fi/page_check/`` with the quest's figures beside it: ``(pdf, why there is none, record)``.
         ``for_pages``: the browser renders it when LaTeX cannot, since only its pages are counted."""
+        from generation._html_pdf import PDF_TRIAL_LIMIT_S
         from generation.paper import PaperGenerator
 
         scratch = self.fi_dir / "page_check"
@@ -4210,6 +4229,7 @@ class WriteStageMixin:
         generator = PaperGenerator(config)
         if for_pages:
             return generator.compile_for_page_count(paper_path, scratch)
+        generator.limit_s = PDF_TRIAL_LIMIT_S
         pdf, skip = generator._compile_pdf(paper_path, scratch)
         return pdf, skip.summary if skip is not None else "", dict(generator.last_render or {})
 

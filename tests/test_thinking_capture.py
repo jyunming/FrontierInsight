@@ -639,3 +639,22 @@ def test_the_extension_cuts_the_thinking_so_an_lm_done_line_stays_small(tmp_path
     assert out["kept"][0] <= out["max"] and out["kept"][1] == 5_000_000  # only what can be sent is held; all counted
     assert out["streamed"][0] <= out["max"] and out["streamed"][1].endswith("more characters not sent]")
     assert out["unknownPart"] == ["unknown", "text"]  # an unnamed part is not taken for the answer unless asked
+
+
+def test_both_bridges_tell_fi_that_a_model_which_only_reasons_is_still_working(tmp_path: Path) -> None:
+    """FI ends a call that sends it nothing for ``cli_timeout_s``, and the extension sent nothing while a model reasoned."""
+    import shutil
+    import subprocess
+
+    src = Path(__file__).resolve().parent.parent / "vscode-frontier-insight" / "src"
+    for name in ("bridge.ts", "persistent-bridge.ts"):
+        text = (src / name).read_text(encoding="utf-8")
+        at = text.index("thinkingAll.add(thought);")
+        assert 'tellStillWorking()) this.send(' in text[at:at + 200] and 'delta: ""' in text[at:at + 220], name
+    js = _compile_lm_messages(tmp_path)
+    run = subprocess.run([shutil.which("node") or "node", "-e", (
+        f"const {{ ThinkingCollector }} = require({json.dumps(str(js))});"
+        "const c = new ThinkingCollector(), t = Date.now();"
+        "console.log(JSON.stringify([c.tellStillWorking(t + 5000), c.tellStillWorking(t + 11000), c.tellStillWorking(t + 12000), c.text]));")],
+        capture_output=True, text=True, timeout=60)
+    assert json.loads(run.stdout) == [False, True, False, ""], run.stderr

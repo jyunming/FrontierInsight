@@ -46,6 +46,7 @@ from generation._figure_captions import (
     numbers_off_figure_captions,
 )
 from generation._headings import strip_heading_numbers
+from generation._html_pdf import PDF_LIMIT_S, PDF_TRIAL_LIMIT_S
 from generation._keywords import extract_keywords
 from generation._pdf_engine import find_pdf_engine as _find_pdf_engine_impl
 from generation._unicode_fonts import find_fonts
@@ -1244,6 +1245,8 @@ class PaperGenerator:
         self._glyphs: list[dict] = []
         self._glyphs_not_set: list[str] = []
         self._code_font: str | None = None
+        # The longest one program that makes the PDF may take (``PDF_TRIAL_LIMIT_S`` for a render that is only a trial).
+        self.limit_s = PDF_LIMIT_S
 
     def generate(self, art: QuestArtifacts, out_dir: Path) -> dict[str, Path]:
         kinds = set(self.config.output.kinds)
@@ -1440,7 +1443,7 @@ class PaperGenerator:
             paper_md, out_dir / "paper.pdf",
             pandoc_path=pandoc_exe, browser=browser, log=_log,
             author_line=_author_line(self.config.output),
-            not_typeset=why,
+            not_typeset=why, timeout_s=self.limit_s,
         )
         if pdf is not None:
             self._note("html_fallback", typeset=False, rc=rc, reason=why)
@@ -1545,6 +1548,7 @@ class PaperGenerator:
         forced = PaperGenerator(self.config.model_copy(update={
             "output": self.config.output.model_copy(update={"html_pdf_fallback": True}),
         }))
+        forced.limit_s = PDF_TRIAL_LIMIT_S
         pdf, skip = forced._compile_pdf(paper_md, scratch)
         return pdf, skip.summary if skip is not None else "", dict(forced.last_render or {})
 
@@ -1615,7 +1619,7 @@ class PaperGenerator:
                     paper_md, out_dir / "paper.pdf",
                     pandoc_path=pandoc_exe, browser=browser,
                     css_path=theme_css_path("briefing"), log=_log,
-                    author_line=_author_line(self.config.output),
+                    author_line=_author_line(self.config.output), timeout_s=self.limit_s,
                 )
                 if pdf is not None:
                     self._note("html_briefing", typeset=True)
@@ -1941,11 +1945,9 @@ class PaperGenerator:
 
         # Covers a first compile, which downloads CTAN packages (~30 s, longer on a slow network), and a machine whose
         # cores are all busy; only a hung engine reaches it.
-        from generation._html_pdf import PDF_LIMIT_S
-
-        minutes = PDF_LIMIT_S // 60
+        minutes = self.limit_s // 60
         try:
-            r = self._run_pandoc(cmd, out_dir, PDF_LIMIT_S)
+            r = self._run_pandoc(cmd, out_dir, self.limit_s)
         except FileNotFoundError:
             msg = "pandoc invocation failed; paper.pdf skipped"
             _log.warning(msg)

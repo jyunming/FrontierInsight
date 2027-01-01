@@ -67,7 +67,7 @@ from .engine_base import (  # noqa: F401
     _auto_accepts, _best_report, _bounded_seen_after, _call_drawn, _call_extras, _call_group, _call_levels,
     _call_panels, _call_plots, _call_raw_texts, _caption_from_calls, _caption_safe, _caption_words, _changelog,
     _checked, _ci_bounds, _citation_counts, _citation_labels, _citations_unchecked, _cite_labels, _citing_sentences,
-    _claim_cell, _claim_choice, _claim_choice_problem, _claim_code_block, _claim_code_order, _claims_elsewhere,
+    _claim_cell, _claim_choice, _claim_choice_problem, _claim_code_block, _claim_code_order, _claims_elsewhere, _left_unjudged,
     _claim_faults_from_sources, _claim_fi_record_block, _claim_findings_parts, _claim_keys, _claim_method_block,
     _claim_result_units, _claim_results_block, _claim_source_block, _close_quest_logger, _code_delta,
     _code_findings, _code_layout, _code_names_replicate_seed, _code_project, _code_reach, _code_review,

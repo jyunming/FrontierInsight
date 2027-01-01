@@ -1821,6 +1821,25 @@ def _claims_elsewhere(earlier: list[Any], read: list[str], *papers: str) -> list
         else not any(_same_statement(str(c.get("claim") or ""), t) for t in read))]
 
 
+def _left_unjudged(earlier: list[Any], now: list[dict[str, Any]], kept: list[dict[str, Any]], *papers: str) -> list[dict[str, Any]]:
+    """After a reading of some passages alone (``now``: its claims, ``kept``: the ones carried from elsewhere): the claims
+    of the last check found unsupported that stand unchanged and that this reading did not judge. Leaving one out is not a
+    judgement of it, so it stays (:func:`_unsupported_still_in`), except one whose sentence has changed since: the sentence
+    as it is now has a verdict of its own, and this reading gave one on every other place of the claim (a table row is
+    judged with the sentence that explains it)."""
+    flat = [" ".join(p.split()) for p in papers]
+    judged = {p for c in now for p in _passages(c)}
+    said_now = {c.get("claim") for c in now}
+    out = []
+    for c in _unsupported_still_in(" ".join(flat), [c for c in earlier or [] if c not in kept], now):
+        stands = {p for p in _passages(c) if any(p in t for t in flat)}
+        changed = stands < _passages(c) and stands <= judged and (
+            not any(c["claim"] in t for t in flat) or any(c["claim"] in p for k in [*now, *kept] for p in _passages(k)))
+        if not changed and c["claim"] not in said_now:
+            out.append(c)
+    return out
+
+
 def _passage_stands(claim: dict[str, Any], *texts: str) -> bool:
     """Whether a passage the claim check stored for ``claim`` (``where``) is still in one of ``texts`` (the writer's text,
     spaces made single): the claim is found by that exact passage, never by its wording."""

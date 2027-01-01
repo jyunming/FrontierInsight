@@ -218,9 +218,11 @@ class ProviderConfig(BaseModel):
     # Default 300 s — longer than the typical 10-90 s per call but
     # bounded so a silent stall can't wedge the engine indefinitely.
     # A CLI that streams its answer (claude_cli) gets four times this for the
-    # whole call, as a streamed HTTP call does, and the VS Code bridge counts
-    # it from the last piece of the answer: the limit on silence is what
-    # catches a hang, and an answer still arriving is not cut off for its length.
+    # whole call, as a streamed HTTP call does, and the VS Code bridge takes it
+    # as the longest silence, with four times it for the whole call: the limit
+    # on silence is what catches a hang, and an answer still arriving is not
+    # cut off for its length. (With ``cli_inactivity_timeout_s`` off nothing
+    # measures the silence, and a CLI's whole call is held to this value.)
     # HTTP providers use their own httpx-level timeout (``timeout_s``
     # on :class:`LLMClient`) and ignore this field.
     cli_timeout_s: float = Field(default=300.0, gt=0)
@@ -265,6 +267,8 @@ class ProviderConfig(BaseModel):
             "design_review": 600.0,
             "code_review": 600.0,
             "citation_check": 600.0,
+            # Lists every claim of the paper with its verdict: about 42,000 characters for 185 claims.
+            "claim_check": 600.0,
             "analyze": 300.0,
             # Reads the whole simulation before it answers with one change.
             "improve": 300.0,
@@ -324,6 +328,9 @@ class ProviderConfig(BaseModel):
             "design_review": 900.0,
             "code_review": 900.0,
             "citation_check": 900.0,
+            # Lists every claim of the paper (see above). A CLI that gives no sign of life before its answer is whole
+            # (codex_cli, gemini_cli) is stopped at this time itself; 58 of 1,061 stored readings took 240 s or more.
+            "claim_check": 900.0,
             # web_plots writes a short matplotlib script — it should be
             # quick. A tight ceiling kills a stuck codex_cli call fast
             # instead of letting it dribble output past the default budget.

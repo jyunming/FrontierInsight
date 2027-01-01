@@ -2951,7 +2951,8 @@ async def _run_cli(
       preserves historical behaviour; per-node overrides in
       ``ProviderConfig.node_cli_timeout_s`` can raise this for
       reasoning-heavy nodes (``implement``, ``execute_reflect``), and a CLI
-      that streams is given :data:`_STREAM_TOTAL_FACTOR` times the step's limit.
+      that streams is given :data:`_STREAM_TOTAL_FACTOR` times the step's limit
+      (unless its limit on silence is turned off).
     * ``inactivity_timeout_s`` — soft watchdog reset on every stdout
       line or stream event. Default 180 s. This is what tells "model is
       thinking and emitting thinking_delta events" apart from "process
@@ -5519,9 +5520,10 @@ class LLMClient:
                 attempt_timeout = _timeout_for_attempt(
                     attempt.retry_state, effective_total_timeout,
                 )
-                if spec.output_via == "stream_json":
+                if spec.output_via == "stream_json" and self._cli_inactivity_timeout_s is not None:
                     # A CLI that streams shows when it hangs (the silence limit), so its whole-call limit is only the
-                    # one against a call that never ends: a claude call was killed at 300 s while still writing.
+                    # one against a call that never ends: a claude call was killed at 300 s while still writing. With the
+                    # silence limit turned off nothing else ends a hang, and the step's own limit stays the whole call's.
                     attempt_timeout = effective_total_timeout * _STREAM_TOTAL_FACTOR
                 elif attempt_timeout > effective_total_timeout:
                     _log.info(

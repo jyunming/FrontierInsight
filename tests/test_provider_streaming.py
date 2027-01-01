@@ -813,3 +813,26 @@ async def test_an_answer_still_arriving_is_not_killed_at_the_step_s_limit_and_a_
                        cli_timeout_s=2.0, cli_inactivity_timeout_s=1.0)
     with patch("core.provider._cli_retry_wait", lambda _state: 0), pytest.raises(_CliTransientError, match="silent for"):
         await client.chat([{"role": "user", "content": "hi"}], node="claim_check")
+
+
+@pytest.mark.asyncio
+async def test_with_the_silence_limit_off_a_hung_call_ends_at_the_step_s_own_limit(tmp_path: Path) -> None:
+    """``cli_inactivity_timeout_s: null`` leaves the total alone to end a hang, so it must not be four times as long."""
+    from unittest.mock import patch
+
+    from core.provider import LLMClient, ResolvedEndpoint
+
+    _, hung = _make_fake_streaming_binary(tmp_path, events=[], pre_delay_s=60.0)
+    client = LLMClient(ResolvedEndpoint(base_url="", model="m", api_key="x", transport="cli", cli_spec=hung),
+                       cli_timeout_s=1.0, cli_inactivity_timeout_s=None)
+    limits: list[float] = []
+    real = __import__("core.provider", fromlist=["_run_cli"])._run_cli
+
+    async def spy(*a, **kw):  # noqa: ANN002, ANN003
+        limits.append(kw["timeout_s"])
+        return await real(*a, **kw)
+
+    with patch("core.provider._run_cli", spy), patch("core.provider._cli_retry_wait", lambda _state: 0), \
+            pytest.raises(_CliTransientError, match="wall-clock"):
+        await client.chat([{"role": "user", "content": "hi"}], node="claim_check")
+    assert limits[0] == 1.0 and max(limits) < 4.0
