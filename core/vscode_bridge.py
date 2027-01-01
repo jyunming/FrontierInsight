@@ -115,9 +115,9 @@ class VSCodeBridgeClient:
         ``host``/``port`` preserves the per-chat-command TCP path the
         extension's per-spawn :class:`Bridge` still uses.
 
-        ``cli_timeout_s`` is the wall-clock budget for a single
-        :meth:`chat` call — if the extension never sends an ``lm_done``
-        (or ``lm_error``) within this window, :meth:`chat` raises
+        ``cli_timeout_s`` is the longest silence allowed in a single
+        :meth:`chat` call — if the extension sends no part of the answer
+        and no ``lm_done`` (or ``lm_error``) for this long, :meth:`chat` raises
         ``BridgeError("bridge stalled ...")`` so tenacity can retry.
         Without this, a silent stall in the TS-side ``model.sendRequest``
         stream hangs Python's ``await fut`` forever and the engine
@@ -272,11 +272,17 @@ class VSCodeBridgeClient:
             # but a TCP/IPC blip that drops the lm_error itself, or an
             # older .vsix without the timer, would still hang here
             # forever on ``await fut``. ``cli_timeout_s`` is the
-            # belt-and-braces ceiling. The "bridge stalled" phrasing is
+            # belt-and-braces limit on silence: an answer whose parts
+            # keep arriving is not cut off for its length. The "bridge stalled" phrasing is
             # load-bearing: ``_TRANSIENT_BRIDGE_MARKERS`` in
             # ``core/provider.py`` matches on it so tenacity retries.
             try:
-                content = await asyncio.wait_for(fut, timeout=self.cli_timeout_s)
+                while not fut.done():
+                    parts = len(self._chunks.get(req_id) or [])
+                    await asyncio.wait({fut}, timeout=self.cli_timeout_s)
+                    if not fut.done() and len(self._chunks.get(req_id) or []) == parts:
+                        raise asyncio.TimeoutError
+                content = fut.result()
                 # This request's own answer: set in this task's context, so calls made at the same time never read
                 # each other's model.
                 LAST_SERVED.set(self._served.pop(req_id, None))

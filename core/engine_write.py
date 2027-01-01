@@ -15,7 +15,7 @@ from .engine_base import (  # noqa: F401
     _CODE_REEXECUTES, _ModelAnswerProblem, _NO_SIM_WRITE_NOTE, _PAGE_LIMIT_HIT, _PAPER_PROMPT_CHARS, _REFINE_POINT_RE,
     _REFINE_WHY_RE, _SKILLS_IN_CODE, _SKILL_MOUNTS_FILE, _SOURCE_LIST_HEADING_RE, _SURVEY_WRITE_NOTE, _TEXT_ONLY_HITS,
     _TRIM_ROUNDS, _UNANSWERED_NOTE_HIT, _accepted, _analysis_frame, _apply_title_only_rule, _attempts, _audit_log,
-    _audit_open, _best_report, _cite_labels, _citing_sentences, _claim_choice, _claim_choice_problem, _claim_code_block,
+    _audit_open, _best_report, _cite_labels, _citing_sentences, _claim_choice, _claim_choice_problem, _claim_code_block, _claims_elsewhere,
     _claim_faults_from_sources, _claim_keys, _claim_method_block, _claim_results_block, _claim_source_block,
     _code_project, _code_review, _cs, _disclosure, _discover_skill_names, _equation_tests, _experiment_deps,
     _extension_values, _figure_caption_text, _figure_claims, _figure_facts, _figure_label_findings, _figure_layout_notes, _figure_list_for_prompt, _figure_plan, _figures_drawn,
@@ -33,7 +33,7 @@ from .engine_base import (  # noqa: F401
     _raise_if_required_skills_unusable, _read_figure_records, _read_json_or_none_path, _receipts, _record_claims, _refine,
     _refine_count, _refine_round, _reorder_literature, _replicate_result_intervals, _rerun_from,
     _resolve_selected_skills, _results_by_setting, _retractions, _review_items, _review_sends_the_experiment_back,
-    _run_facts, _same_statement, _second_impl, _skeleton, _skill_mount_plan, _source_text, _split_figure_readings,
+    _passages, _run_facts, _same_finding, _same_statement, _second_impl, _skeleton, _skill_mount_plan, _source_text, _split_figure_readings,
     _split_run, _stop_power, _strip_outer_fence, _supplied_caps, _take_out_unpointed, _take_refine_points, _take_refine_why,
     _topic_req, _trial_table, _trim_further_reading, _unsupported_still_in,
     _web_labels_cited, _words_to_cut, asyncio, build_further_reading, build_references, goal_coverage, json, os,
@@ -965,6 +965,8 @@ class WriteStageMixin:
         say the outcome in plain words. A failure is a warning only: it never changes the result or stops the quest."""
         if self.config.execution.sandbox != "venv" or self.config.execution.background_jobs:
             return
+        if not any(p.name != ".git" for p in (self.quest_root / "code").glob("*")):
+            return  # a study with no code of its own (a literature review): there is nothing to try
         try:
             # Every file a person gets (FI's run.py and study.json too): the time this check keeps is read only for that code
             # (code_project.delivered_seconds), so a change to any of them is checked again.
@@ -1753,13 +1755,18 @@ class WriteStageMixin:
                               "; ".join(patched.left_out))
         return patched.text
 
-    async def _node_claim_check(self, state: QuestState) -> QuestState:
+    async def _node_claim_check(self, state: QuestState, only: list[str] | None = None) -> QuestState:
         """Ground each substantive claim in the written paper to evidence — the
         quest's own experiment results, a cited reference, or flag it
         ``unsupported``. Writes a ``paper/claims.json`` + ``paper/CLAIMS.md``
         ledger and stashes the result in state so the reviewer must-flags any
         unsupported claims (forcing a bounded revise). No-op passthrough when
-        ``engine.claim_grounding`` is off."""
+        ``engine.claim_grounding`` is off.
+
+        ``only``: the passages (in the writer's placeholder form) FI has just corrected, and the others of the same claims.
+        They alone are judged, and every
+        other claim keeps the verdict of the last check (``state["claim_grounding"]``): a whole reading lists every sentence
+        of the paper again, several minutes of writing. The claims of those passages come back as ``read_now`` too."""
         if not self.config.engine.claim_grounding:
             return {}
         # This quest's own paper, also when the folder was copied or moved after the paper was written.
@@ -1869,6 +1876,14 @@ class WriteStageMixin:
             references=refs_block,
             paper=_paper_for_prompt(marked_paper, "claim_check"),
         )
+        ids: set[str] = set()
+        if only is not None:
+            wanted = [" ".join(t.split()) for t in only]
+            ids = {k for k, p in id_table.items() if (t := " ".join(_paper_facts.to_placeholders(p.passage).split()))
+                   and any(t in w or w in t for w in wanted)}
+            self._log.info("[claim_check] reading again only %d passage(s) of the paper: the corrected ones and what goes with them", len(only))
+            prompt = self._prompts["claim_check_changed"].substitute(
+                ids=", ".join(f"<<{k}>>" for k in id_table if k in ids)) + prompt
         # claim_check runs AFTER the paper is already written, so a provider
         # failure here (a bridge stall, a server out of capacity once its
         # retries are spent) must NOT abort the quest and forfeit the paper and
@@ -1980,6 +1995,8 @@ class WriteStageMixin:
                 "where": _places_as_placeholders(places),
                 **({"looked_up": True} if looked_up else {}),
             })
+        if only is not None:  # a claim about another passage was not asked for: that passage has its verdict
+            claims = [c for c in claims if not c["where"] or any(w.get("id") in ids for w in c["where"])]
         # The rules below add claims of their own; an empty answer from the check is judged before them.
         model_found_none = not claims
         # A source with nothing but its title cannot back what a sentence says
@@ -1997,8 +2014,12 @@ class WriteStageMixin:
         # passage the check stored for it) stays unsupported when
         # this check does not list it: leaving a sentence out is not a judgement of it (a reply that judges it again decides).
         fresh = len(claims)
-        kept = _unsupported_still_in(paper_text, (state.get("claim_grounding") or {}).get("claims") or [], claims)
-        if kept:
+        earlier = (state.get("claim_grounding") or {}).get("claims") or []
+        if only is not None:
+            said_now = {c["claim"] for c in claims}
+            claims.extend(c for c in _claims_elsewhere(earlier, only, paper_text, _paper_facts.to_placeholders(paper_raw))
+                          if c.get("claim") not in said_now)
+        elif kept := _unsupported_still_in(paper_text, earlier, claims):
             claims.extend(kept)
             self._log.info("[claim_check] %d sentence(s) an earlier check found unsupported are still in the paper unchanged "
                            "and this check did not judge them again: they stay unsupported", len(kept))
@@ -2008,12 +2029,16 @@ class WriteStageMixin:
         topic_of_typed = str(self.config.topic or "")
         # A number the check itself found in no result (its fault ``number``) is not looked up in the sources below: one that
         # holds the same number would back a value this study did not produce.
-        doubted = [i for i, c in enumerate(claims) if c.get("fault") in ("wording", None)]
+        doubted = [i for i, c in enumerate(claims) if c.get("fault") in ("wording", None) and (only is None or i < fresh)]
         claims = _claim_faults_from_sources(
             claims, sources,
             lambda passage: bool(_paper_facts.untraced_typed(passage, plan_of_typed, topic_of_typed, self.quest_root)))
         # A claim resting on a retracted or title-only source is now ``no_source`` and is not asked again.
-        claims = _listed_once(await self._read_doubted_again(claims, doubted, paper_raw, sources), fresh)
+        claims = await self._read_doubted_again(claims, doubted, paper_raw, sources)
+        read_now = claims[:fresh]
+        # (with ``only``, the claims kept from the last check were listed once by it: they are held to the new ones alone)
+        claims = _listed_once(claims, fresh) if only is None else \
+            [*read_now, *(c for c in claims[fresh:] if not any(_same_finding(c, n) for n in read_now))]
         n_unread = sum(1 for c in claims if c.get("fault") == "unread")
         if n_unread:
             self._log.warning("[claim_check] %d claim(s) whose verdict could not be read after asking once count as "
@@ -2024,7 +2049,7 @@ class WriteStageMixin:
         # paper genuinely making no substantive claims. Thresholded on the
         # BODY text actually sent (not the raw file), so a short abstract-only
         # draft isn't flagged for having little to check.
-        suspicious_empty = parsed_ok and model_found_none and len(paper_text) > 2000
+        suspicious_empty = parsed_ok and model_found_none and (len(paper_text) > 2000 or only is not None)
         failed = ""
         if not parsed_ok:
             failed = f"the grounding reply did not name a claims list: {str(parsed)[:200]!r}"
@@ -2032,7 +2057,7 @@ class WriteStageMixin:
             failed = f"0 claims were extracted from a {len(paper_text)}-character paper body"
         grounding = {
             "claims": claims,
-            "summary": str(parsed.get("summary") or "").strip(),
+            "summary": str((parsed if only is None else state.get("claim_grounding") or {}).get("summary") or "").strip(),
             "total": len(claims),
             "grounded": len(claims) - len(unsupported),
             "unsupported": unsupported,
@@ -2059,7 +2084,8 @@ class WriteStageMixin:
                                       inputs={"paper": checked_bytes})
         else:
             self._clear_check_stop("claim_check")
-        return {"claim_grounding": grounding, "claim_check_failed": failed}
+        out: dict[str, Any] = {"claim_grounding": grounding, "claim_check_failed": failed}
+        return out if only is None else {**out, "read_now": read_now}  # type: ignore[return-value]
 
     async def _read_doubted_again(self, claims: list[dict[str, Any]], doubted: list[int], paper: str,
                                   sources: dict[str, tuple[dict[str, Any], str]]) -> list[dict[str, Any]]:
@@ -2618,27 +2644,44 @@ class WriteStageMixin:
             _receipts.carry_over(self.quest_root, "citation_check", "paper", raw, corrected_bytes,
                                  "FI corrected sentences its claim check found contradicted by the results and added no "
                                  "citation")
-            # The one more reading of the changed paper: the same claim check, its failure stopping nothing.
+            # The one more reading of the changed paper: the same claim check, its failure stopping nothing. In the first
+            # round it reads the whole paper, and what it finds besides is corrected in the second; nothing follows the
+            # second, so there only the corrected passages are read. They are also read alone when the whole reading gave
+            # no answer: a correction is never thrown away, nor let in, because that long answer did not come.
+            texts = [changed[i] for i in sorted(kept)]
+            # with every other place of the same claims (a table row the correction speaks of): they are judged with it
+            held = " ".join(corrected.text.split())
+            texts += sorted({p for i in kept for n in by_id[i].claims for p in _passages(claims[n]) if p in held}
+                            - {" ".join(t.split()) for t in texts})
+            again: dict[str, Any] = {}
             self._check_stop_off = True
             try:
-                again = await self._node_claim_check({**state, "claim_grounding": grounding})  # type: ignore[arg-type]
+                for only in ([None, texts] if after is None else [texts]):
+                    again = await self._node_claim_check({**state, "claim_grounding": grounding}, only)  # type: ignore[arg-type]
+                    if not again.get("claim_check_failed") and (again.get("claim_grounding") or {}).get("status") == "ok":
+                        break
             finally:
                 self._check_stop_off = False
             second = again.get("claim_grounding") or {}
             if again.get("claim_check_failed") or second.get("status") != "ok":
                 raise RuntimeError("the second reading of the changed paper could not judge: "
                                    f"{again.get('claim_check_failed') or 'no answer'}")
+            read_now = again.get("read_now")  # None: the whole paper was read
             for i in kept:  # the second reading's verdict on each corrected passage, whatever is done with it
-                outcome[i]["second_reading"] = _refuted.flagged_in(second.get("claims") or [], changed[i], _same_statement)
+                outcome[i]["second_reading"] = _refuted.flagged_in(second.get("claims") or [], changed[i], _same_statement) \
+                    or ("not read" if read_now is not None and not any(
+                        _refuted.about(c, changed[i], _same_statement) for c in read_now) else "")
             flagged = {i for i in kept if outcome[i]["second_reading"]}
             put_back = _refuted.spread([*places, *near], flagged, kept) & kept
             final = kept - put_back
             for i in kept:
-                outcome[i]["outcome"] = ("put back as it was (the second reading still found it unsupported)"
-                                         if i in put_back else "corrected")
+                unread = outcome[i]["second_reading"] == "not read"
+                outcome[i]["outcome"] = "corrected" if i not in put_back else \
+                    f"put back as it was (the second reading {'gave no verdict on it' if unread else 'still found it unsupported'})"
                 if i in put_back and not by_id[i].beside:
                     outcome[i]["why"] = _refuted.why_flagged(second.get("claims") or [], changed[i], _same_statement) \
-                        or "another passage of the same statement could not stand"
+                        or ("the second reading gave no verdict on it" if unread
+                            else "another passage of the same statement could not stand")
             out: dict[str, Any] = {"claim_grounding": second, "claim_check_failed": ""}
             final_text = corrected_text
             if put_back and not final:

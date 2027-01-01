@@ -1542,3 +1542,32 @@ def test_a_hyphen_at_a_line_end_is_read_each_way_it_can_be_printed() -> None:
     for quote in ("The tank held 1020 litres over the whole", "open with an in phase motion of both outlets",
                   "open with an out-of-phase motion of both outlets", "two-sided tests agree on the trans-itions"):
         assert not _quote_in_source(quote, source), quote
+
+
+def test_only_the_corrected_passages_are_judged_and_every_other_claim_keeps_its_verdict(tmp_path: Path) -> None:
+    """A reading of the whole paper lists every sentence again (42,000 characters, five minutes) to judge three of them."""
+    kept, old, new = "The pump runs at 3 bar.", "The filter never clogs.", "The filter did not clog in the ten runs."
+    eng = _engine(tmp_path)
+    prompts: list[str] = []
+
+    async def chat(prompt: str, *, node: str = "", **_kw) -> str:  # noqa: ANN003
+        prompts.append(prompt)
+        return json.dumps({"summary": "the one passage", "claims": [
+            {"claim": "The filter did not clog in ten runs", "basis": "experiment", "fault": None, "evidence": "clogged: 0", "where": ["1.2"]},
+            {"claim": "The pump runs at 3 bar", "basis": "unsupported", "fault": "wording", "evidence": "not asked", "where": ["1.1"]}]})
+
+    eng._chat = chat  # type: ignore[assignment,method-assign]
+
+    def earlier(claim: str, passage: str, basis: str) -> dict:
+        return {"claim": claim, "basis": basis, "fault": "wording" if basis == "unsupported" else None, "about": None,
+                "evidence": "", "where": [{"id": "1.1", "section": "Results", "passage": passage}]}
+
+    state = {"topic": "pumps", "paper_md": _paper(tmp_path, f"# Paper\n\n## Results\n\n{kept} {new}\n"), "result_json": {"clogged": 0},
+             "claim_grounding": {"summary": "the whole paper", "claims": [
+                 earlier("The pump pressure is 3 bar", kept, "experiment"), earlier("The filter never clogs", old, "unsupported")]}}
+    out = asyncio.run(eng._node_claim_check(state, [new]))  # type: ignore[arg-type]
+    g = out["claim_grounding"]
+    assert "judge only these passages of the paper: <<1.2>>." in prompts[0].splitlines()[0]
+    assert [c["claim"] for c in g["claims"]] == ["The filter did not clog in ten runs", "The pump pressure is 3 bar"]
+    assert g["unsupported"] == [] and g["summary"] == "the whole paper"
+    assert [c["claim"] for c in out["read_now"]] == ["The filter did not clog in ten runs"]

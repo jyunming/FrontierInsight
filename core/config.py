@@ -217,13 +217,17 @@ class ProviderConfig(BaseModel):
     #
     # Default 300 s — longer than the typical 10-90 s per call but
     # bounded so a silent stall can't wedge the engine indefinitely.
+    # A CLI that streams its answer (claude_cli) gets four times this for the
+    # whole call, as a streamed HTTP call does, and the VS Code bridge counts
+    # it from the last piece of the answer: the limit on silence is what
+    # catches a hang, and an answer still arriving is not cut off for its length.
     # HTTP providers use their own httpx-level timeout (``timeout_s``
     # on :class:`LLMClient`) and ignore this field.
     cli_timeout_s: float = Field(default=300.0, gt=0)
     # Soft inactivity watchdog for the streaming reader. Resets on
     # every stdout line (or stream-json event); the child is killed if
     # this many seconds pass with no output even when the overall
-    # ``cli_timeout_s`` budget hasn't expired. Distinguishes "model is
+    # budget hasn't expired. Distinguishes "model is
     # thinking — events flowing, no answer text yet" (events keep
     # ticking) from "process is hung" (no events at all). Set to None
     # to disable and rely only on the total ceiling. Default 180 s is

@@ -791,3 +791,25 @@ def test_a_page_in_front_of_the_service_does_not_excuse_another_account_error() 
 
     err = _cli_failure(f"claude exited rc=1 (stream error: {GATEWAY_PAGE}): ", "billing_error", GATEWAY_PAGE)
     assert isinstance(err, ProviderLimitError)
+
+
+@pytest.mark.asyncio
+async def test_an_answer_still_arriving_is_not_killed_at_the_step_s_limit_and_a_silent_call_is(tmp_path: Path) -> None:
+    """A claude call that had written 41,660 characters was killed at the step's 300 s, while the same step read by an HTTP
+    model has four times its limit as long as the answer keeps coming. What catches a hang is the limit on silence."""
+    from unittest.mock import patch
+
+    from core.provider import LLMClient, ResolvedEndpoint
+
+    events = [{"type": "stream_event", "event": {"type": "content_block_delta", "delta": {"type": "text_delta", "text": "a"}}}
+              for _ in range(10)]
+    _, spec = _make_fake_streaming_binary(tmp_path, events=events, inter_delay_s=0.5)
+    client = LLMClient(ResolvedEndpoint(base_url="", model="m", api_key="x", transport="cli", cli_spec=spec),
+                       cli_timeout_s=2.0, cli_inactivity_timeout_s=3.0)
+    assert await client.chat([{"role": "user", "content": "hi"}], node="claim_check") == "a" * 10
+    (tmp_path / "silent").mkdir()
+    _, hung = _make_fake_streaming_binary(tmp_path / "silent", events=events, pre_delay_s=60.0)
+    client = LLMClient(ResolvedEndpoint(base_url="", model="m", api_key="x", transport="cli", cli_spec=hung),
+                       cli_timeout_s=2.0, cli_inactivity_timeout_s=1.0)
+    with patch("core.provider._cli_retry_wait", lambda _state: 0), pytest.raises(_CliTransientError, match="silent for"):
+        await client.chat([{"role": "user", "content": "hi"}], node="claim_check")

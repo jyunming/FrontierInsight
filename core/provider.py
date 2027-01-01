@@ -1289,9 +1289,9 @@ def _ollama_as_openai(data: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-#: A streamed call's whole-call budget as a multiple of the step's HTTP timeout (which stays the limit on silence between
-#: two chunks): a model that keeps streaming its thinking can finish a long step, a call that goes on for ever is still
-#: ended.
+#: A streamed call's whole-call budget as a multiple of the step's own limit (HTTP and the CLIs that stream alike). What
+#: catches a hung call is the limit on silence between two pieces; this one only ends a call that goes on for ever, so a
+#: long answer that is still arriving is never thrown away for its length.
 _STREAM_TOTAL_FACTOR = 4
 
 
@@ -2950,7 +2950,8 @@ async def _run_cli(
     * ``timeout_s`` — hard ceiling on TOTAL wall-clock. Default 300 s
       preserves historical behaviour; per-node overrides in
       ``ProviderConfig.node_cli_timeout_s`` can raise this for
-      reasoning-heavy nodes (``implement``, ``execute_reflect``).
+      reasoning-heavy nodes (``implement``, ``execute_reflect``), and a CLI
+      that streams is given :data:`_STREAM_TOTAL_FACTOR` times the step's limit.
     * ``inactivity_timeout_s`` — soft watchdog reset on every stdout
       line or stream event. Default 180 s. This is what tells "model is
       thinking and emitting thinking_delta events" apart from "process
@@ -5518,7 +5519,11 @@ class LLMClient:
                 attempt_timeout = _timeout_for_attempt(
                     attempt.retry_state, effective_total_timeout,
                 )
-                if attempt_timeout > effective_total_timeout:
+                if spec.output_via == "stream_json":
+                    # A CLI that streams shows when it hangs (the silence limit), so its whole-call limit is only the
+                    # one against a call that never ends: a claude call was killed at 300 s while still writing.
+                    attempt_timeout = effective_total_timeout * _STREAM_TOTAL_FACTOR
+                elif attempt_timeout > effective_total_timeout:
                     _log.info(
                         "[%s] previous attempt was killed at %gs; attempt %d "
                         "gets %gs",

@@ -931,3 +931,29 @@ async def test_the_vendor_reaches_the_engine_s_record_of_the_call(tmp_path) -> N
     await Engine._chat(eng, "prompt", node="review_panel.statistician")
     record = eng._chat_provenance("review_panel.statistician")
     assert record["vendor"] == "copilot" and record["provider"] == "vscode_extension" and record["model"] == "gpt-4.1"
+
+
+@pytest.mark.asyncio
+async def test_an_answer_whose_parts_keep_arriving_is_not_cut_off_for_its_length() -> None:
+    """The limit counts from the last part of the answer: a long answer used to be dropped while it was being written."""
+    server = _MockBridgeServer()
+
+    def handler(msg: dict[str, Any], w) -> list[dict[str, Any]]:
+        async def write() -> None:
+            for _ in range(6):
+                await asyncio.sleep(0.4)
+                w.write((json.dumps({"type": "lm_chunk", "id": msg["id"], "delta": "a"}) + "\n").encode())
+            w.write((json.dumps({"type": "lm_done", "id": msg["id"]}) + "\n").encode())
+            await w.drain()
+
+        tasks.append(asyncio.ensure_future(write()))
+        return []
+
+    tasks: list[Any] = []
+    port = await server.start(handler)
+    client = VSCodeBridgeClient(port=port, cli_timeout_s=1.0)
+    try:
+        assert await client.chat([{"role": "user", "content": "x"}]) == "a" * 6
+    finally:
+        await client.aclose()
+        await server.stop()

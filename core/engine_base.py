@@ -945,6 +945,7 @@ def _load_prompts() -> dict[str, string.Template]:
         "cross_check",
         "cross_check_verify",   # CoVe-style second-pass verification
         "claim_check",          # ground each paper claim to evidence
+        "claim_check_changed",  # ... of the passages FI has just corrected alone
         "citation_check",       # a different model reads every citation against its source's retrieved text
         "citation_check_record",  # ... and, when it reads a work FI has not read, the rule of what a library record supports
         "citation_check_note",  # ... and, asked once more for a passage it gave too briefly, the rule that explains the note
@@ -1807,6 +1808,17 @@ def _unsupported_still_in(paper_text: str, earlier: list[Any], claims: list[dict
                     "evidence": f"{str(c.get('evidence') or '').strip()} (an earlier check found it unsupported; the "
                                 "sentence is unchanged and this check did not judge it again)".strip()})
     return out
+
+
+def _claims_elsewhere(earlier: list[Any], read: list[str], *papers: str) -> list[dict[str, Any]]:
+    """The claims of the last check that are not about a passage read again now (``read``): each keeps its verdict. One the
+    check placed is elsewhere when a passage of it still stands in the paper (``papers``: as it is printed and in the
+    writer's placeholder form) and none of them is read again; one it did not place, when no passage read says the same."""
+    flat = [" ".join(p.split()) for p in papers]
+    now = {" ".join(t.split()) for t in read}
+    return [c for c in earlier or [] if isinstance(c, dict) and (
+        _passage_stands(c, *flat) and not _passages(c) & now if _passages(c)
+        else not any(_same_statement(str(c.get("claim") or ""), t) for t in read))]
 
 
 def _passage_stands(claim: dict[str, Any], *texts: str) -> bool:
