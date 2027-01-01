@@ -55,6 +55,7 @@ from . import extremes as _extremes
 from . import in_run as _in_run
 from . import mc_error as _mc
 from . import metric_spec as _metric_spec
+from . import named_settings as _named_settings
 from . import step_writes as _step_writes
 from . import optimise_search as _search
 from . import oracle_check as _oracle
@@ -4757,13 +4758,24 @@ def _value_key(v: Any) -> str | None:
     return f"{float(v):.12g}"
 
 
+class _Whole(Counter):
+    """Counts that are complete when they are made and refuse a change, so that what was read from them once
+    (:func:`_prepared`) stays true: a check reads tens of thousands of lists against a record of a million values, and
+    comparing the record with itself for every list was all of its time."""
+
+    def _refuse(self, *_args: Any, **_kwargs: Any) -> Any:
+        raise TypeError("a pooled record of the trials is not changed: add up a Counter of your own")
+
+    __setitem__ = __delitem__ = pop = popitem = clear = setdefault = __ior__ = __iadd__ = __isub__ = __iand__ = _refuse
+
+
 def pooled(per_cell: dict[str, dict[str, Counter]]) -> dict[str, Counter]:
     """The per-setting values of :func:`recorded_values_by_cell`, added together per name."""
     out: dict[str, Counter] = {}
     for by_name in per_cell.values():
         for name, counts in by_name.items():
             out.setdefault(name, Counter()).update(counts)
-    return out
+    return {name: _Whole(counts) for name, counts in out.items()}
 
 
 def _trial_id(row: dict[str, Any]) -> int | None:
@@ -4849,11 +4861,12 @@ def given_rows_problems(protocol: dict[str, Any] | None, rows_by_cell: dict[str,
                 "by trial without it, so the trials are run again"
             ]
         return [], []
-    keyed: dict[frozenset, str] = {}
+    keyed = _named_settings.BySetting()  # the key FI's record gives each setting
     for key in rows_by_cell:
         canon, _why = _rm._canonicalize_cell(key, grid)
         if canon is not None:
             keyed[canon] = key
+    settings = _rm._settings_of(grid)
     all_cells = sorted(rows_by_cell)
     sizes = _count_axes(grid)
     analysis: list[str] = []
@@ -4916,7 +4929,7 @@ def given_rows_problems(protocol: dict[str, Any] | None, rows_by_cell: dict[str,
         first_at = ""
         for under, mapping in _rm._mappings_with(result_json, f"{metric}_values"):
             where = f"`{under}`" if under is not None else "the top level"
-            cells, why = _rm._stratum_cells(under, grid) if under is not None else (None, None)
+            cells, why = _rm._stratum_cells(under, grid, settings) if under is not None else (None, None)
             if why:
                 continue  # shaped like a stratum the grid does not have: the manifest check reports it
             if not cells and any(axis in mapping for axis in grid):  # a record that names its setting as fields
@@ -4927,7 +4940,7 @@ def given_rows_problems(protocol: dict[str, Any] | None, rows_by_cell: dict[str,
                 )
                 continue
             # A key that is no setting at all (`summary`, `results`, a list of records) holds the whole run's mean.
-            own = [keyed[c] for c in cells if c in keyed] if cells else all_cells
+            own = cells.among(keyed) if cells else all_cells
             subset = [r for key in own for r in rows_by_cell.get(key, []) if membership(r, given) == 1]
             reported = _rm._values_of(mapping, metric)
             if not subset and not reported:
@@ -5192,9 +5205,19 @@ _VALUE_REL_TOL = 1e-6
 def _missing_exact(values: list[Any], counts: Counter) -> int:
     """How many of ``values`` are not among ``counts`` (each counted value used once): equal within a relative
     :data:`_VALUE_REL_TOL` (the noise of storing a number in fewer bits), never within a rounding the script chose."""
+    return _missing_in(values, _sorted_values(counts))
+
+
+def _sorted_values(counts: Counter) -> list[float]:
+    """Every counted value as often as it was counted, in order."""
+    return sorted(float(k) for k, n in counts.items() for _ in range(max(int(n), 0)))
+
+
+def _missing_in(values: list[Any], pool: list[float]) -> int:
+    """:func:`_missing_exact` against the :func:`_sorted_values` of the counts, which it leaves as they are."""
     import bisect
 
-    pool = sorted(float(k) for k, n in counts.items() for _ in range(max(int(n), 0)))
+    used: set[int] = set()
     missing = 0
     for x in values:
         if isinstance(x, bool) or not isinstance(x, (int, float)) or not math.isfinite(float(x)):
@@ -5202,8 +5225,10 @@ def _missing_exact(values: list[Any], counts: Counter) -> int:
         v = float(x)
         tol = max(abs(v) * _VALUE_REL_TOL, 1e-12)
         i = bisect.bisect_left(pool, v - tol)
+        while i in used:
+            i += 1
         if i < len(pool) and pool[i] <= v + tol:
-            pool.pop(i)
+            used.add(i)
         else:
             missing += 1
     return missing
@@ -5257,11 +5282,13 @@ def given_values_not_run(protocol: dict[str, Any] | None, per_cell: dict[str, di
              if isinstance(m, dict) and m.get("kind") == "mean" and m.get("given") and m.get("id")]
     names = sorted({n for by_name in per_cell.values() for n in by_name})
     all_cells = sorted(per_cell)
-    keyed: dict[frozenset, str] = {}
+    keyed = _named_settings.BySetting()  # the key FI's record gives each setting
     for key in per_cell:
         canon, _why = _rm._canonicalize_cell(key, grid)
         if canon is not None:
             keyed[canon] = key
+    settings = _rm._settings_of(grid)
+    in_all: dict[str, list[list[float]]] = {}
     out: list[str] = []
 
     def check(metric: str, where: str, values: list[Any], cells: list[str]) -> None:
@@ -5269,7 +5296,13 @@ def given_values_not_run(protocol: dict[str, Any] | None, per_cell: dict[str, di
         if not numbers:
             return
         for name in names:
-            if any(not _missing_exact(numbers, form) for form in _derived_counts(per_cell, cells, name, grid)):
+            if cells is all_cells:  # read once: every list that names no setting is held to all of them
+                if name not in in_all:
+                    in_all[name] = [_sorted_values(form) for form in _derived_counts(per_cell, all_cells, name, grid)]
+                forms = in_all[name]
+            else:
+                forms = [_sorted_values(form) for form in _derived_counts(per_cell, cells, name, grid)]
+            if any(not _missing_in(numbers, pool) for pool in forms):
                 return
         out.append(_rm.fabricated(
             f"the analysis reports `{where}` for `{metric}`, a mean over a subset of the trials, with values FI's trials "
@@ -5307,10 +5340,10 @@ def given_values_not_run(protocol: dict[str, Any] | None, per_cell: dict[str, di
         covered: set[str] = set()
         unverifiable = False
         for under, _mapping in _rm._mappings_with(result_json, f"{metric}_values"):
-            cells, _why = _rm._stratum_cells(under, grid) if under is not None else (None, None)
+            cells, _why = _rm._stratum_cells(under, grid, settings) if under is not None else (None, None)
             if cells is None:
                 continue
-            own = [keyed[c] for c in cells if c in keyed]
+            own = cells.among(keyed)
             covered.update(own)
             if members(given, own) is None:
                 unverifiable = True
@@ -5328,8 +5361,8 @@ def given_values_not_run(protocol: dict[str, Any] | None, per_cell: dict[str, di
                 for k, v in node.items():
                     here = f"{path}.{k}" if path else str(k)
                     if k == f"{metric}_values" and isinstance(v, list):
-                        cells, _why = _rm._stratum_cells(under, grid) if under is not None else (None, None)
-                        own = [keyed[c] for c in (cells or []) if c in keyed] if cells else all_cells
+                        cells, _why = _rm._stratum_cells(under, grid, settings) if under is not None else (None, None)
+                        own = cells.among(keyed) if cells else all_cells
                         check(metric, here, v, own or all_cells)
                         given = given_of.get(metric, "")
                         count = node.get(f"{given}_count")
@@ -5392,15 +5425,14 @@ def _not_among(values: list[Any], recorded: Counter) -> list[float]:
     import bisect
 
     base, floats, keys = _prepared(recorded)
-    left = dict(base)
+    used: dict[str, int] = {}  # how often each recorded value was matched: the record itself is not copied for every list
     pending: list[Any] = []
     for x in values:
         key = _value_key(x)
         if key is None:
             continue
-        n = left.get(key, 0)
-        if n > 0:
-            left[key] = n - 1
+        if base.get(key, 0) > used.get(key, 0):
+            used[key] = used.get(key, 0) + 1
         else:
             pending.append(x)
     if not pending:
@@ -5419,7 +5451,7 @@ def _not_among(values: list[Any], recorded: Counter) -> list[float]:
             j = start
             while 0 <= j < len(floats):
                 near = _near(floats[j], value, half)
-                if left[keys[j]] > 0:
+                if base[keys[j]] > used.get(keys[j], 0):
                     if near and (best is None or abs(floats[j] - value) < best[0]):
                         best = (abs(floats[j] - value), j)
                     break
@@ -5427,7 +5459,7 @@ def _not_among(values: list[Any], recorded: Counter) -> list[float]:
                     break
                 j += step
         if best is not None:
-            left[keys[best[1]]] -= 1  # the nearest value left: the same choice as a search of every value
+            used[keys[best[1]]] = used.get(keys[best[1]], 0) + 1  # the nearest value left: the same choice as a search of every value
         else:
             extra.append(value)
     return extra
@@ -5438,7 +5470,7 @@ def _prepared(recorded: Counter) -> tuple[dict[str, int], list[float], list[str]
     keys. Kept on the Counter while it is unchanged: one check matches many lists against the same record (each list
     against each recorded name), and reading a record of 25,000 values again for every list was nearly all of its time."""
     kept = getattr(recorded, "_fi_prepared", None)
-    if kept is not None and dict.__eq__(kept[0], recorded):
+    if kept is not None and (isinstance(recorded, _Whole) or dict.__eq__(kept[0], recorded)):
         return kept[1]
     base: dict[str, int] = {}
     for k, n in recorded.items():
@@ -5448,7 +5480,7 @@ def _prepared(recorded: Counter) -> tuple[dict[str, int], list[float], list[str]
     finite = sorted((f, key) for key in base if base[key] > 0 and math.isfinite(f := _as_float(key)))
     prepared = (base, [f for f, _key in finite], [key for _f, key in finite])
     try:
-        recorded._fi_prepared = (dict(recorded), prepared)  # type: ignore[attr-defined]
+        recorded._fi_prepared = (None if isinstance(recorded, _Whole) else dict(recorded), prepared)  # type: ignore[attr-defined]
     except AttributeError:  # a plain dict, not a Counter: read each time
         pass
     return prepared
@@ -5467,11 +5499,10 @@ def drawn_from(values: list[Any], recorded: Counter) -> bool:
     as the trials (``core.run_manifest._attribute``)."""
     import bisect
 
-    keys = {k if isinstance(k, str) else _value_key(k) for k, n in recorded.items() if n > 0} - {None}
-    pool = sorted({v for v in map(_as_float, keys) if math.isfinite(v)})
+    base, pool, _keys = _prepared(recorded)
     for x in values:
         key = _value_key(x)
-        if key is None or key in keys:
+        if key is None or base.get(key, 0) > 0:
             continue
         value = float(x)
         if not math.isfinite(value):

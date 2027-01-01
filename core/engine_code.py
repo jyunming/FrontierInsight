@@ -1250,14 +1250,15 @@ class CodeStageMixin:
                 self.quest_root, {**_optimise_search.study_grid(counted),
                                   **(counted.get("in_each_run") if isinstance(counted.get("in_each_run"), dict) else {})},
                 [str(m.get("id")) for m in counted.get("metrics") or [] if isinstance(m, dict) and m.get("id")])
+            read_once: dict[Any, Any] = {}  # the result of this run, read once for the checks below (core/run_manifest.py)
             found = (row_problems + altered + ([random_run_cell] if random_run_cell else [])
                      + ([] if grid_cut else _run_manifest.problems(
                          counted, manifest, result_json=result_json, trial_mode=True,
-                         recorded=recorded, recorded_by_cell=per_cell, copied=copied)) + not_run
+                         recorded=recorded, recorded_by_cell=per_cell, copied=copied, kept=read_once)) + not_run
                      + row_sim)
             # A list printed under the wrong name that holds another output's values at its setting is counted as that
             # output, and said once.
-            renamed = _run_manifest.relabelled(counted, result_json, per_cell)
+            renamed = _run_manifest.relabelled(counted, result_json, per_cell, read_once)
             if renamed:
                 self._log.info("[run_manifest] %s", "; ".join(renamed))
             derived = _run_manifest.derived_metrics(counted, recorded)
@@ -1277,11 +1278,11 @@ class CodeStageMixin:
             self._manifest_analysis_problems = (
                 ([] if grid_cut else _run_manifest.analysis_output_problems(
                     counted, manifest, result_json, trial_mode=True, recorded=recorded,
-                    recorded_by_cell=per_cell, copied=copied))
+                    recorded_by_cell=per_cell, copied=copied, kept=read_once))
                 + not_run + no_ids
             )
             self._manifest_differences = [] if grid_cut else _run_manifest.differences(
-                counted, manifest, result_json, recorded=recorded, recorded_by_cell=per_cell, copied=copied)
+                counted, manifest, result_json, recorded=recorded, recorded_by_cell=per_cell, copied=copied, kept=read_once)
             # The kind each finding was given where it was made; from here on the findings are plain sentences.
             self._manifest_fabricated = [str(f) for f in found if _run_manifest.kind_of(f) == _run_manifest.FABRICATED]
             self._manifest_unprinted = [str(f) for f in found if _run_manifest.kind_of(f) == _run_manifest.UNPRINTED]

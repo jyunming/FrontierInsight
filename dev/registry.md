@@ -38,7 +38,7 @@ same PR that adds, splits or renames one.
 - `core/protocol_check.py` — static check: does the experiment's source hold to the frozen protocol? Also the plan's
   notes on the protocol (`*_notes`; `rng_notes`: what `rng_reuse` reads from free code about a stream that may restart for every setting, a note for the quality report and never a difference; `run_count_notes`: repeated runs of a design that names nothing random). Under the trial contract a `for` loop in the analysis script is not read as the grid; `analysis_suspects` returns
   the loops it skipped, which `run_manifest.confirmed` settles from FI's own count of the run (`Engine._grid_values_left_out`).
-- `core/run_manifest.py` — `freeze` / `distinct`: the one form a setting's value takes wherever FI groups or lists a setting's values (a list a tuple, a dict a tagged frozenset; `[1]`, `[1.0]`, `[True]` are one value), used by `paper_values` and copied in the standalone `analysis_figures`; runtime check (`differences` / `plain_difference` / `difference_request`: where the analysis lists `printed_numbers(result_json, metric_id, grid, ran)` -> `Printed` (value, the settings its place names, the other names above it, its keys): every single number the analysis prints under a result's exact name at a place that names a setting, read with the same path reader as the per-trial lists (`_read_path`, of which `_path_cells` is the first half), plus rows that carry their own settings and mappings keyed by the bare values of one setting (`_numbered_segment`).
+- `core/run_manifest.py` — `freeze` / `distinct`: the one form a setting's value takes wherever FI groups or lists a setting's values (a list a tuple, a dict a tagged frozenset; `[1]`, `[1.0]`, `[True]` are one value), used by `paper_values` and copied in the standalone `analysis_figures`; runtime check (`differences` / `plain_difference` / `difference_request`: where the analysis lists `printed_numbers(result_json, metric_id, grid, ran)` -> `Printed` (value, the settings its place names, the other names above it, its keys): every single number the analysis prints under a result's exact name at a place that names a setting, read with the same path reader as the per-trial lists (`_read_path`, of which `_path_cells` is the first half), plus rows that carry their own settings and mappings keyed by the bare values of one setting (`_numbered_segments`).
   more values than FI's record holds, computed from the counts, the plain first sentence of the stop, and the request that
   names metric, settings and counts for the repair of the analysis alone; `engine._manifest_repair_budget`: up to three tries): does what the simulation says it ran (`run_manifest.json`) match the
   protocol's exact Cartesian product? Also the two-script split-analysis lint, the strata of a `given` mean
@@ -46,11 +46,11 @@ same PR that adds, splits or renames one.
   `once_per_setting`: for a `run_cell` with no randomness, `runs_per_setting` is left out of the comparison (one run
   per setting; `Engine._run_cell_randomness` and `trial_runner.run_cell_again` decide there is no randomness).
   The count of what the analysis lists (`_listed_by_group`, `_path_cells`, `_mapping_counts`) reads a list's setting
-  from its key path: `_grouped_segment` reads a key of a mapping whose keys are all values of one factor as that value;
+  from its key path: `_grouped_segments` reads a key of a mapping whose keys are all values of one factor as that value;
   for the count, a lone key that is a value's name (`_value_named`) is kept only when the list fits that setting's record
   (`_read_pairs`, `_fits_record`). `_account` holds each setting to its own record exactly (values; undefined trials
   where the setting has values; `short` settings), judging the values and the undefined ones apart, each complete by
-  the per-setting copy, the largest pooled list or keys side by side. `_attribute` (via `_values_of_other_settings`)
+  the per-setting copy, the largest pooled list or keys side by side. `_attribute`
   holds each list to the trials of the setting its key path names: a lone key that is a value's name must hold that
   value's trials, or the coarser setting's whole record (a summary), never fall back to the coarser setting; a list that
   holds, at its setting, the values of another recorded output (the one a key on its path names, or the only one
@@ -64,6 +64,17 @@ same PR that adds, splits or renames one.
   `warn` too.
   `engine.run_manifest_check` defaults to `warn` (recorded: `needs/RUN_MANIFEST_CHECK.json` status `warned`, QUALITY.md
   "recorded only" via `quality_report._run_problems`); `block` (and `rigor_profile: research`) repairs and stops.
+  Which settings a place in a result names, what is owed there and what is accounted for is never read from a list of every
+  combination (`core/named_settings.py`): `_all_cells` lists only the grid FI runs, for the sentence that names it. `kept`, a
+  dict the caller makes for the checks of one result, lets `problems`, `analysis_output_problems`, `differences` and
+  `relabelled` read the result once.
+- `core/named_settings.py` — the settings of a study as the checks of its results need them, none of them listed:
+  `Settings(grid, freeze)` (its `size`, `has`, `only` and `size_together`, also over sub-studies), `Named` (the settings that
+  have some values), `BySetting` (FI's record, or a count, per setting, found by any of the settings' values), `Places` (places
+  already accounted for: does a further one share a setting with them). Used by `run_manifest`, `trial_runner`'s checks of a
+  mean over a subset, and `worked_out`. What each run compares inside it multiplies the settings far beyond what ran, so a check
+  after the run that needs "every setting of a result" asks here; `optimise_search.grid_cells` and its limit are for the
+  settings FI runs.
 - `core/oracle_check.py` — an oracle the script must pass before its main run, judged by the engine against the
   protocol's own expected value and tolerance, not by the script's self-report. Also owns what a repair may propose
   about a check (`proposals`, never applied without a person; `undisputed` / `disputed_failing` split the problems a
