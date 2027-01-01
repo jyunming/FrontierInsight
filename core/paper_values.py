@@ -3767,7 +3767,7 @@ def _metric_lines(rec: Records, metric: str, axes: dict[str, list[Any]], varied:
                   usable: dict[str, list[Any]], sets: frozenset[str], no_interval: bool = False) -> _Part:
     """One quantity's part of the sheet (:class:`_Part`).
     The lowest and highest lines are those whose printed value is lowest and highest (a tie: the first in record order; a
-    line that prints no number never ranks). For a result the plan declares largest or smallest, the heading says the lines
+    line that prints no number never ranks, nor does a declared extreme's value with no interval). For a result the plan declares largest or smallest, the heading says the lines
     are FI's value of it, each one candidate's own value or a bound over several, never a mean: ranked by the trials' mean,
     a setting whose picked candidate sits under its other runs would be shown as the highest."""
     lines: list[tuple[float | None, str, dict[str, Any]]] = []
@@ -3788,12 +3788,19 @@ def _metric_lines(rec: Records, metric: str, axes: dict[str, list[Any]], varied:
     if lines:
         ranked = [line for line in lines if line[0] is not None] or lines[:1]
         entry = rec.extremes().get(metric)
-        heading = (f"{metric}: lowest and highest of FI's value of this declared {entry.get('kind') or 'largest'} (each line "
-                   "is one candidate's own value or a bound over several candidates, not an average of them"
-                   + ("; a value with no interval is not shown to be lower or higher than another"
-                      if any(g.get("how") == "no_interval" for g in entry["groups"].values()) else "") + ")"
-                   if entry is not None else f"{metric}: lowest and highest mean")
-        ends = (ranked[0],) * 2 if len(ranked) == 1 else (min(ranked, key=lambda x: x[0]), max(ranked, key=lambda x: x[0]))
+        judged = ranked if entry is None else [line for line in ranked if (extreme_at(rec, metric, line[2]) or {}).get("how") != "no_interval"]
+        if entry is None:
+            heading = f"{metric}: lowest and highest mean"
+        elif judged:
+            heading = (f"{metric}: lowest and highest of FI's value of this declared {entry.get('kind') or 'largest'} (each line "
+                       "is one candidate's own value or a bound over several candidates, not an average of them"
+                       + (f"; {len(ranked) - len(judged)} of the {len(ranked)} settings have a value with no interval and are not ranked"
+                          if len(judged) < len(ranked) else "") + ")")
+        else:  # no setting's value is known to be the lowest: two lines still show how its keys are written
+            heading = (f"{metric}: the first and the last of {len(ranked)} settings, each one candidate's own value with no interval "
+                       "(so do not say which setting has the lowest or the highest)")
+        ends = ((ranked[0], ranked[-1]) if not judged else (judged[0],) * 2 if len(judged) == 1
+                else (min(judged, key=lambda x: x[0]), max(judged, key=lambda x: x[0])))
         extremes = [heading, *(whole(line) for line in ends)]
     pooled: list[tuple[str, str]] = []
     # A pooled line has no value where it would average over the names a study compares or over a setting compared inside

@@ -2397,7 +2397,21 @@ def test_one_value_declared_exact_has_no_interval_of_no_width() -> None:
     assert "95% CI" in pv.resolve("{{v:least_cost @ load=10}}", _smallest_cost({10: [1.0], 20: [2.0]}, error=1e-18)).text
 
 
-def test_the_list_says_that_values_with_no_interval_are_not_shown_to_differ() -> None:
-    told = "a value with no interval is not shown to be lower or higher than another"
-    many = {n: [float(n)] for n in range(1, 200)}  # more settings than the list holds: only the lowest and highest are shown
-    assert told in pv.sheet(_smallest_cost(many)) and told not in pv.sheet(_smallest_cost(many, error=0.1))
+def test_the_list_ranks_no_setting_whose_value_has_no_interval() -> None:
+    """More settings than the list holds: it shows the ends of each quantity, and called a value that cannot be judged the lowest."""
+    def shown(values, error=None, judged=()):
+        rec = _smallest_cost(values, error=error)
+        if judged:
+            rec = pv.from_cells([{**c, "metrics": {k: m for k, m in c["metrics"].items() if k != "least_cost_error" or c["cell"]["load"] in judged}}
+                                 for c in rec.cells], rec.protocol)
+        lines = pv.sheet(rec).splitlines()
+        at = next(i for i, line in enumerate(lines) if line.startswith("least_cost: "))
+        return lines[at], [line.split("load=")[1].split("}")[0] for line in lines[at + 1:at + 3]]
+
+    many = {n: [float(200 - n)] for n in range(1, 200)}
+    heading, ends = shown(many)
+    assert "the first and the last of 199 settings" in heading and "do not say which" in heading and ends == ["1", "199"]
+    heading, ends = shown(many, error=0.1)
+    assert "lowest and highest of FI's value" in heading and "not ranked" not in heading and ends == ["199", "1"]
+    heading, ends = shown(many, error=0.1, judged=(50, 60, 70))
+    assert "196 of the 199 settings have a value with no interval and are not ranked" in heading and ends == ["70", "50"]
