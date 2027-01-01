@@ -102,9 +102,11 @@ class IdeasStageMixin:
         merged, pinned = self._pin_local_papers(merged)
         if self._commissioned():  # type: ignore[attr-defined]  # an engine built without one (a test, a program) reads only the dropped papers
             merged = _commission.given_sources(merged, self._commission_data())  # type: ignore[attr-defined]
+        # before the works the commission names: one of them may be a paper that was supplied
+        merged = await self._fill_in_the_references(merged)
+        if self._commissioned():  # type: ignore[attr-defined]
             merged = await self._works_the_commission_names(merged)
             merged = await self._works_by_record(merged)
-        merged = await self._fill_in_the_references(merged)
         merged = await self._check_retractions(merged, int(state.get("literature_iter") or 0) + 1)
         await self._flag_sources(merged, "literature", record_clean=True)  # type: ignore[attr-defined]
         self._log.info("[literature] the commission gives the sources: %d full text(s) read from inputs/papers/, "
@@ -112,16 +114,21 @@ class IdeasStageMixin:
         return {"literature": merged, "literature_iter": int(state.get("literature_iter") or 0) + 1}
 
     async def _fill_in_the_references(self, merged: list[Any]) -> list[Any]:
-        """``merged`` with the authors, year and journal of the supplied sources that came with a DOI or an arXiv id only
-        (core/named_works.py ``fill_in``); with ``knowledge.offline`` or no answer: unchanged."""
+        """``merged`` with what each supplied source is: its title, authors, year, journal and identifier where it came without
+        them (core/named_works.py ``fill_in``); with ``knowledge.offline`` or no answer: unchanged."""
         if self.config.knowledge.offline:  # type: ignore[attr-defined]
-            self._log.info("[literature] offline: the authors, year or journal a supplied source lacks are not looked up")  # type: ignore[attr-defined]
+            self._log.info("[literature] offline: the title, authors, year or journal a supplied source lacks are not looked up")  # type: ignore[attr-defined]
             return merged
-        merged, why = await _named_works.fill_in(merged)
+        filled, why = await _named_works.fill_in(merged)
+        for before, after in zip(merged, filled):
+            if after is not before and before["metadata"].get("title_from_file"):
+                meta = after["metadata"]
+                self._log.info("[literature] %s is %r (%s)", before["metadata"]["title"], meta["title"],  # type: ignore[attr-defined]
+                               meta.get("doi") or f"arXiv:{meta.get('arxiv_id')}")
         if why:
-            self._log.warning("[literature] the authors, year or journal of a supplied source could not be looked up, so "  # type: ignore[attr-defined]
-                              "the references print what it came with: %s", "; ".join(why))
-        return merged
+            self._log.warning("[literature] not every supplied source could be looked up, and the references print such a "  # type: ignore[attr-defined]
+                              "source as it came (a file by its name): %s", "; ".join(why))
+        return filled
 
     async def _works_the_commission_names(self, merged: list[Any]) -> list[Any]:
         """``merged`` with the works the commission's words credit and its sources cite (core/named_works.py), so the paper
