@@ -225,6 +225,31 @@ async def test_the_model_that_wrote_the_code_is_not_a_second_reader_and_nothing_
 
 
 @pytest.mark.asyncio
+async def test_code_left_unread_by_its_own_writer_is_read_once_another_reader_is_set_up(tmp_path: Path) -> None:
+    alone = _engine(tmp_path, other=False)
+    alone._client = _Reader()
+    await alone._code_review_gate(STATE)
+    assert cr.load(alone.quest_root)["skipped"]
+    engine = _engine(tmp_path)
+    reader = _Reader()
+    engine._client = reader
+    await engine._code_review_gate(STATE)
+    record = cr.load(engine.quest_root)
+    assert len(reader.prompts) == 1 and record["final_read"] is True and not record.get("skipped")
+
+
+@pytest.mark.asyncio
+async def test_the_reader_is_told_which_files_fi_wrote_in_this_study(tmp_path: Path) -> None:
+    engine = _engine(tmp_path)
+    reader = _Reader()
+    engine._client = reader
+    await engine._code_review_gate(STATE)
+    said = next(row for row in reader.prompts[0].splitlines() if row.startswith("Some lines are FI's"))
+    listed = said.split("in this study: ", 1)[1].split(". Do not report", 1)[0]
+    assert "experiment.py" not in listed, "the analysis of this study is its own, so its faults are to be reported"
+
+
+@pytest.mark.asyncio
 async def test_a_resume_does_not_read_the_same_code_again(tmp_path: Path) -> None:
     engine = _engine(tmp_path)
     engine._client = _Reader()

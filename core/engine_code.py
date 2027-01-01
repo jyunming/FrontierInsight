@@ -2577,7 +2577,7 @@ class CodeStageMixin:
                     self._code_review_outcome(record)
                     break
                 continue
-            if record.get("version") == version and record.get("skipped"):
+            if record.get("version") == version and record.get("skipped") and not self._reader_changed(record, review_node):
                 break  # the reader is the model that wrote the code (or FI cannot tell): nothing to read again
             after_run_repair = final and _numeric.repairs_made(state) > 0
             if not _code_review.may_read(record, final=final, after_run_repair=after_run_repair):
@@ -2603,6 +2603,15 @@ class CodeStageMixin:
             _code_review.save(self.quest_root, record)
         return None
 
+    def _reader_changed(self, record: dict[str, Any], review_node: str) -> bool:
+        """Whether a reading left out because its reader wrote the code may be made now: another reader is set up since.
+        A skip for another reason (the readings are spent) stands."""
+        if not str(record.get("skipped") or "").startswith(("the reader is the model", "FI cannot tell")):
+            return False
+        same, _reader, _planner, _named = self._reader_vs_planner(review_node, after_call=False, writer="implement")
+        asked = self._model_for_node(review_node) or self.config.provider.model or ""
+        return same is False and asked != record.get("skipped_reader")
+
     async def _read_code_for_review(self, state: QuestState, old: dict[str, Any], version: str, reqs: list[dict[str, Any]],
                                     protocol: Any, design: dict[str, Any], review_node: str) -> bool:
         """ONE reading of the code version ``version`` (at most two requests, one more for each that failed once). ``True``
@@ -2616,6 +2625,7 @@ class CodeStageMixin:
         same, reader, planner, _named = self._reader_vs_planner(review_node, after_call=False, writer="implement")
         if same is True:
             record["skipped"] = f"the reader is the model that wrote the code ({planner})"
+            record["skipped_reader"] = self._model_for_node(review_node) or self.config.provider.model or ""
             _code_review.save(self.quest_root, record)
             self._log.info("[code_review] %s", _code_review.plain_lines(record))
             return False
@@ -2656,7 +2666,7 @@ class CodeStageMixin:
                 topic=topic, requirements=json.dumps([{k: r[k] for k in ("id", "kind", "text")} for r in left], indent=2),
                 plan=call["plan"], open_items=call["open_items"] or "(none)",
                 code=_code_review.part_note(call["code_index"] + 1, record["code_parts"]) + call["code"], previous=earlier,
-                small_run=small_run) + again
+                small_run=small_run, fi_files=_code_findings.fi_files(code)) + again
 
         keys = [_reuse_key.answer_key(build_prompt(c, [r for r in reqs if c.get("asked") is None or r["id"] in c["asked"]]),
                                       str(reader or "")) for c in calls]
@@ -2787,6 +2797,7 @@ class CodeStageMixin:
         if same is not False:
             record["skipped"] = ("the reader is the model that wrote the code" if same
                                  else "FI cannot tell whether the reader is another model than the one that wrote the code")
+            record["skipped_reader"] = self._model_for_node(review_node) or self.config.provider.model or ""
             _code_review.save(self.quest_root, record)
             self._log.info("[code_review] %s", _code_review.plain_lines(record))
             return False

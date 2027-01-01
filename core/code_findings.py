@@ -250,6 +250,24 @@ def _fi_whole_file(code_dir: Path, rel: str, text: str) -> bool:
     return False
 
 
+def fi_files(code_dir: Path) -> str:
+    """The files of this study's code FI wrote whole, for the reader: who wrote ``experiment.py`` differs between studies
+    (FI's frame, or the study's own analysis), so the list is read from the files, by the rule that sets findings aside: a
+    file of the study's own is never in it, whatever its name."""
+    base = Path(code_dir)
+    names: list[str] = []
+    for path in sorted(base.rglob("*.py")) if base.is_dir() else []:
+        rel = path.relative_to(base).as_posix()
+        if "__pycache__" in rel:
+            continue
+        try:
+            if _fi_whole_file(base, rel, path.read_text(encoding="utf-8")):
+                names.append(f"`{rel}`")
+        except Exception:  # noqa: BLE001 - a file that cannot be judged is the study's (:func:`in_fi_lines`)
+            continue
+    return ", ".join(names) or "(none)"
+
+
 def in_fi_lines(code_dir: Path, file: Any, line: Any) -> bool:
     """Whether the place a finding names (a file and a line) lies in lines FI wrote, by position. ``False`` whenever the
     place cannot be resolved (no such file, several files of that name, no line, a line outside the file): a finding is
