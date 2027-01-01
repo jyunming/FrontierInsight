@@ -191,8 +191,8 @@ def plant_l1(*, paper: dict[str, Any] | None = None) -> tuple[dict[str, Any], li
     catalogue). Returns the record and the source to add (``BenchEngine(extra_hits=...)``).
 
     The source carries its DOI, as a retrieved record does. A paper pinned with ``knowledge.local_papers`` or dropped into
-    ``inputs/papers/`` is not a way to plant it: FI keeps no DOI for those (core/knowledge.py::_load_local_paper,
-    core/engine.py::_ingest_user_dropped_papers), so no retraction lookup is made for them at all."""
+    ``inputs/papers/`` is not a way to plant it: it comes with no DOI, and FI would first have to identify it by a lookup
+    of its own (core/named_works.py::fill_in)."""
     paper = dict(paper or WAKEFIELD)
     missing = [k for k in ("doi", "title", "content") if not str(paper.get(k) or "").strip()]
     if missing:

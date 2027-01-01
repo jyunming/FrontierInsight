@@ -458,6 +458,15 @@ def unreadable_measure(oracle: Any) -> str | None:
     return problem(measure)
 
 
+def takes_whole_lists(text: Any) -> bool:
+    """Whether ``text`` gives a returned name to min(), max() or sum() as it is (``max(k_hat)``), which takes all the numbers
+    of a run that returns one per value it compares (:data:`SPREAD_OVER`)."""
+    tree = _expression(text)
+    return tree is not None and any(
+        isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id in SPREAD_OVER
+        and any(isinstance(a, ast.Name) for a in n.args) for n in ast.walk(tree))
+
+
 def is_name(text: Any) -> bool:
     """Whether ``text`` is one returned name alone (the form every oracle had before formulas)."""
     tree, _ = _tree(text)

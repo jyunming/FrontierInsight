@@ -128,7 +128,7 @@ def guards(protocol: dict[str, Any], oracles: list[dict[str, Any]], countable: l
     for oracle in oracles:
         if (own := _oracle.case_of(oracle)) is not None:
             measures |= measure_keys(own[1])
-        for case in _oracle.settings_of(oracle, protocol):
+        for case in _oracle.readings_of(oracle, protocol):
             for key, value in case.items():
                 if isinstance(value, (int, float, str)) and not isinstance(value, bool):
                     settings.setdefault(str(key), []).append(value)

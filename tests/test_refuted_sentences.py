@@ -78,7 +78,7 @@ def _setup(tmp_path: Path, claims: list[dict[str, Any]], replies: list[Any], pap
 def _second_reading(eng, path: Path, claims: list[dict[str, Any]], seen: list[Any] | None = None, **extra: Any):
     g2 = _grounding(claims)
 
-    async def check(state: dict[str, Any]) -> dict[str, Any]:
+    async def check(state: dict[str, Any], only: Any = None) -> dict[str, Any]:
         if seen is not None:
             seen.append(path.read_bytes())
         eng._write_claims_ledger(g2)
@@ -222,7 +222,7 @@ def test_what_only_the_second_reading_finds_is_corrected_too_and_nothing_is_trie
     late = _claim("The sink stays stable for every airflow value", STRONG2, fault="scope", about=None)
     readings = [_grounding([late, _claim(OTHER, OTHER, about="other")]), _grounding([_claim(OTHER, OTHER, about="other")])]
 
-    async def check(state: dict[str, Any]) -> dict[str, Any]:
+    async def check(state: dict[str, Any], only: Any = None) -> dict[str, Any]:
         g = readings.pop(0)
         eng._write_claims_ledger(g)
         eng._write_receipt("claim_check", "fail", started_at=_receipts.now(), inputs={"paper": path.read_bytes()}, output=g)
@@ -269,7 +269,7 @@ def test_a_correction_that_could_not_stand_is_written_once_more_with_what_was_wr
         eng._chat, eng._check_citations = chat, citations  # type: ignore[method-assign]
         readings = [_grounding([reading])] if reading else []
 
-        async def check(state: dict[str, Any], readings=readings, eng=eng, path=path) -> dict[str, Any]:
+        async def check(state: dict[str, Any], only: Any = None, readings=readings, eng=eng, path=path) -> dict[str, Any]:
             g = readings.pop(0) if readings else _grounding([])
             eng._write_claims_ledger(g)
             eng._write_receipt("claim_check", "pass", started_at=_receipts.now(), inputs={"paper": path.read_bytes()}, output=g)
@@ -319,7 +319,7 @@ def test_a_second_reading_that_fails_puts_every_file_back(tmp_path: Path) -> Non
     receipt = _receipts.path(eng.quest_root, "claim_check").read_bytes()
     cite = _receipts.path(eng.quest_root, "citation_check").read_bytes()
 
-    async def broken(state: dict[str, Any]) -> dict[str, Any]:
+    async def broken(state: dict[str, Any], only: Any = None) -> dict[str, Any]:
         path.write_bytes(path.read_bytes() + b"")  # the node had already written its ledger when it failed
         eng._write_claims_ledger(_grounding([]))
         return {"claim_grounding": {}, "claim_check_failed": "provider down"}
@@ -338,7 +338,7 @@ def test_a_run_stopped_during_the_second_reading_leaves_the_paper_as_it_was(tmp_
     eng, path, g1, _calls = _setup(tmp_path, [STRONG_CLAIM()], [_reply((1, FIXED))])
     before = path.read_bytes()
 
-    async def stopped(state: dict[str, Any]) -> dict[str, Any]:
+    async def stopped(state: dict[str, Any], only: Any = None) -> dict[str, Any]:
         assert path.read_bytes() != before
         raise asyncio.CancelledError
 
@@ -619,3 +619,108 @@ def test_a_formula_escaped_twice_in_the_reply_is_the_same_formula() -> None:
     for own in (r"The value is $a\\b$ now.", r"The files are in \\server\data now."):
         assert read(own, {1: own.replace(" now", "")}) == own
     assert read(r"The value is $a\\b$.", None) == r"The value is $a\\b$."  # the passage is not known: left as it came
+
+
+def _readings(eng, path: Path, whole: Any, part: dict[str, Any]) -> list[Any]:
+    """The claim check as a fake: ``whole`` is its answer on the whole paper (``None``: the call failed), ``part`` on the
+    corrected passages alone. Returns what it was asked for, in order."""
+    asked: list[Any] = []
+
+    async def check(state: dict[str, Any], only: Any = None) -> dict[str, Any]:
+        asked.append(only)
+        g = whole if only is None else _grounding(part["claims"])
+        if g is None:
+            return {"claim_grounding": {}, "claim_check_failed": "killed while still writing"}
+        eng._write_claims_ledger(g)
+        eng._write_receipt("claim_check", "pass", started_at=_receipts.now(), inputs={"paper": path.read_bytes()}, output=g)
+        return {"claim_grounding": g, "claim_check_failed": "", **({} if only is None else {"read_now": part["claims"]})}
+
+    eng._node_claim_check = check  # type: ignore[method-assign]
+    return asked
+
+
+def _backed(text: str) -> dict[str, Any]:
+    return {"claim": text, "basis": "experiment", "fault": None, "evidence": "the run shows it",
+            "where": [{"id": "1.1", "section": "S", "passage": text}]}
+
+
+def test_corrections_are_read_alone_when_the_reading_of_the_whole_paper_did_not_come(tmp_path: Path) -> None:
+    """Every correction was thrown away, and the sentences known to be wrong went out, because the long reading of the
+    whole corrected paper was cut off. A passage the short reading does not judge still goes back: nothing unread gets in."""
+    eng, path, g1, _calls = _setup(tmp_path, [STRONG_CLAIM()], [_reply((1, FIXED), (2, CONCL_FIXED))])
+    asked = _readings(eng, path, None, {"claims": [_backed(FIXED), _backed(CONCL_FIXED)]})
+    out = _run(eng, path, g1)
+    assert asked == [None, [FIXED, CONCL_FIXED]] and out["claim_check_failed"] == ""
+    assert FIXED in path.read_text(encoding="utf-8") and STRONG not in path.read_text(encoding="utf-8")
+
+    claims = [STRONG_CLAIM(), _claim("The sink stays stable for every airflow value", STRONG2)]
+    eng, path, g1, _calls = _setup(tmp_path / "b", claims, [_reply((1, FIXED), (2, FIXED2), (3, CONCL_FIXED))])
+    _readings(eng, path, None, {"claims": [_backed(FIXED), _backed(CONCL_FIXED)]})
+    _run(eng, path, g1)
+    text = path.read_text(encoding="utf-8")
+    assert FIXED in text and STRONG2 in text and FIXED2 not in text
+    rec = json.loads((eng.fi_dir / "refuted_sentences.json").read_text(encoding="utf-8"))
+    assert [p["second_reading"] for p in rec["places"] if p["proposed"] == FIXED2] == ["not read"]
+
+
+def test_the_last_round_reads_only_the_passages_it_corrected(tmp_path: Path) -> None:
+    """What the reading after the first round finds besides is corrected in the second; nothing follows the second."""
+    import asyncio
+
+    eng, path, g1, _calls = _setup(tmp_path, [STRONG_CLAIM()], [_reply((1, FIXED), (2, CONCL_FIXED)), _reply((1, FIXED2))])
+    late = _grounding([_claim("The sink stays stable for every airflow value", STRONG2)])
+    asked = _readings(eng, path, late, {"claims": [_backed(FIXED2)]})
+
+    async def citations(state: dict[str, Any]) -> dict[str, Any]:
+        return {}
+
+    eng._check_citations = citations  # type: ignore[method-assign]
+    asyncio.run(eng._node_citation_check(_state(path, g1)))  # type: ignore[arg-type]
+    assert asked == [None, [FIXED2]] and FIXED2 in path.read_text(encoding="utf-8")
+
+
+def test_a_table_row_of_the_corrected_statement_is_read_again_with_it(tmp_path: Path) -> None:
+    """A correction that says what the columns of a table are also settles what was wrong with its rows."""
+    import asyncio
+
+    row = "| thin fin | 0.4 |"
+    claim = _claim("The sink stays stable for every airflow value", STRONG2)
+    claim["where"].append({"id": "3.1", "section": "S", "passage": row})
+    paper = PAPER.replace(OTHER, f"{OTHER}\n\n| fin | value |\n|---|---|\n{row}")
+    eng, path, g1, _calls = _setup(tmp_path, [claim], [_reply((1, FIXED2))], paper=paper)
+    asked = _readings(eng, path, None, {"claims": [_backed(FIXED2), _backed(row)]})
+    asyncio.run(eng._correct_refuted_sentences(_state(path, g1)))  # type: ignore[arg-type]
+    assert asked == [None, [FIXED2, row]] and FIXED2 in path.read_text(encoding="utf-8")
+
+
+def test_a_whole_reading_cut_off_at_the_model_s_output_limit_is_followed_by_the_short_one(tmp_path: Path) -> None:
+    """The longest reply is the one the model's output limit cuts off; that error is not a failed call, and it went past
+    the short reading straight to putting every correction back."""
+    from core.provider import ModelAnswerTruncated
+
+    eng, path, g1, _calls = _setup(tmp_path, [STRONG_CLAIM()], [_reply((1, FIXED), (2, CONCL_FIXED))])
+    asked = _readings(eng, path, None, {"claims": [_backed(FIXED), _backed(CONCL_FIXED)]})
+    short = eng._node_claim_check
+
+    async def check(state: dict[str, Any], only: Any = None) -> dict[str, Any]:
+        if only is None:
+            raise ModelAnswerTruncated("the model's answer was cut off at its output limit")
+        return await short(state, only)
+
+    eng._node_claim_check = check  # type: ignore[method-assign]
+    out = _run(eng, path, g1)
+    assert asked == [[FIXED, CONCL_FIXED]] and out["claim_check_failed"] == ""
+    assert FIXED in path.read_text(encoding="utf-8")
+
+
+def test_a_passage_put_back_keeps_everything_the_last_check_found_in_it(tmp_path: Path) -> None:
+    """The corrected passage's reading holds nothing of the old one: a number in it found in no result was no longer listed
+    once the passage was back, so it was neither taken out nor named in the quality report."""
+    other = _claim("The sink is stable up to 7 m/s", STRONG2, fault="number", about=None)
+    claims = [STRONG_CLAIM(), _claim("The sink stays stable for every airflow value", STRONG2), other]
+    eng, path, g1, _calls = _setup(tmp_path, claims, [_reply((1, FIXED), (2, FIXED2), (3, CONCL_FIXED))])
+    _readings(eng, path, None, {"claims": [_backed(FIXED), _backed(CONCL_FIXED), _claim(FIXED2, FIXED2)]})
+    out = _run(eng, path, g1)
+    text = path.read_text(encoding="utf-8")
+    assert FIXED in text and STRONG2 in text and FIXED2 not in text
+    assert sorted(out["claim_grounding"]["unsupported"]) == sorted([claims[1]["claim"], other["claim"]])

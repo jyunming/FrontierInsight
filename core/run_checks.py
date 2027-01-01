@@ -149,7 +149,7 @@ def settings_the_study_compares(fi_dir: Path, design: Any, protocol: dict[str, A
 
     for metric in protocol.get("metrics") or []:
         # `depends_on` and `role` are a model's answer to a question about the contract (core/contract_parts.py): what a
-        # result "may change with" is a superset, read by no check, so it never makes a setting one the study compares.
+        # result "may change with" lists more than the study compares, so it never makes a setting one the study compares.
         for axis in names({k: v for k, v in metric.items() if k not in ("id", "description", "kind", *_CONTRACT_ANSWERS)}
                           if isinstance(metric, dict) else {}):
             out.setdefault(axis, f"the metric `{metric.get('id')}` is given per value of it")
@@ -3258,12 +3258,24 @@ class RunChecksMixin:
                    f"sent the simulation back to be repaired {iters} time(s) with this named; it still showed it"])
 
     def _design_after_sizing(self, state: Any) -> dict[str, Any] | None:
-        """The state's design with the runs per setting FI lowered, or ``None`` when none were."""
-        sized = getattr(self, "_sized_protocol", None)
-        if not sized:
-            return None
+        """The state's design with the runs per setting FI lowered and the settings FI added to what a result may change with
+        (:meth:`_settings_the_plan_left_out`, read from the protocol in force, so a study resumed after it has them too), or
+        ``None`` when there are none."""
+        from . import contract_parts as _parts
+
+        sized = getattr(self, "_sized_protocol", None) or {}
         design = dict(state.get("design") or {})
-        design["protocol"] = {**(design.get("protocol") if isinstance(design.get("protocol"), dict) else {}), **sized}
+        protocol = {**(design.get("protocol") if isinstance(design.get("protocol"), dict) else {}), **sized}
+        in_force = self._protocol_block(state)  # type: ignore[attr-defined]
+        inside = _in_run.of_study(in_force) or {}
+        has = {str(m.get("id")): [d for d in m["depends_on"] if d in inside] for m in (in_force or {}).get("metrics") or []
+               if isinstance(m, dict) and isinstance(m.get("depends_on"), list)} if inside else {}
+        metrics = _parts.with_settings(protocol.get("metrics"), has)
+        if metrics != (protocol.get("metrics") or []):
+            protocol["metrics"] = metrics
+        elif not sized and not getattr(self, "_settings_filled", False):
+            return None
+        design["protocol"] = protocol
         return design
 
     def _raise_runs_to_the_minimum(self, state: Any) -> int | None:
@@ -3964,6 +3976,7 @@ class RunChecksMixin:
         protocol = self._protocol_block(state) or {}  # type: ignore[attr-defined]
         if not isinstance(protocol, dict):
             return None
+        protocol = await self._settings_the_plan_left_out(state, protocol, record)
         block = _optimise.block_of(protocol)
         # the scan rows' own search first: a repair of it changes what every row computes and returns
         faults = list(_small.design_faults(record)) if block is not None else []
@@ -4002,7 +4015,7 @@ class RunChecksMixin:
                                                          for f in to_send if f.fact == _small.NEVER and f.script != "derive.py"}}
             _small.update_record(self.quest_root, **{_small.SENT: {  # type: ignore[attr-defined]
                 "faults": ledger["faults"] + [f.key for f in to_send], "count": ledger["count"] + 1,
-                **({"returned": then} if then else {})}})
+                **{k: v for k, v in ledger.items() if k == "asked_again"}, **({"returned": then} if then else {})}})
             for f in faults:
                 if f not in to_send and not (f.send and f.key not in ledger["faults"]):
                     self._small_run_fact(f, after="sent" if f.send else "")
@@ -4052,6 +4065,77 @@ class RunChecksMixin:
         for f in faults:
             self._small_run_fact(f, after="" if not f.send else "sent" if f.key in ledger["faults"] else "spent")
         return None
+
+    async def _settings_the_plan_left_out(self, state: Any, protocol: dict[str, Any], record: dict[str, Any]) -> dict[str, Any]:
+        """A number the small run returned per value of what each run compares inside it, where the plan says it changes with
+        none of those settings: the plan or the code is wrong, and the plan's own list is a model's answer that leaves these
+        settings out for every number at once now and then (a right program was sent back for it until the study stopped). So
+        before the code is blamed the plan's model is asked that question afresh, once per number of a design
+        (:func:`core.contract_parts.changes_inside_a_run`; it is not told what the code gave). The settings it now names are
+        put into the plan (plan.md, and the frozen protocol as an amendment FI makes) and the study goes on; a number it still
+        gives none for, or gives others for than the code's numbers are per value of (:func:`core.small_run.given_along`), is
+        the code's fault, as before. Never for what a search judges a design by (one number per design, whatever the plan's
+        answer), nor once the study has results. Returns the protocol to judge the small run by."""
+        from . import contract_parts as _parts
+        from . import small_run as _small
+        from .engine_base import _LEFT_OUT_APPROVER, _LEFT_OUT_SOURCE, _parse_json_lenient
+
+        inside = _in_run.of_study(protocol) or {}
+        searched = {*_parts.searched_numbers(protocol), *_in_run.search_one_number_names(protocol)}
+        names = [f.quantity for f in _small.shape_faults(protocol, record) if f.quantity not in searched]
+        if not names or getattr(self, "_client", None) is None or self._study_results_recorded():  # type: ignore[attr-defined]
+            return protocol
+        ledger, frozen = _small.sent(record), _frozen.load(self.quest_root) is not None  # type: ignore[attr-defined]
+        asked = ledger.get("asked_again") or {}
+        about = {n: _parts.asked_about(protocol, n) for n in names}
+        answered = {n for n in names if (asked.get(n) or {}).get("of") == about[n]}
+        # A later design round before the freeze is read from the study's saved state, which plan.md does not change: what
+        # was answered for this design is put back there. In plan.md, or a frozen protocol, a setting missing since then
+        # was taken out by a person.
+        said = {n: asked[n]["settings"] for n in answered
+                if not frozen and int(state.get("iteration", 0) or 0) > 0}
+        design = {**(state.get("design") or {}), "protocol": protocol}
+        to_ask = [n for n in names if n not in answered]
+
+        async def ask(prompt: str) -> str:
+            return await self._chat(prompt, node="plan_contract")  # type: ignore[attr-defined]
+
+        if to_ask:
+            try:
+                got = await _parts.changes_inside_a_run(design, to_ask, ask, lambda t: _parse_json_lenient(t, node="plan_contract"),
+                                                        self._prompts)  # type: ignore[attr-defined]
+            except Exception:  # noqa: BLE001 -- the small run's own judgement stands
+                self._log.warning("[execute] FI could not ask the plan again what a result changes with", exc_info=True)  # type: ignore[attr-defined]
+                got = None
+            if got is not None:  # an answer FI could not use is no answer: asked again when the code is next judged
+                said.update({n: got.get(n) or [] for n in to_ask})
+        found = {n: s for n, s in said.items() if s and _small.given_along(record, n, inside, s)}
+        now = {**protocol, "metrics": _parts.with_settings(protocol["metrics"], found)}
+        if found:
+            line = ("The plan had left out that " + "; ".join(f"`{n}` may change with " + ", ".join(f"`{s}`" for s in v)
+                                                             for n, v in found.items())
+                    + " (one run is given all of these values). FI's small run gave more than one number per run for "
+                    + ("it" if len(found) == 1 else "each") + ", and the plan's model, asked again without being told so, named "
+                    "the settings; FI added them to the plan before the study ran.")
+            if frozen:
+                self._amend_by_fi({**design, "protocol": now}, source=_LEFT_OUT_SOURCE,  # type: ignore[attr-defined]
+                                  approver=_LEFT_OUT_APPROVER, why=line, results_seen=False)
+            planned = (_plan.load_design(self.quest_root)[0] or {}).get("protocol") or {}  # type: ignore[attr-defined]
+            metrics = _parts.with_settings(planned.get("metrics"), found)
+            written = metrics == planned.get("metrics") or self._set_protocol(
+                {"metrics": metrics}, "settings a result may change with, left out of the plan, added by FI")
+            (getattr(self, "_sized_protocol", None) or {}).pop("metrics", None)  # not a size: :meth:`_design_after_sizing`
+            if not written and not frozen and int(state.get("iteration", 0) or 0) == 0:
+                return protocol  # plan.md is what this round reads, and it could not be changed
+            self._note_unread_setting(line, why="FI's small run before the code is read")
+            if isinstance(state.get("design"), dict):
+                state["design"] = {**design, "protocol": now}  # what the rest of this step reads
+                self._settings_filled = True  # and the study's saved state with it (:meth:`_design_after_sizing`)
+        if to_ask and all(n in said for n in to_ask):
+            # after the plan holds them: a study stopped in between asks again
+            _small.update_record(self.quest_root, **{_small.SENT: {**ledger, "asked_again": {  # type: ignore[attr-defined]
+                **asked, **{n: {"of": about[n], "settings": found.get(n, [])} for n in to_ask}}}})
+        return now if found else protocol
 
     def _small_run_fact(self, fault: Any, *, after: str = "") -> None:
         """A fault of the small run that is not sent back (now): one line in plan.md and run.log, and a fact for the code's

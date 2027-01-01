@@ -603,7 +603,8 @@ def _whole(record: dict[str, Any]) -> bool:
 
 def shape_faults(protocol: dict[str, Any] | None, record: dict[str, Any]) -> list[Fault]:
     """A number the plan declares one per run that a trial of the small run returned per value of what each run compares
-    inside it (:func:`core.in_run.shape_problem`): exact whatever the sample, sent back."""
+    inside it (:func:`core.in_run.shape_problem`). Sent back once the plan's model, asked again, still says so
+    (``RunChecksMixin._settings_the_plan_left_out``)."""
     found: dict[str, str] = {}
     for s in _settings_of(record):
         values = s.get("values") if isinstance(s.get("values"), dict) else {}
@@ -612,6 +613,32 @@ def shape_faults(protocol: dict[str, Any] | None, record: dict[str, Any]) -> lis
             for name, why in _in_run.shape_problem(protocol, row).items():
                 found.setdefault(name, why)
     return [Fault(SHAPE, name, f"FI's small run: {why}.", fact="per_value") for name, why in sorted(found.items())]
+
+
+def given_along(record: dict[str, Any], name: str, inside: dict[str, list[Any]], settings: list[str]) -> bool:
+    """Whether the numbers a trial of the small run gave for ``name`` are per value of one of ``settings`` (of ``inside``, what
+    each run goes through) and, when they differ at all, differ from one of its values to the next. A code that gives a number
+    per value of ANOTHER setting than the ones the plan's model names has not done what the plan says. Where no two numbers
+    can be compared along them, or a key cannot be read, nothing speaks against them."""
+    keyed = compared = moved = differ = False
+    for s in _settings_of(record):
+        for v in (s.get("values") or {}).get(name) or []:
+            if not isinstance(v, dict):
+                continue
+            rows = [(dict(_in_run._pairs(str(k), inside)) or ({next(iter(inside)): str(k)} if len(inside) == 1 else {}), repr(x))
+                    for k, x in v.items()]
+            if not all(at for at, _x in rows):
+                return True
+            differ = differ or len({x for _at, x in rows}) > 1
+            for setting in settings:
+                groups: dict[Any, list[str]] = {}
+                for at, x in rows:
+                    if setting in at:
+                        keyed = True
+                        groups.setdefault(tuple(sorted((k, w) for k, w in at.items() if k != setting)), []).append(x)
+                compared = compared or any(len(g) > 1 for g in groups.values())
+                moved = moved or any(len(set(g)) > 1 for g in groups.values())
+    return keyed and (moved or not differ or not compared)
 
 
 def _returned_forms(record: dict[str, Any]) -> set[str]:
@@ -953,11 +980,16 @@ def never_value(calls: list[dict[str, Any]], record: dict[str, Any], ledger: dic
 
 def sent(record: dict[str, Any]) -> dict[str, Any]:
     """The faults sent back so far in this quest: ``{"faults": [key, ...], "count": send-backs made}``, and ``returned``
-    when a :func:`never_value` fault was sent to the simulation: ``{key: the names the trials returned then}``."""
+    when a :func:`never_value` fault was sent to the simulation: ``{key: the names the trials returned then}``, and
+    ``asked_again``: the numbers the plan's model was asked about again (``RunChecksMixin._settings_the_plan_left_out``):
+    ``{number: {"of": what the question rested on, "settings": [the ones it then named]}}``."""
     got = record.get(SENT) if isinstance(record.get(SENT), dict) else {}
     out: dict[str, Any] = {"faults": [str(k) for k in got.get("faults") or []], "count": int(got.get("count") or 0)}
     if isinstance(got.get("returned"), dict):
         out["returned"] = {str(k): [str(n) for n in v] for k, v in got["returned"].items() if isinstance(v, list)}
+    if isinstance(got.get("asked_again"), dict):
+        out["asked_again"] = {str(n): {"of": str(a.get("of") or ""), "settings": [str(x) for x in a.get("settings") or []]}
+                              for n, a in got["asked_again"].items() if isinstance(a, dict)}
     return out
 
 

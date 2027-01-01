@@ -246,13 +246,49 @@ def values_not_run(oracle: dict[str, Any], protocol: Any) -> dict[str, list[Any]
     return {a: v for a, v in found.items() if v}
 
 
+def example_inputs(oracle: dict[str, Any], protocol: Any) -> dict[str, Any]:
+    """The inputs a check of one of the plan's equations is made at: a check whose ``case`` names the equation by its id
+    (``{"check_of": "E3"}``, under a name that is no setting of the study) and gives none of its inputs another value is made at the
+    equation's own worked example, whose inputs the plan states by name (``protocol.model.equations[].example.inputs``). Without
+    them the simulation took the study's own values, and a right one missed the expected value. Only for a check that the
+    example's own output, as FI computes it, meets: a check at other inputs is left as the plan wrote it. ``{}`` for any other."""
+    from . import equation_tests as _eqt  # late imports: both import this module
+    from . import oracle_forms as _forms
+
+    own = case_of(oracle)
+    equations = {str(e["id"]).strip(): e for e in _eqt.eligible(protocol)} if own is not None else {}
+    named = {k: v.strip() for k, v in own[0].items() if isinstance(v, str) and v.strip() in equations} if equations else {}
+    if not named:
+        return {}
+    from . import in_run as _in_run
+
+    settings = {*study_settings(protocol)[0], *(_in_run.of_study(protocol) or {})}
+    asked = {eid for k, eid in named.items() if k not in settings}
+    form = _forms.across_form(own[1])  # (a mean() over the trials of a random equation: its example states the mean)
+    measure = form.text if form else own[1]
+    for row in _eqt.example_rows(protocol) if asked else []:
+        if row["id"] not in asked or row["state"] != "ok":
+            continue
+        output = row["expected"]
+        # The output is the measure's number, or the one returned name the measure is a formula of.
+        reads = _forms.names(measure)
+        returned = [output] if isinstance(output, dict) else [{measure: output}, *([{reads[0]: output}] if len(reads) == 1 else [])]
+        if any(_forms.passes_on({**oracle, "measure": measure}, r, oracle.get("case")) for r in returned):
+            inputs = {str(k).strip(): v for k, v in equations[row["id"]]["example"]["inputs"].items()
+                      if _forms._kept(str(k).strip()) in row["inputs"]}
+            # a case that gives one of them another value is not made at the example
+            return {} if any(k in inputs and not _is_value(v, inputs[k]) for k, v in own[0].items()) else inputs
+    return {}
+
+
 def settings_of(oracle: dict[str, Any], protocol: Any) -> list[dict[str, Any]]:
     """The settings a check is measured at, each a whole case. Every reader that runs a check or works out a number from its
     case takes them from here. One for almost every check: its ``case`` as the plan wrote it. For a case that gives settings
     several values (:func:`several_values`): each combination of them the study itself runs, together with the other settings
     of the case where those are values of the study too; the rest of the case as written. A listed value the study does not
     run is taken as a case that gives that one value is: as written, at each of the study's settings the rest of the case
-    matches. ``[]`` for a check with no case, or when the study runs no such setting (:func:`settings_problem` says so)."""
+    matches. ``[]`` for a check with no case, or when the study runs no such setting (:func:`settings_problem` says so). A
+    check of an equation at its worked example has the example's inputs in its case (:func:`example_inputs`)."""
     import itertools
 
     from . import optimise_search as _search
@@ -260,6 +296,7 @@ def settings_of(oracle: dict[str, Any], protocol: Any) -> list[dict[str, Any]]:
     own = case_of(oracle)
     if own is None:
         return []
+    own = ({**example_inputs(oracle, protocol), **own[0]}, own[1])
     several = several_values(oracle, protocol)
     if not several:
         return [own[0]]
@@ -281,6 +318,18 @@ def settings_of(oracle: dict[str, Any], protocol: Any) -> list[dict[str, Any]]:
         for picked in itertools.product(*(part[a] for a in axes)):
             found.setdefault(picked, {**own[0], **{a: grid[a][i] for a, i in zip(axes, picked) if a in several}})
     return list(found.values())
+
+
+def readings_of(oracle: dict[str, Any], protocol: Any) -> list[dict[str, Any]]:
+    """The cases a check's number is of: each of its settings (:func:`settings_of`), at each of the values its case lists for
+    what one run compares inside it (:func:`core.trial_runner.readings`). For a reader that compares the check with a number of
+    one case; a run of the check takes :func:`settings_of`, and is given the whole list."""
+    from . import in_run as _in_run
+    from . import trial_runner as _trials  # late imports: both import this module
+
+    own, inside = case_of(oracle), _in_run.of_study(protocol)
+    return [{**case, **at} for case in settings_of(oracle, protocol)
+            for at in (_trials.readings(inside, case, own[1]) if inside and own is not None else [{}])]
 
 
 def settings_problem(oracle: dict[str, Any], protocol: Any) -> str | None:
@@ -309,12 +358,17 @@ def case_words(case: Any) -> str:
     return ", ".join(f"{k}={v}" for k, v in case.items()) if isinstance(case, dict) else ""
 
 
-def measured_case(oracle: dict[str, Any], judged_check: Any) -> dict[str, Any]:
-    """The one setting the number FI judged a check by comes from: the check's case, with the values of the farthest
-    setting when it was measured at several (``settings`` of its record)."""
-    own = case_of(oracle)
+def measured_case(oracle: dict[str, Any], judged_check: Any, protocol: Any = None) -> tuple[dict[str, Any], dict[str, Any]]:
+    """The one setting the number FI judged a check by comes from, as ``(the case of its run, at)``: the check's case, with
+    the values of the farthest setting when it was measured at several (``settings`` of its record). ``at``: of the values
+    its case lists for what one run compares inside it, the one the number is of; the run keeps the whole list."""
+    from . import in_run as _in_run
+
+    own, inside = case_of(oracle), _in_run.of_study(protocol) or {}
     at = (judged_check.get("settings") or {}).get("at") if isinstance(judged_check, dict) else None
-    return {**(own[0] if own is not None else {}), **(at if isinstance(at, dict) else {})}
+    case = {**example_inputs(oracle, protocol), **(own[0] if own is not None else {})}
+    in_run = {k: v for k, v in (at if isinstance(at, dict) else {}).items() if k in inside}
+    return {**case, **{k: v for k, v in (at or {}).items() if k not in in_run}}, in_run
 
 
 def settings_words(check: Any) -> str:
@@ -1418,6 +1472,16 @@ def _main_run_at(cell: dict[str, Any], oracle: dict[str, Any], expected: float, 
     return {"value": value, "said": said, "mc": mc, "returned": returned, "trials": used, "finished": finished, "lost": lost}
 
 
+def _several_names(oracle: dict[str, Any], protocol: Any) -> list[str]:
+    """The settings that tell a check's :func:`readings_of` apart: those its case gives several values."""
+    from . import in_run as _in_run
+    from . import trial_runner as _trials  # late imports: both import this module
+
+    inside = _in_run.of_study(protocol)
+    at = _trials.readings(inside, case_of(oracle)[0], case_of(oracle)[1]) if inside else [{}]  # type: ignore[index]
+    return [*several_values(oracle, protocol), *(at[0] if len(at) > 1 else ())]
+
+
 def _main_run_says(oracle: dict[str, Any], protocol: dict[str, Any] | None, cells: list[dict[str, Any]],
                    repeated: bool | None) -> dict[str, Any] | None:
     """What the main run's own trials say of a check, over every setting it is measured at (:func:`settings_of`): the answer
@@ -1432,7 +1496,7 @@ def _main_run_says(oracle: dict[str, Any], protocol: dict[str, Any] | None, cell
     if case_of(oracle) is None or expected is None or limit is None:
         return None
     means, proportions = _mc.mean_names(protocol), _mc.proportion_names(protocol)
-    at = settings_of(oracle, protocol)
+    at = readings_of(oracle, protocol)
     found: list[tuple[dict[str, Any], dict[str, Any]]] = []
     for case in at:
         here = [c for c in cells if case_names_cell(protocol, complete_case(protocol, case), c["cell"])]
@@ -1444,7 +1508,7 @@ def _main_run_says(oracle: dict[str, Any], protocol: dict[str, Any] | None, cell
     rank = {"pass": 0, None: 1, "fail": 2}
     case, worst = max(found, key=lambda f: (rank[f[1]["said"]], abs(f[1]["value"] - expected)))
     said = None if worst["said"] == "pass" and len(found) < len(at) else worst["said"]
-    several = several_values(oracle, protocol)
+    several = _several_names(oracle, protocol)
     return {**worst, "said": said, "fewest": min(f[1]["finished"] for f in found), **({"settings": {
         "count": len(at), "measured": len(found), "met": sum(1 for f in found if f[1]["said"] == "pass"),
         "at": {k: case[k] for k in several}}} if several else {})}
@@ -1627,7 +1691,7 @@ def rejudge_on_delivered(record: Any, trials: Any, protocol: dict[str, Any] | No
         found = [_delivered_answer([c for c in cells if case_names_cell(protocol, complete_case(protocol, at), c["cell"])],
                                    mc, names, measure, expected, limit,
                                    lambda rows: _mc.statistic(rows, measure, means, expected, limit, proportions, repeated=repeated))
-                 for at in settings_of(oracle, protocol)]
+                 for at in readings_of(oracle, protocol)]
         if not found or any(f is None for f in found):
             continue
         # The setting that says most against the check: one that fails, else one not decided, else the farthest.
@@ -1635,10 +1699,11 @@ def rejudge_on_delivered(record: Any, trials: Any, protocol: dict[str, Any] | No
                     abs(f["value"] - expected)) for f in found]
         worst = against.index(max(against))
         value, said, new, returned = (found[worst][k] for k in ("value", "said", "mc", "returned"))
-        several = several_values(oracle, protocol)
+        cases = readings_of(oracle, protocol)
+        several = _several_names(oracle, protocol)
         settings = {"settings": {
             "count": len(found), "measured": len(found), "met": sum(1 for rank, _gap in against if rank == 0),
-            "at": {k: settings_of(oracle, protocol)[worst][k] for k in several}}} if several else {}
+            "at": {k: cases[worst][k] for k in several}}} if several else {}
         j.update(settings)
         words = how_measured({**j, "mc": new})
         for c in out_last.get("checks") or []:
@@ -2040,7 +2105,9 @@ CHECK_READS_RULE = (
     "that is not one of its names, such as a formula, asks for nothing more); any other number may be skipped in that call "
     "(left out, or null with the reason under `why_missing`), so a check costs only what its own numbers cost. When the "
     "variable is not set, compute everything. When a check's `case` gives a setting that the study varies between its runs "
-    "a list of its values, or \"every\", FI makes one call for each value, and each call's cell holds one of them."
+    "a list of its values, or \"every\", FI makes one call for each value, and each call's cell holds one of them. When its "
+    "`case` names one of the model's equations by the equation's id (`\"E2\"`), the cell also holds inputs for that equation, "
+    "each under the name of its function's parameter: read them from the cell and compute the equation at them."
 )
 
 #: How the simulation is checked when it is a function FI calls itself (the two-script layout). There is no FI_ORACLE

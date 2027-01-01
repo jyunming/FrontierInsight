@@ -113,6 +113,40 @@ async def test_fi_runs_the_settings_again_and_says_what_it_found(monkeypatch, tm
     assert gaps and "could not be shown converged" in gaps[0] and "none at another" in gaps[0]
 
 
+@pytest.mark.asyncio
+async def test_many_values_inside_a_run_are_judged_reading_each_result_s_name_a_few_times(monkeypatch, tmp_path: Path) -> None:
+    """Each result at each of many values compared inside a run has its own name, and choosing which are judged read every
+    name once for every other: a study with thousands of them stood still after its last run again."""
+    (tmp_path / "code").mkdir()
+    (tmp_path / "code" / "simulate.py").write_text("def run_trial(cell, seed):\n    return {}\n", encoding="utf-8")
+    loads, gaps = [float(k) for k in range(400)], (1.0, 2.0)
+    cells = [{"cell": {"gap_mm": g, "step_mm": 0.1, "load": x}, "level": {"load": x}, "ok": 4,
+              "metrics": {"width": {"values": [g * x + t for t in range(4)]}}} for g in gaps for x in loads]
+
+    async def fake_time_one(executor, python, quest_root, module, cell, **kw):  # noqa: ANN001
+        # one value moves with the step at the larger gap, every other is the same at every step
+        trials = [{"width": {f"load={x}": cell["gap_mm"] * x + t + (50.0 * cell["step_mm"] if x == 7.0 and cell["gap_mm"] == 2.0 else 0.0)
+                             for x in loads}} for t in range(kw["fixed_trials"])]
+        return run_estimate.Probe(None, None, dict(cell), 1.0, trials=trials, fixed_s=0.1, per_trial_s=0.1), ""
+
+    monkeypatch.setattr(run_estimate, "_time_one", fake_time_one)
+    real, read = rc._judged, [0]
+
+    def counted(*a: Any, **k: Any) -> bool:
+        read[0] += 1
+        return real(*a, **k)
+
+    monkeypatch.setattr(rc, "_judged", counted)
+    protocol, _why = plan.normalize_protocol({**PROTOCOL, "grid": {"gap_mm": list(gaps)}})
+    record = await rc.run(None, "python", tmp_path, protocol, deterministic=False, timeout_s=600, env=None,
+                          thresholds=None, in_each_run={"load": loads}, names={"a name no result has"}, measured=cells)
+    step = record["settings"]["step_mm"]
+    assert len(step["results"]) == len(gaps) * len(loads)
+    assert [(r["result"], r["setting"]) for r in step["results"] if r["status"] != "converged"] \
+        == [("load=7.0: width", "gap_mm=2.0,step_mm=0.1")], "the one that moves is still found"
+    assert read[0] < 30 * len(loads)
+
+
 def test_a_record_an_older_fi_wrote_as_not_judged_is_still_a_gap(tmp_path: Path) -> None:
     protocol, _why = plan.normalize_protocol(dict(PROTOCOL))
     (tmp_path / "code").mkdir()

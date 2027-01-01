@@ -500,11 +500,15 @@ PINS_AT_811719AF = {
     # "12b5772028f80fab"
     # and again when run.py records no value of a mean over some of the runs in a run its proportion does not count
     # (core/metric_spec.py ``only_counted``, an intended text change); it was "35d12ed080aab1c0"
-    "run_none": "98367be1b978a6a2",
+    # and again when a run's returned numbers are read one compared setting at a time (core/in_run.py ``Levels``, an intended
+    # text change); it was "98367be1b978a6a2"
+    "run_none": "906e6e5448283027",
     # and again when run.py's record says that a study's trials were given no seed (core/extremes.py ``NO_RANDOM``); it was
     # "6bcf51aec5f26c46"
     # and again with core/metric_spec.py's ``only_counted``, as above; it was "35d12ed080aab1c0"
-    "run_plain": "98367be1b978a6a2",
+    # and again when a run's returned numbers are read one compared setting at a time (core/in_run.py ``Levels``, an intended
+    # text change); it was "98367be1b978a6a2"
+    "run_plain": "906e6e5448283027",
     # the frame's own text (written only with the frame on): its RESULTS comment, its trial docstring and the refusal message
     # changed with the one list of names a trial may return (core/skeleton.py returnable_names); it was "ad084c60d61b9dde"
     # and again when the seeds of a setting moved from an environment variable to a file (FI_TRIAL_SEEDS_FILE); it was "5b45d638db4dcd2c"
@@ -561,7 +565,9 @@ PINS_AT_811719AF = {
     # and again when run.py gives each setting the runs of its own part of the study (an intended text change); it was
     # "c052dda90734c55e"
     # and again with core/metric_spec.py's ``only_counted``, as above; it was "04fd85bd367a2533"
-    "run_framed": "c0fe7f21386add7a",
+    # and again when a run's returned numbers are read one compared setting at a time (core/in_run.py ``Levels``, an intended
+    # text change); it was "c0fe7f21386add7a"
+    "run_framed": "3162101d01d7f2c3",
 }
 
 

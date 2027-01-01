@@ -22,6 +22,8 @@ import re
 from pathlib import Path
 from typing import Any
 
+from . import named_settings as _named_settings
+
 #: Where the analysis FI writes keeps the quantities it worked out (core/analysis_frame.py).
 DERIVED = Path("data") / "results" / "derived.json"
 #: What :func:`keep` took from the result of an analysis the model wrote.
@@ -97,21 +99,35 @@ class _Settings:
                       for s in (subs if isinstance(subs, list) else [])
                       if isinstance(s, dict) and isinstance(s.get("vary"), list) and isinstance(s.get("hold") or {}, dict)]
         self._protocol = protocol
-        self._planned: _Index | None = None
+        self._planned: _named_settings.Settings | None = None
+        self._ran_of_plan = _named_settings.BySetting()
 
-    def _not_run(self, said: dict[str, str]) -> list[dict[str, str]]:
-        """The plan's settings that have the values ``said`` and are none of those that ran."""
+    def _plan(self) -> _named_settings.Settings:
+        """The plan's settings, their values as text, none listed; with them, those of them that ran."""
         if self._planned is None:
             from . import optimise_search as _search
 
             try:
-                planned = _search.grid_cells(_search.study_grid(self._protocol))
-            except Exception:  # noqa: BLE001 -- a plan without a grid FI can list gives no setting
-                planned = []
-            self._planned = _Index([{str(k): _plain(v) for k, v in c.items()} for c in planned])
-        fit = [self._planned.cells[i] for i in self._planned.fitting(said)]
-        # a setting that ran can hold more than the plan's (the design a search found for it): then it is that setting
-        return [c for c in fit if not self._ran.fitting(c)]
+                grid = _search.study_grid(self._protocol)
+                self._planned = _named_settings.Settings(_search.with_axes(grid, {str(k): v for k, v in grid.items()}), _plain)
+            except Exception:  # noqa: BLE001 -- a plan without a grid FI can read gives no setting
+                self._planned = _named_settings.Settings({}, _plain)
+            # a setting that ran can hold more than the plan's (the design a search found for it): then it is that setting
+            axes = self._planned.values
+            self._ran_of_plan = _named_settings.BySetting(
+                (frozenset((a, c[a]) for a in axes), True) for c in self._ran.cells
+                if axes and all(a in c and c[a] in vs for a, vs in axes.items()))
+        return self._planned
+
+    def _some_not_run(self, said: dict[str, str], holds: list[dict[str, str]]) -> bool:
+        """Whether the plan has a setting with the values ``said``, and those one of ``holds`` keeps when there are any, that
+        is none of those that ran: more settings there than ran there."""
+        plan = self._plan()
+        if not plan.values:
+            return False
+        places = [frozenset({*said.items(), *((a, v) for a, v in hold.items() if a in plan.values)}) for hold in holds or [{}]]
+        ran = {c for pairs in places for c in self._ran_of_plan.at(plan.named(pairs))}
+        return plan.size_together(places) > len(ran)
 
     def place(self, key: str, above: tuple[str, ...]) -> str | None:
         """The one setting ``key`` names, under the keys ``above`` it in the result; ``None`` when it names none, or could
@@ -137,7 +153,7 @@ class _Settings:
             return not parts or any(all(cell.get(a, v) == v for a, v in hold.items()) for hold in parts)
 
         fit = {i for i in fit if held(self._ran.cells[i])}
-        if len(fit) != 1 or any(held(c) for c in self._not_run(said)):
+        if len(fit) != 1 or self._some_not_run(said, parts):
             return None
         (one,) = fit
         # A word above it that is another setting's value contradicts it (a number there can be an index: it says nothing).

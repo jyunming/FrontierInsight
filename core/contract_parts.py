@@ -38,6 +38,7 @@ left out alone, with its gap. Nothing here stops a quest.
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 import string
 import traceback
@@ -47,6 +48,7 @@ from typing import Any, Awaitable, Callable
 from . import capped_values as _capped
 from . import contract as _contract
 from . import dependent_map as _dependents
+from . import in_run as _in_run
 from . import metric_spec as _metric_spec
 from . import oracle_forms as _forms
 from . import plan as _plan
@@ -110,7 +112,7 @@ def _settings_lines(p: dict[str, Any]) -> str:
     for key in ("grid", "in_each_run"):
         found = (_contract.search_in_each_run(p) or p.get(key)) if key == "in_each_run" else _contract.settings_between_runs(p)[0]
         for name, values in found.items() if isinstance(found, dict) else []:
-            lines.append(f"- {name}: {json.dumps(values)}" + (" (every run goes through all of these together)" if key == "in_each_run" else ""))
+            lines.append(f"- {name}: {json.dumps(values)}" + (" (one run is given all of these values)" if key == "in_each_run" else ""))
     return "\n".join(lines) or "- (the study varies no setting)"
 
 
@@ -1035,19 +1037,32 @@ def _questions_lines(questions: dict[str, dict[str, str]] | None) -> str:
 
 
 def _apply_roles(p: dict[str, Any], answer: dict[str, Any]) -> dict[str, Any]:
-    """The model's role, what each result may change with ("may change with": a superset, read by no check) and whether
-    each run returns it. A role the plan's structure gives (a violation-kind check) wins, and a result the plan compares
-    with a formula is never the ``reference`` itself (:func:`core.contract.settled_role`)."""
+    """The model's role, what each result may change with ("may change with": a superset; the small run
+    holds the shape of what a run returned to it) and whether each run returns it. A role the plan's structure gives (a
+    violation-kind check) wins, and a result the plan compares with a formula is never the ``reference`` itself
+    (:func:`core.contract.settled_role`). A search is judged on one number per design, so what it makes as low or as high as
+    possible and what it limits never change with a setting one evaluation is given all the values of
+    (:func:`searched_numbers`), whatever the answer lists."""
     _by, violation = _contract.oracle_measures(p)
+    one, inside = searched_numbers(p), set(_in_run.of_study(p) or {})
     metrics = []
     for m in p.get("metrics") or []:
         row = answer.get(str(m.get("id"))) if isinstance(m, dict) else None
         if isinstance(row, dict):
             role = (_contract.structural_role(m, violation)
                     or _contract.settled_role({**m, "role": row["role"]}, violation) or "result")
-            m = {**m, "role": role, "depends_on": list(row["depends_on"]), "returned": row["returned"]}
+            m = {**m, "role": role, "depends_on": [s for s in row["depends_on"] if not (m.get("id") in one and s in inside)],
+                 "returned": row["returned"]}
         metrics.append(m)
     return {**p, "metrics": metrics}
+
+
+def searched_numbers(p: Any) -> set[str]:
+    """The names a search for the best design judges each design by: its objective and what it limits. Its judge refuses one
+    given per value of a setting the evaluation goes through (:func:`core.optimise_search.judge`)."""
+    block = p.get("optimisation") if isinstance(p, dict) and isinstance(p.get("optimisation"), dict) else {}
+    rows = [block.get("objective"), *(block.get("constraints") or [])]
+    return {str(r["quantity"]).strip() for r in rows if isinstance(r, dict) and r.get("quantity")}
 
 
 def _apply_names(p: dict[str, Any], answer: dict[str, Any],
@@ -1111,6 +1126,35 @@ def strip_fi_keys(design: Any) -> Any:
             protocol[key] = [{k: v for k, v in r.items() if k not in ("asked", "as_planned", "for_question")} if isinstance(r, dict) else r
                              for r in protocol[key]]
     return design if protocol == design["protocol"] else {**design, "protocol": protocol}
+
+
+async def changes_inside_a_run(design: dict[str, Any], names: list[str], ask: Callable[[str], Awaitable[str]],
+                               parse: Callable[[str], Any], templates: dict[str, string.Template]) -> dict[str, list[str]] | None:
+    """What the plan's model says when the ``roles`` part is asked afresh (its first answer not shown, nor what the code
+    gave): for each of ``names``, the settings one run is given all the values of that it lists as ones the number may change
+    with. ``None`` when the answer cannot be used (nothing was said)."""
+    inside = _in_run.of_study(design.get("protocol")) or {}
+    out = await ask_parts(strip_fi_keys(without_answers(design)), ask, parse, templates, only=("roles",))
+    if not (out.parts.get("roles") or {}).get("valid"):
+        return None
+    said = {str(m.get("id")): m.get("depends_on") or [] for m in out.design["protocol"]["metrics"] if isinstance(m, dict)}
+    return {n: found for n in names if (found := [s for s in inside if s in said.get(n, [])])}
+
+
+def asked_about(protocol: dict[str, Any], name: str) -> str:
+    """What the question about the result ``name`` rests on, as one fingerprint: its own entry without the answers, and the
+    settings each run goes through. A redesign that changes either is asked again."""
+    plain = without_answers({"protocol": protocol})["protocol"]
+    entry = [m for m in plain.get("metrics") or [] if isinstance(m, dict) and str(m.get("id")) == name]
+    return hashlib.sha256(json.dumps([entry, _in_run.of_study(protocol)], sort_keys=True, default=str).encode("utf-8")).hexdigest()[:16]
+
+
+def with_settings(metrics: Any, found: dict[str, list[str]]) -> list[Any]:
+    """``metrics`` with the settings of ``found`` (``{result: [settings]}``) among those each may change with; an entry that
+    has them, or never said what it changes with, is as it was."""
+    return [{**m, "depends_on": [*m["depends_on"], *(s for s in found[str(m.get("id"))] if s not in m["depends_on"])]}
+            if isinstance(m, dict) and str(m.get("id")) in found and isinstance(m.get("depends_on"), list) else m
+            for m in metrics or []]
 
 
 def without_answers(design: Any) -> Any:

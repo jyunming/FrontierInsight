@@ -288,7 +288,7 @@ def cross_check(protocol: dict[str, Any] | None, metric: dict[str, Any],
         raw_case = o.get("case")
         expected, limit, _mode = _oracle.limit_of(o)
         # Every setting the check is measured at: one, unless its case gives a varied setting several values.
-        for case in _oracle.settings_of(o, protocol) or [dict(raw_case) if isinstance(raw_case, dict) else {}]:
+        for case in _oracle.readings_of(o, protocol) or [dict(raw_case) if isinstance(raw_case, dict) else {}]:
             if not applies(ref, case, held_values(protocol)):
                 why_not.append(f"the check {oname!r} runs at a setting the reference does not cover")
                 break

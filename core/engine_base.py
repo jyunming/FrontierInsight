@@ -945,6 +945,7 @@ def _load_prompts() -> dict[str, string.Template]:
         "cross_check",
         "cross_check_verify",   # CoVe-style second-pass verification
         "claim_check",          # ground each paper claim to evidence
+        "claim_check_changed",  # ... of the passages FI has just corrected alone
         "citation_check",       # a different model reads every citation against its source's retrieved text
         "citation_check_record",  # ... and, when it reads a work FI has not read, the rule of what a library record supports
         "citation_check_note",  # ... and, asked once more for a passage it gave too briefly, the rule that explains the note
@@ -1809,6 +1810,36 @@ def _unsupported_still_in(paper_text: str, earlier: list[Any], claims: list[dict
     return out
 
 
+def _claims_elsewhere(earlier: list[Any], read: list[str], *papers: str) -> list[dict[str, Any]]:
+    """The claims of the last check that are not about a passage read again now (``read``): each keeps its verdict. One the
+    check placed is elsewhere when a passage of it still stands in the paper (``papers``: as it is printed and in the
+    writer's placeholder form) and none of them is read again; one it did not place, when no passage read says the same."""
+    flat = [" ".join(p.split()) for p in papers]
+    now = {" ".join(t.split()) for t in read}
+    return [c for c in earlier or [] if isinstance(c, dict) and (
+        _passage_stands(c, *flat) and not _passages(c) & now if _passages(c)
+        else not any(_same_statement(str(c.get("claim") or ""), t) for t in read))]
+
+
+def _left_unjudged(earlier: list[Any], now: list[dict[str, Any]], kept: list[dict[str, Any]], *papers: str) -> list[dict[str, Any]]:
+    """After a reading of some passages alone (``now``: its claims, ``kept``: the ones carried from elsewhere): the claims
+    of the last check found unsupported that stand unchanged and that this reading did not judge. Leaving one out is not a
+    judgement of it, so it stays (:func:`_unsupported_still_in`), except one whose sentence has changed since: the sentence
+    as it is now has a verdict of its own, and this reading gave one on every other place of the claim (a table row is
+    judged with the sentence that explains it)."""
+    flat = [" ".join(p.split()) for p in papers]
+    judged = {p for c in now for p in _passages(c)}
+    said_now = {c.get("claim") for c in now}
+    out = []
+    for c in _unsupported_still_in(" ".join(flat), [c for c in earlier or [] if c not in kept], now):
+        stands = {p for p in _passages(c) if any(p in t for t in flat)}
+        changed = stands < _passages(c) and stands <= judged and (
+            not any(c["claim"] in t for t in flat) or any(c["claim"] in p for k in [*now, *kept] for p in _passages(k)))
+        if not changed and c["claim"] not in said_now:
+            out.append(c)
+    return out
+
+
 def _passage_stands(claim: dict[str, Any], *texts: str) -> bool:
     """Whether a passage the claim check stored for ``claim`` (``where``) is still in one of ``texts`` (the writer's text,
     spaces made single): the claim is found by that exact passage, never by its wording."""
@@ -2017,7 +2048,7 @@ EACH value is returned as a mapping of each value to its number (`"power": {"bon
 of one number per value in the order the run was given them; every value is there (null where it does not exist, with
 the reason under `"why_missing"`). $key_rule
 A check of FI's against a known answer calls the same function on its own case, with `FI_CELL_KIND` set to `check` (never
-`FI_ORACLE`); the case is given the same lists as any cell.
+`FI_ORACLE`); the case is given the same lists as any cell, each cut to the values the case names of it.
 In FI_TRIALS each setting is followed by one record per value (its `cell` and `key` name the value too, as in
 `"key": "m=20,procedure=bh"`, with `"level"`): a number per value is in the value's own record and a number per run in the
 setting's own, each once. The analysis reports each from where it is, and never counts a number per run once per value.
@@ -2805,6 +2836,8 @@ def _resize_request(why: str, est: Any, limit_s: float, protocol: Any, probes: A
 #: The source and the approver of the change FI makes to a frozen protocol when the study did not fit the time allowed.
 _FIT_SOURCE = "FI: the study did not fit the time allowed"
 _FIT_APPROVER = "FI: the study did not fit the time allowed; the plan was rewritten once to fit the time FI measured"
+_LEFT_OUT_SOURCE = "FI: the plan left out settings a result may change with"
+_LEFT_OUT_APPROVER = ("FI: the plan left out settings a result may change with; the plan's model, asked again, named them")
 _FLAT_SOURCE = "FI: the search's objective did not move, or moved only between a few values, across the design space"
 _FLAT_APPROVER = ("FI: the search's objective did not move, or moved only between a few values, across the design space; "
                   "the plan was rewritten once, after results were seen")
@@ -9721,7 +9754,8 @@ ignored. The README itself never counts as a paper.
 def _entry_identities(entry: dict[str, Any]) -> list[str]:
     """The keys a literature entry is known by: DOI, else URL, else the first
     200 characters of its text, and its normalised title. The literature node
-    dedups on the same keys."""
+    dedups on the same keys. A supplied paper always has its text's too: its file is
+    read again on a later pass, before FI knows again which work it is."""
     md = entry.get("metadata") or {}
     ident = (
         str(md.get("doi") or "").strip()
@@ -9729,7 +9763,8 @@ def _entry_identities(entry: dict[str, Any]) -> list[str]:
         or (entry.get("content") or "")[:200]
     )
     norm_title = _normalize_title(md.get("title") or "")
-    return [i for i in (ident, f"title:{norm_title}" if norm_title else "") if i]
+    text = (entry.get("content") or "")[:200] if _is_supplied(md) else ""
+    return [i for i in dict.fromkeys((ident, f"title:{norm_title}" if norm_title else "", text)) if i]
 
 
 def _ingest_user_dropped_papers(

@@ -653,7 +653,8 @@ def judge_trials(setting: dict[str, Any], runs: dict[str, list[list[dict[str, fl
     compared = {r["result"] for r in results if r["trials"] >= 2}
     free = [r for r in results if changed and r["status"] == "undecided" and r["trials"] < 2
             and r["result"] in compared - changed]
-    results = [r for r in results if r not in free]
+    set_aside = {id(r) for r in free}
+    results = [r for r in results if id(r) not in set_aside]
     bad = [r for r in results if r["status"] not in ("converged", "undecided")]
     verdict = ("not_converged" if bad else "undecided" if any(r["status"] == "undecided" for r in results)
                else "converged")
@@ -826,7 +827,8 @@ async def run(executor: Any, python: Path | str, quest_root: Path, protocol: dic
             for name, part in parts.items():
                 seen = {n for (of, _k), got in got_by.items() if of == name for level in got for trial in level for n in trial} \
                     | set(part["spread"])
-                judged_of[name] = {n for n in seen if _judged(n, _headline_names(part["names"], seen, part["aside"]), part["aside"])}
+                named = _headline_names(part["names"], seen, part["aside"])  # once: it reads every result's name
+                judged_of[name] = {n for n in seen if _judged(n, named, part["aside"])}
             short = []
             for j, (name, k, cell) in enumerate(jobs):
                 known = had.get(_trial_runner.cell_key(cell)) or {}
@@ -948,8 +950,11 @@ def _undecided_of(s: dict[str, Any]) -> tuple[list[dict[str, Any]], list[dict[st
     """The undecided results of one numerical setting's record: those fewer than two of the trials run again have a value
     of, so nothing could be compared, and those whose change the trials' scatter hides."""
     rows = [r for r in s.get("results") or [] if isinstance(r, dict) and r.get("status") == "undecided"]
-    few = [r for r in rows if isinstance(r.get("trials"), int) and r["trials"] < 2]
-    return few, [r for r in rows if r not in few]
+    few: list[dict[str, Any]] = []
+    unsure: list[dict[str, Any]] = []
+    for r in rows:
+        (few if isinstance(r.get("trials"), int) and r["trials"] < 2 else unsure).append(r)
+    return few, unsure
 
 
 def _partly(s: dict[str, Any]) -> list[dict[str, Any]]:

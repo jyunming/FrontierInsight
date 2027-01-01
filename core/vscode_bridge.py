@@ -34,6 +34,7 @@ import asyncio
 import contextvars
 import json
 import logging
+import time
 from typing import Any
 
 _log = logging.getLogger("frontier_insight.vscode_bridge")
@@ -115,9 +116,10 @@ class VSCodeBridgeClient:
         ``host``/``port`` preserves the per-chat-command TCP path the
         extension's per-spawn :class:`Bridge` still uses.
 
-        ``cli_timeout_s`` is the wall-clock budget for a single
-        :meth:`chat` call — if the extension never sends an ``lm_done``
-        (or ``lm_error``) within this window, :meth:`chat` raises
+        ``cli_timeout_s`` is the longest silence allowed in a single
+        :meth:`chat` call — if the extension sends no part of the answer
+        and no ``lm_done`` (or ``lm_error``) for this long, or the answer is not
+        whole after four times as long (the other streams' rule), :meth:`chat` raises
         ``BridgeError("bridge stalled ...")`` so tenacity can retry.
         Without this, a silent stall in the TS-side ``model.sendRequest``
         stream hangs Python's ``await fut`` forever and the engine
@@ -272,11 +274,30 @@ class VSCodeBridgeClient:
             # but a TCP/IPC blip that drops the lm_error itself, or an
             # older .vsix without the timer, would still hang here
             # forever on ``await fut``. ``cli_timeout_s`` is the
-            # belt-and-braces ceiling. The "bridge stalled" phrasing is
+            # belt-and-braces limit on silence: an answer whose parts
+            # keep arriving is not cut off for its length (the extension sends an
+            # empty part while the model only reasons), and one that never ends
+            # is stopped at the streams' total. The "bridge stalled" phrasing is
             # load-bearing: ``_TRANSIENT_BRIDGE_MARKERS`` in
             # ``core/provider.py`` matches on it so tenacity retries.
+            from .provider import _STREAM_TOTAL_FACTOR  # (that module uses this one: read only here)
+
+            total = self.cli_timeout_s * _STREAM_TOTAL_FACTOR
+            ends = time.monotonic() + total
+            stalled = f"no response within {self.cli_timeout_s:g}s"
             try:
-                content = await asyncio.wait_for(fut, timeout=self.cli_timeout_s)
+                while not fut.done():
+                    parts = len(self._chunks.get(req_id) or [])
+                    left = ends - time.monotonic()
+                    await asyncio.wait({fut}, timeout=max(0.0, min(self.cli_timeout_s, left)))
+                    if fut.done():
+                        break
+                    if left <= self.cli_timeout_s:
+                        stalled = f"the answer was not whole within {total:g}s"
+                        raise asyncio.TimeoutError
+                    if len(self._chunks.get(req_id) or []) == parts:
+                        raise asyncio.TimeoutError
+                content = fut.result()
                 # This request's own answer: set in this task's context, so calls made at the same time never read
                 # each other's model.
                 LAST_SERVED.set(self._served.pop(req_id, None))
@@ -287,10 +308,7 @@ class VSCodeBridgeClient:
                 LAST_BRIDGE_EMPTY_PARTS.set(self._empty_parts.pop(req_id, 0))
                 return content
             except asyncio.TimeoutError as e:
-                raise BridgeError(
-                    f"bridge stalled (no response within "
-                    f"{self.cli_timeout_s:g}s)"
-                ) from e
+                raise BridgeError(f"bridge stalled ({stalled})") from e
         finally:
             self._pending.pop(req_id, None)
             self._chunks.pop(req_id, None)

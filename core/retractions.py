@@ -79,6 +79,16 @@ _OWN_SOURCES = frozenset({"local_paper", "user_supplied"})
 _HEADER_RE = re.compile(r"(?i)contents lists available|published as a|available online|journal homepage|arxiv|preprint|"
                         r"^page \d|downloaded from|all rights reserved|copyright")
 _MIN_TITLE_WORDS = 4
+#: What a document that is not to be passed on says of itself. Of such a text nothing is sent to a library, not even its
+#: title; a published paper that happens to use the words only keeps the name it was given.
+_PRIVATE_RE = re.compile(r"(?i)\bconfidential\b(?! (?:patient )?data\b)|\bproprietary (?:and|information|document)\b|\bcompany (?:private|secret)\b|\btrade secrets?\b|"
+                         r"\binternal (?:use|memo|document|only)\b|\bnot for (?:\w+ )?(?:distribution|circulation|release)\b|"
+                         r"\bdo not (?:distribute|circulate|forward|share|disclose)\b|機密|机密|內部(?:使用|文件)|禁止外傳|不得外傳")
+PRIVATE = "it says that it is confidential or for internal use, so nothing of it was sent to look it up"
+#: What Crossref calls a work a title is looked up for: its records of datasets, figures and readers' recommendations of a
+#: paper carry the paper's title too, and would fill the few places of an answer.
+TEXT_TYPES = ("journal-article", "proceedings-article", "posted-content", "book", "book-chapter", "edited-book", "monograph",
+              "report", "dissertation")
 #: Title lookups per literature pass, so a folder of hundreds of papers cannot hold a quest up.
 _MAX_TITLE_LOOKUPS = 40
 NO_TITLE_MATCH = "no DOI found for this paper by its title"
@@ -151,12 +161,9 @@ def _network_failure(e: BaseException) -> str:
     return f"a network error ({type(e).__name__})"
 
 
-async def _ask(client: httpx.AsyncClient, batch: list[str],
-               fields: str = "DOI,updated-by") -> tuple[dict[str, dict[str, Any]] | None, str, bool]:
-    """Crossref's records for ``batch`` by DOI; or ``None``, why there is no answer, and whether Crossref could not be
-    reached at all (the batches after it are then not tried)."""
-    params = {"filter": ",".join(f"doi:{d}" for d in batch), "rows": str(len(batch) * 2),
-              "select": fields}
+async def _works(client: httpx.AsyncClient, params: dict[str, str]) -> tuple[list[dict[str, Any]] | None, str, bool]:
+    """The records Crossref answers a request with; or ``None``, why there is no answer, and whether Crossref could not be
+    reached at all (no more is then asked). One more try when it asks for fewer requests."""
     r: httpx.Response | None = None
     for attempt in (1, 2):
         try:
@@ -185,7 +192,15 @@ async def _ask(client: httpx.AsyncClient, batch: list[str],
             raise TypeError("no list of items")
     except Exception:  # noqa: BLE001
         return None, "Crossref's answer could not be read", False
-    return {normalize_doi(i.get("DOI")): i for i in items if isinstance(i, dict)}, "", False
+    return [i for i in items if isinstance(i, dict)], "", False
+
+
+async def _ask(client: httpx.AsyncClient, batch: list[str],
+               fields: str = "DOI,updated-by") -> tuple[dict[str, dict[str, Any]] | None, str, bool]:
+    """Crossref's records for ``batch`` by DOI; or ``None`` and the rest of what :func:`_works` says."""
+    items, why, unreachable = await _works(client, {"filter": ",".join(f"doi:{d}" for d in batch),
+                                                    "rows": str(len(batch) * 2), "select": fields})
+    return None if items is None else {normalize_doi(i.get("DOI")): i for i in items}, why, unreachable
 
 
 async def records_of(
@@ -327,6 +342,13 @@ def _first_author(meta: dict[str, Any]) -> str:
     return _norm_title(a)
 
 
+def says_private(meta: dict[str, Any], content: Any) -> bool:
+    """Whether a supplied document says at its start, in its title or in its file's name that it is not to be passed on
+    (:data:`_PRIVATE_RE`)."""
+    return any(_PRIVATE_RE.search(re.sub(r"[\s_]+", " ", str(t or "")[:4000]))
+               for t in (content, meta.get("title"), Path(str(meta.get("path") or "")).name))
+
+
 def _own_titles(meta: dict[str, Any], content: str) -> list[str]:
     """The titles a person's paper may go by: its metadata title (a local file's is its file name); only when it has
     none, the first line of its text (unless that is a page header)."""
@@ -345,9 +367,9 @@ def _record_matches(item: dict[str, Any], title: str, author: str, year: int | N
     titles = item.get("title")
     if not isinstance(titles, list) or not titles:
         return False
-    want = _norm_title(title)
+    want = _norm_title(title).replace(" ", "")  # "U.S. trials" and "US trials" are one title
     # Publishers rename a retracted work "RETRACTED: <title>": that is the work itself, unlike a "Retraction: ..." notice.
-    if want not in {_norm_title(re.sub(r"(?i)^\s*retracted\s*:\s*", "", str(t))) for t in titles}:
+    if want not in {_norm_title(re.sub(r"(?i)^\s*retracted\s*:\s*", "", str(t))).replace(" ", "") for t in titles}:
         return False
     if author:
         first = (item.get("author") or [None])[0]
@@ -363,30 +385,25 @@ def _record_matches(item: dict[str, Any], title: str, author: str, year: int | N
     return True
 
 
+async def search_title(client: httpx.AsyncClient, query: str, fields: str) -> tuple[list[dict[str, Any]], str, bool]:
+    """The five Crossref records of a work (:data:`TEXT_TYPES`) nearest to a title, with ``fields``, and the rest of what
+    :func:`_works` says."""
+    items, why, unreachable = await _works(client, {
+        "query.bibliographic": query, "filter": ",".join(f"type:{t}" for t in TEXT_TYPES), "rows": "5", "select": fields})
+    return items or [], why, unreachable
+
+
 async def find_doi_by_title(
     client: httpx.AsyncClient, titles: list[str], author: str = "", year: int | None = None,
 ) -> tuple[str, str, bool]:
     """``(doi, why, unreachable)``: the DOI of the one Crossref record that is this paper, or "" and why there is
-    none. ``unreachable`` is True when Crossref could not be reached (the caller stops asking)."""
+    none; ``unreachable`` as in :func:`_works`."""
     found: set[str] = set()
     for title in titles:
-        params = {"query.bibliographic": f"{title} {author}".strip(), "rows": "5", "select": "DOI,title,author,issued"}
-        try:
-            r = await client.get(CROSSREF_WORKS, params=params)
-        except httpx.TimeoutException:
-            return "", "Crossref did not answer in time", True
-        except Exception as e:  # noqa: BLE001 -- a lookup never stops a quest
-            return "", f"Crossref could not be reached: {_network_failure(e)}", True
-        if r.status_code != 200:
-            return "", f"Crossref answered with an error (status {r.status_code})", False
-        try:
-            items = r.json()["message"]["items"]
-            if not isinstance(items, list):
-                raise TypeError("no list of items")
-        except Exception:  # noqa: BLE001
-            return "", "Crossref's answer could not be read", False
-        found |= {d for d in (normalize_doi(i.get("DOI")) for i in items
-                              if isinstance(i, dict) and _record_matches(i, title, author, year)) if d}
+        items, why, unreachable = await search_title(client, f"{title} {author}".strip(), "DOI,title,author,issued")
+        if why:
+            return "", why, unreachable
+        found |= {d for d in (normalize_doi(i.get("DOI")) for i in items if _record_matches(i, title, author, year)) if d}
         if found:
             break
         await _sleep(_GAP_S)
@@ -410,7 +427,9 @@ async def _dois_for_own_papers(
             asked = 0
             for i, meta, content in wanted:
                 titles = _own_titles(meta, content)
-                if stopped:
+                if says_private(meta, content):
+                    out[i] = ("", PRIVATE)
+                elif stopped:
                     out[i] = ("", stopped)
                 elif not titles:
                     out[i] = ("", "this paper has no title to look up")

@@ -477,6 +477,7 @@ export class PersistentBridge {
                     const thought = kind === "thinking" ? thinkingText(part.value) : undefined;
                     if (thought !== undefined) {
                         thinkingAll.add(thought);
+                        if (thinkingAll.tellStillWorking()) this.send(socket, { type: "lm_chunk", id: req.id, delta: "" });
                         continue;
                     }
                     if (kind !== "text" || typeof part.value !== "string") continue;

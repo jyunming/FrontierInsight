@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import ast
 import io
+import itertools
 import json
 import keyword
 import re
@@ -833,9 +834,28 @@ def _seed(key, trial=0):
     return int(hashlib.sha256(f"{{base}}|{{key}}|{{trial}}".encode("utf-8")).hexdigest()[:8], 16)
 
 
-def _plain(value):
-    # One number for each value a run compares inside it: that number when there is one, else the list of them.
-    value = value.tolist() if hasattr(value, "tolist") else list(value.values()) if isinstance(value, dict) else value
+def _named(text):
+    # The values a result is named by ("a=1, b=0.5"), however the numbers and the spaces are written.
+    def number(v):
+        try:
+            return float(v)
+        except ValueError:
+            return v.strip()
+
+    return {{k.strip(): number(v) for k, _, v in (("=" + p if "=" not in p else p).rpartition("=") for p in str(text).split(","))}}
+
+
+def _plain(value, one=None):
+    # One number for each value a run compares inside it: the one this reading is of (``one``: its place in the run's list and
+    # its keys), that number when there is one, else the list of them.
+    value = value.tolist() if hasattr(value, "tolist") else value
+    if one and isinstance(value, dict):
+        keys = [_named(k) for k in one["keys"]]
+        key = next((k for k in value if _named(k) in keys), None)
+        return None if key is None else value[key]  # a name for other values says nothing about this one
+    value = list(value.values()) if isinstance(value, dict) else value
+    if one and isinstance(value, list) and len(value) == one["of"]:
+        return value[one["index"]]
     return value[0] if isinstance(value, list) and len(value) == 1 else value
 
 
@@ -873,14 +893,15 @@ def _formula(text, values):
 def _returned(check, at):
     """What each trial of the check at one setting returned: the trials Frontier Insight ran for it, with their seeds."""
     os.environ["FI_CELL_KIND"] = "check"  # as FI calls the function for a case of a check
-    case = at["case"]
+    case, one = at["case"], at.get("one")
+    named = {{**case, **(one or {{}}).get("at", {{}})}}
 
     def rows(function, trials):
         for t in trials:
-            yield {{**case, **{{k: _plain(v) for k, v in function(dict(case), t, _seed(at["key"], t)).items()}}}}
+            yield {{**named, **{{k: _plain(v, one) for k, v in function(dict(case), t, _seed(at["key"], t)).items()}}}}
 
     if not hasattr(simulate, "run_trial"):
-        return [{{**case, **{{k: _plain(v) for k, v in simulate.run_cell(dict(case)).items()}}}}]
+        return [{{**named, **{{k: _plain(v, one) for k, v in simulate.run_cell(dict(case)).items()}}}}]
     # With both functions the study runs only run_trial: a check that holds in every single trial runs on it, and so does any
     # other check unless run_cell really calls run_trial (its mean then comes from the study's own trials), as Frontier
     # Insight does.
@@ -905,7 +926,7 @@ def _returned(check, at):
         # ... and what it returns agrees, within the check's limit, with the mean of what those trials returned.
         if calls[0] and all(abs(v - sums[k][0] / sums[k][1]) <= check["limit"]
                             for k, v in got.items() if k in sums and isinstance(v, (int, float))):
-            return [{{**case, **{{k: _plain(v) for k, v in got.items()}}}}]
+            return [{{**named, **{{k: _plain(v, one) for k, v in got.items()}}}}]
     return list(rows(simulate.run_trial, range(check["trials"])))
 
 
@@ -968,10 +989,11 @@ def _check(index):
 '''
 
 
-def _setting(protocol: dict[str, Any] | None, case: dict[str, Any], paired: bool) -> dict[str, Any]:
+def _settings(protocol: dict[str, Any] | None, case: dict[str, Any], measure: str, paired: bool) -> list[dict[str, Any]]:
     """One setting of a check as FI calls the simulation at it (:func:`core.trial_runner.run_case_trials`): the settings the
     plan names (``named``), the whole ``case`` with those the study holds and the values each run compares inside it, and
-    the ``key`` its trials' seeds come from."""
+    the ``key`` its trials' seeds come from. One entry for each of the values the case lists for what the run compares
+    (:func:`core.trial_runner.readings`), with which of the run's numbers per value it reads (``one``)."""
     from . import in_run as _in_run
     from . import trial_runner as _trials
     from .optimise import complete_case
@@ -980,7 +1002,19 @@ def _setting(protocol: dict[str, Any] | None, case: dict[str, Any], paired: bool
     inside = {str(k): list(v) for k, v in (_in_run.of_study(protocol) or {}).items()}
     held = {k: v for k, v in full.items() if k not in inside}
     given = _trials.narrowed_to_case(_trials.case_inside(inside, full), {k: v for k, v in full.items() if k in inside})
-    return {"named": case, "case": {**held, **given}, "key": "" if paired else _trials.cell_key(held)}
+    setting = {"named": case, "case": {**held, **given}, "key": "" if paired else _trials.cell_key(held)}
+    at = _trials.readings(inside, full, measure)
+    if at == [{}]:
+        return [setting]
+
+    def keys(one: dict[str, Any]) -> list[str]:
+        # A number may be keyed by every factor the run is given one value of at this reading, or by those it varies over only.
+        fixed = {k: one.get(k, given[k][0]) for k in given if k in one or len(given[k]) == 1}
+        of_some = [c for n in range(len(fixed), 0, -1) for c in itertools.combinations(fixed, n) if set(c) & set(one)]
+        return [*(_in_run.level_key({k: fixed[k] for k in c}) for c in of_some), *(str(v) for v in one.values() if len(one) == 1)]
+
+    return [{**setting, "named": {**case, **one}, "one": {"at": one, "index": i, "of": len(at), "keys": keys(one)}}
+            for i, one in enumerate(at)]
 
 
 def _oracle_checks(protocol: dict[str, Any] | None, quest_root: Path | None = None) -> list[dict[str, Any]]:
@@ -1003,7 +1037,8 @@ def _oracle_checks(protocol: dict[str, Any] | None, quest_root: Path | None = No
         form = _forms.across_form(measure) if own and _mc.reads_a_mean(oracle) else None
         names = _forms.names(form.text if form else measure) if own else []
         out.append({"name": str(oracle["name"]).strip(), "measure": measure,
-                    "settings": [_setting(protocol, case, paired) for case in _oracle.settings_of(oracle, protocol) or [own[0]]] if own else [],
+                    "settings": [s for case in _oracle.settings_of(oracle, protocol) or [own[0]]
+                                 for s in _settings(protocol, case, own[1], paired)] if own else [],
                     "per_trial": is_per_trial(oracle), "expected": expected, "limit": limit,
                     "other_names": [n for n in names if form is None or n not in form.aliases],
                     "on_means": bool(names) and (set(names) <= set(means) or bool(expected == 0 and _mc.shortfall_of(measure))),
