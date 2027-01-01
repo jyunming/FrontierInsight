@@ -906,9 +906,13 @@ same PR that adds, splits or renames one.
   when an unread work is asked about), or, when a supplied source lists the title and speaks of the work
   (`_said_of`), an entry known through that source. Called by `IdeasStageMixin._works_by_record` after `_works_the_commission_names`. `UNREAD`: both
   kinds, marked `[not read]` for the writer (`engine_base._thin_source`).
-  `fill_in` gives a supplied source that came with a DOI or an arXiv id but no authors, year or journal the missing ones
-  from the record of that identifier (`_answers`), only when the record's title is the source's; called
-  by `IdeasStageMixin._fill_in_the_references`.
+  `fill_in` says what each supplied source is: one that came with a DOI or an arXiv id but no authors, year or journal gets
+  the missing ones from the record of that identifier (`_answers`), only when the record's title is the source's; one with
+  no identifier (a file with only its name: `title_from_file`) is identified by `_what_they_are` from the first 4,000
+  characters of its text, by an identifier printed there (`_printed_identifiers`), else by a Crossref title search
+  (`_title_to_ask`, `retractions.search_title`), and a record is taken only when `shown_in` finds its title and first
+  author printed there. Called by `IdeasStageMixin._fill_in_the_references`, before the works the commission names, and
+  again for papers dropped at the pause after the literature.
 - `core/source_text.py` — retrieved text is data, not instructions. `fence` puts every block of retrieved text a
   prompt carries (the prior-work blocks `engine._format_lit` / `_format_lit_from_state`, analyze's title list, the
   claim check's sources, plan_criteria's search, figure captions

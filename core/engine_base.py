@@ -9723,7 +9723,8 @@ ignored. The README itself never counts as a paper.
 def _entry_identities(entry: dict[str, Any]) -> list[str]:
     """The keys a literature entry is known by: DOI, else URL, else the first
     200 characters of its text, and its normalised title. The literature node
-    dedups on the same keys."""
+    dedups on the same keys. A supplied paper always has its text's too: its file is
+    read again on a later pass, before FI knows again which work it is."""
     md = entry.get("metadata") or {}
     ident = (
         str(md.get("doi") or "").strip()
@@ -9731,7 +9732,8 @@ def _entry_identities(entry: dict[str, Any]) -> list[str]:
         or (entry.get("content") or "")[:200]
     )
     norm_title = _normalize_title(md.get("title") or "")
-    return [i for i in (ident, f"title:{norm_title}" if norm_title else "") if i]
+    text = (entry.get("content") or "")[:200] if _is_supplied(md) else ""
+    return [i for i in dict.fromkeys((ident, f"title:{norm_title}" if norm_title else "", text)) if i]
 
 
 def _ingest_user_dropped_papers(

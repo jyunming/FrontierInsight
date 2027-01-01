@@ -639,7 +639,9 @@ def door(path: Path | None, quest_root: Path | None, *, topic: Any = None, asked
 
 
 def given_sources(literature: list[Any], data: dict[str, Any]) -> list[Any]:
-    """The literature with each supplied full text titled from the commission, so it can be cited by a label."""
+    """The literature with each supplied full text titled from the commission, so it can be cited by a label. A title
+    that is only a file's name ("hill_2011.txt") says no more than the file does: it is marked so, and it never replaces
+    the title FI has found since (core/named_works.py ``fill_in``)."""
     names = staged_names(data)
     by_name = {names[raw]: src for raw, src in sources_of(data).items()}
     out = []
@@ -651,10 +653,17 @@ def given_sources(literature: list[Any], data: dict[str, Any]) -> list[Any]:
             # the commission's identifier replaces whatever one the supplied file's own reading found (both kept, the
             # References would print the DOI over the arXiv id the commission gives)
             dropped = {"title_from_file"} | ({"doi", "arxiv_id"} if {"doi", "arxiv_id"} & cited.keys() else set())
-            entry = {**entry, "metadata": {**{k: v for k, v in meta.items() if k not in dropped},
-                                           "title": str(src["title"]), **cited}}
+            title: dict[str, Any] = {"title": str(src["title"])}
+            if _a_file_name(src["title"]):
+                found = not (meta.get("title_from_file") or _a_file_name(meta.get("title")))
+                title = {"title": meta["title"]} if found else {**title, "title_from_file": True}
+            entry = {**entry, "metadata": {**{k: v for k, v in meta.items() if k not in dropped}, **title, **cited}}
         out.append(entry)
     return out
+
+
+def _a_file_name(title: Any) -> bool:
+    return Path(str(title or "").strip()).suffix.lower() in (".pdf", ".md", ".txt", ".rst")
 
 
 def _cited_as(src: dict[str, Any]) -> dict[str, Any]:

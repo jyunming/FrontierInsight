@@ -327,7 +327,8 @@ async def test_nothing_is_taken_from_another_work_or_asked_without_need(monkeypa
                {"content": "found", "metadata": {"source": "openalex", "title": "Found", "doi": "10.1000/found"}}]
     out, why = await named_works.fill_in(sources, transport=_registry(records, asked))
     assert out == sources and sorted(asked) == ["10.1000/down", "10.1000/none", "10.1000/odd", "10.1000/other"]
-    assert len(why) == 4 and "another title: Unrelated tanks" in why[0] and "no connection" in why[1]
+    assert len(why) == 5 and "another title: Unrelated tanks" in why[0] and "no connection" in why[1]
+    assert why[4] == "No identifier: it does not read as a paper"
 
 
 @pytest.mark.asyncio

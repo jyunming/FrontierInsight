@@ -10,13 +10,16 @@ and the entry says so. Nothing here raises, and nothing is guessed: a work with 
 answer for, one of several the same words of the commission name, and one about which no sentence of a source can be
 shown (a numbered citation "[12]" says nothing of whom it cites) are left out. At most 200 DOIs are asked, within 90 s.
 
-:func:`fill_in` asks the same way for the sources a person supplied with an identifier but no authors, year or journal, and
-:func:`record_entries` for the works a commission gives by their library record alone (no text): the paper may say who
+:func:`fill_in` says what each paper a person supplied is: one with an identifier but no authors, year or journal gets them
+from its record, and a file that came with only its name is identified from what its text prints at its start, an identifier
+or a title, and only by a record whose title and first author are really printed there (:func:`shown_in`).
+:func:`record_entries` asks for the works a commission gives by their library record alone (no text): the paper may say who
 introduced or studied what such a work's title names, and when, and what a supplied source that lists the work says of it.
 """
 from __future__ import annotations
 
 import asyncio
+import html
 import re
 import unicodedata
 from difflib import SequenceMatcher
@@ -36,7 +39,7 @@ _HEADING_RE = re.compile(r"(?im)^[ \t]*(?:#{1,6}[ \t]*)?(?:\*\*|__)?[ \t]*(?:\d+
                          r"(?:references|bibliography|literature cited|works cited)[ \t]*(?:\*\*|__)?[ \t]*$")
 _DOI_RE = re.compile(r"10\.\d{4,9}/[^\s\"<>,;]+")
 _YEAR_RE = re.compile(r"^(?:1[6-9]|20)\d\d$")
-_FIELDS = "DOI,title,author,issued,container-title"
+_FIELDS = "DOI,title,subtitle,author,issued,container-title,type"
 #: How many sentences of a source about one work its entry holds, and how far one may run.
 _MAX_SENTENCES, _MAX_SENTENCE = 4, 500
 #: Words that may stand between two authors' names besides "and": their given names or initials.
@@ -223,7 +226,7 @@ def _cited_from(csl: dict[str, Any]) -> dict[str, Any]:
     author without a name would make the list read as complete, so then no author is given. Any shape is read."""
     def text(v: Any) -> str:
         v = next(iter(v), "") if isinstance(v, list) else v
-        return " ".join(v.split()) if isinstance(v, str) else ""
+        return " ".join(html.unescape(v).split()) if isinstance(v, str) else ""
 
     def name(a: Any) -> str:
         a = a if isinstance(a, dict) else {}
@@ -359,34 +362,236 @@ async def record_entries(
     return out, why
 
 
+# --- what a supplied paper is, from what its text prints at its start ---
+#: How much of a text is its start, and how near to the title the first author's name must stand in it (characters).
+_START, _NEAR = 4000, 400
+#: At most this many of the DOIs, and of the arXiv ids, a text prints at its start are asked about.
+_MAX_PRINTED = 5
+_ARXIV_ID_RE = re.compile(r"(?i)arxiv(?:\.org/(?:abs|pdf)/|[:.]\s*)(\d{4}\.\d{4,5}|[a-z-]+(?:\.[a-z]{2})?/\d{7})(?!\d)")
+#: Accents a PDF's text holds as characters of their own ("Mu´noz"), and letters that no normal form makes plain.
+_LOOSE_ACCENTS = dict.fromkeys(map(ord, "\u00b4\u00a8\u0060\u02c6\u02dc\u02c7\u02d8\u02d9\u02da\u00b8\u02db\u02dd"))
+_PLAIN = {**_LOOSE_ACCENTS, ord("\u0131"): "i", ord("\u0142"): "l", ord("\u0141"): "L", ord("\u00f8"): "o", ord("\u00d8"): "O",
+          ord("\u0111"): "d", ord("&"): " and "}
+#: A line that says the title after it is another work's: a notice about it, a comment on it or its supplement.
+_NOTICE_RE = re.compile(r"(?i)^\W*(?:(?:author|publisher)\W{0,3}s?\s+)?(?:errat|corrigend|correction|comment|reply|response to|"
+                        r"retraction|review of|book review|support(?:ing|ive) |supplement)")
+#: Where a title may begin: a line, a wide gap of a page's layout, or straight after the identifier; "#" or "Title:" before
+#: it, but no quotation mark (a title quoted is another work's).
+_BEGINS_RE = re.compile(r"(?i)(?:^|\n|\t|\s{3}|10\.\d{4,9}/\S+\s)[^\w\n\"'\u201c\u2018\u00ab]*(?:title\s*:[^\w\n]*)?$")
+_ENDS_RE = re.compile(r"[^\w\n]*\w?[^\w\n]*(?:\n|\s{3}|$)")
+#: A text that reads as a paper has one of these; of another one no title is sent to a library.
+_PAPER_RE = re.compile(r"(?i)\b(?:abstract|introduction|references|bibliography|et al)\b|\[1\]")
+#: Lines before a title that are not one, and the line that ends it.
+_NO_TITLE_RE = re.compile(r"(?i)https?:|www\.|@|\bdoi\b|10\.\d{4}|\u00a9|\bissn\b|\bvol(?:ume|\.)|\((?:1[6-9]|20)\d\d\)|journal|"
+                          r"conference|\barxiv\b|accepted|received|published|citation|permission|\brights\b|\breport no")
+_TITLE_OVER_RE = re.compile(r"(?i:^\W*(?:abstract|summary|introduction|by|authors?)\b|@|universit|institut|department|laborator)|"
+                            r"\b[A-Z]\.[ -]?(?:[A-Z]\.|[A-Z][a-z])|[a-z][\d\u2217*\u2020\u2021\u00a7]")
+
+
+def _plain(text: Any) -> str:
+    return "".join(c for c in unicodedata.normalize("NFKD", str(text or "").translate(_PLAIN)) if not unicodedata.combining(c))
+
+
+def _letters(text: str) -> tuple[str, list[int]]:
+    """``text`` as its letters and digits alone, in lower case and without accents, and where in ``text`` each one stands:
+    line breaks, dashes, ligatures and footnote marks make no difference to what it says."""
+    out = [(d, i) for i, c in enumerate(text) for d in _plain(c).casefold() if d.isalnum()]
+    return "".join(d for d, _i in out), [i for _d, i in out]
+
+
+def _title_forms(record: dict[str, Any]) -> list[str]:
+    """A record's title with its subtitle and without, no mark-up, and no "RETRACTED:" a publisher put before it."""
+    def text(v: Any) -> str:
+        v = html.unescape(str((v[0] if v else "") if isinstance(v, list) else v or ""))
+        return " ".join(html.unescape(re.sub(r"</?[a-zA-Z][^<>]*>", "", v)).split())
+
+    title = re.sub(r"(?i)^\W*(?:retracted|withdrawn)(?: article)?\W+", "", text(record.get("title")))
+    return list(dict.fromkeys(t for t in (f"{title}: {text(record.get('subtitle'))}".rstrip(": "), title) if t))
+
+
+def _named(words: list[str], family: list[str], i: int) -> bool:
+    """Whether the author's ``family`` name stands at ``words[i]``, with up to three affiliation letters stuck to its end."""
+    *first, want = [f.casefold() for f in family]
+    got = [w.casefold() for w in words[i:i + len(family)]]
+    return (len(got) == len(family) and got[:-1] == first and (words[i][0].isupper() or family[0][0].islower())
+            and (got[-1] == want or len(want) > 3 and got[-1].startswith(want) and len(got[-1]) - len(want) <= 3))
+
+
+def shown_in(text: str, record: dict[str, Any], *, printed: bool) -> str:
+    """The title of ``record`` (Crossref's or doi.org's) when it is the very work ``text`` is, else "": its title stands there
+    by itself and its first author's family name by it. A title found by asking for one (not ``printed``: the text does not
+    give the record's identifier) must have at least four words and be followed by that author and nothing else, so a part,
+    a comment or a list that names the work is not taken for it."""
+    given = record.get("author")
+    author = next((a for a in given if isinstance(a, dict)), {}) if isinstance(given, list) else {}
+    whole = str(author.get("family") or author.get("literal") or author.get("name") or "")
+    family = re.findall(r"[^\W\d_]+", _plain(whole if author.get("family") else (whole.split() or [""])[-1]))
+    if not family:
+        return ""
+    initials = {w[0].casefold() for w in re.findall(r"[^\W\d_]+", _plain(author.get("given") or whole))}
+    start, (held, at) = text[:_START], _letters(text[:_START])
+    for title in _title_forms(record):
+        want, _ = _letters(title)
+        if not want or (not printed and len(_words(title)) < _retractions._MIN_TITLE_WORDS) or (
+                _NOTICE_RE.match(title) and len(_words(title)) < 3):
+            continue
+        where = held.find(want)
+        while where >= 0:
+            before, after = start[:at[where]], start[at[where + len(want) - 1] + 1:]
+            where = held.find(want, where + 1)
+            line = next((ln for ln in reversed(before.splitlines()) if re.search(r"\w", ln)), "")
+            if not _BEGINS_RE.search(before) or _NOTICE_RE.match(line):
+                continue
+            words = re.findall(r"[^\W\d_]+", _plain(after[:_NEAR]))
+            for i, w in enumerate(words):
+                if _named(words, family, i):
+                    return title
+                if not (len(w) == 1 or w.casefold() in ("by", "author", "authors") or w[0].isupper() and w[0].casefold() in initials):
+                    break
+            if printed and _ENDS_RE.match(after):
+                words += re.findall(r"[^\W\d_]+", _plain(before[-_NEAR:]))
+                if any(_named(words, family, i) for i in range(len(words))):
+                    return title
+    return ""
+
+
+def _printed_identifiers(text: str) -> list[str]:
+    """The DOIs a text prints at its start, and the DOI arXiv registers for each arXiv id it prints there."""
+    dois = [_retractions.normalize_doi(d.rstrip(".)]")) for d in _DOI_RE.findall(text[:_START])]
+    arxiv = [_identifier({"arxiv_id": a.lower()}) for a in _ARXIV_ID_RE.findall(text[:_START])]
+    return [*[d for d in dict.fromkeys(dois) if d][:_MAX_PRINTED], *[d for d in dict.fromkeys(arxiv) if d][:_MAX_PRINTED]]
+
+
+def _title_to_ask(text: str) -> str:
+    """The first lines of a text that can be its title, to look the work up by; "" when the text does not read as a paper.
+    A wrong guess costs a lookup: what comes back is taken only when :func:`shown_in` the text."""
+    if given := re.search(r"(?im)^title[ \t]*:[ \t]*(\S.*)", text[:_START]):
+        return given.group(1).strip("\"' \r")[:300]
+    lines: list[str] = []
+    for raw in re.split(r"\n|\t|\s{3,}", text[:_START]) if _PAPER_RE.search(text) else []:
+        line = " ".join(raw.strip(" #*").split())
+        wordy = len(re.findall(r"[^\W\d_]{2,}", line)) > 1
+        if not lines and (not wordy or line[0].islower() or _NO_TITLE_RE.search(line) or _retractions._HEADER_RE.search(line)):
+            continue
+        if lines and (_TITLE_OVER_RE.search(line) or _NO_TITLE_RE.search(line) or len(lines) == 3 or not line and len(" ".join(lines)) > 30):
+            break
+        lines += [line] if line else []
+    return " ".join(lines)[:300]
+
+
+def _the_one(text: str, found: list[tuple[str, dict[str, Any]]], *, printed: bool) -> tuple[str, dict[str, Any], str]:
+    """``(identifier, record, "")`` of the one record that is this paper, or why none is taken. Of a preprint and the
+    published work, both this paper, the published one is taken."""
+    shown = [(d, r, shown_in(text, r, printed=printed)) for d, r in found]
+    here = [(d, r) for d, r, title in shown if title]
+    if len({_letters(title)[0] for _d, _r, title in shown if title}) > 1:
+        return "", {}, "its start names several works"
+    last = [(d, r) for d, r in here if r.get("type") != "posted-content" and not d.startswith(_retractions._ARXIV_PREFIX)] or here
+    if len(last) > 1:
+        return "", {}, f"several library records fit it ({', '.join(d for d, _r in last)})"
+    return (*last[0], "") if last else ("", {}, "")
+
+
+async def _what_they_are(
+    texts: dict[int, str], answers: dict[str, tuple[dict[str, Any], str]], transport: httpx.AsyncBaseTransport | None,
+) -> dict[int, tuple[str, dict[str, Any], str]]:
+    """``{index: (identifier, record, why there is none)}`` for the supplied papers that came with no identifier: by the
+    one its text prints (``answers``: its record), else by its title, one Crossref request at a time."""
+    out: dict[int, tuple[str, dict[str, Any], str]] = {}
+    ask: dict[int, str] = {}
+    for i, text in texts.items():
+        ids = _printed_identifiers(text)
+        records = [(d, answers[d][0]) for d in ids if answers.get(d, ({},))[0]]
+        out[i] = _the_one(text, records, printed=True)
+        if out[i][1] or out[i][2]:
+            continue
+        query = _title_to_ask(text)
+        other = [d for d, _r in records]
+        if query and len(ask) < _retractions._MAX_TITLE_LOOKUPS:
+            ask[i] = query
+        out[i] = ("", {}, "; ".join(x for x in (
+            f"{', '.join(other)}, printed at its start, is not shown to be this paper" if other else
+            "; ".join(dict.fromkeys(answers[d][1] for d in ids if d in answers)),
+            "no library record has the title and first author its start prints" if i in ask else
+            "too many papers to look up by title in one pass" if query else "it does not read as a paper") if x))
+
+    async def by_title() -> None:
+        async with httpx.AsyncClient(timeout=_retractions._TIMEOUT_S, transport=transport, follow_redirects=True,
+                                     headers={"User-Agent": _retractions._USER_AGENT}) as client:
+            for n, (i, query) in enumerate(ask.items()):
+                if n:
+                    await _retractions._sleep(_retractions._GAP_S)
+                items, why, unreachable = await _retractions.search_title(client, query, _FIELDS)
+                found = [(d, r) for r in items if (d := _retractions.normalize_doi(r.get("DOI")))]
+                doi, record, several = _the_one(texts[i], found, printed=False)
+                out[i] = (doi, record, several or why or ("" if record else out[i][2]))
+                if unreachable:
+                    for j in list(ask)[n + 1:]:
+                        out[j] = ("", {}, why)
+                    return
+
+    try:
+        await asyncio.wait_for(by_title(), LOOKUP_SECONDS)
+    except asyncio.TimeoutError:
+        for i in ask:
+            if not out[i][1]:
+                out[i] = ("", {}, f"the lookup by title took longer than {LOOKUP_SECONDS} s")
+    return out
+
+
 async def fill_in(
     entries: list[Any], *, transport: httpx.AsyncBaseTransport | None = None,
 ) -> tuple[list[Any], list[str]]:
-    """``(entries, why some stay as they were)``: each source a person supplied that has a DOI or an arXiv id but no
-    authors, year or journal gets the missing ones from the record of that identifier (:func:`retractions.reference_of`),
-    so the References print more than a title. What the source already says is never replaced, and a record with another
-    title is another work's: nothing is taken from it. Never raises."""
-    wanted = {i: doi for i, e in enumerate(entries) if isinstance(e, dict)
-              for meta in [e.get("metadata") or {}]
-              if meta.get("source") in ("user_supplied", "local_paper") and (doi := _identifier(meta))
+    """``(entries, why some stay as they were)``, for the sources a person supplied. One with a DOI or an arXiv id but no
+    authors, year or journal gets the missing ones from the record of that identifier, when it has the source's title. One
+    with no identifier is first identified from what its text prints at its start (:func:`_what_they_are`) and then gets the
+    record's identifier, and its title where only the file's name stood for one. What the source already says is never
+    replaced, no two entries become one work, and nothing is taken from a record not shown to be this paper. Never raises."""
+    supplied = {i: e.get("metadata") or {} for i, e in enumerate(entries) if isinstance(e, dict)
+                and (e.get("metadata") or {}).get("source") in ("user_supplied", "local_paper")}
+    wanted = {i: doi for i, meta in supplied.items() if (doi := _identifier(meta))
               and not (meta.get("authors") and meta.get("year") and (meta.get("venue") or not meta.get("doi")))}
-    if not wanted:
+    texts = {i: str(entries[i].get("content") or "") for i, meta in supplied.items()
+             if not _identifier(meta) and not meta.get("doi") and (meta.get("title_from_file") or not meta.get("authors"))}
+    if not wanted and not texts:
         return entries, []
-    answers = await _answers(list(wanted.values()), transport)
+    answers = await _answers([*wanted.values(), *(d for t in texts.values() for d in _printed_identifiers(t))], transport)
     if answers is None:
         return entries, [f"the lookup took longer than {LOOKUP_SECONDS} s"]
     out, why = list(entries), []
     for i, doi in wanted.items():
         found, failed = answers.get(doi, ({}, f"{doi} is beyond the first {MAX_DOIS} identifiers and was not asked"))
-        meta = out[i].get("metadata") or {}
+        meta = supplied[i]
         record = _cited_from(found)
+        named = shown_in(str(entries[i].get("content") or ""), found, printed=True) if meta.get("title_from_file") else ""
         if not found or not record["title"]:
             why.append(failed or f"the record of {doi} has no title")
-        elif not _same_title(record["title"], meta.get("title")):
+        elif not named and not _same_title(record["title"], meta.get("title")):
             why.append(f"{doi} is registered for another title: {record['title']}")
         else:
-            out[i] = {**out[i], "metadata": {**meta, **{k: record[k] for k in ("authors", "year", "venue")
-                                                       if record[k] and not meta.get(k)}}}
+            out[i] = {**out[i], "metadata": {
+                **{k: v for k, v in meta.items() if not named or k != "title_from_file"}, **({"title": named} if named else {}),
+                **{k: record[k] for k in ("authors", "year", "venue") if record[k] and not meta.get(k)}}}
+    known = {j: {_identifier(m), "" if m.get("title_from_file") else " ".join(_words(m.get("title")))} - {""}
+             for j, e in enumerate(entries) if isinstance(e, dict) for m in [e.get("metadata") or {}]}
+    for i, (doi, found, failed) in (await _what_they_are(texts, answers, transport)).items() if texts else ():
+        meta, record = supplied[i], _cited_from(found)
+        record["title"] = shown_in(texts[i], found, printed=True)
+        name, title = str(meta.get("title") or ""), " ".join(_words(record["title"]))
+        if found and not meta.get("title_from_file") and not _same_title(record["title"], name):
+            failed = f"its start is that of another title, {record['title']!r}"
+        elif found and any({doi, title} & keys for j, keys in known.items() if j != i):
+            failed = f"it is {record['title']!r}, which another source of the study already is"
+        if failed or not found:
+            why.append(f"{name}: {failed}")
+            continue
+        known[i] = {doi, title}
+        arxiv = doi.removeprefix(_retractions._ARXIV_PREFIX + "arxiv.")
+        out[i] = {**out[i], "metadata": {
+            **{k: v for k, v in meta.items() if k != "title_from_file"},
+            **({"title": record["title"]} if meta.get("title_from_file") or not name else {}),
+            **{k: record[k] for k in ("authors", "year", "venue") if record[k] and not meta.get(k)},
+            **({"arxiv_id": arxiv} if arxiv != doi else {"doi": doi})}}
     return out, list(dict.fromkeys(why))
 
 

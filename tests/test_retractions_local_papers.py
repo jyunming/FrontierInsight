@@ -117,6 +117,12 @@ def test_a_work_a_publisher_renamed_retracted_is_still_found() -> None:
     assert out[0]["metadata"]["retraction"] == "retracted"
 
 
+def test_an_abbreviation_printed_with_or_without_its_stops_is_one_title() -> None:
+    out, _rows = asyncio.run(retractions.check_literature(
+        [_local("Mixing times of the U.S. and U.K. tanks")], transport=_by_title([_record("Mixing times of the US and UK tanks")])))
+    assert out[0]["metadata"]["retraction"] == "retracted"
+
+
 def test_two_different_dois_for_one_title_is_not_a_guess_either() -> None:
     twin = {**_record(LOCAL_TITLE), "DOI": "10.1234/preprint"}
     out, rows = asyncio.run(retractions.check_literature(

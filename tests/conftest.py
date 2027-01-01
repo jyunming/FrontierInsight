@@ -190,6 +190,11 @@ def _no_crossref_retraction_lookup(request, monkeypatch):
             return {}, "the lookup is off in tests"
 
         monkeypatch.setattr(_ret, "reference_of", no_reference)
+
+        async def no_title(client, query, fields):
+            return [], "the lookup is off in tests", True
+
+        monkeypatch.setattr(_ret, "search_title", no_title)
     monkeypatch.setattr(_ret, "_dois_for_own_papers", offline_titles)
 
 
