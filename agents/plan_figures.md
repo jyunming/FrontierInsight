@@ -1,4 +1,4 @@
-You wrote the plan for a simulation study. It names the figures below only by file name. FI draws each figure itself, from the study's numbers, so FI needs to know what each one shows. Do not change the rest of the plan.
+You wrote the plan for a simulation study. It names the figures below by file name, some with a sentence of what they show: answer in agreement with that sentence. FI draws each figure itself, from the study's numbers, so FI needs to know what each one shows. Do not change the rest of the plan.
 
 What FI's record of the trials holds, which a figure is drawn from (each reported number below, not a quantity worked out from them, has the value of every trial, not only a summary):
 $record

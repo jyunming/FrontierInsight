@@ -29,7 +29,7 @@ Respond with a single JSON object, no prose, no markdown fence:
   },
   "method": "<how you will measure / compute the dependent variables>",
   "expected_outcome": "<what you predict will happen and why>",
-  "figures_planned": ["<filename>.png", ...],
+  "figures_planned": ["<filename>.png: <one sentence: what the figure shows>", ...],
   "dependencies": ["<pip-installable>", ...],
   "result_assertions": [
     {"path": "<result_json key, e.g. cd_nm>", "min": <number>, "max": <number>,
@@ -43,6 +43,13 @@ Respond with a single JSON object, no prose, no markdown fence:
     ]
   }
 }
+
+**`figures_planned` — say what each figure shows, not only its file name.** The code is held
+to your sentence, and FI's later question about how to draw the figure starts from it. In at most 35 words name: the result on the vertical axis and what it is
+plotted against; what each line, panel or colour stands for; the value at which every other setting that is varied is held;
+and each reference line (a published value, a bound, a limit). A figure the topic or the commission asks for is planned as
+it is asked for, with the axes and the lines it names. For example `"drain_time.png: mean drain time against outlet
+diameter, one line per fill level, tank width held at 2 m, with the published time for a 4 cm outlet as a dashed line"`.
 
 **`rationale`** is your own account of why, kept in the quest's audit trace as *your stated
 reasoning* — recorded so a reader can argue with it, and never used by any check. At most four

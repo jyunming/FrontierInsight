@@ -56,7 +56,7 @@ from pathlib import Path
 from typing import Any
 
 from . import code_reach as _code_reach
-from .contract import figure_file
+from .contract import figure_file, figure_says
 from . import oracle_check as _oracle
 from . import plan_ledger as _ledger
 from . import review_pairs as _pairs
@@ -100,7 +100,8 @@ def _text(value: Any, limit: int = 300) -> str:
 def requirements(design: dict[str, Any] | None, protocol: dict[str, Any] | None) -> list[dict[str, Any]]:
     """The plan's required outputs, as ``{"id", "kind", "text", "headline", "name", "defined_by"}`` (R1, R2 ...): the
     dependent variables, the metrics, the planned figures, the swept parameters, the checks' measures and the equations the
-    simulation computes its data with. Names and descriptions only, never a number the code must reproduce.
+    simulation computes its data with. Names and descriptions only, never a number the code must reproduce (a figure's sentence, in the
+    plan's words, may name the value a setting is held at or a line it draws).
 
     ``defined_by`` lists the plan items that define the requirement, as ``[section, key]`` pairs read from the plan's own
     structure (a metric's entry in ``metrics`` and its entry in ``definitions``, a swept setting's entry in ``grid`` or
@@ -111,7 +112,7 @@ def requirements(design: dict[str, Any] | None, protocol: dict[str, Any] | None)
     out: list[dict[str, Any]] = []
 
     def add(kind: str, text: str, headline: bool = False, name: str = "", defined_by: list[list[str]] | None = None) -> None:
-        text = _text(text)
+        text = _text(text, 460 if kind == "figure" else 300)  # a planned figure's sentence ends with its reference lines
         if text and not any(r["kind"] == kind and r["text"] == text for r in out):
             out.append({"id": f"R{len(out) + 1}", "kind": kind, "text": text, "headline": headline, "name": _text(name, 80),
                         "defined_by": defined_by or []})
@@ -148,7 +149,8 @@ def requirements(design: dict[str, Any] | None, protocol: dict[str, Any] | None)
                 bool(headline_metric) and (mid.lower() == headline_metric or headline_metric in mid.lower()),
                 mid, defined)
     for fig in design.get("figures_planned") if isinstance(design.get("figures_planned"), list) else []:
-        add("figure", f"the script draws the planned figure {figure_file(fig)}")
+        says = _text(figure_says(fig), 340)
+        add("figure", f"the script draws the planned figure {figure_file(fig)}" + (f": {says}" if says else ""))
     grid, inside = _settings_of(protocol)  # where the plan view takes them from
     for name, values in grid.items():
         if isinstance(values, list) and len(values) > 1:
