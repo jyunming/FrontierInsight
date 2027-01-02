@@ -454,6 +454,7 @@ def test_a_numeric_warning_beside_a_value_outside_the_range_is_not_passed_over(t
     state["exec_result"]["numeric_warnings"] = [{"kind": "runtime", "text": "overflow encountered in exp"}]
     patch = asyncio.run(eng._node_execute_reflect(state))
     assert patch.get("exec_patch_pending") is True, "the warning keeps the repair it had before"
+    assert "overflow encountered in exp" in agent.prompts[-1], "the one round is told of the warning too"
 
 
 def test_the_values_an_agent_says_are_right_are_read_from_its_last_message() -> None:

@@ -368,6 +368,50 @@ async def test_a_refused_repair_for_the_warnings_after_the_crash_repairs_are_spe
     assert artifacts.paper_md is None and (engine.quest_root / "needs" / "STUCK.json").is_file()
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("answer", ["code", "gives up", "stands"])
+@pytest.mark.parametrize("repaired", [True, False])
+async def test_a_value_beyond_its_range_never_lets_a_blocking_warning_pass(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, repaired: bool, answer: str,
+) -> None:
+    """The run warned and also gave a value beyond its declared range. The repairs for the value run out (it is what the
+    method gives) and the warning then has its own, or the stop; before, the study went on to the paper over it."""
+    calls: list[str] = []
+    asked: list[str] = []
+
+    async def fake_chat(self, messages, **kw):  # noqa: ANN001
+        prompt = messages[-1]["content"]
+        kind = _classify(prompt)
+        calls.append(kind)
+        if kind == "Experiment Design":
+            design = json.loads(_fake_response_for(prompt))
+            design["result_assertions"] = [{"path": "score", "min": 0.0, "max": 0.5, "why": "a guess"}]
+            return json.dumps(design)
+        if kind == "Implementation":
+            return json.dumps({"code": _WARNS, "deps": ["matplotlib"]})
+        if kind == "ExecuteReflect" and "its numerics reported problems" in prompt:
+            calls.append("NumericRepair")
+            return json.dumps({"code": _QUIET if repaired else _WARNS, "deps": [], "patch_summary": "used atol and rtol"})
+        if kind == "ExecuteReflect":
+            calls.append("RangeRepair")
+            asked.append(prompt)
+            if answer == "gives up":
+                return json.dumps({"give_up_reason": "the value is what the method gives"})
+            if answer == "stands":
+                return json.dumps({"values_stand": {"score": "the method gives this"}})
+            return json.dumps({"code": _WARNS + "# looked at\n", "deps": [], "patch_summary": "looked at it"})
+        return _fake_response_for(prompt)
+
+    monkeypatch.setattr("core.engine.LLMClient.chat", fake_chat)
+    engine = Engine(_cfg(tmp_path, exec_reflect_max_iterations=1))
+    artifacts = await engine.run()
+    # changed code is asked about its values again, by design
+    assert calls.count("RangeRepair") == (2 if answer == "stands" and repaired else 1) and "IMPLAUSIBLE RESULT" in asked[0] and "no effect" in asked[0]
+    assert calls.count("NumericRepair") == 1
+    stopped = (engine.quest_root / "needs" / "STUCK.json").is_file()
+    assert stopped is not repaired and (artifacts.paper_md is not None) is repaired
+
+
 def test_every_repair_made_is_counted_whichever_budget_it_is_on() -> None:
     history = [{"iter": 1, "returncode": 1}, {"for": nw.REPAIR_FOR, "iter": 2, "returncode": 0},
                {"for": nw.REPAIR_FOR, "iter": 3, "returncode": 0}]
