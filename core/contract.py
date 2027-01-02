@@ -233,8 +233,22 @@ def figure_file(planned: Any) -> str:
     first = (head.split() or [""])[0]
     # "fig1.png shows x against y": the first word is the file (an extension is a dot and a letter, not the decimal of "0.25");
     # "Figure 1" or "my plot.png": no such word, so the whole head is the name
-    name = first if re.search(r"\.[A-Za-z][A-Za-z0-9]{1,3}$", first.rstrip(",;:")) else head
+    spaced = re.match(r"[^:;,]*?\.(?:png|svg|pdf|jpe?g)(?=[\s:;,]|$)", head, re.I)  # "my plot.png: x against y"
+    name = first if re.search(r"\.[A-Za-z][A-Za-z0-9]{1,3}$", first.rstrip(",;:")) else spaced.group(0) if spaced else head
     return name.strip().strip(",;:").replace("\\", "/").rsplit("/", 1)[-1]
+
+
+def figure_says(planned: Any) -> str:
+    """What the plan says a planned figure shows, in its own words ("" for a file name alone)."""
+    if isinstance(planned, dict):
+        return " ".join(str(planned.get("shows") or "").split()) if isinstance(planned.get("shows"), str) else ""
+    text = " ".join(str(planned or "").split())
+    name = figure_file(planned)
+    _before, found, after = text.partition(name) if name else ("", "", "")
+    # what joins the name and the sentence, never a sign: "a.png: -5 degrees ..." keeps its minus
+    after = re.sub(r"^\s*(?:[:;,.][\s:;,.]*|[-\u2013\u2014]+\s+)?", "", after).rstrip(" :;,.") if found else ""
+    whole = re.fullmatch(r"\(((?:[^()]|\([^()]*\))*)\)", after)  # one bracket around it all, not "(a) and (b)"
+    return whole.group(1).strip() if whole else after
 
 
 class Precision(_Strict):
@@ -637,7 +651,7 @@ def from_design(design: dict[str, Any] | None, *, fi_analysis: bool = False,
             figures.append(_with_known_references(fig, results, derived, gaps))
     if any(not f.declared for f in figures):
         gaps.append("the plan names " + str(sum(not f.declared for f in figures))
-                    + " figure(s) only by file name, so what they show is not declared")
+                    + " figure(s) only by file name or in words, so what they show is not declared")
 
     budget = _first_valid(Budget, {k: v for k, v in {"runs_per_setting": p.get("runs_per_setting"),
                                                      "min_runs_per_setting": p.get("min_runs_per_setting")}.items()

@@ -92,7 +92,7 @@ async def test_figures_named_only_by_file_are_asked_and_declared_and_the_gap_goe
         ("fig3", "pond_gap.png", ("algae_peak", "bloom"), "nutrient", None, 1, True)]
     assert not any("only by file name" in g for g in c.gaps), c.gaps
     first = fake.prompts[2][1]  # the plan's own words, what may be shown, the settings and the panel limit
-    assert "- pond_gap.png: (the difference in peak" in first and "- algae_peak:" in first and "algae_peak_by_temp" not in first
+    assert "- pond_gap.png: the difference in peak" in first and "- algae_peak:" in first and "algae_peak_by_temp" not in first
     assert "nutrient, temp" in first and f"at most {contract.MAX_PANELS} panel" in first
 
 
@@ -519,6 +519,63 @@ def test_a_planned_name_without_an_extension_is_kept_whole_and_a_decimal_is_not_
     design = {"protocol": {}, "figures_planned": ["Figure 1 (a)", "Figure 2 (b)"]}
     found = [r for r in code_review.requirements(design, {}) if "planned figure" in str(r)]
     assert len(found) == 2  # the two figures are two requirements, not one
+
+
+@pytest.mark.parametrize("planned, says", [
+    ("pond.png: algae peak against nutrient, one line per depth", "algae peak against nutrient, one line per depth"),
+    ("figures/pond.png (algae peak against nutrient, at 0.25 m)", "algae peak against nutrient, at 0.25 m"),
+    ("pond.png shows the peak (per run) against nutrient.", "shows the peak (per run) against nutrient"),
+    ("pond.png (a) and (b) share the axis", "(a) and (b) share the axis"), ("pond.png (a) and (b)", "(a) and (b)"),
+    ("my pond.png: peak against nutrient", "peak against nutrient"), ("pond.png - peak against nutrient", "peak against nutrient"),
+    ("pond.png: -5 to 5 degrees against time", "-5 to 5 degrees against time"), ("pond.png: - 5 degrees", "- 5 degrees"),
+    ("my pond.png shows the peak", "shows the peak"),
+    ("pond.png", ""), ("", ""), ({"file": "a.png", "shows": ["algae_peak"]}, ""), ({"file": "a.png", "shows": "the peak"}, "the peak")])
+def test_what_the_plan_says_a_figure_shows_is_read_apart_from_its_name(planned: Any, says: str) -> None:
+    assert contract.figure_says(planned) == says
+
+
+def test_the_code_reader_is_asked_whether_a_figure_shows_what_the_plan_says() -> None:
+    from core import code_review
+
+    design = {"protocol": {}, "figures_planned": ["pond.png: algae peak against nutrient, one line per depth", "raw.png"]}
+    asked = [r["text"] for r in code_review.requirements(design, {}) if r["kind"] == "figure"]
+    assert asked == ["the script draws the planned figure pond.png: algae peak against nutrient, one line per depth",
+                     "the script draws the planned figure raw.png"]
+    long = "algae peak against nutrient, " + "one line per depth and basin, " * 9 + "published bound as a dashed line"
+    asked = [r["text"] for r in code_review.requirements({"protocol": {}, "figures_planned": [f"pond.png: {long}"]}, {})]
+    assert 250 < len(long) < 340 and asked[0].endswith("published bound as a dashed line")  # the end is not cut off
+
+
+def test_a_figure_with_a_sentence_is_matched_by_its_file_name() -> None:
+    from core import contract_parts, engine_base
+
+    design = {"protocol": {}, "figures_planned": ["pond.png: algae peak against nutrient", "raw.png"]}
+    state: Any = {"design": design, "figures": ["figures/raw.png", "figures/pond.png"], "figure_records": {}}
+    assert engine_base._planned_figure_order(state) == ["pond.png", "raw.png"]
+    assert [contract.figure_file(f.file) for f in contract.from_design(design).figures] == ["pond.png", "raw.png"]
+    assert contract_parts.figure_faults(design) == {"pond.png": "algae peak against nutrient", "raw.png": "raw.png"}
+
+
+def test_a_file_name_with_a_space_is_read_apart_from_its_sentence() -> None:
+    assert contract.figure_file("figures/my pond.png: peak against nutrient") == "my pond.png"
+    assert contract.figure_file("my pond.png") == "my pond.png"
+
+
+async def test_an_answer_given_for_another_sentence_of_the_plan_is_asked_again_and_stands_until_then() -> None:
+    first = await run(Fake(roles=[ROLES], comparisons=[COMPARE], figures=[GOOD]))
+    design = first.design
+    assert cp.figure_faults(design) == {}
+    edited = {**design, "figures_planned": ["pond_peak.png (peak algae against nutrient)", *PLANNED[1:]]}
+    assert cp.figure_faults(edited) == {"pond_peak.png": "peak algae against nutrient"}
+    assert all(f.declared for f in contract.from_design(edited).figures)  # drawn as answered before until it is answered
+    bare = (await run(Fake(roles=[ROLES], comparisons=[COMPARE], figures=[GOOD]),
+                      {**DESIGN, "figures_planned": ["pond_peak.png", *PLANNED[1:]]})).design
+    assert cp.figure_faults(bare) == {}  # answered when the plan had a file name only, then given a sentence
+    assert set(cp.figure_faults({**bare, "figures_planned": edited["figures_planned"]})) == {"pond_peak.png"}
+    old = json.loads(json.dumps(edited))
+    for d in old["protocol"]["figure_declarations"].values():
+        d.pop("planned")  # a study stored before the sentence was kept is not asked again
+    assert cp.figure_faults(old) == {}
 
 
 def test_a_models_own_figure_with_a_folder_is_read_under_its_base_name() -> None:

@@ -199,6 +199,12 @@ def repairs_made(state: Any) -> int:
     return int(state.get("exec_reflect_iter", 0) or 0) + repairs_for_warnings(state.get("exec_reflect_history"))
 
 
+def beside(found: list[NumericWarning]) -> str:
+    """The warnings, named in a repair request made for something else the same run got wrong."""
+    return ("\n\nThe same run's numerics also warned, which may be the cause:\n" + "\n".join(f"- {w.describe()}" for w in found)
+            + "\nFix the computation they come from; do not silence them.")
+
+
 def directive(found: list[NumericWarning]) -> str:
     """What stands where a traceback would in the repair request."""
     return (

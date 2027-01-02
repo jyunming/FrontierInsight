@@ -2187,10 +2187,28 @@ class RunStageMixin:
         design was kept, that run is put back and the study goes on with it (core/kept_run.py)."""
         started = time.monotonic()
         patch = await self._execute_reflect_steps(state)
+        patch = await self._warnings_after_the_values(state, patch)
         if patch.get("exec_patch_pending") and len(patch.get("exec_reflect_history") or []) > len(
                 state.get("exec_reflect_history") or []):
             _kept_run.note_time(self.quest_root, _kept_run.REPAIR, time.monotonic() - started)
         return await self._stand_on_the_finished_run(state, patch)
+
+    async def _warnings_after_the_values(self, state: QuestState, patch: QuestState) -> QuestState:
+        """``patch``, the answer to values beyond their range; when it changes no code (the values stand, or the repair gave up)
+        and the same run also warned, the warnings have their own turn now: the same code is not run again for it, and the
+        reason given for the values never takes the run to the paper over the warnings."""
+        if patch.get("exec_patch_pending") or not self._numeric_findings(state) or self._numeric_turn(state):
+            return patch
+        after: QuestState = {**state, **patch}
+        if any((after.get("exec_result") or {}).get(k) for k in _STOPPED_BEFORE_THE_STUDY):
+            return patch
+        if patch.get("exec_give_up_reason"):  # no repair of the values is coming any more
+            after.update(exec_give_up_reason="", exec_reflect_iter=max(
+                int(after.get("exec_reflect_iter") or 0), self.config.engine.exec_reflect_max_iterations))
+        if not self._numeric_turn(after):
+            return patch
+        said = {k: after[k] for k in ("exec_give_up_reason", "exec_reflect_iter") if k in after}
+        return {**patch, **said, **await self._execute_reflect_steps(after)}  # type: ignore[typeddict-item]
 
     async def _execute_reflect_steps(self, state: QuestState) -> QuestState:
         """Post-execute repair node.
@@ -2378,7 +2396,7 @@ class RunStageMixin:
             )
             returncode_for_prompt = "0 (ran, but result is degenerate)"
             result_json_note = "yes (degenerate — all metrics ~0)"
-        elif rc == 0 and has_result_json and implausible:
+        elif rc == 0 and has_result_json and implausible and not numeric_turn:
             # Say WHICH declared bound broke. Without this the model saw rc=0,
             # a parsed RESULT_JSON and "the script just failed", had nothing
             # to repair, and invented a code fault -- then capped the diverging
@@ -2414,6 +2432,7 @@ class RunStageMixin:
                 "NEVER clamp, cap or clip a result to the bound or replace it "
                 "with any constant: a capped value is reported as a capped number, and "
                 "it would state something false."
+                + (_numeric.beside(findings) if findings else "")
                 + "\n\nRESULT_JSON was:\n"
                 f"{rj_preview}\n\nOriginal stdout tail:\n"
                 + exec_result.get("stdout_tail", "")[:1000]
@@ -2459,7 +2478,7 @@ class RunStageMixin:
         # that needs the simulation repaired, or a fault of FI's own (said plainly, and the quest stops).
         repair_body, failed_body = False, ""
         if split and not (repair_simulation or repair_submit) and _analysis_frame.is_fis_file(analysis_on_disk):
-            routed = self._fis_analysis_route(state, exec_result, rc, overlaps, findings, implausible)
+            routed = self._fis_analysis_route(state, exec_result, rc, overlaps, findings, [] if numeric_turn else implausible)
             if "stop" in routed:
                 return routed["stop"]
             repair_body, failed_body = routed["body"] is not None, routed["body"] or ""
@@ -2513,6 +2532,7 @@ class RunStageMixin:
                 own_failure_block = self._prompts["execute_reflect_failure"].substitute(failure=own) + "\n\n"
         if self._agent_mode():
             # The coding agent fixes its own code (core/agent_build.py): one round, with what the run said.
+            # The agent has one round after the freeze: beside a warning it is for both, and the request names both.
             beyond = implausible if rc == 0 and has_result_json and not degenerate and not findings else []
             return await self._reflect_by_agent(state, iters, bump, returncode_for_prompt, for_the_agent,
                                                 exec_result, spent, own_failure=own_failure_block,

@@ -219,19 +219,24 @@ def _planned_figures(design: dict[str, Any]) -> list[Any]:
 
 def figure_faults(design: dict[str, Any]) -> dict[str, str]:
     """The figures the plan lists that nothing declares (named only by file name, or a declaration that no longer fits the
-    plan's results and settings), each by file name with the plan's own words about it. A figure the plan's model answered
+    plan's results and settings, or was given for another sentence of the plan), each by file name with the plan's own words about it. A figure the plan's model answered
     ``drop`` for is not one."""
     p = design.get("protocol") if isinstance(design.get("protocol"), dict) else {}
     c = _contract.from_design({**design, "protocol": {**p, "form": "contract"}})
     done = {_contract.figure_file(f.file) for f in c.figures if f.declared}
     said = p.get("figure_declarations") if isinstance(p.get("figure_declarations"), dict) else {}
     done |= {n for n, d in said.items() if isinstance(d, dict) and d.get("drop") is True}
+    # An answer given for another sentence of the plan is asked again (until it is answered, the earlier one stands).
+    now = {_contract.figure_file(f): _contract.figure_says(f) for f in _planned_figures(design) if not isinstance(f, dict)}
+    done -= {n for n, d in said.items() if isinstance(d, dict) and isinstance(d.get("planned"), str) and now.get(n)
+             and d["planned"] != now[n]}
     out: dict[str, str] = {}
     for f in _planned_figures(design):
         name = _contract.figure_file(f)
         if name and name not in done and name not in out:
             text = json.dumps(f, default=str) if isinstance(f, dict) else str(f).strip()
-            out[name] = _short(text[len(name):].strip() if text.startswith(name) and text != name else text, 600)
+            said_of_it = "" if isinstance(f, dict) else _contract.figure_says(f)
+            out[name] = _short(said_of_it or text, 600)
     return out
 
 
@@ -428,6 +433,7 @@ def _apply_figures(p: dict[str, Any], design: dict[str, Any], answer: dict[str, 
     listed = {_contract.figure_file(f) for f in _planned_figures({**design, "protocol": p})}
     old = p.get("figure_declarations") if isinstance(p.get("figure_declarations"), dict) else {}
     decls = {n: d for n, d in old.items() if n in listed and n not in asked and isinstance(d, dict)}
+    words = {_contract.figure_file(f): _contract.figure_says(f) for f in _planned_figures({**design, "protocol": p}) if not isinstance(f, dict)}
     for name in asked:
         row = answer[name]
         decls[name] = ({"drop": True, "why": _short(row.get("why"), 300)} if row.get("drop") is True else
@@ -436,6 +442,8 @@ def _apply_figures(p: dict[str, Any], design: dict[str, Any], answer: dict[str, 
                         **{k: row[k] for k in ("x_scale", "y_scale") if row.get(k) in ("linear", "log")},
                         **({"references": list(row["references"])} if isinstance(row.get("references"), list)
                            and row["references"] else {})})
+        if name in words:  # the plan's sentence this answers ("" for none): another one later is asked about again
+            decls[name]["planned"] = words[name]
     # A number the plan names as returned for each setting, which a figure now shows, is declared as a result of the study,
     # computed afterwards by the study's own function (so no run is required to return it), along the settings the figure draws.
     named = _named_results({**design, "protocol": p})

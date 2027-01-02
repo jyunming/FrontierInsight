@@ -4997,14 +4997,16 @@ class CodeStageMixin:
 
     def _numeric_turn(self, state: QuestState) -> bool:
         """Whether the last run ran to the end, its results stand on their own (not all zero, inside their bounds) and
-        its numerics warned: the repair is then for the warnings, on their own budget."""
+        its numerics warned: the repair is then for the warnings, on their own budget. Values beyond a declared bound go
+        first, while a repair for them is still to come; once none is, the warnings have their turn, never passed over."""
         if (state.get("exec_result") or {}).get("returncode", 0) != 0 or not state.get("result_json"):
             return False
         if not self._numeric_findings(state):
             return False
         if self.config.engine.degenerate_run_guard and _is_degenerate_result(state.get("result_json") or {}):
             return False
-        return not _assertion_violations(self._in_force(state), self._walk_memo())
+        beyond = [v for v in _assertion_violations(self._in_force(state), self._walk_memo()) if not self._removed_by_fi(v)]
+        return not beyond or not self._repair_budget_left(state) or self._no_time_to_run_again(state)
 
     def _scripts_sha(self, rule: int = 1) -> str:
         if rule >= 2:
