@@ -349,10 +349,11 @@ def _orders(points: list[_Point], finer_larger: bool | None, dropped: list[Any] 
     return out
 
 
-def _order_words(rec: _pv.Records, axis: str, pairs: list[tuple[Any, Any, float | None]], labels: str) -> tuple[str, list[float]]:
+def _order_words(rec: _pv.Records, axis: str, pairs: list[tuple[Any, Any, float | None]], labels: str,
+                 prose: bool = False) -> tuple[str, list[float]]:
     """``labels``: ``coarse`` (the writer's reading of the axis agrees with the record: coarsest and finest pair), ``lower``
     (the pairs are named by where the error is lower, no claim what the axis counts) or ``unknown`` (the record does not say
-    which way the error falls: absolute orders and no verdict)."""
+    which way the error falls: absolute orders and no verdict). ``prose``: the words go on "the observed order ... is"."""
     name = rec.label(axis)
     defined = [(a, b, p) for a, b, p in pairs if p is not None]
     if not defined:
@@ -372,8 +373,11 @@ def _order_words(rec: _pv.Records, axis: str, pairs: list[tuple[Any, Any, float 
     note = ("" if labels != "unknown" else " (absolute values: the mean error is the same at both ends, so the record does "
             "not say which way it falls)")
     if len(pairs) <= MAX_ORDERS_LISTED:
-        shown = "; ".join(f"{name} = {a} to {b}: " + ("not defined" if p is None else _pv.sig(p, 3)) for a, b, p in pairs)
-        text = f"orders between neighbouring values, from the mean at each: {shown}{note}"
+        said = [("not defined" if p is None else _pv.sig(p, 3)) + f" from {a} to {b}" for a, b, p in pairs]
+        text = ("" if prose else "observed order of convergence ") + (", ".join(said[:-1]) + " and " + said[-1] if len(said) > 1 else said[0]) + note
+    elif prose:
+        text = (f"{_pv.sig(min(values), 3)} to {_pv.sig(max(values), 3)} over {len(pairs)} pairs of values, lowest "
+                f"({_pv.sig(pairs[low][2], 3)}) at {where(low)} and highest ({_pv.sig(pairs[high][2], 3)}) at {where(high)}{note}")
     else:
         text = (f"orders between {len(pairs)} neighbouring pairs, from the mean at each: {_pv.sig(min(values), 3)} to "
                 f"{_pv.sig(max(values), 3)}; lowest {_pv.sig(pairs[low][2], 3)} at {where(low)}, highest "
@@ -424,6 +428,7 @@ def trend_text(rec: _pv.Records, body: str, prose: bool = False, inside: bool = 
     skipped: list[dict[str, Any]] = []
     reached: list[str] = []  # beside ``results``: where trials gave no value
     order_numbers: list[float] = []
+    of_means = False  # an order of more than one trial at a value is the order of their means, and is said to be
     for scope in _scopes(rec, [metric], where):
         try:
             points = _series(rec, metric, axis, where, scope, strict=False)
@@ -436,7 +441,9 @@ def trend_text(rec: _pv.Records, body: str, prose: bool = False, inside: bool = 
                 labels = "unknown" if measured is None else "coarse" if measured == said else "lower"
                 kept = {p.x for p in points}
                 dropped = [x for x in rec.axes()[axis] if x not in kept]
-                text, nums = _order_words(rec, axis, _orders(points, measured, dropped), labels)
+                text, nums = _order_words(rec, axis, _orders(points, measured, dropped), labels, prose)
+                if any(p.n > 1 for p in points):
+                    of_means = True
                 inside = [x for x in dropped if float(points[0].x) < float(x) < float(points[-1].x)
                           or float(points[-1].x) < float(x) < float(points[0].x)]
                 if inside:
@@ -468,6 +475,12 @@ def trend_text(rec: _pv.Records, body: str, prose: bool = False, inside: bool = 
             "point": "changes (no interval)"}
     summary = ", ".join(f"{said[w]} at {c} of {k} {unit}" for w, c in counts.items() if c)
     if order:
+        if prose and k <= MAX_SCOPES_LISTED and len(order_numbers) == 2 * k:  # a sentence; where an order is not defined at all, the list says why
+            at_each = [" and ".join(f"{_mid(rec, a)} = {v}" for a, v in {**apart, **s}.items()) for s, _w, _t, _r in results]
+            told = (" " + results[0][2] + (f", for {at_each[0]}" if at_each[0] else "") if k == 1 and not (at_each[0] and ";" in results[0][2])
+                    else ": " + "; ".join(f"for {w}, {t}" for w, (_s, _w, t, _r) in zip(at_each, results)))
+            return (f"Between neighbouring values of {rec.in_sentence(axis)}, the observed order of convergence of "
+                    f"{'the mean of ' if of_means else ''}{own or rec.in_sentence(metric)} is{told}{left}", order_numbers, inputs)
         if k <= MAX_SCOPES_LISTED:
             detail = "; ".join((f"at {at(s)}: " if at(s) else "") + t for s, _w, t, _r in results)
         else:
@@ -477,7 +490,7 @@ def trend_text(rec: _pv.Records, body: str, prose: bool = False, inside: bool = 
                       + (f"; the lowest order is {_pv.sig(low[3], 3)} at {at(low[0])}" if low else "")
                       + (f"; the error does not fall between neighbouring values at {len(falling)} of them, among them "
                          + "; ".join(at(s) for s in falling[:4]) if falling else "; at none of them does the error fail to fall"))
-        return (f"{heading} over {rec.label(axis)}, pairwise {detail}{left}", order_numbers, inputs)
+        return (f"{heading} over {rec.label(axis)}, pairwise{' from the mean at each value' if of_means else ''} {detail}{left}", order_numbers, inputs)
     ratios = [r[3] for r in results if r[3] is not None]
     # Several series: in running text a sentence, in a list or a table a heading and what follows it.
     several = f"{heading} over {rec.label(axis)}: {summary}"

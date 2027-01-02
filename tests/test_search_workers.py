@@ -245,6 +245,11 @@ async def test_a_search_gives_the_same_record_with_and_without_shared_processes(
     block.pop("numerical_settings", None)
     simulate = PLAIN.replace(', "pid": os.getpid()', "")
     records = {}
+
+    async def worth_it(*_a: Any, **_k: Any) -> dict[str, Any]:  # whether it saves time is measured, and a busy computer finds it does not
+        return {"ok": True, "why": "", "alone_s": 0.01, "together_s": 0.01, "start_s": 0.3, "own_process_s": 0.5, "unsteady": []}
+
+    monkeypatch.setattr(search_workers, "measure", worth_it)
     for share in (True, False):
         if not share:
             monkeypatch.setattr(search_workers, "can_share", lambda *_a: False)

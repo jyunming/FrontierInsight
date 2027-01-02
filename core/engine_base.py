@@ -10250,7 +10250,7 @@ def _quest_logger(quest_id: str, fi_dir: Path) -> logging.Logger:
     return logger
 
 
-def _close_quest_logger(quest_id: str) -> None:
+def _close_quest_logger(quest_id: str, only: Any = None) -> None:
     """Close + detach every handler from the per-quest logger so the
     underlying ``run.log`` file lock is released. Safe to call
     repeatedly (no-op if the logger has no handlers) and safe to call
@@ -10263,9 +10263,12 @@ def _close_quest_logger(quest_id: str) -> None:
     The process cannot access the file because it is being used by
     another process``. We've hit that cascade across several test
     sessions; the no-simulation pause-exit adds another return path
-    where the same leak would happen, so the fix lands here."""
+    where the same leak would happen, so the fix lands here. ``only``: close
+    these handlers alone, and only while the logger still has them."""
     logger = logging.getLogger(f"frontier_insight.{quest_id}")
     for handler in list(logger.handlers):
+        if only is not None and not any(handler is h for h in only):
+            continue
         try:
             handler.flush()
         except (OSError, ValueError):

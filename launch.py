@@ -30,7 +30,9 @@ import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
+from typing import Any
 
 # Make sibling packages importable when launched as a script.
 _REPO_ROOT = Path(__file__).resolve().parent
@@ -2221,6 +2223,57 @@ async def run_one(
     cfg: Config,
     *,
     supervisor: ProxySupervisor,
+    engine: Engine | None = None,
+    resume_quest_id: str | None = None,
+    reopen: bool = False,
+    from_step: str | None = None,
+    place: asyncio.Semaphore | None = None,
+    **options: Any,
+) -> dict[str, object]:
+    """One quest to its end (:func:`_run_once`). When a model's usage limit ends it and the limit is over within a few hours
+    (``core/limit_wait.py``), FI waits and goes on by itself, as ``--resume`` would. ``place``: the quest's place among those of
+    a fleet that run at the same time, which another one may take while this one waits."""
+    from core.limit_wait import goes_on_at
+
+    fleet = getattr(engine, "fleet", 1)
+    while True:
+        started: list[Engine] = []
+        try:
+            return await _run_once(cfg, supervisor=supervisor, engine=engine, resume_quest_id=resume_quest_id, reopen=reopen,
+                                   from_step=from_step, fleet=fleet, started=started, **options)
+        except Exception as stop:
+            when = goes_on_at(stop, _now()) if started else None
+            if when is None:
+                raise
+        quest_id = started[0].quest_id
+        print(f"[FI] {quest_id} waits for the limit to end and goes on by itself at {when.astimezone():%H:%M}. To stop instead, press "
+              f"Ctrl+C; the study can be continued later.", flush=True)
+        if place is None:
+            await _wait_until(when)
+        else:
+            place.release()
+            try:
+                await _wait_until(when)
+            finally:
+                await place.acquire()       # the fleet gives it back once more when the quest ends
+        # What the first start was asked to do again is done: from here on it only goes on.
+        engine, resume_quest_id, reopen, from_step = None, quest_id, False, None
+
+
+def _now() -> datetime:
+    return datetime.now().astimezone()
+
+
+async def _wait_until(when: datetime) -> None:
+    """By the clock, looked at once a minute: the computer may sleep meanwhile."""
+    while (left := (when - _now()).total_seconds()) > 0:
+        await asyncio.sleep(min(left, 60.0))
+
+
+async def _run_once(
+    cfg: Config,
+    *,
+    supervisor: ProxySupervisor,
     profile: bool = False,
     engine: Engine | None = None,
     interactive: bool = False,
@@ -2231,6 +2284,8 @@ async def run_one(
     from_step: str | None = None,
     approved_by: str | None = None,
     ask_byline: bool = False,
+    fleet: int = 1,
+    started: list[Engine] | None = None,
 ) -> dict[str, object]:
     # ``ask_byline``: a single quest run from a terminal (--config) may ask the paper byline once before the
     # paper (_ask_byline_once); a fleet, the web server, --emit and --watch never do.
@@ -2247,8 +2302,10 @@ async def run_one(
         engine = Engine(
             cfg, supervisor=supervisor,
             resume_quest_id=resume_quest_id,
-            auto_accept_on_pass=auto_accept_on_pass,
+            auto_accept_on_pass=auto_accept_on_pass, fleet=fleet,
         )
+    if started is not None:
+        started.append(engine)
     from core.quest_index import short_id as _short_id
     from core.run_marker import refuse_if_running as _refuse_if_running
 
@@ -3112,7 +3169,7 @@ async def run_fleet(
                 _status_line(engine.quest_id, "start")
                 summary = await run_one(
                     cfg, supervisor=supervisor, profile=profile, engine=engine,
-                    source_yaml_path=yaml_path,
+                    source_yaml_path=yaml_path, place=sem, auto_accept_on_pass=auto_accept_on_pass,
                 )
                 state["running"] -= 1
                 state["done"] += 1

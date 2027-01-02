@@ -145,7 +145,7 @@ STEPS = [16, 32, 64, 128, 256, 512]
 def test_an_irregular_pair_at_the_coarsest_steps_is_named_the_coarsest_not_the_finest() -> None:
     errs = [8.0e-4, 8.1e-4, 8.1e-4 / 4, 8.1e-4 / 16, 8.1e-4 / 64, 8.1e-4 / 256]
     text = _say(_errors(errs, STEPS), "error over steps @ | order").text
-    assert "steps = 16 to 32: -0.0" in text
+    assert "-0.0" in text and " from 16 to 32" in text
     assert "the error does not fall at steps = 16 to 32 (the coarsest pair)" in text
     assert "finest pair)" not in text.split("the error does not fall")[1]
 
@@ -159,15 +159,34 @@ def test_an_irregular_pair_at_the_finest_steps_is_named_the_finest() -> None:
 def test_clean_second_order_gives_two_at_every_pair_and_no_pair_that_fails_to_fall() -> None:
     errs = [1e-2 / 4 ** i for i in range(6)]
     value = _say(_errors(errs, STEPS), "error over steps @ | order")
-    assert value.text.count(": 2.00") == 5 and "does not fall" not in value.text
+    assert value.text.count("2.00 from") == 5 and "does not fall" not in value.text
     assert value.numbers == [pytest.approx(2.0), pytest.approx(2.0)]
+
+
+def test_the_orders_stand_as_one_sentence_where_the_paper_has_a_paragraph_of_them() -> None:
+    """Three of them stood one after the other as "Error over Step size (s), pairwise at Method = a: orders between neighbouring
+    values, from the mean at each: Step size (s) = 0.4 to 0.2: 2.00; Step size (s) = 0.2 to 0.1: 2.00"."""
+    cells = [_cell({"h": h, "method": m}, error=[h ** p]) for m, p in (("a", 2), ("b", 4)) for h in (0.4, 0.2, 0.1)]
+    rec = pv.from_cells(cells)
+
+    def said(where: str) -> str:
+        return pv.without_marks(pv.fill_values(f"Before.\n\n{{{{v:trend:error over h @ method={where} | order_size}}}}\n\nAfter.", rec)[0]).split("\n\n")[1]
+
+    begin = "Between neighbouring values of h, the observed order of convergence of error is"
+    assert said("a") == f"{begin} 2.00 from 0.4 to 0.2 and 2.00 from 0.2 to 0.1, for method = a."
+    assert said("each") == (f"{begin}: for method = a, 2.00 from 0.4 to 0.2 and 2.00 from 0.2 to 0.1; "
+                            "for method = b, 4.00 from 0.4 to 0.2 and 4.00 from 0.2 to 0.1.")
+
+    rec = pv.from_cells([_cell({"h": h, "method": "a"}, error=[h ** 2, 3 * h ** 2]) for h in (0.4, 0.2, 0.1)])
+    assert said("a").startswith("Between neighbouring values of h, the observed order of convergence of the mean of error is 2.00 from")
+    assert "pairwise from the mean at each value" in _say(rec, "error over h @ method=a | order_size").text
 
 
 def test_an_axis_of_step_sizes_is_read_the_other_way_round() -> None:
     sizes = [0.5, 0.25, 0.125, 0.0625]
     errs = [(h ** 3) for h in sizes]
     text = _say(_errors(errs, sizes), "error over steps @ | order_size").text
-    assert text.count(": 3.00") == 3 and "(the coarsest pair)" not in text
+    assert text.count("3.00 from") == 3 and "(the coarsest pair)" not in text
 
 
 def test_a_count_of_steps_the_writer_called_a_step_size_is_still_read_by_where_the_error_falls() -> None:
@@ -189,7 +208,7 @@ def test_when_the_mean_error_is_the_same_at_both_ends_the_orders_are_absolute_an
 
 def test_an_order_with_an_error_of_zero_is_not_defined() -> None:
     text = _say(_errors([1e-3, 2.5e-4, 0.0, 0.0], [16, 32, 64, 128]), "error over steps @ | order").text
-    assert "steps = 16 to 32: 2.00" in text and "steps = 32 to 64: not defined" in text
+    assert "2.00 from 16 to 32" in text and "not defined from 32 to 64" in text
 
 
 def test_many_pairs_give_the_range_and_where_the_lowest_and_highest_are() -> None:
@@ -369,7 +388,7 @@ def test_the_same_shift_on_every_shared_draw_is_not_called_identical_trials() ->
 def test_a_refinement_ratio_of_three_gives_the_order_from_the_real_ratio() -> None:
     errs = [1e-2 / 9 ** i for i in range(4)]  # second order, the step shrinks by 3 each time
     value = _say(_errors(errs, [9, 27, 81, 243]), "error over steps @ | order")
-    assert value.text.count(": 2.00") == 3 and "does not fall" not in value.text
+    assert value.text.count("2.00 from") == 3 and "does not fall" not in value.text
 
 
 def test_a_diverged_setting_makes_a_largest_value_fail_but_a_range_names_it() -> None:
@@ -517,11 +536,11 @@ def test_an_order_does_not_pair_the_values_on_the_two_sides_of_a_setting_with_no
     """Before: a setting whose every trial was not a number was dropped and the pair across it was called neighbouring."""
     cells = [_cell({"size": 1}, score=[1.0, 1.1]), _cell({"size": 2}, score=[NAN, NAN]), _cell({"size": 3}, score=[0.25, 0.26])]
     text, _n, _i = tr.trend_text(pv.from_cells(cells), "score over size @ | order")
-    assert "size = 1 to 3" not in text
+    assert "from 1 to 3" not in text
     assert "size = 2" in text and "not neighbouring" in text
     full = [_cell({"size": 1}, score=[1.0, 1.1]), _cell({"size": 2}, score=[0.5, 0.6]), _cell({"size": 3}, score=[0.25, 0.26])]
     text, _n, _i = tr.trend_text(pv.from_cells(full), "score over size @ | order")
-    assert "size = 1 to 2" in text and "size = 2 to 3" in text and "not neighbouring" not in text
+    assert "from 1 to 2" in text and "from 2 to 3" in text and "not neighbouring" not in text
 
 
 def test_a_brief_range_counts_the_settings_without_a_number_instead_of_naming_them() -> None:
