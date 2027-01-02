@@ -2246,8 +2246,11 @@ async def run_one(
             if when is None:
                 raise
         quest_id = started[0].quest_id
-        print(f"[FI] {quest_id} waits for the limit to end and goes on by itself at {when.astimezone():%H:%M}. To stop instead, press "
-              f"Ctrl+C; the study can be continued later.", flush=True)
+        from core import crash_kind as _crash_kind
+
+        _crash_kind.goes_on_by_itself(started[0].fi_dir, when)
+        print(f"[FI] A model's usage limit is reached. {quest_id} waits for it to end and goes on by itself at "
+              f"{when.astimezone():%H:%M}. To stop instead, press Ctrl+C; the study can be continued later.", flush=True)
         if place is None:
             await _wait_until(when)
         else:
@@ -2358,7 +2361,10 @@ async def _run_once(
     except Exception as exc:
         # The engine sorted the failure (core/crash_kind.py) and wrote quest_failed.md with the full detail; the
         # person gets what happened and the one thing to do. The traceback is in .fi/run.log, not on the screen.
-        if _print_quest_failure(engine):
+        from core.limit_wait import goes_on_at
+
+        # a limit that is waited for (run_one) is no failure to report: it says that it waits
+        if goes_on_at(exc, _now()) is None and _print_quest_failure(engine):
             exc._fi_failure_shown = True  # type: ignore[attr-defined]
         raise
     print(f"[FI] {art.quest_id} -> {art.quest_root}")

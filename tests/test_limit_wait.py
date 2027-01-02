@@ -82,7 +82,7 @@ def _runs(monkeypatch: pytest.MonkeyPatch, outcomes: list[Any]) -> tuple[list[di
         given.append(kw)
         out = outcomes.pop(0)
         if out != "before the engine":
-            started.append(MagicMock(quest_id="1790000009-a-study-9a9a9a"))
+            started.append(MagicMock(quest_id="1790000009-a-study-9a9a9a", fi_dir=Path("no-such-folder")))
         if isinstance(out, Exception):
             raise out
         return out
@@ -151,9 +151,10 @@ async def test_a_stop_that_no_wait_ends_is_raised_as_before(monkeypatch: pytest.
 
 @pytest.mark.asyncio
 async def test_a_whole_study_stopped_at_its_review_ends_with_its_paper(
-    smoke_config: Any, monkeypatch: pytest.MonkeyPatch,  # noqa: F811
+    smoke_config: Any, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],  # noqa: F811
 ) -> None:
     asked: list[str] = []
+    cards: list[Any] = []
     waited: list[dt.datetime] = []
 
     async def chat(self: Any, messages: Any, **kw: Any) -> str:
@@ -166,6 +167,11 @@ async def test_a_whole_study_stopped_at_its_review_ends_with_its_paper(
 
     async def wait(when: dt.datetime) -> None:
         waited.append(when)
+        root = next(p.parent for p in Path(smoke_config.output.output_dir).glob("*/quest_failed.md"))
+        cards.extend([crash_kind.read(root / ".fi"), *todo.waiting(root)])
+        assert "To continue" not in capsys.readouterr().err, "a study that goes on by itself is not said to have stopped"
+
+    from core import crash_kind, todo
 
     monkeypatch.setattr("core.engine.LLMClient.chat", chat)
     monkeypatch.setattr(launch, "_wait_until", wait)
@@ -174,5 +180,7 @@ async def test_a_whole_study_stopped_at_its_review_ends_with_its_paper(
     summary = await launch.run_one(smoke_config, supervisor=ProxySupervisor())
     root = Path(str(summary["quest_root"]))
     assert len(waited) == 1 and asked.count("review") == 2 and asked.count("plan") == 1, "only the step that stopped ran again"
+    assert cards[0]["title"] == "The study waits for a usage limit to end" and "goes on by itself at" in cards[0]["do"]
+    assert any("goes on by itself at" in c.recommended for c in cards[1:])
     assert (root / "frontier_insight_summary.json").is_file() and Path(str(summary["paper_md"])).is_file()
     assert not (root / "quest_failed.md").exists()
