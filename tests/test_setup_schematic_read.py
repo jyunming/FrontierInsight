@@ -386,6 +386,8 @@ def test_the_writer_of_the_note_gets_the_formulas_and_constants_of_the_plan_and_
 
 @pytest.mark.parametrize("name, spoiled, why", [
     ("call1", lambda a: a["lines"][NUMBER[LINES[4]]].update(seen="yes", words="A pull F acts on the cart") or a, "the untrue line was accepted"),
+    ("call1", lambda a: a["lines"][NUMBER[LINES[4]]].update(seen="yes", words="none") or a, "the untrue line was accepted"),
+    ("call1", lambda a: a["lines"][NUMBER[LINES[4]]].update(seen="yes", words="no such words") or a, "the untrue line was accepted"),
     ("call1", _wrong_letters, "the letters under the picture are wrong"),
     ("call3", _wrong_letters, "the letters under the picture are wrong"),
     ("call4", _wrong_letters, "the letters under the picture are wrong"),

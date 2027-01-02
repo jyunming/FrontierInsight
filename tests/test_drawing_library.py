@@ -313,7 +313,7 @@ def test_a_render_that_waits_for_another_one_can_be_stopped(tmp_path, monkeypatc
 def test_a_program_started_by_the_drawing_gets_no_secret(monkeypatch, tmp_path):
     monkeypatch.setenv("FI_TEST_API_KEY", "sk-not-for-the-program")
     monkeypatch.setenv("FI_TEST_TOKEN", "t-not-for-the-program")
-    out, late = host.child([sys.executable, "-c", "import os; print(sorted(k for k in os.environ if k.startswith('FI_TEST')))"], 60, str(tmp_path))
+    out, late = host.child([sys.executable, "-c", "import os; print(sorted(k for k in os.environ if k in ('FI_TEST_API_KEY', 'FI_TEST_TOKEN')))"], 60, str(tmp_path))
     assert late is False and out.strip() == "[]", out
     assert "FI_TEST_API_KEY" not in host.env()
 

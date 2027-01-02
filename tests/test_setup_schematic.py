@@ -444,6 +444,18 @@ def _config(name: str = "claude_cli", nodes: dict[str, Any] | None = None, **mor
                   output=OutputConfig())
 
 
+def test_who_draws_may_write_its_scene_and_run_the_drawing_program_only() -> None:
+    from core.agent_coder import HOST_COMMANDS, ClaudeCliRunner
+
+    args = S.Runner(mode="host").claude_args(session_id="s", resume=False)
+    allowed = args[args.index("--allowedTools") + 1: args.index("--session-id")]
+    assert allowed == ["Bash(python draw.py)", "Bash(python3 draw.py)", "Edit(scene.py)", "Edit(NO_OBJECT)"]
+    assert args[args.index("--permission-mode") + 1] == "default" and "--restricted" in args
+    assert args[args.index("--permission-prompts") + 1] == "none"
+    coder = ClaudeCliRunner(mode="host").claude_args(session_id="s", resume=False)          # who writes code keeps what it had
+    assert set(HOST_COMMANDS) <= set(coder) and coder[coder.index("--permission-mode") + 1] == "acceptEdits"
+
+
 def test_who_draws_follows_the_persons_settings() -> None:
     def who(config: Any, agent: bool = True) -> tuple[str, str] | None:
         runner = S.drawer(config, agent)

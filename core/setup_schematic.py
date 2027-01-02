@@ -100,9 +100,13 @@ OWN_FILE = f"the run drew a figure of its own named {FILE}"
 
 class Runner(ClaudeCliRunner):
     """The Claude command-line tool as the one who draws, on this computer. The id of its conversation is kept when a round
-    is stopped on time (``asked``), so the next round can go on with it."""
+    is stopped on time (``asked``), so the next round can go on with it. It may write only its scene file (or the reason why
+    there is nothing to draw) and run only FI's drawing program. Every other command is refused, and so is a change to any other
+    file, FI's own in its folder included; it reads only its folder."""
 
     asked = ""
+    host_mode = "default"
+    host_allows = ("Bash(python draw.py)", "Bash(python3 draw.py)", "Edit(scene.py)", "Edit(NO_OBJECT)")
 
     def claude_args(self, *, session_id: str, resume: bool) -> list[str]:
         self.asked = session_id

@@ -386,6 +386,10 @@ class ClaudeCliRunner:
     ``docker`` program (a test's stand-in).
     """
 
+    #: On this computer: how the CLI decides about its file tools, and what it may do without asking (the rest is refused).
+    host_mode: str = "acceptEdits"
+    host_allows: tuple[str, ...] = HOST_COMMANDS
+
     def __init__(self, *, mode: str = "host", home_dir: Path | None = None, model: str = "", effort: str = "",
                  image: str = IMAGE, memory_gb: float = 4.0, cpus: float = 2.0, max_processes: int = 1024,
                  docker: list[str] | None = None, launcher: list[str] | None = None, token_env: str = TOKEN_ENV,
@@ -445,8 +449,8 @@ class ClaudeCliRunner:
         if self.mode == "docker":
             args += ["--permission-mode", "bypassPermissions"]
         else:
-            args += ["--restricted", "--permission-mode", "acceptEdits", "--permission-prompts", "none",
-                     "--allowedTools", *HOST_COMMANDS]
+            args += ["--restricted", "--permission-mode", self.host_mode, "--permission-prompts", "none",
+                     "--allowedTools", *self.host_allows]
         if self.model:
             args += ["--model", self.model]
         if self.effort:

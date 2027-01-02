@@ -151,7 +151,7 @@ def judge1(reply: str | None, N: list[tuple[int, str, str]], facts: str, letters
         ag = "" if ag.lower().strip(" .") in ("none", "", "no") else ag
         says = "drawing" if w.lower().strip(" .") == "drawing" else "none" if w.lower().strip(" .") in ("none", "") else "yes" if found(w, facts) else "false quote"
         if sort == "untrue":
-            if seen and not ag and says == "yes":
+            if seen:                                         # whatever it says of the text: the picture does not show this
                 return dict(void=f"the untrue line was accepted: {text} ({w!r})", faults=[], untrue_found=False)
             continue
         if not seen and sort != "rest":                      # rest: FI measured it; a reader who sees it otherwise, without words of the text against it, has found no fault of the picture

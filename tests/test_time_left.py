@@ -387,10 +387,11 @@ async def test_the_paper_s_clean_try_of_the_code_gets_only_what_the_commission_s
     monkeypatch.setattr(code_project, "code_digest", lambda root: "d1")
     (tmp_path / "code").mkdir()
     (tmp_path / "code" / "run.py").write_text("", encoding="utf-8")
-    monkeypatch.setattr(code_project, "verify", lambda root, run_timeout_s: asked.append(run_timeout_s) or {"ok": True,
+    monkeypatch.setattr(code_project, "verify", lambda root, run_timeout_s, beside_picture: asked.append(run_timeout_s) or {"ok": True,
                                                                                                          "says": "ran"})
     eng = SimpleNamespace(
-        config=SimpleNamespace(execution=SimpleNamespace(sandbox="venv", background_jobs=False, clean_check_timeout_s=900,
+        config=SimpleNamespace(output=SimpleNamespace(system_schematic=False), execution=SimpleNamespace(
+                sandbox="venv", background_jobs=False, clean_check_timeout_s=900,
                                                          timeout_s=40000)),
         quest_root=tmp_path, fi_dir=tmp_path / ".fi", _progress=lambda text: None, _log=logging.getLogger("t"),
         _code_runs=None, _study_left_s=lambda: study_left_s)
@@ -412,9 +413,10 @@ async def test_a_run_that_cannot_end_within_the_clean_try_is_only_started(
     (tmp_path / "code").mkdir()
     (tmp_path / "code" / "run.py").write_text("", encoding="utf-8")
     monkeypatch.setattr(run_facts, "run_seconds", lambda root, fallback=None: took)
-    monkeypatch.setattr(code_project, "verify", lambda root, run_timeout_s: asked.append(run_timeout_s) or {"says": "ran"})
+    monkeypatch.setattr(code_project, "verify", lambda root, run_timeout_s, beside_picture: asked.append(run_timeout_s) or {"says": "ran"})
     eng = SimpleNamespace(
-        config=SimpleNamespace(execution=SimpleNamespace(sandbox="venv", background_jobs=False, clean_check_timeout_s=900,
+        config=SimpleNamespace(output=SimpleNamespace(system_schematic=False), execution=SimpleNamespace(
+                sandbox="venv", background_jobs=False, clean_check_timeout_s=900,
                                                          timeout_s=40000)),
         quest_root=tmp_path, fi_dir=tmp_path / ".fi", _progress=lambda text: None, _log=logging.getLogger("t"),
         _code_runs=None, _study_left_s=lambda: None)
@@ -588,10 +590,11 @@ async def test_a_study_without_code_is_not_told_that_its_code_did_not_run(
 
     (tmp_path / "code").mkdir()
     tried: list[str] = []
-    monkeypatch.setattr(code_project, "verify", lambda root, run_timeout_s: tried.append("x") or {"ok": False, "says": "did NOT run"})
+    monkeypatch.setattr(code_project, "verify", lambda root, run_timeout_s, beside_picture: tried.append("x") or {"ok": False, "says": "did NOT run"})
     said: list[str] = []
     eng = SimpleNamespace(
-        config=SimpleNamespace(execution=SimpleNamespace(sandbox="venv", background_jobs=False, clean_check_timeout_s=900,
+        config=SimpleNamespace(output=SimpleNamespace(system_schematic=False), execution=SimpleNamespace(
+                sandbox="venv", background_jobs=False, clean_check_timeout_s=900,
                                                          timeout_s=40000)),
         quest_root=tmp_path, fi_dir=tmp_path / ".fi", _progress=said.append, _log=logging.getLogger("t"), _code_runs=None,
         _study_left_s=lambda: None)

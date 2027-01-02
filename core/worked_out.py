@@ -61,11 +61,20 @@ _NEXT = re.compile(r",\s*(?=[A-Za-z_]\w*\s*=)")
 
 
 def _named(key: str) -> dict[str, str] | None:
-    """``{setting: value}`` of a key like ``load=1.5,N=500``; ``None`` for a key that is anything else."""
+    """``{setting: value}`` of a key like ``load=1.5,N=500``; ``None`` for a key that is anything else, or that names one
+    setting twice."""
     pairs = [part.partition("=") for part in _NEXT.split(key.strip())]
     if any(not eq or not re.fullmatch(r"\s*[A-Za-z_]\w*\s*", name) for name, eq, _value in pairs):
         return None
-    return {name.strip(): _plain(value) for name, _eq, value in pairs}
+    said = {name.strip(): _plain(value) for name, _eq, value in pairs}
+    return said if len(said) == len(pairs) else None
+
+
+def _value_name(name: str) -> str:
+    """How a result names a value compared inside a run: the value itself, or with its setting (``way=drip``; several are
+    compared together: ``dose=2,way=drip``, in any order)."""
+    pairs = _named(name)
+    return _plain(name) if pairs is None else ",".join(f"{k}={v}" for k, v in sorted(pairs.items()))
 
 
 class _Index:
@@ -91,15 +100,18 @@ class _Settings:
 
     def __init__(self, cells: list[dict[str, Any]], protocol: dict[str, Any], inside: list[dict[str, Any]] | None = None) -> None:
         self.raw = {str(c["key"]): c for c in cells if c.get("key")}
-        #: The values compared inside each run of a setting: ``{setting key: {value: the key of its own record}}``.
+        #: The values compared inside each run of a setting, by :func:`_value_name`: ``{setting key: {value: the key of its own record}}``.
         self.inside: dict[str, dict[str, str]] = {}
         #: The record of each of those values, by its key.
         self.inside_raw: dict[str, dict[str, Any]] = {}
         for c in inside or []:
             key, level = str(c.get("key") or ""), c.get("level")
-            if isinstance(level, dict) and len(level) == 1 and key.endswith(end := "," + _in_run.level_key(level)):
-                (value,) = level.values()
-                self.inside.setdefault(key[: -len(end)], {})[_plain(value)] = key
+            if isinstance(level, dict) and level and key.endswith(end := "," + _in_run.level_key(level)):
+                known = self.inside.setdefault(key[: -len(end)], {})
+                known[_value_name(_in_run.level_key(level))] = key
+                if len(level) == 1:
+                    (value,) = level.values()
+                    known[_plain(value)] = key
                 self.inside_raw[key] = c
         placed = [(k, c["cell"]) for k, c in self.raw.items() if isinstance(c.get("cell"), dict)]
         self._names = [k for k, _cell in placed]
@@ -176,16 +188,16 @@ class _Settings:
 
 def _by_inside(entry: Any, known: dict[str, str]) -> dict[str, float]:
     """``{key of the record: number}`` of a result given for each value compared inside a run (``known``); empty when a name in
-    it is none of those values, or something there is neither a number nor empty."""
+    it is none of those values, two names of one value disagree, or something there is neither a number nor empty."""
     if not isinstance(entry, dict) or not entry or not known:
         return {}
     out: dict[str, float] = {}
     for name, value in entry.items():
-        key, number = known.get(_plain(str(name))), _number(value)
+        key, number = known.get(_plain(str(name)), known.get(_value_name(str(name)))), _number(value)
         if key is None or (number is None and value is not None):
             return {}
-        if number is not None:
-            out[key] = number
+        if number is not None and out.setdefault(key, number) != number:
+            return {}
     return out
 
 
