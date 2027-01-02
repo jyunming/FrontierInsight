@@ -1241,6 +1241,18 @@ def test_the_largest_of_a_study_without_randomness_leads_with_what_was_measured(
         assert pv.resolve("{{v:peak_yield @ temperature=all, material=all}}", rec).text.startswith("at least 0.5910 ")
 
 
+def test_the_papers_text_leaves_out_what_says_nothing_more_of_a_measured_largest() -> None:
+    """A table cell read "1 (the largest of 4; all 4 candidates give it; at least 1 with the numerical errors)"."""
+    rec = _materials_records()
+    rec.drew = False
+    entry = {"how": "at_least", "kind": "largest", "m": 4, "value": 1.0, "bound": 1.0, "se": 0.0,
+             "winner": {"at": {"t": 1}}, "candidates": [{"at": {"t": n}, "value": 1.0, "se": 1e-9} for n in range(4)]}
+    got = pv._extreme_measured(entry, "largest", False, rec=rec, metric="peak_yield")
+    assert got.brief_note == " (the largest of 4)" and "all 4 candidates give it" in got.note
+    value = pv.resolve("{{v:peak_yield @ temperature=all, material=all}}", rec)
+    assert not value.brief, "a place and a bound that reads another number are said in the text too"
+
+
 def test_the_place_of_a_largest_is_said_in_the_plans_words() -> None:
     """Every referee of one paper objected to names of the code ("at speed_mm_s = 5") in its Abstract."""
     rec = _materials_records()

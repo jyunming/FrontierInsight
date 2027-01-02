@@ -26,6 +26,7 @@ import re
 import time
 import traceback
 from dataclasses import asdict, dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -516,6 +517,20 @@ def write(fi_dir: Path, failure: Failure) -> None:
     fi_dir.mkdir(parents=True, exist_ok=True)
     record = {**failure.as_dict(), "title": TITLES.get(failure.kind, ""), "at": time.time()}
     (fi_dir / FAILURE_FILE).write_text(json.dumps(record, indent=1), encoding="utf-8")
+
+
+def goes_on_by_itself(fi_dir: Path, when: datetime) -> None:
+    """The record of a study that waits for a usage limit to end (core/limit_wait.py) says so, on every card that shows it. It
+    is right too when FI is closed meanwhile; the study's next start removes it."""
+    data = read(fi_dir)
+    if data is None:
+        return
+    data.update(title="The study waits for a usage limit to end",
+                do=f"Nothing: the study goes on by itself at {when.astimezone():%H:%M}, if FI is still running then.")
+    try:
+        (Path(fi_dir) / FAILURE_FILE).write_text(json.dumps(data, indent=1), encoding="utf-8")
+    except OSError:
+        pass
 
 
 def read(fi_dir: Path, *, since: float | None = None) -> dict[str, Any] | None:

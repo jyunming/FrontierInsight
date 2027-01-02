@@ -761,8 +761,9 @@ class Study:
 
 
 def _hangs(stopped: list[str]) -> Any:
-    """An agent that never ends; it notes that it was stopped."""
+    """An agent that never ends; it counts its starts (``begun``) and notes that it was stopped."""
     async def run(prompt: str, **kw: Any) -> RunnerOutput:
+        agent.begun += 1
         try:
             await asyncio.sleep(600)
         except asyncio.CancelledError:
@@ -770,7 +771,8 @@ def _hangs(stopped: list[str]) -> Any:
             stopped.append("agent")
             raise
         return RunnerOutput()
-    return SimpleNamespace(run=run, asked="")
+    agent = SimpleNamespace(run=run, asked="", begun=0)
+    return agent
 
 
 def _numbers(root: Path) -> dict[str, int]:
@@ -890,8 +892,13 @@ def test_a_picture_goes_on_beside_the_steps_up_to_the_writing_while_its_text_is_
     agent = _hangs(stopped)
     study = Planned(tmp_path, monkeypatch, agent, Judge(tmp_path))
 
+    async def begun(n: int) -> None:                                         # on a busy computer a step can end before the agent starts
+        while agent.begun < n:
+            await asyncio.sleep(0.02)
+
     async def main() -> None:
         await study.step("implement_outline")
+        await begun(1)
         first = study.eng.__dict__["_picture_task"]
         for name in ("implement", "execute", "execute_reflect", "improve", "evidence_gate", "cross_check"):
             await study.step(name)
@@ -902,6 +909,7 @@ def test_a_picture_goes_on_beside_the_steps_up_to_the_writing_while_its_text_is_
         study.text = FACTS + " It is made of wood."
         await study.step("implement")                                       # the plan was changed: made anew from its new text
         assert stopped == ["agent"] and study.eng.__dict__["_picture_task"] is not first
+        await begun(2)
         await study.step("design")
         assert stopped == ["agent", "agent"] and not study.drawing(), "the step that makes the plan: what it rests on goes"
 

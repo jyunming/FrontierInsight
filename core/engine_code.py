@@ -32,7 +32,7 @@ from .engine_base import (  # noqa: F401
 
 from dataclasses import replace as _dc_replace
 
-from .agent_build import FINDING_REPAIR, ORACLE_NODE, SECOND_VERSION_REPAIR, RepairForAgent, judged_rounds, oracle_rounds
+from .agent_build import FINDING_REPAIR, ORACLE_NODE, PLAN_CHANGED, SECOND_VERSION_REPAIR, RepairForAgent, judged_rounds, oracle_rounds
 
 
 def _defined_functions(module: Path) -> dict[str, str]:
@@ -2958,6 +2958,8 @@ class CodeStageMixin:
                                   issue.get("reason") or "")
         if changed:
             self._log.info("[code_review] repaired %s; the changed version is read again", ", ".join(sorted(set(changed))))
+        if self._repairs_go_to == "agent" and not getattr(self, "_no_agent_round_after", False) and self._plan_changes()[0]:
+            raise RepairForAgent(PLAN_CHANGED)  # no finding asked for a round, which would have told it
         return bool(changed)
 
     def _findings_to_agent(self, shown: list[dict[str, Any]]) -> None:

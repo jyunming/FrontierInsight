@@ -2263,7 +2263,10 @@ def _extreme_measured(entry: dict[str, Any], kind: str, many: bool, percent: boo
         value, shown = _same_places(sig(entry["value"] * (100.0 if percent else 1.0), 4) + ("%" if percent else ""), shown)
         said = [f"the {kind} of {entry.get('m')}" + (f", {point}" if point.startswith("at ") else f"; {point}" if point else ""),
                 f"{shown} with the numerical errors", left]
-        return Measured(entry["value"], "words", words=value, note=f" ({'; '.join(s for s in said if s)})", own_design=own)
+        # the paper's text leaves out what says nothing more there, and the supplement says it (bounds_list)
+        brief = [said[0] if point.startswith("at ") else f"the {kind} of {entry.get('m')}", "" if shown.split()[-1] == value else said[1], left]
+        return Measured(entry["value"], "words", words=value, note=f" ({'; '.join(s for s in said if s)})",
+                        brief_note=f" ({'; '.join(s for s in brief if s)})" if brief != said else None, own_design=own)
     # the candidate it comes from and where, so a value over several settings can be matched with that candidate's own
     # value elsewhere (not in _extreme_how: | argmax reads that and already says where)
     point, own = _point_words(entry, percent, rec, metric)

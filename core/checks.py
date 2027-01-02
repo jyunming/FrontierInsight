@@ -290,6 +290,10 @@ CHECKS: tuple[Check, ...] = (
           'implement', 'measured', 'repair',
           "Each fault another model found that FI's test shows is one check; still flagged goes to the agent "
           'with its test.'),
+    Check('agent_plan_changed', 'core.agent_build', 'AgentBuildMixin._plan_changes',
+          'implement', 'own_record', 'repair',
+          'The plan as it is now held against the plan the coding agent was given: each changed part goes to the agent '
+          'with its next round, and asks for one when nothing else does.'),
     Check('agent_round_progress', 'core.agent_build', 'AgentBuildMixin._agent_build',
           'implement', 'own_record', 'stop',
           'Honest stop when agent rounds make no progress (compare_rounds), fix rounds or minutes are used up '

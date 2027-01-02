@@ -1236,6 +1236,13 @@ class AgentCoder:
         record = {"task": task, "task_sha": task_sha, "session_id": "", "fixes": 0, "write_done": False, "rounds": []}
         return await self._round(record, "write", task, session_id=None)
 
+    def add_to_task(self, text: str) -> None:
+        """Keep with the task what its writer was told since and has to know of it: a session that cannot be continued is
+        replaced by one that starts from the task. It stays the same task (``task_sha``)."""
+        record = self.load()
+        record["task"] = str(record.get("task") or "").rstrip() + "\n\n" + text.strip() + "\n"
+        self._save(record)
+
     async def continue_(self, feedback: str, *, marks: dict[str, Any] | None = None) -> AgentResult:
         """A further round: ``feedback`` (what FI's checks found, in plain words) goes to the same agent session. Refused
         (``exhausted``) once ``max_fixes`` rounds have been used. ``marks`` go into the round's record when it is first

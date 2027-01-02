@@ -49,6 +49,7 @@ from typing import Any, Awaitable
 from . import agent_coder as _agent_coder
 from . import agent_scope as _agent_scope
 from . import agent_runners as _agent_runners
+from . import plan_news as _plan_news
 from .agent_runners import RUNNERS as _AGENT_CLIS
 from .finding_repair import finding_block as _finding_block
 from . import frozen_protocol as _frozen
@@ -88,6 +89,7 @@ _SITE = {
     "execute_reflect": "a check of the code before the run (a result typed into the code, or a static fault)",
     "implement.finding_repair": "a fault another model found in the code and FI's test showed",
     "second_impl.repair": "the comparison with a second, independently written version of one of the model's functions",
+    "plan_changed.repair": "the comparison of the plan as it is now with the plan the code was written from",
 }
 
 #: The request a judge's "the first version is wrong" makes in agent mode (core/engine_code.py::_second_version_gate): a
@@ -96,6 +98,8 @@ SECOND_VERSION_REPAIR = "second_impl.repair"
 #: The node a fault another model found is handed to the agent under, and how each one is named among a round's checks.
 FINDING_REPAIR = "implement.finding_repair"
 FINDING = "finding "
+#: The plan changed since the agent was given it, and nothing else asks for a round (:meth:`AgentBuildMixin._plan_changes`).
+PLAN_CHANGED = "plan_changed.repair"
 
 
 #: The check that the round left the analysis script in the folder. Its own check, not ``run``: a round that writes the
@@ -524,6 +528,8 @@ def is_reading(check: str) -> bool:
 
     if check == FINDING_REPAIR or check.startswith(FINDING):
         return True
+    if check == PLAN_CHANGED:
+        return True  # nothing was measured on the code: only that its writer did not see this plan
     if check.split(":", 1)[0] == SECOND_VERSION_REPAIR:
         return True  # that two versions differ is measured, but that the study's is the wrong one is one model's reading
     key = reading_check(check)
@@ -703,8 +709,12 @@ class AgentBuildMixin:
                        "nothing else.\n")
         coder = await self._code_agent()
         self._skill_files_to_code(state)  # type: ignore[attr-defined]
-        result = await coder.write(self._agent_task(state, outline, extra),
-                                   same_task=self._agent_task(state, outline, extra, round_limit=False))
+        task, plan = self._agent_task(state, outline, extra, round_limit=False), self._plan_for_the_agent()
+        result = await coder.write(self._agent_task(state, outline, extra), same_task=task)
+        task = hashlib.sha256(task.encode("utf-8")).hexdigest()
+        # A write taken from the record was given the plan of its own day, which is not known to be today's.
+        if plan and not result.replayed and _plan_news.load(self.quest_root).get("task") != task:  # type: ignore[attr-defined]
+            _plan_news.save(self.quest_root, plan, task)  # type: ignore[attr-defined]
         if not extend and self._goes_beyond_protocol_by_request():  # type: ignore[attr-defined]
             # Code written again without a person's extension (a redesign, a rewrite after the evidence gate) is held to
             # the frozen protocol as a whole, as the chat writer's is: an earlier extension no longer excuses anything.
@@ -1191,9 +1201,45 @@ class AgentBuildMixin:
         """One round of the agent for what the judgement of round ``judged`` found. All it is given is in the round's record
         (``sent``) before the agent starts, so that a round that is cut off can be given again as it was: some of FI's
         checks send a fault once in a quest, and would not find it a second time."""
+        plan = self._plan_for_the_agent()
+        news, known = self._plan_changes(plan)
+        if news:
+            only_run = False                # what changed in the plan can sit anywhere in the code
+            if news not in feedback:        # a round given again holds it already
+                feedback = f"{news}\n\n{feedback}"
+            self._log.info("[implement] the plan changed since the coding agent was given it: it is told what")  # type: ignore[attr-defined]
         scope = _agent_scope.scope_from_traceback(feedback, self.quest_root) if only_run else None  # type: ignore[attr-defined]
-        await _agent_scope.scoped_continue(coder, feedback, scope, self._log, marks={"sent": {  # type: ignore[attr-defined]
+        result = await _agent_scope.scoped_continue(coder, feedback, scope, self._log, marks={"sent": {  # type: ignore[attr-defined]
             "feedback": feedback, "only_run": only_run, "judged_round": judged, "judged_on": self._judged_on(coder)}})
+        # A round that broke off, or that FI threw away, brought nothing in line: the next one is told again.
+        if news and result.ok and not (coder.last_cheats() or coder.last_not_kept()):
+            coder.add_to_task(news)         # a new session starts from the task
+            _plan_news.save(self.quest_root, known, str(_plan_news.load(self.quest_root).get("task") or ""))  # type: ignore[attr-defined]
+
+    def _plan_for_the_agent(self) -> dict[str, str]:
+        """The plan as it is now, part by part, as the coding agent may see it (:mod:`core.plan_news`); empty when it cannot
+        be read."""
+        from . import plan as _plan
+
+        try:
+            design = _plan.parse(_plan.plan_path(self.quest_root).read_text(encoding="utf-8")).design  # type: ignore[attr-defined]
+        except OSError:
+            design = None
+        if not isinstance(design, dict):
+            return {}
+        seen = json.loads(self._code_design_block({"design": design}))  # type: ignore[attr-defined]
+        seen.pop("proposed_by_the_methodology_audit_not_applied", None)  # no part of the plan
+        return _plan_news.parts(seen)
+
+    def _plan_changes(self, plan: dict[str, str] | None = None) -> tuple[str, dict[str, str]]:
+        """What changed in the plan since the coding agent was given it, as it is told it, and the plan it knows once it was
+        told; ``""`` when nothing did, or when FI did not keep what the agent was given (a quest an older FI began)."""
+        known = _plan_news.load(self.quest_root).get("parts")  # type: ignore[attr-defined]
+        plan = self._plan_for_the_agent() if plan is None else plan
+        if not known or not plan:
+            return "", {}
+        news, parts = _plan_news.told(_plan_news.changes(known, plan))
+        return news, {**{k: v for k, v in known.items() if k not in parts}, **{k: plan[k] for k in parts if k in plan}}
 
     async def _give_again(self, coder: _agent_coder.AgentCoder) -> None:
         """The quest was stopped while a round before the run was running: the round left no work and is not judged. What it

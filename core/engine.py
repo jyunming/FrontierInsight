@@ -272,6 +272,7 @@ class Engine(IdeasStageMixin, PlanStageMixin, DataStageMixin, CodeStageMixin, Im
         self._fi_real: Path = Path(os.path.realpath(self.fi_dir))  # realpath: a link loop does not raise
         self.supervisor = supervisor or ProxySupervisor()
         self._log = _quest_logger(self.quest_id, self.fi_dir)
+        self._log_handlers = tuple(self._log.handlers)
         self.executor = make_executor(
             config.execution.sandbox,
             python_version=config.execution.python_version,
@@ -361,7 +362,8 @@ class Engine(IdeasStageMixin, PlanStageMixin, DataStageMixin, CodeStageMixin, Im
 
     def __del__(self) -> None:
         try:
-            _close_quest_logger(self.quest_id)
+            # Only what this engine opened: a study that goes on in this process has a second engine, writing the same log.
+            _close_quest_logger(self.quest_id, self.__dict__.get("_log_handlers", ()))
         except Exception:
             pass
 
